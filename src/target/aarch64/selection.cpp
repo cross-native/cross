@@ -12,6 +12,7 @@
 #include "middle/mir_profile.hpp"
 #include "target/aarch64/abi.hpp"
 #include "target/aarch64/atomic.hpp"
+#include "target/aarch64/costs.hpp"
 #include "target/aarch64/frame.hpp"
 #include "target/aarch64/machine.hpp"
 #include "target/operand_encoders.hpp"
@@ -5396,9 +5397,22 @@ private:
         case BinaryOperation::Multiply:
             if (shape.element_bits <= 32) {
                 two(Opcode::VectorMul);
-            } else {
-                lanewise(item, shape);
+                return;
             }
+            if (shape.element_bits == 64) {
+                for (const auto operand : {right, left}) {
+                    const auto constant = splat_constant(operand);
+                    if (!constant) continue;
+                    const auto shift = vector_multiply_add_shift(*constant);
+                    if (!shift) continue;
+                    const auto input = reg(operand == right ? left : right);
+                    const auto scaled = compute_floating(Opcode::VectorShl, shape.bits,
+                                                         {input}, {*shift, arrangement});
+                    define(Opcode::VectorAdd, to, {input, scaled}, {arrangement});
+                    return;
+                }
+            }
+            lanewise(item, shape);
             return;
         case BinaryOperation::SignedDivide:
         case BinaryOperation::UnsignedDivide:

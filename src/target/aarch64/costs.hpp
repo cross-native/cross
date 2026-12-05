@@ -123,10 +123,16 @@ inline unsigned memory_access_instructions(const Subtarget& subtarget, const Com
     return query.count;
 }
 
+// Multiplication by one plus a power of two uses an immediate shift and
+// an addition for lanes without an integer multiply.
+inline std::optional<unsigned> vector_multiply_add_shift(std::uint64_t multiplier) {
+    if (multiplier <= 2 || !std::has_single_bit(multiplier - 1)) return std::nullopt;
+    return static_cast<unsigned>(std::countr_zero(multiplier - 1));
+}
+
 // The Advanced SIMD instructions of a packed operation on 64- or 128-bit
-// vectors, or none where the lanes are computed one at a time: a
-// multiplication of 64-bit lanes and every integer division. A shift right
-// by the lanes of a register negates them for ushl or sshl; a select is one
+// vectors, or none where lanes need scalar instructions. A shift right by
+// the lanes of a register negates them for ushl or sshl. A select uses one
 // of bsl, bit, and bif.
 inline std::vector<InstructionCostId> vector_operation_instructions(
     const Subtarget& subtarget, const VectorOperationCostQuery& query) {
@@ -177,6 +183,8 @@ inline std::vector<InstructionCostId> vector_operation_instructions(
     case O::Subtract: return {I::VectorAdd};
     case O::Multiply:
         if (query.element_bits <= 32) return {I::VectorMul};
+        if (query.element_bits == 64 && query.vector_bits == 128 && query.constant_multiplier &&
+            vector_multiply_add_shift(*query.constant_multiplier)) return {I::VectorShl, I::VectorAdd};
         return {};
     case O::Divide: return {};
     case O::BitAnd:

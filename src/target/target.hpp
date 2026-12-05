@@ -851,6 +851,7 @@ struct VectorOperationCostQuery {
     // The target may select an ordered accumulator-first extract/add chain
     // as one unit. The extraction cost excludes the additions themselves.
     bool ordered_chain{};
+    std::optional<std::uint64_t> constant_multiplier{};
 };
 
 // Function facts that affect the target's allocation palette before selection.

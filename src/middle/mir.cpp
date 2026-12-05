@@ -30159,10 +30159,11 @@ std::optional<PackedLoopCost> packed_loop_cost(
     bool lanewise = false;
     std::unordered_map<std::uint32_t, unsigned> latency;
     const auto query = [&](CostedVectorOperation operation, hir::TypeId type,
-                           bool uniform_shift = false) {
+                           bool uniform_shift = false,
+                           std::optional<std::uint64_t> multiplier = std::nullopt) {
         const auto instructions = subtarget.vector_operation(
             {operation, type_bits(hir_module, type), vector_bits,
-             floating_type(hir_module, type), uniform_shift});
+             floating_type(hir_module, type), uniform_shift, false, multiplier});
         if (instructions && instructions->empty()) lanewise = true;
         const auto length = instructions ? instructions->size() : 1U;
         cost.longest = std::max(cost.longest, length);
@@ -30245,14 +30246,17 @@ std::optional<PackedLoopCost> packed_loop_cost(
             if (!operation) continue;
             // A narrowed comparison, and a mask combining comparisons,
             // work on lanes of the reduction's width.
-            const auto& amount = function.values[value.operands[1].value];
+            const auto& left = function.values[value.operands[0].value];
+            const auto& right = function.values[value.operands[1].value];
+            std::optional<std::uint64_t> multiplier;
+            if (*operation == CostedVectorOperation::Multiply) {
+                if (right.kind == ValueKind::ConstantInteger) multiplier = right.integer;
+                else if (left.kind == ValueKind::ConstantInteger) multiplier = left.integer;
+            }
             const bool lane_mask = narrowed.contains(raw) ||
-                function.values[value.operands[0].value].type ==
-                    *hir_module.builtin(BuiltinType::Bool);
-            latency[raw] = query(*operation,
-                  lane_mask ? reduction_type
-                            : function.values[value.operands[0].value].type,
-                  amount.kind == ValueKind::ConstantInteger);
+                left.type == *hir_module.builtin(BuiltinType::Bool);
+            latency[raw] = query(*operation, lane_mask ? reduction_type : left.type,
+                                 right.kind == ValueKind::ConstantInteger, multiplier);
         }
     }
     if (lanewise) return std::nullopt;
