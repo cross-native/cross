@@ -21,6 +21,16 @@ void expand_wide_vector_lanes(ManagedFunction& function, hir::Module& module,
 // Target-independent canonical forms consumed by every native target and by
 // the optional debug serializers. These entry points are intentionally small:
 // pass ordering and policy remain owned by optimize().
+struct RotateMatch {
+    BinaryOperation operation;
+    ValueId input;
+    ValueId amount;
+    std::array<ValueId, 2> shifts;
+    std::optional<ValueId> complement;
+};
+[[nodiscard]] std::optional<RotateMatch> match_rotate(
+    const ManagedFunction& function, const hir::Module& module,
+    const UseLists& uses, BlockId block, ValueId id);
 [[nodiscard]] bool
 canonicalize_bitwise_operations(ManagedFunction& function,
                                 const hir::Module& hir_module);

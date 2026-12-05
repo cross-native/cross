@@ -25750,7 +25750,8 @@ std::optional<UnrollLoopPattern> find_unrollable_loop(
         return std::nullopt;
     }
     if (!definitions[bound.value] ||
-        loop.blocks.contains(definitions[bound.value]->value)) {
+        (loop.blocks.contains(definitions[bound.value]->value) &&
+         function.values[bound.value].kind != ValueKind::ConstantInteger)) {
         return std::nullopt;
     }
 
@@ -25869,6 +25870,11 @@ std::optional<UnrollLoopPattern> find_unrollable_loop(
                              index, bound,
                              std::move(phis),
                              std::move(header_values)};
+}
+
+bool has_no_unroll_remainder(const ManagedValue& bound, unsigned factor) {
+    // The factors are powers of two, so only the low word can affect divisibility.
+    return bound.kind == ValueKind::ConstantInteger && bound.integer % factor == 0;
 }
 
 bool unroll_loop(ManagedFunction& function,
@@ -26020,6 +26026,11 @@ bool unroll_loop(ManagedFunction& function,
     };
     auto& preheader_values =
         function.blocks[pattern.loop.preheader.value].values;
+    auto bound = pattern.bound;
+    if (pattern.loop.blocks.contains(definitions[bound.value]->value)) {
+        auto literal = function.values[bound.value];
+        bound = append_value(preheader_values, std::move(literal));
+    }
     ManagedValue factor_value;
     factor_value.location = header.location;
     factor_value.type = index_type;
@@ -26094,9 +26105,16 @@ bool unroll_loop(ManagedFunction& function,
     ManagedValue limit_value;
     limit_value.location = header.location;
     limit_value.type = index_type;
-    limit_value.kind = ValueKind::Binary;
-    limit_value.binary = BinaryOperation::BitAnd;
-    limit_value.operands = {pattern.bound, mask_id};
+    const auto& trip_bound = function.values[bound.value];
+    if (trip_bound.kind == ValueKind::ConstantInteger) {
+        limit_value.kind = ValueKind::ConstantInteger;
+        limit_value.integer = trip_bound.integer & function.values[mask_id.value].integer;
+        limit_value.integer_high = trip_bound.integer_high;
+    } else {
+        limit_value.kind = ValueKind::Binary;
+        limit_value.binary = BinaryOperation::BitAnd;
+        limit_value.operands = {bound, mask_id};
+    }
     const auto unrolled_limit =
         append_value(preheader_values, std::move(limit_value));
 
@@ -26142,7 +26160,7 @@ bool unroll_loop(ManagedFunction& function,
             return append_value(preheader_values, std::move(limit));
         };
         affine_main_limit = form_limit(unrolled_limit);
-        affine_full_limit = form_limit(pattern.bound);
+        affine_full_limit = form_limit(bound);
     }
 
     // Materialize loop literals once for the four cloned iterations. Small
@@ -26439,7 +26457,7 @@ bool unroll_loop(ManagedFunction& function,
         // natural induction value even when the main group never ran.
         ManagedValue enough = function.values[guard_id.value];
         enough.binary = BinaryOperation::UnsignedGreaterEqual;
-        enough.operands = {pattern.bound, factor_id};
+        enough.operands = {bound, factor_id};
         header.terminator.value = append_value(preheader_values, std::move(enough));
         auto& next_group = function.values[guard_id.value];
         next_group.binary = BinaryOperation::NotEqual;
@@ -26491,8 +26509,15 @@ bool unroll_loop(ManagedFunction& function,
                 : new_phis.at(original.value);
         }
     }
-    if (affine_exit) {
-        auto& original_condition = function.values[condition_id.value];
+    auto& original_condition = function.values[condition_id.value];
+    if (has_no_unroll_remainder(function.values[bound.value], factor)) {
+        // The grouped index has reached the constant bound. Retain the
+        // old header's exit values for its users and discard the tail edge.
+        original_condition.kind = ValueKind::ConstantInteger;
+        original_condition.integer = 0;
+        original_condition.integer_high = 0;
+        original_condition.operands.clear();
+    } else if (affine_exit) {
         original_condition.binary = BinaryOperation::NotEqual;
         original_condition.operands = {
             affine_exit->phi, *affine_full_limit};
@@ -26649,6 +26674,96 @@ bool unroll_load(ValueKind kind) {
            kind == ValueKind::IndexedLoad || kind == ValueKind::PointerLoad;
 }
 
+unsigned ordered_unroll_latency(const ManagedFunction& function,
+                                const hir::Module& module,
+                                const Subtarget& subtarget,
+                                const CompilerOptions& options,
+                                const UnrollLoopPattern& loop) {
+    if (floating_reassociation(options) || !subtarget.target().cost_model.vector_operation)
+        return 0;
+    // Price an ordered sum through its carried additions and subtractions.
+    // General floating feedback also has work on its recurrence, but can
+    // gain from clustering the other operations around that feedback.
+    constexpr auto unsupported = std::numeric_limits<unsigned>::max();
+    const auto latency = [&](const ManagedValue& value) {
+        if (!floating_type(module, value.type)) return unsupported;
+        if (value.kind == ValueKind::Cast && value.cast == CastOperation::Reinterpret)
+            return 0U;
+        if (value.kind != ValueKind::Binary ||
+            (value.binary != BinaryOperation::Add && value.binary != BinaryOperation::Subtract))
+            return unsupported;
+        const auto operation = value.binary == BinaryOperation::Add
+            ? CostedVectorOperation::Add : CostedVectorOperation::Subtract;
+        const auto bits = type_bits(module, value.type);
+        const auto instructions = subtarget.vector_operation({operation, bits, bits, true});
+        if (!instructions || instructions->empty()) return unsupported;
+        unsigned cycles = 0;
+        for (const auto instruction : *instructions)
+            cycles += subtarget.instruction_cost(instruction).latency;
+        return cycles;
+    };
+    unsigned longest = 0;
+    for (const auto phi : loop.phis) {
+        if (!floating_type(module, function.values[phi.value].type)) continue;
+        std::unordered_map<std::uint32_t, unsigned> path{{phi.value, 0}};
+        const auto extend = [&](ValueId id) {
+            const auto& value = function.values[id.value];
+            std::optional<unsigned> preceding;
+            for (const auto operand : value.operands) {
+                if (const auto it = path.find(operand.value); it != path.end())
+                    preceding = std::max(preceding.value_or(0U), it->second);
+            }
+            if (!preceding) return;
+            const auto cycles = latency(value);
+            path.emplace(id.value, *preceding == unsupported || cycles == unsupported
+                ? unsupported : *preceding + cycles);
+        };
+        std::ranges::for_each(loop.header_values, extend);
+        std::ranges::for_each(loop.body_values, extend);
+        const auto incoming = *phi_value_from(function.values[phi.value], loop.backedge);
+        if (const auto it = path.find(incoming.value);
+            it != path.end() && it->second != unsupported) {
+            longest = std::max(longest, it->second);
+        }
+    }
+    return longest;
+}
+
+unsigned unroll_load_pair_saving(const ManagedFunction& function,
+                                 const hir::Module& module,
+                                 const Subtarget& subtarget,
+                                 const CompilerOptions& options,
+                                 const UnrollLoopPattern& loop) {
+    unsigned saving = 0;
+    for (const auto id : loop.body_values) {
+        const auto& load = function.values[id.value];
+        const ManagedValue* address = nullptr;
+        if (load.kind == ValueKind::IndexedLoad) {
+            address = &load;
+        } else if (load.kind == ValueKind::PointerLoad) {
+            const auto& pointer = function.values[load.operands.front().value];
+            if (pointer.kind == ValueKind::IndexedAddress) address = &pointer;
+        }
+        if (!address) continue;
+        auto index = address->operands[1];
+        const auto& indexed = function.values[index.value];
+        if (indexed.kind == ValueKind::Cast && indexed.cast == CastOperation::ZeroExtend)
+            index = indexed.operands.front();
+        if (!is_loop_index_view(function, module, index, loop.index)) continue;
+        const auto& base = module.type(function.values[address->operands.front().value].type);
+        if (!base.pointee || *base.pointee != load.type) continue;
+        const auto bytes = type_bits(module, load.type) / 8;
+        const auto alignment = load.memory_alignment ? load.memory_alignment
+            : access_alignment(module, load.type, subtarget.target());
+        MemoryAccessCostQuery query{bytes, alignment};
+        const auto single = subtarget.memory_access_instructions(options, query);
+        query.count = 2;
+        const auto pair = subtarget.memory_access_instructions(options, query);
+        if (pair && pair < 2 * single) saving += 2 * single - pair;
+    }
+    return saving;
+}
+
 struct UnrollPrice {
     unsigned body;
     unsigned control;
@@ -26662,6 +26777,9 @@ struct UnrollPrice {
     unsigned indirect;
     unsigned test;
     unsigned guard_trips;
+    unsigned ordered_slots;
+    unsigned paired_loads;
+    std::optional<std::pair<unsigned, unsigned>> short_trips;
 
     bool guard_group(unsigned factor) const {
         if (exact || factor <= 2 || factor > issue || indirect < test) return false;
@@ -26672,29 +26790,61 @@ struct UnrollPrice {
         return guard_trips / factor <= test + std::min(indirect, issue - 1U);
     }
 
-    bool pays(unsigned factor, bool guarded) const {
-        const unsigned smaller = std::max(1U, factor / 2);
+    unsigned deferred_loads(unsigned factor) const {
+        // Another complete issue wave leaves its dependent reads behind.
+        const unsigned excess = factor - std::min(factor, std::max(issue, factor / 2));
+        return parallel && indirect >= test && excess >= factor / 2
+            ? excess * indirect : 0U;
+    }
+
+    unsigned group_work(unsigned factor) const {
+        const auto work = factor * body + control;
+        if (!ordered_slots) return work - (factor - 1U) * parallel;
+        // An ordered recurrence limits issue even if there is room for
+        // independent loads. A target can still save load instructions
+        // by pairing contiguous accesses in the first group of two.
+        return std::max(work, factor * ordered_slots) - factor / 2 * paired_loads;
+    }
+
+    unsigned short_path(unsigned count, unsigned factor, bool guarded) const {
+        const auto groups = count / factor;
+        const auto tail = count % factor;
+        if (factor == 1) return test + count * group_work(1);
+        const auto entry = test + (!guarded || groups != 0);
+        return entry + groups * (group_work(factor) + deferred_loads(factor)) +
+               test + tail * group_work(1);
+    }
+
+    bool pays(unsigned factor, bool guarded, bool smaller_guarded) const {
+        const unsigned smaller = factor / 2;
         const unsigned groups = trips / factor;
-        if (!groups || (factor - 1U) * body > budget) return false;
+        if ((factor - 1U) > budget / body) return false;
         // At factor one the scalar loop already exists. The first grouped
         // loop adds a complete body and its entry into the scalar cleanup.
         const unsigned copies = smaller == 1 ? factor : factor - smaller;
         const unsigned growth = copies * body;
-        const unsigned saved = groups * (factor / smaller - 1) * (control + parallel);
+        const auto throughput = fetch * visits;
+        const auto fetch_cost = (growth + throughput - 1U) / throughput;
+        if (short_trips) {
+            // The mean alone hides calls that skip the main group and
+            // calls that run most of their work in the scalar cleanup.
+            const auto [first, last] = *short_trips;
+            std::int64_t saved = 0;
+            for (unsigned count = first; count <= last; ++count) {
+                saved += static_cast<std::int64_t>(short_path(count, smaller, smaller_guarded));
+                saved -= static_cast<std::int64_t>(short_path(count, factor, guarded));
+            }
+            return saved >= (last - first + 1U) * fetch_cost;
+        }
+        if (!groups) return false;
+        const unsigned saved = groups * (2 * group_work(smaller) - group_work(factor));
         // A short guarded call needs only the test of the original bound.
         // Normal entry also prepares the rounded limit and the group state.
         const unsigned entry = smaller == 1 ? (guarded ? test : control + 1U) : 0U;
         const unsigned short_entry = guarded ? test : 0U;
         const unsigned tail = exact ? trips % factor : (factor - 1U) / 2U;
-        const auto throughput = fetch * visits;
-        // When another group of copies needs a full extra issue wave, it
-        // cannot all overlap the earlier address chains. The single-issue
-        // estimate already gives those copies no overlap credit.
-        const unsigned excess = factor - std::min(factor, std::max(issue, smaller));
-        const unsigned deferred = parallel && indirect >= test && excess >= smaller
-            ? groups * excess * indirect : 0U;
-        return saved + short_entry >= entry + tail * control + deferred +
-                                      (growth + throughput - 1U) / throughput;
+        return saved + short_entry >= entry + tail * control + groups * deferred_loads(factor) +
+                                      fetch_cost;
     }
 };
 
@@ -26727,7 +26877,36 @@ UnrollPrice price_unroll(const ManagedFunction& function, const hir::Module& mod
                          std::span<const sample::BlockCount> counts,
                          const DominatorTree& dom, bool nested) {
     const auto& costs = subtarget.target().cost_model;
-    const auto insns = estimated_instructions(function, module, subtarget, options, {}, loop.body_values);
+    // The grouped loop hoists its literals and shares them with cleanup.
+    std::vector<ValueId> copies;
+    for (const auto id : loop.body_values) {
+        const auto kind = function.values[id.value].kind;
+        if (kind != ValueKind::ConstantInteger && kind != ValueKind::ConstantFloating)
+            copies.push_back(id);
+    }
+    auto insns = estimated_instructions(function, module, subtarget, options, {}, copies);
+    if (options.peephole2 && costs.bit_operation && std::ranges::any_of(copies, [&](ValueId id) {
+            const auto& value = function.values[id.value];
+            return value.kind == ValueKind::Binary && value.binary == BinaryOperation::BitOr;
+        })) {
+        const UseLists uses(function);
+        for (const auto id : copies) {
+            const auto block = uses.definition_block(id);
+            if (!block) continue;
+            const auto rotate = match_rotate(function, module, uses, *block, id);
+            if (!rotate) continue;
+            const auto operation = rotate->operation == BinaryOperation::RotateLeft
+                ? CostedBitOperation::RotateLeft : CostedBitOperation::RotateRight;
+            const auto bits = type_bits(module, function.values[id.value].type);
+            const auto lowered = costs.bit_operation(subtarget, operation, bits);
+            if (lowered.empty() || !std::ranges::all_of(lowered, [&](InstructionCostId instruction) {
+                    return subtarget.has_instruction(instruction);
+                })) continue;
+            const auto original = 3U + rotate->complement.has_value();
+            if (original > lowered.size())
+                insns -= std::min(insns, original - lowered.size());
+        }
+    }
     const auto branch = costs.conditional_branch
         ? std::max(1U, subtarget.instruction_cost(*costs.conditional_branch).issue) : 1U;
     const auto& bound = function.values[loop.bound.value];
@@ -26736,19 +26915,24 @@ UnrollPrice price_unroll(const ManagedFunction& function, const hir::Module& mod
     // as the horizon for paying a runtime entry and scalar remainder.
     unsigned trips = 2U * static_loop_iterations;
     bool estimated = true;
+    std::optional<std::pair<unsigned, unsigned>> short_trips;
     if (exact) {
         estimated = false;
         trips = bound.integer_high ? 65536U : static_cast<unsigned>(std::min<std::uint64_t>(bound.integer, 65536U));
     } else if (const auto bounds = unsigned_bounds_on_entry(function, module, dom, loop.loop.preheader, loop.bound);
                bounds && bounds->second < 2 * trips) {
-        trips = static_cast<unsigned>((bounds->first + bounds->second) / 2);
+        short_trips = {static_cast<unsigned>(bounds->first), static_cast<unsigned>(bounds->second)};
+        trips = (short_trips->first + short_trips->second) / 2;
         estimated = false;
     }
     if (!exact && !counts.empty()) {
         const auto entries = counts[loop.loop.preheader.value].executions;
         if (entries) {
             const auto observed = counts[loop.body.value].executions / entries;
-            trips = static_cast<unsigned>(std::min<std::uint64_t>(observed, 65536U));
+            const auto sampled = static_cast<unsigned>(std::min<std::uint64_t>(observed, 65536U));
+            trips = short_trips ? std::clamp(sampled, short_trips->first, short_trips->second) : sampled;
+            // The sample supplies an average, not a distribution within the range.
+            short_trips.reset();
             estimated = false;
         }
     }
@@ -26803,8 +26987,11 @@ UnrollPrice price_unroll(const ManagedFunction& function, const hir::Module& mod
     // hoisted contribution in a nested loop at the expensive setting.
     const unsigned guard_trips = estimated && nested && options.expensive_optimizations
         ? 2U * trips : trips;
+    const auto latency = ordered_unroll_latency(function, module, subtarget, options, loop);
+    const auto pair_saving = latency ? unroll_load_pair_saving(function, module, subtarget, options, loop) : 0U;
     return {body, branch + 1U + step, std::min(independent, width - 1U), budget, trips, exact,
-            fetch, nested ? static_loop_iterations : 1U, width, indirect, branch + 1U, guard_trips};
+            fetch, nested ? static_loop_iterations : 1U, width, indirect, branch + 1U, guard_trips,
+            latency * width, pair_saving, short_trips};
 }
 
 void unroll_loops(ManagedFunction& function,
@@ -26818,6 +27005,7 @@ void unroll_loops(ManagedFunction& function,
     const bool native_vectors =
         preferred_vector_bits(subtarget, options, false, 32) != 0;
     std::vector<CompletePeel> remainders;
+    bool fold_exits = false;
     const auto initial_blocks = function.blocks.size();
     auto definitions = value_definition_blocks(function);
     for (const auto& loop : loops) {
@@ -26852,7 +27040,10 @@ void unroll_loops(ManagedFunction& function,
         const auto guard_group = [&](unsigned lanes) {
             return options.peel_loops && price.guard_group(lanes);
         };
-        while (factor >= 2 && !price.pays(factor, guard_group(factor))) factor /= 2;
+        const auto pays = [&](unsigned lanes) {
+            return price.pays(lanes, guard_group(lanes), guard_group(lanes / 2));
+        };
+        while (factor >= 2 && !pays(factor)) factor /= 2;
         if (factor < 2) continue;
         // Memory loops can keep their address recurrences when the main
         // loop index has no consumers past its exit.
@@ -26861,6 +27052,10 @@ void unroll_loops(ManagedFunction& function,
             return unroll_load(kind) || kind == ValueKind::PointerStore;
         });
         const auto accept_remainder = [&](unsigned selected_factor) {
+            if (has_no_unroll_remainder(function.values[pattern->bound.value], selected_factor)) {
+                fold_exits = true;
+                return;
+            }
             if (options.peel_loops && reuse_limit && selected_factor == 2 &&
                 function.blocks[pattern->exit.value].predecessors.size() == 1 &&
                 function.values[function.blocks[pattern->loop.header.value]
@@ -26888,7 +27083,7 @@ void unroll_loops(ManagedFunction& function,
         // Cost the actual clones, including hoisted invariants and the
         // rounded bound, before accepting the larger live ranges.
         for (; factor >= 2; factor /= 2) {
-            if (!price.pays(factor, guard_group(factor))) continue;
+            if (!pays(factor)) continue;
             auto candidate = function;
             const BlockId header{
                 static_cast<std::uint32_t>(function.blocks.size())};
@@ -26906,6 +27101,7 @@ void unroll_loops(ManagedFunction& function,
         }
     }
     peel_single_iteration_remainders(function, hir_module, remainders);
+    if (fold_exits) (void)fold_constant_branches(function);
 }
 
 bool iteration_integer(const hir::Module& hir_module, hir::TypeId type) {

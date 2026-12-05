@@ -623,115 +623,126 @@ bool factor_zero_extended_bitwise_chains_impl(
     return true;
 }
 
+std::optional<RotateMatch> match_rotate_impl(const ManagedFunction& function,
+                                            const hir::Module& hir_module,
+                                            const UseLists& uses, BlockId block,
+                                            ValueId id) {
+    const auto& combine = function.values[id.value];
+    if (combine.kind != ValueKind::Binary ||
+        combine.binary != BinaryOperation::BitOr ||
+        combine.operands.size() != 2) {
+        return std::nullopt;
+    }
+
+    const auto first_id = combine.operands[0];
+    const auto second_id = combine.operands[1];
+    if (first_id.value >= function.values.size() ||
+        second_id.value >= function.values.size()) {
+        return std::nullopt;
+    }
+    const auto first_block = uses.definition_block(first_id);
+    const auto second_block = uses.definition_block(second_id);
+    if (first_block != block || second_block != block ||
+        uses.uses(first_id).size() != 1 ||
+        uses.uses(second_id).size() != 1) {
+        return std::nullopt;
+    }
+    const auto& first = function.values[first_id.value];
+    const auto& second = function.values[second_id.value];
+    if (first.kind != ValueKind::Binary ||
+        second.kind != ValueKind::Binary ||
+        first.operands.size() != 2 || second.operands.size() != 2 ||
+        first.operands[0] != second.operands[0] ||
+        first.type != second.type || first.type != combine.type ||
+        scalar_integer_bits(hir_module, first.type) == 0) {
+        return std::nullopt;
+    }
+
+    const ManagedValue* direct_shift{};
+    const ManagedValue* complement_shift{};
+    BinaryOperation rotate{};
+    if (first.binary == BinaryOperation::ShiftLeft &&
+        second.binary == BinaryOperation::ShiftRightLogical) {
+        direct_shift = &first;
+        complement_shift = &second;
+        rotate = BinaryOperation::RotateLeft;
+    } else if (first.binary == BinaryOperation::ShiftRightLogical &&
+               second.binary == BinaryOperation::ShiftLeft) {
+        direct_shift = &first;
+        complement_shift = &second;
+        rotate = BinaryOperation::RotateRight;
+    } else {
+        return std::nullopt;
+    }
+
+    // Keep the initial canonical form within the scalar modes every
+    // current target can either select directly or cheaply legalize.
+    // Wider and vector funnel shifts can be admitted once Machine IR
+    // supports multi-instruction legalization before selection.
+    const auto bits =
+        scalar_integer_bits(hir_module, direct_shift->type);
+    if (bits < 32 || bits > 64)
+        return std::nullopt;
+
+    const auto direct_amount = direct_shift->operands[1];
+    const auto complement_amount = complement_shift->operands[1];
+    const auto constant_amount =
+        [&](ValueId amount) -> std::optional<std::uint64_t> {
+        if (amount.value >= function.values.size()) {
+            return std::nullopt;
+        }
+        const auto& value = function.values[amount.value];
+        if (value.kind != ValueKind::ConstantInteger ||
+            value.integer_high != 0) {
+            return std::nullopt;
+        }
+        return value.integer;
+    };
+    const auto direct_constant = constant_amount(direct_amount);
+    const auto complement_constant = constant_amount(complement_amount);
+    const bool constant_complement =
+        direct_constant && complement_constant &&
+        *direct_constant < bits && *complement_constant <= bits &&
+        *direct_constant + *complement_constant == bits;
+
+    bool variable_complement = false;
+    if (!constant_complement &&
+        complement_amount.value < function.values.size()) {
+        const auto& subtract = function.values[complement_amount.value];
+        const auto subtract_block =
+            uses.definition_block(complement_amount);
+        variable_complement =
+            subtract_block == block &&
+            subtract.kind == ValueKind::Binary &&
+            subtract.binary == BinaryOperation::Subtract &&
+            subtract.operands.size() == 2 &&
+            subtract.operands[1] == direct_amount &&
+            uses.uses(complement_amount).size() == 1;
+        if (variable_complement) {
+            const auto width = constant_amount(subtract.operands[0]);
+            variable_complement = width && *width == bits;
+        }
+    }
+    if (!constant_complement && !variable_complement)
+        return std::nullopt;
+
+    return RotateMatch{rotate, direct_shift->operands[0], direct_amount,
+                       {first_id, second_id}, variable_complement
+                           ? std::optional(complement_amount) : std::nullopt};
+}
+
 bool canonicalize_bitwise_operations_impl(ManagedFunction& function,
                                           const hir::Module& hir_module) {
     const UseLists uses(function);
     bool changed = false;
     for (const auto& block : function.blocks) {
         for (const auto id : block.values) {
-            auto& combine = function.values[id.value];
-            if (combine.kind != ValueKind::Binary ||
-                combine.binary != BinaryOperation::BitOr ||
-                combine.operands.size() != 2) {
-                continue;
+            if (const auto rotate = match_rotate_impl(function, hir_module, uses, block.id, id)) {
+                auto& combine = function.values[id.value];
+                combine.binary = rotate->operation;
+                combine.operands = {rotate->input, rotate->amount};
+                changed = true;
             }
-
-            const auto first_id = combine.operands[0];
-            const auto second_id = combine.operands[1];
-            if (first_id.value >= function.values.size() ||
-                second_id.value >= function.values.size()) {
-                continue;
-            }
-            const auto first_block = uses.definition_block(first_id);
-            const auto second_block = uses.definition_block(second_id);
-            if (first_block != block.id || second_block != block.id ||
-                uses.uses(first_id).size() != 1 ||
-                uses.uses(second_id).size() != 1) {
-                continue;
-            }
-            const auto& first = function.values[first_id.value];
-            const auto& second = function.values[second_id.value];
-            if (first.kind != ValueKind::Binary ||
-                second.kind != ValueKind::Binary ||
-                first.operands.size() != 2 || second.operands.size() != 2 ||
-                first.operands[0] != second.operands[0] ||
-                first.type != second.type || first.type != combine.type ||
-                scalar_integer_bits(hir_module, first.type) == 0) {
-                continue;
-            }
-
-            const ManagedValue* direct_shift{};
-            const ManagedValue* complement_shift{};
-            BinaryOperation rotate{};
-            if (first.binary == BinaryOperation::ShiftLeft &&
-                second.binary == BinaryOperation::ShiftRightLogical) {
-                direct_shift = &first;
-                complement_shift = &second;
-                rotate = BinaryOperation::RotateLeft;
-            } else if (first.binary == BinaryOperation::ShiftRightLogical &&
-                       second.binary == BinaryOperation::ShiftLeft) {
-                direct_shift = &first;
-                complement_shift = &second;
-                rotate = BinaryOperation::RotateRight;
-            } else {
-                continue;
-            }
-
-            // Keep the initial canonical form within the scalar modes every
-            // current target can either select directly or cheaply legalize.
-            // Wider and vector funnel shifts can be admitted once Machine IR
-            // supports multi-instruction legalization before selection.
-            const auto bits =
-                scalar_integer_bits(hir_module, direct_shift->type);
-            if (bits < 32 || bits > 64)
-                continue;
-
-            const auto direct_amount = direct_shift->operands[1];
-            const auto complement_amount = complement_shift->operands[1];
-            const auto constant_amount =
-                [&](ValueId amount) -> std::optional<std::uint64_t> {
-                if (amount.value >= function.values.size()) {
-                    return std::nullopt;
-                }
-                const auto& value = function.values[amount.value];
-                if (value.kind != ValueKind::ConstantInteger ||
-                    value.integer_high != 0) {
-                    return std::nullopt;
-                }
-                return value.integer;
-            };
-            const auto direct_constant = constant_amount(direct_amount);
-            const auto complement_constant = constant_amount(complement_amount);
-            const bool constant_complement =
-                direct_constant && complement_constant &&
-                *direct_constant < bits && *complement_constant <= bits &&
-                *direct_constant + *complement_constant == bits;
-
-            bool variable_complement = false;
-            if (!constant_complement &&
-                complement_amount.value < function.values.size()) {
-                const auto& subtract = function.values[complement_amount.value];
-                const auto subtract_block =
-                    uses.definition_block(complement_amount);
-                variable_complement =
-                    subtract_block == block.id &&
-                    subtract.kind == ValueKind::Binary &&
-                    subtract.binary == BinaryOperation::Subtract &&
-                    subtract.operands.size() == 2 &&
-                    subtract.operands[1] == direct_amount &&
-                    uses.uses(complement_amount).size() == 1;
-                if (variable_complement) {
-                    const auto width = constant_amount(subtract.operands[0]);
-                    variable_complement = width && *width == bits;
-                }
-            }
-            if (!constant_complement && !variable_complement)
-                continue;
-
-            combine.binary = rotate;
-            combine.operands = {direct_shift->operands[0],
-                                direct_shift->operands[1]};
-            changed = true;
         }
     }
     return changed;
@@ -2083,6 +2094,13 @@ unsigned known_leading_zeros(const ManagedFunction& function,
                              const hir::Module& hir_module, ValueId value) {
     std::unordered_set<std::uint32_t> phis;
     return known_leading_zeros(function, hir_module, value, phis);
+}
+
+std::optional<RotateMatch> match_rotate(const ManagedFunction& function,
+                                       const hir::Module& module,
+                                       const UseLists& uses, BlockId block,
+                                       ValueId id) {
+    return match_rotate_impl(function, module, uses, block, id);
 }
 
 bool canonicalize_bitwise_operations(ManagedFunction& function,
