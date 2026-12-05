@@ -13,6 +13,7 @@
 // -fno-eval-calls, so that the calls run.
 
 #include "span_limit.x"
+#include "load_pre_edges.x"
 
 struct shape { i32 count; u32 *flags; };
 struct entry { i32 index; u32 flags; };
@@ -315,6 +316,7 @@ global u32 test_entry() {
     if ($::runtime(two_writers(0u32, writer_values)) != 73748685u32 || halving != 2u32)
         return 22u32;
     if (!coupon_cases()) return 23u32;
+    if (!edge_scan::cases()) return 24u32;
     return 0u32;
 }
 
