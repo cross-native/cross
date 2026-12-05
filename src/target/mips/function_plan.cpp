@@ -402,6 +402,7 @@ std::optional<FunctionPlanner::LoopReadCost> FunctionPlanner::loop_load_pre_cost
         return cost.latency - std::min(cost.latency, cost.issue);
     };
     unsigned work = 0;
+    bool unresolved = false;
     std::vector<unsigned> path;
     std::vector<bool> active(words.size());
     const auto walk = [&](auto&& self, std::size_t pc, unsigned cycles,
@@ -415,9 +416,13 @@ std::optional<FunctionPlanner::LoopReadCost> FunctionPlanner::loop_load_pre_cost
             }
             return;
         }
-        if (pc >= words.size() || active[pc] || work >= 4096) return;
+        if (pc >= words.size() || work >= 4096 || unresolved) return;
         const auto& w = *words[pc];
         if (w.block.value >= region.size() || region[w.block.value] < 2) return;
+        if (active[pc]) {
+            unresolved = true;
+            return;
+        }
         ++work;
         const bool record = region[w.block.value] == 3 && (path.empty() || path.back() != w.block.value);
         if (record) path.push_back(w.block.value);
@@ -430,15 +435,20 @@ std::optional<FunctionPlanner::LoopReadCost> FunctionPlanner::loop_load_pre_cost
             const auto& slot = *words[pc + 1];
             cycles += issue(slot);
             const auto to = w.targets.size() == 1 ? labels.find(w.targets.front()) : labels.end();
-            if (to != labels.end()) self(self, to->second, cycles + wait(&w, slot), &slot);
+            if (to == labels.end()) unresolved = true;
+            else self(self, to->second, cycles + wait(&w, slot), &slot);
             if (w.flow != WordFlow::Jump)
                 self(self, pc + 2, cycles, w.flow == WordFlow::Annulled ? nullptr : &slot);
+        } else {
+            // A helper call or an unsupported transfer cannot certify the
+            // remaining clean route, even if another arm reaches the header.
+            unresolved = true;
         }
         active[pc] = false;
         if (record) path.pop_back();
     };
     walk(walk, entry, 0, nullptr);
-    if (work >= 4096 || result.paths.empty()) return {};
+    if (unresolved || work >= 4096 || result.paths.empty()) return {};
     double cycles = 0;
     for (std::size_t i = 0; i < words.size(); ++i) {
         const auto& word = *words[i];
