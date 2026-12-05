@@ -11,6 +11,10 @@
 
 namespace cross {
 struct CompilerOptions;
+namespace native {
+struct RegisterFile;
+struct CallPreservation;
+}
 }
 
 namespace cross::aarch64 {
@@ -22,13 +26,12 @@ bool pack_floating_lanes(machine::Function& function, bool strict, unsigned colo
 
 // The Machine IR passes between selection and register allocation: copy
 // propagation, redundant expressions and loads, dead definitions, jump
-// tables, and loop constants, for which `colors` gives the allocatable
-// general and floating registers.
+// tables, and loop constants, using the allocatable register file.
 using ResultWidth = std::function<unsigned(hir::FunctionId)>;
 
 unsigned optimize_selected(machine::Function& function, const hir::Module& module,
                            const Subtarget& subtarget, const CompilerOptions& options,
-                           std::pair<unsigned, unsigned> colors,
+                           const native::RegisterFile& file, const native::CallPreservation& own,
                            const native::MachinePassObserver& observer, const ResultWidth& callee_width);
 
 // Control flow after PHI copies: blocks that only jump are bypassed, the

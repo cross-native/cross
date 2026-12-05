@@ -6,6 +6,7 @@
 #include "target/aarch64/abi.hpp"
 #include "target/subtarget.hpp"
 
+#include <algorithm>
 #include <array>
 #include <charconv>
 
@@ -172,6 +173,20 @@ std::string_view branch_mnemonic(Condition condition) {
         "b.eq", "b.ne", "b.cs", "b.cc", "b.mi", "b.pl", "b.vs",
         "b.vc", "b.hi", "b.ls", "b.ge", "b.lt", "b.gt", "b.le"};
     return mnemonics[static_cast<std::size_t>(condition)];
+}
+
+unsigned constant_instructions(std::uint64_t value, unsigned bits) {
+    if (bits == 32) value &= 0xffffffffU;
+    const unsigned pieces = bits / 16U;
+    unsigned zeros = 0;
+    unsigned ones = 0;
+    for (unsigned piece = 0; piece < pieces; ++piece) {
+        const auto chunk = (value >> (16U * piece)) & 0xffffU;
+        zeros += chunk == 0;
+        ones += chunk == 0xffffU;
+    }
+    if (zeros < pieces - 1U && ones < pieces - 1U && logical_immediate(value, bits)) return 1;
+    return std::max(1U, pieces - std::max(zeros, ones));
 }
 
 bool logical_immediate(std::uint64_t value, unsigned bits) {

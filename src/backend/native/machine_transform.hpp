@@ -217,6 +217,9 @@ struct LoopConstantPolicy {
     std::vector<unsigned> capacity;
     std::vector<unsigned> colors;
     std::vector<std::uint64_t> frequencies;
+    // Volatile colors available throughout a loop with narrowed calls.
+    std::function<std::vector<unsigned>(std::span<const std::uint32_t>)> spare_volatile_colors{};
+    MachineInstructionPredicate costly_constant{};
 };
 
 // Moves constant materializations out of natural loops to the end of the
@@ -229,7 +232,9 @@ struct LoopConstantPolicy {
 // reads leaves into the call-preserved colors that the function's busiest
 // call needs and the loop's calls leave free, or, given block frequencies,
 // into any color when its formations in the loop run more often than the
-// preheader and twice the loop's calls. Inner loops come first, so a
+// preheader and twice the loop's calls. A target may also budget expensive
+// constants in volatile colors that every loop call leaves intact.
+// Inner loops come first, so a
 // constant leaves as many loops of a nest as the budget allows; equal
 // constants hoisted into one block are merged.
 [[nodiscard]] bool hoist_loop_constants(machine::Function& function,

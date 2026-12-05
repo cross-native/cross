@@ -88,6 +88,8 @@ enum class Condition : std::uint8_t { Eq, Ne, Hs, Lo, Mi, Pl, Vs, Vc, Hi, Ls, Ge
 
 // Whether `value` of `bits` (32 or 64) is a logical immediate.
 [[nodiscard]] bool logical_immediate(std::uint64_t value, unsigned bits);
+// One logical immediate or one wide move for each non-fill halfword.
+[[nodiscard]] unsigned constant_instructions(std::uint64_t value, unsigned bits);
 // An add or subtract immediate holds 12 bits, optionally shifted by 12.
 inline constexpr std::uint32_t max_arithmetic_immediate = 0xfff000U;
 

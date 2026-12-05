@@ -519,13 +519,9 @@ private:
             }
             auto file = allocation_register_file(subtarget, options, *abi);
             constrain_naked_registers(file, entity);
-            const auto colors = [&](std::size_t index) {
-                return static_cast<unsigned>(std::count_if(
-                    file.classes[index].order.begin(), file.classes[index].order.end(),
-                    [&](const auto& candidate) { return !file.reserved.contains(candidate.first); }));
-            };
+            const auto own = function_preservation(file, subtarget, options, hir_module, entity);
             const auto result_width = optimize_selected(function.function, hir_module, subtarget, options,
-                {colors(0), colors(1)}, local_printer, [&](hir::FunctionId callee) {
+                file, own, local_printer, [&](hir::FunctionId callee) {
                     const auto* fact = callee_summary(callee);
                     return fact ? fact->result_width : 64U;
                 });
@@ -678,7 +674,6 @@ private:
             policy.save_cost = [](const native::DenseSet& saved, std::uint16_t unit) {
                 return (unit > 0 && saved.contains(unit - 1U)) || saved.contains(unit + 1U) ? 0U : 1U;
             };
-            const auto own = function_preservation(file, subtarget, options, hir_module, entity);
             // Lay out the actual spills and saves before excluding IP0.
             // Only unencodable body accesses need the second allocation.
             std::optional<SelectedFunction> original;

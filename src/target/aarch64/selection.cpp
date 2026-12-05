@@ -50,23 +50,6 @@ constexpr std::uint64_t low_mask(unsigned bits) {
     return bits >= 64 ? ~std::uint64_t{0} : (std::uint64_t{1} << bits) - 1U;
 }
 
-// The instructions that materialize `value` of `bits` (32 or 64): one orr
-// of a logical immediate, or a movz or movn and a movk for each other
-// 16-bit piece that differs from its fill.
-unsigned constant_instructions(std::uint64_t value, unsigned bits) {
-    value &= low_mask(bits);
-    const unsigned pieces = bits / 16U;
-    unsigned zeros = 0;
-    unsigned ones = 0;
-    for (unsigned piece = 0; piece < pieces; ++piece) {
-        const auto chunk = (value >> (16U * piece)) & 0xffffU;
-        zeros += chunk == 0;
-        ones += chunk == 0xffffU;
-    }
-    if (zeros < pieces - 1U && ones < pieces - 1U && logical_immediate(value, bits)) return 1;
-    return std::max(1U, pieces - std::max(zeros, ones));
-}
-
 constexpr std::uint64_t sign_extended(std::uint64_t value, unsigned bits) {
     if (bits >= 64) return value;
     const auto sign = std::uint64_t{1} << (bits - 1);

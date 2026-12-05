@@ -17,6 +17,17 @@ foreach(required CC AS SOURCE OUTPUT)
 endforeach()
 file(MAKE_DIRECTORY "${OUTPUT}")
 
+function(check_hash text hoisted level)
+    string(REGEX MATCH "\n[_a-z0-9]+_run_hash:[^;]*[.]size [^\n]*_run_hash" body "${text}")
+    string(FIND "${body}" "#0xa5c1, lsl #16" materialize)
+    string(FIND "${body}" "\tbl " call)
+    if(materialize LESS 0 OR call LESS 0 OR
+       (hoisted AND materialize GREATER call) OR
+       (NOT hoisted AND materialize LESS call))
+        message(FATAL_ERROR "${level}: unexpected placement of the multiplication constant\n${body}")
+    endif()
+endfunction()
+
 foreach(level O2 O3 Os)
     execute_process(COMMAND "${CC}" -target aarch64-none-elf -${level} -S "${SOURCE}" -o "${OUTPUT}/${level}.s"
                     RESULT_VARIABLE status OUTPUT_VARIABLE out ERROR_VARIABLE err)
@@ -24,6 +35,11 @@ foreach(level O2 O3 Os)
         message(FATAL_ERROR "${level}: cc failed\n${out}${err}")
     endif()
     file(READ "${OUTPUT}/${level}.s" text)
+    if(level STREQUAL "Os")
+        check_hash("${text}" FALSE "${level}")
+    else()
+        check_hash("${text}" TRUE "${level}")
+    endif()
     string(REGEX MATCH "\n[_a-z0-9]*_run:\n" label "${text}")
     string(FIND "${text}" "${label}" begin)
     string(SUBSTRING "${text}" ${begin} -1 text)
@@ -67,6 +83,7 @@ execute_process(COMMAND "${CC}" -target aarch64-none-elf -O2 -fno-ipa-ra
                         -fcheck-machine-writes -S "${SOURCE}" -o "${OUTPUT}/pressure.s"
                 COMMAND_ERROR_IS_FATAL ANY)
 file(READ "${OUTPUT}/pressure.s" pressure)
+check_hash("${pressure}" FALSE "O2 -fno-ipa-ra")
 string(REGEX MATCH "\n[_a-z0-9]*_run:\n" label "${pressure}")
 string(FIND "${pressure}" "${label}" begin)
 string(SUBSTRING "${pressure}" ${begin} -1 rest)

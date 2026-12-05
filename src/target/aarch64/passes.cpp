@@ -5,6 +5,7 @@
 #include "backend/native/machine_liveness.hpp"
 #include "backend/native/machine_pass.hpp"
 #include "backend/native/machine_transform.hpp"
+#include "backend/native/register_file.hpp"
 #include "common/control_flow.hpp"
 #include "common/options.hpp"
 #include "target/subtarget.hpp"
@@ -1100,7 +1101,9 @@ bool fold_boolean_selects(machine::Function& function) {
     return changed;
 }
 
-bool hoist_constants(machine::Function& function, std::pair<unsigned, unsigned> colors) {
+bool hoist_constants(machine::Function& function, const CompilerOptions& options,
+                     std::pair<unsigned, unsigned> colors, const native::RegisterFile& file,
+                     const native::CallPreservation& own) {
     native::LoopConstantPolicy policy;
     policy.is_constant = [](const Instruction& instruction) {
         switch (decode_opcode(instruction.opcode)) {
@@ -1131,6 +1134,32 @@ bool hoist_constants(machine::Function& function, std::pair<unsigned, unsigned> 
     policy.capacity = {colors.first > 3U ? colors.first - 3U : 0U,
                        colors.second > 2U ? colors.second - 2U : 0U};
     policy.colors = {colors.first, colors.second};
+    if (options.optimize_for == OptimizationGoal::Speed && options.ipa_ra) {
+        policy.spare_volatile_colors = [&](std::span<const std::uint32_t> members) {
+            native::DenseSet available(file.units.size());
+            for (const auto candidate : file.classes[0].order)
+                if (file.available(candidate) && !own.preserved_bits[candidate.first])
+                    available.insert(candidate.first);
+            const auto remove = [&](const auto& registers) {
+                for (const auto reg : registers)
+                    if (reg.kind == machine::RegisterKind::Physical && available.contains(reg.id))
+                        available.erase(reg.id);
+            };
+            for (const auto block : members) {
+                for (const auto& instruction : function.blocks[block].instructions) {
+                    remove(instruction.defs);
+                    remove(instruction.uses);
+                    remove(instruction.clobbers);
+                }
+            }
+            return std::vector<unsigned>{static_cast<unsigned>(available.count())};
+        };
+        policy.costly_constant = [](const Instruction& instruction) {
+            return instruction.opcode == Opcode::MovImmediate &&
+                constant_instructions(std::get<machine::ImmediateOperand>(instruction.operands.front()).value,
+                                      instruction.defs.front().mode.bits > 32 ? 64U : 32U) > 1;
+        };
+    }
     return native::hoist_loop_constants(function, policy);
 }
 
@@ -2224,8 +2253,13 @@ std::span<const native::MachinePassInfo> selected_passes() { return pass_infos; 
 
 unsigned optimize_selected(machine::Function& function, const hir::Module& module,
                        const Subtarget& subtarget, const CompilerOptions& options,
-                       std::pair<unsigned, unsigned> colors,
+                       const native::RegisterFile& file, const native::CallPreservation& own,
                        const native::MachinePassObserver& observer, const ResultWidth& callee_width) {
+    const auto count_colors = [&](std::size_t index) {
+        return static_cast<unsigned>(std::ranges::count_if(file.classes[index].order,
+            [&](const auto& candidate) { return !file.reserved.contains(candidate.first); }));
+    };
+    const std::pair colors{count_colors(0), count_colors(1)};
     unsigned result_width = 64;
     native::MachineFunctionPassManager passes;
     passes.add(pass_infos[0], [&](machine::Function& target) {
@@ -2284,7 +2318,7 @@ unsigned optimize_selected(machine::Function& function, const hir::Module& modul
     });
     passes.add(pass_infos[7], [&](machine::Function& target) {
         if (!options.move_loop_invariants || !options.register_allocation) return false;
-        const bool hoisted = hoist_constants(target, colors);
+        const bool hoisted = hoist_constants(target, options, colors, file, own);
         return (options.machine_combine && fold_boolean_selects(target)) || hoisted;
     });
     passes.add(pass_infos[8], [&](machine::Function& target) {

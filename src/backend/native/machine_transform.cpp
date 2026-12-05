@@ -1757,6 +1757,7 @@ bool hoist_loop_constants(machine::Function& function,
         // as the values live across its busiest call; those that the
         // loop's calls leave free cost nothing more.
         std::vector<unsigned> preserved_free(limit.size());
+        std::vector<unsigned> volatile_free;
         if (calls) {
             std::vector<unsigned> busiest(limit.size());
             std::vector<unsigned> busiest_in_loop(limit.size());
@@ -1772,6 +1773,11 @@ bool hoist_loop_constants(machine::Function& function,
             }
             for (std::size_t bank = 0; bank < limit.size(); ++bank) {
                 preserved_free[bank] = busiest[bank] - busiest_in_loop[bank];
+            }
+            if (policy.spare_volatile_colors && policy.costly_constant) {
+                volatile_free = policy.spare_volatile_colors(members);
+                for (std::size_t bank = 0; bank < volatile_free.size(); ++bank)
+                    volatile_free[bank] -= std::min(volatile_free[bank], busiest_in_loop[bank]);
             }
         }
         // Given block frequencies, a constant may also cross the loop's
@@ -1856,9 +1862,11 @@ bool hoist_loop_constants(machine::Function& function,
                 const auto bank = *policy.bank(instruction->defs.front());
                 const auto id = instruction->defs.front().id;
                 const bool preserved = calls && preserved_free[bank] != 0;
+                const bool use_volatile = bank < volatile_free.size() && volatile_free[bank] != 0 &&
+                    policy.costly_constant(*instruction);
                 bool fits = !calls ||
                     (operation_use[instruction->defs.front().id] &&
-                     (preserved || formed_often(*instruction)));
+                     (preserved || use_volatile || formed_often(*instruction)));
                 for (std::size_t index = 0; index < region.size() && fits;
                      ++index) {
                     const auto point = region[index];
@@ -1873,6 +1881,7 @@ bool hoist_loop_constants(machine::Function& function,
                     if (!region[index]->constants.contains(id)) ++added[index][bank];
                 }
                 if (preserved) --preserved_free[bank];
+                if (bank < volatile_free.size() && volatile_free[bank]) --volatile_free[bank];
                 note_edit(block, *instruction);
                 hoisted.push_back(std::move(*instruction));
                 instruction = instructions.erase(instruction);

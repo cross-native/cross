@@ -102,6 +102,15 @@ static struct cell cells[16];
     return hash ^ (count << 24) ^ total ^ s0 ^ s1 ^ s2 ^ s3 ^ s4 ^ s5 ^ s6;
 }
 
+// The private call leaves enough volatile colors to keep this two-word
+// multiplication constant live around the loop.
+[[noinline, runtime_only]] static u32 run_hash(in u32 trips, in u32 hash) {
+    for (u32 i = 0u32; i < trips; ++i) {
+        hash = step(hash + i) * 0xa5c19b73u32;
+    }
+    return hash;
+}
+
 global u32 test_main() {
     const u32 z = zero;
     // Computed independently of Cross.
@@ -109,5 +118,8 @@ global u32 test_main() {
     if (run(1u32 + z, 7u32) != 0xb2cda204u32) return 2u32;
     if (run(0u32 + z, 0u32) != 0xaa7ef047u32) return 3u32;
     if (run(19u32 + z, 295u32) != 0x8934911cu32) return 4u32;
+    if (run_hash(z, 0xfeed1234u32) != 0xfeed1234u32) return 5u32;
+    if (run_hash(z + 1u32, 0xfeed1234u32) != 0x88eb9787u32) return 6u32;
+    if (run_hash(z + 13u32, 0xfeed1234u32) != 0x66d5b709u32) return 7u32;
     return 0u32;
 }
