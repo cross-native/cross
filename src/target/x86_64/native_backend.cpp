@@ -4589,6 +4589,9 @@ private:
                        left != x0 && left != x1 && right != x0 && right != x1) {
                 // Finish both cross-products before defining a destination
                 // that can coalesce with either input.
+                auto first = left;
+                auto second = right;
+                bool both_cross_terms = true;
                 const bool high_in_register = cached_high && resident(value_.uses[2], width);
                 const bool high_in_pool = options_.fold_memory_operands &&
                     options_.optimize_for == OptimizationGoal::Speed &&
@@ -4610,18 +4613,24 @@ private:
                         literal.trailing_words.assign(width / 64U - 2U, half);
                         form(Op::SimdVpmuludq, {literal, r(source)}, r(x1));
                     }
-                    if (half) add(x0, x1, x0);
-                    up(x0);
-                    product(source, low, destination);
+                    first = source;
+                    second = low;
+                    both_cross_terms = half != 0;
                 } else {
                     high(left, x0);
                     product(x0, right, x0);
                     high(right, x1);
                     product(x1, left, x1);
-                    add(x0, x1, x0);
-                    up(x0);
-                    product(left, right, destination);
                 }
+                // Both source halves have been read. Issue the independent
+                // low product alongside the cross-term add and shift.
+                const bool early = options_.optimize_for == OptimizationGoal::Speed &&
+                    options_.schedule_insns2 && subtarget_.issue_width() > 1 &&
+                    destination != x0 && destination != x1;
+                if (early) product(first, second, destination);
+                if (both_cross_terms) add(x0, x1, x0);
+                up(x0);
+                if (!early) product(first, second, destination);
                 add(destination, x0, destination);
             } else {
                 vector_move(r(left), r(x0));
@@ -9743,8 +9752,68 @@ private:
         return words;
     }
 
+    // Integer lane insertion uses a frame home. When every inserted lane is
+    // the splatted base plus a constant, a packed add applies all offsets.
+    std::optional<machine::Instruction> select_lane_offsets(
+        const mir::ManagedValue& value, std::vector<machine::Instruction>& before) {
+        using mir::ValueKind;
+        const auto& type = hir_.type(value.type);
+        const auto width = type_bits(hir_, value.type);
+        const auto bits = type_bits(hir_, *type.element);
+        if (!options_.vector_combine || options_.optimize_for != OptimizationGoal::Speed ||
+            options_.code_model == CodeModel::Medium || options_.code_model == CodeModel::Large ||
+            vector_is_floating(hir_, value.type) || type.scalable ||
+            (bits != 8 && bits != 16 && bits != 32 && bits != 64) ||
+            (width != 128 && width != 256 && width != 512) ||
+            !packed_integer_operation(subtarget_, CostedVectorOperation::Add, bits, width, false))
+            return std::nullopt;
+
+        const machine::IntegerMode mode{static_cast<std::uint16_t>(bits)};
+        std::vector<machine::Operand> offsets(type.lanes, immediate_operand(0, 0, mode));
+        std::uint64_t filled = 0;
+        std::optional<mir::ValueId> base;
+        const auto* node = &value;
+        while (node->kind == ValueKind::InsertElement) {
+            const auto& index = source_->values[node->operands[1].value];
+            const auto& sum = source_->values[node->operands[2].value];
+            if (index.kind != ValueKind::ConstantInteger || index.integer_high ||
+                index.integer >= type.lanes || sum.kind != ValueKind::Binary ||
+                sum.binary != mir::BinaryOperation::Add) return std::nullopt;
+            const auto bit = std::uint64_t{1} << index.integer;
+            if (filled & bit) return std::nullopt;
+            filled |= bit;
+            auto scalar = sum.operands[0];
+            auto offset = sum.operands[1];
+            if (source_->values[scalar.value].kind == ValueKind::ConstantInteger)
+                std::swap(scalar, offset);
+            const auto& constant = source_->values[offset.value];
+            if (constant.kind != ValueKind::ConstantInteger || (base && *base != scalar))
+                return std::nullopt;
+            base = scalar;
+            offsets[index.integer] = immediate_operand(constant.integer, 0, mode);
+            node = &source_->values[node->operands.front().value];
+        }
+        if (node->kind != ValueKind::Splat || node->operands.front() != *base)
+            return std::nullopt;
+        const auto splat = reg(node->id);
+        const auto delta = scalar_temporary(splat.mode, value.location, machine::VirtualRegisterClass::Vector);
+        const auto shape = vector_metadata(value.type);
+        auto literal = target_instruction(Opcode::Vconstant, value.location);
+        literal.defs = {delta};
+        literal.operands = std::move(offsets);
+        literal.operands.push_back(shape);
+        before.push_back(std::move(literal));
+
+        auto add = target_instruction(Opcode::Vadd, value.location);
+        add.uses = {splat, delta};
+        add.defs = {reg(value.id)};
+        add.operands = {register_operand(splat), register_operand(delta), shape};
+        return add;
+    }
+
     machine::Instruction lower_value(const mir::ManagedValue& value,
-                                     std::optional<mir::FrameSlotAccess> frame) {
+                                     std::optional<mir::FrameSlotAccess> frame,
+                                     std::vector<machine::Instruction>& before) {
         using mir::ValueKind;
         if (software_float_returns_.contains(value.id.value)) {
             if (const auto words = select_composed_words(value, reg(value.id))) return *words;
@@ -10773,6 +10842,7 @@ private:
             return instruction;
         }
         if (value.kind == ValueKind::InsertElement) {
+            if (auto add = select_lane_offsets(value, before)) return *add;
             auto instruction = target_instruction(Opcode::Vinsert, value.location);
             const auto vector = reg(value.operands[0]);
             instruction.operands.push_back(register_operand(vector));
@@ -11294,7 +11364,7 @@ private:
                         ? source.values[managed_value.operands.back().value].type : managed_value.type;
                     if (is_vector(hir_, type)) frame.reset();
                 }
-                auto instruction = lower_value(managed_value, frame);
+                auto instruction = lower_value(managed_value, frame, target.instructions);
                 const auto environment = x87_environment_changes(instruction, subtarget_, options_);
                 if (environment.precision || environment.flush) {
                     instruction.clobbers.push_back(
