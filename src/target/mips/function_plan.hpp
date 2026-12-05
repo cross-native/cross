@@ -595,8 +595,9 @@ struct BlockPlan {
     // existing frame/home queries, but its source position emits no code.
     // The optional consumer identifies where its location change is deferred.
     std::unordered_map<std::size_t, std::optional<InstructionPosition>> moved;
-    // Explicit operations before the exit, in scheduled order.
+    // Explicit operations before the exit, or before the indicated load reader.
     std::vector<machine::Instruction> before_exit;
+    std::optional<std::size_t> advance_slot_before;
     std::optional<machine::Instruction> condition_branch;
     std::optional<ConditionalTransfer> primary;
     std::optional<ConditionalTransfer> phi_branch;
@@ -1209,6 +1210,7 @@ private:
     ExitSlot plan_exit_slot(const machine::Function& function, const BlockPlan& block,
                                 const machine::Instruction& transfer);
     bool fill_common_branch_slots(machine::Function& function, const SlotPlanning& slots);
+    void exchange_branch_slots(machine::Function& function, BlockTransfers& layout) const;
     bool fill_branch_load_gaps(machine::Function& function, const SlotPlanning& slots);
     bool fill_prologue_slot(machine::Function& function, const BlockTransfers& layout) const;
     BlockTransfers plan_function(machine::Function& function, bool speculate = true);

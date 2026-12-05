@@ -2104,6 +2104,9 @@ void FunctionPlanner::build_issued_stream(const machine::Function& function,
                 }
                 continue;
             }
+            if (planned.advance_slot_before == index) {
+                emit_delay_slot(function, planned.before_exit.front());
+            }
             plan_.pending_location = value.location;
             plan_.pending_site = value.inline_site;
             plan_.emitting_index = index;

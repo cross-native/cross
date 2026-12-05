@@ -3149,6 +3149,101 @@ void FunctionPlanner::plan_block_slots(machine::Function& function,
     }
 }
 
+// A branch around a straight-line arm executes the join on either edge.
+// Advancing its occupied slot pays for a load-use gap only if a join word
+// can replace it without taking a word from another transfer.
+void FunctionPlanner::exchange_branch_slots(machine::Function& function, BlockTransfers& layout) const {
+    if (!options_.schedule_insns2 || !options_.register_allocation || !options_.delayed_branch ||
+        options_.optimize_for != OptimizationGoal::Speed || release6(subtarget_) ||
+        !subtarget_.has_feature(Feature::LoadInterlocks) || subtarget_.has_feature(Feature::FixR5900) ||
+        pic_ != PicModel::None || plan_.live_in.empty()) return;
+    const auto integer = [&](const machine::Instruction& op) {
+        return !op.may_load && !op.may_trap && !op.frame_effect && op.clobbers.empty() &&
+            speculative_delay_instruction(function, op) && assigned_gpr(function, op.defs.front()) &&
+            std::ranges::all_of(op.uses, [&](auto reg) { return assigned_gpr(function, reg).has_value(); });
+    };
+    const auto units = [&](const auto& regs) { return register_units(subtarget_, function, regs); };
+    const auto crosses = [&](const machine::Instruction& moved, const machine::Instruction& past) {
+        const auto defs = units(past.defs) | units(past.clobbers);
+        return (units(moved.uses) & defs).none() &&
+            (units(moved.defs) & (defs | units(past.uses))).none();
+    };
+    const auto plain_entry = [&](const machine::Block& block) {
+        const auto& bound = layout.block(block.id);
+        return block.id != function.entry && function.frame.prologue_block != block.id &&
+            !labeled_block(function, block.id) && !bound.resume && !bound.phi_forward;
+    };
+    for (std::size_t b = 0; b + 2 < layout.emitted_blocks.size(); ++b) {
+        const auto id = layout.emitted_blocks[b];
+        auto& plan = layout.blocks[id.value];
+        if (!plan.slot_source || plan.branch_slot != BranchSlot::Ordinary || !plan.primary ||
+            plan.primary->likely || plan.condition_branch || plan.phi_slot || plan.resume ||
+            plan.primary->word.condition_predicate == Opcode::Machine) continue;
+        auto& code = function.blocks[id.value].instructions;
+        auto& branch = code.back();
+        const auto* old = branch.delay_slot.get();
+        if (!old || !integer(*old) || !crosses(*old, branch)) continue;
+
+        // The allocated condition can include an XOR and a comparison word.
+        auto reader = code.size() - 1;
+        auto prev = reader;
+        while (prev && reader + 3 >= code.size()) {
+            const auto& op = code[--prev];
+            if (plan.moved.contains(prev) || no_output_prefix(function, op)) continue;
+            if (op.may_load) break;
+            const auto opcode = decode_opcode(op.opcode);
+            if ((!order_test(op) && opcode != Opcode::XorWord) ||
+                !crosses(*old, op) || (units(op.defs) & units(code[reader].uses)).none()) break;
+            reader = prev;
+        }
+        const auto& load = code[prev];
+        if (prev == reader || plan.moved.contains(prev) || !load.may_load ||
+            !single_delay_slot_instruction(function, load) ||
+            !load_gap(subtarget_, load, &function) || (units(load.defs) & units(code[reader].uses)).none() ||
+            (units(load.defs) & units(old->uses)).any()) continue;
+
+        const auto& arm = function.blocks[layout.emitted_blocks[b + 1].value];
+        const auto& join = function.blocks[layout.emitted_blocks[b + 2].value];
+        const auto& arm_plan = layout.block(arm.id);
+        if (plan.taken_edge != join.id || !plain_entry(arm) || !plain_entry(join) ||
+            arm.predecessors.size() != 1 || arm.predecessors.front() != id ||
+            arm.successors.size() != 1 || arm.successors.front() != join.id || join.predecessors.size() != 2 ||
+            !arm_plan.fallthrough || arm_plan.slot_source || !plan.fallthrough || plan.edge_jump ||
+            edge_has_phi_copies(function, id, join.id) || edge_has_phi_copies(function, id, arm.id) ||
+            edge_has_phi_copies(function, arm.id, join.id)) continue;
+        auto donor = join.id;
+        if (const auto next = falls_into_successor(function, layout, donor)) {
+            const auto& target = function.blocks[next->value];
+            if (target.predecessors.size() != 1 || !plain_entry(target) || layout.block(donor).slot_source) continue;
+            donor = *next;
+        }
+        const auto& words = function.blocks[donor.value].instructions;
+        auto& donor_plan = layout.blocks[donor.value];
+        const auto first = std::ranges::find_if_not(words,
+            [&](const auto& op) { return no_output_prefix(function, op); });
+        if (first == words.end() || !integer(*first)) continue;
+        const auto index = static_cast<std::size_t>(first - words.begin());
+        if (donor_plan.moved.contains(index)) continue;
+        bool safe = true;
+        for (std::size_t i = 0; i + 1 < arm.instructions.size(); ++i) {
+            const auto& op = arm.instructions[i];
+            if (plan.slot_source->block == arm.id && plan.slot_source->index == i) continue;
+            if (!op.frame_effect && no_output_prefix(function, op)) continue;
+            if (arm_plan.moved.contains(i) || (!integer(op) && !slot_store(function, op)) || !crosses(*first, op)) {
+                safe = false;
+                break;
+            }
+        }
+        if (!safe) continue;
+        plan.advance_slot_before = reader;
+        plan.before_exit.push_back(*old);
+        branch.delay_slot = std::make_shared<const machine::Instruction>(*first);
+        donor_plan.moved.emplace(index, std::nullopt);
+        const auto origin = *plan.slot_source;
+        if (origin.block == id) plan.moved.at(origin.index) = InstructionPosition{id, reader};
+    }
+}
+
 void FunctionPlanner::schedule_bound_transfers(machine::Function& function,
                                                 const BlockTransfers& layout,
                                                const BoundScheduler& scheduler) {

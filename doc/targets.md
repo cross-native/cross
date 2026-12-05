@@ -762,6 +762,11 @@ the linker's 256 MiB region. Long-call and large-model code materializes the
 address for `jr`, and PIC code loads the local address through the GOT. Code
 that reserves the assembler temporary can use a chain of local branches.
 
+At a speed optimization level, post-allocation scheduling can move an ordinary
+slot's integer operation between a load and its reader. The slot then takes
+an independent integer instruction from the point where both paths rejoin.
+Each path executes the same number of instructions.
+
 What the CPU entry does not interlock is separated by NOPs, which useful
 work replaces where it can: the result of a load (MIPS I), of a transfer
 between the general registers and the FPU, and the condition of a floating
