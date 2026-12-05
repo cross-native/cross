@@ -26205,8 +26205,17 @@ private:
         std::uint64_t refreshes = 0;
         for (auto pred : pad.predecessors) {
             if (pred.value >= runs.size()) return {};
-            const auto p = native::edge_probability(odds, pred.value, latch.value);
-            refreshes += apply_branch_probability(runs[pred.value], p);
+            // The baseline may already have a machine PHI edge to the latch.
+            bool found = false;
+            for (const auto& [to, probability] : odds[pred.value]) {
+                const auto& next = baseline.blocks[to].successors;
+                if (to != latch.value && (to < pad.id.value || next.size() != 1 ||
+                                          next.front().value != latch.value))
+                    continue;
+                refreshes += apply_branch_probability(runs[pred.value], probability);
+                found = true;
+            }
+            if (!found) return {};
         }
         runs.resize(region.size());
         runs[pad.id.value] = refreshes;

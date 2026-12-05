@@ -336,18 +336,37 @@ bool FunctionPlanner::may_end_short_loop(const machine::Function& function) cons
 }
 
 std::optional<FunctionPlanner::LoopReadCost> FunctionPlanner::loop_load_pre_cost(
-    machine::Function function, std::span<const unsigned char> region,
-    std::span<const std::uint64_t> frequencies, unsigned header,
-    const BoundScheduler& scheduler) {
+    machine::Function function, std::span<const unsigned char> original,
+    std::span<const std::uint64_t> runs, unsigned header, const BoundScheduler& scheduler) {
     select_final_frames_and_calls(function);
     if (diagnostics_.errors() || !plan_function_code(function, scheduler)) return std::nullopt;
-    // Allocation can split a critical edge to move PHI inputs or spills.
-    // An edge outside this mapping has no common execution count. In that
-    // case retain the original loop rather than silently pricing zero copies.
-    for (const auto& block : function.blocks) {
-        if (block.id.value < region.size() && region[block.id.value] &&
-            std::ranges::any_of(block.successors, [&](auto to) { return to.value >= region.size(); }))
-            return std::nullopt;
+
+    // Final allocation can split critical edges for PHI copies and spills,
+    // and can share the tail of multiple blocks. Charge each such edge its
+    // incoming traffic from the original loop, regardless of its source line.
+    std::vector<unsigned char> region(original.begin(), original.end());
+    const auto common_runs = runs.first(original.size());
+    std::vector<std::uint64_t> frequencies(common_runs.begin(), common_runs.end());
+    region.resize(function.blocks.size());
+    frequencies.resize(function.blocks.size());
+    const auto edges = native::estimated_edge_probabilities(function);
+    for (const auto& edge : function.blocks) {
+        if (edge.id.value < original.size()) continue;
+        const auto enters = [&](auto from) {
+            return from.value < original.size() && original[from.value];
+        };
+        if (std::ranges::none_of(edge.predecessors, enters) || edge.successors.empty()) continue;
+        if (edge.successors.size() != 1 || edge.successors.front().value >= original.size()) return {};
+        const auto to = original[edge.successors.front().value];
+        if (!to) continue;
+        bool clean = to >= 2;
+        for (const auto from : edge.predecessors) {
+            if (!enters(from)) return {};
+            clean &= original[from.value] >= 2;
+            frequencies[edge.id.value] += apply_branch_probability(frequencies[from.value],
+                native::edge_probability(edges, from.value, edge.id.value));
+        }
+        region[edge.id.value] = clean ? 2 : 1;
     }
 
     std::vector<const IssuedInstruction*> words;
