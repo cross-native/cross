@@ -298,6 +298,78 @@ global u32 slots[8];
 global u16 halves[5];
 global i32 odd[8];
 
+global u32 peel_values[8];
+global u32 peel_factors[2];
+global u32 peel_other;
+static const u16 peel_salts[8] = {3u16, 2u16, 7u16, 5u16, 4u16, 6u16, 9u16, 8u16};
+
+// Each continuing copy reads one of two unmodified locations. The source
+// index also decides the salt and which copy makes the store.
+[[noinline]] global u32 repeated_extent(in u32 hash) {
+    u32 i = 0u32;
+    u32 value;
+    do {
+        value = peel_values[i];
+        hash = ((hash ^ peel_factors[i & 1u32]) * value) + (u32)peel_salts[i];
+        if (i == 0u32) peel_other = hash;
+        ++i;
+    } while (value != 0u32);
+    return hash;
+}
+
+// The first copy stores an entry which only the later copies read.
+[[noinline]] global u32 aliased_extent(in u32 hash) {
+    u32 i = 0u32;
+    u32 value;
+    do {
+        value = peel_values[i];
+        hash = ((hash ^ peel_factors[i & 1u32]) * value) + (u32)peel_salts[i];
+        if (i == 0u32) peel_factors[1] = hash;
+        ++i;
+    } while (value != 0u32);
+    return hash;
+}
+
+// The unsigned low half is a signed view, then sign-extends before the
+// integer-to-floating conversion. The high half does not affect the sum.
+[[noinline]] global f32 casting_extent(in f32 total) {
+    u32 i = 0u32;
+    u32 value;
+    do {
+        value = peel_values[i];
+        total = total + (f32)(i32)(i16)(u16)value;
+        ++i;
+    } while (value != 0u32);
+    return total;
+}
+
+static u32 check_extent_prices() {
+    for (u32 stop = 0u32; stop < opaque(8u32); ++stop) {
+        peel_factors[0] = 17u32;
+        peel_factors[1] = 41u32;
+        u32 repeated = 11u32;
+        u32 aliased = repeated;
+        u32 odd_factor = 41u32;
+        i32 total = 6;
+        for (u32 i = 0u32; i <= stop; ++i) {
+            const u32 value = i == stop ? 0u32 : 0x17248000u32 + i * 4097u32;
+            peel_values[i] = value;
+            const u32 factor = (i & 1u32) != 0u32 ? 41u32 : 17u32;
+            const u32 alias_factor = (i & 1u32) != 0u32 ? odd_factor : 17u32;
+            repeated = (repeated ^ factor) * value + (u32)peel_salts[i];
+            aliased = (aliased ^ alias_factor) * value + (u32)peel_salts[i];
+            if (i == 0u32) odd_factor = aliased;
+            if (i != stop) total += (i32)(i * 4097u32) - 32768;
+        }
+        if ($::runtime(repeated_extent(11u32)) != repeated || peel_factors[1] != 41u32)
+            return 36u32;
+        if ($::runtime(aliased_extent(11u32)) != aliased || peel_factors[1] != odd_factor)
+            return 37u32;
+        if ($::runtime(casting_extent(6.0f32)) != (f32)total) return 38u32;
+    }
+    return 0u32;
+}
+
 // Searches whose exit test reads the array they index make at most as many
 // passes as keep the access inside it: completely peeled, each pass keeps
 // its test. The word, its index, and its address leave the loop.
@@ -640,6 +712,8 @@ static u32 check_bounded() {
 }
 
 global u32 test_entry() {
+    const u32 extent = check_extent_prices();
+    if (extent != 0u32) return extent;
     if (check_bounded() != 0u32) return check_bounded();
     for (u32 i = 0u32; i < 8u32; ++i) table[i] = i * i + 1u32;
     u32 expected = 3u32;

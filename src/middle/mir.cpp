@@ -26855,13 +26855,14 @@ struct CompletePeel {
     // its own on the exit edge before the loop is peeled.
     bool dedicate_exit{};
     std::optional<std::pair<BlockId, BlockId>> early;
+    bool discounted{};
 };
 
 void peel_single_iteration_remainders(
     ManagedFunction& function, const hir::Module& hir_module,
     std::span<const CompletePeel> remainders);
 
-bool unroll_load(ValueKind kind) {
+bool ordinary_load_kind(ValueKind kind) {
     return kind == ValueKind::Load || kind == ValueKind::GlobalLoad ||
            kind == ValueKind::IndexedLoad || kind == ValueKind::PointerLoad;
 }
@@ -27140,7 +27141,7 @@ UnrollPrice price_unroll(const ManagedFunction& function, const hir::Module& mod
     };
     for (const auto id : loop.body_values) {
         const auto& v = function.values[id.value];
-        if (unroll_load(v.kind) || depends(v)) loaded.insert(id.value);
+        if (ordinary_load_kind(v.kind) || depends(v)) loaded.insert(id.value);
     }
     std::unordered_set<std::uint32_t> carried;
     for (const auto id : loop.phis) {
@@ -27157,11 +27158,11 @@ UnrollPrice price_unroll(const ManagedFunction& function, const hir::Module& mod
         const bool carried_address = std::ranges::any_of(
             v.operands, [&](ValueId operand) { return serial.contains(operand.value); });
         if (carried_address) serial.insert(id.value);
-        if (unroll_load(v.kind)) {
+        if (ordinary_load_kind(v.kind)) {
             if (!dependent) ++independent;
             if (dependent && !carried_address) ++indirect;
         }
-        if (unroll_load(v.kind) || dependent) loaded.insert(id.value);
+        if (ordinary_load_kind(v.kind) || dependent) loaded.insert(id.value);
     }
     const auto width = std::max(1U, subtarget.issue_width());
     auto [budget, fetch] = loop_instruction_budget(subtarget, options);
@@ -27248,7 +27249,7 @@ void unroll_loops(ManagedFunction& function,
         // loop index has no consumers past its exit.
         const bool reuse_limit = native_vectors && std::ranges::any_of(pattern->body_values, [&](ValueId id) {
             const auto kind = function.values[id.value].kind;
-            return unroll_load(kind) || kind == ValueKind::PointerStore;
+            return ordinary_load_kind(kind) || kind == ValueKind::PointerStore;
         });
         const auto accept_remainder = [&](unsigned selected_factor) {
             if (has_full_unroll_groups(function.values[pattern->bound.value], selected_factor)) {
@@ -27656,69 +27657,70 @@ bool decided_constant_read(const ManagedFunction& function,
     return false;
 }
 
-// The operations that one pass of a completely peeled loop keeps: those of
-// the blocks it reaches from the header without returning to it, leaving at
-// the exiting block when `leaves`. When folding follows (`folds`), a branch
-// whose condition the header recurrences decide reaches one successor, and
-// what they decide costs nothing: integer operations, addresses at indices
-// they decide, and loads through such addresses from the constant
-// `objects`, with the views and conversions of what those read. Nor does an
-// operation whose operands the loop does not change, which is the same in
-// every copy and which value numbering keeps once.
-std::size_t kept_operations(const ManagedFunction& function,
-                            const hir::Module& hir_module,
-                            const TargetInfo& target,
-                            const ConstantObjects* objects, bool folds,
-                            const CanonicalLoop& loop, BlockId exiting,
-                            bool leaves, IterationEvaluator& evaluate) {
-    const auto pointer = [&](ValueId id) {
-        return hir_module.type(function.values[id.value].type).kind ==
-               hir::Type::Kind::Pointer;
-    };
-    // Whether folding makes `id` a constant, or an address at a constant
-    // displacement, which the accesses through it absorb. A pointer view of
-    // such an address is another, and a view or an integer conversion of a
-    // constant is a constant.
-    const auto folded = [&](auto&& self, ValueId id, unsigned depth) -> bool {
-        const auto& value = function.values[id.value];
-        switch (value.kind) {
-        case ValueKind::ConstantInteger:
-        case ValueKind::ConstantFloating: return true;
-        case ValueKind::IndexedAddress:
-            return value.operands.size() == 2 &&
-                   evaluate(value.operands[1]).has_value();
-        case ValueKind::Cast: {
-            if (value.operands.size() != 1 || depth >= 64) break;
-            const auto source = value.operands[0];
-            const auto source_type = function.values[source.value].type;
-            const bool view =
-                value.cast == CastOperation::Reinterpret &&
-                (pointer(id) ? pointer(source)
-                             : !pointer(source) &&
-                                   type_bits(hir_module, value.type) ==
-                                       type_bits(hir_module, source_type));
-            const bool conversion =
-                (value.cast == CastOperation::SignExtend ||
-                 value.cast == CastOperation::ZeroExtend ||
-                 value.cast == CastOperation::Truncate) &&
-                integer_type(hir_module, value.type) &&
-                integer_type(hir_module, source_type);
-            if (view || conversion) return self(self, source, depth + 1);
-            break;
+// Extra header recurrences can decide addresses and internal branches even
+// when the loop's exit test cannot be evaluated.
+void complete_iteration_state(
+    const ManagedFunction& function, const hir::Module& module,
+    const std::vector<std::optional<BlockId>>& definitions,
+    const CanonicalLoop& loop, BlockId latch, std::vector<ValueId>& phis,
+    std::unordered_map<std::uint32_t, UInt128>& state) {
+    for (const auto id : function.blocks[loop.header.value].values) {
+        if (function.values[id.value].kind != ValueKind::Phi ||
+            state.contains(id.value)) continue;
+        if (const auto other = iteration_state(function, module, definitions, loop, latch, id)) {
+            for (const auto phi : other->first) {
+                if (state.emplace(phi.value, other->second.at(phi.value)).second)
+                    phis.push_back(phi);
+            }
         }
-        default: break;
-        }
-        return evaluate(id) ||
-               (objects && decided_constant_read(function, hir_module, target,
-                                                 *objects, evaluate, value));
-    };
-    std::unordered_set<std::uint32_t> inside;
-    for (const auto block : loop.blocks) {
-        for (const auto id : function.blocks[block].values) inside.insert(id.value);
     }
+}
+
+void advance_iteration(const ManagedFunction& function, BlockId latch,
+                       std::span<const ValueId> phis, IterationEvaluator& evaluate,
+                       std::unordered_map<std::uint32_t, UInt128>& state) {
+    std::unordered_map<std::uint32_t, UInt128> next;
+    for (const auto phi : phis) {
+        if (const auto incoming = phi_value_from(function.values[phi.value], latch)) {
+            if (const auto value = evaluate(*incoming)) next.emplace(phi.value, *value);
+        }
+    }
+    state = std::move(next);
+}
+
+// A same-width scalar view within the integer register file keeps the bits
+// in place. A view into the floating register file may still need a move.
+bool free_peel_cast(const ManagedFunction& function, const hir::Module& module,
+                    const ManagedValue& value) {
+    if (value.kind != ValueKind::Cast || value.cast != CastOperation::Reinterpret)
+        return false;
+    const auto source = function.values[value.operands[0].value].type;
+    const auto general = [&](hir::TypeId type) {
+        return pointer_type(module, type) ||
+               (integer_type(module, type) && module.type(type).builtin != BuiltinType::Bool);
+    };
+    return source == value.type ||
+           (general(source) && general(value.type) &&
+            type_bits(module, source) == type_bits(module, value.type));
+}
+
+// Price reachable operations after folding each copy. A load pays once
+// along the continuing path if an earlier copy must have read those bytes
+// and no reachable copy may write them.
+std::pair<std::size_t, std::size_t> kept_operations(
+    const ManagedFunction& function, const hir::Module& hir_module,
+    const TargetInfo& target, const ConstantObjects* objects,
+    bool folds, bool forwards, const CanonicalLoop& loop, const CompletePeel& peel,
+    const DominatorTree& dominators,
+    const std::vector<std::optional<BlockId>>& definitions) {
+    std::vector<ValueId> phis;
+    std::unordered_map<std::uint32_t, UInt128> state;
+    if (folds)
+        complete_iteration_state(function, hir_module, definitions, loop, peel.latch, phis, state);
     std::unordered_map<std::uint32_t, bool> invariants;
     const auto invariant = [&](auto&& self, ValueId id, unsigned depth) -> bool {
-        if (!inside.contains(id.value)) return true;
+        const auto block = definitions[id.value];
+        if (!block || !loop.blocks.contains(block->value)) return true;
         const auto& value = function.values[id.value];
         if (value.kind == ValueKind::Phi || is_effectful_value(value) || depth >= 64) {
             return false;
@@ -27733,55 +27735,142 @@ std::size_t kept_operations(const ManagedFunction& function,
         invariants.emplace(id.value, result);
         return result;
     };
+
+    struct RepeatedLoad {
+        MemoryAccess access;
+        std::optional<unsigned> first_carried;
+        std::size_t repeats{};
+    };
+    using Location = std::tuple<MemoryAddress::Base, std::uint32_t, std::int64_t,
+                                std::optional<std::uint32_t>, std::uint64_t, std::uint32_t>;
+    std::map<Location, std::vector<RepeatedLoad>> loads;
+    std::vector<MemoryAccess> stores;
+    std::optional<AccessAnalysis> analysis;
+    if (folds && forwards && peel.backedges) analysis.emplace(function, hir_module, target);
     std::size_t kept = 0;
-    std::vector<BlockId> pending{loop.header};
-    std::unordered_set<std::uint32_t> reached{loop.header.value};
-    while (!pending.empty()) {
-        const auto& block = function.blocks[pending.back().value];
-        pending.pop_back();
-        for (const auto id : block.values) {
-            const auto kind = function.values[id.value].kind;
-            if (kind == ValueKind::Phi || kind == ValueKind::ConstantInteger ||
-                kind == ValueKind::ConstantFloating) {
-                continue;
+    std::size_t free_casts = 0;
+    for (unsigned copy = 0; copy <= peel.backedges; ++copy) {
+        IterationEvaluator evaluate(function, hir_module, state);
+        const AccessAnalysis::IndexValue index_value = [&](ValueId id) {
+            return decided_index(function, hir_module, target, evaluate, id);
+        };
+        const auto pointer = [&](ValueId id) {
+            return hir_module.type(function.values[id.value].type).kind ==
+                   hir::Type::Kind::Pointer;
+        };
+        // Whether folding makes `id` a constant, or an address at a constant
+        // displacement, which the accesses through it absorb. A pointer view of
+        // such an address is another, and a view or an integer conversion of a
+        // constant is a constant.
+        const auto folded = [&](auto&& self, ValueId id, unsigned depth) -> bool {
+            const auto& value = function.values[id.value];
+            switch (value.kind) {
+            case ValueKind::ConstantInteger:
+            case ValueKind::ConstantFloating: return true;
+            case ValueKind::IndexedAddress:
+                return value.operands.size() == 2 &&
+                       evaluate(value.operands[1]).has_value();
+            case ValueKind::Cast: {
+                if (value.operands.size() != 1 || depth >= 64) break;
+                const auto source = value.operands[0];
+                const auto source_type = function.values[source.value].type;
+                const bool view =
+                    value.cast == CastOperation::Reinterpret &&
+                    (pointer(id) ? pointer(source)
+                                 : !pointer(source) &&
+                                       type_bits(hir_module, value.type) ==
+                                           type_bits(hir_module, source_type));
+                const bool conversion =
+                    (value.cast == CastOperation::SignExtend ||
+                     value.cast == CastOperation::ZeroExtend ||
+                     value.cast == CastOperation::Truncate) &&
+                    integer_type(hir_module, value.type) &&
+                    integer_type(hir_module, source_type);
+                if (view || conversion) return self(self, source, depth + 1);
+                break;
             }
-            if (!folds || (!folded(folded, id, 0) && !invariant(invariant, id, 0))) ++kept;
+            default: break;
+            }
+            return evaluate(id) ||
+                   (objects && decided_constant_read(function, hir_module, target,
+                                                     *objects, evaluate, value));
+        };
+
+        std::vector<BlockId> pending{loop.header};
+        std::unordered_set<std::uint32_t> reached{loop.header.value};
+        while (!pending.empty()) {
+            const auto& block = function.blocks[pending.back().value];
+            pending.pop_back();
+            const bool carried = dominators.dominates(block.id, peel.latch);
+            for (const auto id : block.values) {
+                const auto& value = function.values[id.value];
+                if (value.kind == ValueKind::Phi || value.kind == ValueKind::ConstantInteger ||
+                    value.kind == ValueKind::ConstantFloating) continue;
+                if (folds && (folded(folded, id, 0) || invariant(invariant, id, 0)))
+                    continue;
+                if (folds && free_peel_cast(function, hir_module, value)) {
+                    ++free_casts;
+                    continue;
+                }
+                ++kept;
+                if (!analysis || !is_effectful_value(value)) continue;
+                const auto access = analysis->access(value, index_value);
+                if (!access) {
+                    // Forwarding drops available loads at unmodeled effects.
+                    analysis.reset();
+                    continue;
+                }
+                if (!ordinary_load_kind(value.kind)) {
+                    stores.push_back(*access);
+                    continue;
+                }
+                const auto& at = access->address;
+                if ((at.base == MemoryAddress::Base::Value &&
+                     !invariant(invariant, ValueId{at.id}, 0)) ||
+                    (at.index && !invariant(invariant, *at.index, 0))) continue;
+                const auto index = at.index ? std::optional{at.index->value} : std::nullopt;
+                auto& reads = loads[{at.base, at.id, at.offset, index, at.scale, value.type.value}];
+                const auto found = std::ranges::find(reads, *access, &RepeatedLoad::access);
+                if (found == reads.end()) {
+                    reads.push_back({*access, carried ? std::optional{copy} : std::nullopt});
+                } else if (found->first_carried) {
+                    if (*found->first_carried < copy) ++found->repeats;
+                } else if (carried) {
+                    found->first_carried = copy;
+                }
+            }
+            if (block.id == peel.exiting && copy == peel.backedges) continue;
+            const auto& terminator = block.terminator;
+            const auto condition = folds && terminator.kind == TerminatorKind::ConditionalBranch &&
+                    terminator.value ? evaluate(*terminator.value) : std::nullopt;
+            for (std::size_t index = 0; index < terminator.successors.size(); ++index) {
+                const auto successor = terminator.successors[index];
+                if ((!condition || (index == 0) == (*condition != UInt128{})) &&
+                    successor != loop.header && loop.blocks.contains(successor.value) &&
+                    reached.insert(successor.value).second) pending.push_back(successor);
+            }
         }
-        if (block.id == exiting && leaves) continue;
-        const auto& terminator = block.terminator;
-        const auto condition =
-            folds && terminator.kind == TerminatorKind::ConditionalBranch &&
-                    terminator.value
-                ? evaluate(*terminator.value)
-                : std::nullopt;
-        for (std::size_t index = 0; index < terminator.successors.size();
-             ++index) {
-            const auto successor = terminator.successors[index];
-            if ((!condition || (index == 0) == (*condition != UInt128{})) &&
-                successor != loop.header &&
-                loop.blocks.contains(successor.value) &&
-                reached.insert(successor.value).second) {
-                pending.push_back(successor);
+        if (copy != peel.backedges) advance_iteration(function, peel.latch, phis, evaluate, state);
+    }
+    const auto before_discounts = kept + free_casts;
+    if (analysis) {
+        for (const auto& entry : loads) {
+            for (const auto& read : entry.second) {
+                if (read.repeats && std::ranges::none_of(stores, [&](const MemoryAccess& store) {
+                        return analysis->may_access_loop_store(store, read.access, false);
+                    })) kept -= read.repeats;
             }
         }
     }
-    return kept;
+    return {kept, before_discounts};
 }
 
-// Plans the complete peeling of a canonical loop with one latch and one
-// exit edge, from a block that runs in every iteration, whose test the
-// header recurrences decide, when it makes at most `times` passes and its
-// copies keep at most `limit` operations, as `kept_operations` counts them
-// for the folding that `folds` and `objects` describe, of at most 16 times
-// as many that they hold before folding. A loop whose test the
-// recurrences do not decide may instead be bounded by the bounds of the
-// values that decide its test (range_bounded_passes) or, with
-// `extent_bounds`, by an access to an object of known extent, when it makes
-// at most `times` passes and its copies have at most `limit` operations.
+// Plan a complete peel when the exit test is decided or the number of
+// passes is bounded, with separate limits on the raw and kept copies.
 std::optional<CompletePeel> plan_complete_peel(
     const ManagedFunction& function, const hir::Module& hir_module,
     const TargetInfo& target, const floating::Environment& environment,
-    const ConstantObjects* objects, bool folds,
+    const ConstantObjects* objects, bool folds, bool forwards,
     const DominatorTree& dominators,
     const std::vector<std::optional<BlockId>>& definitions,
     const CanonicalLoop& loop, unsigned limit, unsigned times,
@@ -27856,87 +27945,61 @@ std::optional<CompletePeel> plan_complete_peel(
     }
     const bool exit_on_true = terminator.successors[0] == peel.exit;
 
+    const auto fits = [&] {
+        const auto copies = std::uint64_t{peel.backedges} + 1U;
+        const auto budget = calls ? std::min<std::size_t>(size, limit) : limit;
+        if (copies * size <= budget) return true;
+        const auto [kept, before_discounts] = kept_operations(
+            function, hir_module, target, objects, folds, forwards,
+            loop, peel, dominators, definitions);
+        peel.discounted = before_discounts > budget;
+        return kept <= budget;
+    };
     auto decided = iteration_state(function, hir_module, definitions, loop,
                                    latch, *terminator.value);
     if (!decided) {
         if (peel.early) return std::nullopt;
-        // Every pass may leave, so the exit must belong to the loop alone;
-        // one that other blocks reach too gets a block of its own first.
+        // Every pass may leave, so give a shared exit an edge of its own.
         const auto& exit = function.blocks[peel.exit.value];
-        if (size == 0 ||
-            function.effects[exit.effect.value].kind != EffectKind::Phi) {
+        if (size == 0 || function.effects[exit.effect.value].kind != EffectKind::Phi)
             return std::nullopt;
-        }
-        // An access past an object's extent, or the bounds of the values
-        // that decide the exit test, bound the passes.
-        const auto most = std::min(static_cast<unsigned>(limit / size), times);
-        auto passes = extent_bounds
+        const auto raw = std::min<std::uint64_t>(limit / size, times);
+        const auto scan = static_cast<unsigned>(
+            folds ? std::min<std::uint64_t>(16U * std::uint64_t{limit} / size, times) : raw);
+        const auto extent = extent_bounds
             ? extent_bounded_passes(function, hir_module, target, environment,
-                                    definitions, loop, latch, most)
+                                    definitions, loop, latch, scan)
             : std::nullopt;
-        if (const auto ranged = range_bounded_passes(
-                function, hir_module, dominators, loop.preheader, loop.header,
-                latch, *terminator.value, exit_on_true,
-                passes ? *passes : most, edges)) {
-            passes = ranged;
-        }
+        auto passes = range_bounded_passes(
+            function, hir_module, dominators, loop.preheader, loop.header,
+            latch, *terminator.value, exit_on_true,
+            extent.value_or(static_cast<unsigned>(raw)), edges);
+        if (!passes) passes = extent;
         if (!passes || (calls && *passes > 1U)) return std::nullopt;
         peel.backedges = *passes - 1U;
         peel.bounded = true;
         peel.dedicate_exit = exit.predecessors.size() != 1;
+        if (extent && !fits()) return std::nullopt;
         return peel;
     }
     auto& [phis, state] = *decided;
-    // The other header phis that the evaluation decides fold in the copies
-    // too. A phi whose next value it cannot decide has none in that pass.
-    for (const auto id : header.values) {
-        if (!folds || function.values[id.value].kind != ValueKind::Phi ||
-            state.contains(id.value)) {
-            continue;
-        }
-        if (const auto other = iteration_state(function, hir_module,
-                                               definitions, loop, latch, id)) {
-            for (const auto phi : other->first) {
-                if (state.emplace(phi.value, other->second.at(phi.value))
-                        .second) {
-                    phis.push_back(phi);
-                }
-            }
-        }
-    }
     // A loop tested at its header runs only that test in its last pass,
     // which does not count.
     const unsigned final_pass = peel.exiting == loop.header ? 0U : 1U;
-    std::size_t kept = 0;
     for (unsigned backedges = 0;; ++backedges) {
         IterationEvaluator evaluate(function, hir_module, state);
         const auto condition = evaluate(*terminator.value);
         if (!condition) return std::nullopt;
         const bool leaves = (*condition != UInt128{}) == exit_on_true;
-        if (backedges + (leaves ? 0U : 1U) + final_pass > times) {
+        if (std::uint64_t{backedges} + (leaves ? 0U : 1U) + final_pass > times)
             return std::nullopt;
-        }
-        if (!peel.early) {
-            kept += kept_operations(function, hir_module, target, objects, folds,
-                                    loop, peel.exiting, leaves, evaluate);
-            if (kept > limit) return std::nullopt;
-        }
         if (leaves) {
-            if (calls && kept > size) return std::nullopt;
             peel.backedges = backedges;
-            return peel;
+            return peel.early || fits() ? std::optional{std::move(peel)} : std::nullopt;
         }
-        if ((backedges + 2U) * size > 16U * std::size_t{limit}) {
+        if ((std::uint64_t{backedges} + 2U) * size > 16U * std::uint64_t{limit})
             return std::nullopt;
-        }
-        std::unordered_map<std::uint32_t, UInt128> next;
-        for (const auto phi : phis) {
-            if (const auto value = evaluate(
-                    *phi_value_from(function.values[phi.value], latch))) {
-                next.emplace(phi.value, *value);
-            }
-        }
-        state = std::move(next);
+        advance_iteration(function, latch, phis, evaluate, state);
     }
 }
 
@@ -28540,13 +28603,39 @@ bool try_early_peel(ManagedFunction& function, const hir::Module& module,
     return true;
 }
 
+bool slp_operation(const ManagedValue& value, const hir::Module& module);
+
+unsigned packed_peel_lanes(const ManagedFunction& function, const hir::Module& module,
+                           const CanonicalLoop& loop, const VectorWidthEntry& width) {
+    unsigned lanes = 0;
+    for (const auto member : loop.blocks) {
+        for (const auto id : function.blocks[member].values) {
+            const auto& value = function.values[id.value];
+            if (!slp_operation(value, module)) continue;
+            const auto bits = type_bits(module, value.type);
+            if (bits && bits <= width.lane_bits) lanes = std::max(lanes, width.bits / bits);
+        }
+    }
+    return lanes;
+}
+
+bool packed_peel_shape(const ManagedFunction& function, const CompletePeel& peel) {
+    return !peel.bounded && !peel.early && peel.backedges >= 2 &&
+           peel.exiting == peel.header && peel.blocks.front() == peel.header &&
+           std::ranges::all_of(peel.blocks, [&](BlockId id) {
+               return id == peel.header ||
+                      function.blocks[id.value].terminator.kind == TerminatorKind::Branch;
+           });
+}
+
+enum class ScalarPeelPhase { Only, BeforePacking, AfterPacking };
+
 // Completely peels loops in the loop forest's innermost-first order.
-bool peel_loops_completely(ManagedFunction& function,
-                           const hir::Module& hir_module,
-                           const Subtarget& subtarget,
-                           const CompilerOptions& options,
-                           const ConstantObjects* objects,
-                           const BytePointers& byte_pointers) {
+bool peel_loops_completely(ManagedFunction& function, const hir::Module& hir_module,
+                           const Subtarget& subtarget, const CompilerOptions& options,
+                           const ConstantObjects* objects, const BytePointers& byte_pointers,
+                           const VectorWidthEntry* width,
+                           ScalarPeelPhase phase) {
     bool changed = false;
     while (true) {
         const DominatorTree dominators(function);
@@ -28563,10 +28652,20 @@ bool peel_loops_completely(ManagedFunction& function,
                           !dominators.dominates(*previous_exit, loop.preheader))) break;
             auto peel = plan_complete_peel(
                 function, hir_module, subtarget.target(), options.floating_environment,
-                objects, options.tree_ccp, dominators, definitions, loop,
+                objects, options.tree_ccp, options.tree_fre, dominators, definitions, loop,
                 options.peel_limit, options.peel_times,
                 options.loop_bounds_from_extents, edges);
             if (!peel) {
+                if (batch) break;
+                continue;
+            }
+            // Give a newly affordable scalar peel the same chance to pack
+            // as before. If the packed trial leaves it rolled, finish it in
+            // the second scalar pass.
+            const bool deferred = width && peel->discounted && packed_peel_shape(function, *peel) &&
+                peel->backedges <= packed_peel_lanes(function, hir_module, loop, *width);
+            if ((phase == ScalarPeelPhase::BeforePacking && deferred) ||
+                (phase == ScalarPeelPhase::AfterPacking && !deferred)) {
                 if (batch) break;
                 continue;
             }
@@ -30121,7 +30220,7 @@ std::optional<PackedLoopCost> packed_loop_cost(
             if (!scalar || !packed) return std::nullopt;
             cost.scalar += scalar;
             cost.packed += packed;
-        } else if (unroll_load(value.kind)) {
+        } else if (ordinary_load_kind(value.kind)) {
             latency[raw] = 1;
         } else if (value.kind == ValueKind::Select) {
             latency[raw] = query(CostedVectorOperation::Select, value.type);
@@ -30296,7 +30395,7 @@ VectorInterleave price_vector_interleave(
             if (!required.contains(id.value)) continue;
             const auto& value = function.values[id.value];
             const bool store = value.kind == ValueKind::PointerStore;
-            if (!store && !unroll_load(value.kind)) continue;
+            if (!store && !ordinary_load_kind(value.kind)) continue;
             const auto insns = subtarget.memory_access_instructions(options,
                 {bits / 8, value.memory_alignment, store, true, false, groups});
             work += insns ? insns : groups;
@@ -32534,8 +32633,8 @@ bool vectorize_slp(ManagedFunction& function, hir::Module& hir_module,
     return changed;
 }
 
-// The scalar budget has already rejected these loops. Bound the trial by
-// one native pack, and commit the peeled CFG only with its actual SLP tree.
+// Bound the trial by one native pack, and commit the peeled CFG only
+// with its actual SLP tree.
 bool peel_packed_loop(ManagedFunction& function, hir::Module& module,
                       const Subtarget& subtarget, const CompilerOptions& options,
                       const ConstantObjects* objects, const BytePointers& byte_pointers,
@@ -32546,25 +32645,12 @@ bool peel_packed_loop(ManagedFunction& function, hir::Module& module,
     const auto definitions = value_definition_blocks(function);
     DominatingEdgeIndex edges;
     for (const auto& loop : forest.canonical_loops()) {
-        unsigned lanes = 0;
-        for (const auto member : loop.blocks) {
-            for (const auto id : function.blocks[member].values) {
-                const auto& value = function.values[id.value];
-                if (!slp_operation(value, module)) continue;
-                const auto bits = type_bits(module, value.type);
-                if (bits && bits <= width->lane_bits) lanes = std::max(lanes, width->bits / bits);
-            }
-        }
+        const auto lanes = packed_peel_lanes(function, module, loop, *width);
         if (lanes < 2) continue;
         const auto peel = plan_complete_peel(function, module, subtarget.target(),
-            options.floating_environment, objects, true, dominators, definitions, loop,
+            options.floating_environment, objects, true, options.tree_fre, dominators, definitions, loop,
             options.peel_limit * lanes, std::min(lanes, options.peel_times), false, edges);
-        if (!peel || peel->bounded || peel->early || peel->backedges < 2 ||
-            peel->exiting != peel->header || peel->blocks.front() != peel->header ||
-            !std::ranges::all_of(peel->blocks, [&](BlockId id) {
-                return id == peel->header ||
-                    function.blocks[id.value].terminator.kind == TerminatorKind::Branch;
-            })) continue;
+        if (!peel || !packed_peel_shape(function, *peel)) continue;
 
         auto trial = function;
         const auto [first, count] = peel_completely(trial, module, *peel, nullptr, nullptr, true);
@@ -32893,7 +32979,7 @@ bool prefer_peeled_reduction(
     const auto trial_definitions = value_definition_blocks(trial);
     DominatingEdgeIndex edges;
     const auto peel = plan_complete_peel(trial, module, subtarget.target(),
-        options.floating_environment, nullptr, options.tree_ccp, dom, trial_definitions,
+        options.floating_environment, nullptr, options.tree_ccp, options.tree_fre, dom, trial_definitions,
         *loop, options.peel_limit, options.peel_times, options.loop_bounds_from_extents, edges);
     if (!peel || peel->bounded || peel->early) return false;
     function = std::move(trial);
@@ -35624,45 +35710,50 @@ void optimize_after_inlining(ManagedModule& module, hir::Module& hir_context,
     // would hide a loop's trip count. Folding then makes each pass's
     // induction values constant, and the later value numbering and memory
     // forwarding see the accesses at constant offsets.
+    const auto* pack_peels = options.peel_loops && options.peel_limit &&
+        options.tree_slp_vectorize && options.tree_ccp && options.tree_dce &&
+        options.optimize_for == OptimizationGoal::Speed &&
+        options.floating_environment.behavior == floating::ExceptionBehavior::Ignore
+        ? slp_width(subtarget) : nullptr;
+    const auto peel = [&, pack_peels](ManagedFunction& function, ScalarPeelPhase phase) {
+        if (!peel_loops_completely(
+                function, hir_module, subtarget, options,
+                constant_objects ? &*constant_objects : nullptr, byte_pointers,
+                pack_peels, phase)) {
+            return PassResult::unchanged();
+        }
+        if (options.tree_ccp) {
+            // Code after the loop reads values of the last pass,
+            // which folding visits later.
+            for (unsigned round = 0;
+                 round < std::max(1U, options.ccp_rounds); ++round) {
+                bool folded = fold_constants(
+                    function, hir_module, options.floating_environment,
+                    subtarget.nan_encoding());
+                if (constant_objects &&
+                    fold_constant_object_reads(function, hir_module,
+                                               *constant_objects,
+                                               subtarget.target())) {
+                    folded = true;
+                }
+                if (!folded) break;
+            }
+            simplify_integer_operations(function, hir_module, subtarget.target(), size_goal,
+                                options.tree_dce);
+            (void)fold_constant_branches(function);
+        }
+        if (options.tree_copy_prop) propagate_trivial_copies(function);
+        // The passes form one straight-line chain of blocks.
+        (void)merge_block_chains(function);
+        return PassResult::changed_cfg();
+    };
     if (options.peel_loops) {
-        pipeline.add(
-            PassId::CompleteLoopPeeling,
-            [&](ManagedFunction& function, FunctionAnalysisManager&) {
-                if (!peel_loops_completely(
-                        function, hir_module, subtarget, options,
-                        constant_objects ? &*constant_objects : nullptr, byte_pointers)) {
-                    return PassResult::unchanged();
-                }
-                if (options.tree_ccp) {
-                    // Code after the loop reads values of the last pass,
-                    // which folding visits later.
-                    for (unsigned round = 0;
-                         round < std::max(1U, options.ccp_rounds); ++round) {
-                        bool folded = fold_constants(
-                            function, hir_module, options.floating_environment,
-                            subtarget.nan_encoding());
-                        if (constant_objects &&
-                            fold_constant_object_reads(function, hir_module,
-                                                       *constant_objects,
-                                                       subtarget.target())) {
-                            folded = true;
-                        }
-                        if (!folded) break;
-                    }
-                    simplify_integer_operations(function, hir_module, subtarget.target(), size_goal,
-                                        options.tree_dce);
-                    (void)fold_constant_branches(function);
-                }
-                if (options.tree_copy_prop) propagate_trivial_copies(function);
-                // The passes form one straight-line chain of blocks.
-                (void)merge_block_chains(function);
-                return PassResult::changed_cfg();
+        pipeline.add(PassId::CompleteLoopPeeling,
+            [peel, pack_peels](ManagedFunction& function, FunctionAnalysisManager&) {
+                return peel(function, pack_peels ? ScalarPeelPhase::BeforePacking : ScalarPeelPhase::Only);
             });
     }
-    if (options.peel_loops && options.peel_limit && options.tree_slp_vectorize &&
-        options.tree_ccp && options.tree_dce && options.optimize_for == OptimizationGoal::Speed &&
-        options.floating_environment.behavior == floating::ExceptionBehavior::Ignore &&
-        slp_width(subtarget)) {
+    if (pack_peels) {
         pipeline.add_serial(PassId::PackedLoopPeeling,
             [&](ManagedFunction& function, FunctionAnalysisManager& analyses) {
                 bool changed = false;
@@ -35676,6 +35767,10 @@ void optimize_after_inlining(ManagedModule& module, hir::Module& hir_context,
                     changed = true;
                 }
                 return changed ? PassResult::changed_cfg() : PassResult::unchanged();
+            });
+        pipeline.add(PassId::CompleteLoopPeeling,
+            [peel](ManagedFunction& function, FunctionAnalysisManager&) {
+                return peel(function, ScalarPeelPhase::AfterPacking);
             });
     }
     // Preserve vectorizable reductions before expanding scalar bodies. The

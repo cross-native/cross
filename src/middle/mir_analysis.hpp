@@ -7,6 +7,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <optional>
 #include <unordered_set>
 #include <utility>
@@ -201,12 +202,15 @@ struct MemoryAccess {
 // that share storage have one base, which escapes when one of them does.
 class AccessAnalysis {
 public:
+    using IndexValue = std::function<std::optional<std::int64_t>(ValueId)>;
+
     AccessAnalysis(const ManagedFunction& function, const hir::Module& module,
                    const TargetInfo& target,
                    const GroupEffects* effects = nullptr,
                    std::vector<std::uint32_t> storage = {});
+    // A client simulating a loop copy may supply its decided index values.
     [[nodiscard]] std::optional<MemoryAccess> access(
-        const ManagedValue& value) const;
+        const ManagedValue& value, const IndexValue& index_value = {}) const;
     // An indirect access wholly inside a local slot at a constant offset.
     // Uses the logical slot before frame sharing, even for volatile accesses.
     [[nodiscard]] std::optional<FrameSlotAccess> frame_slot_access(
@@ -268,7 +272,8 @@ private:
     // Adds `index` units of `scale` bytes to the address when the index is
     // constant or the address has no variable part yet.
     bool displace(MemoryAddress& address, ValueId index,
-                  std::uint64_t scale) const;
+                  std::uint64_t scale, const IndexValue& index_value = {}) const;
+    MemoryAddress decompose(ValueId id, const IndexValue& index_value) const;
     std::optional<std::pair<MemoryAddress::Base, std::uint32_t>>
     pointer_origin(ValueId id) const;
 

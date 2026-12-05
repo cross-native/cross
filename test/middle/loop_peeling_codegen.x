@@ -55,17 +55,17 @@ global u32 corners(in const f32 *m, in i16 *points) {
     return visible;
 }
 
-// Each copy keeps a load, an exclusive or, a multiplication, and an
-// addition, while the index and the address fold: 64 copies keep 256
-// operations.
+// Each copy keeps an exclusive or, a multiplication and an addition.
+// The indices fold and every eight passes repeat the same eight loads,
+// so 64 copies keep 200 operations.
 global u32 mixed(in u32 factor) {
     u32 total = 1u32;
     for (u32 i = 0u32; i < 64u32; ++i) total = (total ^ table[i & 7u32]) * factor + i;
     return total;
 }
 
-// Seventeen passes that keep four operations each: one pass more than the
-// default -fpeel-times allows.
+// Seventeen passes share eight loads and keep 59 operations. The count is
+// one pass more than the default -fpeel-times allows.
 global u32 seventeen(in u32 factor) {
     u32 total = 1u32;
     for (u32 i = 0u32; i < 17u32; ++i) total = (total ^ table[i & 7u32]) * factor + i;
@@ -196,8 +196,8 @@ global u32 minute_digits(in u32 t) {
     return count;
 }
 
-// Any u32 has at most ten digits: ten copies keep more operations than
-// -O2 allows and fewer than -O3 does.
+// Any u32 has at most ten digits. The array extent also bounds the loop
+// and allows both speed presets to price the copies after folding.
 global u32 word_digits(in u32 value) {
     u32 count = 0u32;
     do {

@@ -130,25 +130,24 @@ foreach(target mips aarch64)
     endforeach()
 endforeach()
 
-# The 64 copies of `mixed` keep 256 operations: with 64 passes allowed,
-# -fpeel-limit=256 makes them, and 255 leaves one loop with one
-# multiplication.
+# The 64 copies of `mixed` keep three arithmetic operations each and
+# share eight reads. The 200-operation limit makes all copies.
 set(function mixed)
 set(x86_multiply "\timull\t")
 set(mips_multiply "\tmultu?\t")
 set(aarch64_multiply "\t(mul|madd) ")
 foreach(target x86 mips aarch64)
-    compile(${target}-mixed-256 -O3 -fno-unroll-loops -fpeel-times=64
-            -fpeel-limit=256 ${${target}})
-    expect_count(${target}-mixed-256 "${${target}_multiply}" 64)
-    compile(${target}-mixed-255 -O3 -fno-unroll-loops -fpeel-times=64
-            -fpeel-limit=255 ${${target}})
-    expect_count(${target}-mixed-255 "${${target}_multiply}" 1)
+    compile(${target}-mixed-200 -O3 -fno-unroll-loops -fpeel-times=64
+            -fpeel-limit=200 ${${target}})
+    expect_count(${target}-mixed-200 "${${target}_multiply}" 64)
+    compile(${target}-mixed-199 -O3 -fno-unroll-loops -fpeel-times=64
+            -fpeel-limit=199 ${${target}})
+    expect_count(${target}-mixed-199 "${${target}_multiply}" 1)
 endforeach()
 
 # `seventeen` makes one pass more than the default -fpeel-times allows and
-# stays one loop; -fpeel-times=17 makes its copies, which keep 68
-# operations, so -fpeel-limit=67 still leaves the loop.
+# stays one loop; -fpeel-times=17 makes its copies, which keep 59
+# operations, so -fpeel-limit=58 still leaves the loop.
 set(function seventeen)
 foreach(target x86 mips aarch64)
     compile(${target}-seventeen -O2 -fno-unroll-loops ${${target}})
@@ -156,27 +155,58 @@ foreach(target x86 mips aarch64)
     compile(${target}-seventeen-times -O2 -fpeel-times=17 ${${target}})
     expect_count(${target}-seventeen-times "${${target}_multiply}" 17)
     compile(${target}-seventeen-limit -O2 -fno-unroll-loops -fpeel-times=17
-            -fpeel-limit=67 ${${target}})
+            -fpeel-limit=58 ${${target}})
     expect_count(${target}-seventeen-limit "${${target}_multiply}" 1)
 endforeach()
 
 # `padded_digits` leaves its digit loop into another loop's header: the exit
-# edge gets a block of its own, and at -O3 the ten passes that digits[10]
-# allows become copies that each divide by ten, while -O2's limit and
-# -fno-peel-loops keep one loop.
+# edge gets a block of its own. The ten passes that digits[10] allows
+# become copies at both speed presets.
 set(function padded_digits)
 set(x86_divide "\timull\t[$]10, ")
 set(mips_divide "\tmultu\t")
 set(aarch64_divide "\tudiv ")
 foreach(target x86 mips aarch64)
-    compile(${target}-padded-O3 -O3 ${${target}})
-    expect_count(${target}-padded-O3 "${${target}_divide}" 10)
-    foreach(mode "O3;-fno-peel-loops" "O2")
+    foreach(mode O2 O3)
+        compile(${target}-padded-${mode} -${mode} ${${target}})
+        expect_count(${target}-padded-${mode} "${${target}_divide}" 10)
+    endforeach()
+    foreach(mode "O3;-fno-peel-loops" "O2;-fpeel-limit=59")
         string(REPLACE ";" "" label "${target}-padded-${mode}")
         compile(${label} -${mode} ${${target}})
         expect_count(${label} "${${target}_divide}" 1)
     endforeach()
 endforeach()
+
+# Price the three executable cases at their exact boundaries. Only the
+# disjoint store permits both repeating loads to be shared. Narrowing and
+# numeric conversion still spend budget even when their operands are read
+# at fixed offsets.
+set(codegen_source "${SOURCE}")
+get_filename_component(directory "${SOURCE}" DIRECTORY)
+set(SOURCE "${directory}/loop_peeling.x")
+set(x86_convert "	v?cvtsi2ss[a-z]*	")
+set(mips_convert "	cvt.s.[wl]	")
+set(aarch64_convert "	scvtf ")
+foreach(target x86 mips aarch64)
+    set(flags -O2 -fno-unroll-loops -fno-move-loop-invariants -fno-tree-pre ${${target}})
+    set(function repeated_extent)
+    compile(${target}-extent-43 ${flags} -fpeel-limit=43)
+    expect_count(${target}-extent-43 "${${target}_multiply}" 8)
+    compile(${target}-extent-42 ${flags} -fpeel-limit=42)
+    expect_count(${target}-extent-42 "${${target}_multiply}" 1)
+    set(function aliased_extent)
+    compile(${target}-alias-45 ${flags} -fpeel-limit=45)
+    expect_count(${target}-alias-45 "${${target}_multiply}" 1)
+    compile(${target}-alias-46 ${flags} -fpeel-limit=46)
+    expect_count(${target}-alias-46 "${${target}_multiply}" 8)
+    set(function casting_extent)
+    compile(${target}-casting-47 ${flags} -fpeel-limit=47)
+    expect_count(${target}-casting-47 "${${target}_convert}" 1)
+    compile(${target}-casting-48 ${flags} -fpeel-limit=48)
+    expect_count(${target}-casting-48 "${${target}_convert}" 8)
+endforeach()
+set(SOURCE "${codegen_source}")
 
 # Copies read what other copies stored. The copies of `forwarded_product`
 # multiply view entries by forwarded constants, and the equal products
@@ -197,8 +227,8 @@ if(count GREATER 16)
 endif()
 
 # Digit loops bounded by the values they divide: two copies of the minutes'
-# loop at -O2, and ten of a u32's at -O3 but not at -O2 or within nine
-# passes; each copy stores its digit.
+# loop at -O2 and ten of a u32's at both speed presets when the extent also
+# bounds it. Each copy stores its digit.
 set(x86_store "\tmovb\t%[a-z0-9]+, ")
 set(mips_store "\tsb\t")
 set(aarch64_store "\tstrb ")
@@ -209,9 +239,11 @@ foreach(target x86 mips aarch64)
     compile(${target}-minutes-no-peel -O2 -fno-peel-loops ${${target}})
     expect_count(${target}-minutes-no-peel "${${target}_store}" 1)
     set(function word_digits)
-    compile(${target}-words-O3 -O3 ${${target}})
-    expect_count(${target}-words-O3 "${${target}_store}" 10)
-    foreach(mode "O2" "O3;-fpeel-times=9" "O3;-fpeel-limit=72")
+    foreach(mode O2 O3)
+        compile(${target}-words-${mode} -${mode} ${${target}})
+        expect_count(${target}-words-${mode} "${${target}_store}" 10)
+    endforeach()
+    foreach(mode "O2;-fno-loop-bounds-from-extents" "O3;-fpeel-times=9" "O3;-fpeel-limit=48")
         string(REPLACE ";" "" label "${target}-words-${mode}")
         compile(${label} -${mode} ${${target}})
         expect_count(${label} "${${target}_store}" 1)

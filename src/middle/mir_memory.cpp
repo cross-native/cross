@@ -1070,7 +1070,7 @@ bool AccessAnalysis::call_preserves(const ManagedValue& call,
 }
 
 std::optional<MemoryAccess> AccessAnalysis::access(
-    const ManagedValue& value) const {
+    const ManagedValue& value, const IndexValue& index_value) const {
     if (value.is_volatile_access) return std::nullopt;
     const auto classed = [&](std::optional<MemoryAccess> access) {
         if (access) {
@@ -1101,15 +1101,15 @@ std::optional<MemoryAccess> AccessAnalysis::access(
                              object.type));
     }
     case ValueKind::PointerLoad:
-        return classed(sized(decompose(value.operands[0]), value.type));
+        return classed(sized(decompose(value.operands[0], index_value), value.type));
     case ValueKind::PointerStore:
-        return classed(sized(decompose(value.operands[0]),
+        return classed(sized(decompose(value.operands[0], index_value),
                              function_.values[value.operands[1].value].type));
     case ValueKind::IndexedLoad: {
-        auto address = decompose(value.operands[0]);
+        auto address = decompose(value.operands[0], index_value);
         if (!displace(address, value.operands[1],
                       stride(function_.values[value.operands[0].value]
-                                 .type))) {
+                                 .type), index_value)) {
             const auto base = address;
             address = {MemoryAddress::Base::Value, value.operands[0].value,
                        value.operands[1],
@@ -1226,8 +1226,9 @@ std::optional<std::int64_t> AccessAnalysis::constant_index(ValueId id) const {
 }
 
 bool AccessAnalysis::displace(MemoryAddress& address, ValueId index,
-                              std::uint64_t scale) const {
-    if (const auto constant = constant_index(index)) {
+                              std::uint64_t scale, const IndexValue& index_value) const {
+    const auto constant = index_value ? index_value(index) : constant_index(index);
+    if (constant) {
         const auto offset = static_cast<__int128>(address.offset) +
                             static_cast<__int128>(*constant) *
                                 static_cast<__int128>(scale);
@@ -1281,6 +1282,10 @@ AccessAnalysis::pointer_origin(ValueId id) const {
 }
 
 MemoryAddress AccessAnalysis::decompose(ValueId id) const {
+    return decompose(id, {});
+}
+
+MemoryAddress AccessAnalysis::decompose(ValueId id, const IndexValue& index_value) const {
     std::int64_t offset = 0;
     std::optional<ValueId> index;
     std::uint64_t scale = 0;
@@ -1299,7 +1304,7 @@ MemoryAddress AccessAnalysis::decompose(ValueId id) const {
             value.operands.size() == 2) {
             MemoryAddress partial{MemoryAddress::Base::Value, 0, index, scale,
                                   offset};
-            if (!displace(partial, value.operands[1], stride(value.type))) {
+            if (!displace(partial, value.operands[1], stride(value.type), index_value)) {
                 break;
             }
             offset = partial.offset;
