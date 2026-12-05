@@ -1463,8 +1463,9 @@ that emits the refined image. `--print-section-order` writes the
 preceding profile order and cannot be used in the same invocation.
 
 **Stable code order.** Pass any of `--section-order-seed`,
-`--section-order-slack`, or `--section-order-report` with `--sample-profile`
-and `--print-section-order` to generate a stable fragment. Use the same
+`--section-order-slack`, or `--section-order-report` with
+`--print-section-order` and a sample or temporal profile to generate a
+stable fragment. Use the same
 GNU or image layout with `INCLUDE order.ld` when generating the order or
 linking with it. Start with a fresh order that includes growth room.
 
@@ -1486,8 +1487,8 @@ Omit `--section-order-seed` when you want the linker to compute a fresh
 layout, for example after a major profile update. For cache-aware
 placement, use the same `-march` in both steps. Paths in the seed and
 report options are relative to the working directory. To link using an
-existing fragment, omit the order generation options and the sample
-profile. Location-counter assignments and ordinary section selectors work with
+existing fragment, omit the order generation options and the profiles.
+Location-counter assignments and ordinary section selectors work with
 GNU ld and Cross `ld`. Source selectors use Cross `ld`.
 
 A seed can also be an ordinary fragment from `--print-section-order`.
@@ -1502,14 +1503,28 @@ The linker retains each surviving section's output-relative offset while
 its size and alignment fit. Shrinkage and removal free space. An unmatched
 section inherits an old slot when its bytes and relocation fingerprint
 match a single removed section and the match is unique in both directions.
-A section that outgrows its slot tries its home cluster first. Outgrown
-and new sections then try all remaining clusters in descending order of
-call weight to already placed sections. Equal weights, including zero,
-use cluster order. If no gap fits, the linker appends a cluster. Its
-reserve is available to later sections in the same link. A profile update
-can move an existing section into a free slot when another cluster
-accounts for at least 60% of its recorded call weight and the home
-cluster's share falls by at least 20 percentage points from the seed.
+A profile update can make an existing section eligible to move when
+another cluster has a free slot and accounts for at least 60% of the
+section's recorded call weight, and the home cluster's share falls by at
+least 20 percentage points from the seed.
+
+With cache facts, new, outgrown, and profile-moved sections try the
+aligned start and line shifts of each gap and of a new cluster at the
+range end. The linker picks the lowest interference with sections already
+placed, including sections kept at seeded offsets. It uses the same
+temporal reuse, sample heat, and call-path costs as fresh placement.
+Equal costs favor existing space, the home cluster for growth or the
+preferred cluster for a profile move, then descending call weight and
+cluster order. An outgrown section can also keep its offset if later
+members of its cluster can move within the cluster by whole cache-way
+periods while honoring alignment. The linker can use the new cluster's
+remaining space for subsequent sections in the same link.
+
+Without cache facts, an outgrown section tries its home cluster first.
+New and outgrown sections otherwise use the first aligned gap in
+descending call weight to placed sections, breaking ties by cluster
+order. They append a cluster if no gap fits. Profile-moved sections use
+the first gap in the preferred cluster.
 
 The fixed offsets are scoped to each input section description. Keep the
 script's output section addresses, descriptions, and INCLUDE sites
@@ -1518,9 +1533,12 @@ and reaches the next range, the linker advances that range by the smallest
 multiple of its input alignment that clears the overlap. With cache facts,
 it can spend additional padding to preserve the range's cache sets by
 moving it by a multiple of one cache way's size. The padding budget is
-one way's size multiplied by the range's total samples divided by the
-sample count of the hottest linked code section. An unsampled range uses
-alignment alone.
+one way's size multiplied by the range's total heat divided by the heat
+of the hottest linked code section. Heat comes from samples where
+available and from temporal visits otherwise. When a range has temporal
+visits, the linker also tries line shifts within this budget and chooses
+the lowest interference with code already placed. A range with zero heat
+uses alignment alone.
 
 To give one range room to grow before the following range, advance the
 location counter between their descriptions when generating the fresh
