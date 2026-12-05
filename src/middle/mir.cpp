@@ -19013,6 +19013,49 @@ bool if_convert_one_diamond(ManagedFunction& function,
         }
         return std::nullopt;
     };
+    // A one-bit branch can bypass the floating negation. A flags-based
+    // select executes the test, negation and floating select on both paths.
+    const auto can_skip_negation = [&](ValueId first, ValueId second) {
+        const auto bit_branch = subtarget.target().cost_model.bit_test_branch;
+        if (!bit_branch || !subtarget.has_instruction(*bit_branch) ||
+            !options.compare_branch_fusion || !options.reorder_blocks ||
+            options.optimize_for != OptimizationGoal::Speed || options.if_conversion_limit_explicit)
+            return false;
+        const auto negates = [&](ValueId changed, ValueId original) {
+            const auto& value = function.values[changed.value];
+            if (value.kind != ValueKind::Unary || value.unary != UnaryOperation::Negate ||
+                value.operands.front() != original) return false;
+            bool in_arm = false;
+            for (const auto* arm : arms) {
+                for (const auto id : arm->values) {
+                    if (id == changed) in_arm = true;
+                    else if (if_conversion_cost(function.values[id.value], hir_module, options)) return false;
+                }
+            }
+            return in_arm;
+        };
+        if (!negates(first, second) && !negates(second, first)) return false;
+        auto masked = tested_against_zero(true);
+        while (masked && function.values[masked->value].type == hir_module.builtin(BuiltinType::Bool)) {
+            const auto& predicate = function.values[masked->value];
+            if (predicate.kind != ValueKind::Binary ||
+                (predicate.binary != BinaryOperation::Equal && predicate.binary != BinaryOperation::NotEqual))
+                break;
+            const bool zero_left = constant_integer(function.values[predicate.operands[0].value], {});
+            const bool zero_right = constant_integer(function.values[predicate.operands[1].value], {});
+            if (zero_left == zero_right) break;
+            masked = predicate.operands[zero_left ? 1U : 0U];
+        }
+        if (!masked) return false;
+        const auto& mask = function.values[masked->value];
+        if (mask.kind != ValueKind::Binary || mask.binary != BinaryOperation::BitAnd ||
+            type_bits(hir_module, mask.type) > hir_module.address_bits) return false;
+        return std::ranges::any_of(mask.operands, [&](ValueId id) {
+            const auto& value = function.values[id.value];
+            return value.kind == ValueKind::ConstantInteger &&
+                   !value.integer_high && std::has_single_bit(value.integer);
+        });
+    };
     const auto selects_decrement = [&](ValueId arm, hir::TypeId type) {
         const auto tested = tested_against_zero(true);
         if (!tested) return false;
@@ -19079,6 +19122,8 @@ bool if_convert_one_diamond(ManagedFunction& function,
             size_selection = selected;
             return cost_scale;
         }
+        if (floating && first != second && can_skip_negation(first, second))
+            return std::nullopt;
         // The arm already pays for the arithmetic. Charge one word
         // for the predicate as a value, even without a conditional move.
         if (conditional_step(type, first, second)) return cost_scale;

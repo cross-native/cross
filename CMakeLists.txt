@@ -8435,6 +8435,22 @@ if(BUILD_TESTING)
             LABELS "check.runtime;arch.aarch64;backend.native;feature.vectorization;feature.floating;opt.O2"
             SKIP_REGULAR_EXPRESSION "skipping: qemu")
     endforeach()
+    add_test(NAME cross_aarch64_codegen_bit_negate_forms
+        COMMAND "${CMAKE_COMMAND}" -DCC=$<TARGET_FILE:cross_cc>
+                -DSOURCE=${aarch64_codegen}/bit_negate.x
+                -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/aarch64-codegen/bit-negate-forms
+                -P "${aarch64_codegen}/bit_negate.cmake")
+    set_tests_properties(cross_aarch64_codegen_bit_negate_forms PROPERTIES
+        LABELS "check.compile;arch.aarch64;backend.native;feature.optimization;feature.floating;opt.O2")
+    add_test(NAME cross_aarch64_codegen_bit_negate_runtime
+        COMMAND "${CMAKE_COMMAND}" -DCC=$<TARGET_FILE:cross_cc>
+                -DAS=$<TARGET_FILE:cross_as> -DLD=$<TARGET_FILE:cross_ld>
+                -DSOURCE=${aarch64_codegen}/bit_negate.x
+                -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/aarch64-codegen/bit-negate-runtime
+                -DFLAGS=-fcheck-machine-writes -P "${aarch64_codegen}/runtime.cmake")
+    set_tests_properties(cross_aarch64_codegen_bit_negate_runtime PROPERTIES
+        LABELS "check.runtime;arch.aarch64;backend.native;feature.optimization;feature.floating;opt.O2"
+        SKIP_REGULAR_EXPRESSION "skipping: qemu")
     # Long products, extended indices, the zero register, and loads that
     # keep their extension (-fmachine-combine), and neg: the forms, and the
     # results with the option and without it.

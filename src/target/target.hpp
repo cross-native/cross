@@ -951,6 +951,8 @@ struct TargetCostModel {
     bool indexed_double_literal_select{};
     // A register-zero branch saves the comparison needed for an arbitrary bound.
     bool cheaper_zero_branch{};
+    // Can branch on a single bit without forming the mask or flags.
+    std::optional<InstructionCostId> bit_test_branch{};
     // Cost of transferring control on a computed condition.
     std::optional<InstructionCostId> conditional_branch{};
     std::optional<InstructionCostId> multiply_add{};
