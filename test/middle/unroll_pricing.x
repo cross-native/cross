@@ -68,19 +68,28 @@ global i32 test_entry() {
         if (follow(successor, i) != sums[i]) return 1;
         if (short_pair(successor, successor, successor, i) != pairs[i]) return 2;
     }
-    static const f32 left[7] = {33554432.0f32, 2.0f32, -33554432.0f32,
-                                8.0f32, 2.0f32, -4.0f32, 0.0f32};
-    static const f32 right[7] = {0.5f32, 0.0f32, 0.5f32, 0.0f32, -0.5f32, 0.0f32, 0.5f32};
-    static const f32 ordered[8] = {0.0f32, 33554432.0f32, 33554432.0f32, 2.0f32,
-                                   10.0f32, 10.0f32, 6.0f32, 8.0f32};
+    static const f32 left[11] = {
+        33554432.0f32, 2.0f32, -33554432.0f32, 8.0f32, 2.0f32, -4.0f32,
+        0.0f32, 16.0f32, -8.0f32, 6.0f32, 2.0f32,
+    };
+    static const f32 right[11] = {
+        0.5f32, 0.0f32, 0.5f32, 0.0f32, -0.5f32, 0.0f32,
+        0.5f32, 0.5f32, 0.0f32, 1.0f32, -0.5f32,
+    };
+    static const f32 ordered[12] = {
+        0.0f32, 33554432.0f32, 33554432.0f32, 2.0f32, 10.0f32, 10.0f32,
+        6.0f32, 8.0f32, 26.0f32, 18.0f32, 28.0f32, 28.0f32,
+    };
     static const u64 rotated[8] = {
         0x68afd291ca4e1234u64, 0x3662485ac4c9c8c1u64,
         0xcd89ee17d4916f1eu64, 0xf31266bd6f45c27du64,
         0x4c559d9503845eb3u64, 0xfee77b0c5e5faed4u64,
         0xcab3f405d7bc08f1u64, 0x09d3bef8173db57au64,
     };
-    for (u32 i = 0; i < 8u32; ++i) {
+    for (u32 i = 0; i < 12u32; ++i) {
         if (ordered_samples(left, right, i, 2u32) != ordered[i]) return 3;
+    }
+    for (u32 i = 0; i < 8u32; ++i) {
         if (serial_rotate(rotated[0], i) != rotated[i]) return 4;
     }
     u32 entries[48];

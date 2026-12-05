@@ -26991,12 +26991,12 @@ struct UnrollPrice {
     }
 
     unsigned group_work(unsigned factor) const {
-        const auto work = factor * body + control;
-        if (!ordered_slots) return work - (factor - 1U) * parallel;
-        // An ordered recurrence limits issue even if there is room for
-        // independent loads. A target can still save load instructions
-        // by pairing contiguous accesses in the first group of two.
-        return std::max(work, factor * ordered_slots) - factor / 2 * paired_loads;
+        const auto work = factor * body;
+        if (!ordered_slots) return work + control - (factor - 1U) * parallel;
+        // The ordered arithmetic bounds the body. Count loop control once
+        // per group so that increasing an already paired group can still
+        // earn the induction update and branch it removes.
+        return std::max(work, factor * ordered_slots) + control - factor / 2 * paired_loads;
     }
 
     unsigned short_path(unsigned count, unsigned factor) const {

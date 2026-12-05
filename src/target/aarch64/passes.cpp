@@ -1621,9 +1621,10 @@ bool movable(const Units& units, const std::vector<Instruction>& code, std::size
 // up together with the one after it that it may join; otherwise an access
 // next to one that it may join stays. No access moves between two such, so
 // every move joins two more neighbors and separates none.
-bool cluster_accesses(machine::Function& function) {
+bool cluster_accesses(machine::Function& function, bool speed) {
     const Units units(function, false);
-    return for_each_partner(function, units, 12,
+    constexpr std::size_t window = 12;
+    return for_each_partner(function, units, window,
                             [&](std::vector<Instruction>& code, std::size_t& index, std::size_t at,
                                 const PairCandidate& first, const PairCandidate& second) {
         if (at == index + 1) return false;
@@ -1636,10 +1637,33 @@ bool cluster_accesses(machine::Function& function) {
         };
         const bool joined = beside(at, at - 1);
         const auto third = beside(at, at + 1) ? pair_candidate(units, code[at + 1]) : std::nullopt;
-        const bool up = !joined && (!third || !beside(at + 1, at + 2)) &&
+        const bool earlier_pair = beside(index, index - 1);
+        // Keep successive forward pairs in a run of reads. Pulling an
+        // isolated third load up can put it beyond reach of the fourth.
+        // A later pair that is already adjacent can still move together.
+        const auto keep_earlier_pair = [&] {
+            if (third || !speed || !first.load || !earlier_pair ||
+                first.place.space != Place::Space::Register) return false;
+            const auto prior = pair_candidate(units, code[index - 1]);
+            if (prior->place.offset >= first.place.offset || first.place.offset >= second.place.offset)
+                return false;
+            for (auto i = index + 1; i < code.size() && i <= at + window; ++i) {
+                const auto& instruction = code[i];
+                if (instruction.may_store || barrier(instruction) ||
+                    touches(units, instruction, first.place.base, false)) break;
+                if (i <= at) continue;
+                const auto next = pair_candidate(units, instruction);
+                if (next && second.place.offset < next->place.offset && pairable(second, *next))
+                    return movable(units, code, i, next->place, at + 1, i) ||
+                           movable(units, code, at, second.place, at + 1, i);
+            }
+            return false;
+        };
+        const bool up = !joined && !keep_earlier_pair() &&
+                        (!third || !beside(at + 1, at + 2)) &&
                         movable(units, code, at, second.place, index + 1, at) &&
                         (!third || movable(units, code, at + 1, third->place, index + 1, at));
-        const bool down = !joined && !beside(index, index - 1) &&
+        const bool down = !joined && !earlier_pair &&
                           movable(units, code, index, first.place, index + 1, at);
         if (up && (first.load || !down)) {
             std::rotate(code.begin() + static_cast<std::ptrdiff_t>(index + 1),
@@ -2283,7 +2307,7 @@ unsigned optimize_selected(machine::Function& function, const hir::Module& modul
     });
     passes.add(pass_infos[10], [&](machine::Function& target) {
         return options.schedule_insns && options.peephole2 && options.register_allocation &&
-               cluster_accesses(target);
+               cluster_accesses(target, options.optimize_for == OptimizationGoal::Speed);
     });
     passes.add(pass_infos[11], [&](machine::Function& target) {
         return options.machine_combine && fold_register_operands(target);
