@@ -12581,6 +12581,35 @@ bool inline_once_growth(const ManagedFunction& caller, const ManagedValue& call,
            stack <= current.stack;
 }
 
+// A straight-line wrapper returns its own arithmetic value. Its call
+// cannot forward that result with a tail transfer.
+bool scalar_call_wrapper(const ManagedFunction& function, const hir::Module& module) {
+    unsigned calls = 0;
+    bool result_operation = false;
+    for (const auto& block : function.blocks) {
+        const auto& term = block.terminator;
+        if (term.kind == TerminatorKind::Return && term.value) {
+            const auto* result = &function.values[term.value->value];
+            while (result->kind == ValueKind::Cast)
+                result = &function.values[result->operands.front().value];
+            result_operation = integer_type(module, result->type) &&
+                (result->kind == ValueKind::Binary || result->kind == ValueKind::Unary);
+        } else if (term.kind != TerminatorKind::Branch) {
+            return false;
+        }
+        for (const auto id : block.values) {
+            const auto& value = function.values[id.value];
+            if (value.kind == ValueKind::Call) {
+                if (!value.callee || value.must_tail || ++calls > 1) return false;
+            } else if (is_effectful_value(value) &&
+                       (!value.slot || !promotable_scalar_slot(function.slots[value.slot->value], module))) {
+                return false;
+            }
+        }
+    }
+    return calls == 1 && result_operation;
+}
+
 void inline_single_call_functions(ManagedModule& module, hir::Module& hir_module,
                                   const data::Module& data_module,
                                   const Subtarget& subtarget, const CompilerOptions& options,
@@ -12590,6 +12619,11 @@ void inline_single_call_functions(ManagedModule& module, hir::Module& hir_module
     // after every substitution: copying a body also copies its outgoing calls.
     InlineReferenceCache references(hir_module.functions.size());
     auto current_sizes = original;
+    const auto* inline_limit = find_resolved_option(options, "f.inline-limit");
+    const auto wrapper_overhead = options.inline_functions && !options.inline_group_growth &&
+        options.optimize_for == OptimizationGoal::MinimumSize &&
+        inline_limit && inline_limit->origin == OptionOrigin::Preset
+        ? subtarget.target().cost_model.inline_nonleaf_overhead : 0U;
     std::vector<const ManagedFunction*> bodies(hir_module.functions.size());
     for (;;) {
         discard_unreferenced_functions(module, hir_module, data_module, &references);
@@ -12617,12 +12651,18 @@ void inline_single_call_functions(ManagedModule& module, hir::Module& hir_module
         bool changed = false;
         for (auto& caller : module.functions) {
             if (hir_module.function(caller.source).naked) continue;
-            for (const auto [site, position] : inline_references(caller, references).direct_calls) {
+            const auto& direct_calls = inline_references(caller, references).direct_calls;
+            for (const auto [site, position] : direct_calls) {
                 const auto& call = caller.values[caller.blocks[site.value].values[position].value];
                 const auto target = *call.callee;
                 const auto* callee = bodies[target.value];
-                if (!callee || calls[target.value] != 1 || kept[target.value] ||
-                    !inline_once_growth(caller, call, current_sizes[caller.source.value],
+                if (!callee || kept[target.value]) continue;
+                const bool once = calls[target.value] == 1;
+                const auto body = current_sizes[target.value].operations;
+                if (!once &&
+                    (!wrapper_overhead || body > options.inline_unit_limit + wrapper_overhead ||
+                     !scalar_call_wrapper(*callee, hir_module))) continue;
+                if (!inline_once_growth(caller, call, current_sizes[caller.source.value],
                                         current_sizes[target.value], target, original, options)) continue;
                 const auto& entity = hir_module.function(target);
                 if (has_function_attribute(entity, "noinline") ||
@@ -12633,11 +12673,31 @@ void inline_single_call_functions(ManagedModule& module, hir::Module& hir_module
                 for (auto parent = call.inline_site; parent; parent = caller.inline_sites[parent->value].parent)
                     in_frame |= caller.inline_sites[parent->value].callee == target;
                 if (in_frame) continue;
+                if (!once) {
+                    // All live references must be removable calls of this
+                    // caller. A cloned body pays for itself with the wrapper's
+                    // original body, frame, and one removed transfer per site.
+                    unsigned local_calls = 0;
+                    std::size_t expanded = 0;
+                    for (const auto [other_site, other_position] : direct_calls) {
+                        const auto other_id = caller.blocks[other_site.value].values[other_position];
+                        const auto& other = caller.values[other_id.value];
+                        if (other.callee != target) continue;
+                        ++local_calls;
+                        const auto arguments = known_arguments(caller, other, hir_module);
+                        expanded += std::ranges::any_of(arguments, &KnownArgument::constant)
+                            ? estimated_instructions(*callee, hir_module, subtarget, options, arguments)
+                            : body;
+                    }
+                    if (local_calls != calls[target.value] ||
+                        expanded > body + wrapper_overhead + local_calls) continue;
+                }
                 if (options.print_inlining) {
                     auto& out = options.listing ? *options.listing : std::cerr;
                     out << "inline-call\t" << hir_module.function(caller.source).link_symbol << '\t'
                         << entity.link_symbol << '\t' << written_location(call.location).line
-                        << "\t-\t-\tcalled-once\t-\t-\t-\t-\n";
+                        << "\t-\t-\t" << (once ? "called-once" : "retire-wrapper")
+                        << "\t-\t-\t-\t-\n";
                 }
                 std::vector<BlockId> layout;
                 for (const auto& block : caller.blocks) layout.push_back(block.id);

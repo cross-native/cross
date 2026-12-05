@@ -9591,6 +9591,27 @@ if(BUILD_TESTING)
                 SKIP_REGULAR_EXPRESSION "skipping MIPS")
         endforeach()
     endforeach()
+    set(size_wrapper_source ${CMAKE_SOURCE_DIR}/test/middle/inline_size_wrapper.x)
+    add_test(NAME cross_mips_inline_size_wrapper_codegen
+        COMMAND "${CMAKE_COMMAND}"
+            -DCC=$<TARGET_FILE:cross_cc> -DSOURCE=${size_wrapper_source}
+            -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/inline-size-wrapper
+            -P "${CMAKE_SOURCE_DIR}/test/middle/inline_size_wrapper.cmake")
+    set_tests_properties(cross_mips_inline_size_wrapper_codegen PROPERTIES
+        LABELS "check.compile;arch.mips;middle;backend.native;feature.optimization;feature.calls;opt.Oz")
+    foreach(endian b l)
+        set(name cross_mips_inline_size_wrapper_${endian})
+        add_test(NAME ${name} COMMAND "${CMAKE_COMMAND}"
+            -DCC=$<TARGET_FILE:cross_cc> -DSOURCE=${size_wrapper_source}
+            -DSTARTUP=${CMAKE_SOURCE_DIR}/test/support/mips_entry_start.s
+            -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/inline-size-wrapper-runtime-${endian}
+            -DMIPS_CPUS=vr4300 -DMIPS_ENDIANS=${endian} -DMIPS_SINGLE_CASE=ON
+            -DEXPECTED=P "-DCC_FLAGS=-Oz;-fno-eval-calls"
+            -P "${CMAKE_SOURCE_DIR}/test/language/semantics/mips.cmake")
+        set_tests_properties(${name} PROPERTIES
+            LABELS "check.runtime;arch.mips;middle;backend.native;feature.optimization;feature.calls;isa.vr4300;opt.Oz"
+            SKIP_REGULAR_EXPRESSION "skipping MIPS")
+    endforeach()
     # Called-once inlining measures growth from the bodies that ordinary and
     # required inlining leave.
     add_test(NAME cross_inline_interpreter

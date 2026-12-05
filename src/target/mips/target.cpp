@@ -853,6 +853,8 @@ TargetInfo make_target(ByteOrder order, std::vector<TriplePrefix> prefixes) {
     result.cost_model.floating_copy_access = floating_copy_access;
     result.cost_model.integer_reload_latency = integer_reload_latency;
     result.cost_model.scalar_conversion_instructions = mips::scalar_conversion_instructions;
+    // Allocate the frame, save and restore the link, release the frame, and return.
+    result.cost_model.inline_nonleaf_overhead = 5;
     // %gp_rel offsets are relative to _gp, which $gp holds.
     result.data_base_registers = {"gp"};
     // 64-bit integers are native from MIPS III and word pairs before it.
