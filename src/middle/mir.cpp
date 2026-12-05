@@ -21570,8 +21570,25 @@ bool move_loop_invariants(ManagedFunction& function,
                 const auto& value = function.values[id.value];
                 if (!literal(value) || !safely_loop_invariant(value, function, hir_module, subtarget))
                     continue;
-                if (!frequencies)
-                    frequencies = block_frequencies(module, function, hir_module, 1U << 20);
+                if (!frequencies) {
+                    const auto* record = sample_record(module, function, hir_module);
+                    const auto head = record ? record->head : 0;
+                    frequencies = block_frequencies(module, function, hir_module,
+                                                    head ? head : 1U << 20);
+                    // A line moved from the loop can carry its trip count to
+                    // entry. Each block on the unconditional entry path runs
+                    // once per invocation, as counted by the function head.
+                    if (head) {
+                        auto block = function.entry;
+                        for (;;) {
+                            (*frequencies)[block.value] = head;
+                            const auto& next = function.blocks[block.value].terminator.successors;
+                            if (next.size() != 1 || next.front() == function.entry ||
+                                function.blocks[next.front().value].predecessors.size() != 1) break;
+                            block = next.front();
+                        }
+                    }
+                }
                 auto& formed = formations[key(value)];
                 formed = add(formed, (*frequencies)[definition_block[id.value]->value]);
             }

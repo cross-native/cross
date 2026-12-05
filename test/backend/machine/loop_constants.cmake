@@ -126,7 +126,8 @@ if(bytes MATCHES "\tslt\t" OR NOT bytes MATCHES "\tlbu\t[$][a-z0-9]+,0\\(" OR
 endif()
 
 # The floating scale and the two-word mask cross the call only when their
-# update runs often enough to pay for the preserved registers.
+# update runs often enough to pay for the preserved registers. The sample
+# counts 10 calls even though the loop line has 1000 samples at entry.
 function_body("${OUTPUT}.enabled.s" rare_updates rare_update)
 function_body("${OUTPUT}.enabled.s" frequent_updates frequent_update)
 function_body("${OUTPUT}.profiled.s" rare_updates sampled_update)
