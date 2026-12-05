@@ -96,7 +96,41 @@ global u32 rare_values[4] = {5u32, 1000u32, 7u32, 9u32};
 global u8 bytes[50];
 global u8 indices[30];
 
+// Equal literals after the call have very different placement costs depending
+// on how often the update runs.
+[[noinline, weak]] global u32 observe(in u32 x) { return x + 1u32; }
+
+global void rare_updates(in u32 *words, in f32 *scales, in u32 count) {
+    for (u32 i = 0u32; i < count; ++i) {
+        u32 x = observe(words[i]);
+        if ($::expect((x & 15u32) == 9u32, 0)) {
+            words[i] = x ^ 0x12345678u32;
+            scales[i] *= 0.125f32;
+        }
+    }
+}
+
+global void frequent_updates(in u32 *words, in f32 *scales, in u32 count) {
+    for (u32 i = 0u32; i < count; ++i) {
+        u32 x = observe(words[i]);
+        words[i] = x ^ 0x12345678u32;
+        scales[i] *= 0.125f32;
+    }
+}
+
 global u32 test_entry() {
+    u32 words[3] = {7u32, 24u32, 3u32};
+    f32 scales[3] = {8.0f32, 32.0f32, 64.0f32};
+    rare_updates(words, scales, 3u32);
+    if (words[0] != 7u32 || words[1] != (25u32 ^ 0x12345678u32) ||
+        words[2] != 3u32 || scales[0] != 8.0f32 || scales[1] != 4.0f32 ||
+        scales[2] != 64.0f32) return 16u32;
+    frequent_updates(words, scales, 3u32);
+    if (words[0] != (8u32 ^ 0x12345678u32) ||
+        words[1] != (((25u32 ^ 0x12345678u32) + 1u32) ^ 0x12345678u32) ||
+        words[2] != (4u32 ^ 0x12345678u32) || scales[0] != 1.0f32 ||
+        scales[1] != 0.5f32 || scales[2] != 8.0f32) return 17u32;
+
     for (u32 i = 0u32; i < 16u32; ++i) {
         recs[i].x = i * 7u32 + 1u32;
         recs[i].y = i * 11u32 + 2u32;

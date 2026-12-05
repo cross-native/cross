@@ -21462,6 +21462,7 @@ bool move_loop_invariants(ManagedFunction& function,
     std::optional<BlockLiveness> liveness;
     std::unordered_set<std::uint32_t> stale_liveness;
     std::optional<RegisterBudget> budget;
+    std::optional<std::vector<std::uint64_t>> frequencies;
     // A guard costs a test where its loop is entered.
     const bool guards = options.optimize_for == OptimizationGoal::Speed;
     bool cfg_changed = false;
@@ -21552,8 +21553,45 @@ bool move_loop_invariants(ManagedFunction& function,
         };
         std::vector<ValueId> roots;
         std::vector<ValueId> optional_roots;
+        const auto calls = loop_call_abis(function, hir_module, target, loop.blocks);
+        // Equal literals in different arms can share one preheader formation.
+        // Count their old formations together. A literal used only to form
+        // another hoisted value follows that value through close() regardless.
+        const auto literal = [](const ManagedValue& value) {
+            return value.kind == ValueKind::ConstantInteger ||
+                   value.kind == ValueKind::ConstantFloating;
+        };
+        const auto key = [](const ManagedValue& value) {
+            return std::tuple{value.type.value, value.integer, value.integer_high};
+        };
+        std::map<decltype(key(ManagedValue{})), UInt128> formations;
+        if (!calls.empty() && options.optimize_for == OptimizationGoal::Speed) {
+            for (const auto id : moved) {
+                const auto& value = function.values[id.value];
+                if (!literal(value) || !safely_loop_invariant(value, function, hir_module, subtarget))
+                    continue;
+                if (!frequencies)
+                    frequencies = block_frequencies(module, function, hir_module, 1U << 20);
+                auto& formed = formations[key(value)];
+                formed = add(formed, (*frequencies)[definition_block[id.value]->value]);
+            }
+        }
         for (const auto id : moved) {
             const auto& value = function.values[id.value];
+            const auto formed = literal(value) ? formations.find(key(value)) : formations.end();
+            if (formed != formations.end()) {
+                const auto entries = (*frequencies)[loop.preheader.value];
+                const auto saved = std::min(entries, (*frequencies)[function.entry.value]);
+                const bool floating = value.kind == ValueKind::ConstantFloating;
+                const auto cost = subtarget.integer_constant_materialization_cost(
+                    {type_bits(hir_module, value.type), value.integer, value.integer_high,
+                     !floating && signed_type(hir_module, value.type)}) + unsigned(floating);
+                // A call-preserved home adds a save and restore. A frame
+                // confined to this region need only pay when it is entered.
+                const auto setup = multiply(entries, cost);
+                const auto held = add(setup, multiply(saved, 2));
+                if (!(held < multiply(formed->second, cost))) continue;
+            }
             if (loads.contains(id.value)) {
                 optional_roots.push_back(id);
             } else if (safely_loop_invariant(value, function, hir_module, subtarget)) {
@@ -21585,7 +21623,6 @@ bool move_loop_invariants(ManagedFunction& function,
                 liveness = block_liveness(function);
                 stale_liveness.clear();
             }
-            const auto calls = loop_call_abis(function, hir_module, target, loop.blocks);
             // Toward CISC a spilled value is a memory operand, about as
             // cheap to use as a register: tolerate up to twice the colors.
             auto capacity = budget->capacity();
@@ -21731,6 +21768,7 @@ bool move_loop_invariants(ManagedFunction& function,
         analysis.reset();
         uses.reset();
         liveness.reset();
+        frequencies.reset();
     }
     return cfg_changed;
 }

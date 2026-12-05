@@ -124,3 +124,20 @@ if(bytes MATCHES "\tslt\t" OR NOT bytes MATCHES "\tlbu\t[$][a-z0-9]+,0\\(" OR
         "-fno-ivopts was ignored\n"
         "enabled:\n${bytes}\nwithout:\n${bytes_indexed}")
 endif()
+
+# The floating scale and the two-word mask cross the call only when their
+# update runs often enough to pay for the preserved registers.
+function_body("${OUTPUT}.enabled.s" rare_updates rare_update)
+function_body("${OUTPUT}.enabled.s" frequent_updates frequent_update)
+function_body("${OUTPUT}.profiled.s" rare_updates sampled_update)
+foreach(upper 15872 4660)
+    precedes("${rare_update}" "\tjal\tobserve\n" ",${upper}\n" rare_local)
+    precedes("${frequent_update}" ",${upper}\n" "\tjal\tobserve\n" frequent_hoisted)
+    precedes("${sampled_update}" ",${upper}\n" "\tjal\tobserve\n" sampled_hoisted)
+    if(NOT rare_local OR NOT frequent_hoisted OR NOT sampled_hoisted)
+        message(FATAL_ERROR "literal placement across the call\n${rare_update}\n${frequent_update}\n${sampled_update}")
+    endif()
+endforeach()
+if(rare_update MATCHES "\tsdc1\t" OR NOT frequent_update MATCHES "\tsdc1\t")
+    message(FATAL_ERROR "unexpected floating save\n${rare_update}\n${frequent_update}")
+endif()
