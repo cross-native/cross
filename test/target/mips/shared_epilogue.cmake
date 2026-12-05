@@ -45,6 +45,18 @@ foreach(profile n64 vr4300-o32 r3000-o32)
     endforeach()
 endforeach()
 
+foreach(level Os Oz)
+    epilogues(counts ${level} vr4300-o32 guarded_adjustment)
+    if(NOT counts STREQUAL "1;1")
+        message(FATAL_ERROR "-${level}: guarded_adjustment should restore its link and return once")
+    endif()
+    file(READ "${OUTPUT}-vr4300-o32-${level}.s" assembly)
+    string(REGEX MATCH "\nguarded_adjustment:[^;]*\\.end guarded_adjustment\n" body "${assembly}")
+    if(body MATCHES "\n\tb\t[^\n]+[.]return\n")
+        message(FATAL_ERROR "-${level}: guarded_adjustment jumps to its sole epilogue\n${body}")
+    endif()
+endforeach()
+
 # The runtime fixture also has many early exits with a value in the jump slot.
 execute_process(COMMAND "${CC}" -S -O2 -mprofile=vr4300-o32 "${MANY_EXITS}" -o "${OUTPUT}-many.s"
     RESULT_VARIABLE status ERROR_VARIABLE error)

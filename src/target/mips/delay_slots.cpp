@@ -543,8 +543,7 @@ bool FunctionPlanner::duplicate_epilogue(const machine::Function& function,
 }
 
 bool FunctionPlanner::short_epilogue(const machine::Function& function) const {
-    if (!options_.reorder_blocks ||
-        options_.optimize_for != OptimizationGoal::Speed ||
+    if (!options_.reorder_blocks || options_.optimize_for == OptimizationGoal::Debug ||
         !function.frame.program || pinned_frame(function)) return false;
     const auto& code = function.frame.program->epilogue;
     unsigned words = 2;
@@ -566,6 +565,13 @@ std::vector<bool> FunctionPlanner::price_epilogue_copies(
             block.instructions.back().kind != machine::InstructionKind::Return) continue;
         copies[block.id.value] = true;
         ++exits[block.cold];
+    }
+    if (options_.optimize_for != OptimizationGoal::Speed) {
+        // A sole return in a section can place the shared epilogue here.
+        // There is no second copy, and a nonfinal return loses its jump.
+        for (const auto& block : function.blocks)
+            if (exits[block.cold] != 1) copies[block.id.value] = false;
+        return copies;
     }
     // A local return and a jump to the shared return each issue a transfer
     // and its slot. Each extra restore adds one word to the local return.

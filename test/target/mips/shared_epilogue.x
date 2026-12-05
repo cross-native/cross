@@ -29,3 +29,23 @@ global i32 calls = 0;
     note(2);
     return a;
 }
+
+[[noinline]] static u32 record_sample(in u32 value) {
+    note((i32)value);
+    return value >> 2;
+}
+
+[[noinline]] global u32 guarded_adjustment(in u32 value, in u32 extra) {
+    u32 sum = value + (record_sample(value) & 3u32);
+    if (sum >= 100u32) {
+        sum = sum - 100u32 + (record_sample(extra) & 1u32);
+    }
+    return sum ^ (value & extra);
+}
+
+global u32 test_entry() {
+    calls = 0;
+    if (guarded_adjustment(48u32, 12u32) != 48u32 || calls != 48) return 1u32;
+    if (guarded_adjustment(103u32, 12u32) != 1u32 || calls != 163) return 2u32;
+    return 0u32;
+}
