@@ -12581,21 +12581,41 @@ private:
         const auto weights = allocation_weights(function);
         const auto count = function.virtual_registers.size();
         std::vector<std::uint64_t> stores(count);
-        for (const auto& block : function.blocks) {
-            if (block.id.value >= weights.size()) continue;
-            std::unordered_set<std::uint32_t> stored;
-            for (const auto& instruction : block.instructions) {
-                for (const auto value : instruction.live_across_call) {
-                    if (value.id < count && stored.insert(value.id).second) {
-                        stores[value.id] += weights[block.id.value];
-                    }
-                }
-            }
-        }
+        // A profile captured after entry can count the competing store
+        // sites even though it cannot scale them to a cost per invocation.
+        const bool partial = allocation_unit() != 1 && function.entry.value < weights.size() &&
+            function.blocks[function.entry.value].sampled_executions() == 0;
+        std::vector<std::optional<std::uint64_t>> samples(partial ? count : 0, 0);
         std::vector<std::optional<machine::StackSlotId>> homes(count);
         for (const auto& slot : function.stack_slots) {
             if (!slot.elided && slot.spill_for && slot.spill_for->value < count) {
                 homes[slot.spill_for->value] = slot.id;
+            }
+        }
+        std::vector<bool> defined(count);
+        for (const auto& block : function.blocks) {
+            if (block.id.value >= weights.size()) continue;
+            std::unordered_set<std::uint32_t> stored;
+            for (const auto& instruction : block.instructions) {
+                // A single stored home must hold the value on every split path.
+                for (const auto reg : instruction.defs) {
+                    if (reg.kind != machine::RegisterKind::Virtual || reg.id >= count || !homes[reg.id]) continue;
+                    if (defined[reg.id]) homes[reg.id].reset();
+                    defined[reg.id] = true;
+                }
+                for (const auto value : instruction.live_across_call) {
+                    if (value.id < count && stored.insert(value.id).second) {
+                        stores[value.id] += weights[block.id.value];
+                        if (partial && samples[value.id]) {
+                            auto& total = samples[value.id];
+                            if (const auto hits = block.sampled_executions()) {
+                                *total += std::min(*hits, std::numeric_limits<std::uint64_t>::max() - *total);
+                            } else {
+                                total.reset();
+                            }
+                        }
+                    }
+                }
             }
         }
         bool changed = false;
@@ -12616,8 +12636,14 @@ private:
                 code.push_back(std::move(instruction));
                 for (const auto definition : definitions) {
                     if (definition.kind != machine::RegisterKind::Virtual ||
-                        definition.id >= count || !homes[definition.id] ||
-                        weights[block.id.value] >= stores[definition.id]) {
+                        definition.id >= count || !homes[definition.id] || !stores[definition.id]) {
+                        continue;
+                    }
+                    const auto hits = block.sampled_executions();
+                    const auto id = definition.id;
+                    const bool cheaper = partial && hits && samples[id] && (*hits || *samples[id])
+                        ? *hits < *samples[id] : weights[block.id.value] < stores[id];
+                    if (!cheaper) {
                         continue;
                     }
                     const bool floating = function.virtual_register_classes[definition.id] ==

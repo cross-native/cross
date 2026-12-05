@@ -5132,6 +5132,30 @@ if(BUILD_TESTING)
             LABELS "check.runtime;arch.mips;backend.native;feature.register_allocation;feature.calls;profile.o32;isa.vr4300;isa.r3000;endian.big;endian.little;opt.${split_level}"
             SKIP_REGULAR_EXPRESSION "skipping MIPS")
     endforeach()
+    set(split_store_source "${CMAKE_SOURCE_DIR}/test/target/mips/split_store.x")
+    if(Python3_Interpreter_FOUND)
+        add_test(NAME cross_mips_split_store_codegen
+            COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/test/target/mips/split_store.py"
+                $<TARGET_FILE:cross_cc> "${split_store_source}" "${CMAKE_CURRENT_BINARY_DIR}/split-store.s")
+        set_tests_properties(cross_mips_split_store_codegen PROPERTIES
+            LABELS "check.codegen;arch.mips;backend.native;feature.register_allocation;feature.sample_profile;profile.o32;isa.vr4300;opt.O2")
+    endif()
+    foreach(variant plain sampled)
+        set(split_flags "-O2;-fno-eval-calls;-fno-rematerialize")
+        if(variant STREQUAL "sampled")
+            list(APPEND split_flags "-fprofile-sample-use=${CMAKE_SOURCE_DIR}/test/target/mips/split_store.prof")
+        endif()
+        add_test(NAME cross_mips_split_store_runtime_${variant}
+            COMMAND "${CMAKE_COMMAND}"
+                -DCC=$<TARGET_FILE:cross_cc> -DSOURCE=${split_store_source}
+                -DSTARTUP=${CMAKE_SOURCE_DIR}/test/support/mips_entry_start.s
+                -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/split-store-${variant}
+                -DEXPECTED=P "-DCC_FLAGS=${split_flags}"
+                -P "${CMAKE_SOURCE_DIR}/test/language/semantics/mips.cmake")
+        set_tests_properties(cross_mips_split_store_runtime_${variant} PROPERTIES
+            LABELS "check.runtime;arch.mips;backend.native;feature.register_allocation;feature.sample_profile;profile.o32;isa.vr4300;isa.r3000;endian.big;endian.little;opt.O2"
+            SKIP_REGULAR_EXPRESSION "skipping MIPS")
+    endforeach()
     add_test(NAME cross_mips_split_loop_views
         COMMAND "${CMAKE_COMMAND}"
                 -DCC=$<TARGET_FILE:cross_cc>
