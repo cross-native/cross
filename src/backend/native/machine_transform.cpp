@@ -2337,6 +2337,19 @@ bool carry_loop_operations(machine::Function& function,
         merge.defs = {result};
         auto& merged = function.blocks[header].instructions;
         merged.insert(merged.begin(), std::move(merge));
+        // A test PHI that only the moved operation read is dead now.
+        for (const auto& use : operation.uses) {
+            if (use.kind != machine::RegisterKind::Virtual || !incoming.contains(use.id)) continue;
+            const bool read = std::ranges::any_of(function.blocks, [&](const machine::Block& block) {
+                return std::ranges::any_of(block.instructions, [&](const machine::Instruction& instruction) {
+                    return std::ranges::find(instruction.uses, use) != instruction.uses.end() ||
+                           std::ranges::find(instruction.live_across_call, use) != instruction.live_across_call.end();
+                });
+            });
+            if (!read) std::erase_if(merged, [&](const machine::Instruction& instruction) {
+                return policy.is_phi(instruction) && instruction.defs.size() == 1 && instruction.defs.front() == use;
+            });
+        }
         changed = true;
     }
     return changed;

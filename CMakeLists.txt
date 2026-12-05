@@ -15920,6 +15920,45 @@ if(BUILD_TESTING)
                 LABELS "check.runtime;arch.x86_64;backend.native;feature.register_allocation;feature.abi;opt.${level}")
         endforeach()
     endforeach()
+    # PHI results that nothing reads still take part in each edge's parallel copy.
+    foreach(level Os Oz)
+        add_test(NAME cross_runtime_dead_phi_edges_${level}_host
+            COMMAND "${CMAKE_COMMAND}"
+                    -DCC=$<TARGET_FILE:cross_cc> -DHOST_CXX=${CMAKE_CXX_COMPILER}
+                    -DSOURCE=${CMAKE_SOURCE_DIR}/test/backend/native/dead_phi_edges.x
+                    -DRUNNER=${CMAKE_SOURCE_DIR}/test/support/native_entry.cpp
+                    -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/dead-phi-edges-${level}-host
+                    -DENTRY=test_entry -DEXPECTED=0 -DCC_FLAGS=-${level}
+                    -P "${CMAKE_SOURCE_DIR}/test/support/run_native.cmake")
+        set_tests_properties(cross_runtime_dead_phi_edges_${level}_host PROPERTIES
+            LABELS "check.runtime;arch.x86_64;backend.native;feature.register_allocation;opt.${level}")
+        foreach(cpu r3000 mips32r2)
+            if(cpu STREQUAL "r3000")
+                set(dead_phi_qemu R4000)
+            else()
+                set(dead_phi_qemu MIPS64R2-generic)
+            endif()
+            foreach(endian b l)
+                if(endian STREQUAL "b")
+                    set(endian_label big)
+                else()
+                    set(endian_label little)
+                endif()
+                add_test(NAME cross_runtime_dead_phi_edges_${level}_${cpu}_${endian_label}
+                    COMMAND "${CMAKE_COMMAND}"
+                            -DCC=$<TARGET_FILE:cross_cc>
+                            -DSOURCE=${CMAKE_SOURCE_DIR}/test/backend/native/dead_phi_edges.x
+                            -DSTARTUP=${CMAKE_SOURCE_DIR}/test/support/mips_entry_start.s
+                            -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/dead-phi-edges-${level}
+                            -DMIPS_CPUS=${cpu} -DMIPS_ENDIANS=${endian} -DMIPS_SINGLE_CASE=ON
+                            -DQEMU_CPU=${dead_phi_qemu} -DCC_FLAGS=-${level} -DEXPECTED=P
+                            -P "${CMAKE_SOURCE_DIR}/test/language/semantics/mips.cmake")
+                set_tests_properties(cross_runtime_dead_phi_edges_${level}_${cpu}_${endian_label} PROPERTIES
+                    LABELS "check.runtime;backend.native;feature.register_allocation;opt.${level};arch.mips;isa.${cpu};endian.${endian_label}"
+                    SKIP_REGULAR_EXPRESSION "skipping MIPS")
+            endforeach()
+        endforeach()
+    endforeach()
     foreach(level O0 O2)
         foreach(abi ms_abi x)
             set(scratch_flags -${level} -mabi=${abi} "-DHOST_ABI=\"${scratch_host_abi}\"")

@@ -222,6 +222,32 @@ bool phi_value_test() {
     ok &= expect(!verify(), "a different backedge value interferes with the live input");
     return ok;
 }
+bool dead_phi_test() {
+    // An unread PHI before a live one is still written on the edge.
+    const auto file = tiny_file(3);
+    machine::Function f;
+    f.virtual_registers.assign(4, machine::i64);
+    f.virtual_register_classes.assign(4, machine::VirtualRegisterClass::Integer);
+    f.virtual_register_assignments.resize(4);
+    f.blocks.resize(2);
+    f.blocks[0].successors = {{1}};
+    f.blocks[1].id = {1};
+    f.blocks[1].predecessors = {{0}};
+    machine::Instruction first, second, dead, live, use;
+    first.opcode = 2; first.defs = {reg(0)};
+    second.opcode = 2; second.defs = {reg(1)};
+    f.blocks[0].instructions = {first, second};
+    dead.opcode = 1; dead.defs = {reg(2)}; dead.uses = {reg(0)};
+    dead.operands = {machine::BlockOperand{{0}}, machine::RegisterOperand{reg(0)}};
+    live = dead; live.defs = {reg(3)}; live.uses = {reg(1)};
+    live.operands.back() = machine::RegisterOperand{reg(1)};
+    use.opcode = 2; use.uses = {reg(3)};
+    f.blocks[1].instructions = {dead, live, use};
+    native::AllocationPolicy policy; policy.is_phi = is_phi;
+    const auto problem = native::build_allocation_problem(f, file, policy);
+    const auto& neighbors = problem.values[2].neighbors;
+    return expect(std::ranges::find(neighbors, 3U) != neighbors.end(), "PHI results of one block interfere");
+}
 machine::Function pressure_function(unsigned width, bool call) {
     machine::Function f;
     f.entry = {0}; f.symbol = "pressure"; f.abi = {0}; f.layout = {{0}};
@@ -1192,4 +1218,4 @@ bool preservation_test() {
                   p.preserves({1}, 32) && !p.preserves({2}, 64), "preserved view widths");
 }
 }
-int main() { return liveness_test() && allocation_operands_test() && home_register_effect_test() && fixed_operands_test() && fixed_boundary_verifier_test() && reservation_test() && preservation_test() && register_file_test() && pair_candidate_test() && verifier_test() && phi_value_test() && allocation_test() && constraint_test() && degree_eviction_test() && selection_inputs_test() && edge_program_cost_test() && common_copy_color_test() && endpoint_backedge_test() && shared_save_cost_test() && spill_priority_test() && spill_footprint_test() && split_eviction_test() && phi_cycle_test(false) && phi_cycle_test(true) && mixed_phi_cycle_test(false) && mixed_phi_cycle_test(true) && unswappable_phi_cycle_test() && parallel_verifier_test() && home_verifier_test() && spill_contract_test() && home_color_test() ? 0 : 1; }
+int main() { return liveness_test() && allocation_operands_test() && home_register_effect_test() && fixed_operands_test() && fixed_boundary_verifier_test() && reservation_test() && preservation_test() && register_file_test() && pair_candidate_test() && verifier_test() && phi_value_test() && dead_phi_test() && allocation_test() && constraint_test() && degree_eviction_test() && selection_inputs_test() && edge_program_cost_test() && common_copy_color_test() && endpoint_backedge_test() && shared_save_cost_test() && spill_priority_test() && spill_footprint_test() && split_eviction_test() && phi_cycle_test(false) && phi_cycle_test(true) && mixed_phi_cycle_test(false) && mixed_phi_cycle_test(true) && unswappable_phi_cycle_test() && parallel_verifier_test() && home_verifier_test() && spill_contract_test() && home_color_test() ? 0 : 1; }

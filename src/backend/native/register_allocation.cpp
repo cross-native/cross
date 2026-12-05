@@ -218,6 +218,16 @@ AllocationProblem build_allocation_problem(const machine::Function& function,
         }, policy.is_phi, [&](std::size_t i, const LiveSet&, const LiveSet& after) {
             after.each([&](std::size_t unit) { physical_after[i].insert(unit); });
         });
+        // Each incoming edge writes all of a block's PHI results at once,
+        // so they need distinct locations even when nothing reads one.
+        std::vector<Register> phi_defs;
+        for (const auto& instruction : block.instructions) {
+            if (!policy.is_phi(instruction)) continue;
+            for (const auto def : instruction.defs) {
+                for (const auto earlier : phi_defs) edge(def, earlier);
+                phi_defs.push_back(def);
+            }
+        }
         std::vector<LiveSet> fixed_after;
         if (policy.track_fixed_operands) {
             fixed_after.resize(block.instructions.size());
