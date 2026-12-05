@@ -108,9 +108,16 @@ expect(plain truth "tst w0, #0xff\n")
 expect(countdown copy_words "cbz ${w}, ${label}")
 expect(countdown copy_words "cbnz ${w}, ${label}")
 reject(countdown copy_words "b \\.L")
-# A repeated entry to an inner loop can test its one-instruction header
-# directly even when neither outcome follows the entry.
-expect(fused earlier "mov ${w}, ${w}\n\tcbn?z ${w}, ${label}\tb [.]L")
+# The entry falls through to the zero test. The body can exit directly
+# and the backward latch test falls through on exhaustion.
+expect(fused earlier "mov ${w}, ${w}\n${label}\tcbz ${w}, ${label}")
+expect(fused earlier "b[.]ls ${label}${label}\tmov ${w}, ${w}\n\tcbnz ${w}, ${label}")
+body("${fused}" earlier two_exits)
+string(REGEX MATCHALL "\tb [.]L[^\n]+" jumps "${two_exits}")
+list(LENGTH jumps jump_count)
+if(NOT jump_count EQUAL 1)
+    message(FATAL_ERROR "earlier: expected only the outer loop entry jump\n${two_exits}")
+endif()
 # A block that only jumps is bypassed.
 reject(fused sum_below "b \\.L[^\n]+\n\\.L[^\n]+:\n\tb \\.L")
 expect(countdown_unordered copy_words "b \\.L")

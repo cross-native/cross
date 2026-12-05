@@ -2107,6 +2107,19 @@ bool index_updates(machine::Function& function) {
 
 enum class TestPlacement { Fallthrough, NestedEntry };
 
+void copy_branch_test(machine::Function& function, machine::Block& from,
+                      const machine::Block& tested) {
+    from.instructions.pop_back();
+    from.instructions.insert(from.instructions.end(),
+                             tested.instructions.begin(), tested.instructions.end());
+    from.successors = tested.successors;
+    auto& predecessors = function.blocks[tested.id.value].predecessors;
+    if (const auto found = std::ranges::find(predecessors, from.id);
+        found != predecessors.end()) predecessors.erase(found);
+    for (const auto target : from.successors)
+        function.blocks[target.value].predecessors.push_back(from.id);
+}
+
 // A jump to a block that only compares and branches takes a copy of that
 // test where the copy can fall through to one of its targets, as the jump
 // into a loop whose test the layout put at its bottom: the copy is one
@@ -2149,9 +2162,7 @@ bool duplicate_tests(machine::Function& function, TestPlacement placement) {
             if (depths.empty()) depths = native::loop_depths(function);
             if (!depths[from.id.value] || depths[tested_id.value] <= depths[from.id.value]) continue;
         }
-        from.instructions.pop_back();
-        from.instructions.insert(from.instructions.end(), tested.instructions.begin(), tested.instructions.end());
-        from.successors = targets;
+        copy_branch_test(function, from, tested);
         // Without a fallthrough the clone costs at most the old B plus
         // the test. Branch directly to the original layout's fallthrough.
         if (nested_entry) {
@@ -2162,12 +2173,6 @@ bool duplicate_tests(machine::Function& function, TestPlacement placement) {
                 std::swap(from.successors[0], from.successors[1]);
             }
         }
-        auto& predecessors = function.blocks[tested_id.value].predecessors;
-        if (const auto found = std::find(predecessors.begin(), predecessors.end(), from.id);
-            found != predecessors.end()) {
-            predecessors.erase(found);
-        }
-        for (const auto target : targets) function.blocks[target.value].predecessors.push_back(from.id);
         changed = true;
     }
     return changed;
@@ -2323,7 +2328,7 @@ static void select_lane_writeback(machine::Function& function) {
 // A conditional transfer needs one word if either edge falls through, and
 // two otherwise. Moving a block changes three adjacencies. Preserve every
 // existing fallthrough (a conditional may use its other arm) and gain one.
-static void improve_fallthroughs(machine::Function& function) {
+static void improve_fallthroughs(machine::Function& function, bool speed) {
     if (function.layout.size() < 3 || !function.labels.empty()) return;
     using Order = std::list<machine::BlockId>;
     Order order(function.layout.begin(), function.layout.end());
@@ -2360,6 +2365,61 @@ static void improve_fallthroughs(machine::Function& function) {
             const auto target = positions[id.value];
             if (target != order.end() && at != target && (move_before(at, target) || move_before(target, std::next(at)))) break;
         }
+    }
+
+    // A two-exit loop can lay out its entry, header, body, latch, and exit
+    // in that order if the latch takes a copy of a single-instruction
+    // header test. That test replaces the entry's jump and leaves each
+    // iteration's path length unchanged. Carry along the exit's existing
+    // fallthroughs so the rotation never creates a jump outside the loop.
+    if (speed) for (auto& latch : function.blocks) {
+        const auto at = positions[latch.id.value];
+        if (at == order.end() || at == order.begin() || latch.predecessors.size() != 1 ||
+            latch.successors.size() != 1 || latch.instructions.empty() ||
+            latch.instructions.back().kind != machine::InstructionKind::Branch) continue;
+        const auto header = positions[latch.successors.front().value];
+        if (header == order.end() || std::next(at) != header) continue;
+        const auto body = std::next(header);
+        if (body == order.end() || *body != latch.predecessors.front()) continue;
+        const auto exit = std::next(body);
+        if (exit == order.end()) continue;
+        const auto& test = function.blocks[header->value];
+        const auto& work = function.blocks[body->value];
+        if (test.predecessors.size() != 2 || test.successors.size() != 2 ||
+            test.instructions.size() != 1 ||
+            test.instructions.front().kind != machine::InstructionKind::ConditionalBranch ||
+            !successor(header, body) || !successor(header, exit) ||
+            work.predecessors.size() != 1 || work.predecessors.front() != *header ||
+            work.successors.size() != 2 ||
+            work.instructions.empty() ||
+            work.instructions.back().kind != machine::InstructionKind::ConditionalBranch ||
+            !successor(body, at) || !successor(body, exit)) continue;
+        const auto entry_id = test.predecessors.front() == latch.id
+            ? test.predecessors.back() : test.predecessors.front();
+        const auto entry = positions[entry_id.value];
+        const auto& incoming = function.blocks[entry_id.value];
+        if (entry == order.end() || incoming.successors.size() != 1 ||
+            incoming.instructions.empty() ||
+            incoming.instructions.back().kind != machine::InstructionKind::Branch ||
+            entry == exit) continue;
+        auto end = std::next(exit);
+        while (successor(std::prev(end), end)) ++end;
+        if (std::any_of(at, end, [&](machine::BlockId id) {
+                return function.blocks[id.value].cold != incoming.cold;
+            })) continue;
+        // The entry can itself end the run when this loop is nested.
+        // Detach it if its predecessor can fall through to its other arm.
+        if (std::next(entry) == end) {
+            const auto prior = std::prev(entry);
+            const auto& code = function.blocks[prior->value].instructions;
+            if (!successor(prior, end) || function.blocks[end->value].cold != incoming.cold ||
+                code.empty() || code.back().kind != machine::InstructionKind::ConditionalBranch) continue;
+            order.splice(header, order, entry);
+        }
+        order.splice(exit, order, at);
+        if (const auto next = std::next(entry); next != header)
+            order.splice(next, order, header, end);
+        copy_branch_test(function, latch, test);
     }
     function.layout.assign(order.begin(), order.end());
 }
@@ -2472,7 +2532,7 @@ void optimize_allocated(machine::Function& function, const CompilerOptions& opti
                            [&](const machine::Function::LocalLabel& label) { return label.block == block; });
     });
     if (options.optimize_for == OptimizationGoal::Speed) (void)duplicate_tests(function, TestPlacement::Fallthrough);
-    improve_fallthroughs(function);
+    improve_fallthroughs(function, options.optimize_for == OptimizationGoal::Speed);
     if (options.optimize_for == OptimizationGoal::Speed) (void)duplicate_tests(function, TestPlacement::NestedEntry);
 }
 

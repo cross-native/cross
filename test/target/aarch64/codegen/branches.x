@@ -232,7 +232,9 @@ global u32 test_main() {
         return 20u32;
     }
     u32 mixed[5] = {4u32, 2u32, 7u32, 1u32, 3u32};
+    u32 descending[5] = {5u32, 4u32, 3u32, 2u32, 1u32};
     if (earlier(&source[0], z32) != 0u32 || earlier(&source[0], z32 + 1u32) != 0u32 ||
-        earlier(&source[0], z32 + 5u32) != 10u32 || earlier(&mixed[0], z32 + 5u32) != 6u32) return 22u32;
+        earlier(&source[0], z32 + 5u32) != 10u32 || earlier(&mixed[0], z32 + 5u32) != 6u32 ||
+        earlier(&descending[0], z32 + 5u32) != 0u32) return 22u32;
     return 0u32;
 }
