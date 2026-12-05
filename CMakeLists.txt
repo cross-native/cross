@@ -13967,7 +13967,11 @@ if(BUILD_TESTING)
                     -P "${CMAKE_SOURCE_DIR}/test/middle/unroll_pricing.cmake")
         set_tests_properties(cross_unroll_pricing_${pricing_arch} PROPERTIES
             LABELS "check.compile;${pricing_labels};opt.O2;opt.Os;opt.Oz")
-        foreach(pricing_factor 3 4)
+        set(pricing_factors 3 4)
+        if(pricing_arch STREQUAL "aarch64")
+            list(APPEND pricing_factors 6)
+        endif()
+        foreach(pricing_factor IN LISTS pricing_factors)
             set(name cross_runtime_unroll_pricing_${pricing_arch}_${pricing_factor})
             set(flags -ffp-contract=off -funroll-factor=${pricing_factor} -fpeel-limit=40)
             set(args -DCC=$<TARGET_FILE:cross_cc> -DSOURCE=${pricing_source}

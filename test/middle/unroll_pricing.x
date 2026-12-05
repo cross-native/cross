@@ -61,6 +61,13 @@ static const f32 offset[4] = {0.25f32, 0.5f32, 0.75f32, 1.0f32};
     return hash;
 }
 
+[[noinline, runtime_only]] global u32 checksum_with_tail(in const u32 *values, in u32 hash) {
+    for (u32 i = 0; i < 47u32; ++i) {
+        hash = hash * 17u32 + values[i];
+    }
+    return hash;
+}
+
 [[noinline, runtime_only]] global u64 weighted_words(in const u64 *words, in u64 count) {
     u64 sum = 0;
     for (u64 i = 0; i < count; ++i) {
@@ -110,6 +117,7 @@ global i32 test_entry() {
         entries[i] = (i * 5u32 + 3u32) ^ (i << 2);
     }
     if (checksum_blocks(entries, 0xa5123c45u32) != 0x61550abdu32) return 5;
+    if (checksum_with_tail(entries, 0xa5123c45u32) != 0x6f231ebbu32) return 7;
     static const u64 words[11] = {
         0u64, 1u64, 0x7fffffffffffffffu64, 0x8000000000000000u64, 4u64,
         0xfffffffffffffffeu64, 12u64, 0x5555555555555555u64,

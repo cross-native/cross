@@ -26052,10 +26052,10 @@ std::optional<UnrollLoopPattern> find_unrollable_loop(
 }
 
 bool has_full_unroll_groups(const ManagedValue& bound, unsigned factor) {
-    // The factors are powers of two, so only the low word affects divisibility.
-    return bound.kind == ValueKind::ConstantInteger &&
-           (bound.integer != 0 || bound.integer_high != 0) &&
-           bound.integer % factor == 0;
+    if (bound.kind != ValueKind::ConstantInteger || (!bound.integer && !bound.integer_high))
+        return false;
+    if (!bound.integer_high || std::has_single_bit(factor)) return bound.integer % factor == 0;
+    return divide(UInt128{bound.integer, bound.integer_high}, UInt128{factor}).second == UInt128{};
 }
 
 bool unroll_loop(ManagedFunction& function,
@@ -26066,6 +26066,8 @@ bool unroll_loop(ManagedFunction& function,
     if (factor < 2) return false;
     const bool full_groups =
         has_full_unroll_groups(function.values[pattern.bound.value], factor);
+    const bool rounding_mask = std::has_single_bit(factor);
+    if (!rounding_mask && !full_groups) return false;
     const auto& old_header = function.blocks[pattern.loop.header.value];
     const auto& old_body = function.blocks[pattern.body.value];
     const auto condition_id = *old_header.terminator.value;
@@ -26232,22 +26234,18 @@ bool unroll_loop(ManagedFunction& function,
         induction_offsets[offset] =
             append_value(preheader_values, std::move(offset_value));
     }
-    ManagedValue mask_value;
-    mask_value.location = header.location;
-    mask_value.type = index_type;
-    mask_value.kind = ValueKind::ConstantInteger;
-    const auto index_bits = type_bits(hir_module, index_type);
-    mask_value.integer = index_bits >= 64
-        ? ~(static_cast<std::uint64_t>(factor) - 1U)
-        : ((std::uint64_t{1} << index_bits) - 1U) &
-              ~(static_cast<std::uint64_t>(factor) - 1U);
-    mask_value.integer_high = index_bits > 64
-        ? (index_bits >= 128
-               ? std::numeric_limits<std::uint64_t>::max()
-               : (std::uint64_t{1} << (index_bits - 64U)) - 1U)
-        : 0;
-    const auto mask_id =
-        append_value(preheader_values, std::move(mask_value));
+    std::optional<ValueId> mask_id;
+    if (rounding_mask) {
+        ManagedValue mask_value;
+        mask_value.location = header.location;
+        mask_value.type = index_type;
+        mask_value.kind = ValueKind::ConstantInteger;
+        const auto index_bits = type_bits(hir_module, index_type);
+        const auto mask = mask_to(bit_not(UInt128{factor - 1U}), index_bits);
+        mask_value.integer = mask.low;
+        mask_value.integer_high = mask.high;
+        mask_id = append_value(preheader_values, std::move(mask_value));
+    }
 
     struct SharedMaskedState {
         ValueId source;
@@ -26291,12 +26289,13 @@ bool unroll_loop(ManagedFunction& function,
     const auto& trip_bound = function.values[bound.value];
     if (trip_bound.kind == ValueKind::ConstantInteger) {
         limit_value.kind = ValueKind::ConstantInteger;
-        limit_value.integer = trip_bound.integer & function.values[mask_id.value].integer;
+        limit_value.integer = full_groups ? trip_bound.integer
+            : trip_bound.integer & function.values[mask_id->value].integer;
         limit_value.integer_high = trip_bound.integer_high;
     } else {
         limit_value.kind = ValueKind::Binary;
         limit_value.binary = BinaryOperation::BitAnd;
-        limit_value.operands = {bound, mask_id};
+        limit_value.operands = {bound, *mask_id};
     }
     const auto unrolled_limit =
         append_value(preheader_values, std::move(limit_value));
@@ -27010,6 +27009,19 @@ struct UnrollPrice {
                test + tail * group_work(1);
     }
 
+    bool pays_exact(unsigned factor, unsigned incumbent) const {
+        if ((factor - 1U) > budget / body) return false;
+        const auto execution = [&](unsigned lanes) {
+            return trips / lanes * (group_work(lanes) + deferred_loads(lanes)) +
+                   trips % lanes * group_work(1);
+        };
+        const auto before = execution(incumbent);
+        const auto after = execution(factor);
+        const auto throughput = fetch * visits;
+        const auto growth = (factor - incumbent) * body;
+        return after < before && before - after >= (growth + throughput - 1U) / throughput;
+    }
+
     bool pays(unsigned factor, bool guarded) const {
         const unsigned smaller = factor / 2;
         const unsigned groups = trips / factor;
@@ -27236,7 +27248,8 @@ void unroll_loops(ManagedFunction& function,
                 groups = std::max(groups, bits / native + (bits % native != 0));
             }
         }
-        factor = std::bit_floor(factor / groups);
+        const auto ceiling = factor / groups;
+        factor = std::bit_floor(ceiling);
         const auto guard_group = [&](unsigned lanes) {
             return options.peel_loops && price.guard_group(lanes);
         };
@@ -27244,7 +27257,25 @@ void unroll_loops(ManagedFunction& function,
             return price.pays(lanes, guard_group(lanes));
         };
         while (factor >= 2 && !pays(factor)) factor /= 2;
-        if (factor < 2) continue;
+        unsigned exact_factor = 0;
+        if (price.exact && options.optimize_for == OptimizationGoal::Speed &&
+            subtarget.target().cost_model.cheaper_zero_branch) {
+            const auto& bound = function.values[pattern->bound.value];
+            // A full group can count down to zero with no rounded entry
+            // or cleanup. Price it against the incumbent over the same
+            // exact trip count, including any remainder of the incumbent.
+            if (!bound.integer_high && bound.integer == price.trips &&
+                find_shared_masked_inductions(function, hir_module, *pattern, factor).empty()) {
+                for (auto lanes = ceiling; lanes > std::max(factor, 2U); --lanes) {
+                    if (std::has_single_bit(lanes) || !has_full_unroll_groups(bound, lanes) ||
+                        !price.pays_exact(lanes, std::max(factor, 1U))) continue;
+                    exact_factor = lanes;
+                    break;
+                }
+            }
+        }
+        const auto first_factor = exact_factor ? exact_factor : factor;
+        if (first_factor < 2) continue;
         // Memory loops can keep their address recurrences when the main
         // loop index has no consumers past its exit.
         const bool reuse_limit = native_vectors && std::ranges::any_of(pattern->body_values, [&](ValueId id) {
@@ -27272,9 +27303,9 @@ void unroll_loops(ManagedFunction& function,
             }
         };
         if (!options.unroll_register_pressure) {
-            if (unroll_loop(function, *pattern, hir_module, factor, options,
-                            reuse_limit, guard_group(factor))) {
-                accept_remainder(factor);
+            if (unroll_loop(function, *pattern, hir_module, first_factor, options,
+                            reuse_limit, guard_group(first_factor))) {
+                accept_remainder(first_factor);
             }
             // An abandoned in-place clone can already have appended values.
             definitions = value_definition_blocks(function);
@@ -27282,19 +27313,20 @@ void unroll_loops(ManagedFunction& function,
         }
         // Cost the actual clones, including hoisted invariants and the
         // rounded bound, before accepting the larger live ranges.
-        for (; factor >= 2; factor /= 2) {
-            if (!pays(factor)) continue;
+        for (auto selected = first_factor; selected >= 2;
+             selected = selected == exact_factor ? factor : selected / 2) {
+            if (selected != exact_factor && !pays(selected)) continue;
             auto candidate = function;
             const BlockId header{
                 static_cast<std::uint32_t>(function.blocks.size())};
             const BlockId body{header.value + 1U};
-            if (!unroll_loop(candidate, *pattern, hir_module, factor, options,
-                             reuse_limit, guard_group(factor))) break;
+            if (!unroll_loop(candidate, *pattern, hir_module, selected, options,
+                             reuse_limit, guard_group(selected))) break;
             const std::array blocks{header, body};
             if (loop_pressure_fits(candidate, hir_module, subtarget, options,
                                    blocks, 0, false)) {
                 function = std::move(candidate);
-                accept_remainder(factor);
+                accept_remainder(selected);
                 definitions = value_definition_blocks(function);
                 break;
             }

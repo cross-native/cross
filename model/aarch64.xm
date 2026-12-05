@@ -1846,6 +1846,7 @@ profile "aarch64-linux" {
     constructors = "aarch64-elf-init";
     destructors = "aarch64-elf-fini";
     m.risc-cisc-balance = 0;
+    f.unroll-factor = 6;
     f.vector-interleave = 4;
 }
 
