@@ -1,0 +1,32 @@
+# Copyright (C) 2026 Cross contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
+
+cmake_minimum_required(VERSION 3.20)
+file(MAKE_DIRECTORY "${OUTPUT}")
+foreach(mode shared scalar strict)
+    set(flags)
+    if(mode STREQUAL "scalar")
+        list(APPEND flags -fno-tree-slp-vectorize)
+    elseif(mode STREQUAL "strict")
+        list(APPEND flags -ffp-exception-behavior=strict)
+    endif()
+    execute_process(COMMAND "${CC}" -mprofile=aarch64-elf -march=cortex-a57 -O2
+        -ffp-contract=off ${flags} -S "${SOURCE}" -o "${OUTPUT}/${mode}.s"
+        COMMAND_ERROR_IS_FATAL ANY)
+    file(READ "${OUTPUT}/${mode}.s" assembly)
+    string(REGEX MATCH "shared_divides:[^;]*[.]size[ \t]+shared_divides" body "${assembly}")
+    if(NOT body)
+        message(FATAL_ERROR "${mode}: shared_divides missing from assembly")
+    endif()
+    string(REGEX MATCHALL "[ \t]fdiv[ \t]+v[0-9]+[.]4s" divides "${body}")
+    list(LENGTH divides divide_count)
+    if(mode STREQUAL "shared")
+        string(REGEX MATCHALL "[ \t]fcvtzs[ \t]+v[0-9]+[.]4s" converts "${body}")
+        list(LENGTH converts convert_count)
+        if(NOT divide_count EQUAL 1 OR NOT convert_count EQUAL 2 OR body MATCHES "fdiv[ \t]+s[0-9]")
+            message(FATAL_ERROR "two coordinate packs must share one four-lane reciprocal\n${body}")
+        endif()
+    elseif(divide_count OR NOT body MATCHES "fdiv[ \t]+s[0-9]")
+        message(FATAL_ERROR "${mode}: expected scalar division\n${body}")
+    endif()
+endforeach()

@@ -8412,6 +8412,29 @@ if(BUILD_TESTING)
         set_tests_properties(cross_aarch64_codegen_call_split_${split_level} PROPERTIES
             LABELS "check.runtime;arch.aarch64;backend.native;feature.register-allocation;feature.calls;endian.little;opt.${split_level}")
     endforeach()
+    add_test(NAME cross_aarch64_codegen_shared_divides_forms
+        COMMAND "${CMAKE_COMMAND}" -DCC=$<TARGET_FILE:cross_cc>
+                -DSOURCE=${aarch64_codegen}/shared_divides.x
+                -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/aarch64-codegen/shared-divides-forms
+                -P "${aarch64_codegen}/shared_divides.cmake")
+    set_tests_properties(cross_aarch64_codegen_shared_divides_forms PROPERTIES
+        LABELS "check.compile;arch.aarch64;backend.native;feature.vectorization;feature.floating;opt.O2")
+    foreach(divide_mode shared strict)
+        set(divide_flags -mprofile=aarch64-elf -march=cortex-a57 -ffp-contract=off -fcheck-machine-writes)
+        if(divide_mode STREQUAL "strict")
+            list(APPEND divide_flags -ffp-exception-behavior=strict)
+        endif()
+        string(JOIN " " divide_flags ${divide_flags})
+        add_test(NAME cross_aarch64_codegen_shared_divides_${divide_mode}
+            COMMAND "${CMAKE_COMMAND}" -DCC=$<TARGET_FILE:cross_cc>
+                    -DAS=$<TARGET_FILE:cross_as> -DLD=$<TARGET_FILE:cross_ld>
+                    -DSOURCE=${aarch64_codegen}/shared_divides.x
+                    -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/aarch64-codegen/shared-divides-${divide_mode}
+                    "-DFLAGS=${divide_flags}" -P "${aarch64_codegen}/runtime.cmake")
+        set_tests_properties(cross_aarch64_codegen_shared_divides_${divide_mode} PROPERTIES
+            LABELS "check.runtime;arch.aarch64;backend.native;feature.vectorization;feature.floating;opt.O2"
+            SKIP_REGULAR_EXPRESSION "skipping: qemu")
+    endforeach()
     # Long products, extended indices, the zero register, and loads that
     # keep their extension (-fmachine-combine), and neg: the forms, and the
     # results with the option and without it.

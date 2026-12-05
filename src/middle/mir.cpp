@@ -31960,6 +31960,7 @@ struct SlpTree {
     std::vector<ValueId> lanes;
     bool operation{};
     std::vector<SlpTree> operands;
+    std::optional<ValueId> reused;
 };
 
 struct SlpCost {
@@ -32062,6 +32063,30 @@ std::string slp_shape(
     return result;
 }
 
+// A root can be grouped by its divide when it reaches one distinct
+// divide through the arithmetic the SLP tree can pack.
+std::optional<ValueId> slp_divide(const ManagedFunction& function, const hir::Module& module,
+                                  const std::vector<std::optional<BlockId>>& definitions,
+                                  BlockId block, ValueId root,
+                                  const std::unordered_set<std::uint32_t>& claimed) {
+    std::optional<ValueId> found;
+    const auto search = [&](const auto& self, ValueId id, unsigned depth) -> bool {
+        if (depth == 32 || id.value >= definitions.size() || definitions[id.value] != block ||
+            claimed.contains(id.value)) return true;
+        const auto& value = function.values[id.value];
+        if (!slp_operation(value, module)) return true;
+        if (value.kind == ValueKind::Binary && value.binary == BinaryOperation::SignedDivide) {
+            if (found && *found != id) return false;
+            found = id;
+            return true;
+        }
+        return std::ranges::all_of(value.operands, [&](ValueId operand) {
+            return self(self, operand, depth + 1U);
+        });
+    };
+    return search(search, root, 0) ? found : std::nullopt;
+}
+
 bool slp_depends_on(const ManagedFunction& function,
                     const std::vector<std::optional<BlockId>>& definitions,
                     BlockId block, ValueId root, ValueId possible_dependency,
@@ -32086,10 +32111,16 @@ SlpTree build_slp_tree(
     BlockId block, std::vector<ValueId> lanes,
     const std::unordered_set<std::uint32_t>& claimed,
     SlpCost& cost, const NaturalLoop* loop, const Subtarget& subtarget, unsigned vector_bits,
-    std::unordered_set<std::uint32_t>& operation_nodes) {
+    std::unordered_set<std::uint32_t>& operation_nodes,
+    const std::unordered_map<std::string, ValueId>& divides) {
     SlpTree result;
     result.lanes = std::move(lanes);
     const auto key = slp_lane_key(result.lanes);
+    if (const auto found = divides.find(key); found != divides.end() &&
+        type_bits(hir_module, function.values[found->second.value].type) == vector_bits) {
+        result.reused = found->second;
+        return result;
+    }
     const auto& first = function.values[result.lanes.front().value];
     const bool all_equivalent = std::all_of(
         result.lanes.begin() + 1, result.lanes.end(),
@@ -32205,7 +32236,7 @@ SlpTree build_slp_tree(
         }
         result.operands.push_back(build_slp_tree(
             function, hir_module, definitions, block,
-            std::move(child_lanes), claimed, cost, loop, subtarget, vector_bits, operation_nodes));
+            std::move(child_lanes), claimed, cost, loop, subtarget, vector_bits, operation_nodes, divides));
     }
     return result;
 }
@@ -32213,7 +32244,8 @@ SlpTree build_slp_tree(
 bool vectorize_slp_group(
     ManagedFunction& function, hir::Module& hir_module,
     BlockId block_id, const SlpTree& tree, unsigned lanes, const std::vector<ValueId>& conversions,
-    std::unordered_set<std::uint32_t>& claimed) {
+    std::unordered_set<std::uint32_t>& claimed,
+    std::unordered_map<std::string, ValueId>* divides) {
     auto& block = function.blocks[block_id.value];
     const auto scalar_type = function.values[tree.lanes.front().value].type;
     const auto compatible = [&](const auto& self, const SlpTree& node) -> bool {
@@ -32247,8 +32279,10 @@ bool vectorize_slp_group(
     }
 
     std::unordered_map<std::string, ValueId> emitted;
+    std::vector<std::pair<std::string, ValueId>> divisions;
     std::function<ValueId(const SlpTree&)> emit =
         [&](const SlpTree& node) -> ValueId {
+        if (node.reused) return *node.reused;
         const auto key = slp_lane_key(node.lanes);
         if (const auto found = emitted.find(key); found != emitted.end()) {
             return found->second;
@@ -32302,7 +32336,10 @@ bool vectorize_slp_group(
             for (const auto& operand : node.operands) {
                 operation.operands.push_back(emit(operand));
             }
+            const bool remember = divides && node.lanes.size() == lanes &&
+                operation.kind == ValueKind::Binary && operation.binary == BinaryOperation::SignedDivide;
             result = append(std::move(operation));
+            if (remember) divisions.emplace_back(key, result);
         }
         emitted.emplace(key, result);
         return result;
@@ -32335,7 +32372,16 @@ bool vectorize_slp_group(
         return function.values[id.value].kind == ValueKind::Phi;
     });
     std::size_t insertion = static_cast<std::size_t>(last_phi.base() - block.values.begin());
+    const auto after = [&](ValueId id) {
+        const auto at = std::ranges::find(block.values, id);
+        if (at != block.values.end())
+            insertion = std::max(insertion, static_cast<std::size_t>(at - block.values.begin()) + 1U);
+    };
     std::function<void(const SlpTree&)> leaves = [&](const SlpTree& node) {
+        if (node.reused) {
+            after(*node.reused);
+            return;
+        }
         if (node.operation) {
             for (const auto& operand : node.operands) leaves(operand);
             return;
@@ -32346,14 +32392,7 @@ bool vectorize_slp_group(
                 kind == ValueKind::ConstantFloating) {
                 continue;
             }
-            const auto found =
-                std::find(block.values.begin(), block.values.end(), id);
-            if (found != block.values.end()) {
-                insertion = std::max(
-                    insertion,
-                    static_cast<std::size_t>(found - block.values.begin()) +
-                        1U);
-            }
+            after(id);
         }
     };
     leaves(tree);
@@ -32375,6 +32414,7 @@ bool vectorize_slp_group(
         replace_value_uses(function, results[lane], extracts[lane]);
     }
     for (const auto id : tree.lanes) claimed.insert(id.value);
+    if (divides) divides->insert(divisions.begin(), divisions.end());
     return true;
 }
 
@@ -32550,6 +32590,10 @@ bool vectorize_slp(ManagedFunction& function, hir::Module& hir_module,
         const auto inner = forest.innermost_loop(block.id);
         const auto* loop = scalar_lane && inner && options.move_loop_invariants &&
                 forest.loops()[*inner].preheader ? &forest.loops()[*inner] : nullptr;
+        // Keep reusable divides local to their selected block and lane width.
+        const bool share_divides = native && scalar_lane && loop && options.machine_combine &&
+            options.floating_environment.behavior == floating::ExceptionBehavior::Ignore;
+        std::unordered_map<std::string, ValueId> divides;
         const auto original_values = block.values;
         std::optional<UseLists> users;
         // A partial tree can claim a wider common subtree before its other
@@ -32573,25 +32617,51 @@ bool vectorize_slp(ManagedFunction& function, hir::Module& hir_module,
                 function, hir_module, definitions, block.id, root, claimed);
             if (shape == "L") return;
 
-            std::vector<ValueId> roots{root};
-            for (auto candidate = cursor + 1;
-                 candidate != original_values.rend() &&
-                 roots.size() < lanes; ++candidate) {
-                if (claimed.contains(candidate->value) ||
-                    function.values[candidate->value].type !=
-                        function.values[root.value].type ||
-                    slp_shape(function, hir_module, definitions, block.id,
-                              *candidate, claimed) != shape) {
-                    continue;
+            const auto collect = [&](bool distinct, std::vector<ValueId>& roots) {
+                std::vector<ValueId> divisors;
+                if (distinct) {
+                    const auto divide = slp_divide(function, hir_module, definitions, block.id, root, claimed);
+                    if (!divide) return;
+                    divisors.push_back(*divide);
                 }
-                const bool dependent = std::any_of(
-                    roots.begin(), roots.end(), [&](ValueId prior) {
-                        return slp_depends_on(function, definitions, block.id,
-                                              prior, *candidate) ||
-                               slp_depends_on(function, definitions, block.id,
-                                              *candidate, prior);
+                roots.push_back(root);
+                unsigned matches = 1;
+                for (auto candidate = cursor + 1; candidate != original_values.rend() &&
+                     roots.size() < lanes && (!distinct || matches < 2U * lanes); ++candidate) {
+                    if (claimed.contains(candidate->value) ||
+                        function.values[candidate->value].type != function.values[root.value].type ||
+                        slp_shape(function, hir_module, definitions, block.id, *candidate, claimed) != shape)
+                        continue;
+                    const bool dependent = std::ranges::any_of(roots, [&](ValueId prior) {
+                        return slp_depends_on(function, definitions, block.id, prior, *candidate) ||
+                               slp_depends_on(function, definitions, block.id, *candidate, prior);
                     });
-                if (!dependent) roots.push_back(*candidate);
+                    if (dependent) continue;
+                    ++matches;
+                    if (distinct) {
+                        const auto divide = slp_divide(function, hir_module, definitions, block.id, *candidate, claimed);
+                        if (!divide || std::ranges::find(divisors, *divide) != divisors.end()) continue;
+                        divisors.push_back(*divide);
+                    }
+                    roots.push_back(*candidate);
+                }
+            };
+            std::vector<ValueId> roots;
+            collect(false, roots);
+            if (share_divides && roots.size() == lanes) {
+                std::vector<ValueId> keys;
+                bool repeated = false;
+                for (const auto member : roots) {
+                    const auto key = slp_divide(function, hir_module, definitions, block.id, member, claimed);
+                    if (!key) break;
+                    repeated |= std::ranges::find(keys, *key) != keys.end();
+                    keys.push_back(*key);
+                }
+                if (keys.size() == lanes && repeated) {
+                    std::vector<ValueId> distinct;
+                    collect(true, distinct);
+                    if (distinct.size() == lanes) roots = std::move(distinct);
+                }
             }
             // A partial group fills the remaining lanes with copies of the
             // first lane's operands; its packed operations still replace
@@ -32640,7 +32710,7 @@ bool vectorize_slp(ManagedFunction& function, hir::Module& hir_module,
             std::unordered_set<std::uint32_t> nodes;
             const auto tree = build_slp_tree(
                 function, hir_module, definitions, block.id,
-                roots, claimed, cost, loop, subtarget, scalar_lane ? width : 0U, nodes);
+                roots, claimed, cost, loop, subtarget, scalar_lane ? width : 0U, nodes, divides);
             // Scalar users read each root from the packed result.
             cost.vector += static_cast<unsigned>(roots.size()) - (scalar_lane ? 1U : 0U);
             if (!tree.operation || cost.operations < 2 ||
@@ -32652,7 +32722,8 @@ bool vectorize_slp(ManagedFunction& function, hir::Module& hir_module,
                 return;
             }
             if (!vectorize_slp_group(function, hir_module, block.id, tree,
-                                     width / element_bits, conversions, claimed)) {
+                                     width / element_bits, conversions, claimed,
+                                     share_divides ? &divides : nullptr)) {
                 return;
             }
             claimed.insert(nodes.begin(), nodes.end());
