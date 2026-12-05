@@ -143,6 +143,20 @@ run(*base, "-T", "game.x", "--profile-link=layout", *traces,
     "--print-icache-map=scoped.map", "-o", "flat=flat.bin", "layout=input.o")
 assert positions("scoped.map") == expected
 
+# An address imported by another link scope is part of its interface.
+write("consumer.s", (".set noreorder\n" if mips else "") + section("consumer", branch))
+run(assembler, "-target", f"{target}-unknown-elf", *flags, "-o", "consumer.o", "consumer.s")
+write("consumer.x", "image client (.v = 0x2000) { text { *(.text.consumer) }; }\n")
+write("imports.x", '''link layout ("layout.x");
+link caller [[imports(layout), entry(consumer)]] ("consumer.x");
+output flat { sections(layout, "app.*"); }
+''')
+stderr = run(*base, "-T", "imports.x", "--profile-link=layout", *traces,
+             "--print-icache-map=imported.map", "-o", "flat=imported.bin",
+             "layout=input.o", "caller=consumer.o")
+assert "accepted 0 moves" in stderr, stderr
+assert positions("imported.map") == original
+
 write("changed.map", (root / "baseline.map").read_text().replace(".text.flex.hot", ".text.missing"))
 link("layout.x", "changed", "--icache-map=changed.map", trace1, error="missing, ambiguous or changed")
 (root / "short").write_bytes(b"\0\0\0")

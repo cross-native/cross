@@ -1593,11 +1593,16 @@ bool Link::run(std::span<const std::string> scope_definitions) {
             return false;
         }
     }
-    if (refine && !options_.profile_link && !refine_icache_order(has_thunks)) return false;
+    const bool replay_layout = !options_.profile_link && (refine || options_.print_icache_map);
+    // TLS relaxation rewrites input bytes and fixups. Fingerprint and
+    // validate the same form in both the capture and the replay link.
+    if (replay_layout) finish_tls();
+    if (refine && !options_.profile_link &&
+        (diagnostics_.errors() || !refine_icache_order(has_thunks))) return false;
     if (!check_cross_references()) return false;
     target_->finish_sections(gp());
     assign_offsets();
-    finish_tls();
+    if (!replay_layout) finish_tls();
     if (diagnostics_.errors() || !write_contents() ||
         (options_.fatal_warnings && diagnostics_.warnings())) return false;
     if (options_.print_icache_map && !options_.profile_link && !write_icache_map()) return false;

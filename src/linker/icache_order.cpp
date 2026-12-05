@@ -428,6 +428,7 @@ bool Link::refine_icache_order(bool has_thunks) {
         return bounds;
     };
     const auto fixed_extents = extents();
+    const auto segment_count = segments_.size();
     auto scores = replay.score(addresses, false);
     const auto before = scores;
     unsigned accepted = 0;
@@ -494,7 +495,8 @@ bool Link::refine_icache_order(bool has_thunks) {
             auto start = std::span(move.run.item->sections).subspan(move.first).begin();
             std::swap_ranges(move.order.begin(), move.order.end(), start);
             const bool valid = diagnostics_.probe([&] {
-                if (!layout() || extents() != fixed_extents || !build_segments() || !check_cross_references())
+                if (!layout() || extents() != fixed_extents || !build_segments() ||
+                    segments_.size() != segment_count || !check_cross_references())
                     return false;
                 for (const auto& [section, id] : ids)
                     if (!section->output || address(*section) != move.addresses[id]) return false;
