@@ -13,7 +13,7 @@ global void (*notify)(i32 *, i32);
     notify(bound, -1);
     i32 total = 0;
     for (i32 i = 0; i < *bound; ++i) {
-        u32 tag = tags[i];
+        u32 tag = tags[i * 3];
         if ((tag & mask) == 0) {
             if (!auditing) continue;
             marked = i;
@@ -26,8 +26,8 @@ global void (*notify)(i32 *, i32);
 }
 
 static i32 initial, revised, calls;
-static u32 tags[6] = {0, 0, 2, 0, 1, 0};
-static u32 immediate[4] = {2, 1, 0, 0};
+static u32 tags[18] = {0, 7, 7, 0, 7, 7, 2, 7, 7, 0, 7, 7, 1, 7, 7, 0, 7, 7};
+static u32 immediate[12] = {2, 7, 7, 1, 7, 7, 0, 7, 7, 0, 7, 7};
 static i32 [[atomic]] signal_word;
 
 [[noinline]] static void change(in i32 *bound, in i32 index) {

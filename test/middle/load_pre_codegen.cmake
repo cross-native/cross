@@ -154,3 +154,12 @@ foreach(calls 1 10000)
         message(FATAL_ERROR "unexpected bound reload at call frequency ${calls}\n${body}")
     endif()
 endforeach()
+
+# A clean rejection can take its induction step in an annulled branch slot.
+# Follow the slot only on the taken arm. Every dirty continuation must
+# reload the preserved bound pointer before the next test.
+set(SOURCE "${test_dir}/load_pre_edges.x")
+compile(rejection -O2 -mprofile=vr4300-o32)
+compile(rejection_disabled -O2 -mprofile=vr4300-o32 -fno-tree-pre)
+assembly_loop("${OUTPUT}-rejection.s" "\"edge_scan::scan\"" mips unused rejection carry)
+assembly_loop("${OUTPUT}-rejection_disabled.s" "\"edge_scan::scan\"" mips unused rejection reload)

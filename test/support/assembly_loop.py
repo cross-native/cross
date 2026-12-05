@@ -121,10 +121,61 @@ def bound_paths(lines, following, calls, callee, policy):
         raise ValueError(f'bound paths (call, reload): {paths}, expected {expected}')
 
 
+def rejection_paths(lines, following, calls, policy):
+    """Follow the initial test and every route back to the bound compare."""
+    loop = loop_region(following, set(calls))
+    tests = [(i, m[1]) for i in loop
+             if (m := re.fullmatch(r'\s+slt\s+[^,]+,[^,]+,(\$\w+)', lines[i]))]
+    bases = {m[1] for line in lines
+             if (m := re.fullmatch(r'\s+move\s+(\$s[0-9]+),\$a0', line))}
+    if len(tests) != 1 or len(bases) != 1:
+        raise ValueError('expected one bound compare and a preserved first parameter')
+    test, bound = tests[0]
+    read = re.compile(rf'\s+lw\s+{re.escape(bound)},0\({re.escape(bases.pop())}\)')
+    store = re.compile(r'\s+(?:sb|sw)\s+')
+    first = re.compile(r'\s+lw\s+\$\w+,0\(\$a0\)')
+    if not any(first.fullmatch(lines[i]) for i in range(min(calls))):
+        raise ValueError('missing the distinct entry read before the first callback')
+
+    def paths(starts):
+        pending = [(pc, False, False, False) for pc in starts]
+        seen, arrivals = set(), set()
+        while pending:
+            state = pending.pop()
+            if state in seen:
+                continue
+            seen.add(state)
+            pc, called, stored, loaded = state
+            if pc == test:
+                arrivals.add((called, stored, loaded))
+                continue
+            if pc == len(lines):
+                continue
+            if store.match(lines[pc]) and '($sp)' not in lines[pc]:
+                stored, loaded = True, False
+            if read.fullmatch(lines[pc]):
+                loaded = True
+            if pc in calls:
+                called, loaded = True, False
+            pending.extend((j, called, stored, loaded) for j in following[pc])
+        return arrivals
+
+    entry = paths([0])
+    loop = paths(following[test])
+    if entry != {(True, False, True)}:
+        raise ValueError(f'expected the first test to reload after the callback: {entry}')
+    if not any(c for c, s, r in loop) or not any(s for c, s, r in loop):
+        raise ValueError(f'missing a store or call continuation: {loop}')
+    if any(not r for c, s, r in loop if c or s):
+        raise ValueError(f'dirty continuation reaches the test without reloading: {loop}')
+    if ((False, False, False) in loop) != (policy == 'carry'):
+        raise ValueError(f'unexpected clean rejection under {policy}: {loop}')
+
+
 if __name__ == '__main__':
     path, symbol, arch, *args = sys.argv[1:]
     assembly = Path(path).read_text()
-    function = re.search(rf'^{re.escape(symbol)}:\n(.*?)^(?:\.size |\.end ){re.escape(symbol)}\b',
+    function = re.search(rf'^{re.escape(symbol)}:\n(.*?)^(?:\.size |\.end ){re.escape(symbol)}(?=[,\s]|$)',
                          assembly, re.M | re.S)
     if not function:
         sys.exit(f'{path} does not define {symbol}')
@@ -132,6 +183,8 @@ if __name__ == '__main__':
     try:
         if args and args[0] == 'bound':
             bound_paths(lines, following, calls, *args[1:])
+        elif args and args[0] == 'rejection':
+            rejection_paths(lines, following, calls, *args[1:])
         else:
             anchors = {i for i, line in enumerate(lines) if line.strip() == args[0]} if args else None
             print('\n'.join(lines[i] for i in sorted(loop_region(following, anchors))))

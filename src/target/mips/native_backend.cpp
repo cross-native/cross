@@ -3103,7 +3103,20 @@ private:
                 private_clobbers(hir_.function(*v.callee)))
                 at->second = group.summaries[callee];
         }
-        const auto key = jobs.cache.key(inputs);
+        auto trial = loop_load_pre_trial(body, inputs.effects);
+        std::optional<FunctionInputs> trial_inputs;
+        auto key = jobs.cache.key(inputs);
+        if (trial) {
+            trial_inputs.emplace(FunctionInputs{*trial, hir_, subtarget_, options_,
+                inputs.effects, inputs.called, mir::sample_block_counts(managed_, *trial, hir_),
+                inputs.callees});
+            auto trial_key = jobs.cache.key(*trial_inputs);
+            key.append(trial_key.bytes);
+            key.functions.merge(trial_key.functions);
+            key.objects.merge(trial_key.objects);
+            key.labels.merge(trial_key.labels);
+            key.signatures.merge(trial_key.signatures);
+        }
         auto result = jobs.cache.evaluate(key, hir_.function(body.source), local, jobs.hits[index],
             [&](Diagnostics& fresh) -> std::optional<FunctionResult> {
                 // Only this body is visible to frame planning and bound scheduling.
@@ -3115,7 +3128,8 @@ private:
                 MachineLowerer worker(single, inputs.hir, inputs.target, inputs.options, fresh,
                     [&](machine::Function& function) { return planner.lower_frame(function); });
                 worker.inputs_ = &inputs;
-                auto function = worker.lower_function(single.functions.front());
+                auto function = worker.lower_function(single.functions.front(),
+                                                      trial_inputs ? &*trial_inputs : nullptr);
                 if (fresh.errors()) return {};
                 FunctionPlan pinned(subtarget_);
                 FunctionPlanner final_frames(single, inputs.hir, inputs.target, inputs.options, fresh, pinned);
@@ -26083,7 +26097,140 @@ private:
         if (dedicated) current_.expansion_registers = staging;
     }
 
-    machine::Function lower_function(const mir::ManagedFunction& source) {
+    std::optional<mir::ManagedFunction> loop_load_pre_trial(
+        const mir::ManagedFunction& source, const mir::GroupEffects* effects) const {
+        if (options_.debug_info || !managed_.probe_functions.empty() || pic_ != PicModel::None) return std::nullopt;
+        return mir::trial_loop_load_pre(source, hir_, subtarget_, options_, effects);
+    }
+
+    machine::Function lower_function(const mir::ManagedFunction& source,
+                                     const FunctionInputs* trial_inputs = nullptr) {
+        std::optional<mir::ManagedFunction> trial;
+        if (!inputs_) {
+            const auto* effects = group_->effects ? &*group_->effects : nullptr;
+            trial = loop_load_pre_trial(source, effects);
+        }
+        const auto* alternative = trial_inputs ? &trial_inputs->body : trial ? &*trial : nullptr;
+        const auto lower = [&]() {
+            if (!alternative) return lower_function_body(source);
+            auto& summary = inputs_ ? summary_ : group_->summaries[source.source.value];
+            if (!options_.print_machine_after.empty()) {
+                // Diagnostics describe the winning pipeline once. Pricing must
+                // not change when the user requests a machine pass listing.
+                auto quiet = options_;
+                quiet.print_machine_after.clear();
+                DiagnosticBuffer pending;
+                Diagnostics local(diagnostics_, pending);
+                FunctionPlan plan(subtarget_);
+                FunctionPlanner frames(managed_, hir_, subtarget_, quiet, local, plan);
+                MachineLowerer probe(managed_, hir_, subtarget_, quiet, local,
+                    [&](machine::Function& f) { return frames.lower_frame(f); });
+                probe.group_ = group_;
+                auto saved = summary;
+                const auto base = probe.lower_function_body(source);
+                const bool use = pending.empty() &&
+                    probe.price_loop_load_pre(base, *alternative, nullptr).has_value();
+                summary = std::move(saved);
+                return lower_function_body(use ? *alternative : source);
+            }
+            auto baseline = lower_function_body(source);
+            if (!diagnostics_.errors()) {
+                auto saved = summary;
+                if (auto chosen = price_loop_load_pre(baseline, *alternative, trial_inputs))
+                    return std::move(*chosen);
+                summary = std::move(saved);
+            }
+            return baseline;
+        };
+        auto baseline = lower();
+        if (inputs_) {
+            allocated_interface_ = allocated_interface(baseline, summary_);
+        } else if (options_.call_interfaces) {
+            publish_interface(allocated_interface(baseline, group_->summaries[source.source.value]),
+                              options_.call_interfaces->functions.at(source.source.value));
+        }
+        return baseline;
+    }
+
+    std::optional<machine::Function> price_loop_load_pre(
+        const machine::Function& baseline, const mir::ManagedFunction& trial,
+        const FunctionInputs* trial_inputs) {
+        DiagnosticBuffer pending;
+        Diagnostics local(diagnostics_, pending);
+        FunctionPlan frame_plan(subtarget_);
+        FunctionPlanner frames(managed_, hir_, subtarget_, options_, local, frame_plan);
+        MachineLowerer worker(managed_, hir_, subtarget_, options_, local,
+            [&](machine::Function& function) { return frames.lower_frame(function); });
+        worker.group_ = group_;
+        worker.inputs_ = trial_inputs;
+        auto candidate = worker.lower_function_body(trial);
+
+        const auto spills = [](const machine::Function& function) {
+            return std::ranges::count_if(function.stack_slots, [](const machine::StackSlot& slot) {
+                return !slot.elided && slot.kind == machine::StackSlotKind::Spill;
+            });
+        };
+        if (!pending.empty() || spills(candidate) > spills(baseline) ||
+            candidate.frame.local_size > baseline.frame.local_size ||
+            std::ranges::any_of(candidate.callee_saved_registers, [&](auto saved) {
+                return std::ranges::find(baseline.callee_saved_registers, saved) ==
+                    baseline.callee_saved_registers.end();
+            })) return std::nullopt;
+
+        // The added block joins all refresh paths ahead of the old latch.
+        // Use the same original block IDs for the two issued-stream walks.
+        const auto& pad = trial.blocks.back();
+        const auto latch = pad.terminator.successors.front();
+        const auto head = trial.blocks[latch.value].terminator.successors.front();
+        const mir::DominatorTree dom(trial);
+        const mir::LoopForest forest(trial, dom);
+        std::vector<unsigned char> region(trial.blocks.size());
+        for (const auto& loop : forest.loops()) {
+            if (loop.header == head)
+                for (auto b : loop.blocks) region[b] = 1;
+        }
+        std::vector<mir::BlockId> pending_blocks{latch};
+        while (!pending_blocks.empty()) {
+            const auto b = pending_blocks.back();
+            pending_blocks.pop_back();
+            if (b == pad.id || region[b.value] != 1) continue;
+            region[b.value] = trial.blocks[b.value].terminator.successors.size() == 2 ? 3 : 2;
+            if (b != head)
+                for (auto pred : trial.blocks[b.value].predecessors) pending_blocks.push_back(pred);
+        }
+        // Reuse the original counts. Giving an edge block the source
+        // position of the latch can otherwise reweight the entire loop.
+        auto runs = native::estimated_block_frequencies(baseline, allocation_unit());
+        const auto odds = native::estimated_edge_probabilities(baseline);
+        std::uint64_t refreshes = 0;
+        for (auto pred : pad.predecessors) {
+            if (pred.value >= runs.size()) return {};
+            const auto p = native::edge_probability(odds, pred.value, latch.value);
+            refreshes += apply_branch_probability(runs[pred.value], p);
+        }
+        runs.resize(region.size());
+        runs[pad.id.value] = refreshes;
+        const auto cost = [&](const machine::Function& function, bool split) {
+            FunctionPlan plan(subtarget_);
+            FunctionPlanner planner(managed_, hir_, subtarget_, options_, local, plan);
+            const auto count = split ? region.size() : region.size() - 1;
+            return planner.loop_load_pre_cost(function, std::span(region).first(count), runs, head.value, [&](auto& body, const auto& bound) {
+                worker.schedule_bound_transfers(body, bound);
+            });
+        };
+        const auto before = cost(baseline, false);
+        const auto after = cost(candidate, true);
+        if (!pending.empty() || !before || !after || after->loop >= before->loop ||
+            after->words > before->words || after->paths.size() != before->paths.size()) return {};
+        for (const auto& [path, old] : before->paths) {
+            const auto match = after->paths.find(path);
+            if (match == after->paths.end() || match->second.second >= old.first) return {};
+        }
+        if (trial_inputs) summary_ = std::move(worker.summary_);
+        return candidate;
+    }
+
+    machine::Function lower_function_body(const mir::ManagedFunction& source) {
         current_ = {};
         forwarded_results_.clear();
         source_ = &source;
@@ -26189,12 +26336,6 @@ private:
         odd_fpr_colors_ = permits_odd_fpr_colors(current_);
         current_.frame.elide_incoming_saves = elide_noreturn_saves(entity) && !machine::may_return(current_);
         optimize_machine_function(entry_copies);
-        if (inputs_) {
-            allocated_interface_ = allocated_interface(current_, summary_);
-        } else if (options_.call_interfaces) {
-            publish_interface(allocated_interface(current_, group_->summaries[entity.id.value]),
-                              options_.call_interfaces->functions.at(entity.id.value));
-        }
         return std::move(current_);
     }
 

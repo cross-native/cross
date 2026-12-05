@@ -111,6 +111,11 @@ BlockId insert_edge_block(ManagedFunction& function, BlockId from, BlockId to);
                                             const Subtarget& subtarget,
                                             const CompilerOptions& options);
 
+// Propose one loop load PRE rewrite for a target to price after allocation.
+[[nodiscard]] std::optional<ManagedFunction> trial_loop_load_pre(
+    const ManagedFunction& source, const hir::Module& hir_module,
+    const Subtarget& subtarget, const CompilerOptions& options, const GroupEffects* group_effects);
+
 // Folds a branch that the branch edges dominating it decide, and threads an
 // edge into a join past the branches that the path from it decides, through
 // copies of the path's blocks that keep at most `limit` operations. Integer

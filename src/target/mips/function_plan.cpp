@@ -4,6 +4,7 @@
 #include "target/mips/function_plan.hpp"
 
 #include "backend/native/function_jobs.hpp"
+#include "backend/native/machine_transform.hpp"
 #include "middle/shrink_wrap.hpp"
 #include "target/mips/relaxation.hpp"
 
@@ -332,6 +333,116 @@ bool FunctionPlanner::may_end_short_loop(const machine::Function& function) cons
                                   target->second <= at->second;
                        });
         });
+}
+
+std::optional<FunctionPlanner::LoopReadCost> FunctionPlanner::loop_load_pre_cost(
+    machine::Function function, std::span<const unsigned char> region,
+    std::span<const std::uint64_t> frequencies, unsigned header,
+    const BoundScheduler& scheduler) {
+    select_final_frames_and_calls(function);
+    if (diagnostics_.errors() || !plan_function_code(function, scheduler)) return std::nullopt;
+    // Allocation can split a critical edge to move PHI inputs or spills.
+    // An edge outside this mapping has no common execution count. In that
+    // case retain the original loop rather than silently pricing zero copies.
+    for (const auto& block : function.blocks) {
+        if (block.id.value < region.size() && region[block.id.value] &&
+            std::ranges::any_of(block.successors, [&](auto to) { return to.value >= region.size(); }))
+            return std::nullopt;
+    }
+
+    std::vector<const IssuedInstruction*> words;
+    std::unordered_map<std::string_view, std::size_t> labels;
+    for (const auto& item : plan_.hazards.code()) {
+        if (const auto* word = std::get_if<IssuedInstruction>(&item))
+            words.push_back(word);
+        else if (const auto* label = std::get_if<PlannedLabel>(&item))
+            labels.emplace(label->name, words.size());
+    }
+    const auto target = [&](const IssuedInstruction& transfer) {
+        if (transfer.targets.size() == 1) {
+            const auto found = labels.find(transfer.targets.front());
+            if (found != labels.end() && found->second < words.size())
+                return words[found->second];
+        }
+        return static_cast<const IssuedInstruction*>(nullptr);
+    };
+    LoopReadCost result;
+    for (const auto* word : words) result.words += word->width;
+    // Follow the issued control flow of one clean iteration. Both outcomes
+    // pay for a likely slot, but only its taken edge executes the load.
+    const auto start = labels.find(block_label(function, {header}));
+    if (start == labels.end() || start->second >= words.size()) return {};
+    const auto entry = start->second;
+    const auto issue = [&](const IssuedInstruction& w) {
+        return std::max(1U, subtarget_.instruction_cost(w.opcode).issue) * w.width;
+    };
+    const auto wait = [&](const IssuedInstruction* prev, const IssuedInstruction& next) {
+        if (!prev || !prev->effects.in(HazardEvent::Load) ||
+            (prev->effects.writes & next.effects.reads).none()) return 0U;
+        const auto cost = subtarget_.instruction_cost(prev->opcode);
+        return cost.latency - std::min(cost.latency, cost.issue);
+    };
+    unsigned work = 0;
+    std::vector<unsigned> path;
+    std::vector<bool> active(words.size());
+    const auto walk = [&](auto&& self, std::size_t pc, unsigned cycles,
+                          const IssuedInstruction* prev) -> void {
+        if (pc == entry && cycles) {
+            cycles += wait(prev, *words[entry]);
+            auto [it, added] = result.paths.try_emplace(path, cycles, cycles);
+            if (!added) {
+                it->second.first = std::min(it->second.first, cycles);
+                it->second.second = std::max(it->second.second, cycles);
+            }
+            return;
+        }
+        if (pc >= words.size() || active[pc] || work >= 4096) return;
+        const auto& w = *words[pc];
+        if (w.block.value >= region.size() || region[w.block.value] < 2) return;
+        ++work;
+        const bool record = region[w.block.value] == 3 && (path.empty() || path.back() != w.block.value);
+        if (record) path.push_back(w.block.value);
+        active[pc] = true;
+        cycles += issue(w) + wait(prev, w);
+        if (w.flow == WordFlow::Next) {
+            self(self, pc + 1, cycles, &w);
+        } else if (pc + 1 < words.size() && (w.flow == WordFlow::Jump ||
+                   w.flow == WordFlow::Conditional || w.flow == WordFlow::Annulled)) {
+            const auto& slot = *words[pc + 1];
+            cycles += issue(slot);
+            const auto to = w.targets.size() == 1 ? labels.find(w.targets.front()) : labels.end();
+            if (to != labels.end()) self(self, to->second, cycles + wait(&w, slot), &slot);
+            if (w.flow != WordFlow::Jump)
+                self(self, pc + 2, cycles, w.flow == WordFlow::Annulled ? nullptr : &slot);
+        }
+        active[pc] = false;
+        if (record) path.pop_back();
+    };
+    walk(walk, entry, 0, nullptr);
+    if (work >= 4096 || result.paths.empty()) return {};
+    double cycles = 0;
+    for (std::size_t i = 0; i < words.size(); ++i) {
+        const auto& word = *words[i];
+        if (word.block.value >= region.size() || !region[word.block.value]) continue;
+        const auto* previous = i == 0 ? nullptr : words[i - 1];
+        auto count = static_cast<double>(frequencies[word.block.value]);
+        const bool likely_slot = previous && previous->flow == WordFlow::Annulled;
+        const auto* taken = likely_slot ? target(*previous) : nullptr;
+        const auto cost = subtarget_.instruction_cost(word.opcode);
+        cycles += count * std::max(1U, cost.issue) * word.width;
+        if (taken && previous->block.value < plan_.profile_edges.size()) {
+            const auto odds = native::edge_probability(
+                plan_.profile_edges, previous->block.value, taken->block.value);
+            count *= static_cast<double>(odds) / branch_certain;
+        }
+        if (word.effects.in(HazardEvent::Load)) {
+            const auto* next = likely_slot ? taken
+                : i + 1 < words.size() && words[i + 1]->block == word.block ? words[i + 1] : nullptr;
+            if (next) cycles += count * wait(&word, *next);
+        }
+    }
+    result.loop = cycles;
+    return result;
 }
 
 bool FunctionPlanner::lower_function_plan(machine::Function& function, const BoundScheduler& scheduler,

@@ -34902,6 +34902,177 @@ std::size_t estimated_sequence_instructions(
     return sequence.empty() ? 0 : estimated_instructions(function, module, subtarget, options, {}, sequence);
 }
 
+// Collect the unavailable incoming edges before a pure induction latch.
+// Rebuild its incoming PHIs in the refresh block so all writers share one read.
+static BlockId collect_refresh_edges(ManagedFunction& f, BlockId latch,
+                                     const std::vector<BlockId>& dirty) {
+    const auto refresh = insert_edge_block(f, dirty.front(), latch);
+    auto& join = f.blocks[latch.value];
+    auto& pad = f.blocks[refresh.value];
+    const auto joins = [&](BlockId pred) {
+        return pred == refresh || std::ranges::find(dirty, pred) != dirty.end();
+    };
+    if (dirty.size() == 1) return refresh;
+    for (const auto id : join.values) {
+        if (f.values[id.value].kind != ValueKind::Phi) continue;
+        auto copy = f.values[id.value];
+        std::erase_if(copy.incoming, [&](const PhiIncoming& in) { return !joins(in.predecessor); });
+        for (auto& in : copy.incoming)
+            if (in.predecessor == refresh) in.predecessor = dirty.front();
+        auto incoming = copy.incoming.front().value;
+        if (!std::ranges::all_of(copy.incoming, [&](const PhiIncoming& in) {
+                return in.value == incoming;
+            })) {
+            copy.id = ValueId{static_cast<std::uint32_t>(f.values.size())};
+            incoming = copy.id;
+            pad.values.push_back(copy.id);
+            f.values.push_back(std::move(copy));
+        }
+        auto& phi = f.values[id.value];
+        std::erase_if(phi.incoming, [&](const PhiIncoming& in) { return joins(in.predecessor); });
+        phi.incoming.push_back({refresh, incoming});
+    }
+    auto& pad_effect = f.effects[pad.effect.value];
+    auto& join_effect = f.effects[join.effect.value];
+    for (const auto pred : dirty) {
+        if (pred == dirty.front()) continue;
+        auto& from = f.blocks[pred.value];
+        std::ranges::replace(from.terminator.successors, latch, refresh);
+        std::erase(join.predecessors, pred);
+        std::erase_if(join_effect.incoming, [&](const EffectIncoming& in) {
+            return in.predecessor == pred;
+        });
+        pad.predecessors.push_back(pred);
+        pad_effect.incoming.push_back({pred, from.terminator.effect});
+    }
+    return refresh;
+}
+
+std::optional<ManagedFunction> trial_loop_load_pre(
+    const ManagedFunction& source, const hir::Module& hir_module,
+    const Subtarget& subtarget, const CompilerOptions& options, const GroupEffects* effects) {
+    if (!options.tree_pre || options.optimize_for != OptimizationGoal::Speed ||
+        !options.register_allocation || !options.schedule_insns ||
+        subtarget.integer_reload_latency(32).value_or(1) <= 1 ||
+        !source.labels.empty() || hir_module.function(source.source).naked) return {};
+    const DominatorTree dom(source);
+    if (!reducible_control_flow(source, dom)) return {};
+    const LoopForest forest(source, dom);
+    const AccessAnalysis memory(source, hir_module, subtarget.target(), effects);
+    const auto defs = value_definition_blocks(source);
+    for (const auto& loop : forest.loops()) {
+        if (!loop.preheader || loop.latches.size() != 1) continue;
+        const auto entry = *loop.preheader;
+        const auto latch = loop.latches.front();
+        const auto head = loop.header;
+        const auto& test = source.blocks[head.value];
+        const auto& step = source.blocks[latch.value];
+        if (test.terminator.kind != TerminatorKind::ConditionalBranch ||
+            step.terminator.kind != TerminatorKind::Branch || step.predecessors.size() < 2 ||
+            step.terminator.successors != std::vector<BlockId>{head}) continue;
+        // Only total integer/address arithmetic may intervene between the
+        // refresh and the original load. In particular, no handler can run.
+        const auto pure_step = [&](ValueId id) {
+            const auto& v = source.values[id.value];
+            return !v.effect_input && !v.effect_output && !v.patch_sink &&
+                (v.kind == ValueKind::Phi || v.kind == ValueKind::ConstantInteger ||
+                 v.kind == ValueKind::IndexedAddress ||
+                 (v.kind == ValueKind::Cast && v.cast == CastOperation::Reinterpret) ||
+                 (v.kind == ValueKind::Binary && v.binary == BinaryOperation::Add &&
+                  integer_type(hir_module, v.type))) &&
+                !traps_in_place(v, source, hir_module, options.floating_environment);
+        };
+        if (!std::ranges::all_of(step.values, pure_step)) continue;
+        const auto at = std::ranges::find_if_not(test.values, pure_step);
+        if (at == test.values.end()) continue;
+        const auto& read = source.values[at->value];
+        if ((read.kind != ValueKind::PointerLoad && read.kind != ValueKind::GlobalLoad) ||
+            !memory.access(read) || read.patch_sink || !integer_type(hir_module, read.type) ||
+            !test.terminator.value) continue;
+        const auto& condition = source.values[test.terminator.value->value];
+        if (std::ranges::find(condition.operands, *at) == condition.operands.end() &&
+            test.terminator.value != *at) continue;
+        // Only the same address on every pass is reusable. Strip a pointer
+        // view that selection erases before comparing defining blocks.
+        const auto invariant = [&](ValueId id) {
+            return !defs[id.value] || !loop.blocks.contains(defs[id.value]->value);
+        };
+        bool fixed = true;
+        for (auto address : read.operands) {
+            while (!invariant(address)) {
+                const auto& v = source.values[address.value];
+                if (v.kind != ValueKind::Cast || v.cast != CastOperation::Reinterpret ||
+                    v.patch_sink || v.operands.size() != 1 ||
+                    !pointer_type(hir_module, v.type) ||
+                    !pointer_type(hir_module, source.values[v.operands.front().value].type)) break;
+                address = v.operands.front();
+            }
+            fixed &= invariant(address);
+        }
+        if (!fixed) continue;
+        const auto plain = [&](ValueId id) {
+            const auto& v = source.values[id.value];
+            if (v.patch_sink || v.kind == ValueKind::PatchValue || v.kind == ValueKind::Call ||
+                v.kind == ValueKind::MachineInstruction || v.kind == ValueKind::Atomic ||
+                v.is_volatile_access ||
+                traps_where_speculated(v, source, hir_module, options.floating_environment)) return false;
+            if (!v.effect_input && !v.effect_output) return true;
+            return (v.kind == ValueKind::Load || v.kind == ValueKind::PointerLoad ||
+                    v.kind == ValueKind::IndexedLoad || v.kind == ValueKind::GlobalLoad) &&
+                   memory.access(v).has_value();
+        };
+        // A join is clean only if every way to reach it from this header
+        // is clean. A nested cycle or a path without a read stays unknown.
+        std::vector<bool> clean(source.blocks.size());
+        for (const auto b : loop_reverse_postorder(source, loop)) {
+            const auto& block = source.blocks[b.value];
+            clean[b.value] = (b == head || std::ranges::all_of(block.predecessors,
+                [&](BlockId p) { return clean[p.value]; })) &&
+                std::ranges::all_of(block.values, plain);
+        }
+        std::vector<BlockId> dirty;
+        for (const auto pred : step.predecessors)
+            if (!clean[pred.value]) dirty.push_back(pred);
+        if (dirty.empty() || dirty.size() == step.predecessors.size()) continue;
+        auto trial = source;
+        const auto pad = collect_refresh_edges(trial, latch, dirty);
+        const auto reload = [&](BlockId b) {
+            auto prototype = read;
+            for (auto& address : prototype.operands)
+                if (!invariant(address))
+                    address = *form_address_again(trial, address, b,
+                        trial.blocks[b.value].values.size(), invariant);
+            return append_effectful_value(trial, b, std::move(prototype));
+        };
+        const auto first = reload(entry);
+        const auto fresh = reload(pad);
+        const auto phi = [&](BlockId b) {
+            ManagedValue v;
+            v.kind = ValueKind::Phi;
+            v.id = ValueId{static_cast<std::uint32_t>(trial.values.size())};
+            v.type = read.type;
+            v.location = read.location;
+            v.inline_site = read.inline_site;
+            auto& ids = trial.blocks[b.value].values;
+            ids.insert(ids.begin(), v.id);
+            trial.values.push_back(v);
+            return v.id;
+        };
+        const auto bound = phi(head);
+        const auto next = phi(latch);
+        trial.values[bound.value].incoming = {{entry, first}, {latch, next}};
+        for (const auto pred : trial.blocks[latch.value].predecessors)
+            trial.values[next.value].incoming.push_back({pred, pred == pad ? fresh : bound});
+        ValueReplacements substitutions;
+        substitutions.add(*at, bound);
+        substitutions.apply(trial);
+        remove_effectful_values(trial, {at->value});
+        refresh_debug_bindings(trial);
+        return trial;
+    }
+    return {};
+}
+
 std::uint64_t estimated_body_bytes(const ManagedFunction& function, const hir::Module& module,
                                    const Subtarget& subtarget, const CompilerOptions& options) {
     return estimated_instructions(function, module, subtarget, options) *

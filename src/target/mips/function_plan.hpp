@@ -19,6 +19,7 @@
 
 #include <bit>
 #include <functional>
+#include <map>
 #include <set>
 #include <sstream>
 
@@ -817,6 +818,15 @@ public:
                     native::DebugInfo* debug = nullptr);
     bool lower_frame(machine::Function& function);
     void select_final_frames_and_calls(machine::Function& function);
+    struct LoopReadCost {
+        double loop{};
+        unsigned words{};
+        // Range of modeled cycles per sequence of original conditional blocks.
+        std::map<std::vector<unsigned>, std::pair<unsigned, unsigned>> paths;
+    };
+    std::optional<LoopReadCost> loop_load_pre_cost(machine::Function function,
+        std::span<const unsigned char> region, std::span<const std::uint64_t> frequencies,
+        unsigned header, const BoundScheduler& scheduler);
     bool requires_branch_base(const machine::Function& function, const BoundScheduler& scheduler);
     std::unordered_set<std::uint32_t> probe_branch_bases(const machine::Module& module, const BoundScheduler& scheduler);
     mir::ManagedAssembly run(machine::Module& module,
