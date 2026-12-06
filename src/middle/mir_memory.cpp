@@ -2172,6 +2172,7 @@ bool disjoint_loop_displacements(
     const auto& x = left.address;
     const auto& y = right.address;
     if (x.base != y.base || x.id != y.id || (!x.index && !y.index)) return false;
+    if (module.address_bits == 0 || module.address_bits > 64) return false;
     if (x.base == Address::Base::Value &&
         (!definitions[x.id] || loop.blocks.contains(definitions[x.id]->value))) {
         return false;
