@@ -1520,20 +1520,23 @@ section's recorded call weight, and the home cluster's share falls by at
 least 20 percentage points from the seed.
 
 With cache facts, new, outgrown, and profile-moved sections try the
-aligned start and line shifts of each gap and of a new cluster at the
-range end. The linker combines interference with sections already placed
+aligned start and line shifts of each gap and of an append at the end
+of the range. The linker combines interference with sections already placed
 and the cost of extending the range. Interference uses the same temporal
 reuse, sample heat, and call-path costs as fresh placement. The price of
 one cache way's worth of bytes is the hottest linked section's average
-heat per cache line. Each additional slot in a later seeded range of the same
-output section that the extension is estimated to displace costs one
-cache line at that price. The estimate uses the starts and capacities
-recorded in the seed. Equal costs favor existing space, the home cluster
+heat per cache line. Each additional slot estimated to move in a
+following seeded range of the same output section costs one line at
+that price. The estimate uses the seed's recorded starts and capacities.
+Equal costs favor existing space, the home cluster
 for growth or the preferred cluster for a profile move, then descending
 call weight and cluster order. An outgrown section can also keep its
 offset if later members of its cluster can move within the cluster by
 whole cache-way periods while honoring alignment. The linker can use the
 new cluster's remaining space for subsequent sections in the same link.
+
+An append can use the range's trailing slack before extending its end.
+The linker prices the extension beyond the old end.
 
 `--section-order-padding=BYTES` sets a cumulative byte budget for each
 seeded range. If the section fits in the range, a new cluster charges its

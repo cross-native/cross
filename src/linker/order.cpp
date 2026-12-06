@@ -941,6 +941,12 @@ public:
         if (begin < end) gaps.emplace(begin, end);
     }
 
+    void extend_last(std::uint64_t begin, std::uint64_t end) {
+        auto& gaps = gaps_.back();
+        if (!gaps.empty() && gaps.rbegin()->second == begin) gaps.rbegin()->second = end;
+        else gaps.emplace(begin, end);
+    }
+
     void occupy(const StableSlot& slot) {
         take(gaps_[slot.cluster], slot.offset, slot.size);
     }
@@ -1340,17 +1346,28 @@ bool update_slots(StableRange& range, const StableRange& seed, std::vector<Stabl
                 if (slot.size <= cap - anchor && (origin + anchor) % section.alignment == 0)
                     shifts = grow_cluster(i, home, anchor, cap, period, nodes, slots);
             }
-            // Compare against a compact append when the existing range cannot fit the section.
+            // Start an append in trailing free space if the body can straddle the range end.
+            auto append_from = end;
+            const auto& trailing = space.gaps(range.ends.size() - 1);
+            if (!trailing.empty() && trailing.rbegin()->second == end) {
+                append_from = std::max(trailing.rbegin()->first, end - std::min(end, slot.size - 1));
+            }
             auto compact = end;
-            const auto align = alignment_padding(origin + end, section.alignment);
-            if (align <= limit - end && slot.size <= limit - end - align &&
-                reserve <= limit - end - align - slot.size) {
-                const auto first_tail = end + align + slot.size + reserve;
+            const auto align = alignment_padding(origin + append_from, section.alignment);
+            if (align <= limit - append_from && slot.size <= limit - append_from - align &&
+                reserve <= limit - append_from - align - slot.size) {
+                const auto first_tail = append_from + align + slot.size + reserve;
                 if (slot.cluster == no_slot && shifts.empty()) compact = first_tail;
                 const auto required = first_tail - compact;
                 if (least > 0 && required <= padding) {
                     const auto extra = std::min(padding - required, limit - first_tail);
-                    search(range.ends.size(), end, first_tail + extra - reserve, true);
+                    const auto high = first_tail + extra - reserve;
+                    if (append_from < end) {
+                        const auto last = std::min(high - slot.size, end - 1);
+                        search(range.ends.size(), append_from, last + slot.size, true);
+                    }
+                    // Try the alignment phase at the end even when trailing slack has a different phase.
+                    search(range.ends.size(), end, high, true);
                 }
             }
             const auto appended = slot.cluster == range.ends.size();
@@ -1380,8 +1397,14 @@ bool update_slots(StableRange& range, const StableRange& seed, std::vector<Stabl
             if (slot.cluster == no_slot) return false;
             if (appended) {
                 padding -= tail - compact;
-                range.ends.push_back(tail);
-                space.append(end, tail);
+                if (slot.offset < end) {
+                    slot.cluster = range.ends.size() - 1;
+                    range.ends.back() = tail;
+                    space.extend_last(end, tail);
+                } else {
+                    range.ends.push_back(tail);
+                    space.append(end, tail);
+                }
             }
             space.occupy(slot);
             placer->record(i, origin + slot.offset);

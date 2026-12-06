@@ -154,7 +154,7 @@ stable_link(removal removal original "--section-order-seed=${out}/seed.order")
 expect_symbols("same profile after removals" "${out}/removal.elf" follower=80004030
                grow=80004040 other=80004070)
 
-# Growing past the first description moves the next by a cache period.
+# Growth reuses the trailing gap and advances the following range by a cache period.
 stable_object(split-before start:16:17 grow:16:85 late_a:16:34 late_b:16:51)
 stable_object(split-after start:16:17 grow:80:85 late_a:16:34 late_b:16:51)
 file(WRITE "${out}/split.prof" "start:200:1\ngrow:180:1\nlate_a:200:1\nlate_b:180:1\n")
@@ -168,7 +168,8 @@ foreach(pass before after)
          "  /DISCARD/ : { *(.text .data .bss .reginfo .MIPS.abiflags .pdr .gnu.attributes) }\n}\n")
     run_checked("split ${pass}" "${LD}" -T "${out}/split.ld" "${out}/split-${pass}.o" "${model}"
                 -march=tiny-direct "--sample-profile=${out}/split.prof" "--print-section-order=${order}"
-                "--section-order-seed=${split_seed}" --section-order-reserve=0 "--section-order-report=${out}/split-${pass}.tsv"
+                "--section-order-seed=${split_seed}" --section-order-reserve=0 --section-order-padding=0
+                "--section-order-report=${out}/split-${pass}.tsv"
                 -o "${out}/split-${pass}.elf")
     if(pass STREQUAL before)
         # This case exercises the cache padding policy of a prior v1
@@ -180,23 +181,23 @@ foreach(pass before after)
     endif()
 endforeach()
 expect_symbols("second description before" "${out}/split-before.elf" late_a=80004020 late_b=80004030)
-expect_symbols("second description after" "${out}/split-after.elf" late_a=80004120 late_b=80004130)
+expect_symbols("second description after" "${out}/split-after.elf" grow=80004010 late_a=80004120 late_b=80004130)
 file(READ "${out}/split-after.tsv" churn)
 expect("stable prefix reason" "${churn}" "moved\tprefix\t32\t16\t[^\t]*late_a[^\t]*\t288\t16\t")
 
 # Use the same seed and section names with different heat and displacement
-# costs. The minimum movement rounds 79 bytes up to four-byte alignment.
+# costs. The end of the 79-byte body rounds up to four-byte alignment.
 stable_object(split-unaligned start:16:17 grow:79:85 late_a:16:34 late_b:16:51)
 stable_object(split-near start:16:17 grow:252:85 late_a:16:34 late_b:16:51)
 file(WRITE "${out}/low.prof" "start:200:1\ngrow:180:1\nlate_a:5:1\nlate_b:3:1\n")
 file(WRITE "${out}/none.prof" "start:200:1\ngrow:180:1\n")
-foreach(case "unaligned;none;80004070" "unaligned;low;80004070" "near;low;80004120" "near;none;8000411c")
+foreach(case "unaligned;none;80004060" "unaligned;low;80004060" "near;low;8000410c" "near;none;8000410c")
     list(GET case 0 object)
     list(GET case 1 profile)
     list(GET case 2 address)
     run_checked("split ${object} ${profile}" "${LD}" -T "${out}/split.ld" "${out}/split-${object}.o" "${model}"
                 -march=tiny-direct "--sample-profile=${out}/${profile}.prof" "--print-section-order=${order}"
-                "--section-order-seed=${split_seed}" -o "${out}/split-cost.elf")
+                "--section-order-seed=${split_seed}" --section-order-padding=0 -o "${out}/split-cost.elf")
     expect_symbols("split ${object} ${profile}" "${out}/split-cost.elf" late_a=${address})
 endforeach()
 
@@ -444,6 +445,24 @@ foreach(next 288 320)
 endforeach()
 expect_symbols("a displaced slot costs one line" "${out}/spill-288.elf" work=80004100 late=80004120)
 expect_symbols("room before the next seed permits the append" "${out}/spill-320.elf" work=80004120 late=80004140)
+
+file(WRITE "${out}/spill-hot.temporal" "temporal 1\npiece 0 1000 start\npiece 1 300 work\nedge 0 1 500\n")
+temporal_update(spill-hot spill spill-288 spill-hot "*(.text.start .text.fill .text.work) *(.text.late)"
+                --section-order-padding=64)
+expect_symbols("a large gain can justify both the space and the displacement"
+               "${out}/spill-hot.elf" work=80004120 late=80004140)
+
+temporal_seed(partial-slack
+    "/* cross-order-range \".text\" 0 0 272 */\n" ${anchor}
+    "/* cross-order-range \".text\" 1 272 288 */\n"
+    "/* cross-order-slot 272 16 0 0 0 \"*(.text.late)\" */\n")
+temporal_update(partial-slack spill partial-slack spill "*(.text.start .text.fill .text.work) *(.text.late)"
+                --section-order-padding=0)
+expect_symbols("compulsory growth consumes trailing slack before advancing the next range"
+               "${out}/partial-slack.elf" work=80004100 late=80004120)
+run_checked("consume the extended cluster" "${LD}" -T "${out}/partial-slack.ld" "${out}/spill.o"
+            -o "${out}/partial-slack-use.elf")
+expect_symbols("consumed cluster preserves both slots" "${out}/partial-slack-use.elf" work=80004100 late=80004120)
 
 run_failing("padding without a seed" ${cli} ${print} --section-order-padding=0 -o "${out}/bad.elf")
 expect("padding without a seed" "${run_stderr}" "--section-order-padding requires --section-order-seed")
