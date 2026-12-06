@@ -26177,11 +26177,13 @@ private:
                     baseline.callee_saved_registers.end();
             })) return std::nullopt;
 
-        // The added block joins all refresh paths ahead of the old latch.
-        // Use the same original block IDs for the two issued-stream walks.
+        // The pad either refreshes a shared latch or enters a read-only
+        // cycle. Both alternatives use the original loop's edge frequencies.
         const auto& pad = trial.blocks.back();
-        const auto latch = pad.terminator.successors.front();
-        const auto head = trial.blocks[latch.value].terminator.successors.front();
+        const auto destination = pad.terminator.successors.front();
+        const bool entry_read = trial.blocks[destination.value].terminator.kind ==
+                                mir::TerminatorKind::ConditionalBranch;
+        const auto head = entry_read ? destination : trial.blocks[destination.value].terminator.successors.front();
         const mir::DominatorTree dom(trial);
         const mir::LoopForest forest(trial, dom);
         std::vector<unsigned char> region(trial.blocks.size());
@@ -26189,7 +26191,11 @@ private:
             if (loop.header == head)
                 for (auto b : loop.blocks) region[b] = 1;
         }
-        std::vector<mir::BlockId> pending_blocks{latch};
+        std::vector<mir::BlockId> pending_blocks{destination};
+        if (entry_read) {
+            for (auto p : trial.blocks[head.value].predecessors)
+                if (region[p.value]) pending_blocks.push_back(p);
+        }
         while (!pending_blocks.empty()) {
             const auto b = pending_blocks.back();
             pending_blocks.pop_back();
@@ -26209,8 +26215,8 @@ private:
             bool found = false;
             for (const auto& [to, probability] : odds[pred.value]) {
                 const auto& next = baseline.blocks[to].successors;
-                if (to != latch.value && (to < pad.id.value || next.size() != 1 ||
-                                          next.front().value != latch.value))
+                if (to != destination.value && (to < pad.id.value || next.size() != 1 ||
+                                                 next.front().value != destination.value))
                     continue;
                 refreshes += apply_branch_probability(runs[pred.value], probability);
                 found = true;
@@ -26219,11 +26225,18 @@ private:
         }
         runs.resize(region.size());
         runs[pad.id.value] = refreshes;
+        if (entry_read) {
+            // The predecessor issues the read even on its bypass edge.
+            // Also price the dedicated loop entry and any displaced slot work.
+            region[pad.id.value] = 1;
+            region[pad.predecessors.front().value] = 1;
+        }
         const auto cost = [&](const machine::Function& function, bool split) {
             FunctionPlan plan(subtarget_);
             FunctionPlanner planner(managed_, hir_, subtarget_, options_, local, plan);
             const auto count = split ? region.size() : region.size() - 1;
-            return planner.loop_load_pre_cost(function, std::span(region).first(count), runs, head.value, [&](auto& body, const auto& bound) {
+            return planner.loop_load_pre_cost(function, std::span(region).first(count), runs, head.value,
+                                              entry_read, [&](auto& body, const auto& bound) {
                 worker.schedule_bound_transfers(body, bound);
             });
         };

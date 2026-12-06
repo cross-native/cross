@@ -337,7 +337,8 @@ bool FunctionPlanner::may_end_short_loop(const machine::Function& function) cons
 
 std::optional<FunctionPlanner::LoopReadCost> FunctionPlanner::loop_load_pre_cost(
     machine::Function function, std::span<const unsigned char> original,
-    std::span<const std::uint64_t> runs, unsigned header, const BoundScheduler& scheduler) {
+    std::span<const std::uint64_t> runs, unsigned header, bool from_predicate,
+    const BoundScheduler& scheduler) {
     select_final_frames_and_calls(function);
     if (diagnostics_.errors() || !plan_function_code(function, scheduler)) return std::nullopt;
 
@@ -391,7 +392,21 @@ std::optional<FunctionPlanner::LoopReadCost> FunctionPlanner::loop_load_pre_cost
     // pay for a likely slot, but only its taken edge executes the load.
     const auto start = labels.find(block_label(function, {header}));
     if (start == labels.end() || start->second >= words.size()) return {};
-    const auto entry = start->second;
+    auto entry = start->second;
+    if (from_predicate) {
+        // Different incoming slots may supply the header's leading arithmetic.
+        // Its conditional transfer is common to every guarded iteration.
+        std::optional<std::size_t> predicate;
+        for (std::size_t i = 0; i < words.size(); ++i) {
+            const auto& word = *words[i];
+            if (word.block.value != header || (word.flow != WordFlow::Conditional &&
+                                               word.flow != WordFlow::Annulled)) continue;
+            if (predicate) return {};
+            predicate = i;
+        }
+        if (!predicate) return {};
+        entry = *predicate;
+    }
     const auto issue = [&](const IssuedInstruction& w) {
         return std::max(1U, subtarget_.instruction_cost(w.opcode).issue) * w.width;
     };

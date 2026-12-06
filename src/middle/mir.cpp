@@ -35215,6 +35215,17 @@ std::optional<ManagedFunction> trial_loop_load_pre(
     const LoopForest forest(source, dom);
     const AccessAnalysis memory(source, hir_module, subtarget.target(), effects);
     const auto defs = value_definition_blocks(source);
+    const auto plain = [&](ValueId id) {
+        const auto& v = source.values[id.value];
+        if (v.patch_sink || v.kind == ValueKind::PatchValue || v.kind == ValueKind::Call ||
+            v.kind == ValueKind::MachineInstruction || v.kind == ValueKind::Atomic ||
+            v.is_volatile_access ||
+            traps_where_speculated(v, source, hir_module, options.floating_environment)) return false;
+        if (!v.effect_input && !v.effect_output) return true;
+        return (v.kind == ValueKind::Load || v.kind == ValueKind::PointerLoad ||
+                v.kind == ValueKind::IndexedLoad || v.kind == ValueKind::GlobalLoad) &&
+               memory.access(v).has_value();
+    };
     for (const auto& loop : forest.loops()) {
         if (!loop.preheader || loop.latches.size() != 1) continue;
         const auto entry = *loop.preheader;
@@ -35265,17 +35276,6 @@ std::optional<ManagedFunction> trial_loop_load_pre(
             fixed &= invariant(address);
         }
         if (!fixed) continue;
-        const auto plain = [&](ValueId id) {
-            const auto& v = source.values[id.value];
-            if (v.patch_sink || v.kind == ValueKind::PatchValue || v.kind == ValueKind::Call ||
-                v.kind == ValueKind::MachineInstruction || v.kind == ValueKind::Atomic ||
-                v.is_volatile_access ||
-                traps_where_speculated(v, source, hir_module, options.floating_environment)) return false;
-            if (!v.effect_input && !v.effect_output) return true;
-            return (v.kind == ValueKind::Load || v.kind == ValueKind::PointerLoad ||
-                    v.kind == ValueKind::IndexedLoad || v.kind == ValueKind::GlobalLoad) &&
-                   memory.access(v).has_value();
-        };
         // A join is clean only if every way to reach it from this header
         // is clean. A nested cycle or a path without a read stays unknown.
         std::vector<bool> clean(source.blocks.size());
@@ -35324,6 +35324,54 @@ std::optional<ManagedFunction> trial_loop_load_pre(
         remove_effectful_values(trial, {at->value});
         refresh_debug_bindings(trial);
         return trial;
+    }
+    // A conditional entry can lead into a read-only cycle without a
+    // dedicated preheader. Its predicate read can move before the entry
+    // branch only when both the bypass and the first iteration are safe.
+    for (const auto& loop : forest.loops()) {
+        if (loop.preheader || loop.latches.size() != 1 ||
+            source.blocks[loop.header.value].terminator.kind != TerminatorKind::ConditionalBranch) continue;
+        const auto& header = source.blocks[loop.header.value];
+        std::vector<BlockId> entry;
+        for (const auto pred : header.predecessors)
+            if (!loop.blocks.contains(pred.value)) entry.push_back(pred);
+        if (entry.size() != 1 ||
+            source.blocks[entry.front().value].terminator.kind != TerminatorKind::ConditionalBranch) continue;
+
+        if (!std::ranges::all_of(loop.blocks, [&](auto b) {
+                return std::ranges::all_of(source.blocks[b].values, plain);
+            })) continue;
+        for (auto b : loop_reverse_postorder(source, loop)) {
+            const auto& block = source.blocks[b.value];
+            if (b == loop.header || !dom.dominates(b, loop.latches.front()) ||
+                block.terminator.kind != TerminatorKind::ConditionalBranch || !block.terminator.value) continue;
+            const auto& test = source.values[block.terminator.value->value];
+            for (const auto id : block.values) {
+                const auto& read = source.values[id.value];
+                if (read.kind != ValueKind::GlobalLoad || !read.operands.empty() ||
+                    !integer_type(hir_module, read.type) ||
+                    (id != test.id && std::ranges::find(test.operands, id) == test.operands.end())) continue;
+                const auto access = memory.access(read);
+                if (!access || access->address.base != MemoryAddress::Base::Object ||
+                    !faultless_access(source, hir_module, subtarget.target(), *access)) continue;
+                const auto& object = hir_module.object(hir::ObjectId{access->address.id});
+                const auto align = std::max<std::uint64_t>(object.minimum_alignment,
+                    hir::layout_alignment(hir_module, object.type, subtarget.target()).value_or(1));
+                if (object.is_thread_local || !access->size || align % access->size ||
+                    static_cast<std::uint64_t>(access->address.offset) % access->size) continue;
+                // Keep entry PHI copies off the backedge. Read after the
+                // predecessor's effects, with fresh allocation on both arms.
+                auto trial = source;
+                insert_edge_block(trial, entry.front(), loop.header);
+                const auto fresh = append_effectful_value(trial, entry.front(), read);
+                ValueReplacements replacements;
+                replacements.add(id, fresh);
+                replacements.apply(trial);
+                remove_effectful_values(trial, {id.value});
+                refresh_debug_bindings(trial);
+                return trial;
+            }
+        }
     }
     return {};
 }

@@ -14,6 +14,7 @@
 
 #include "span_limit.x"
 #include "load_pre_edges.x"
+#include "guarded_read.x"
 
 struct shape { i32 count; u32 *flags; };
 struct entry { i32 index; u32 flags; };
@@ -235,6 +236,36 @@ static i32 coupon_cases() {
     return $::runtime(decode_sheet(&s, seasoning)) == 0 && other == 8;
 }
 
+namespace guarded_read {
+global i32 [[atomic]] signal;
+[[noinline]] static i32 ordered(in const u8 *tags, in i32 n) {
+    i32 sum = 0;
+    for (i32 i = 0; i < n; ++i) {
+        if (tags[i] == 1) {
+            observed = i;
+#if $::has_feature($::feature::atomics)
+            $::atomic_store(&signal, i, $::memory::relaxed);
+#endif
+        } else if (tags[i] == 0) {
+            sum += observed;
+#if $::has_feature($::feature::atomics)
+            sum += $::atomic_load(&signal, $::memory::relaxed);
+#endif
+        }
+    }
+    return sum;
+}
+
+static i32 ordered_cases() {
+    i32 result = $::runtime(ordered(sample, 8));
+#if $::has_feature($::feature::atomics)
+    return result == 20;
+#else
+    return result == 10;
+#endif
+}
+}
+
 global u32 test_entry() {
     broken = (i32 *)1uptr;
     for (i32 i = 0; i < 16; i++) marks[i] = (u32)(i * 5 % 11);
@@ -317,6 +348,7 @@ global u32 test_entry() {
         return 22u32;
     if (!coupon_cases()) return 23u32;
     if (!edge_scan::cases()) return 24u32;
+    if (!guarded_read::cases() || !guarded_read::ordered_cases()) return 25u32;
     return 0u32;
 }
 

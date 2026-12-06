@@ -183,6 +183,18 @@ if __name__ == '__main__':
     try:
         if args and args[0] == 'bound':
             bound_paths(lines, following, calls, *args[1:])
+        elif args and args[0] == 'guarded':
+            # Removing the writer and call edges leaves the verification cycle.
+            # A flag load on its entry is reachable but outside that cycle.
+            _, flag, policy = args
+            clean = [edges.copy() for edges in following]
+            for i, line in enumerate(lines):
+                if i in calls or re.match(r'\s+s[bhw]\s', line) and '($sp)' not in line:
+                    clean[i].clear()
+            region = loop_region(clean, None)
+            reads = {i for i, line in enumerate(lines) if re.match(r'\s+lw\s', line) and flag in line}
+            if not reads or bool(reads & region) != (policy == 'reload'):
+                raise ValueError(f'unexpected {flag} placement on the guarded cycle under {policy}')
         elif args and args[0] == 'rejection':
             rejection_paths(lines, following, calls, *args[1:])
         else:
