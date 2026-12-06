@@ -19381,6 +19381,7 @@ private:
                 }
                 return false;
             };
+        std::vector<machine::Instruction*> deferred_compare_scratch;
         const auto stages_integer = [&](machine::Register reg) {
             return reg.kind == machine::RegisterKind::Virtual &&
                 current_.virtual_register_classes[reg.id] == machine::VirtualRegisterClass::Integer;
@@ -19472,8 +19473,18 @@ private:
                     if (capture || !effect.when_unassigned.empty())
                         item->home_register_effects.push_back(std::move(effect));
                 }
-                if (rax && rcx && rdx && folded_compare(*item) && stages_integer(item->uses.front()))
+                if (rax && rcx && rdx && folded_compare(*item) && stages_integer(item->uses.front())) {
                     item->home_register_effects.push_back({{{rdx->storage_id}}, {{item->uses.front().id}}});
+                    // The selected branch stages only an uncolored comparison
+                    // input in RDX. An unconditional clobber also excludes a
+                    // resident input's own DL, DX, EDX or RDX view.
+                    if (options_.optimize_for == OptimizationGoal::Speed &&
+                        item->kind == machine::InstructionKind::ConditionalBranch &&
+                        item->uses.front().mode.bits <= 64) {
+                        const auto scratch = machine::Register::physical_register({rdx->storage_id}, machine::i64);
+                        if (std::erase(item->clobbers, scratch)) deferred_compare_scratch.push_back(&*item);
+                    }
+                }
                 if (!conditional && rax && rcx) {
                     for (const auto* scratch : {rax, rcx}) {
                         reserve(*item, {scratch->storage_id}, {Scope::Across, Scope::Uses});
@@ -20751,6 +20762,8 @@ private:
             return problem;
         }();
 
+        for (auto* branch : deferred_compare_scratch)
+            if (!assigned(branch->uses.front())) append_fixed_clobber(*branch, "rdx", machine::i64);
         for (auto& block : current_.blocks) {
             for (auto& instruction : block.instructions) {
                 if (!rdx || !folded_compare(instruction) ||

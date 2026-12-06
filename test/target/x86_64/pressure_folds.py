@@ -50,6 +50,9 @@ for fixture in (tests / "backend/native/scratch_colors.x",
                     return ops[:comparison.start()], re.escape(comparison.group(1))
 
                 before, address = compare_loop(body)
+                # Both PHI inputs deliver the wanted byte in EDX. The
+                # comparison can use its low view without a staging copy.
+                assert re.search(r"^\tcmpb\s+\(%\w+,%\w+\), %dl$", body, re.M), body
                 assert re.search(r"^\tleaq\s+[^\n]*actual\(%rip\), " + address + r"\n\tjmp\s",
                                  before, re.M), body
                 reload = r"^\tmovq\s+" + home + ", "
