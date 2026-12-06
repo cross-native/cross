@@ -395,6 +395,11 @@ public:
 
     std::optional<Bounds> bounds(ValueId id) { return evaluate(id, 0); }
 
+    // Recover operands of modular guards for relational arithmetic and array
+    // checks. Feeding the extra intervals to ordinary scalar threading can
+    // lengthen the hot path when a check on a cold path disappears.
+    void use_modular_preimages() { modular_preimages_ = true; }
+
     std::optional<std::uint64_t> difference(ValueId left, ValueId right,
                                              unsigned depth = 0) {
         if (depth >= depth_limit) return std::nullopt;
@@ -1320,12 +1325,20 @@ private:
         if (!base) return;
         const bool add = value.binary == BinaryOperation::Add;
         auto result = full_bounds(bits);
-        const auto offset = add ? -constant : constant;
-        const auto lo = (met->umin + offset) & unsigned_max(bits);
-        const auto hi = (met->umax + offset) & unsigned_max(bits);
-        if (lo <= hi) {
-            result.umin = lo;
-            result.umax = hi;
+        const auto top = unsigned_max(bits);
+        if (add ? base->umax <= top - constant : base->umin >= constant) {
+            result.umin = add ? (met->umin > constant ? met->umin - constant : 0U)
+                              : std::min(met->umin, top - constant) + constant;
+            result.umax = add ? (met->umax > constant ? met->umax - constant : 0U)
+                              : std::min(met->umax, top - constant) + constant;
+        } else if (modular_preimages_) {
+            const auto offset = add ? -constant : constant;
+            const auto lo = (met->umin + offset) & top;
+            const auto hi = (met->umax + offset) & top;
+            if (lo <= hi) {
+                result.umin = lo;
+                result.umax = hi;
+            }
         }
         const auto signed_constant = as_signed(constant, bits);
         const auto low = add ? checked_add(base->smin, signed_constant, bits)
@@ -1535,6 +1548,7 @@ private:
     const ArgumentBounds* arguments_;
     const ReturnBounds* returns_;
     bool incoming_edges_;
+    bool modular_preimages_{};
     std::unordered_map<std::uint32_t, Bounds> known_;
     std::unordered_map<std::uint32_t, ValueId> chosen_;
     std::vector<Relation> relations_;
@@ -1746,6 +1760,7 @@ public:
           context_(function, module, dom), start_(function.values.size()),
           location_(function.blocks[loop.preheader.value].location),
           bool_type_(*module.builtin(BuiltinType::Bool)) {
+        context_.use_modular_preimages();
         assume_dominating_edges(context_, function, dom, loop.preheader);
     }
 
@@ -2193,6 +2208,7 @@ bool prove_array_checks(ManagedFunction& function, const hir::Module& module) {
         const auto check = array_check(function, block.id);
         if (!check || !dom.reachable(block.id)) continue;
         RangeContext context(function, module, dom);
+        context.use_modular_preimages();
         assume_dominating_edges(context, function, dom, block.id, &edges);
         (context.proves_order(*check) ? proved : unresolved).push_back(block.id);
     }
@@ -3578,6 +3594,7 @@ bool simplify_relational_ranges(ManagedFunction& function, const hir::Module& mo
         const auto where = [&]() -> RangeContext& {
             if (!context) {
                 context.emplace(function, module, dom);
+                context->use_modular_preimages();
                 std::vector<ValueId> facts;
                 auto outer = enclosing.empty() ? std::nullopt : enclosing[block.id.value];
                 while (outer && facts.size() < 16) {
