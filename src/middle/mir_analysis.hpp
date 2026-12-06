@@ -198,6 +198,8 @@ struct MemoryAccess {
                                                 hir::TypeId type,
                                                 std::optional<ValueId> address);
 
+class DominatorTree;
+
 // What the ordinary, non-volatile loads and stores of a function access.
 // With the group's effects, a slot whose address only reaches calls that do
 // not keep it is out of reach of other pointers, and a call writes only what
@@ -226,6 +228,13 @@ public:
                                  const MemoryAccess& right) const;
     [[nodiscard]] bool may_read_written(const MemoryAccess& store,
                                         const MemoryAccess& load) const;
+    // Whether the branch edges that reach `at` distinguish two indexed
+    // accesses from one base. The caller must compare the same dynamic
+    // base and index values as those on the path to `at`.
+    [[nodiscard]] bool disjoint_indexed_elements(const MemoryAccess& left,
+                                                 const MemoryAccess& right,
+                                                 const DominatorTree& dominators,
+                                                 BlockId at) const;
     // A loop-carried pointer may distinguish storage bases even when its
     // byte displacement changes on each trip.
     [[nodiscard]] bool may_access_loop_store(const MemoryAccess& store,

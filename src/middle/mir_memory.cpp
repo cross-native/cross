@@ -24,6 +24,18 @@ auto storage_origin(const MemoryAddress& address)
     return std::pair{address.base, address.id};
 }
 
+std::optional<std::uint64_t> nonnegative_index_max(
+    const ManagedFunction& function, const hir::Module& module,
+    const TargetInfo& target, ValueId index) {
+    const auto bits = module.address_bits;
+    if (bits == 0 || bits > 64) return std::nullopt;
+    const auto size = hir::natural_size(module, function.values[index.value].type, target);
+    if (!size || *size * 8 != bits) return std::nullopt;
+    const auto zeros = known_leading_zeros(function, module, index);
+    if (zeros == 0) return std::nullopt;
+    return (std::uint64_t{1} << (bits - zeros)) - 1;
+}
+
 } // namespace
 
 bool may_alias(const MemoryAccess& left, const MemoryAccess& right) {
@@ -895,6 +907,73 @@ bool AccessAnalysis::may_alias(const MemoryAccess& left, const MemoryAccess& rig
 
 bool AccessAnalysis::may_read_written(const MemoryAccess& store, const MemoryAccess& load) const {
     return may_alias(store, load) && compatible_access_types(store, load);
+}
+
+bool AccessAnalysis::disjoint_indexed_elements(
+    const MemoryAccess& left, const MemoryAccess& right,
+    const DominatorTree& dominators, BlockId at) const {
+    const auto& x = left.address;
+    const auto& y = right.address;
+    const auto scale = x.scale;
+    if (x.base != y.base || x.id != y.id || !x.index || !y.index || x.index == y.index ||
+        scale == 0 || scale != y.scale || x.offset < 0 || y.offset < 0 ||
+        module_.address_bits == 0 || module_.address_bits > 64) return false;
+    const auto x_offset = static_cast<std::uint64_t>(x.offset);
+    const auto y_offset = static_cast<std::uint64_t>(y.offset);
+    if (x_offset / scale != y_offset / scale ||
+        left.size > scale - x_offset % scale || right.size > scale - y_offset % scale) {
+        return false;
+    }
+
+    const auto strip_view = [&](ValueId id) {
+        while (true) {
+            const auto& value = function_.values[id.value];
+            if (value.kind != ValueKind::Cast || value.cast != CastOperation::Reinterpret) return id;
+            const auto source = value.operands[0];
+            if (hir::natural_size(module_, value.type, target_) !=
+                hir::natural_size(module_, function_.values[source.value].type, target_)) return id;
+            id = source;
+        }
+    };
+    const auto xi = strip_view(*x.index);
+    const auto yi = strip_view(*y.index);
+    if (xi == yi) return false;
+    bool unequal = false;
+    for (auto block = std::optional{at}; block; block = dominators.immediate_dominator(*block)) {
+        const auto& preds = function_.blocks[block->value].predecessors;
+        if (preds.size() != 1) continue;
+        const auto& branch = function_.blocks[preds.front().value].terminator;
+        if (branch.kind != TerminatorKind::ConditionalBranch || !branch.value ||
+            branch.successors[0] == branch.successors[1]) continue;
+        const auto& comparison = function_.values[branch.value->value];
+        const bool taken = branch.successors[0] == *block;
+        if (comparison.kind != ValueKind::Binary ||
+            comparison.binary != (taken ? BinaryOperation::NotEqual : BinaryOperation::Equal)) {
+            continue;
+        }
+        const auto first = strip_view(comparison.operands[0]);
+        const auto second = strip_view(comparison.operands[1]);
+        if ((first == xi && second == yi) || (first == yi && second == xi)) {
+            unequal = true;
+            break;
+        }
+    }
+    if (!unequal) return false;
+
+    // Restrict the two extents to one signed address-width window: otherwise
+    // distinct indices could become equal after scaling modulo the width.
+    const auto limit = (std::uint64_t{1} << (module_.address_bits - 1U)) - 1;
+    const auto fits = [&](const MemoryAccess& access) {
+        const auto offset = static_cast<std::uint64_t>(access.address.offset);
+        if (offset > limit || access.size == 0 || access.size - 1 > limit - offset) return false;
+        const auto max_index = (limit - offset - (access.size - 1)) / scale;
+        const auto index = *access.address.index;
+        if (const auto max = nonnegative_index_max(function_, module_, target_, index);
+            max && *max <= max_index) return true;
+        const auto bounds = unsigned_bounds_on_entry(function_, module_, dominators, at, index);
+        return bounds && bounds->second <= max_index;
+    };
+    return fits(left) && fits(right);
 }
 
 bool AccessAnalysis::may_access_loop_store(const MemoryAccess& store,
@@ -2185,13 +2264,10 @@ bool disjoint_loop_displacements(
         const auto first_end = begin + access.size;
         if (begin < -limit || first_end > limit) return std::nullopt;
         if (!at.index) return first_end;
-        const auto size = hir::natural_size(module, function.values[at.index->value].type, target);
-        if (!size || *size * 8 != module.address_bits) return std::nullopt;
-        const auto zeros = known_leading_zeros(function, module, *at.index);
-        if (zeros == 0) return std::nullopt;
-        const auto index_max = (static_cast<__int128>(1) << (module.address_bits - zeros)) - 1;
-        if (at.scale != 0 && index_max > (limit - first_end) / at.scale) return std::nullopt;
-        return first_end + index_max * at.scale;
+        const auto index_max = nonnegative_index_max(function, module, target, *at.index);
+        if (!index_max || (at.scale != 0 && *index_max > (limit - first_end) / at.scale))
+            return std::nullopt;
+        return first_end + static_cast<__int128>(*index_max) * at.scale;
     };
     const auto x_end = end(left);
     const auto y_end = end(right);
@@ -2254,6 +2330,13 @@ std::unordered_map<std::uint32_t, LoadPlacement> invariant_loop_loads(
     }
     for (const auto& load : loads) {
         const auto& access = load.access;
+        const auto& address = access.address;
+        const auto invariant = [&](ValueId value) {
+            return definitions[value.value] && !loop.blocks.contains(definitions[value.value]->value);
+        };
+        const bool speed = options.optimize_for == OptimizationGoal::Speed;
+        const bool fixed_index = speed && address.index && invariant(*address.index) &&
+            (address.base != Address::Base::Value || invariant(ValueId{address.id}));
         const bool hidden_slot =
             access.address.base == Address::Base::Slot && !access.address.addressed;
         if ((unknown && !hidden_slot) ||
@@ -2261,17 +2344,22 @@ std::unordered_map<std::uint32_t, LoadPlacement> invariant_loop_loads(
                 return analysis.may_touch(SlotId{slot}, access);
             }) ||
             std::any_of(written.begin(), written.end(), [&](const Access& store) {
-                return analysis.may_read_written(store, access) &&
-                    (options.optimize_for != OptimizationGoal::Speed ||
-                     !disjoint_loop_displacements(function, hir_module, target, loop, definitions,
-                                                  store, access));
+                if (!analysis.may_read_written(store, access)) return false;
+                if (!speed) return true;
+                if (disjoint_loop_displacements(function, hir_module, target, loop, definitions,
+                                                store, access)) return false;
+                const auto point = definitions[store.point->value];
+                return !fixed_index || !point ||
+                    !analysis.disjoint_indexed_elements(store, access, dominators, *point);
             }) ||
             std::any_of(calls.begin(), calls.end(), [&](ValueId call) {
                 return analysis.may_read_call_written(function.values[call.value], access);
             })) {
             continue;
         }
-        if (const auto placement = loop_load_placement(
+        if (speed && faultless_indexed_load(function, hir_module, target, access)) {
+            result.emplace(load.value.value, LoadPlacement::Preheader);
+        } else if (const auto placement = loop_load_placement(
                 function, hir_module, target, options.floating_environment,
                 loop, dominators, analysis, load.block, load.position, access)) {
             result.emplace(load.value.value, *placement);
@@ -2312,6 +2400,45 @@ bool faultless_access(const ManagedFunction& function, const hir::Module& hir_mo
     const auto offset = static_cast<std::uint64_t>(address.offset);
     return size && offset <= *size && access.size <= *size - offset &&
            aligned % alignment == 0 && offset % alignment == 0;
+}
+
+bool faultless_indexed_load(const ManagedFunction& function, const hir::Module& hir_module,
+                            const TargetInfo& target, const MemoryAccess& access) {
+    const auto& address = access.address;
+    if (!address.index || address.offset < 0 || address.scale == 0 || !access.point ||
+        address.base == Address::Base::Value) return false;
+    const auto& load = function.values[access.point->value];
+    if (load.kind != ValueKind::PointerLoad && load.kind != ValueKind::IndexedLoad) return false;
+    const auto& pointer = hir_module.type(function.values[load.operands[0].value].type);
+    if (!pointer.pointee || pointer.address_space != 0) return false;
+    const auto alignment = hir::layout_alignment(hir_module, *pointer.pointee, target);
+    const auto offset = static_cast<std::uint64_t>(address.offset);
+    if (!alignment || offset % *alignment != 0 || address.scale % *alignment != 0) return false;
+
+    hir::TypeId storage_type;
+    unsigned minimum_alignment;
+    if (address.base == Address::Base::Slot) {
+        const auto& slot = function.slots[address.id];
+        if (slot.physical_location || slot.result || slot.rounded_alignment) return false;
+        storage_type = slot.type;
+        minimum_alignment = slot.minimum_alignment;
+    } else {
+        const auto& object = hir_module.object(hir::ObjectId{address.id});
+        if (!object.definition || object.weak || object.provides_storage) return false;
+        storage_type = object.type;
+        minimum_alignment = object.minimum_alignment;
+    }
+    const auto base_alignment = hir::layout_alignment(hir_module, storage_type, target);
+    if (!base_alignment || std::max<std::uint64_t>(*base_alignment, minimum_alignment) < *alignment)
+        return false;
+    const auto max_index = nonnegative_index_max(function, hir_module, target, *address.index);
+    const auto size = hir::layout_size(hir_module, storage_type, target);
+    if (!max_index || !size || *size == 0 || offset > *size || access.size > *size - offset)
+        return false;
+    const auto limit = (std::uint64_t{1} << (hir_module.address_bits - 1U)) - 1;
+    const auto available = std::min(*size - 1, limit);
+    return offset <= available && access.size != 0 && access.size - 1 <= available - offset &&
+           *max_index <= (available - offset - (access.size - 1)) / address.scale;
 }
 
 std::optional<LoadPlacement> loop_load_placement(

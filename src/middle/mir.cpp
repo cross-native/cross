@@ -22706,9 +22706,9 @@ bool promote_loop_stores(const ManagedModule& module, ManagedFunction& function,
 // loop whose address the loop does not change, and whose bytes only some
 // of the loop's paths may write, keeps its value in a register across the
 // loop. The location is loaded once in the preheader and again on each
-// edge where a path that may have written it joins paths that have not,
-// and the loop's loads of it read the value that reaches them through
-// phis. The preheader's load needs bytes that cannot fault, or a load of
+// edge where a path with an unknown value joins paths with a known one.
+// An exact store supplies its value in SSA and remains in the effect
+// chain. The loop's loads take the value that reaches them through phis. The preheader's load needs bytes that cannot fault, or a load of
 // them that the first pass runs before anything that may not return or may
 // trap (loop_load_placement), and, when that load follows the loop's first
 // test, a guard that enters the loop only when the test passes. A load on
@@ -22726,6 +22726,7 @@ bool promote_loop_loads(ManagedFunction& function, const ManagedModule& module,
                         const CompilerOptions& options, const GroupEffects* group_effects) {
     const auto& target = subtarget.target();
     const auto& environment = options.floating_environment;
+    const bool speed = options.optimize_for == OptimizationGoal::Speed;
     // The blocks that split edges, each with the block it follows.
     std::vector<std::pair<BlockId, BlockId>> splits;
     std::unordered_set<std::uint32_t> done;
@@ -22844,6 +22845,7 @@ bool promote_loop_loads(ManagedFunction& function, const ManagedModule& module,
                 bool guarded{};
                 std::unordered_set<std::uint32_t> group;
                 std::unordered_set<std::uint32_t> kills;
+                std::unordered_map<std::uint32_t, ValueId> stores;
                 std::vector<BlockId> phis;
                 std::vector<std::pair<BlockId, BlockId>> reloads;
                 std::unordered_set<std::uint32_t> replaced;
@@ -22874,10 +22876,19 @@ bool promote_loop_loads(ManagedFunction& function, const ManagedModule& module,
                         plan.group.insert(id.value);
                     }
                 }
-                for (const auto& block_events : events) {
-                    for (const auto& event : block_events) {
+                for (std::size_t index = 0; index < events.size(); ++index) {
+                    for (const auto& event : events[index]) {
                         if (event.written && analysis.may_read_written(*event.written, access)) {
-                            plan.kills.insert(event.value.value);
+                            if (speed && analysis.disjoint_indexed_elements(
+                                    *event.written, access, dominators, order[index])) continue;
+                            const auto stored = function.values[event.value.value].operands.back();
+                            if (speed && event.written->address == access.address &&
+                                event.written->size == access.size &&
+                                function.values[stored.value].type == load.type) {
+                                plan.stores.emplace(event.value.value, stored);
+                            } else {
+                                plan.kills.insert(event.value.value);
+                            }
                         } else if (event.call) {
                             const auto& call = function.values[event.value.value];
                             if (analysis.may_read_call_written(call, access))
@@ -22886,41 +22897,51 @@ bool promote_loop_loads(ManagedFunction& function, const ManagedModule& module,
                     }
                 }
                 // Without a write in the loop, loop-invariant motion moves it.
-                if (plan.kills.empty() ||
+                if ((plan.kills.empty() && plan.stores.empty()) ||
                     std::any_of(lifetimes.begin(), lifetimes.end(), [&](SlotId slot) {
                         return analysis.may_touch(slot, access);
                     })) {
                     continue;
                 }
-                const bool mapped = faultless_access(function, hir_module, target, access, alignment);
+                const bool mapped = faultless_access(function, hir_module, target, access, alignment) ||
+                    (speed && faultless_indexed_load(function, hir_module, target, access));
                 // The preheader may load where a load of the group may run
                 // before the loop, as loop-invariant motion places one.
                 std::optional<LoadPlacement> placement;
-                for (const auto id : plan.group) {
-                    const auto block = *defined[id];
-                    const auto& values = function.blocks[block.value].values;
-                    const auto at = std::find(values.begin(), values.end(), ValueId{id});
-                    const auto found = loop_load_placement(
-                        function, hir_module, target, environment, canonical, dominators, analysis,
-                        block, static_cast<std::size_t>(at - values.begin()), access);
-                    if (found && (!placement || *found == LoadPlacement::Preheader)) placement = found;
+                if (mapped) {
+                    placement = LoadPlacement::Preheader;
+                } else {
+                    for (const auto id : plan.group) {
+                        const auto block = *defined[id];
+                        const auto& values = function.blocks[block.value].values;
+                        const auto at = std::find(values.begin(), values.end(), ValueId{id});
+                        const auto found = loop_load_placement(
+                            function, hir_module, target, environment, canonical, dominators, analysis,
+                            block, static_cast<std::size_t>(at - values.begin()), access);
+                        if (found && (!placement || *found == LoadPlacement::Preheader)) placement = found;
+                    }
                 }
                 if (!placement || (*placement == LoadPlacement::Entered && !tested)) continue;
                 plan.guarded = *placement == LoadPlacement::Entered && !continues;
-                // Per block, the location's first and last event (1 a read,
-                // 2 a write, 0 none); whether it is read after the last call
-                // (1) or a call follows the last read (2); and whether it is
-                // read (1) or something may stop the pass (2) first.
+                // Per block, the location's first and last event; whether it
+                // is read after the last call (1) or a call follows the last
+                // read (2); and whether it is read (1) or something may stop
+                // the pass (2) first.
+                enum class LocationEvent : std::uint8_t { None, Read, Store, Clobber };
+                using Location = LocationEvent;
                 const auto count = order.size();
-                std::vector<std::uint8_t> first_event(count), last_event(count);
+                std::vector<Location> first_event(count), last_event(count);
                 std::vector<std::uint8_t> last_check(count), first_check(count);
                 for (std::size_t index = 0; index < count; ++index) {
                     for (const auto& event : events[index]) {
                         const bool read = plan.group.contains(event.value.value);
-                        const bool write = plan.kills.contains(event.value.value);
-                        if (read || write) {
-                            if (first_event[index] == 0) first_event[index] = read ? 1 : 2;
-                            last_event[index] = read ? 1 : 2;
+                        const auto kind = read ? Location::Read
+                            : plan.stores.contains(event.value.value) ? Location::Store
+                            : plan.kills.contains(event.value.value) ? Location::Clobber
+                            : Location::None;
+                        if (kind != Location::None) {
+                            if (first_event[index] == Location::None) first_event[index] = kind;
+                            last_event[index] = kind;
                         }
                         if (read) last_check[index] = 1;
                         else if (event.call) last_check[index] = 2;
@@ -23003,7 +23024,9 @@ bool promote_loop_loads(ManagedFunction& function, const ManagedModule& module,
                             }
                             in = in && some;
                         }
-                        const bool out = last_event[index] == 1 || (last_event[index] == 0 && in);
+                        const auto last = last_event[index];
+                        const bool out = last == Location::Read || last == Location::Store ||
+                                         (last == Location::None && in);
                         if (known_in[index] != in || known_out[index] != out) {
                             known_in[index] = in;
                             known_out[index] = out;
@@ -23015,8 +23038,10 @@ bool promote_loop_loads(ManagedFunction& function, const ManagedModule& module,
                 for (bool more = true; more;) {
                     more = false;
                     for (std::size_t index = count; index-- > 0;) {
-                        if (needed[index] || first_event[index] == 2) continue;
-                        bool need = first_event[index] == 1;
+                        const auto first = first_event[index];
+                        if (needed[index] || first == Location::Store || first == Location::Clobber)
+                            continue;
+                        bool need = first == Location::Read;
                         const auto& successors = function.blocks[order[index].value].terminator.successors;
                         for (const auto next : successors)
                             need = need || (inside(next) && needed[position.at(next.value)]);
@@ -23044,6 +23069,8 @@ bool promote_loop_loads(ManagedFunction& function, const ManagedModule& module,
                     for (const auto& event : events[index]) {
                         if (plan.kills.contains(event.value.value)) {
                             current = false;
+                        } else if (plan.stores.contains(event.value.value)) {
+                            current = true;
                         } else if (plan.group.contains(event.value.value)) {
                             if (current) plan.replaced.insert(event.value.value);
                             current = true;
@@ -23155,7 +23182,7 @@ bool promote_loop_loads(ManagedFunction& function, const ManagedModule& module,
                         bool live = needed_out;
                         for (auto it = events[index].rbegin(); it != events[index].rend(); ++it) {
                             const auto id = it->value.value;
-                            if (plan.kills.contains(id)) live = false;
+                            if (plan.kills.contains(id) || plan.stores.contains(id)) live = false;
                             else if (plan.group.contains(id)) live = plan.replaced.contains(id);
                             else if (it->call && live) charge(call_room.at(id), frequency(block));
                         }
@@ -23233,6 +23260,8 @@ bool promote_loop_loads(ManagedFunction& function, const ManagedModule& module,
                 for (const auto id : function.blocks[block.value].values) {
                     if (plan.kills.contains(id.value)) {
                         current.reset();
+                    } else if (const auto stored = plan.stores.find(id.value); stored != plan.stores.end()) {
+                        current = stored->second;
                     } else if (plan.group.contains(id.value)) {
                         if (current) {
                             replacements.add(id, *current);

@@ -519,6 +519,13 @@ enum class LoadPlacement : std::uint8_t {
                                     const TargetInfo& target, const MemoryAccess& access,
                                     std::uint64_t alignment);
 
+// A load with a bounded subscript from identified storage and sufficient
+// alignment may execute even on a path that skipped the original read.
+[[nodiscard]] bool faultless_indexed_load(const ManagedFunction& function,
+                                          const hir::Module& hir_module,
+                                          const TargetInfo& target,
+                                          const MemoryAccess& access);
+
 // Where a load of `access` at `position` of `block`, a block of LOOP, may run
 // once before the loop instead: anywhere when its bytes cannot fault for it
 // (faultless_access); otherwise when the loop's first pass runs it before a

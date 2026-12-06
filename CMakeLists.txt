@@ -11782,6 +11782,52 @@ if(BUILD_TESTING)
             LABELS "check.runtime;arch.mips;backend.native;middle;feature.optimization;isa.vr4300;endian.big;endian.little;opt.${level}"
             SKIP_REGULAR_EXPRESSION "skipping MIPS")
     endforeach()
+    set(field_reuse_source ${CMAKE_SOURCE_DIR}/test/middle/loop_field_reuse.x)
+    foreach(level O2 O3)
+        if(CROSS_ENABLE_LLVM_TEXT)
+            foreach(cell IN ITEMS "x86_64;x86_64-unknown-linux-gnu" "aarch64;aarch64-none-elf"
+                                  "mips;mips-unknown-elf")
+                list(GET cell 0 arch)
+                list(GET cell 1 target)
+                add_test(NAME cross_loop_field_reuse_codegen_${arch}_${level}
+                    COMMAND "${CMAKE_COMMAND}"
+                        -DCC=$<TARGET_FILE:cross_cc> -DTARGET=${target} -DLEVEL=${level}
+                        -DSOURCE=${field_reuse_source}
+                        -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/loop-field-reuse-codegen-${arch}-${level}
+                        -P "${CMAKE_SOURCE_DIR}/test/middle/loop_field_reuse.cmake")
+                set_tests_properties(cross_loop_field_reuse_codegen_${arch}_${level} PROPERTIES
+                    LABELS "check.compile;arch.${arch};backend.native;middle;feature.optimization;opt.${level}")
+            endforeach()
+        endif()
+        add_test(NAME cross_loop_field_reuse_runtime_x86_64_${level}
+            COMMAND "${CMAKE_COMMAND}"
+                -DCC=$<TARGET_FILE:cross_cc> -DHOST_CXX=${CMAKE_CXX_COMPILER}
+                -DSOURCE=${field_reuse_source} -DRUNNER=${CMAKE_SOURCE_DIR}/test/support/native_entry.cpp
+                -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/loop-field-reuse-runtime-x86_64-${level}
+                -DENTRY=test_entry -DEXPECTED=0 -DCC_FLAGS=-${level}
+                -P "${CMAKE_SOURCE_DIR}/test/support/run_native.cmake")
+        set_tests_properties(cross_loop_field_reuse_runtime_x86_64_${level} PROPERTIES
+            LABELS "check.runtime;arch.x86_64;backend.native;middle;feature.optimization;opt.${level}")
+        add_test(NAME cross_loop_field_reuse_runtime_aarch64_${level}
+            COMMAND "${CMAKE_COMMAND}"
+                -DCC=$<TARGET_FILE:cross_cc> -DAS=$<TARGET_FILE:cross_as> -DLD=$<TARGET_FILE:cross_ld>
+                -DSOURCE=${field_reuse_source} -DOPT_LEVEL=-${level}
+                -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/loop-field-reuse-runtime-aarch64-${level}
+                -P "${CMAKE_SOURCE_DIR}/test/target/aarch64/codegen/runtime.cmake")
+        set_tests_properties(cross_loop_field_reuse_runtime_aarch64_${level} PROPERTIES
+            LABELS "check.runtime;arch.aarch64;backend.native;middle;feature.optimization;opt.${level}"
+            SKIP_REGULAR_EXPRESSION "skipping: qemu-system-aarch64")
+        add_test(NAME cross_loop_field_reuse_runtime_mips_${level}
+            COMMAND "${CMAKE_COMMAND}"
+                -DCC=$<TARGET_FILE:cross_cc> -DSOURCE=${field_reuse_source}
+                -DSTARTUP=${CMAKE_SOURCE_DIR}/test/support/mips_entry_start.s
+                -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/loop-field-reuse-runtime-mips-${level}
+                -DEXPECTED=P -DCC_FLAGS=-${level} -DMIPS_CPUS=vr4300
+                -P "${CMAKE_SOURCE_DIR}/test/language/semantics/mips.cmake")
+        set_tests_properties(cross_loop_field_reuse_runtime_mips_${level} PROPERTIES
+            LABELS "check.runtime;arch.mips;backend.native;middle;feature.optimization;isa.vr4300;endian.big;endian.little;opt.${level}"
+            SKIP_REGULAR_EXPRESSION "skipping MIPS")
+    endforeach()
     # Complete peeling of loops with a constant trip count, or bounded by
     # the extent of an array they search, on x86-64, MIPS, and AArch64.
     foreach(peel_mode O0 O1-peel-loops O2 O3 Os O2-no-peel-loops O2-peel-limit
