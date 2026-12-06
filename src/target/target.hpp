@@ -758,6 +758,10 @@ enum class CostedIntegerOperation {
     MultiplyHigh,
     // A quotient or remainder.
     Divide,
+    // The condition for a select, or an ordered comparison materialized
+    // as a full-width zero or one.
+    CompareLess,
+    CompareGreaterEqualResult,
 };
 
 struct IntegerOperationCostQuery {

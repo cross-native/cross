@@ -5959,6 +5959,105 @@ private:
         return lower_binary_async(expression).run();
     }
 
+    // Keep already available SSA operands. Lowering the expression itself
+    // could execute a load, division or floating operation at the marker.
+    ValueId record_assumption(const Expr& expression, SourceLocation location) {
+        if (expression.kind == Expr::Kind::Parenthesized && expression.left)
+            return record_assumption(*expression.left, location);
+        if (expression.kind == Expr::Kind::Binary && expression.text == "&&") {
+            (void)record_assumption(*expression.left, location);
+            return record_assumption(*expression.right, location);
+        }
+        const auto id = add_effectful(ValueKind::Intrinsic, *hir_.builtin(BuiltinType::Void), location);
+        auto& fact = current_.values[id.value];
+        fact.intrinsic = IntrinsicOperation::Assume;
+        if (expression.kind != Expr::Kind::Binary) return id;
+        const auto name = [&](const Expr& e) -> std::optional<ValueId> {
+            const auto key = local_name(e);
+            if (!key) return std::nullopt;
+            if (const auto* local = find_local(*key)) {
+                const auto& slot = current_.slots[local->slot.value];
+                if (!integer_type(hir_, local->type) || !promotable_scalar_slot(slot, hir_) ||
+                    local->dynamic_address || reverses_bytes(local->type) || !current_block_)
+                    return std::nullopt;
+                // A nearby direct store already has the scalar SSA value.
+                // Stop at any other effect that could change the cell.
+                const auto& values = block(*current_block_).values;
+                unsigned scanned = 0;
+                for (auto it = values.rbegin(); it != values.rend() && scanned++ < 32; ++it) {
+                    const auto& v = current_.values[it->value];
+                    if (v.kind == ValueKind::Store && v.slot == local->slot &&
+                        v.operands.size() == 1) return v.operands.front();
+                    if (v.effect_input && !(v.kind == ValueKind::Intrinsic &&
+                                            v.intrinsic == IntrinsicOperation::Assume)) break;
+                }
+                return std::nullopt;
+            }
+            const auto it = parameter_values_.find(*key);
+            if (it == parameter_values_.end() || !integer_type(hir_, current_.values[it->second.value].type))
+                return std::nullopt;
+            return it->second;
+        };
+        auto left = name(*expression.left);
+        auto right = name(*expression.right);
+        const bool reversed = !left && right;
+        if (reversed) std::swap(left, right);
+        if (!left) return id;
+        const auto type = current_.values[left->value].type;
+        const auto& other = reversed ? *expression.left : *expression.right;
+        const Expr* operand = &other;
+        while (operand->kind == Expr::Kind::Parenthesized) operand = operand->left.get();
+        // For two operands the immediate is an offset on the RHS, in the
+        // common operand width. No arithmetic is emitted at the marker.
+        const bool offset = !right && operand->kind == Expr::Kind::Binary &&
+                            (operand->text == "+" || operand->text == "-");
+        if (offset) right = name(*operand->left);
+        const auto rhs_type = infer_type(other);
+        if (!rhs_type || !integer_type(hir_, *rhs_type)) return id;
+        const auto common = common_type(type, *rhs_type);
+        if (!common) return id;
+        const auto bits = type_bits(hir_, type);
+        const auto width = type_bits(hir_, *common);
+        const bool sign = width == bits ? signed_type(hir_, *common) : signed_type(hir_, type);
+        if (width > bits && sign && !signed_type(hir_, *common)) return id;
+        using B = BinaryOperation;
+        const auto op = expression.text;
+        if (op == "==") fact.binary = B::Equal;
+        else if (op == "!=") fact.binary = B::NotEqual;
+        else if (op == (reversed ? ">" : "<")) fact.binary = sign ? B::SignedLess : B::UnsignedLess;
+        else if (op == (reversed ? ">=" : "<=")) fact.binary = sign ? B::SignedLessEqual : B::UnsignedLessEqual;
+        else if (op == (reversed ? "<" : ">")) fact.binary = sign ? B::SignedGreater : B::UnsignedGreater;
+        else if (op == (reversed ? "<=" : ">=")) fact.binary = sign ? B::SignedGreaterEqual : B::UnsignedGreaterEqual;
+        else return id;
+        if (right) {
+            if (type_bits(hir_, current_.values[right->value].type) != bits ||
+                type_bits(hir_, *rhs_type) != bits ||
+                (width != bits && signed_type(hir_, *rhs_type) != sign)) return id;
+            if (offset) {
+                const auto c = patch_initial(*operand->right, hir_.address_bits);
+                if (!c || bits > 64 || width != bits ||
+                    fact.binary == B::Equal || fact.binary == B::NotEqual) return id;
+                const auto amount = convert_integer(c->value,
+                    {builtin_bits(c->type, hir_.address_bits), builtin_signed(c->type)},
+                    {width, sign}).low;
+                fact.integer = operand->text == "+" ? amount : 0 - amount;
+            }
+            fact.operands = {*left, *right};
+        } else if (const auto literal = patch_initial(other, hir_.address_bits)) {
+            const IntegerType promoted{width, signed_type(hir_, *common)};
+            const IntegerType source{bits, sign};
+            const auto limit = convert_integer(literal->value,
+                {builtin_bits(literal->type, hir_.address_bits), builtin_signed(literal->type)}, promoted);
+            const auto narrow = convert_integer(limit, promoted, source);
+            if (convert_integer(narrow, source, promoted) == limit) {
+                fact.operands = {*left};
+                fact.integer = narrow.low;
+                fact.integer_high = narrow.high;
+            }
+        }
+        return id;
+    }
+
     std::optional<BinaryOperation> compound_operation(
         std::string_view spelling, hir::TypeId type,
         SourceLocation location) {
@@ -7502,36 +7601,7 @@ private:
                 diagnostics_.error(violation->expression->location, violation->message());
                 co_return std::nullopt;
             }
-            const auto result = add_effectful(
-                ValueKind::Intrinsic, *hir_.builtin(BuiltinType::Void),
-                expression.location);
-            current_.values[result.value].intrinsic =
-                IntrinsicOperation::Assume;
-            const Expr* predicate = &condition;
-            while (predicate->kind == Expr::Kind::Parenthesized && predicate->left)
-                predicate = predicate->left.get();
-            if (predicate->kind == Expr::Kind::Binary && predicate->text == "<" &&
-                predicate->left && predicate->right && predicate->left->kind == Expr::Kind::Name &&
-                !find_local(name_key(*predicate->left))) {
-                const auto parameter = parameter_values_.find(name_key(*predicate->left));
-                const auto limit = patch_initial(*predicate->right, hir_.address_bits);
-                if (parameter != parameter_values_.end() && limit) {
-                    const auto source_type = current_.values[parameter->second.value].type;
-                    const auto common = common_type(source_type, *hir_.builtin(limit->type));
-                    if (common && !signed_type(hir_, *common) &&
-                        type_bits(hir_, *common) == type_bits(hir_, source_type)) {
-                        auto& fact = current_.values[result.value];
-                        fact.binary = BinaryOperation::UnsignedLess;
-                        fact.operands = {parameter->second};
-                        const auto bound = convert_integer(limit->value,
-                            {builtin_bits(limit->type, hir_.address_bits), builtin_signed(limit->type)},
-                            {type_bits(hir_, *common), false});
-                        fact.integer = bound.low;
-                        fact.integer_high = bound.high;
-                    }
-                }
-            }
-            co_return result;
+            co_return record_assumption(condition, expression.location);
         }
         if (expression.left->text == "$::unreachable" ||
             expression.left->text == "$::trap") {
@@ -9699,9 +9769,14 @@ bool verify_function(const ManagedFunction& function, const hir::Module& hir_mod
                 const bool machine_nop =
                     value.intrinsic == IntrinsicOperation::MachineNop;
                 const bool range = value.intrinsic == IntrinsicOperation::Assume &&
-                    value.operands.size() == 1 && value.binary == BinaryOperation::UnsignedLess &&
-                    value.operands.front().value < function.values.size() &&
-                    integer_type(hir_module, function.values[value.operands.front().value].type);
+                    !value.operands.empty() && value.operands.size() <= 2 &&
+                    value.binary >= BinaryOperation::Equal && value.binary <= BinaryOperation::UnsignedGreaterEqual &&
+                    std::ranges::all_of(value.operands, [&](ValueId operand) {
+                        return operand.value < function.values.size() &&
+                            integer_type(hir_module, function.values[operand.value].type) &&
+                            type_bits(hir_module, function.values[operand.value].type) ==
+                                type_bits(hir_module, function.values[value.operands.front().value].type);
+                    });
                 if (expect &&
                     (value.operands.size() != 1 ||
                      !integer_type(hir_module, value.type) ||
@@ -37388,6 +37463,16 @@ void optimize_after_inlining(ManagedModule& module, hir::Module& hir_context,
     // Integers wider than the target selects become pairs of halves at
     // every level, before the passes that optimize the halves.
     for (auto& function : module.functions) {
+        if (options.tree_ccp && subtarget.selected_integer_bits() < 64 &&
+            std::ranges::any_of(function.values, [&](const ManagedValue& v) {
+                return v.kind == ValueKind::Binary && v.binary >= BinaryOperation::SignedDivide &&
+                    v.binary <= BinaryOperation::UnsignedRemainder &&
+                    type_bits(hir_context, v.type) == 64;
+            })) {
+            const DominatorTree dom(function);
+            (void)simplify_relational_ranges(function, hir_context, dom, subtarget, options,
+                                             RangeOperations::WideDivisions);
+        }
         // Preserve reciprocal multiplication before word expansion hides
         // doubleword divisions from scalar strength reduction.
         if (subtarget.selected_integer_bits() < 64 && options.div_by_constant) {
@@ -37639,6 +37724,16 @@ void optimize_after_inlining(ManagedModule& module, hir::Module& hir_context,
                     return PassResult::unchanged();
                 }
                 (void)fold_constant_branches(function);
+                if (options.tree_copy_prop) propagate_trivial_copies(function);
+                return PassResult::changed_cfg();
+            });
+    }
+    if (options.tree_ccp) {
+        pipeline.add(PassId::IntegerSimplification,
+            [&](ManagedFunction& function, FunctionAnalysisManager& analyses) {
+                if (!simplify_relational_ranges(function, hir_module, analyses.dominators(),
+                                                subtarget, options)) return PassResult::unchanged();
+                if (!fold_constant_branches(function)) return PassResult::changed_values();
                 if (options.tree_copy_prop) propagate_trivial_copies(function);
                 return PassResult::changed_cfg();
             });
@@ -37958,12 +38053,17 @@ void optimize_after_inlining(ManagedModule& module, hir::Module& hir_context,
     if (options.div_by_constant) {
         pipeline.add(
             PassId::DivisionByConstant,
-            [&](ManagedFunction& function, FunctionAnalysisManager&) {
+            [&](ManagedFunction& function, FunctionAnalysisManager& analyses) {
+                // Unrolled digits and other constant divisors can acquire a
+                // small dividend only after the loop has been expanded.
+                const bool ranged = options.tree_ccp && simplify_relational_ranges(
+                    function, hir_module, analyses.dominators(), subtarget, options,
+                    RangeOperations::ConstantDivisions);
                 const bool floating =
                     reduce_floating_divisions(function, hir_module);
                 return reduce_constant_divisions(function, hir_module,
                                                  subtarget, options) ||
-                               floating
+                               floating || ranged
                     ? PassResult::changed_values()
                     : PassResult::unchanged();
             });

@@ -166,6 +166,11 @@ void seed_private_call_ranges(ManagedModule& module, const hir::Module& hir_modu
 [[nodiscard]] bool fold_integer_ranges(ManagedFunction& function, const hir::Module& hir_module,
                                        const DominatorTree& dominators, bool fold_conditions);
 
+enum class RangeOperations { Scalar, WideDivisions, ConstantDivisions };
+bool simplify_relational_ranges(ManagedFunction& function, const hir::Module& module,
+                                const DominatorTree& dom, const Subtarget& subtarget,
+                                const CompilerOptions& options, RangeOperations operations = RangeOperations::Scalar);
+
 // Inclusive unsigned bounds under the branch conditions on entry to a block.
 std::optional<std::pair<std::uint64_t, std::uint64_t>> unsigned_bounds_on_entry(
     const ManagedFunction& function, const hir::Module& module,

@@ -11859,9 +11859,15 @@ if(BUILD_TESTING)
     set_tests_properties(cross_conditional_reduction_codegen PROPERTIES
         LABELS "check.compile;arch.x86_64;backend.native;middle;feature.optimization;feature.vector;opt.O3")
     set(call_range_source ${CMAKE_SOURCE_DIR}/test/middle/private_call_ranges.x)
-    foreach(range_arch x86_64 aarch64 mips mipsel)
+    foreach(range_arch x86_64 aarch64 mips mipsel r3000 mips32r2)
         set(architecture ${range_arch})
-        if(range_arch MATCHES "^mips")
+        if(range_arch STREQUAL "r3000")
+            set(architecture mips)
+            set(range_flags -target mips-unknown-elf -march=r3000 -mabi=o32)
+        elseif(range_arch STREQUAL "mips32r2")
+            set(architecture mips)
+            set(range_flags -target mipsel-unknown-elf -march=mips32r2 -mabi=o32)
+        elseif(range_arch MATCHES "^mips")
             set(architecture mips)
             set(range_flags -target ${range_arch}-unknown-elf -march=vr4300 -mabi=o32)
         elseif(range_arch STREQUAL "aarch64")
@@ -11901,6 +11907,61 @@ if(BUILD_TESTING)
     set_tests_properties(cross_private_call_ranges_runtime_mips PROPERTIES
         LABELS "check.runtime;arch.mips;backend.native;middle;feature.calls;isa.vr4300;endian.big;endian.little;opt.O2"
         SKIP_REGULAR_EXPRESSION "skipping MIPS")
+    set(relation_source ${CMAKE_SOURCE_DIR}/test/middle/relational_ranges.x)
+    foreach(range_arch x86_64 aarch64 mips mipsel r3000 mips32r2)
+        set(architecture ${range_arch})
+        if(range_arch STREQUAL "r3000")
+            set(architecture mips)
+            set(range_flags -target mips-unknown-elf -march=r3000 -mabi=o32)
+        elseif(range_arch STREQUAL "mips32r2")
+            set(architecture mips)
+            set(range_flags -target mipsel-unknown-elf -march=mips32r2 -mabi=o32)
+        elseif(range_arch MATCHES "^mips")
+            set(architecture mips)
+            set(range_flags -target ${range_arch}-unknown-elf -march=vr4300 -mabi=o32)
+        elseif(range_arch STREQUAL "aarch64")
+            set(range_flags -target aarch64-none-elf)
+        else()
+            set(range_flags -target x86_64-unknown-linux-gnu)
+        endif()
+        add_test(NAME cross_relational_ranges_codegen_${range_arch}
+            COMMAND "${CMAKE_COMMAND}" -DCC=$<TARGET_FILE:cross_cc>
+                -DSOURCE=${relation_source} -DTARGET=${range_arch} "-DFLAGS=${range_flags}"
+                -P "${CMAKE_SOURCE_DIR}/test/middle/relational_ranges.cmake")
+        set_tests_properties(cross_relational_ranges_codegen_${range_arch} PROPERTIES
+            LABELS "check.codegen;arch.${architecture};backend.native;middle;feature.optimization;opt.O2")
+    endforeach()
+    add_test(NAME cross_relational_ranges_runtime_x86_64
+        COMMAND "${CMAKE_COMMAND}" -DCC=$<TARGET_FILE:cross_cc> -DHOST_CXX=${CMAKE_CXX_COMPILER}
+            -DSOURCE=${relation_source} -DRUNNER=${CMAKE_SOURCE_DIR}/test/support/native_entry.cpp
+            -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/relational-ranges-host
+            -DENTRY=test_entry -DEXPECTED=0 "-DCC_FLAGS=-O2;-fbounds-trap"
+            -P "${CMAKE_SOURCE_DIR}/test/support/run_native.cmake")
+    set_tests_properties(cross_relational_ranges_runtime_x86_64 PROPERTIES
+        LABELS "check.runtime;arch.x86_64;backend.native;middle;feature.optimization;opt.O2")
+    add_test(NAME cross_relational_ranges_runtime_aarch64
+        COMMAND "${CMAKE_COMMAND}" -DCC=$<TARGET_FILE:cross_cc>
+            -DAS=$<TARGET_FILE:cross_as> -DLD=$<TARGET_FILE:cross_ld> -DFLAGS=-fbounds-trap
+            -DSOURCE=${relation_source} -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/relational-ranges-aarch64
+            -P "${CMAKE_SOURCE_DIR}/test/target/aarch64/codegen/runtime.cmake")
+    set_tests_properties(cross_relational_ranges_runtime_aarch64 PROPERTIES
+        LABELS "check.runtime;arch.aarch64;backend.native;middle;feature.optimization;opt.O2"
+        SKIP_REGULAR_EXPRESSION "skipping: qemu-system-aarch64")
+    foreach(range_cpu vr4300 r3000 mips32r2)
+        set(range_emulator 5Kf)
+        if(range_cpu STREQUAL "mips32r2")
+            set(range_emulator MIPS64R2-generic)
+        endif()
+        add_test(NAME cross_relational_ranges_runtime_${range_cpu}
+            COMMAND "${CMAKE_COMMAND}" -DCC=$<TARGET_FILE:cross_cc>
+                -DSOURCE=${relation_source} -DSTARTUP=${CMAKE_SOURCE_DIR}/test/target/mips/call_pressure_start.s
+                -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/relational-ranges-${range_cpu}
+                -DEXPECTED=P "-DCC_FLAGS=-O2;-fbounds-trap" -DMIPS_CPUS=${range_cpu} -DQEMU_CPU=${range_emulator}
+                -P "${CMAKE_SOURCE_DIR}/test/language/semantics/mips.cmake")
+        set_tests_properties(cross_relational_ranges_runtime_${range_cpu} PROPERTIES
+            LABELS "check.runtime;arch.mips;backend.native;middle;feature.optimization;isa.${range_cpu};endian.big;endian.little;opt.O2"
+            SKIP_REGULAR_EXPRESSION "skipping MIPS")
+    endforeach()
     # Loop bounds computed inside a vectorized reduction loop.
     foreach(level O0 O1 O2 O3 Os Oz)
         add_test(NAME cross_runtime_loop_invariant_bounds_${level}

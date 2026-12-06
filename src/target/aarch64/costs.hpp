@@ -27,6 +27,8 @@ inline std::vector<InstructionCostId> integer_operation_instructions(
     case CostedIntegerOperation::MultiplyHigh:
         if (query.bits == 64) return {query.is_signed ? I::Smulh : I::Umulh};
         return {};
+    case CostedIntegerOperation::CompareLess: return {I::Cmp};
+    case CostedIntegerOperation::CompareGreaterEqualResult: return {I::Cmp, I::Cset};
     case CostedIntegerOperation::Divide:
         return {query.is_signed ? I::Sdiv : I::Udiv};
     }

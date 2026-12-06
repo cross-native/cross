@@ -437,6 +437,7 @@ private:
                 }
                 case ValueKind::Intrinsic:
                     if (value.intrinsic != IntrinsicOperation::Expect &&
+                        value.intrinsic != IntrinsicOperation::Assume &&
                         !bit_intrinsic_operation(value.intrinsic)) {
                         reject(value, "this intrinsic");
                     }
@@ -2057,6 +2058,15 @@ private:
     }
 
     void expand_intrinsic(ValueId id, const ManagedValue& value) {
+        if (value.intrinsic == IntrinsicOperation::Assume) {
+            // The full-width range pass has consumed this unevaluated fact.
+            // Neither half alone represents the named operand's ordering.
+            auto& marker = function_.values[id.value];
+            marker.operands.clear();
+            marker.integer = marker.integer_high = 0;
+            keep(id);
+            return;
+        }
         const auto x = halves(value.operands[0]);
         const auto intrinsic = [&](IntrinsicOperation operation, hir::TypeId type,
                                    ValueId half) {

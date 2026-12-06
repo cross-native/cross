@@ -148,6 +148,11 @@ std::vector<InstructionCostId> integer_operation_instructions(
         if (query.bits != 32 && !wide) return {};
         return {query.is_signed ? (wide ? Instruction::Imulq : Instruction::Imull)
                                 : (wide ? Instruction::Mulq : Instruction::Mull)};
+    case CostedIntegerOperation::CompareLess:
+        return {wide ? Instruction::Cmpq : Instruction::Cmpl};
+    case CostedIntegerOperation::CompareGreaterEqualResult:
+        return {wide ? Instruction::Cmpq : Instruction::Cmpl,
+                query.is_signed ? Instruction::Setge : Instruction::Setae, Instruction::Movzbl};
     case CostedIntegerOperation::Divide:
         if (query.bits != 32 && !wide) return {};
         return {query.is_signed ? (wide ? Instruction::Idivq : Instruction::Idivl)
@@ -364,6 +369,10 @@ constexpr std::string_view selected_mnemonics[] = {
     "sarl",
     "sarq",
     "vpmovsxwd", "vpmovzxwd", "punpcklwd", "punpckhwd", "psrad", "psrld",
+    "cmpl",
+    "cmpq",
+    "setae",
+    "setge",
 };
 static_assert(std::size(selected_mnemonics) ==
               static_cast<unsigned>(x86_64::Instruction::Count));

@@ -7,6 +7,7 @@
 
 #include <algorithm>
 #include <array>
+#include <bit>
 #include <cstdint>
 #include <functional>
 #include <memory>
@@ -444,7 +445,8 @@ public:
             if (known->second.umax == 0) return false;
             if (known->second.umin != 0) return true;
         }
-        return decide_at(condition, 0);
+        if (const auto known = decide_at(condition, 0)) return known;
+        return offset_comparison(condition);
     }
 
     // A subscript and its guard may compare the same values in different
@@ -465,14 +467,161 @@ public:
         const auto r = bounds(right);
         if (!l || !r || l->bits != r->bits) return false;
         if (related(value.binary, left, right) == true) return true;
+        const auto delta = offset_bound(left, right, false);
+        if (delta && *delta <= (value.binary == B::UnsignedLess ? -1 : 0)) return true;
         return l->smin >= 0 && r->smin >= 0 &&
                related(value.binary == B::UnsignedLess ? B::SignedLess : B::SignedLessEqual,
                        left, right) == true;
     }
 
+    void assume_order(BinaryOperation op, ValueId left, ValueId right) {
+        refine(op, left, right);
+        // Eight dominating edges may each contribute several predicates.
+        // Retain the nearest sixteen even in a block full of assumptions.
+        if (relations_.size() == 16) relations_.erase(relations_.begin());
+        relations_.push_back({left, op, right});
+    }
+
+    void assume_marker(const ManagedValue& fact) {
+        if (fact.operands.size() == 2) {
+            if (fact.integer) {
+                if (offset_facts_.size() == 16) offset_facts_.erase(offset_facts_.begin());
+                offset_facts_.push_back({fact.operands[0], fact.binary, fact.operands[1], fact.integer});
+            } else {
+                assume_order(fact.binary, fact.operands[0], fact.operands[1]);
+            }
+        } else if (fact.operands.size() == 1) {
+            const auto id = fact.operands.front();
+            const auto b = bounds(id);
+            if (!b) return;
+            const auto limit = exact_bounds(fact.integer, b->bits);
+            auto allowed = full_bounds(b->bits);
+            using B = BinaryOperation;
+            switch (fact.binary) {
+            case B::UnsignedLess:
+                if (!limit.umin) { infeasible_ = true; return; }
+                allowed.umax = limit.umin - 1; break;
+            case B::UnsignedLessEqual: allowed.umax = limit.umin; break;
+            case B::UnsignedGreater:
+                if (limit.umin == allowed.umax) { infeasible_ = true; return; }
+                allowed.umin = limit.umin + 1; break;
+            case B::UnsignedGreaterEqual: allowed.umin = limit.umin; break;
+            case B::SignedLess:
+                if (limit.smin == allowed.smin) { infeasible_ = true; return; }
+                allowed.smax = limit.smin - 1; break;
+            case B::SignedLessEqual: allowed.smax = limit.smin; break;
+            case B::SignedGreater:
+                if (limit.smin == allowed.smax) { infeasible_ = true; return; }
+                allowed.smin = limit.smin + 1; break;
+            case B::SignedGreaterEqual: allowed.smin = limit.smin; break;
+            case B::Equal: allowed = limit; break;
+            case B::NotEqual:
+                if (auto narrowed = exclude(*b, limit.umin)) bound(id, *narrowed);
+                else infeasible_ = true;
+                return;
+            default: return;
+            }
+            bound(id, allowed);
+        }
+    }
+
+    // The greatest possible quotient, when it is zero or one.
+    std::optional<unsigned> small_quotient(ValueId x, ValueId n, bool sign) {
+        const auto a = bounds(x);
+        const auto b = bounds(n);
+        if (!a || !b || a->bits != b->bits || infeasible_ ||
+            (sign && a->smin < 0))
+            return std::nullopt;
+        const auto& value = function_.values[x.value];
+        using B = BinaryOperation;
+        const bool sum = value.kind == ValueKind::Binary && value.binary == B::Add;
+        if (sum && !no_wrap(value, sign)) return std::nullopt;
+        const auto less = sign ? B::SignedLess : B::UnsignedLess;
+        const auto below = [&](ValueId left, ValueId right, bool strict) {
+            const auto op = strict ? less : (sign ? B::SignedLessEqual : B::UnsignedLessEqual);
+            const auto l = bounds(left);
+            const auto r = bounds(right);
+            if (!l || !r || l->bits != r->bits) return false;
+            if (const auto answer = compare(op, *l, *r)) return *answer;
+            if (left == right) return !strict;
+            if (related(op, left, right) == true) return true;
+            if (cast_order(op, left, right) == true) return true;
+            const auto delta = offset_bound(left, right, sign);
+            return delta && *delta <= (strict ? -1 : 0);
+        };
+        if (below(x, n, true)) return 0;
+        if (sign ? b->smin <= 0 : b->umin == 0) return std::nullopt;
+        // Division in the proof avoids forming 2*n in the operand width.
+        if (a->umax / 2 < b->umin || below(x, n, false)) return 1;
+        // x <= n + c suffices whenever c is smaller than every n.
+        if (const auto d = offset_bound(x, n, sign);
+            d && (*d <= 0 || static_cast<std::uint64_t>(*d) < b->umin)) return 1;
+        if (sum) {
+            const auto l = value.operands[0], r = value.operands[1];
+            if ((below(l, n, true) && below(r, n, false)) ||
+                (below(r, n, true) && below(l, n, false))) return 1;
+            // Unequal offsets can cancel, e.g. a <= n+1 and b <= n-2.
+            const auto dl = offset_bound(l, n, sign);
+            const auto dr = offset_bound(r, n, sign);
+            if (dl && dr) {
+                const auto combined = checked_add(*dl, *dr, 64);
+                if (combined && *combined < 0) return 1;
+            }
+        }
+        // An explicit dominating upper bound may already name twice n.
+        for (const auto& fact : relations_) {
+            for (const auto id : {fact.left, fact.right}) {
+                const auto& v = function_.values[id.value];
+                if (v.kind != ValueKind::Binary || v.operands.size() != 2 ||
+                    v.operands[0] != n || integer_bits(v.type) != b->bits) continue;
+                const auto& other = function_.values[v.operands[1].value];
+                if ((v.binary == B::Add && v.operands[1] == n) ||
+                    (other.kind == ValueKind::ConstantInteger &&
+                     ((v.binary == B::ShiftLeft && other.integer == 1) ||
+                      (v.binary == B::Multiply && other.integer == 2)))) {
+                    // The unsigned bit pattern of a wrapped double is still
+                    // at most the mathematical double. Signed order needs
+                    // the actual RHS to be nonnegative as well.
+                    if (below(x, id, true)) return 1;
+                }
+            }
+        }
+        return std::nullopt;
+    }
+
+    std::optional<bool> offset_comparison(ValueId id) {
+        const auto& v = function_.values[id.value];
+        if (!integer_comparison(v)) return std::nullopt;
+        using B = BinaryOperation;
+        auto op = v.binary;
+        auto l = v.operands[0], r = v.operands[1];
+        if (op == B::Equal || op == B::NotEqual) {
+            for (bool sign : {false, true}) {
+                const auto forward = offset_bound(l, r, sign);
+                const auto backward = offset_bound(r, l, sign);
+                if ((forward && *forward < 0) || (backward && *backward < 0)) return op == B::NotEqual;
+                if (forward && *forward == 0 && backward && *backward == 0) return op == B::Equal;
+            }
+            return std::nullopt;
+        }
+        if (op == B::SignedGreater || op == B::UnsignedGreater ||
+            op == B::SignedGreaterEqual || op == B::UnsignedGreaterEqual) {
+            op = swapped(op);
+            std::swap(l, r);
+        }
+        const bool sign = op == B::SignedLess || op == B::SignedLessEqual;
+        const bool strict = op == B::SignedLess || op == B::UnsignedLess;
+        const auto offset = offset_bound(l, r, sign);
+        if (offset && *offset <= (strict ? -1 : 0)) return true;
+        const auto reverse = offset_bound(r, l, sign);
+        if (reverse && *reverse <= (strict ? 0 : -1)) return false;
+        return std::nullopt;
+    }
+
     // CONDITION is TRUTH from here on.
     void assume(ValueId condition, bool truth) {
         memo_.clear();
+        short_circuit_budget_ = 8;
         assume_at(condition, truth, 0);
     }
 
@@ -600,7 +749,7 @@ private:
 
     // A context without this one's facts.
     RangeContext& without_facts() {
-        if (known_.empty() && relations_.empty() && chosen_.empty()) {
+        if (known_.empty() && relations_.empty() && offset_facts_.empty() && chosen_.empty()) {
             return *this;
         }
         if (!plain_) {
@@ -823,6 +972,145 @@ private:
         return bool_type_ && value.type == *bool_type_;
     }
 
+    // Equal extensions preserve order. A pair of zero extensions compares
+    // the narrower unsigned values even when the promoted comparison is signed.
+    std::optional<bool> cast_order(BinaryOperation op, ValueId left, ValueId right) {
+        using B = BinaryOperation;
+        const auto& a = function_.values[left.value];
+        const auto& b = function_.values[right.value];
+        if (a.kind != ValueKind::Cast || b.kind != ValueKind::Cast || a.cast != b.cast ||
+            a.operands.size() != 1 || b.operands.size() != 1) return std::nullopt;
+        if (a.cast != CastOperation::ZeroExtend && a.cast != CastOperation::SignExtend &&
+            a.cast != CastOperation::Reinterpret) return std::nullopt;
+        left = a.operands.front();
+        right = b.operands.front();
+        const auto bits = integer_bits(function_.values[left.value].type);
+        if (!bits || bits != integer_bits(function_.values[right.value].type)) return std::nullopt;
+        if (a.cast == CastOperation::ZeroExtend) {
+            if (op == B::SignedLess) op = B::UnsignedLess;
+            if (op == B::SignedLessEqual) op = B::UnsignedLessEqual;
+        }
+        if (const auto result = related(op, left, right)) return result;
+        const auto delta = offset_bound(left, right, op == B::SignedLess || op == B::SignedLessEqual);
+        if (delta && *delta <= (op == B::SignedLess || op == B::UnsignedLess ? -1 : 0)) return true;
+        return std::nullopt;
+    }
+
+    bool arithmetic(ValueId id) const {
+        const auto& v = function_.values[id.value];
+        return v.kind == ValueKind::Binary &&
+               (v.binary == BinaryOperation::Add || v.binary == BinaryOperation::Subtract);
+    }
+
+    bool no_wrap(const ManagedValue& v, bool sign) {
+        const auto a = bounds(v.operands[0]);
+        const auto b = bounds(v.operands[1]);
+        if (!a || !b || a->bits != b->bits || a->bits != integer_bits(v.type)) return false;
+        if (v.binary == BinaryOperation::Add) {
+            return sign ? checked_add(a->smin, b->smin, a->bits).has_value() &&
+                          checked_add(a->smax, b->smax, a->bits).has_value()
+                        : a->umax <= unsigned_max(a->bits) - b->umax;
+        }
+        return sign ? checked_subtract(a->smin, b->smax, a->bits).has_value() &&
+                      checked_subtract(a->smax, b->smin, a->bits).has_value()
+                    : a->umin >= b->umax;
+    }
+
+    // Each edge proves a <= b + offset in mathematical integers. Bound
+    // both the number of names (two per dominating test plus operands)
+    // and transitive rounds: threading asks again on each candidate path.
+    std::optional<std::int64_t> offset_bound(ValueId left, ValueId right, bool sign) {
+        if (offset_facts_.empty() && !arithmetic(left) && !arithmetic(right) &&
+            std::ranges::none_of(relations_, [&](const Relation& f) {
+                return arithmetic(f.left) || arithmetic(f.right);
+            })) return std::nullopt;
+        const auto bits = integer_bits(function_.values[left.value].type);
+        if (!bits || bits != integer_bits(function_.values[right.value].type)) return std::nullopt;
+        constexpr unsigned limit = 24;
+        std::array<ValueId, limit> names;
+        unsigned count = 0;
+        const auto index = [&](ValueId v) {
+            const auto end = names.begin() + count;
+            const auto at = std::find(names.begin(), end, v);
+            if (at != end) return static_cast<unsigned>(at - names.begin());
+            if (count == limit) return limit;
+            names[count] = v;
+            return count++;
+        };
+        struct Edge { unsigned a, b; std::int64_t delta; };
+        std::array<Edge, limit * 5> edges;
+        unsigned used = 0;
+        const auto edge = [&](ValueId a, ValueId b, std::int64_t delta) {
+            const auto i = index(a);
+            const auto j = index(b);
+            if (i < limit && j < limit && used < edges.size()) edges[used++] = {i, j, delta};
+        };
+        const auto from = index(left);
+        const auto to = index(right);
+        using B = BinaryOperation;
+        const auto lt = sign ? B::SignedLess : B::UnsignedLess;
+        const auto le = sign ? B::SignedLessEqual : B::UnsignedLessEqual;
+        for (const auto& fact : relations_) {
+            if (integer_bits(function_.values[fact.left.value].type) != bits ||
+                integer_bits(function_.values[fact.right.value].type) != bits) continue;
+            if (implies(fact.operation, le)) edge(fact.left, fact.right, fact.operation == lt ? -1 : 0);
+            const auto reverse = swapped(fact.operation);
+            if (implies(reverse, le)) edge(fact.right, fact.left, reverse == lt ? -1 : 0);
+        }
+        for (const auto& fact : offset_facts_) {
+            const auto b = bounds(fact.base);
+            if (!b || b->bits != bits) continue;
+            const auto d = as_signed(fact.offset, bits);
+            // The marker compares against a modular sum. Admit its
+            // mathematical offset only if it fits in this ordering.
+            if (sign) {
+                if (!checked_add(b->smin, d, bits) || !checked_add(b->smax, d, bits)) continue;
+            } else {
+                const bool fits = d < 0 ? b->umin >= 0 - static_cast<std::uint64_t>(d)
+                                        : b->umax <= unsigned_max(bits) - static_cast<std::uint64_t>(d);
+                if (!fits) continue;
+            }
+            if (implies(fact.op, le)) {
+                if (auto bound = checked_add(d, fact.op == lt ? -1 : 0, 64))
+                    edge(fact.left, fact.base, *bound);
+            } else if (const auto reverse = swapped(fact.op); implies(reverse, le)) {
+                if (auto bound = checked_subtract(reverse == lt ? -1 : 0, d, 64))
+                    edge(fact.base, fact.left, *bound);
+            }
+        }
+        for (unsigned i = 0; i < count; ++i) {
+            const auto id = names[i];
+            if (!arithmetic(id)) continue;
+            const auto& v = function_.values[id.value];
+            if (!no_wrap(v, sign)) continue;
+            const bool add = v.binary == B::Add;
+            for (unsigned side = 0; side < (add ? 2U : 1U); ++side) {
+                const auto base = v.operands[side];
+                const auto other = *bounds(v.operands[1 - side]);
+                if (!sign && other.umax > static_cast<std::uint64_t>(INT64_MAX)) continue;
+                const auto lo = sign ? other.smin : static_cast<std::int64_t>(other.umin);
+                const auto hi = sign ? other.smax : static_cast<std::int64_t>(other.umax);
+                edge(add ? id : base, add ? base : id, hi);
+                if (lo != INT64_MIN) edge(add ? base : id, add ? id : base, -lo);
+            }
+        }
+        std::array<std::optional<std::int64_t>, limit> distances{};
+        distances[from] = 0;
+        for (unsigned round = 0; round < 8; ++round) {
+            bool changed = false;
+            for (const auto& [a, b, delta] : std::span(edges).first(used)) {
+                if (!distances[a]) continue;
+                const auto d = checked_add(*distances[a], delta, 64);
+                if (d && (!distances[b] || *d < *distances[b])) {
+                    distances[b] = d;
+                    changed = true;
+                }
+            }
+            if (!changed) break;
+        }
+        return distances[to];
+    }
+
     std::optional<bool> related(BinaryOperation operation, ValueId left,
                                 ValueId right) const {
         const auto opposite = negated(operation);
@@ -991,13 +1279,24 @@ private:
             }
             return;
         }
+        // Each operand is at most its bitwise OR in unsigned order. A
+        // shared sign test on (a | b) thus makes both operands nonnegative.
+        if (value.kind == ValueKind::Binary && value.binary == BinaryOperation::BitOr &&
+            value.operands.size() == 2 && met->umax < unsigned_max(met->bits)) {
+            for (const auto part : value.operands) {
+                if (integer_bits(function_.values[part.value].type) == met->bits)
+                    restrict(part, unsigned_bounds(met->bits, 0, met->umax), depth + 1);
+            }
+            return;
+        }
         if (value.kind != ValueKind::Binary || value.operands.size() != 2 ||
             (value.binary != BinaryOperation::Add &&
              value.binary != BinaryOperation::Subtract) ||
             source_bits != met->bits) {
             return;
         }
-        // x + c or x - c, when no x in its bounds wraps.
+        // Invert x +/- c modulo the width when the unsigned preimage is
+        // contiguous. In signed order use non-wrapping endpoints.
         const auto& addend = function_.values[value.operands[1].value];
         if (addend.kind != ValueKind::ConstantInteger) return;
         const auto bits = met->bits;
@@ -1006,13 +1305,12 @@ private:
         if (!base) return;
         const bool add = value.binary == BinaryOperation::Add;
         auto result = full_bounds(bits);
-        if (add ? base->umax <= unsigned_max(bits) - constant
-                : base->umin >= constant) {
-            const auto top = unsigned_max(bits);
-            result.umin = add ? (met->umin > constant ? met->umin - constant : 0U)
-                              : std::min(met->umin, top - constant) + constant;
-            result.umax = add ? (met->umax > constant ? met->umax - constant : 0U)
-                              : std::min(met->umax, top - constant) + constant;
+        const auto offset = add ? -constant : constant;
+        const auto lo = (met->umin + offset) & unsigned_max(bits);
+        const auto hi = (met->umax + offset) & unsigned_max(bits);
+        if (lo <= hi) {
+            result.umin = lo;
+            result.umax = hi;
         }
         const auto signed_constant = as_signed(constant, bits);
         const auto low = add ? checked_add(base->smin, signed_constant, bits)
@@ -1116,8 +1414,49 @@ private:
         restrict(right_id, right, 0);
     }
 
+    // Before wide legalization, && and || can still have a boolean PHI.
+    // The short-circuit arm passes a constant. If it contradicts TRUTH,
+    // the other arm and the edge entering it must both have executed.
+    bool assume_short_circuit(const ManagedValue& phi, bool truth, unsigned depth) {
+        if (!short_circuit_budget_ || phi.incoming.size() != 2) return false;
+        for (unsigned side = 0; side < 2; ++side) {
+            const auto stop = phi.incoming[side];
+            const auto next = phi.incoming[1 - side];
+            const auto& constant = function_.values[stop.value.value];
+            if (constant.kind != ValueKind::ConstantInteger ||
+                ((constant.integer | constant.integer_high) != 0) == truth) continue;
+            const auto& rhs = function_.blocks[next.predecessor.value];
+            if (rhs.predecessors.size() != 1 || rhs.predecessors.front() != stop.predecessor ||
+                rhs.terminator.kind != TerminatorKind::Branch || rhs.terminator.successors.size() != 1) continue;
+            const auto merge = rhs.terminator.successors.front();
+            const auto& bypass = function_.blocks[stop.predecessor.value].terminator.successors;
+            if (merge == stop.predecessor || !dominators_.dominates(stop.predecessor, merge) ||
+                std::ranges::find(bypass, merge) == bypass.end()) continue;
+            if (const auto edge = edge_fact(function_, stop.predecessor, next.predecessor)) {
+                --short_circuit_budget_;
+                assume_at(edge->first, edge->second, depth + 1);
+                assume_at(next.value, truth, depth + 1);
+                return true;
+            }
+        }
+        return false;
+    }
+
     void assume_at(ValueId id, bool truth, unsigned depth) {
-        if (depth > 4) return;
+        if (depth > 8) return;
+        // Source truth conversion often compares an existing boolean to
+        // zero. Strip such tests without consuming the PHI or edge budget.
+        for (unsigned i = 0; i < 4; ++i) {
+            const auto& test = function_.values[id.value];
+            if (test.kind != ValueKind::Binary || test.operands.size() != 2 ||
+                (test.binary != BinaryOperation::Equal && test.binary != BinaryOperation::NotEqual))
+                break;
+            const auto& zero = function_.values[test.operands[1].value];
+            if (!boolean(function_.values[test.operands[0].value]) ||
+                zero.kind != ValueKind::ConstantInteger || zero.integer || zero.integer_high) break;
+            truth = truth != (test.binary == BinaryOperation::Equal);
+            id = test.operands[0];
+        }
         if (const auto found = chosen_.find(id.value); found != chosen_.end()) {
             assume_at(found->second, truth, depth + 1);
             return;
@@ -1129,11 +1468,11 @@ private:
             }
             return;
         }
+        if (value.kind == ValueKind::Phi && boolean(value) && assume_short_circuit(value, truth, depth))
+            return;
         if (integer_comparison(value)) {
             const auto operation = truth ? value.binary : negated(value.binary);
-            refine(operation, value.operands[0], value.operands[1]);
-            relations_.push_back(
-                {value.operands[0], operation, value.operands[1]});
+            assume_order(operation, value.operands[0], value.operands[1]);
             return;
         }
         if (value.kind == ValueKind::Binary && boolean(value) &&
@@ -1184,6 +1523,10 @@ private:
     std::unordered_map<std::uint32_t, Bounds> known_;
     std::unordered_map<std::uint32_t, ValueId> chosen_;
     std::vector<Relation> relations_;
+    struct OffsetFact { ValueId left; BinaryOperation op; ValueId base; std::uint64_t offset; };
+    std::vector<OffsetFact> offset_facts_;
+    // One shared bound across both recursive arms of a boolean expression.
+    unsigned short_circuit_budget_{};
     std::unordered_map<std::uint32_t, Bounds> memo_;
     std::unordered_set<std::uint32_t> active_;
     bool infeasible_{};
@@ -1350,6 +1693,31 @@ std::optional<BoundsLoop> bounds_loop(const ManagedFunction& function,
     if (function.blocks[body.value].predecessors != std::vector{natural.header}) return std::nullopt;
     return BoundsLoop{*natural.preheader, natural.header, body, index, initial->value,
                       bound, bits, step, signed_order, descending, inclusive};
+}
+
+// The continuing edge bounds the current induction value. If every taken
+// step also fits, its initial value bounds the opposite end on every visit.
+bool assume_induction_order(RangeContext& context, const ManagedFunction& function,
+                            const hir::Module& module, const DominatorTree& dom,
+                            const NaturalLoop& natural, BlockId block, DominatingEdgeIndex& edges) {
+    const auto loop = bounds_loop(function, module, natural);
+    if (!loop || !dom.dominates(loop->body, block)) return false;
+    const auto margin = loop->step - (loop->inclusive ? 0 : 1);
+    if (margin) {
+        RangeContext entry(function, module, dom);
+        assume_dominating_edges(entry, function, dom, loop->preheader, &edges);
+        const auto bound = entry.bounds(loop->bound);
+        if (!bound || entry.infeasible()) return false;
+        const auto top = unsigned_max(loop->bits);
+        const auto sign_bit = std::uint64_t{1} << (loop->bits - 1);
+        const auto low = loop->signed_order ? as_unsigned(bound->smin, loop->bits) ^ sign_bit : bound->umin;
+        const auto high = loop->signed_order ? as_unsigned(bound->smax, loop->bits) ^ sign_bit : bound->umax;
+        if (loop->descending ? low < margin : high > top - margin) return false;
+    }
+    const auto le = loop->signed_order ? BinaryOperation::SignedLessEqual : BinaryOperation::UnsignedLessEqual;
+    context.assume_order(le, loop->descending ? loop->index : loop->initial,
+                         loop->descending ? loop->initial : loop->index);
+    return true;
 }
 
 // Build a guard with only constants, casts and integer comparisons. Temps
@@ -3107,6 +3475,214 @@ void seed_private_call_ranges(ManagedModule& module, const hir::Module& hir_modu
             info.body->private_call_ranges = seeds;
         }
     }
+}
+
+// Compare the modeled native result paths. For a legalized multiword
+// divide, one word divide is a conservative speed hurdle for the sequence.
+bool profitable_small_quotient(const Subtarget& target, const CompilerOptions& options,
+                               unsigned bits, bool sign, bool quotient, unsigned maximum) {
+    if (!maximum && !quotient) return true; // Reuse an existing SSA value.
+    const auto native = std::min(std::max(bits, 32U), target.selected_integer_bits());
+    const auto words = (bits + native - 1) / native;
+    const bool size = options.optimize_for == OptimizationGoal::Size ||
+                      options.optimize_for == OptimizationGoal::MinimumSize;
+    const auto& costs = target.target().cost_model;
+    const auto bytes = std::max(1U, costs.inline_instruction_bytes);
+    const auto price = [&](CostedIntegerOperation op, bool signed_operands) -> std::optional<unsigned> {
+        const IntegerOperationCostQuery query{native, signed_operands, {}, true};
+        if (!size) return target.integer_operation_cost(op, query);
+        const auto count = target.integer_operation_instructions(op, query);
+        return count ? std::optional{*count * bytes} : std::nullopt;
+    };
+    using O = CostedIntegerOperation;
+    const auto divide = price(O::Divide, sign);
+    if (!divide) return false;
+    if (!maximum) return (size ? bytes : target.integer_constant_materialization_cost({bits, 0})) <= *divide;
+    const auto cmp = price(quotient ? O::CompareGreaterEqualResult : O::CompareLess, false);
+    if (!cmp) return false;
+    unsigned cost = *cmp;
+    if (!quotient) {
+        const auto sub = price(O::Subtract, false);
+        if (!sub) return false;
+        const SelectCostQuery query{bits};
+        const auto branch = costs.conditional_branch;
+        const auto transfer = branch && target.has_instruction(*branch) ? target.latency(*branch) : 2U;
+        const auto select = size && costs.select ? costs.select(target, query).size() : 0;
+        cost += *sub + (size ? std::max<std::size_t>(1, select) * bytes
+                             : target.select_cost(query).value_or(transfer));
+    }
+    // Require a strict saving for a multi-instruction replacement. The
+    // estimate precedes immediate fitting, register allocation and layout.
+    return cost * words < *divide;
+}
+
+bool simplify_relational_ranges(ManagedFunction& function, const hir::Module& module,
+                                const DominatorTree& dom, const Subtarget& subtarget,
+                                const CompilerOptions& options, RangeOperations operations) {
+    using B = BinaryOperation;
+    const auto constant_divide = [&](const ManagedValue& v) {
+        return v.kind == ValueKind::Binary && v.binary >= B::SignedDivide &&
+            v.binary <= B::UnsignedRemainder && v.operands.size() == 2 &&
+            function.values[v.operands[1].value].kind == ValueKind::ConstantInteger;
+    };
+    if (operations == RangeOperations::ConstantDivisions &&
+        std::ranges::none_of(function.values, constant_divide)) return false;
+    std::unordered_map<std::uint32_t, std::vector<ValueId>> assumptions;
+    for (const auto& block : function.blocks) {
+        for (const auto id : block.values) {
+            const auto& v = function.values[id.value];
+            if (v.kind == ValueKind::Intrinsic && v.intrinsic == IntrinsicOperation::Assume &&
+                !v.operands.empty()) assumptions[block.id.value].push_back(id);
+        }
+    }
+    // Index the nearest strict dominator with an assumption once. Facts in
+    // the query block itself are consumed in instruction order.
+    std::vector<std::optional<BlockId>> enclosing;
+    if (!assumptions.empty()) {
+        enclosing.resize(function.blocks.size());
+        std::vector<BlockId> pending{function.entry};
+        while (!pending.empty()) {
+            const auto block = pending.back();
+            pending.pop_back();
+            const auto outer = assumptions.contains(block.value) ? block : enclosing[block.value];
+            for (const auto child : dom.children(block)) {
+                enclosing[child.value] = outer;
+                pending.push_back(child);
+            }
+        }
+    }
+    struct Rewrite { BlockId block; ValueId id; unsigned maximum; };
+    std::vector<Rewrite> divisions;
+    std::vector<std::pair<ValueId, bool>> tests;
+    DominatingEdgeIndex edges;
+    std::optional<LoopForest> loops;
+    for (const auto& block : function.blocks) {
+        if (!dom.reachable(block.id)) continue;
+        std::optional<RangeContext> context;
+        bool local_fact = false;
+        const auto where = [&]() -> RangeContext& {
+            if (!context) {
+                context.emplace(function, module, dom);
+                std::vector<ValueId> facts;
+                auto outer = enclosing.empty() ? std::nullopt : enclosing[block.id.value];
+                while (outer && facts.size() < 16) {
+                    const auto& markers = assumptions.at(outer->value);
+                    for (auto it = markers.rbegin(); it != markers.rend() && facts.size() < 16; ++it)
+                        facts.push_back(*it);
+                    outer = enclosing[outer->value];
+                }
+                for (auto it = facts.rbegin(); it != facts.rend(); ++it)
+                    context->assume_marker(function.values[it->value]);
+                local_fact = !facts.empty();
+                assume_dominating_edges(*context, function, dom, block.id, &edges);
+            }
+            return *context;
+        };
+        bool checked_loop = false;
+        for (const auto id : block.values) {
+            const auto& v = function.values[id.value];
+            if (v.kind == ValueKind::Intrinsic && v.intrinsic == IntrinsicOperation::Assume &&
+                !v.operands.empty()) {
+                where().assume_marker(v);
+                local_fact = true;
+                continue;
+            }
+            if (v.kind != ValueKind::Binary || v.operands.size() != 2) continue;
+            const bool div = v.binary >= B::SignedDivide && v.binary <= B::UnsignedRemainder;
+            if (!div && !comparison(v.binary)) continue;
+            const auto l = v.operands[0], r = v.operands[1];
+            const auto bits = range_integer_bits(module, function.values[l.value].type);
+            if (!bits || bits != range_integer_bits(module, function.values[r.value].type)) continue;
+            if (operations == RangeOperations::WideDivisions && (!div || bits < 64)) continue;
+            if (operations == RangeOperations::ConstantDivisions && !constant_divide(v)) continue;
+            if (!div && assumptions.empty()) {
+                const auto arithmetic = [&](ValueId x) {
+                    const auto& operand = function.values[x.value];
+                    return operand.kind == ValueKind::Binary &&
+                        (operand.binary == B::Add || operand.binary == B::Subtract);
+                };
+                const auto lk = function.values[l.value].kind, rk = function.values[r.value].kind;
+                if (!arithmetic(l) && !arithmetic(r) && lk != ValueKind::Phi && rk != ValueKind::Phi &&
+                    (block.predecessors.empty() || lk == ValueKind::ConstantInteger ||
+                     rk == ValueKind::ConstantInteger)) continue;
+            }
+            auto& ctx = where();
+            if (!checked_loop && function.blocks.size() > 1 &&
+                (div || function.values[l.value].kind == ValueKind::Phi ||
+                 function.values[r.value].kind == ValueKind::Phi)) {
+                checked_loop = true;
+                if (!loops) loops.emplace(function, dom);
+                for (auto nest = loops->innermost_loop(block.id); nest;) {
+                    const auto& natural = loops->loops()[*nest];
+                    nest = natural.parent;
+                    local_fact |= assume_induction_order(ctx, function, module, dom, natural, block.id, edges);
+                }
+            }
+            if (!div) {
+                const auto answer = local_fact ? ctx.decide(id) : ctx.offset_comparison(id);
+                if (answer && !ctx.infeasible()) tests.emplace_back(id, *answer);
+                continue;
+            }
+            const bool sign = v.binary == B::SignedDivide || v.binary == B::SignedRemainder;
+            const bool quotient = v.binary == B::SignedDivide || v.binary == B::UnsignedDivide;
+            const auto maximum = ctx.small_quotient(l, r, sign);
+            if (!maximum || ctx.infeasible()) continue;
+            const auto& divisor = function.values[r.value];
+            if (*maximum && divisor.kind == ValueKind::ConstantInteger &&
+                std::has_single_bit(divisor.integer)) continue;
+            if (profitable_small_quotient(subtarget, options, bits, sign, quotient, *maximum))
+                divisions.push_back({block.id, id, *maximum});
+        }
+    }
+    for (const auto& [id, truth] : tests) {
+        auto& value = function.values[id.value];
+        value.kind = ValueKind::ConstantInteger;
+        value.integer = truth;
+        value.integer_high = 0;
+        value.operands.clear();
+    }
+    ValueReplacements replacements;
+    for (const auto& [block, id, maximum] : divisions) {
+        const auto source = function.values[id.value];
+        const auto x = source.operands[0];
+        const bool quotient = source.binary == B::SignedDivide || source.binary == B::UnsignedDivide;
+        if (!maximum) {
+            if (quotient) {
+                auto& v = function.values[id.value];
+                v.kind = ValueKind::ConstantInteger;
+                v.integer = v.integer_high = 0;
+                v.operands.clear();
+            } else {
+                replacements.add(id, x);
+                std::erase(function.blocks[block.value].values, id);
+            }
+            continue;
+        }
+        auto& values = function.blocks[block.value].values;
+        auto pos = std::ranges::find(values, id);
+        auto test = source;
+        test.binary = quotient ? B::UnsignedGreaterEqual : B::UnsignedLess;
+        test.type = *module.builtin(BuiltinType::Bool);
+        const auto condition = append_value(function, std::move(test));
+        pos = values.insert(pos, condition) + 1;
+        if (quotient) {
+            auto& v = function.values[id.value];
+            v.kind = ValueKind::Cast;
+            v.cast = range_integer_bits(module, v.type) == 8 ? CastOperation::Reinterpret
+                                                            : CastOperation::ZeroExtend;
+            v.operands = {condition};
+        } else {
+            auto diff = source;
+            diff.binary = B::Subtract;
+            const auto sub = append_value(function, std::move(diff));
+            values.insert(pos, sub);
+            auto& v = function.values[id.value];
+            v.kind = ValueKind::Select;
+            v.operands = {condition, x, sub};
+        }
+    }
+    replacements.apply(function);
+    return !tests.empty() || !divisions.empty();
 }
 
 bool fold_integer_ranges(ManagedFunction& function, const hir::Module& hir_module,

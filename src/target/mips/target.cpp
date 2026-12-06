@@ -356,6 +356,10 @@ std::vector<InstructionCostId> integer_operation_instructions(
                     ? (wide ? Instruction::Dmult : Instruction::Mult)
                     : (wide ? Instruction::Dmultu : Instruction::Multu),
                 Instruction::Mfhi};
+    case CostedIntegerOperation::CompareLess:
+        return {query.is_signed ? Instruction::Slt : Instruction::Sltu};
+    case CostedIntegerOperation::CompareGreaterEqualResult:
+        return {query.is_signed ? Instruction::Slt : Instruction::Sltu, Instruction::Xori};
     case CostedIntegerOperation::Divide:
         if (query.bits != 32 && !wide) return {};
         if (r6) {
