@@ -19475,12 +19475,12 @@ private:
                 }
                 if (rax && rcx && rdx && folded_compare(*item) && stages_integer(item->uses.front())) {
                     item->home_register_effects.push_back({{{rdx->storage_id}}, {{item->uses.front().id}}});
-                    // The selected branch stages only an uncolored comparison
-                    // input in RDX. An unconditional clobber also excludes a
-                    // resident input's own DL, DX, EDX or RDX view.
+                    // A narrow memory comparison can read the low byte or
+                    // word in its original register. Keep DL and DX available
+                    // for this view; the home effect covers a spilled input.
                     if (options_.optimize_for == OptimizationGoal::Speed &&
                         item->kind == machine::InstructionKind::ConditionalBranch &&
-                        item->uses.front().mode.bits <= 64) {
+                        item->uses.front().mode.bits < 32) {
                         const auto scratch = machine::Register::physical_register({rdx->storage_id}, machine::i64);
                         if (std::erase(item->clobbers, scratch)) deferred_compare_scratch.push_back(&*item);
                     }
