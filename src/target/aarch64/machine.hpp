@@ -81,6 +81,21 @@ enum class Condition : std::uint8_t { Eq, Ne, Hs, Lo, Mi, Pl, Vs, Vc, Hi, Ls, Ge
 [[nodiscard]] constexpr Condition invert(Condition condition) {
     return static_cast<Condition>(static_cast<unsigned>(condition) ^ 1U);
 }
+// The condition that holds with the operands exchanged.
+[[nodiscard]] constexpr Condition swapped(Condition condition) {
+    switch (condition) {
+    case Condition::Lt: return Condition::Gt;
+    case Condition::Gt: return Condition::Lt;
+    case Condition::Le: return Condition::Ge;
+    case Condition::Ge: return Condition::Le;
+    case Condition::Lo: return Condition::Hi;
+    case Condition::Hi: return Condition::Lo;
+    case Condition::Ls: return Condition::Hs;
+    case Condition::Hs: return Condition::Ls;
+    default: return condition;
+    }
+}
+
 [[nodiscard]] std::string_view condition_name(Condition condition);
 // The b.cond mnemonic of the selection contract: b.cs and b.cc for hs and
 // lo, which are their aliases.

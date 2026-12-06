@@ -96,21 +96,6 @@ std::optional<Condition> comparison_condition(mir::BinaryOperation operation) {
     }
 }
 
-// The condition that holds with the operands exchanged.
-Condition swapped(Condition condition) {
-    switch (condition) {
-    case Condition::Lt: return Condition::Gt;
-    case Condition::Gt: return Condition::Lt;
-    case Condition::Le: return Condition::Ge;
-    case Condition::Ge: return Condition::Le;
-    case Condition::Lo: return Condition::Hi;
-    case Condition::Hi: return Condition::Lo;
-    case Condition::Ls: return Condition::Hs;
-    case Condition::Hs: return Condition::Ls;
-    default: return condition;
-    }
-}
-
 bool signed_condition(Condition condition) {
     return condition == Condition::Lt || condition == Condition::Le ||
            condition == Condition::Gt || condition == Condition::Ge;

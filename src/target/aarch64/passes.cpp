@@ -54,6 +54,19 @@ bool plain_copy(const Instruction& instruction) {
            !instruction.may_store && !instruction.has_side_effects;
 }
 
+// These scalar instructions encode both source registers at the result width.
+bool reads_word_operands(const Instruction& instruction) {
+    if (instruction.defs.size() != 1 || instruction.defs[0].mode.bits > 32) return false;
+    switch (decode_opcode(instruction.opcode)) {
+    case Opcode::Add: case Opcode::AddImmediate: case Opcode::Sub: case Opcode::SubImmediate:
+    case Opcode::And: case Opcode::AndImmediate: case Opcode::Orr: case Opcode::OrrImmediate:
+    case Opcode::Eor: case Opcode::EorImmediate: case Opcode::Orn: case Opcode::Eon: case Opcode::Bic:
+    case Opcode::Mul: case Opcode::Madd: case Opcode::Msub: case Opcode::Neg:
+        return true;
+    default: return false;
+    }
+}
+
 // Uses of a copy's result read its source instead when both are virtual
 // registers of one class, each defined once, and of one width or both of
 // at most 32 bits: a w register is what such readers see, and a narrow
@@ -2586,11 +2599,101 @@ void elide_redundant_copies(machine::Function& function) {
     }
 }
 
+// A word ALU operation that overwrites a preceding copy can read its source
+// directly. Both operands are encoded as W registers even for an X source.
+static void bypass_word_copies(machine::Function& fn, const Units& units) {
+    for (auto& block : fn.blocks) {
+        auto& code = block.instructions;
+        for (std::size_t at = 1; at < code.size(); ++at) {
+            const auto& copy = code[at - 1];
+            auto& op = code[at];
+            if (!plain_copy(copy) || !reads_word_operands(op) || op.patch || copy.patch || copy.frame_effect ||
+                !copy.clobbers.empty() || copy.defs[0].mode.bits > 32) continue;
+            const auto dest = units(copy.defs[0]), source = units(copy.uses[0]);
+            if (!dest || !source || *dest >= stack_pointer || *source >= stack_pointer ||
+                dest == source || units(op.defs[0]) != dest) continue;
+            for (auto& use : op.uses)
+                if (units(use) == dest) use = copy.uses[0];
+            for (auto& operand : op.operands)
+                if (auto* reg = std::get_if<machine::RegisterOperand>(&operand); reg && units(reg->value) == dest)
+                    reg->value = copy.uses[0];
+            code.erase(code.begin() + static_cast<std::ptrdiff_t>(at - 1));
+            --at;
+        }
+    }
+}
+
+// Use the equality known on a CMP edge in its register transfers. A SUB
+// at a successor entry can also use the compare itself as its producer.
+static void fold_compare_edges(machine::Function& fn, const Units& units, const CompilerOptions& options) {
+    if (!fn.labels.empty()) return;
+    std::unordered_map<unsigned, machine::Block*> blocks;
+    for (auto& block : fn.blocks) blocks.emplace(block.id.value, &block);
+    std::optional<native::MachineLiveness> live;
+    for (auto& block : fn.blocks) {
+        auto& code = block.instructions;
+        if (code.size() < 2 || block.successors.size() != 2 || block.successors[0] == block.successors[1] || !block.edge_programs.empty()) continue;
+        auto& cmp = code[code.size() - 2];
+        auto& branch = code.back();
+        if (cmp.opcode != Opcode::Cmp || cmp.patch || cmp.operands.size() != 2 || cmp.uses.size() != 2 ||
+            branch.kind != machine::InstructionKind::ConditionalBranch || !condition_operand(branch)) continue;
+        const auto a = units(cmp.uses[0]), b = units(cmp.uses[1]);
+        if (!a || !b || *a >= stack_pointer || *b >= stack_pointer || a == b) continue;
+        const auto width = cmp.uses[0].mode.bits;
+        const auto condition = condition_at(branch, 0);
+        for (std::size_t edge = 0; edge < 2; ++edge) {
+            const auto id = std::get<machine::BlockOperand>(branch.operands[edge + 1]).target;
+            auto& next = *blocks.at(id.value);
+            if (next.predecessors.size() != 1 || next.instructions.empty() || id == fn.entry || id == block.id)
+                continue;
+            const auto& first = next.instructions.front();
+            if (options.cprop_registers && width == 64 && (edge ? invert(condition) : condition) == Condition::Eq &&
+                plain_copy(first) && !first.patch && !first.frame_effect && first.clobbers.empty() &&
+                first.defs[0].mode.bits == 64 && first.uses[0].mode.bits == 64) {
+                const auto dest = units(first.defs[0]), src = units(first.uses[0]);
+                if ((dest == a && src == b) || (dest == b && src == a)) {
+                    next.instructions.erase(next.instructions.begin());
+                    live.reset();
+                }
+                continue;
+            }
+            if (!options.machine_combine || first.opcode != Opcode::Sub || first.patch || first.operands.size() != 2 ||
+                first.uses.size() != 2 || first.defs.size() != 1 || first.defs[0].mode.bits != width ||
+                (width != 32 && width != 64)) continue;
+            const auto dest = units(first.defs[0]);
+            if (!dest || *dest >= stack_pointer) continue;
+            const auto x = units(first.uses[0]), y = units(first.uses[1]);
+            const bool reversed = x == b && y == a;
+            if ((!reversed && (x != a || y != b)) || (reversed &&
+                (condition == Condition::Mi || condition == Condition::Pl ||
+                 condition == Condition::Vs || condition == Condition::Vc))) continue;
+            if (!live) live = native::unit_liveness(fn, zero_register + 1,
+                [](const Instruction&) { return false; }, true);
+            const auto other = std::get<machine::BlockOperand>(branch.operands[2 - edge]).target;
+            if (live->blocks[live->index(other)].in.contains(*dest) ||
+                (reversed && live->blocks[live->index(block.id)].out.contains(flags))) continue;
+            if (reversed) set_condition(branch, 0, swapped(condition));
+            cmp.opcode = machine_opcode(Opcode::Subs);
+            cmp.uses = first.uses;
+            cmp.operands = first.operands;
+            cmp.defs.insert(cmp.defs.begin(), first.defs.front());
+            next.instructions.erase(next.instructions.begin());
+            live.reset();
+            break;
+        }
+    }
+}
+
 void optimize_allocated(machine::Function& function, const CompilerOptions& options) {
     if (options.peephole2 && options.register_allocation) {
         select_lane_writeback(function);
         (void)pair_accesses(function);
         (void)index_updates(function);
+    }
+    if (options.register_allocation) {
+        const Units units(function, true);
+        if (options.cprop_registers) bypass_word_copies(function, units);
+        if (options.cprop_registers || options.machine_combine) fold_compare_edges(function, units, options);
     }
     if (!options.reorder_blocks || !options.register_allocation) return;
     (void)thread_jumps(function);
