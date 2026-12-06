@@ -18886,8 +18886,143 @@ private:
         }
     }
 
+    struct LoopAddress {
+        machine::BlockId preheader;
+        machine::Register address;
+        machine::Instruction recipe;
+        std::vector<std::pair<machine::BlockId, std::size_t>> readers;
+    };
+
+    std::vector<LoopAddress> loop_address_candidates() const {
+        if (!options_.rematerialize || !options_.move_loop_invariants ||
+            options_.optimize_for != OptimizationGoal::Speed || !current_.labels.empty() ||
+            options_.code_model == CodeModel::Large || options_.code_model == CodeModel::Medium ||
+            !subtarget_.has_instruction(Instruction::Leaq)) return {};
+        using Kind = machine::InstructionKind;
+        std::vector<std::pair<machine::BlockId, const machine::Instruction*>> addresses;
+        std::vector<machine::BlockId> calls;
+        for (const auto& block : current_.blocks) {
+            for (const auto& op : block.instructions) {
+                if (op.kind == Kind::Call) calls.push_back(block.id);
+                if (op.opcode != Opcode::GlobalAddress || op.defs.size() != 1 || op.operands.size() != 1 ||
+                    op.defs.front().kind != machine::RegisterKind::Virtual || op.patch) continue;
+                const auto* symbol = std::get_if<machine::SymbolOperand>(&op.operands.front());
+                if (!symbol || !symbol->object) continue;
+                const auto& object = hir_.object(*symbol->object);
+                if (object.is_thread_local || (options_.position_independent && object.linkage == Linkage::Global))
+                    continue;
+                addresses.emplace_back(block.id, &op);
+            }
+        }
+        if (addresses.empty() || calls.empty() || returns_twice_or_interrupt(hir_.function(current_.source))) return {};
+        const auto required = native::required_allocation_homes(current_);
+        const auto successors = [&](std::uint32_t b) -> const auto& { return current_.blocks[b].successors; };
+        const auto predecessors = [&](std::uint32_t b) -> const auto& { return current_.blocks[b].predecessors; };
+        const auto count = current_.blocks.size();
+        const Dominance dominance(count, current_.entry.value, successors, predecessors);
+        std::vector<LoopAddress> candidates;
+        auto loops = natural_loops(count, successors, predecessors, dominance);
+        if (loops.empty()) return {};
+        const auto frequencies = native::estimated_block_frequencies(current_, 1024);
+        std::ranges::stable_sort(loops, {}, &NaturalLoop::size);
+        for (const auto& loop : loops) {
+            if (std::ranges::any_of(calls, [&](auto call) { return loop.members[call.value]; })) continue;
+            std::optional<machine::BlockId> preheader;
+            for (const auto pred : predecessors(loop.header)) {
+                if (loop.members[pred.value]) continue;
+                if (preheader) { preheader.reset(); break; }
+                preheader = pred;
+            }
+            if (!preheader || successors(preheader->value).size() != 1 ||
+                !dominance.dominates(preheader->value, loop.header)) continue;
+            const auto& entry = current_.blocks[preheader->value].instructions;
+            if (entry.empty() || entry.back().kind != Kind::Branch) continue;
+            for (const auto& [defined, recipe] : addresses) {
+                if (required.contains(recipe->defs.front().id) || !std::ranges::any_of(calls, [&](auto call) {
+                        return call != defined && dominance.dominates(defined.value, call.value) &&
+                               dominance.dominates(call.value, preheader->value);
+                    })) continue;
+                LoopAddress candidate{*preheader, recipe->defs.front(), *recipe, {}};
+                double reads = 0;
+                for (const auto& block : current_.blocks) {
+                    if (!loop.members[block.id.value] || !dominance.dominates(loop.header, block.id.value)) continue;
+                    for (std::size_t i = 0; i < block.instructions.size(); ++i) {
+                        const auto& op = block.instructions[i];
+                        if (phi_instruction(op) || op.patch ||
+                            std::ranges::find(op.uses, candidate.address) == op.uses.end()) continue;
+                        candidate.readers.emplace_back(block.id, i);
+                        reads += static_cast<double>(frequencies[block.id.value]);
+                    }
+                }
+                const auto entries = static_cast<double>(frequencies[preheader->value]);
+                if (reads > entries && reads * subtarget_.latency(Instruction::Movq) >=
+                                       entries * subtarget_.latency(Instruction::Leaq))
+                    candidates.push_back(std::move(candidate));
+            }
+        }
+        return candidates;
+    }
+
     void allocate_registers() {
         if (!allocates_registers()) return;
+        auto candidates = loop_address_candidates();
+        if (candidates.empty()) { color_registers(); return; }
+        auto uncolored = current_;
+        color_registers();
+        std::erase_if(candidates, [&](const auto& c) { return assigned(c.address).has_value(); });
+        if (candidates.empty()) return;
+
+        // Price the short ranges with exactly the same scratch, edge and call
+        // constraints as the original allocation. Keep a preheader definition
+        // only when it is resident and does not displace a resident value.
+        auto original = std::exchange(current_, std::move(uncolored));
+        auto original_ranges = shared_gpr_ranges_;
+        std::vector<std::pair<machine::BlockId, machine::Instruction>> entries;
+        for (auto& c : candidates) {
+            std::optional<machine::Register> local;
+            for (const auto& [block, index] : c.readers) {
+                auto& op = current_.blocks[block.value].instructions[index];
+                if (std::ranges::find(op.uses, c.address) == op.uses.end()) continue;
+                if (!local) local = integer_temporary(c.address.mode, c.recipe.location);
+                std::ranges::replace(op.uses, c.address, *local);
+                for (auto& operand : op.operands) {
+                    if (auto* reg = std::get_if<machine::RegisterOperand>(&operand); reg && reg->value == c.address)
+                        reg->value = *local;
+                    if (auto* mem = std::get_if<machine::FrameAddressOperand>(&operand); mem && mem->base == c.address)
+                        mem->base = *local;
+                }
+            }
+            if (!local) continue;
+            c.recipe.defs = {*local};
+            c.recipe.debug_state = 0;
+            c.recipe.debug_definition.reset();
+            entries.emplace_back(c.preheader, std::move(c.recipe));
+        }
+        for (auto& [id, recipe] : entries) {
+            auto& block = current_.blocks[id.value];
+            block.instructions.insert(block.instructions.end() - 1, std::move(recipe));
+        }
+        color_registers();
+        const auto& colors = current_.virtual_register_assignments;
+        const auto& old = original.virtual_register_assignments;
+        bool fits = current_.callee_saved_registers.size() <= original.callee_saved_registers.size();
+        for (std::size_t i = 0; i < colors.size(); ++i)
+            if (!colors[i] && (i >= old.size() || old[i])) fits = false;
+        for (const auto& block : original.blocks) {
+            const auto& next = current_.blocks[block.id.value];
+            for (std::size_t i = 0; i < block.instructions.size(); ++i) {
+                const auto& op = block.instructions[i];
+                if (op.kind == machine::InstructionKind::Call &&
+                    next.instructions[i].live_across_call.size() > op.live_across_call.size()) fits = false;
+            }
+        }
+        if (!fits) {
+            current_ = std::move(original);
+            shared_gpr_ranges_ = std::move(original_ranges);
+        }
+    }
+
+    void color_registers() {
         const auto count = current_.virtual_registers.size();
         if (count == 0) return;
         const auto& incoming = parameter_storage_;

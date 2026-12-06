@@ -40,6 +40,36 @@ for fixture in (tests / "backend/native/scratch_colors.x",
         elif fixture.stem == "memory_intrinsics":
             symbol = re.search(r"^(__cross_static_\d+_check_copy):$", assembly, re.M).group(1)
             body = assembly.split("\n" + symbol + ":\n", 1)[1].split("\n.size " + symbol + ",", 1)[0]
+            if folded:
+                # The post-call loop compares through a register defined in
+                # its preheader. Keeping the original spill reloads it here.
+                def compare_loop(code):
+                    ops = "\n".join(line for line in code.splitlines() if re.match(r"^\t[a-z]", line))
+                    comparison = re.search(r"^\tcmpb\s+\((%\w+),%\w+\), %\w+$", ops, re.M)
+                    assert comparison, code
+                    return ops[:comparison.start()], re.escape(comparison.group(1))
+
+                before, address = compare_loop(body)
+                assert re.search(r"^\tleaq\s+[^\n]*actual\(%rip\), " + address + r"\n\tjmp\s",
+                                 before, re.M), body
+                reload = r"^\tmovq\s+" + home + ", "
+                assert not re.search(reload + address + r"\n\Z", before, re.M), body
+                control = subprocess.check_output([*args, *flags, "-fno-rematerialize", "-S", source,
+                                                   "-o", "-"], text=True)
+                control = control.split("\n" + symbol + ":\n", 1)[1].split("\n.size " + symbol + ",", 1)[0]
+                before, address = compare_loop(control)
+                assert re.search(reload + address + r"\n\Z", before, re.M), control
+
+                # Taking the label's address admits entry past the preheader.
+                labeled = directory / "address_label.x"
+                labeled.write_text(source.read_text().replace("if (actual[i] != wanted)",
+                                                              "compare_byte: if (actual[i] != wanted)") +
+                                   "\nglobal label copy_compare_entry = check_copy::compare_byte;\n")
+                raw = subprocess.check_output([*args, *flags, "-S", labeled, "-o", "-"], text=True)
+                label = re.search(r"^(__cross_static_\d+_check_copy):$", raw, re.M).group(1)
+                guarded = raw.split("\n" + label + ":\n", 1)[1].split("\n.size " + label + ",", 1)[0]
+                before, address = compare_loop(guarded)
+                assert re.search(reload + address + r"\n\Z", before, re.M), guarded
             stores = list(re.finditer(r"^\tmovb\s+%\w+, (?:[123])?\((%\w+),%\w+\)$", body, re.M))
             assert len(stores) >= 4, body
             first, fourth = stores[0], stores[3]

@@ -245,6 +245,10 @@ For speed, the x86-64 register allocator can write a scalar arithmetic
 result directly into the register that receives it at a forward join
 when the result and its coalesced operands can share the new register
 across their live ranges, including uses of spill scratch registers.
+With `-frematerialize` and `-fmove-loop-invariants`, the allocator can
+recompute a spilled object address on entry to a call-free loop after a
+call. It weighs the loop's reads against the cost of forming the address
+and checks that the new allocation keeps the address in a register.
 A flag-free 64-bit sum can use `lea` to read an incoming register when
 this removes its only copy. With `-fmachine-combine` and
 `-fcompare-branch-fusion`, a branch can test a constant mask on a
