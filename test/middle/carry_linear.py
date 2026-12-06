@@ -75,6 +75,10 @@ if not args.baseline:
     if not (x86 or arm):
         for name in ("carry32", "carry64", "borrow32", "borrow64"):
             assert re.search(r"\bsltu\b", body(speed, name)), (case, name)
+    sparse = body(speed, "sparse_linear")
+    assert ".Lcross.linear." not in sparse, case
+    if x86:
+        assert re.search(r"\bandl[ \t]+\$8,", sparse), case
     assert not re.search(r"\b(?:adc[blwq]|adcs)\b", body(speed, "wide_input")), case
     for name in ("nonlinear_mask", "nonlinear_shift"):
         assert ".Lcross.linear." not in body(speed, name), name

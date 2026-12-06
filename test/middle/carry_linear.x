@@ -67,6 +67,15 @@ CRC(crc_normal64, u64, (u64)data[i] << 56, state << 1, state >> 63, 0x42f0e1eba9
 CRC(nonlinear_mask, u32, data[i], state >> 1, (state & (state >> 1)) & 1u32, 0xedb88320u32)
 CRC(nonlinear_shift, u32, data[i], state >> (state & 1u32), state & 1u32, 0xedb88320u32)
 
+// The four outgoing input bits produce only one nonzero correction.
+[[noinline]] global u8 sparse_linear(in u8 state) {
+    state = (u8)(state >> 1) ^ (1u8 & (0u8 - (state & 1u8)));
+    state = (u8)(state >> 1) ^ (1u8 & (0u8 - (state & 1u8)));
+    state = (u8)(state >> 1) ^ (3u8 & (0u8 - (state & 1u8)));
+    state = (u8)(state >> 1) ^ (1u8 & (0u8 - (state & 1u8)));
+    return state;
+}
+
 // Keep the polynomial and orientation dynamic in the independent reference.
 [[noinline]] global u64 crc_oracle(in const u8 *data, in uptr length, in u64 state,
                                    in u64 polynomial, in u32 width, in u32 mode) {
@@ -127,6 +136,8 @@ CRC(nonlinear_shift, u32, data[i], state >> (state & 1u32), state & 1u32, 0xedb8
 
 global u32 test_entry() {
     if (wide_input(~0u32, ~0u32, 3u32) != 0x100000001u64) return 108;
+    for (u32 i = 0; i < 256u32; ++i)
+        if (sparse_linear((u8)i) != (u8)((i >> 4) ^ ((i >> 3) & 1u32))) return 109;
     u8 buffer[67];
     u64 random = 0x92874e308f31180fu64;
     for (u32 i = 0; i < 67u32; ++i) {
