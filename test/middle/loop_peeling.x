@@ -713,6 +713,15 @@ static u32 check_bounded() {
 
 #include "peel_exit_values.xh"
 
+// The array extent bounds the header visits. On the last visit either the
+// zero in the header or the match in the body can end the search.
+[[noinline]] static u32 sentinel_match(in u32 wanted) {
+    for (u32 i = 0u32; samples[i] != 0u32; ++i) {
+        if (samples[i] == wanted) return 11u32 + i;
+    }
+    return 71u32;
+}
+
 static u32 check_tag_exits() {
     const u32 match[5] = {11u32, 14u32, 69u32, 68u32, 0u32};
     const u32 weighted[5] = {33u32, 35u32, 46u32, 119u32, 0u32};
@@ -761,6 +770,10 @@ static u32 check_tag_exits() {
             }
         }
     }
+    for (u32 i = 0u32; i < opaque(4u32); ++i) samples[i] = i + 1u32;
+    if ($::runtime(sentinel_match(4u32)) != 14u32) return 36u32;
+    samples[3] = 0u32;
+    if ($::runtime(sentinel_match(4u32)) != 71u32) return 37u32;
     return 0u32;
 }
 
