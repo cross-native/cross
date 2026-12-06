@@ -16387,7 +16387,7 @@ private:
     KnownExtension known_extension(
         const machine::Instruction& definition,
         const std::vector<const machine::Instruction*>& definitions,
-        unsigned depth = 0) const {
+        unsigned depth = 0, bool through_phi = false) const {
         KnownExtension known;
         if ((definition.kind != machine::InstructionKind::Target &&
              definition.kind != machine::InstructionKind::Call && definition.kind != machine::InstructionKind::Copy) ||
@@ -16510,6 +16510,37 @@ private:
             const auto width = normal_width(bits);
             if (width == 32) known.sign = 32;
             else if (width != 0) known.zero = width;
+            break;
+        }
+        case Opcode::Phi: {
+            if (!through_phi || definition.uses.empty()) break;
+            // Price a free extension only when each edge already gets
+            // its upper bits from a load, a literal, or an ABI capture.
+            // A truncation could otherwise have used the join's mask.
+            const auto already_extended = [&](machine::Register value) {
+                if (value.kind != machine::RegisterKind::Virtual ||
+                    value.id >= definitions.size() || !definitions[value.id]) return false;
+                const auto& producer = *definitions[value.id];
+                if (producer.source_parameter) return true;
+                switch (decode_opcode(producer.opcode)) {
+                case Opcode::Parameter:
+                case Opcode::Constant:
+                case Opcode::LoadUnsigned:
+                case Opcode::PointerLoadUnsigned:
+                case Opcode::IndexedLoadUnsigned:
+                case Opcode::GlobalLoadUnsigned: return true;
+                default: return false;
+                }
+            };
+            if (!std::ranges::all_of(definition.uses, already_extended)) break;
+            // Incoming copies preserve the bits every predecessor establishes.
+            known = input(0);
+            for (std::size_t i = 1; i < definition.uses.size(); ++i) {
+                if (known.zero == 65 && known.sign == 65) break;
+                const auto incoming = input(i);
+                known.zero = std::max(known.zero, incoming.zero);
+                known.sign = std::max(known.sign, incoming.sign);
+            }
             break;
         }
         case Opcode::Reinterpret:
@@ -17066,8 +17097,13 @@ private:
                     !definitions[source.id]) {
                     continue;
                 }
-                const auto known =
-                    known_extension(*definitions[source.id], definitions);
+                // Keep the proof local to a halfword used in word
+                // computations. ABI promotion has its own edge constraints.
+                const bool through_phi = options_.optimize_for == OptimizationGoal::Speed &&
+                    opcode == Opcode::Zext && source.mode.bits == 16 &&
+                    !boundary_only[target.id];
+                const auto known = known_extension(*definitions[source.id], definitions,
+                                                   0, through_phi);
                 bool redundant = false;
                 if (opcode == Opcode::Zext || opcode == Opcode::Sext) {
                     const auto width = source.mode.bits;
@@ -20430,17 +20466,15 @@ private:
         return !reductions.empty();
     }
 
-    // On native word targets a selected index can carry its full
-    // modular displacement through the loop.
-    // Do this after selection, where the shifts that survive and the
-    // pressure of the scalar load's actual register banks are visible.
+    // Carry a selected word address (or its biased index) through the loop.
+    // The selected scale, shifts and register classes price the recurrence.
     bool reduce_fp_indices(machine::Function& function) {
         using K = machine::InstructionKind;
         using R = machine::Register;
         if (naked_ || !options_.ivopts || !options_.combine_addresses ||
             !options_.machine_dce || !options_.register_allocation ||
             options_.optimize_for != OptimizationGoal::Speed ||
-            subtarget_.selected_integer_bits() != 32 || hir_.address_bits != 32)
+            hir_.address_bits != 32)
             return false;
 
         struct Definition {
@@ -20476,6 +20510,7 @@ private:
         };
         const auto capacity = allocatable_gprs(function).size();
         std::optional<native::MachineLiveness> liveness;
+        std::optional<std::vector<std::uint64_t>> frequencies;
         bool changed = false;
         std::vector<machine::BlockId> rewritten;
         for (auto& block : function.blocks) {
@@ -20494,6 +20529,9 @@ private:
                 std::size_t index;
                 R seed;
                 std::uint32_t stride;
+                unsigned extra_pressure;
+                Opcode step;
+                std::optional<R> initial_index;
             };
             std::optional<Recurrence> replacement;
             for (const auto& load : words) {
@@ -20560,9 +20598,43 @@ private:
                     const auto access = affine(affine, indexed.uses[1], 6);
                     const auto cost = subtarget_.instruction_cost(Instruction::Addiu);
                     if (!access || access->issue <= 2 * std::max(cost.issue, cost.latency)) continue;
-                    const auto stride = access->coefficient * static_cast<std::uint32_t>(amount->value);
-                    if (!stride || (stride > 0x7fff && stride < 0xffff8000U)) continue;
-                    replacement = Recurrence{index->index, access->seed.value_or(seed), stride};
+                    const auto stride = access->coefficient *
+                        static_cast<std::uint32_t>(amount->value);
+                    const auto fits = [](std::uint32_t displacement) {
+                        return displacement && (displacement <= 0x7fff ||
+                                                displacement >= 0xffff8000U);
+                    };
+                    const auto base = indexed.uses.front();
+                    const auto base_def = local_def(base);
+                    const auto* scale = value_of(indexed);
+                    const auto& incoming = function.blocks[entry.value];
+                    const auto pays_for_setup = [&] {
+                        if (!access->seed) return true;
+                        if (incoming.successors.size() != 1 ||
+                            incoming.instructions.back().kind != K::Branch) return false;
+                        if (!frequencies) frequencies = allocation_weights(function);
+                        // The old index recurrence already pays for its
+                        // update. Moving its address formation to entry pays
+                        // only if the body forms it more often.
+                        return (*frequencies)[block.id.value] > (*frequencies)[entry.value];
+                    };
+                    if (base_def && base_def->block != block.id && scale &&
+                        std::has_single_bit(scale->value) && pays_for_setup()) {
+                        const auto bytes = stride * static_cast<std::uint32_t>(scale->value);
+                        if (fits(bytes)) {
+                            // A zero index starts at the existing base. A
+                            // biased index can form its address on the sole
+                            // entering edge. A base used only here dies there.
+                            replacement = Recurrence{address->index, base, bytes,
+                                                     reads[base.id] != 1, Opcode::PointerOffset,
+                                                     access->seed};
+                        }
+                    }
+                    if (!replacement && subtarget_.selected_integer_bits() == 32 && fits(stride)) {
+                        replacement = Recurrence{index->index, access->seed.value_or(seed),
+                                                 stride, 1, Opcode::Add, {}};
+                    }
+                    if (!replacement) continue;
                     break;
                 }
                 if (replacement) break;
@@ -20570,7 +20642,7 @@ private:
             if (!replacement) continue;
             if (!liveness) liveness = native::virtual_liveness(function, phi_instruction);
             const auto& live = liveness->blocks[liveness->index(block.id)];
-            unsigned pressure = 1;
+            unsigned pressure = replacement->extra_pressure;
             live.in.each([&](std::size_t reg) {
                 if (function.virtual_register_classes[reg] == machine::VirtualRegisterClass::Integer)
                     pressure += (function.virtual_registers[reg].bits + 31U) / 32U;
@@ -20583,9 +20655,20 @@ private:
             }
             if (pressure >= capacity) continue;
 
-            const auto [index, seed, stride] = *replacement;
+            const auto& [index, base, stride, extra_pressure, step_opcode, initial_index] =
+                *replacement;
             const auto root = words[index];
             const auto current = root.defs.front();
+            auto seed = base;
+            if (initial_index) {
+                seed = create_integer_temporary(function, machine::i32, root.location, "strided.base");
+                auto initial = root;
+                initial.defs = {seed};
+                initial.uses[1] = *initial_index;
+                initial.operands[1] = register_operand(*initial_index);
+                auto& incoming = function.blocks[entry.value].instructions;
+                incoming.insert(incoming.end() - 1, std::move(initial));
+            }
             const auto next = create_integer_temporary(function, machine::i32, root.location, "strided.index");
             auto phi = target_instruction(Opcode::Phi, root.location);
             phi.inline_site = root.inline_site;
@@ -20593,7 +20676,7 @@ private:
             phi.uses = {seed, next};
             phi.operands = {machine::BlockOperand{entry}, register_operand(seed),
                             machine::BlockOperand{block.id}, register_operand(next)};
-            auto step = target_instruction(Opcode::Add, root.location);
+            auto step = target_instruction(step_opcode, root.location);
             step.inline_site = root.inline_site;
             step.uses = {current};
             step.defs = {next};

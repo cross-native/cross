@@ -43,6 +43,35 @@
     return sum;
 }
 
+[[runtime_only, noinline]] global f32 strided_base_dot(in const f32* left,
+                                                       in const f32* right, in u32 n) {
+    f32 sum = 0.0f32;
+    for (u32 i = 0; i < n; ++i) {
+        sum += left[i] * right[i * 24u32];
+    }
+    return sum;
+}
+
+[[runtime_only, noinline]] global u32 visit_links(in const u16* early, in const u16* late,
+                                                 in u16 node, in u32 mask) {
+    u32 total = 0u32;
+    while (node != 0u16) {
+        total += (u32)node;
+        if (((u32)node & mask) != 0u32) node = early[node];
+        else node = late[node];
+    }
+    return total;
+}
+
+[[runtime_only, noinline]] global u32 merge_halfword(in const i16* negative,
+                                                     in const u16* positive,
+                                                     in u32 choose_negative) {
+    u16 value;
+    if (choose_negative) value = (u16)*negative;
+    else value = *positive;
+    return (u32)value + 1u32;
+}
+
 static const f32 fleft[3] = {2.0f32, -3.0f32, 7.0f32};
 static const u32 lhs[5] = {0xffffffffu32, 0x7fffffffu32, 0xdeadbeefu32, 17u32, 0x80000000u32};
 static const u32 rhs[5] = {3u32, 0xfffffffdu32, 0x80000001u32, 19u32, 0xffffffffu32};
@@ -63,6 +92,15 @@ global u32 test_entry() {
     fright[49] = -3.0f32;
     if (strided_dot(fleft, fright, 0, 1) != 0.0f32) return 8;
     if (strided_dot(fleft, fright, 3, 1) != -17.0f32) return 9;
+    if (strided_base_dot(fleft, fright + 1, 0) != 0.0f32) return 10;
+    if (strided_base_dot(fleft, fright + 1, 3) != -17.0f32) return 11;
+    u16 early[3] = {0u16, 2u16, 0u16};
+    u16 late[3] = {0u16, 0u16, 0u16};
+    if (visit_links(early, late, 1u16, 1u32) != 3u32) return 12;
+    if (visit_links(early, late, 0u16, 1u32) != 0u32) return 13;
+    i16 negative = -2i16;
+    if (merge_halfword(&negative, early + 1, 1u32) != 65535u32) return 14;
+    if (merge_halfword(&negative, early + 1, 0u32) != 3u32) return 15;
     return 0;
 }
 
