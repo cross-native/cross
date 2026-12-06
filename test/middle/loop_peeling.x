@@ -722,7 +722,7 @@ static u32 check_bounded() {
     return 71u32;
 }
 
-static u32 check_tag_exits() {
+[[noinline]] static u32 check_tag_exits() {
     const u32 match[5] = {11u32, 14u32, 69u32, 68u32, 0u32};
     const u32 weighted[5] = {33u32, 35u32, 46u32, 119u32, 0u32};
     for (u32 change = 0u32; change < opaque(2u32); ++change) {
