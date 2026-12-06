@@ -29966,7 +29966,11 @@ bool profitable_exit_copies(const ManagedFunction& function, const ManagedFuncti
     if (growth && managed.sample_profile) {
         // Extra text also occupies the function on paths bypassing the loop.
         if (counts.empty()) return false;
-        const auto entries = counts[loop.preheader.value].executions;
+        // Samples on the path into a loop can also cover code before its
+        // test. Only visits supported at the header can repay added text.
+        const auto entries = std::min(counts[loop.preheader.value].executions,
+                                      counts[loop.header.value].executions);
+        if (!entries) return false;
         const auto calls = counts[function.entry.value].executions;
         if (!specializes && (growth > fetch || !calls || entries / 2 < calls)) return false;
         if (entries < calls) {

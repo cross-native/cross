@@ -316,6 +316,24 @@ foreach(target x86 aarch64 mips mipsel)
     expect(${target}-observed-tag "${${target}_tag_read}" TRUE)
 endforeach()
 
+# Samples before the loop can include calls that never reach its header.
+# Only the profile that samples the loop itself pays for its copied text.
+file(WRITE "${OUTPUT}/find-tag-cold.prof"
+    "find_tag:30000:10000\n 0: 10000\n 1: 10000\n 2: 10000\n 3: 0\n 4: 0\n 5: 0\n 6: 0\n 7: 0\n 9: 0\n")
+file(WRITE "${OUTPUT}/find-tag-hot.prof"
+    "find_tag:230000:10000\n 0: 10000\n 1: 10000\n 2: 10000\n 3: 40000\n 4: 40000\n 5: 40000\n 6: 40000\n 7: 30000\n 9: 10000\n")
+set(function find_tag)
+foreach(target mips mipsel)
+    foreach(heat cold hot)
+        compile(${target}-sampled-${heat} -O2 "-fprofile-sample-use=${OUTPUT}/find-tag-${heat}.prof" ${${target}})
+        if(heat STREQUAL "cold")
+            expect(${target}-sampled-${heat} "_tags" TRUE)
+        else()
+            expect(${target}-sampled-${heat} "_tags" FALSE)
+        endif()
+    endforeach()
+endforeach()
+
 # A once-per-call search in mutable data keeps the shared load and loop
 # when specializing its induction would only duplicate the match sites.
 set(function find_sample)
