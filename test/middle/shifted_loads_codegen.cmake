@@ -32,7 +32,7 @@ set(x86_flags -target x86_64-unknown-linux-gnu)
 set(aarch64_flags -target aarch64-none-elf)
 set(mips_shift "\t(sra|srl)\t")
 set(x86_shift "\t(sar|shr)[bwlq]?\t")
-set(aarch64_shift "\t(asr|lsr|sbfx|ubfx) ")
+set(aarch64_shift "(\t(asr|lsr|sbfx|ubfx) |, (asr|lsr) #[0-9])")
 foreach(target mips_be mips_le x86 aarch64)
     execute_process(COMMAND "${CC}" -S -O2 ${${target}_flags} "${SOURCE}"
                             -o "${OUTPUT}-${target}.s"
