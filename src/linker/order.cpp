@@ -1133,8 +1133,10 @@ std::vector<std::pair<std::size_t, std::uint64_t>> grow_cluster(
 bool update_slots(StableRange& range, const StableRange& seed, std::vector<StableSlot>& slots,
                   const std::vector<Node>& nodes, std::span<const Edge> recorded, std::span<const Edge> edges,
                   std::uint64_t origin, std::uint64_t limit, const std::optional<InstructionCache>& cache,
-                  const TemporalGraph* temporal, std::optional<Placer> placer, double peak_samples,
-                  std::uint64_t slack, bool profile_changed, std::ostream& report) {
+                  const TemporalGraph* temporal, std::optional<Placer> placer, double peak_samples, double byte_price,
+                  const StableSectionOrder& options, std::span<const StableRange* const> later,
+                  bool profile_changed, std::ostream& report) {
+    const auto slack = options.slack.value_or(0);
     std::map<std::string_view, std::size_t> previous;
     for (std::size_t i = 0; i < seed.slots.size(); ++i) previous.emplace(seed.slots[i].selector, i);
     std::vector<std::size_t> match(slots.size(), no_slot), used(seed.slots.size(), no_slot);
@@ -1243,6 +1245,25 @@ bool update_slots(StableRange& range, const StableRange& seed, std::vector<Stabl
         };
         std::ranges::stable_sort(pending, std::greater{}, pressure);
     }
+    const auto period = cache ? cache->size / cache->ways : 1;
+    const auto capacity = range.ends.back() - range.base;
+    double pending_heat = 0;
+    for (const auto i : pending) pending_heat += nodes[i].samples;
+    const auto default_padding = peak_samples > 0
+        ? static_cast<std::uint64_t>(std::min(static_cast<double>(std::min(capacity, period)),
+                                              pending_heat / peak_samples * static_cast<double>(period)))
+        : 0;
+    auto padding = options.padding ? *options.padding : default_padding;
+    const auto displaced_slots = [&](std::uint64_t end) {
+        std::size_t count = 0;
+        for (const auto* next : later) {
+            const auto start = next->anchor ? std::max(next->anchor->address, origin) - origin : next->base;
+            if (end > start) count += next->slots.size();
+            const auto base = std::min(std::max(end, start), limit);
+            end = base + std::min(next->ends.back() - next->base, limit - base);
+        }
+        return count;
+    };
     for (const auto i : pending) {
         auto& slot = slots[i];
         const auto allocate = [&](std::size_t candidate) {
@@ -1268,16 +1289,23 @@ bool update_slots(StableRange& range, const StableRange& seed, std::vector<Stabl
         if (placer) {
             const auto& section = *nodes[i].section;
             const auto reserve = nodes[i].samples > 0 ? slack : 0;
-            const auto period = cache->size / cache->ways;
             const auto step = std::max(section.alignment, cache->line);
             const auto end = range.ends.back();
+            const auto displaced = displaced_slots(end);
+            const auto space_price = [&](std::uint64_t tail) {
+                // Charge one line for each additional seed address at risk.
+                const auto displaced_now = static_cast<double>(displaced_slots(tail) - displaced);
+                return byte_price * (static_cast<double>(tail - end) +
+                                     displaced_now * static_cast<double>(cache->line));
+            };
             double least = std::numeric_limits<double>::infinity();
-            const auto search = [&](std::size_t cluster, std::uint64_t lo, std::uint64_t hi) {
+            const auto search = [&](std::size_t cluster, std::uint64_t lo, std::uint64_t hi, bool append) {
                 const auto pad = alignment_padding(origin + lo, section.alignment);
                 if (pad > hi - lo || slot.size > hi - lo - pad) return;
                 const auto first = lo + pad;
                 const auto consider = [&](std::uint64_t at) {
-                    const auto price = placer->cost(i, origin + at);
+                    auto price = placer->cost(i, origin + at);
+                    if (append) price += space_price(at + slot.size + reserve);
                     if (price < least) {
                         least = price;
                         slot.offset = at;
@@ -1290,55 +1318,70 @@ bool update_slots(StableRange& range, const StableRange& seed, std::vector<Stabl
                 }
                 // A line shared with the next section can change the price
                 // at the far end of a gap even when its sets were tried.
-                if (least > 0 && cluster < range.ends.size()) {
+                if (least > 0 && !append) {
                     const auto last = hi - slot.size - (hi - slot.size - first) % step;
                     if (last - first >= period) consider(last);
                 }
             };
             for (const auto candidate : candidates) {
                 for (const auto& [lo, hi] : space.gaps(candidate)) {
-                    search(candidate, lo, hi);
+                    search(candidate, lo, hi, false);
                     if (least == 0) break;
                 }
                 if (least == 0) break;
             }
-            if (least > 0 && reserve <= limit - end) search(range.ends.size(), end, limit - reserve);
-
             // Keep a grown section's anchor if its cluster can absorb it by
             // shifting later members by whole ways, including their alignment.
+            std::uint64_t anchor = 0;
+            std::vector<std::pair<std::size_t, std::uint64_t>> shifts;
             if (home != no_slot && profile_destination[i] == no_slot) {
-                const auto anchor = seed.slots[match[i]].offset + shift;
+                anchor = seed.slots[match[i]].offset + shift;
                 const auto cap = range.ends[home];
-                if (slot.size <= cap - anchor && (origin + anchor) % section.alignment == 0) {
-                    const auto shifts = grow_cluster(i, home, anchor, cap, period, nodes, slots);
-                    if (!shifts.empty()) {
-                        auto trial_slots = slots;
-                        for (const auto& [j, at] : shifts) trial_slots[j].offset = at;
-                        trial_slots[i].offset = anchor;
-                        trial_slots[i].cluster = home;
-                        auto trial = *outside;
-                        for (std::size_t j = 0; j < slots.size(); ++j)
-                            if (trial_slots[j].cluster != no_slot) trial.record(j, origin + trial_slots[j].offset);
-                        auto alternative = *placer;
-                        if (slot.cluster != no_slot) alternative.record(i, origin + slot.offset);
-                        if (slot.cluster == no_slot || trial.score() <= alternative.score()) {
-                            for (const auto& [j, at] : shifts) {
-                                slots[j].offset = at;
-                                shifted_for_growth[j] = true;
-                            }
-                            slot.offset = anchor;
-                            slot.cluster = home;
-                            space = ClusterSpace(origin, range, slots);
-                            placer.emplace(std::move(trial));
-                            continue;
-                        }
+                if (slot.size <= cap - anchor && (origin + anchor) % section.alignment == 0)
+                    shifts = grow_cluster(i, home, anchor, cap, period, nodes, slots);
+            }
+            // Compare against a compact append when the existing range cannot fit the section.
+            auto compact = end;
+            const auto align = alignment_padding(origin + end, section.alignment);
+            if (align <= limit - end && slot.size <= limit - end - align &&
+                reserve <= limit - end - align - slot.size) {
+                const auto first_tail = end + align + slot.size + reserve;
+                if (slot.cluster == no_slot && shifts.empty()) compact = first_tail;
+                const auto required = first_tail - compact;
+                if (least > 0 && required <= padding) {
+                    const auto extra = std::min(padding - required, limit - first_tail);
+                    search(range.ends.size(), end, first_tail + extra - reserve, true);
+                }
+            }
+            const auto appended = slot.cluster == range.ends.size();
+            const auto tail = appended ? slot.offset + slot.size + reserve : end;
+            if (!shifts.empty()) {
+                auto trial_slots = slots;
+                for (const auto& [j, at] : shifts) trial_slots[j].offset = at;
+                trial_slots[i].offset = anchor;
+                trial_slots[i].cluster = home;
+                auto trial = *outside;
+                for (std::size_t j = 0; j < slots.size(); ++j)
+                    if (trial_slots[j].cluster != no_slot) trial.record(j, origin + trial_slots[j].offset);
+                auto alternative = *placer;
+                if (slot.cluster != no_slot) alternative.record(i, origin + slot.offset);
+                if (slot.cluster == no_slot || trial.score() <= alternative.score() + space_price(tail)) {
+                    for (const auto& [j, at] : shifts) {
+                        slots[j].offset = at;
+                        shifted_for_growth[j] = true;
                     }
+                    slot.offset = anchor;
+                    slot.cluster = home;
+                    space = ClusterSpace(origin, range, slots);
+                    placer.emplace(std::move(trial));
+                    continue;
                 }
             }
             if (slot.cluster == no_slot) return false;
-            if (slot.cluster == range.ends.size()) {
-                range.ends.push_back(slot.offset + slot.size + reserve);
-                space.append(end, range.ends.back());
+            if (appended) {
+                padding -= tail - compact;
+                range.ends.push_back(tail);
+                space.append(end, tail);
             }
             space.occupy(slot);
             placer->record(i, origin + slot.offset);
@@ -1662,7 +1705,16 @@ bool Link::order_sections(std::function<bool()>& finish) {
         }
         if (temporal->visits.empty()) temporal.reset();
     }
-    for (const auto& [_, entry] : counts) peak_samples = std::max(peak_samples, entry.samples);
+    double peak_line_samples = 0;
+    for (const auto& [section, entry] : counts) {
+        if (entry.samples < peak_samples) continue;
+        const auto line_samples = cache && section->size > 0
+            ? entry.samples / static_cast<double>(1 + (section->size - 1) / cache->line) : 0.0;
+        if (entry.samples > peak_samples) peak_line_samples = line_samples;
+        else peak_line_samples = std::max(peak_line_samples, line_samples);
+        peak_samples = entry.samples;
+    }
+    const auto byte_price = cache ? peak_line_samples / static_cast<double>(cache->size / cache->ways) : 0.0;
     // A callee: the caller's own definition of the name, else its only
     // definition.
     const auto callee = [&](std::string_view name, const InputFile& file) -> InputSection* {
@@ -1991,6 +2043,12 @@ bool Link::order_sections(std::function<bool()>& finish) {
                 const auto recorded_edges = std::span(edges).first(recorded.size());
                 result.recorded.assign(recorded_edges.begin(), recorded_edges.end());
                 if (prior) {
+                    std::vector<const StableRange*> later;
+                    if (cache) {
+                        for (auto next = seed.ranges.upper_bound(result.key);
+                             next != seed.ranges.end() && next->first.first == result.key.first; ++next)
+                            later.push_back(&next->second);
+                    }
                     std::optional<Placer> placer;
                     if (cache) {
                         placer.emplace(nodes, affinity, *cache, origin + item.offset, temporal ? &*temporal : nullptr);
@@ -1998,7 +2056,8 @@ bool Link::order_sections(std::function<bool()>& finish) {
                     }
                     std::ostringstream changes;
                     if (!update_slots(range, *prior, slots, nodes, recorded_edges, edges, origin, limit, cache,
-                                      temporal ? &*temporal : nullptr, std::move(placer), peak_samples, slack,
+                                      temporal ? &*temporal : nullptr, std::move(placer), peak_samples, byte_price,
+                                      stable, later,
                                       current_profile != seed.profile, changes)) {
                         diagnostics_.command_error("section order seed range exceeds the address space in '" +
                                                    result.key.first + "'");

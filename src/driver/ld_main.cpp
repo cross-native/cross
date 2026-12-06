@@ -122,6 +122,8 @@ void print_help() {
                           reserve bytes after each new hot cluster (default 0)
   --section-order-reserve=BYTES
                           reserve bytes before each new range (default 64)
+  --section-order-padding=BYTES
+                          cap discretionary growth in each seeded range
   --section-order-report=FILE
                           write stable order changes and padding to FILE
 )";
@@ -296,19 +298,24 @@ public:
                     return false;
                 }
                 options.stable_order.seed = *value;
-            } else if (const bool reserve = argument.starts_with("--section-order-reserve");
-                       (value = take(argument, reserve ? "--section-order-reserve" : "--section-order-slack", {}))) {
+            } else if (const std::string_view flag =
+                           argument.starts_with("--section-order-padding") ? "--section-order-padding" :
+                           argument.starts_with("--section-order-reserve") ? "--section-order-reserve" :
+                                                                             "--section-order-slack";
+                       (value = take(argument, flag, {}))) {
                 std::uint32_t bytes{};
                 const auto end = value->data() + value->size();
                 const auto parsed = std::from_chars(value->data(), end, bytes);
                 if (parsed.ec != std::errc{} || parsed.ptr != end) {
                     if (!failed_) {
-                        diagnostics_.command_error(std::string(reserve ? "--section-order-reserve" : "--section-order-slack") +
-                                                   " expects a byte count from 0 to 4294967295");
+                        diagnostics_.command_error(std::string(flag) + " expects a byte count from 0 to 4294967295");
                     }
                     return false;
                 }
-                (reserve ? options.stable_order.reserve : options.stable_order.slack) = bytes;
+                auto& stable = options.stable_order;
+                if (flag == "--section-order-padding") stable.padding = bytes;
+                else if (flag == "--section-order-reserve") stable.reserve = bytes;
+                else stable.slack = bytes;
             } else if ((value = take(argument, "--section-order-report", {}))) {
                 if (value->empty()) {
                     if (!failed_) diagnostics_.command_error("--section-order-report expects a file name");

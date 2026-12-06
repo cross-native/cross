@@ -400,8 +400,9 @@ struct StableSectionOrder {
     std::optional<std::filesystem::path> report;
     std::optional<std::uint32_t> slack;
     std::optional<std::uint32_t> reserve;
+    std::optional<std::uint32_t> padding;
 
-    explicit operator bool() const { return seed || report || slack || reserve; }
+    explicit operator bool() const { return seed || report || slack || reserve || padding; }
 };
 
 struct Options {

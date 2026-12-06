@@ -396,8 +396,60 @@ endforeach()
 temporal_seed(append "/* cross-order-range \".text\" 0 0 256 */\n" ${anchor})
 temporal_update(append gap append reuse "*(.text.*)")
 expect_symbols("seeded shifted append" "${out}/append.elf" start=80004000 work=80004120)
+temporal_update(append-tight gap append reuse "*(.text.*)" --section-order-padding=31)
+expect_symbols("the line shift exceeds the budget" "${out}/append-tight.elf" work=80004100)
+temporal_update(append-budget gap append reuse "*(.text.*)" --section-order-padding 32)
+expect_symbols("large interference gain buys exactly one line" "${out}/append-budget.elf" work=80004120)
+temporal_update(append-zero gap append reuse "*(.text.*)" --section-order-padding=0)
+expect_symbols("zero budget allows a compact append" "${out}/append-zero.elf" work=80004100)
 run_checked("consume temporal update" "${LD}" -T "${out}/append.ld" "${out}/gap.o" -o "${out}/append-use.elf")
 expect_symbols("consumed temporal update" "${out}/append-use.elf" start=80004000 work=80004120)
+
+file(WRITE "${out}/light.temporal" "temporal 1\npiece 0 1000 \"start\"\npiece 1 100 \"work\"\nedge 0 1 5\n")
+temporal_seed(growth-slack
+    "/* cross-order-range \".text\" 0 0 288 */\n" ${anchor}
+    "/* cross-order-slot 256 16 0 0 0 \"*(.text.work)\" */\n")
+temporal_update(growth-slack gap growth-slack light "*(.text.*)" --section-order-padding=128)
+expect_symbols("small growth uses the existing slack" "${out}/growth-slack.elf" work=80004100)
+
+temporal_seed(light-gap "/* cross-order-range \".text\" 0 0 288 */\n" ${anchor})
+temporal_update(light-gap gap light-gap light "*(.text.*)" --section-order-padding=128)
+expect_symbols("small interference gain leaves the range size alone" "${out}/light-gap.elf" work=80004100)
+
+stable_object(two-appends start:32:17 idle:32:34 other:32:51 fill:160:68 job_a:32:85 job_b:64:102)
+file(WRITE "${out}/two-appends.temporal"
+     "temporal 1\npiece 0 100 start\npiece 1 100 job_a\npiece 2 100 other\npiece 3 100 job_b\n"
+     "edge 0 1 200\nedge 2 3 100\n")
+temporal_seed(two-appends
+    "/* cross-order-range \".text\" 0 0 256 */\n"
+    "/* cross-order-slot 0 32 0 0 0 \"*(.text.start)\" */\n"
+    "/* cross-order-slot 32 32 0 0 0 \"*(.text.idle)\" */\n"
+    "/* cross-order-slot 64 32 0 0 0 \"*(.text.other)\" */\n"
+    "/* cross-order-slot 96 160 0 0 0 \"*(.text.fill)\" */\n")
+temporal_update(one-line two-appends two-appends two-appends "*(.text.*)" --section-order-padding=32)
+expect_symbols("first append spends the range budget" "${out}/one-line.elf" job_a=80004120 job_b=80004140)
+temporal_update(two-lines two-appends two-appends two-appends "*(.text.*)" --section-order-padding=64)
+expect_symbols("remaining budget buys the second shift" "${out}/two-lines.elf" job_a=80004120 job_b=80004160)
+
+stable_object(spill start:32:17 fill:224:34 work:32:51 late:16:68)
+file(WRITE "${out}/spill.temporal" "temporal 1\npiece 0 1000 start\npiece 1 300 work\nedge 0 1 180\n")
+foreach(next 288 320)
+    math(EXPR end "${next} + 16")
+    temporal_seed(spill-${next}
+        "/* cross-order-range \".text\" 0 0 288 */\n" ${anchor}
+        "/* cross-order-range \".text\" 1 ${next} ${end} */\n"
+        "/* cross-order-slot ${next} 16 0 0 0 \"*(.text.late)\" */\n")
+    temporal_update(spill-${next} spill spill-${next} spill "*(.text.start .text.fill .text.work) *(.text.late)"
+                    --section-order-padding=64)
+endforeach()
+expect_symbols("a displaced slot costs one line" "${out}/spill-288.elf" work=80004100 late=80004120)
+expect_symbols("room before the next seed permits the append" "${out}/spill-320.elf" work=80004120 late=80004140)
+
+run_failing("padding without a seed" ${cli} ${print} --section-order-padding=0 -o "${out}/bad.elf")
+expect("padding without a seed" "${run_stderr}" "--section-order-padding requires --section-order-seed")
+run_failing("invalid padding budget" ${cli} ${print} "--section-order-seed=${out}/append.seed"
+            --section-order-padding=-1 -o "${out}/bad.elf")
+expect("invalid padding budget" "${run_stderr}" "--section-order-padding expects a byte count")
 
 stable_object(outgrown start:32:17 work:32:51 fill:208:34)
 temporal_seed(outgrown

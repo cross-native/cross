@@ -1242,6 +1242,7 @@ symbol with non-default visibility.
 | `--section-order-seed=FILE` | Preserve slots from a previous stable or ordinary order fragment. Omit to compute a fresh order. |
 | `--section-order-slack=BYTES` | Reserve this many bytes after each newly placed hot cluster. The default is zero. |
 | `--section-order-reserve=BYTES` | Reserve space before each fresh ordered range and record its absolute start. The default is 64 bytes. |
+| `--section-order-padding=BYTES` | Limit discretionary growth per seeded range when cache facts are available. |
 | `--section-order-report=FILE` | Write stable order changes and padding totals to FILE. |
 
 **Whole-program exports.** `--print-export-list=FILE` writes one ELF link
@@ -1520,15 +1521,31 @@ least 20 percentage points from the seed.
 
 With cache facts, new, outgrown, and profile-moved sections try the
 aligned start and line shifts of each gap and of a new cluster at the
-range end. The linker picks the lowest interference with sections already
-placed, including sections kept at seeded offsets. It uses the same
-temporal reuse, sample heat, and call-path costs as fresh placement.
-Equal costs favor existing space, the home cluster for growth or the
-preferred cluster for a profile move, then descending call weight and
-cluster order. An outgrown section can also keep its offset if later
-members of its cluster can move within the cluster by whole cache-way
-periods while honoring alignment. The linker can use the new cluster's
-remaining space for subsequent sections in the same link.
+range end. The linker combines interference with sections already placed
+and the cost of extending the range. Interference uses the same temporal
+reuse, sample heat, and call-path costs as fresh placement. The price of
+one cache way's worth of bytes is the hottest linked section's average
+heat per cache line. Each additional slot in a later seeded range of the same
+output section that the extension is estimated to displace costs one
+cache line at that price. The estimate uses the starts and capacities
+recorded in the seed. Equal costs favor existing space, the home cluster
+for growth or the preferred cluster for a profile move, then descending
+call weight and cluster order. An outgrown section can also keep its
+offset if later members of its cluster can move within the cluster by
+whole cache-way periods while honoring alignment. The linker can use the
+new cluster's remaining space for subsequent sections in the same link.
+
+`--section-order-padding=BYTES` sets a cumulative byte budget for each
+seeded range. If the section fits in the range, a new cluster charges its
+entire extension against the budget. Otherwise the budget covers the
+bytes beyond the minimally aligned append, including any additional
+line shift. The default is one cache way multiplied by the combined
+heat of the sections seeking placement divided by the hottest linked
+section's heat, rounded down and capped at one way and the seed range's
+capacity. Heat comes from samples when present and temporal visits
+otherwise. A zero budget allows reuse and minimally aligned appends.
+The option requires `--section-order-seed`. Use
+`--section-order-slack` to set the reserve after a hot cluster.
 
 Without cache facts, an outgrown section tries its home cluster first.
 New and outgrown sections otherwise use the first aligned gap in

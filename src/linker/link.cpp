@@ -1327,6 +1327,10 @@ bool Link::run(std::span<const std::string> scope_definitions) {
         diagnostics_.command_error("stable section order options require --print-section-order");
         return false;
     }
+    if (options_.stable_order.padding && !options_.stable_order.seed) {
+        diagnostics_.command_error("--section-order-padding requires --section-order-seed");
+        return false;
+    }
     const auto definition = [&](const std::string& text) {
         const auto* source = sources_.add("--defsym", text);
         return script::parse_definition(*source, script_, sources_, diagnostics_);
