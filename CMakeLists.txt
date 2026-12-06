@@ -12712,6 +12712,14 @@ if(BUILD_TESTING)
                 -P "${CMAKE_SOURCE_DIR}/test/middle/bounded_indices.cmake")
     set_tests_properties(cross_bounded_indices_codegen PROPERTIES
         LABELS "check.compile;arch.x86_64;arch.mips;arch.aarch64;middle;backend.native;feature.optimization;isa.mips64;profile.n64;opt.O2")
+    add_test(NAME cross_x86_64_loop_operand_folds COMMAND "${CMAKE_COMMAND}"
+        -DCC=$<TARGET_FILE:cross_cc> -DHOST_CXX=${CMAKE_CXX_COMPILER}
+        -DSOURCE=${CMAKE_SOURCE_DIR}/test/target/x86_64/loop_operand_folds.x
+        -DRUNNER=${CMAKE_SOURCE_DIR}/test/support/native_entry.cpp
+        -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/x86-loop-operand-folds
+        -P "${CMAKE_SOURCE_DIR}/test/target/x86_64/loop_operand_folds.cmake")
+    set_tests_properties(cross_x86_64_loop_operand_folds PROPERTIES
+        LABELS "check.codegen;check.runtime;arch.x86_64;backend.native;feature.optimization")
     # Masks, sets, and offsets whose bits no user reads.
     foreach(demanded_level O0 O1 O2 O3 Os)
         add_test(NAME cross_runtime_demanded_bits_${demanded_level}

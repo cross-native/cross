@@ -241,6 +241,15 @@ capture establishes that those PCs were observable.
 
 ## x86-64
 
+For speed, the x86-64 register allocator can write a scalar arithmetic
+result directly into the register that receives it at a forward join.
+A flag-free 64-bit sum can use `lea` to read an incoming register when
+this removes its only copy. With `-fmachine-combine` and
+`-fcompare-branch-fusion`, a branch can test a constant mask on a
+value already live at the branch. With `-ffold-memory-operands`, a
+branch can compare a spilled condition with zero directly in its stack
+slot.
+
 | Triple | Format | Default ABI |
 | --- | --- | --- |
 | `x86_64-w64-windows-gnu` | COFF | `x` |
