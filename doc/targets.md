@@ -1480,6 +1480,8 @@ Before register allocation, `-fcprop-registers` propagates copies and joins
 whose incoming values all name the same virtual register. At speed goals,
 `-fschedule-insns` can order the reads of a loop's carried word so the word,
 one of its derived arguments, and the direct call's result share a register.
+It can also compute an independent integer result before a call so an input
+used by that call stays in its incoming argument register.
 `-fmachine-cse` and
 `-fmachine-load-cse` merge equal operations and loads of a block, such as
 the division of a quotient and its remainder, `-fmachine-dce` removes values
@@ -1515,6 +1517,9 @@ loop tests at its bottom, and when optimizing for speed a jump to a block
 that only compares and branches takes a copy of that test. A detached
 loop body and its latch test can move after the new entry guard when
 the other paths keep their fallthroughs.
+A loop reached from a conditional exit can instead put its test before
+the body and copy it onto the back edge, so the exit falls through to
+the test.
 
 After register allocation, `-fpeephole2` joins two loads or two stores of
 4, 8, or 16 bytes at adjacent addresses from one base into one `ldp`,

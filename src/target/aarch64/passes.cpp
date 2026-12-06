@@ -42,6 +42,7 @@ enum class Pass : std::uint16_t {
     RebaseUpdates,
     ClusterAccesses,
     FoldExtendedRegisters,
+    ShortenCallArguments,
 };
 
 bool virtual_register(const Register& value) {
@@ -2437,7 +2438,108 @@ constexpr native::MachinePassInfo pass_infos[] = {
     {Pass::RebaseUpdates, Stage::InstructionCombining, "rebase-updates"},
     {Pass::ClusterAccesses, Stage::Scheduling, "cluster-accesses"},
     {Pass::FoldExtendedRegisters, Stage::InstructionCombining, "fold-extended-registers"},
+    {Pass::ShortenCallArguments, Stage::Scheduling, "shorten-call-arguments"},
 };
+
+// Move one independent register operation to the entry's call setup if
+// it frees a live input to use its incoming ABI register. The result
+// takes that input's place across calls on every path to the return.
+bool shorten_call_arguments(machine::Function& function) {
+    if (!function.labels.empty()) return false;
+    using Kind = machine::InstructionKind;
+    auto& entry = function.blocks[function.entry.value];
+    auto& code = entry.instructions;
+    const auto call = std::ranges::find(code, Kind::Call, &Instruction::kind);
+    if (call == code.end() || !call->direct_callee || call->patch || call->tail_transfer) return false;
+    auto setup = call;
+    while (setup != code.begin()) {
+        const auto copy = std::prev(setup);
+        if (!plain_copy(*copy) || copy->patch || copy->frame_effect ||
+            !copy->clobbers.empty() || virtual_register(copy->defs.front())) break;
+        setup = copy;
+    }
+    if (setup == call) return false;
+
+    struct ValueUses {
+        std::optional<Register> incoming;
+        unsigned definitions{};
+        std::ptrdiff_t after_setup{};
+    };
+    std::vector<ValueUses> values(function.virtual_registers.size());
+    const auto count_reads = [&](const Instruction& i, int delta) {
+        for (const auto* regs : {&i.uses, &i.live_across_call})
+            for (const auto r : *regs)
+                if (virtual_register(r)) values[r.id].after_setup += delta;
+    };
+    machine::for_each_instruction(function, [&](const Instruction& i) {
+        for (const auto r : i.defs)
+            if (virtual_register(r)) ++values[r.id].definitions;
+        count_reads(i, 1);
+    });
+    for (auto i = code.begin(); i != call; ++i) {
+        count_reads(*i, -1);
+        if (i < setup && plain_copy(*i) && virtual_register(i->defs.front()) &&
+            i->uses.front().kind == machine::RegisterKind::Physical) {
+            values[i->defs.front().id].incoming = i->uses.front();
+        }
+    }
+    const auto frees_argument = [&](Register value) {
+        const auto incoming = *values[value.id].incoming;
+        return values[value.id].after_setup == 1 &&
+               std::any_of(setup, call, [&](const Instruction& i) {
+                   return i.defs.front() == incoming && i.uses.front() == value;
+               }) && std::ranges::find(call->uses, incoming) != call->uses.end() &&
+               std::ranges::any_of(call->clobbers, [&](Register r) { return r.id == incoming.id; });
+    };
+
+    // A straight-line continuation or the arms of a branch can reach
+    // a common return. Require each arm to reach it in one step.
+    for (auto& tail : function.blocks) {
+        if (tail.instructions.empty() || tail.instructions.back().kind != Kind::Return) continue;
+        if (tail.id != entry.id && (entry.successors.empty() ||
+            !std::ranges::all_of(entry.successors, [&](machine::BlockId id) {
+                if (id == tail.id) return true;
+                if (id == entry.id) return false;
+                const auto& arm = function.blocks[id.value];
+                return arm.successors.size() == 1 && arm.successors.front() == tail.id &&
+                       !arm.instructions.empty() && arm.instructions.back().kind == Kind::Branch;
+            }))) continue;
+        if (tail.id != entry.id && (code.back().kind != Kind::Branch &&
+                                    code.back().kind != Kind::ConditionalBranch)) continue;
+
+        auto& rest = tail.instructions;
+        const auto first = tail.id == entry.id ? std::next(call) : rest.begin();
+        for (auto op = first; op != rest.end(); ++op) {
+            if (op->kind != Kind::Target || op->defs.size() != 1 || op->uses.size() != 2 ||
+                op->patch || op->local_program || op->has_side_effects || op->may_trap ||
+                !op->clobbers.empty() || !virtual_register(op->defs.front()) ||
+                !std::ranges::all_of(op->uses, virtual_register)) continue;
+            switch (decode_opcode(op->opcode)) {
+            case Opcode::Add: case Opcode::Sub: case Opcode::And:
+            case Opcode::Orr: case Opcode::Eor: break;
+            default: continue;
+            }
+            const auto available = [&](Register value) {
+                const auto& usage = values[value.id];
+                return usage.definitions == 1 && usage.incoming;
+            };
+            if (values[op->defs.front().id].definitions != 1 ||
+                !std::ranges::all_of(op->uses, available) ||
+                !std::ranges::any_of(op->uses, frees_argument)) continue;
+            auto moved = std::move(*op);
+            moved.debug_state = setup->debug_state;
+            if (tail.id == entry.id) {
+                *op = std::move(moved);
+                std::rotate(setup, op, std::next(op));
+            } else {
+                rest.erase(op);
+                code.insert(setup, std::move(moved));
+            }
+            return true;
+        }
+    }
+    return false;
+}
 
 } // namespace
 
@@ -2606,6 +2708,11 @@ unsigned optimize_selected(machine::Function& function, const hir::Module& modul
     passes.add(pass_infos[11], [&](machine::Function& target) {
         return options.machine_combine && fold_register_operands(target);
     });
+    passes.add(pass_infos[12], [&](machine::Function& target) {
+        return options.optimize_for == OptimizationGoal::Speed && options.schedule_insns &&
+               options.register_allocation && options.cprop_registers &&
+               shorten_call_arguments(target);
+    });
     (void)passes.run(function, observer);
     return result_width;
 }
@@ -2716,6 +2823,59 @@ static void improve_fallthroughs(machine::Function& function, bool speed) {
         if (successor(header, after) && !successor(header, next)) continue;
         order.splice(next, order, body, after);
         copy_branch_test(function, incoming, test);
+    }
+
+    // A stranded conditional exit can fall through into the next loop
+    // if the loop's entry test precedes its body. Copy the test onto the
+    // back edge so both entry and iteration keep one conditional transfer.
+    if (speed) for (const auto& incoming : function.blocks) {
+        const auto entry = positions[incoming.id.value];
+        if (entry == order.end() || incoming.instructions.empty() ||
+            incoming.instructions.back().kind != machine::InstructionKind::ConditionalBranch ||
+            incoming.instructions.back().patch || !incoming.edge_programs.empty()) continue;
+        const auto next = std::next(entry);
+        if (successor(entry, next)) continue;
+        for (const auto id : incoming.successors) {
+            const auto header = positions[id.value];
+            if (header == order.end() || header == order.begin()) continue;
+            const auto exit = std::next(header);
+            const auto& test = function.blocks[id.value];
+            if (test.successors.size() != 2 || !successor(header, exit) ||
+                !test.edge_programs.empty() || test.instructions.empty() || test.instructions.size() > 2 ||
+                test.instructions.back().kind != machine::InstructionKind::ConditionalBranch ||
+                std::ranges::any_of(test.instructions, [](const Instruction& i) {
+                    return i.patch || i.local_program;
+                }) || !std::all_of(test.instructions.begin(), test.instructions.end() - 1,
+                    [](const Instruction& i) { return flag_comparison(i) && !i.may_trap; })) continue;
+            const auto start = test.successors.front() == *exit ? test.successors.back() : test.successors.front();
+            const auto body = positions[start.value];
+            if (body == order.end() || body == order.begin() ||
+                !explicit_exit(std::prev(body)) || successor(std::prev(body), body)) continue;
+            auto at = body;
+            auto pred = id;
+            while (at != header && at != order.end()) {
+                const auto& block = function.blocks[at->value];
+                const auto following = std::next(at);
+                if (block.predecessors.size() != 1 || block.predecessors.front() != pred ||
+                    block.successors.size() != 1 || !successor(at, following) ||
+                    !block.edge_programs.empty() || block.instructions.empty() ||
+                    block.instructions.back().kind != machine::InstructionKind::Branch ||
+                    block.instructions.back().patch) break;
+                pred = *at;
+                at = following;
+            }
+            if (at != header || pred == id) continue;
+            auto end = std::next(exit);
+            while (successor(std::prev(end), end)) ++end;
+            if (!explicit_exit(std::prev(end)) || std::any_of(body, end, [&](machine::BlockId bb) {
+                    return bb == incoming.id || (next != order.end() && bb == *next) ||
+                           function.blocks[bb.value].cold != incoming.cold;
+                })) continue;
+            order.splice(exit, order, body, header);
+            order.splice(next, order, header, end);
+            copy_branch_test(function, function.blocks[pred.value], test);
+            break;
+        }
     }
 
     // A two-exit loop can lay out its entry, header, body, latch, and exit
