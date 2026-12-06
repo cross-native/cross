@@ -194,6 +194,7 @@ const InstructionModel instruction_model{
 #include "target/aarch64/instructions.def"
 #undef X
     },
+    {"sdiv/w", "sdiv/x", "udiv/w", "udiv/x"},
 };
 
 TargetInfo make_target() {

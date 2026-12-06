@@ -1,0 +1,27 @@
+# Copyright (C) 2026 Cross contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
+cmake_minimum_required(VERSION 3.20)
+
+set(directory "${OUTPUT}")
+foreach(mode enabled disabled)
+    set(options -fcheck-machine-writes)
+    if(mode STREQUAL "disabled")
+        list(APPEND options -fno-cprop-registers)
+    endif()
+    set(OUTPUT "${directory}/${mode}")
+    file(MAKE_DIRECTORY "${OUTPUT}")
+    execute_process(COMMAND "${CC}" -target aarch64-none-elf -O2 ${options}
+        -S "${SOURCE}" -o "${OUTPUT}/calls.s" COMMAND_ERROR_IS_FATAL ANY)
+    file(READ "${OUTPUT}/calls.s" assembly)
+    string(REGEX MATCH "\ntwice:[^;]*[.]size[ \t]+twice," body "${assembly}")
+    string(FIND "${body}" "\tbl " first_call)
+    if(first_call LESS 0)
+        message(FATAL_ERROR "missing call in twice")
+    endif()
+    string(SUBSTRING "${body}" 0 "${first_call}" entry)
+    if(mode STREQUAL "enabled" AND entry MATCHES "\tmov[ \t]+w[01], w[0-9]+")
+        message(FATAL_ERROR "unexpected argument reload\n${entry}")
+    endif()
+    list(JOIN options " " FLAGS)
+    include("${CMAKE_CURRENT_LIST_DIR}/runtime.cmake")
+endforeach()

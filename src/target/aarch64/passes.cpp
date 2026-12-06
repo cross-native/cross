@@ -17,6 +17,7 @@
 #include <array>
 #include <bit>
 #include <iterator>
+#include <limits>
 #include <list>
 #include <numeric>
 #include <unordered_map>
@@ -283,11 +284,137 @@ KnownBits known_result(const Instruction& instruction, const std::vector<KnownBi
     }
 }
 
+// Find a multiplier whose high product equals floor(x / divisor) for
+// every x in [0, limit]. For m >= ceil(2^64 / divisor), the quotient
+// cannot be too small. The upper bound keeps x * (m * divisor - 2^64)
+// below 2^64, so even a remainder of divisor - 1 cannot round up.
+std::uint64_t word_reciprocal(std::uint32_t divisor, unsigned precision) {
+    constexpr auto max = std::numeric_limits<std::uint64_t>::max();
+    const auto exact = max / divisor + 1;
+    const auto error = divisor - 1 - max % divisor;
+    const auto limit = (std::uint64_t{1} << precision) - 1;
+    const auto last = exact + (max / limit - error) / divisor;
+    auto best = exact;
+    for (const unsigned bits : {48U, 32U, 16U}) {
+        const auto low = (std::uint64_t{1} << bits) - 1;
+        const auto rounded = (exact + low) & ~low;
+        if (rounded <= last && constant_instructions(rounded, 64) < constant_instructions(best, 64)) {
+            best = rounded;
+        }
+    }
+    return best;
+}
+
+// A known word fits the exact reciprocal interval with one UMULH. Keep
+// the same number of operations in the quotient and in its MSUB users.
+bool reduce_constant_divides(machine::Function& function, const Subtarget& subtarget,
+                             const std::vector<KnownBits>& known) {
+    struct Constant {
+        std::optional<std::uint64_t> value;
+        unsigned definitions{};
+        unsigned reads{};
+    };
+    // Most functions have no unsigned divider to price.
+    const bool has_divide = std::ranges::any_of(function.blocks, [](const machine::Block& block) {
+        return std::ranges::any_of(block.instructions, [](const Instruction& i) {
+            return i.opcode == Opcode::Udiv;
+        });
+    });
+    if (!has_divide) return false;
+    const auto word = find_instruction_cost(subtarget.target(), "udiv/w");
+    const auto xword = find_instruction_cost(subtarget.target(), "udiv/x");
+    const auto high_multiply = find_instruction_cost(subtarget.target(), "umulh");
+    if (!word || !xword || !high_multiply || !subtarget.has_instruction(*high_multiply)) {
+        return false;
+    }
+    const auto multiply = subtarget.instruction_cost(*high_multiply);
+    std::vector<Constant> constants(known.size());
+    for (const auto& block : function.blocks) {
+        for (const auto& instruction : block.instructions) {
+            if (instruction.opcode == Opcode::MovImmediate && !instruction.patch &&
+                instruction.defs.size() == 1 && virtual_register(instruction.defs.front())) {
+                const auto id = instruction.defs.front().id;
+                constants[id].value = std::get<machine::ImmediateOperand>(instruction.operands[0]).value;
+            }
+            for (const auto def : instruction.defs) {
+                if (virtual_register(def)) ++constants[def.id].definitions;
+            }
+            for (const auto use : instruction.uses) {
+                if (virtual_register(use)) ++constants[use.id].reads;
+            }
+        }
+    }
+
+    const auto new_multiplier = [&] {
+        const machine::VirtualRegisterId id{static_cast<std::uint32_t>(function.virtual_registers.size())};
+        function.virtual_registers.push_back(machine::i64);
+        function.virtual_register_classes.push_back(machine::VirtualRegisterClass::Integer);
+        function.virtual_register_assignments.push_back(std::nullopt);
+        function.rematerialized_immediates.push_back(std::nullopt);
+        return Register::virtual_register(id, machine::i64);
+    };
+    bool changed = false;
+    for (auto& block : function.blocks) {
+        auto& instructions = block.instructions;
+        for (std::size_t index = 0; index < instructions.size(); ++index) {
+            auto& divide = instructions[index];
+            if (divide.opcode != Opcode::Udiv || divide.patch || divide.defs.size() != 1 ||
+                divide.uses.size() != 2 || !std::ranges::all_of(divide.uses, virtual_register)) continue;
+            const auto dividend = divide.uses[0];
+            const auto rhs = divide.uses[1];
+            const auto destination = divide.defs[0];
+            const bool wide = destination.mode.bits > 32;
+            const auto cost = subtarget.instruction_cost(wide ? *xword : *word);
+            if (!cost.latency || !cost.available) continue;
+            const auto precision = known[dividend.id].zero;
+            const auto& constant = constants[rhs.id];
+            if (constant.definitions != 1 || !constant.value ||
+                *constant.value < 2 || *constant.value > 0xffffffffU ||
+                precision > 32 || precision < bit_width(*constant.value)) continue;
+            const auto magic = word_reciprocal(static_cast<std::uint32_t>(*constant.value), precision);
+            const auto setup = constant_instructions(magic, 64);
+            const bool extra_register = constant.reads > 1;
+            const auto old_setup = extra_register ? 0U :
+                constant_instructions(*constant.value, wide ? 64U : 32U);
+            // The midpoint is the tuning estimate for an unrestricted
+            // input. Credit early termination below half the divider's width
+            // when the dividend has that many significant bits at most.
+            const auto width = wide ? 64U : 32U;
+            const auto estimate = [&](unsigned upper, std::optional<unsigned> lower) {
+                if (!lower) return upper;
+                return *lower + (upper - *lower) * std::min(precision, width / 2U) / width;
+            };
+            const auto latency = estimate(cost.latency, cost.minimum_latency);
+            const auto occupancy = estimate(cost.issue, cost.minimum_issue);
+            // Budget one extra formation if the new constant needs a
+            // register while the original divisor is also live.
+            const auto register_cost = extra_register ? setup : 0U;
+            if (std::max(multiply.latency, multiply.issue) + setup + register_cost >=
+                std::max(latency, occupancy) + old_setup) continue;
+
+            const auto multiplier = new_multiplier();
+            Instruction formation;
+            formation.location = divide.location;
+            formation.inline_site = divide.inline_site;
+            formation.opcode = machine_opcode(Opcode::MovImmediate);
+            formation.defs = {multiplier};
+            formation.operands = {machine::ImmediateOperand{magic, 0, machine::i64, false}};
+            divide.opcode = machine_opcode(Opcode::Umulh);
+            divide.uses = {dividend, multiplier};
+            divide.operands = {machine::RegisterOperand{dividend}, machine::RegisterOperand{multiplier}};
+            instructions.insert(instructions.begin() + static_cast<std::ptrdiff_t>(index), std::move(formation));
+            ++index;
+            changed = true;
+        }
+    }
+    return changed;
+}
+
 // Extensions and masks of values that already hold their result become
 // copies (-fmachine-combine): a load's zero or sign extension, a loop
 // index that w registers compute, and a masked field.
 bool eliminate_redundant_extensions(machine::Function& function, const ResultWidth& callee_width,
-                                    unsigned& result_width) {
+                                    unsigned& result_width, const Subtarget* division_tune) {
     std::vector<KnownBits> known(function.virtual_registers.size());
     const auto integer = [&](const Register& value) {
         return virtual_register(value) &&
@@ -407,6 +534,7 @@ bool eliminate_redundant_extensions(machine::Function& function, const ResultWid
             changed = true;
         }
     }
+    if (division_tune) changed |= reduce_constant_divides(function, *division_tune, known);
     // An immediate mask can itself discard the extended bits. Rewrite the
     // use after simplifying redundant masks, so the two proofs cannot
     // remove both an extension and the mask that made it unnecessary.
@@ -1162,7 +1290,7 @@ bool hoist_constants(machine::Function& function, const CompilerOptions& options
                        colors.second > 2U ? colors.second - 2U : 0U};
     policy.colors = {colors.first, colors.second};
     policy.prioritize_latch = options.optimize_for == OptimizationGoal::Speed;
-    if (options.optimize_for == OptimizationGoal::Speed && options.ipa_ra) {
+    if (options.ipa_ra) {
         policy.spare_volatile_colors = [&](std::span<const std::uint32_t> members) {
             native::DenseSet available(file.units.size());
             for (const auto candidate : file.classes[0].order)
@@ -2295,10 +2423,14 @@ unsigned optimize_selected(machine::Function& function, const hir::Module& modul
     });
     passes.add(pass_infos[1], [&](machine::Function& target) {
         if (!options.machine_combine) return false;
-        const bool known = eliminate_redundant_extensions(target, callee_width, result_width);
+        const auto* division_tune = options.div_by_constant && options.register_allocation &&
+            options.optimize_for == OptimizationGoal::Speed ? &subtarget : nullptr;
+        const bool known = eliminate_redundant_extensions(target, callee_width, result_width, division_tune);
         bool narrowed_extract = false;
         const bool unused = discard_unused_extensions(target, narrowed_extract);
-        if (narrowed_extract) (void)eliminate_redundant_extensions(target, callee_width, result_width);
+        if (narrowed_extract) {
+            (void)eliminate_redundant_extensions(target, callee_width, result_width, nullptr);
+        }
         if (!known && !unused && !narrowed_extract) return false;
         // An extension that became a copy of its own width propagates.
         if (options.cprop_registers) (void)propagate_copies(target);
@@ -2578,8 +2710,59 @@ void elide_redundant_comparisons(machine::Function& fn) {
     }
 }
 
+// A word copy can also clear its destination's upper half. At the end of
+// a run of word copies, a call that reads only W and clobbers X makes
+// that clearing write unnecessary.
+static void elide_word_call_copies(machine::Block& block) {
+    std::array<unsigned, stack_pointer> values;
+    std::array<Instruction*, stack_pointer> clearing{};
+    bool tracking = false;
+    for (auto& instruction : block.instructions) {
+        if (!plain_copy(instruction) || !instruction.clobbers.empty() ||
+            instruction.patch || instruction.frame_effect) {
+            if (tracking && instruction.kind == machine::InstructionKind::Call &&
+                instruction.direct_callee) {
+                for (const auto clobber : instruction.clobbers) {
+                    if (clobber.id >= stack_pointer || clobber.mode.bits != 64) continue;
+                    auto* copy = clearing[clobber.id];
+                    if (!copy) continue;
+                    const bool reads_wide = std::ranges::any_of(instruction.uses, [&](Register r) {
+                        return r.id == clobber.id && r.mode.bits > 32;
+                    });
+                    const bool live_across = std::ranges::any_of(instruction.live_across_call,
+                        [&](Register r) { return r.id == clobber.id; });
+                    if (!reads_wide && !live_across) copy->uses.front() = copy->defs.front();
+                }
+            }
+            tracking = false;
+            continue;
+        }
+        const auto to = instruction.defs.front();
+        const auto from = instruction.uses.front();
+        if (to.id == from.id) continue;
+        if (to.id >= stack_pointer || from.id >= stack_pointer ||
+            to.mode.bits > 32 || from.mode.bits > 32) {
+            tracking = false;
+            continue;
+        }
+        if (!tracking) {
+            std::iota(values.begin(), values.end(), 0U);
+            clearing.fill(nullptr);
+            tracking = true;
+        }
+        if (values[to.id] == values[from.id]) {
+            // A later word copy still sees the same low word. Keep the
+            // possible zero extension until the call's clobber proves it dead.
+            if (!clearing[to.id]) clearing[to.id] = &instruction;
+            else instruction.uses.front() = to;
+        }
+        values[to.id] = values[from.id];
+    }
+}
+
 void elide_redundant_copies(machine::Function& function) {
     for (auto& block : function.blocks) {
+        elide_word_call_copies(block);
         std::array<unsigned, stack_pointer> values;
         bool tracking = false;
         for (auto& instruction : block.instructions) {

@@ -1,0 +1,46 @@
+# Copyright (C) 2026 Cross contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
+cmake_minimum_required(VERSION 3.20)
+
+execute_process(COMMAND "${CC}" -target aarch64-none-elf -mtune=cortex-a57
+    --print-costs OUTPUT_VARIABLE costs COMMAND_ERROR_IS_FATAL ANY)
+foreach(pattern "udiv/w  latency: 4-20  issue: 4-20"
+                "sdiv/x  latency: 4-36  issue: 4-36"
+                "umulh  latency: 6  issue: 4")
+    if(NOT costs MATCHES "${pattern}")
+        message(FATAL_ERROR "missing Cortex-A57 cost for ${pattern}")
+    endif()
+endforeach()
+
+set(directory "${OUTPUT}")
+foreach(mode speed disabled untuned size)
+    set(OPT_LEVEL -O2)
+    set(options -mtune=cortex-a57 -fcheck-machine-writes)
+    if(mode STREQUAL "disabled")
+        list(APPEND options -fno-div-by-constant)
+    elseif(mode STREQUAL "untuned")
+        list(APPEND options -mtune=cortex-a53)
+    elseif(mode STREQUAL "size")
+        set(OPT_LEVEL -Oz)
+    endif()
+    set(OUTPUT "${directory}/${mode}")
+    file(MAKE_DIRECTORY "${OUTPUT}")
+    execute_process(COMMAND "${CC}" -target aarch64-none-elf ${OPT_LEVEL} ${options}
+        -S "${SOURCE}" -o "${OUTPUT}/divide.s" COMMAND_ERROR_IS_FATAL ANY)
+    file(READ "${OUTPUT}/divide.s" assembly)
+    foreach(name quotient_word remainder_half remainder_wide remainder_variable)
+        string(REGEX MATCH "\n${name}:[^;]*[.]size[ \t]+${name}" body "${assembly}")
+        if(NOT body)
+            message(FATAL_ERROR "missing ${name}")
+        endif()
+        if(mode STREQUAL "speed" AND NOT name STREQUAL "remainder_variable")
+            if(NOT body MATCHES "[\t]umulh[\t ]" OR body MATCHES "[\t]udiv[\t ]")
+                message(FATAL_ERROR "expected a reciprocal in ${name}\n${body}")
+            endif()
+        elseif(NOT body MATCHES "[\t]udiv[\t ]" OR body MATCHES "[\t]umulh[\t ]")
+            message(FATAL_ERROR "expected native division in ${name} (${mode})\n${body}")
+        endif()
+    endforeach()
+    list(JOIN options " " FLAGS)
+    include("${CMAKE_CURRENT_LIST_DIR}/runtime.cmake")
+endforeach()

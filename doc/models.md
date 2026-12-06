@@ -2127,18 +2127,22 @@ the entry is the `-mtune` CPU; `-falign-functions` overrides it, and size
 goals keep the target's smaller alignments.
 
 An `instruction "NAME"` block describes one instruction, named as
-`cc --print-costs` lists the target's instructions:
+`cc --print-costs` lists the target's instructions. A cost for a specific
+encoding can use its form name where the target lists one, such as
+`udiv/w` or `udiv/x` on AArch64. The mnemonic controls instruction availability.
 
 | Property | Type | Default | Meaning |
 | --- | --- | --- | --- |
 | `latency` | integer | the target's | Cycles, from 0 to 65535, from the start of the instruction until a dependent instruction can use its result. |
 | `issue` | integer | the target's | Cycles, from 1 to 65535, before the processor can start another instruction of the same kind. |
 | `available` | bool | `true` | `false` removes an instruction that the features would allow. |
+| `minimum_latency` | integer | none | Lower end of a latency range, from 0 through the block's explicit `latency`. |
+| `minimum_issue` | integer | none | Lower end of an issue range, from 1 through the block's explicit `issue`. |
 
 The instruction table gives each instruction a default latency and issue
 cost, 1 unless it states otherwise; an instruction that neither the entry
 nor a base describes, or a property that its block omits, has the default. `cc --print-costs` shows
-the costs in effect.
+the costs in effect and prints a range when a lower bound is specified.
 
 `-march=NAME` (`m.arch`) selects the entry whose `features` and `available`
 properties decide which instructions are legal; explicit `-mFEATURE` and

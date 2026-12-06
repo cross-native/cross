@@ -1208,6 +1208,56 @@ cpu "armv9.8-a" {
     features = ["armv9.8-a"];
 }
 
+# Arm Cortex-A75 Software Optimization Guide, table 3-7.
+cpu "cost-arm-divide-4-12-20" {
+    architecture = "aarch64";
+    instruction "sdiv/w" { latency = 12; issue = 12; minimum_latency = 4; minimum_issue = 4; }
+    instruction "sdiv/x" { latency = 20; issue = 20; minimum_latency = 4; minimum_issue = 4; }
+    instruction "udiv/w" { latency = 12; issue = 12; minimum_latency = 4; minimum_issue = 4; }
+    instruction "udiv/x" { latency = 20; issue = 20; minimum_latency = 4; minimum_issue = 4; }
+}
+
+# Arm software optimization guides for the Cortex-A76 through A78C,
+# Cortex-A710 through A725, Cortex-X1 through X3 and X925, C1-Pro, and
+# Neoverse N1 through N3, V2 and V3.
+cpu "cost-arm-divide-5-12-20" {
+    architecture = "aarch64";
+    instruction "sdiv/w" { latency = 12; issue = 12; minimum_latency = 5; minimum_issue = 5; }
+    instruction "sdiv/x" { latency = 20; issue = 20; minimum_latency = 5; minimum_issue = 5; }
+    instruction "udiv/w" { latency = 12; issue = 12; minimum_latency = 5; minimum_issue = 5; }
+    instruction "udiv/x" { latency = 20; issue = 20; minimum_latency = 5; minimum_issue = 5; }
+}
+
+# Arm Cortex-A55 and Cortex-R82 software optimization guides.
+# Their parenthesized upper bounds apply to unsigned divide.
+cpu "cost-arm-divide-3-12-20" {
+    architecture = "aarch64";
+    instruction "sdiv/w" { latency = 12; issue = 12; minimum_latency = 3; minimum_issue = 3; }
+    instruction "sdiv/x" { latency = 20; issue = 20; minimum_latency = 3; minimum_issue = 3; }
+    instruction "udiv/w" { latency = 11; issue = 11; minimum_latency = 3; minimum_issue = 3; }
+    instruction "udiv/x" { latency = 19; issue = 19; minimum_latency = 3; minimum_issue = 3; }
+}
+
+# Arm Cortex-A320 and C1-Nano software optimization guides give
+# worst-case latency and throughput with early termination.
+cpu "cost-arm-divide-12-20" {
+    architecture = "aarch64";
+    instruction "sdiv/w" { latency = 12; issue = 12; }
+    instruction "sdiv/x" { latency = 20; issue = 20; }
+    instruction "udiv/w" { latency = 12; issue = 12; }
+    instruction "udiv/x" { latency = 20; issue = 20; }
+}
+
+# Arm Cortex-A510 and A520 software optimization guides give the
+# worst case and one cycle less for UDIV than for SDIV.
+cpu "cost-arm-divide-signed-12-20" {
+    architecture = "aarch64";
+    instruction "sdiv/w" { latency = 12; issue = 12; }
+    instruction "sdiv/x" { latency = 20; issue = 20; }
+    instruction "udiv/w" { latency = 11; issue = 11; }
+    instruction "udiv/x" { latency = 19; issue = 19; }
+}
+
 # Arm Cortex-A little cores.
 cpu "ext-cortex-a53" { architecture = "aarch64"; features = ["crc"]; }
 cpu "cortex-a53" {
@@ -1222,7 +1272,7 @@ cpu "ext-cortex-a55" {
 }
 cpu "cortex-a55" {
     architecture = "aarch64";
-    inherits = ["armv8.2-a", "ext-cortex-a55", "pipeline-cortex-a55", "cost-gcc-cortexa53"];
+    inherits = ["armv8.2-a", "ext-cortex-a55", "pipeline-cortex-a55", "cost-gcc-cortexa53", "cost-arm-divide-3-12-20"];
 }
 cpu "ext-cortex-a510" {
     architecture = "aarch64";
@@ -1230,12 +1280,12 @@ cpu "ext-cortex-a510" {
 }
 cpu "cortex-a510" {
     architecture = "aarch64";
-    inherits = ["armv9-a", "ext-cortex-a510", "cost-gcc-cortexa53"];
+    inherits = ["armv9-a", "ext-cortex-a510", "cost-gcc-cortexa53", "cost-arm-divide-signed-12-20"];
 }
 cpu "ext-cortex-a520" { architecture = "aarch64"; features = ["armv9.2-a"]; }
 cpu "cortex-a520" {
     architecture = "aarch64";
-    inherits = ["cortex-a510", "ext-cortex-a520", "cost-gcc-cortexa53"];
+    inherits = ["cortex-a510", "ext-cortex-a520", "cost-gcc-cortexa53", "cost-arm-divide-signed-12-20"];
 }
 cpu "cortex-a520ae" { architecture = "aarch64"; inherits = ["cortex-a520", "cost-gcc-cortexa53"]; }
 cpu "ext-cortex-a320" {
@@ -1244,7 +1294,7 @@ cpu "ext-cortex-a320" {
 }
 cpu "cortex-a320" {
     architecture = "aarch64";
-    inherits = ["armv9.2-a", "ext-cortex-a320", "pipeline-cortex-a320", "cost-gcc-cortexa53"];
+    inherits = ["armv9.2-a", "ext-cortex-a320", "pipeline-cortex-a320", "cost-gcc-cortexa53", "cost-arm-divide-12-20"];
 }
 cpu "ext-c1-nano" {
     architecture = "aarch64";
@@ -1252,7 +1302,7 @@ cpu "ext-c1-nano" {
 }
 cpu "c1-nano" {
     architecture = "aarch64";
-    inherits = ["armv9.3-a", "ext-c1-nano", "pipeline-c1-nano", "cost-gcc-cortexa53"];
+    inherits = ["armv9.3-a", "ext-c1-nano", "pipeline-c1-nano", "cost-gcc-cortexa53", "cost-arm-divide-12-20"];
 }
 
 # Arm Cortex-A big cores.
@@ -1260,16 +1310,31 @@ cpu "ext-cortex-a57" { architecture = "aarch64"; features = ["crc"]; }
 cpu "cortex-a57" {
     architecture = "aarch64";
     inherits = ["armv8-a", "ext-cortex-a57", "pipeline-cortex-a57", "cost-gcc-cortexa57"];
+    # Arm UAN0015, table 4-5.
+    instruction "sdiv/w" { latency = 20; issue = 20; minimum_latency = 4; minimum_issue = 4; }
+    instruction "sdiv/x" { latency = 36; issue = 36; minimum_latency = 4; minimum_issue = 4; }
+    instruction "udiv/w" { latency = 20; issue = 20; minimum_latency = 4; minimum_issue = 4; }
+    instruction "udiv/x" { latency = 36; issue = 36; minimum_latency = 4; minimum_issue = 4; }
+    instruction "umulh" { latency = 6; issue = 4; }
 }
-cpu "cortex-a72" { architecture = "aarch64"; inherits = ["cortex-a57", "cost-gcc-cortexa57"]; }
-cpu "cortex-a73" { architecture = "aarch64"; inherits = ["cortex-a57", "cost-gcc-cortexa57"]; }
+cpu "cortex-a72" {
+    architecture = "aarch64";
+    inherits = ["armv8-a", "ext-cortex-a57", "pipeline-cortex-a57", "cost-gcc-cortexa57"];
+    # Arm Cortex-A72 Software Optimization Guide, table 4-5.
+    instruction "sdiv/w" { latency = 12; issue = 12; minimum_latency = 4; minimum_issue = 4; }
+    instruction "sdiv/x" { latency = 20; issue = 20; minimum_latency = 4; minimum_issue = 4; }
+    instruction "udiv/w" { latency = 12; issue = 12; minimum_latency = 4; minimum_issue = 4; }
+    instruction "udiv/x" { latency = 20; issue = 20; minimum_latency = 4; minimum_issue = 4; }
+    instruction "umulh" { latency = 6; issue = 4; }
+}
+cpu "cortex-a73" { architecture = "aarch64"; inherits = ["armv8-a", "ext-cortex-a57", "pipeline-cortex-a57", "cost-gcc-cortexa57"]; }
 cpu "ext-cortex-a75" {
     architecture = "aarch64";
     features = ["armv8.2-a", "dotprod", "fp16", "rcpc"];
 }
 cpu "cortex-a75" {
     architecture = "aarch64";
-    inherits = ["cortex-a57", "ext-cortex-a75", "cost-gcc-cortexa57"];
+    inherits = ["armv8-a", "ext-cortex-a57", "pipeline-cortex-a57", "ext-cortex-a75", "cost-gcc-cortexa57", "cost-arm-divide-4-12-20"];
 }
 cpu "ext-cortex-a76" {
     architecture = "aarch64";
@@ -1280,7 +1345,7 @@ cpu "cortex-a76" {
     # Arm Cortex-A76 TRM 100798_0401_00_en, A6.1 (fixed L1 geometry).
     cache "l1i" { level = 1; kind = "instruction"; size = 65536; line = 64; ways = 4; replacement = "pseudo-lru"; }
     cache "l1d" { level = 1; kind = "data"; size = 65536; line = 64; ways = 4; replacement = "pseudo-lru"; }
-    inherits = ["armv8.2-a", "ext-cortex-a76", "pipeline-neoverse-n1", "cost-gcc-cortexa76"];
+    inherits = ["armv8.2-a", "ext-cortex-a76", "pipeline-neoverse-n1", "cost-gcc-cortexa76", "cost-arm-divide-5-12-20"];
 }
 cpu "ext-cortex-a76ae" { architecture = "aarch64"; features = ["ssbs"]; }
 cpu "cortex-a76ae" {
@@ -1293,12 +1358,12 @@ cpu "ext-cortex-a77" {
 }
 cpu "cortex-a77" {
     architecture = "aarch64";
-    inherits = ["armv8.2-a", "ext-cortex-a77", "pipeline-neoverse-n2", "cost-gcc-cortexa76"];
+    inherits = ["armv8.2-a", "ext-cortex-a77", "pipeline-neoverse-n2", "cost-gcc-cortexa76", "cost-arm-divide-5-12-20"];
 }
 cpu "ext-cortex-a78" { architecture = "aarch64"; features = ["profile"]; }
 cpu "cortex-a78" {
     architecture = "aarch64";
-    inherits = ["cortex-a77", "ext-cortex-a78", "cost-gcc-cortexa76"];
+    inherits = ["cortex-a77", "ext-cortex-a78", "cost-gcc-cortexa76", "cost-arm-divide-5-12-20"];
 }
 cpu "cortex-a78ae" { architecture = "aarch64"; inherits = ["cortex-a78", "cost-gcc-cortexa76"]; }
 cpu "ext-cortex-a78c" {
@@ -1307,7 +1372,7 @@ cpu "ext-cortex-a78c" {
 }
 cpu "cortex-a78c" {
     architecture = "aarch64";
-    inherits = ["cortex-a78", "ext-cortex-a78c", "cost-gcc-cortexa76"];
+    inherits = ["cortex-a78", "ext-cortex-a78c", "cost-gcc-cortexa76", "cost-arm-divide-5-12-20"];
 }
 cpu "ext-cortex-a710" {
     architecture = "aarch64";
@@ -1315,16 +1380,16 @@ cpu "ext-cortex-a710" {
 }
 cpu "cortex-a710" {
     architecture = "aarch64";
-    inherits = ["cortex-a77", "ext-cortex-a710", "cost-gcc-cortexa76"];
+    inherits = ["cortex-a77", "ext-cortex-a710", "cost-gcc-cortexa76", "cost-arm-divide-5-12-20"];
 }
-cpu "cortex-a715" { architecture = "aarch64"; inherits = ["cortex-a710", "cost-gcc-cortexa76"]; }
+cpu "cortex-a715" { architecture = "aarch64"; inherits = ["cortex-a710", "cost-gcc-cortexa76", "cost-arm-divide-5-12-20"]; }
 cpu "ext-cortex-a720" {
     architecture = "aarch64";
     features = ["armv9.2-a", "profile"];
 }
 cpu "cortex-a720" {
     architecture = "aarch64";
-    inherits = ["cortex-a710", "ext-cortex-a720", "cost-gcc-cortexa76"];
+    inherits = ["cortex-a710", "ext-cortex-a720", "cost-gcc-cortexa76", "cost-arm-divide-5-12-20"];
 }
 cpu "cortex-a720ae" { architecture = "aarch64"; inherits = ["cortex-a720", "cost-gcc-cortexa76"]; }
 cpu "ext-cortex-a725" {
@@ -1333,7 +1398,7 @@ cpu "ext-cortex-a725" {
 }
 cpu "cortex-a725" {
     architecture = "aarch64";
-    inherits = ["armv9.2-a", "ext-cortex-a725", "pipeline-neoverse-n3", "cost-gcc-cortexa76"];
+    inherits = ["armv9.2-a", "ext-cortex-a725", "pipeline-neoverse-n3", "cost-gcc-cortexa76", "cost-arm-divide-5-12-20"];
 }
 cpu "ext-c1-pro" {
     architecture = "aarch64";
@@ -1341,7 +1406,7 @@ cpu "ext-c1-pro" {
 }
 cpu "c1-pro" {
     architecture = "aarch64";
-    inherits = ["cortex-a725", "ext-c1-pro", "cost-gcc-cortexa76"];
+    inherits = ["cortex-a725", "ext-c1-pro", "cost-gcc-cortexa76", "cost-arm-divide-5-12-20"];
 }
 cpu "c2-pro" { architecture = "aarch64"; inherits = "c1-pro"; }
 
@@ -1355,7 +1420,7 @@ cpu "cortex-x1" {
     # Arm Cortex-X1 TRM 101433_0102_06_en, A6.1 (fixed L1 geometry).
     cache "l1i" { level = 1; kind = "instruction"; size = 65536; line = 64; ways = 4; replacement = "pseudo-lru"; }
     cache "l1d" { level = 1; kind = "data"; size = 65536; line = 64; ways = 4; replacement = "pseudo-lru"; }
-    inherits = ["armv8.2-a", "ext-cortex-x1", "pipeline-neoverse-v1", "cost-gcc-cortexa76"];
+    inherits = ["armv8.2-a", "ext-cortex-x1", "pipeline-neoverse-v1", "cost-gcc-cortexa76", "cost-arm-divide-5-12-20"];
 }
 cpu "ext-cortex-x1c" { architecture = "aarch64"; features = ["pauth"]; }
 cpu "cortex-x1c" {
@@ -1368,9 +1433,9 @@ cpu "ext-cortex-x2" {
 }
 cpu "cortex-x2" {
     architecture = "aarch64";
-    inherits = ["armv9-a", "ext-cortex-x2", "pipeline-neoverse-v2", "cost-gcc-cortexa76"];
+    inherits = ["armv9-a", "ext-cortex-x2", "pipeline-neoverse-v2", "cost-gcc-cortexa76", "cost-arm-divide-5-12-20"];
 }
-cpu "cortex-x3" { architecture = "aarch64"; inherits = ["cortex-x2", "cost-gcc-cortexa76"]; }
+cpu "cortex-x3" { architecture = "aarch64"; inherits = ["cortex-x2", "cost-gcc-cortexa76", "cost-arm-divide-5-12-20"]; }
 cpu "ext-cortex-x4" {
     architecture = "aarch64";
     features = ["sve2-bitperm", "memtag", "profile"];
@@ -1379,7 +1444,7 @@ cpu "cortex-x4" {
     architecture = "aarch64";
     inherits = ["armv9.2-a", "ext-cortex-x4", "pipeline-neoverse-v3", "cost-gcc-cortexa76"];
 }
-cpu "cortex-x925" { architecture = "aarch64"; inherits = ["cortex-x4", "cost-gcc-cortexa76"]; }
+cpu "cortex-x925" { architecture = "aarch64"; inherits = ["cortex-x4", "cost-gcc-cortexa76", "cost-arm-divide-5-12-20"]; }
 cpu "ext-gb10" {
     architecture = "aarch64";
     features = ["crypto", "sve2-aes", "sve2-sha3", "sve2-sm4"];
@@ -1411,6 +1476,11 @@ cpu "ext-cortex-a65" {
 cpu "cortex-a65" {
     architecture = "aarch64";
     inherits = ["armv8.2-a", "ext-cortex-a65", "pipeline-cortex-a53", "cost-gcc-cortexa57"];
+    # Arm Cortex-A65 Software Optimization Guide, table 3-8.
+    instruction "sdiv/w" { latency = 11; issue = 14; minimum_latency = 5; minimum_issue = 8; }
+    instruction "sdiv/x" { latency = 19; issue = 22; minimum_latency = 5; minimum_issue = 8; }
+    instruction "udiv/w" { latency = 10; issue = 13; minimum_latency = 5; minimum_issue = 8; }
+    instruction "udiv/x" { latency = 18; issue = 21; minimum_latency = 5; minimum_issue = 8; }
 }
 cpu "cortex-a65ae" { architecture = "aarch64"; inherits = ["cortex-a65", "cost-gcc-cortexa57"]; }
 cpu "neoverse-e1" { architecture = "aarch64"; inherits = ["cortex-a65", "cost-gcc-cortexa57"]; }
@@ -1418,7 +1488,7 @@ cpu "neoverse-e1" { architecture = "aarch64"; inherits = ["cortex-a65", "cost-gc
 # Arm Cortex-R82: Armv8-R.
 cpu "cortex-r82" {
     architecture = "aarch64";
-    inherits = ["armv8-r", "pipeline-cortex-a55", "cost-gcc-cortexa53"];
+    inherits = ["armv8-r", "pipeline-cortex-a55", "cost-gcc-cortexa53", "cost-arm-divide-3-12-20"];
 }
 cpu "cortex-r82ae" { architecture = "aarch64"; inherits = ["cortex-r82", "cost-gcc-cortexa53"]; }
 
@@ -1429,7 +1499,7 @@ cpu "ext-neoverse-n1" {
 }
 cpu "neoverse-n1" {
     architecture = "aarch64";
-    inherits = ["armv8.2-a", "ext-neoverse-n1", "pipeline-neoverse-n1", "cost-gcc-cortexa76"];
+    inherits = ["armv8.2-a", "ext-neoverse-n1", "pipeline-neoverse-n1", "cost-gcc-cortexa76", "cost-arm-divide-5-12-20"];
 }
 cpu "ares" { architecture = "aarch64"; inherits = ["neoverse-n1", "cost-gcc-cortexa76"]; }
 cpu "ext-neoverse-n2" {
@@ -1438,7 +1508,7 @@ cpu "ext-neoverse-n2" {
 }
 cpu "neoverse-n2" {
     architecture = "aarch64";
-    inherits = ["armv9-a", "ext-neoverse-n2", "pipeline-neoverse-n2", "cost-gcc-cortexa76"];
+    inherits = ["armv9-a", "ext-neoverse-n2", "pipeline-neoverse-n2", "cost-gcc-cortexa76", "cost-arm-divide-5-12-20"];
 }
 cpu "cobalt-100" { architecture = "aarch64"; inherits = ["neoverse-n2", "cost-gcc-cortexa76"]; }
 cpu "ext-neoverse-n3" {
@@ -1447,7 +1517,7 @@ cpu "ext-neoverse-n3" {
 }
 cpu "neoverse-n3" {
     architecture = "aarch64";
-    inherits = ["armv9.2-a", "ext-neoverse-n3", "pipeline-neoverse-n3", "cost-gcc-cortexa76"];
+    inherits = ["armv9.2-a", "ext-neoverse-n3", "pipeline-neoverse-n3", "cost-gcc-cortexa76", "cost-arm-divide-5-12-20"];
 }
 
 # Arm Neoverse V and NVIDIA Grace.
@@ -1467,7 +1537,7 @@ cpu "ext-neoverse-v2" {
 }
 cpu "neoverse-v2" {
     architecture = "aarch64";
-    inherits = ["armv9-a", "ext-neoverse-v2", "pipeline-neoverse-v2", "cost-gcc-cortexa76"];
+    inherits = ["armv9-a", "ext-neoverse-v2", "pipeline-neoverse-v2", "cost-gcc-cortexa76", "cost-arm-divide-5-12-20"];
 }
 cpu "demeter" { architecture = "aarch64"; inherits = ["neoverse-v2", "cost-gcc-cortexa76"]; }
 cpu "ext-grace" {
@@ -1485,7 +1555,7 @@ cpu "ext-neoverse-v3" {
 }
 cpu "neoverse-v3" {
     architecture = "aarch64";
-    inherits = ["armv9.2-a", "ext-neoverse-v3", "pipeline-neoverse-v3", "cost-gcc-cortexa76"];
+    inherits = ["armv9.2-a", "ext-neoverse-v3", "pipeline-neoverse-v3", "cost-gcc-cortexa76", "cost-arm-divide-5-12-20"];
 }
 cpu "ext-neoverse-v3ae" {
     architecture = "aarch64";
@@ -1791,11 +1861,11 @@ cpu "phecda" {
 # GCC's big.LITTLE pairs, tuned for their big core.
 cpu "cortex-a57.cortex-a53" {
     architecture = "aarch64";
-    inherits = ["cortex-a57", "cost-gcc-cortexa57"];
+    inherits = "cortex-a57";
 }
 cpu "cortex-a72.cortex-a53" {
     architecture = "aarch64";
-    inherits = ["cortex-a72", "cost-gcc-cortexa57"];
+    inherits = "cortex-a72";
 }
 cpu "cortex-a73.cortex-a35" {
     architecture = "aarch64";

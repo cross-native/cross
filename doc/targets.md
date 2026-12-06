@@ -1466,7 +1466,9 @@ needs their difference and the other edge can discard it. After allocation,
 `-fcprop-registers` can omit a copy between 64-bit registers known equal
 on a branch edge. A word arithmetic or bitwise instruction can read the
 original register directly when it overwrites the copy or is its last
-reader. Before register allocation, `-fcprop-registers` propagates copies
+reader. A word copy can also disappear when its low bits are already in
+place and a direct call reads only the word before clobbering the full
+register. Before register allocation, `-fcprop-registers` propagates copies
 and joins whose incoming values all name the same virtual register.
 `-fmachine-cse` and
 `-fmachine-load-cse` merge equal operations and loads of a block, such as
@@ -1474,7 +1476,19 @@ the division of a quotient and its remainder, `-fmachine-dce` removes values
 that nothing reads, and `-fmove-loop-invariants` moves constants out of
 loops while registers remain. For speed in a loop with a single back
 edge and no calls, constants on the straight path to that edge have
-priority for those registers. The vectorizers (`-ftree-loop-vectorize`,
+priority for those registers. A loop with direct private calls can also
+keep a multi-instruction integer constant in a spare volatile register
+that those calls leave intact under `-fipa-ra`.
+
+At speed goals, `-fdiv-by-constant` and `-fmachine-combine` can replace
+an unsigned divide of a value known to fit 32 bits with an `umulh` by
+an exact reciprocal. The selected tuning CPU supplies the divide's
+width-specific latency and occupancy. The estimate accounts for early
+termination when the dividend has known leading zeros. It charges for
+forming the reciprocal and holding it when a remainder still needs
+the divisor.
+
+The vectorizers (`-ftree-loop-vectorize`,
 `-ftree-slp-vectorize`, `-ftree-early-exit-vectorize`) form 128-bit vectors
 where the packed operations cost less than the scalar ones, but not where
 A64 computes them a lane at a time, as a multiplication of 64-bit lanes or

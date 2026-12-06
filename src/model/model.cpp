@@ -3766,14 +3766,22 @@ private:
                 return std::nullopt;
             }
             if (!known_properties(block.properties,
-                                  {"latency", "issue", "available"})) {
+                                  {"latency", "issue", "available",
+                                   "minimum_latency", "minimum_issue"})) {
+                return std::nullopt;
+            }
+            const auto latency = cost_property(block.properties, "latency", 0);
+            const auto issue = cost_property(block.properties, "issue", 1);
+            const auto minimum_latency = cost_property(block.properties, "minimum_latency", 0);
+            const auto minimum_issue = cost_property(block.properties, "minimum_issue", 1);
+            if ((minimum_latency && (!latency || *minimum_latency > *latency)) ||
+                (minimum_issue && (!issue || *minimum_issue > *issue))) {
+                fail(block.line, "an instruction cost minimum needs an equal or greater upper bound");
                 return std::nullopt;
             }
             result.instructions.push_back(
-                {block.name, block.line, {},
-                 cost_property(block.properties, "latency", 0),
-                 cost_property(block.properties, "issue", 1),
-                 bool_property(block.properties, "available")});
+                {block.name, block.line, {}, latency, issue,
+                 bool_property(block.properties, "available"), minimum_latency, minimum_issue});
         }
         if (!error_.empty()) return std::nullopt;
         return result;
@@ -3846,7 +3854,7 @@ InstructionCost block_cost(std::span<const InstructionCostEntry> costs,
     const auto& defaults = costs[block.instruction.value];
     return {block.latency.value_or(defaults.latency),
             block.issue.value_or(defaults.issue),
-            block.available.value_or(true)};
+            block.available.value_or(true), block.minimum_latency, block.minimum_issue};
 }
 
 std::string normalized(const std::filesystem::path& path) {
@@ -4681,7 +4689,7 @@ ResolvedCpu ModelRegistry::resolve_cpu(const TargetInfo& target, const CpuEntry&
     result.instructions.reserve(costs.size());
     for (const auto& instruction : costs) {
         result.instructions.push_back(
-            {instruction.latency, instruction.issue, true});
+            {instruction.latency, instruction.issue, true, {}, {}});
     }
     for (auto item = graph.rbegin(); item != graph.rend(); ++item) {
         for (const auto& block : item->first->instructions)
@@ -5051,13 +5059,14 @@ bool check_entries(const ModelRegistry& registry, Diagnostics& diagnostics,
         if (!problem) {
             const auto costs = registry.instruction_costs(target);
             problem = inheritance_conflict(graph, [&](const CpuEntry& entry) {
-                std::map<std::string, std::tuple<unsigned, unsigned, bool>>
-                    result;
+                std::map<std::string, std::tuple<unsigned, unsigned, bool,
+                                                 std::optional<unsigned>,
+                                                 std::optional<unsigned>>> result;
                 for (const auto& block : entry.instructions) {
                     const auto cost = block_cost(costs, block);
                     result.emplace("instruction '" + block.name + "'",
-                                   std::tuple{cost.latency, cost.issue,
-                                              cost.available});
+                                   std::tuple{cost.latency, cost.issue, cost.available,
+                                              cost.minimum_latency, cost.minimum_issue});
                 }
                 return result;
             });

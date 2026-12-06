@@ -8507,6 +8507,18 @@ if(BUILD_TESTING)
     set_tests_properties(cross_aarch64_codegen_loop_constant_priority PROPERTIES
         LABELS "check.compile;check.runtime;arch.aarch64;backend.native;feature.optimization;opt.O2"
         SKIP_REGULAR_EXPRESSION "skipping: qemu")
+    foreach(rule divide_reciprocal loop_constant_call word_call_copies)
+        set(name cross_aarch64_codegen_${rule})
+        add_test(NAME ${name}
+            COMMAND "${CMAKE_COMMAND}" -DCC=$<TARGET_FILE:cross_cc>
+                    -DAS=$<TARGET_FILE:cross_as> -DLD=$<TARGET_FILE:cross_ld>
+                    -DSOURCE=${aarch64_codegen}/${rule}.x
+                    -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/aarch64-codegen/${rule}
+                    -P "${aarch64_codegen}/${rule}.cmake")
+        set_tests_properties(${name} PROPERTIES
+            LABELS "check.compile;check.runtime;arch.aarch64;backend.native;feature.optimization;opt.O2;opt.Os;opt.Oz"
+            SKIP_REGULAR_EXPRESSION "skipping: qemu")
+    endforeach()
     add_test(NAME cross_aarch64_codegen_integer_conditions_forms
         COMMAND "${CMAKE_COMMAND}" -DCC=$<TARGET_FILE:cross_cc>
                 -DSOURCE=${aarch64_codegen}/integer_conditions.x

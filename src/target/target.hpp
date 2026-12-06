@@ -658,6 +658,8 @@ struct InstructionCost {
     unsigned latency{1};
     unsigned issue{1};
     bool available{true};
+    std::optional<unsigned> minimum_latency;
+    std::optional<unsigned> minimum_issue;
 };
 
 struct PatchValueMaterializerEntry {
@@ -1086,6 +1088,8 @@ struct InstructionModel {
     // The first entries of `TargetInfo::instruction_costs`, in the order of
     // the target's instruction enumeration.
     std::vector<SelectedInstruction> selected;
+    // Encoded forms that the backend prices separately from their mnemonic.
+    std::vector<std::string_view> costed_forms{};
 };
 
 // A machine instruction built-in name that no form gives, and why: an

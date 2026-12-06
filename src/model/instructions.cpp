@@ -2008,6 +2008,13 @@ bool complete_table(const TargetInfo& target, InstructionTable& table,
         if (entry.is_alias() || entry.compressed || entry.assembler_family() || costs.contains(cost_name(entry))) continue;
         add_cost(cost_name(entry));
     }
+    for (const auto name : model.costed_forms) {
+        if (costs.contains(name)) continue;
+        const InstructionCostId id{static_cast<std::uint16_t>(table.costs.size())};
+        table.costs.push_back({name, 0, 1});
+        costs.emplace(name, id);
+        table.cost_listing.push_back(id);
+    }
     if (table.costs.size() > std::numeric_limits<std::uint16_t>::max()) {
         return fail(entries.back().position(), "too many instructions");
     }

@@ -433,8 +433,11 @@ bool print_costs(const CompilerOptions& options, Diagnostics& diagnostics) {
     for (const auto instruction : listing) {
         const auto& cost = subtarget->instruction_cost(instruction);
         std::cout << target->instruction_costs[instruction.value].name
-                  << "  latency: " << cost.latency
-                  << "  issue: " << cost.issue
+                  << "  latency: ";
+        if (cost.minimum_latency) std::cout << *cost.minimum_latency << '-';
+        std::cout << cost.latency << "  issue: ";
+        if (cost.minimum_issue) std::cout << *cost.minimum_issue << '-';
+        std::cout << cost.issue
                   << "  available: " << (cost.available ? "yes" : "no")
                   << '\n';
     }

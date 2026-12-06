@@ -593,7 +593,10 @@ private:
         case Opcode::Sub: three("sub"); return;
         case Opcode::Mul: three("mul"); return;
         case Opcode::Smulh: three("smulh"); return;
-        case Opcode::Umulh: three("umulh"); return;
+        case Opcode::Umulh:
+            // A known-word quotient can keep a word-sized allocation.
+            line("umulh " + def(64) + ", " + operand(0, 64) + ", " + operand(1, 64));
+            return;
         case Opcode::Sdiv: three("sdiv"); return;
         case Opcode::Udiv: three("udiv"); return;
         case Opcode::And: three("and"); return;

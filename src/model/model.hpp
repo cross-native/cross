@@ -174,6 +174,8 @@ struct CpuInstructionEntry {
     std::optional<unsigned> latency;
     std::optional<unsigned> issue;
     std::optional<bool> available;
+    std::optional<unsigned> minimum_latency;
+    std::optional<unsigned> minimum_issue;
 };
 
 // An operand of an `instruction` entry: a named operand of a target

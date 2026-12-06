@@ -5,8 +5,9 @@
 # address, which the loop's calls would clobber in a caller-saved register,
 # comes back from its frame home where the loop reads it, not after each
 # call; for size (Os), its saves and restores around the calls replace the
-# reloads at the tail's many uses. Cross as and llvm-mc encode the results
-# alike.
+# reloads at the tail's many uses. A constant can move out of the loop at
+# either goal when the private calls leave a volatile register free.
+# Cross as and llvm-mc encode the results alike.
 
 cmake_minimum_required(VERSION 3.20)
 
@@ -35,11 +36,7 @@ foreach(level O2 O3 Os)
         message(FATAL_ERROR "${level}: cc failed\n${out}${err}")
     endif()
     file(READ "${OUTPUT}/${level}.s" text)
-    if(level STREQUAL "Os")
-        check_hash("${text}" FALSE "${level}")
-    else()
-        check_hash("${text}" TRUE "${level}")
-    endif()
+    check_hash("${text}" TRUE "${level}")
     string(REGEX MATCH "\n[_a-z0-9]*_run:\n" label "${text}")
     string(FIND "${text}" "${label}" begin)
     string(SUBSTRING "${text}" ${begin} -1 text)
