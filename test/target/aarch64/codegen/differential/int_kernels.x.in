@@ -725,3 +725,29 @@ global u32 k_wide_calls(in u32 a, in u32 b, in u32 c) {
     i128 late = wide_late(w1, w1 * 3u64, b, c, w1 << 7, b ^ c, 42u64, -(i128)m, (i128)x);
     return (u32)m ^ (u32)(m >> 96) ^ (u32)late ^ (u32)((u128)late >> 64);
 }
+
+// Members at odd offsets, which the default -mno-strict-align loads and
+// stores with single unaligned scalar and vector accesses.
+typedef u32 unaligned_u32x4 [[vector_size(16)]];
+
+struct unaligned_cell [[packed]] {
+    u8 tag;
+    u64 wide;
+    unaligned_u32x4 lanes;
+    u32 word;
+};
+
+static struct unaligned_cell g_unaligned [[aligned(16)]];
+
+[[abi("@ABI@"), noinline]]
+global u32 k_unaligned(in u32 a, in u32 b, in u32 c) {
+    u64 wb = b;
+    g_unaligned.tag = a;
+    g_unaligned.wide = (wb << 32) | c;
+    g_unaligned.lanes = (unaligned_u32x4)a;
+    g_unaligned.lanes[3] = b ^ c;
+    g_unaligned.word = a + c;
+    unaligned_u32x4 sum = g_unaligned.lanes + (unaligned_u32x4)c;
+    return g_unaligned.tag ^ (u32)(g_unaligned.wide >> 16) ^ sum[0] ^ sum[3] ^
+           g_unaligned.word;
+}

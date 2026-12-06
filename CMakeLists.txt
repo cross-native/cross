@@ -8205,7 +8205,7 @@ if(BUILD_TESTING)
                         -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/aarch64-codegen/differential-${differential_abi}-${differential_level}/int
                         -P "${aarch64_codegen}/differential/differential.cmake")
             set_tests_properties(cross_aarch64_codegen_differential_${differential_abi}_${differential_level} PROPERTIES
-                LABELS "check.runtime;arch.aarch64;arch.x86_64;backend.native;feature.codegen;feature.abi;endian.little;opt.${differential_level}")
+                LABELS "check.runtime;arch.aarch64;arch.x86_64;backend.native;feature.codegen;feature.abi;feature.alignment;endian.little;opt.${differential_level}")
         endforeach()
     endforeach()
     add_test(NAME cross_aarch64_codegen_differential_pic
@@ -8224,7 +8224,7 @@ if(BUILD_TESTING)
                 -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/aarch64-codegen/differential-pic/int
                 -P "${aarch64_codegen}/differential/differential.cmake")
     set_tests_properties(cross_aarch64_codegen_differential_pic PROPERTIES
-        LABELS "check.runtime;arch.aarch64;arch.x86_64;backend.native;feature.codegen;feature.pic;endian.little;opt.O2")
+        LABELS "check.runtime;arch.aarch64;arch.x86_64;backend.native;feature.codegen;feature.pic;feature.alignment;endian.little;opt.O2")
     add_test(NAME cross_aarch64_codegen_forms
         COMMAND "${CMAKE_COMMAND}"
                 -DCC=$<TARGET_FILE:cross_cc>
