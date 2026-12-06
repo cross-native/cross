@@ -38,7 +38,7 @@ for fixture in (tests / "backend/native/scratch_colors.x",
         elif folded:
             body = assembly.split("\nupdate_rows:\n", 1)[1].split("\n.size update_rows,", 1)[0]
             assert re.search(r"^\taddl\s+%\w+, %\w+\n\tjns\s", body, re.M), body
-        if "-march=x86-64-v3" in flags and "bmi2" not in Path("/proc/cpuinfo").read_text().split():
+        if "-march=x86-64-v3" in flags and not {"avx2", "bmi2", "fma"} <= set(Path("/proc/cpuinfo").read_text().split()):
             continue
         obj, exe = directory / "fixture.o", directory / "fixture"
         subprocess.run([*args, *flags, *mode, "-c", source, "-o", obj], check=True)

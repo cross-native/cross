@@ -35,7 +35,7 @@ for flags in ([], ["-fno-compare-branch-fusion"], [f"--model={model}", "-mtune=s
 
 obj, exe = directory / "bits.o", directory / "bits"
 subprocess.run([*args, "-c", source, "-o", obj], check=True)
-if arch == "x86-64-v3" and "bmi2" not in Path("/proc/cpuinfo").read_text().split():
+if arch == "x86-64-v3" and not {"avx2", "bmi2", "fma"} <= set(Path("/proc/cpuinfo").read_text().split()):
     sys.exit(77)
 runner = source.parents[2] / "support/native_entry.cpp"
 subprocess.run([cxx, "-DCROSS_ENTRY=check_bits", runner, obj, "-o", exe], check=True)
