@@ -25013,12 +25013,15 @@ bool reduce_affine_address_inductions(
                             element_size, *offset * static_cast<std::int64_t>(element_size))) {
                         const auto& extension = function.values[index->value];
                         const auto definition = definition_blocks[index->value];
+                        // When the latch tests the updated counter, even the
+                        // last visit to the header uses the proven body range.
                         if (extension.kind == ValueKind::Cast &&
                             extension.cast == CastOperation::ZeroExtend &&
                             unsigned_integer_type(hir_module, index_type) &&
                             exact_affine(*affine,
                                 function.values[extension.operands.front().value].type) &&
-                            definition && *definition != loop.header &&
+                            definition && (*definition != loop.header ||
+                                (tests_update && options.optimize_for == OptimizationGoal::Speed)) &&
                             loop.blocks.contains(definition->value)) {
                             index_offsets.push_back({*index, *definition, *offset});
                         }
