@@ -25390,22 +25390,40 @@ private:
             const auto& right = function.stack_slots[b->slot.value];
             return left.spill_for && right.spill_for && left.frame_offset && left.frame_offset == right.frame_offset;
         };
+        const auto overwritten = [&](std::span<const machine::Instruction> tail, machine::Register scratch) {
+            const auto aliases = [&](machine::Register r) { return same_storage(function, r, scratch); };
+            for (const auto& op : tail) {
+                if (op.patch || op.kind != machine::InstructionKind::Target ||
+                    std::ranges::any_of(op.uses, aliases)) return false;
+                // A dword write clears the upper half of a GPR. A narrower
+                // write, implicit expansion or branch ends the local proof.
+                if ((op.opcode == Opcode::SpillRestore || op.opcode == Opcode::SimdMovl ||
+                     op.opcode == Opcode::SimdMovq) && !op.defs.empty() &&
+                    op.defs.front().kind == machine::RegisterKind::Physical &&
+                    aliases(op.defs.front()) && op.defs.front().mode.bits >= 32)
+                    return true;
+                if ((!(explicit_simd_form(op.opcode) && integer_result_flags(op.opcode)) && !integer_move_form(op.opcode) &&
+                     op.opcode != Opcode::SpillRestore && op.opcode != Opcode::SpillSave) ||
+                    std::ranges::any_of(op.defs, aliases) || std::ranges::any_of(op.clobbers, aliases) ||
+                    !op.register_reservations.empty()) return false;
+            }
+            return false;
+        };
         std::vector<bool> removed(code.size());
         const auto flags = machine::Register::physical_register(flags_storage, machine::i64);
         for (std::size_t i = 0; i + 3 < code.size(); ++i) {
             auto& load = code[i];
             auto& alu = code[i + 1];
             const auto& save = code[i + 2];
-            const auto& next = code[i + 3];
             if (load.opcode != Opcode::SpillRestore || save.opcode != Opcode::SpillSave ||
-                next.opcode != Opcode::SpillRestore || load.uses.size() != 1 || save.defs.size() != 1 ||
+                load.uses.size() != 1 || save.defs.size() != 1 ||
                 alu.operands.size() != 2 || alu.uses.empty() || alu.defs.size() != 2 || alu.defs[1] != flags ||
                 alu.patch || alu.has_side_effects) continue;
             const auto reg = load.defs.front();
             const auto bits = reg.mode.bits;
             if ((bits != 32 && bits != 64) || alu.defs.front() != reg || save.uses.front() != reg ||
-                alu.operands[1] != register_operand(reg) || next.defs.front().id != reg.id ||
-                next.defs.front().kind != reg.kind || next.defs.front().mode.bits < 32) continue;
+                alu.operands[1] != register_operand(reg) ||
+                !overwritten(std::span(code).subspan(i + 3), reg)) continue;
             const auto op = alu.opcode;
             if (op != Opcode::SimdAddl && op != Opcode::SimdAddq &&
                 op != Opcode::SimdXorl && op != Opcode::SimdXorq &&
@@ -25432,8 +25450,7 @@ private:
                     removed[i] = true;
                 }
             } else continue;
-            // The next reload kills the entire work register, including the
-            // high half after a dword operation. Only the flags and home survive.
+            // Only the flags and home survive the update.
             alu.operands = {input, home};
             alu.uses = {previous};
             if (const auto* rhs = std::get_if<machine::RegisterOperand>(&input)) alu.uses.push_back(rhs->value);

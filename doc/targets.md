@@ -258,8 +258,8 @@ variable-indexed bit of a 32- or 64-bit register when the target's
 With `-ffold-memory-operands`, a branch can compare a spilled condition
 with zero in its stack slot. Speed builds can also compare a scalar
 directly with a spill slot, test a mask in the slot, and update a spill
-slot with integer arithmetic when the next reload overwrites the scratch
-register. A comparison
+slot with integer arithmetic when a later reload or move in the same
+block overwrites the whole scratch register before its next read. A comparison
 against memory can read the low byte of its input in DL when the input
 already occupies RDX. With `-fpeephole2`, a speed build can reuse a 32- or 64-bit
 spill reload across operations that preserve its register and private

@@ -31,6 +31,10 @@ for fixture in (tests / "backend/native/scratch_colors.x",
             body = assembly.split("\ncrowded:\n", 1)[1].split("\n.size crowded,", 1)[0]
             update = re.search(r"^\t(?:add|xor|and|or)[lq]\s+(?:%\w+|\$-?\d+), " + home, body, re.M)
             assert bool(update) == folded, body
+            ops = "\n".join(line for line in body.splitlines() if re.match(r"^\t[a-z]", line))
+            # The old scratch is killed after a load and an XOR in RCX.
+            later_kill = r"^\taddq\s+%rdx, " + home + r"\n\tmovq\s+" + home + r", %rcx\n\txorq\s+"
+            assert bool(re.search(later_kill, ops, re.M)) == folded, body
         elif fixture.stem == "pressure_folds":
             for name, pattern in (("smaller", r"cmpq\s+" + home + r", %"),
                                   ("equal", r"cmpq\s+\$1712, " + home),
