@@ -2189,6 +2189,29 @@ if(BUILD_TESTING)
                 -P "${CMAKE_SOURCE_DIR}/test/target/mips/optimization/codegen.cmake")
     set_tests_properties(cross_mips_optimization_codegen PROPERTIES
         LABELS "check.compile;arch.mips;backend.native;feature.optimization")
+    add_test(NAME cross_mips_guarded_slot_load_codegen
+        COMMAND "${CMAKE_COMMAND}" -DCC=$<TARGET_FILE:cross_cc>
+            -DSOURCE=${CMAKE_SOURCE_DIR}/test/target/mips/guarded_slot_load.x
+            -P "${CMAKE_SOURCE_DIR}/test/target/mips/guarded_slot_load.cmake")
+    set_tests_properties(cross_mips_guarded_slot_load_codegen PROPERTIES
+        LABELS "check.codegen;arch.mips;backend.native;feature.delay_slots;feature.memory;profile.o32;isa.vr4300;opt.O2")
+    foreach(slot_mode ordinary likely)
+        set(slot_flags -O2 -mprofile=vr4300-o32)
+        if(slot_mode STREQUAL "ordinary")
+            list(APPEND slot_flags -mno-branch-likely)
+        endif()
+        set(name cross_mips_guarded_slot_load_${slot_mode})
+        add_test(NAME ${name}
+            COMMAND "${CMAKE_COMMAND}" -DCC=$<TARGET_FILE:cross_cc>
+                -DSOURCE=${CMAKE_SOURCE_DIR}/test/target/mips/guarded_slot_load.x
+                -DSTARTUP=${CMAKE_SOURCE_DIR}/test/support/mips_entry_start.s
+                -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/${name} -DMIPS_CPUS=vr4300
+                -DEXPECTED=P "-DCC_FLAGS=${slot_flags}"
+                -P "${CMAKE_SOURCE_DIR}/test/language/semantics/mips.cmake")
+        set_tests_properties(${name} PROPERTIES
+            LABELS "check.runtime;arch.mips;backend.native;feature.delay_slots;feature.memory;profile.o32;isa.vr4300;endian.big;endian.little;opt.O2"
+            SKIP_REGULAR_EXPRESSION "skipping MIPS")
+    endforeach()
     set(merge_copy_source ${CMAKE_SOURCE_DIR}/test/target/mips/merge_copy_step.x)
     foreach(copy_endian big little)
         set(copy_target mips-unknown-elf)

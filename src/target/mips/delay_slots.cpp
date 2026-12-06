@@ -1739,8 +1739,14 @@ bool FunctionPlanner::nonfaulting_load(const machine::Instruction& load) const {
                !load.uses.empty()) {
         if (const auto* low = std::get_if<machine::SymbolOperand>(
                 &load.operands.back())) {
-            // The base is the `%hi` part of the same symbol and addend.
+            // The base of a %lo access can include a runtime index.
+            // Check the effective address of the original memory access.
+            if (!load.memory || !low->object) return false;
+            const auto& effective = load.memory->address;
+            if (effective.base != mir::MemoryAddress::Base::Object ||
+                effective.id != low->object->value || effective.index) return false;
             address = *low;
+            address->addend = effective.offset;
         } else if (const auto found =
                        load.uses.front().kind ==
                                machine::RegisterKind::Virtual
