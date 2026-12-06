@@ -53,14 +53,18 @@ def main():
     cases = ["middle/load_pre.x", "middle/load_pre_edges.x", "middle/load_pre_room.x",
              "middle/span_limit.x", "middle/guarded_read.x", "middle/unroll_pressure.x",
              "backend/native/debug_info_inline_values.x"]
-    cases.append({
-        "mips": "backend/native/shrink_wrap/mips.x",
-        "aarch64": "target/aarch64/codegen/tail_frames.x",
-        "x86_64": "middle/wide_division_policy.x",
+    cases.extend({
+        "mips": ["backend/native/shrink_wrap/mips.x"],
+        "aarch64": ["target/aarch64/codegen/tail_frames.x"],
+        "x86_64": ["middle/wide_division_policy.x", "backend/native/debug_info.x",
+                   "backend/native/debug_info_copies.x", "backend/machine/loop_constants.x"],
     }[args.arch])
+    variants = [(name, flags) for name in cases]
+    if args.arch == "x86_64":
+        variants.append(("target/x86_64/indexed_arithmetic.x", [*flags, "-march=x86-64-v3"]))
     args.directory.mkdir(exist_ok=True, parents=True)
     with tempfile.TemporaryDirectory(dir=args.directory) as directory:
-        for name in cases:
+        for name, target_flags in variants:
             for opt in ("O1", "O2", "O3", "Os"):
                 result = []
                 for mode in ("plain", "debug"):
@@ -68,7 +72,7 @@ def main():
                     stack = assembly.with_suffix(".su")
                     stack.unlink(missing_ok=True)
                     debug_flags = ["-g"] if mode == "debug" else []
-                    subprocess.run([args.cc, "-S", *flags, "-" + opt, *debug_flags,
+                    subprocess.run([args.cc, "-S", *target_flags, "-" + opt, *debug_flags,
                                     "-ffp-contract=off", "-fstack-usage", tests / name,
                                     "-o", assembly], check=True)
                     result.append((code_lines(assembly.read_bytes()), stack.read_bytes().splitlines(True)))

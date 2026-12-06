@@ -13139,11 +13139,8 @@ private:
 
     void combine_machine_immediates() {
         if (!options_.machine_combine) return;
-        std::vector<bool> debug_read(current_.virtual_registers.size());
-        for (const auto& state : current_.debug_states)
-            for (const auto& binding : state)
-                if (binding.value && binding.value->kind == machine::RegisterKind::Virtual)
-                    debug_read[binding.value->id] = true;
+        // Count executable uses. The location tracker checks which virtual
+        // values survive the folds and which registers actually hold them.
         if (options_.combine_addresses && options_.optimize_for == OptimizationGoal::Speed) {
             // A scaled summand carried into a block occupies a register for
             // its whole live range. Absorb single-use doublings into the SIB.
@@ -13174,7 +13171,7 @@ private:
                         auto index = op.uses[i];
                         if (index.kind != machine::RegisterKind::Virtual || reads[index.id] != 1) continue;
                         unsigned scale = 1;
-                        while (scale < 8 && doubled[index.id] && !debug_read[index.id] &&
+                        while (scale < 8 && doubled[index.id] &&
                                (scale == 1 || reads[index.id] == 2)) {
                             const auto& twice = *doubled[index.id];
                             // Folding an outer addition into an inner SIB can
@@ -13234,7 +13231,7 @@ private:
                         for (unsigned i = 0; i < 2; ++i) {
                             const auto reg = instruction.uses[i];
                             if (reg.kind != machine::RegisterKind::Virtual ||
-                                uses[reg.id] != 1 || debug_read[reg.id]) continue;
+                                uses[reg.id] != 1) continue;
                             const auto found = definitions.find(reg.id);
                             if (found == definitions.end() || removed.contains(found->second)) continue;
                             // Keep the independent offset when delaying it
@@ -13467,10 +13464,6 @@ private:
                     branch.uses[0].kind == machine::RegisterKind::Virtual && uses[branch.uses[0].id] == 1)
                     branches.emplace(branch.uses[0].id, &block);
             }
-            for (const auto& state : current_.debug_states)
-                for (const auto& binding : state)
-                    if (binding.value && binding.value->kind == machine::RegisterKind::Virtual)
-                        branches.erase(binding.value->id);
             std::optional<native::MachineLiveness> live;
             std::unordered_set<std::uint32_t> folded;
             for (auto& block : current_.blocks) {
@@ -15608,10 +15601,6 @@ private:
                 }
             }
         }
-        for (const auto& state : current_.debug_states)
-            for (const auto& binding : state)
-                if (binding.value && binding.value->kind == machine::RegisterKind::Virtual)
-                    ++uses[binding.value->id];
         for (auto& block : current_.blocks) {
             std::unordered_map<std::uint32_t, std::size_t> definitions;
             for (std::size_t index = 0;
@@ -17373,9 +17362,6 @@ private:
         // Widening multiply reads its original operands. An extension that
         // has no other reader needs neither a low-word copy nor a high word.
         std::vector<bool> read(count);
-        for (const auto& state : current_.debug_states)
-            for (const auto& binding : state)
-                if (binding.value && is_wide(*binding.value)) read[binding.value->id] = true;
         machine::for_each_instruction(current_, [&](const machine::Instruction& op) {
             for (const auto reg : op.uses) if (is_wide(reg)) read[reg.id] = true;
             for (const auto& operand : op.operands)
@@ -21869,13 +21855,18 @@ private:
                         !code.empty() && code.back().opcode == Opcode::Constant &&
                         target.kind == machine::RegisterKind::Virtual && reads[target.id] == 1 &&
                         code.back().defs.size() == 1 && code.back().defs.front() == target &&
-                        !code.back().patch && !operation.patch && !code.back().has_side_effects &&
-                        !std::ranges::any_of(current_.debug_states, [&](const auto& state) {
-                            return std::ranges::any_of(state, [&](const auto& binding) { return binding.value == target; });
-                        })) {
+                        !code.back().patch && !operation.patch && !code.back().has_side_effects) {
                         auto immediate = std::get<machine::ImmediateOperand>(code.back().operands.front());
                         const auto bits = target.mode.bits;
                         if (bits != 64 || std::in_range<std::int32_t>(static_cast<std::int64_t>(immediate.value))) {
+                            for (auto& state : current_.debug_states) {
+                                for (auto& binding : state) {
+                                    if (binding.value == target) {
+                                        binding.value.reset();
+                                        binding.constant = immediate;
+                                    }
+                                }
+                            }
                             immediate.is_signed = bits == 64;
                             const auto at = indexed ? 2U : 1U;
                             operation.uses.pop_back();
@@ -24914,17 +24905,10 @@ private:
             // A narrowing copy feeding a dword add is also redundant. The
             // resulting dword may have any number of independent readers.
             auto narrowed = find_contractions(function, Opcode::AddImm, Opcode::Trunc, eligible, 1);
-            std::unordered_set<std::uint32_t> observed;
-            if (!offsets.empty() || !narrowed.empty()) {
-                for (const auto& state : function.debug_states)
-                    for (const auto& binding : state)
-                        if (binding.value && binding.value->kind == machine::RegisterKind::Virtual)
-                            observed.insert(binding.value->id);
-            }
             // An ADD fused into its producer's LEA leaves no register
             // holding that ADD's input.
             const auto ineligible = [&](const auto& match) {
-                return match.second + 1 != match.first || observed.contains(match.second->defs.front().id) ||
+                return match.second + 1 != match.first ||
                        fused_integer_add_outputs_.contains(match.second);
             };
             std::erase_if(offsets, ineligible);
@@ -24966,6 +24950,7 @@ private:
                     selection.fused_address_add(*fused->second);
                 } else if (const auto offset = offsets.find(&operation); offset != offsets.end()) {
                     const auto& producer = *offset->second;
+                    elided[producer.defs.front().id] = true;
                     const auto& add = operation.opcode == Opcode::AddImm ? operation : producer;
                     selection.wrapped_dword_offset(producer.uses.front(), add);
                     debug_result(function, operation, std::span(code).subspan(first));
