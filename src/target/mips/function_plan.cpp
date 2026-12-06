@@ -502,6 +502,7 @@ bool FunctionPlanner::lower_function_plan(machine::Function& function, const Bou
     plan_.next_label = layout.resume_labels;
     select_transfer_templates(function, layout);
     exchange_branch_slots(function, layout);
+    fold_likely_slot_constants(function, layout);
     select_local_labels(function, layout);
     select_data_words(function, layout);
     build_issued_stream(function, layout);

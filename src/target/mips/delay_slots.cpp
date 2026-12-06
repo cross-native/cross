@@ -3149,6 +3149,81 @@ void FunctionPlanner::plan_block_slots(machine::Function& function,
     }
 }
 
+// An annulled copy from a single-entry bridge can build the literal itself.
+// Drop the earlier word only if the copy is the sole read of its definition.
+void FunctionPlanner::fold_likely_slot_constants(machine::Function& function,
+                                                  BlockTransfers& layout) const {
+    if (!options_.delayed_branch || !selects_branch_likely()) return;
+    using Kind = machine::InstructionKind;
+    std::vector<unsigned> reads(function.virtual_register_classes.size());
+    std::vector<unsigned> definitions(reads.size());
+    const auto count = [](const auto& registers, auto& counts) {
+        for (const auto reg : registers)
+            if (reg.kind == machine::RegisterKind::Virtual) ++counts[reg.id];
+    };
+    for (const auto& block : function.blocks) {
+        for (const auto& op : block.instructions) {
+            count(op.uses, reads);
+            count(op.defs, definitions);
+            // Successor slots duplicate their originals in this view. Count
+            // slots from other sources as well, conservatively.
+            if (op.delay_slot && (&op != &block.instructions.back() ||
+                layout.block(block.id).branch_slot != BranchSlot::Successor)) {
+                count(op.delay_slot->uses, reads);
+                count(op.delay_slot->defs, definitions);
+            }
+        }
+    }
+    for (const auto id : layout.emitted_blocks) {
+        auto& plan = layout.blocks[id.value];
+        if (!plan.primary || !plan.primary->likely || !plan.primary->successor_slot ||
+            plan.branch_slot != BranchSlot::Successor || !plan.taken_edge) continue;
+        const auto* edge = layout.edge(id, *plan.taken_edge);
+        if (!edge || !edge->forward || !edge->elide_original ||
+            function.blocks[edge->successor.value].predecessors.size() != 1) continue;
+        auto& code = function.blocks[id.value].instructions;
+        auto& exit = code.back();
+        if (!exit.delay_slot || plan.condition_branch) continue;
+        const auto& copy = *exit.delay_slot;
+        if ((copy.kind != Kind::Copy && copy.opcode != Opcode::MoveGpr) ||
+            copy.uses.size() != 1 || copy.defs.size() != 1) continue;
+        const auto source = copy.uses.front();
+        const auto destination = copy.defs.front();
+        if (source.kind != machine::RegisterKind::Virtual || reads[source.id] != 1 ||
+            definitions[source.id] != 1 || source.mode != destination.mode ||
+            !assigned_gpr(function, source) || !assigned_gpr(function, destination)) continue;
+        const auto color = register_units(subtarget_, function, source);
+        const auto touches_color = [&](const auto& regs) {
+            return (register_units(subtarget_, function, regs) & color).any();
+        };
+        if (touches_color(exit.uses) || touches_color(plan.primary->word.uses) ||
+            std::ranges::any_of(plan.before_exit, [&](const auto& op) {
+                return touches_color(op.uses) || touches_color(op.defs) || touches_color(op.clobbers);
+            })) continue;
+        for (std::size_t index = code.size() - 1; index-- != 0;) {
+            const auto& op = code[index];
+            // An incoming slot can already contain the literal. Its resume
+            // label is emitted at the original instruction's position.
+            if ((plan.resume && plan.resume->instruction == index) ||
+                plan.moved.contains(index) || op.delay_slot || op.kind == Kind::Call ||
+                touches_color(op.uses) || touches_color(op.clobbers)) break;
+            if (!touches_color(op.defs)) continue;
+            if (op.opcode == Opcode::Constant && op.defs.size() == 1 &&
+                op.defs.front() == source && !op.frame_effect &&
+                single_delay_slot_instruction(function, op)) {
+                auto literal = copy;
+                literal.kind = Kind::Target;
+                literal.opcode = Opcode::Constant;
+                literal.uses.clear();
+                literal.operands = op.operands;
+                exit.delay_slot = std::make_shared<const machine::Instruction>(std::move(literal));
+                plan.moved.emplace(index, InstructionPosition{id, code.size() - 1});
+            }
+            break;
+        }
+    }
+}
+
 // A branch around a straight-line arm executes the join on either edge.
 // Advancing its occupied slot pays for a load-use gap only if a join word
 // can replace it without taking a word from another transfer.

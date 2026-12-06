@@ -170,6 +170,9 @@ foreach(target x86 mips aarch64)
     foreach(mode O2 O3)
         compile(${target}-padded-${mode} -${mode} ${${target}})
         expect_count(${target}-padded-${mode} "${${target}_divide}" 10)
+        if(target STREQUAL "mips")
+            expect(${target}-padded-${mode} "\tbeql\t[^\n]*\n\tli\t[^\n]*,[2468]\n" TRUE)
+        endif()
     endforeach()
     foreach(mode "O3;-fno-peel-loops" "O2;-fpeel-limit=59")
         string(REPLACE ";" "" label "${target}-padded-${mode}")
@@ -177,6 +180,11 @@ foreach(target x86 mips aarch64)
         expect_count(${label} "${${target}_divide}" 1)
     endforeach()
 endforeach()
+
+compile(mipsel-padded-O2 -O2 -target mipsel-unknown-elf -march=vr4300 -mabi=o32)
+expect(mipsel-padded-O2 "\tbeql\t[^\n]*\n\tli\t[^\n]*,[2468]\n" TRUE)
+compile(mips-padded-no-delay -O2 -fno-delayed-branch ${mips})
+expect(mips-padded-no-delay "\tbeql\t" FALSE)
 
 # Price the three executable cases at their exact boundaries. Only the
 # disjoint store permits both repeating loads to be shared. Narrowing and

@@ -1220,6 +1220,7 @@ private:
     ExitSlot plan_exit_slot(const machine::Function& function, const BlockPlan& block,
                                 const machine::Instruction& transfer);
     bool fill_common_branch_slots(machine::Function& function, const SlotPlanning& slots);
+    void fold_likely_slot_constants(machine::Function& function, BlockTransfers& layout) const;
     void exchange_branch_slots(machine::Function& function, BlockTransfers& layout) const;
     bool fill_branch_load_gaps(machine::Function& function, const SlotPlanning& slots);
     bool fill_prologue_slot(machine::Function& function, const BlockTransfers& layout) const;
