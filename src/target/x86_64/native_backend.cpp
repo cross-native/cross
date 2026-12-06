@@ -13492,6 +13492,121 @@ private:
         if (options_.machine_combine) combine_division_results(false);
     }
 
+    void split_loop_guards(std::span<const unsigned> users) {
+        if (!options_.reorder_blocks || !options_.machine_combine || !options_.machine_dce ||
+            options_.optimize_for != OptimizationGoal::Speed) return;
+
+        const auto issue = [&](std::string_view mnemonic) {
+            const auto id = find_instruction_cost(subtarget_.target(), mnemonic);
+            return id ? subtarget_.instruction_cost(*id).issue : 1U;
+        };
+        // Both compares are still available. Pay for another Jcc and allow
+        // one explicit transfer if placement cannot make both tests adjacent.
+        const auto extra = issue("jae") + issue("jmp");
+        const auto removed = 2 * issue("setb") + issue("andl") + issue("testb");
+        if (extra >= removed) return;
+
+        std::vector<unsigned> depths;
+        EdgeCounts odds;
+        const auto count = current_.blocks.size();
+        for (std::size_t index = 0; index < count; ++index) {
+            auto& owner = current_.blocks[index];
+            if (owner.instructions.size() < 4 || owner.successors.size() != 2 ||
+                owner.successors[0] == owner.successors[1] || owner.count) continue;
+            auto& branch = owner.instructions.back();
+            if (branch.kind != machine::InstructionKind::ConditionalBranch ||
+                branch.condition_predicate != Opcode::None ||
+                branch.operands.size() != 3 || branch.uses.size() != 1) continue;
+
+            const auto definition = [&](machine::Register value) -> const machine::Instruction* {
+                if (value.kind != machine::RegisterKind::Virtual || users[value.id] != 1)
+                    return nullptr;
+                const auto it = std::ranges::find_if(owner.instructions, [&](const auto& op) {
+                    return op.defs.size() == 1 && op.defs.front() == value;
+                });
+                return it == owner.instructions.end() ? nullptr : &*it;
+            };
+            const auto* combined = definition(branch.uses.front());
+            if (!combined || combined->opcode != Opcode::And || combined->uses.size() != 2 ||
+                !speculatable_guard_instruction(*combined)) continue;
+
+            // Only unsigned bounds with ordinary, ordered integer operands
+            // can become these two direct tests.
+            const auto comparison = [&](machine::Register value) -> const machine::Instruction* {
+                const auto* op = definition(value);
+                if (!op || binary_base_opcode(op->opcode) != Opcode::CmpUlt ||
+                    !speculatable_guard_instruction(*op) ||
+                    op->uses.empty() || op->uses.front().mode.bits > 64 ||
+                    op->operands.size() != 2 ||
+                    !std::ranges::all_of(op->uses, [](auto reg) {
+                        return reg.kind == machine::RegisterKind::Virtual;
+                    })) return nullptr;
+                return op;
+            };
+            const auto* first = comparison(combined->uses.front());
+            const auto* second = comparison(combined->uses.back());
+            if (!first || !second) continue;
+
+            const auto stay = owner.successors[0];
+            const auto leave = owner.successors[1];
+            if (depths.empty()) {
+                depths = native::loop_depths(current_);
+                odds = native::estimated_edge_probabilities(current_);
+            }
+            // A strongly biased loop guard keeps the additional branch
+            // predictable. Its exit has no separate edge-copy program.
+            const auto exit_odds = native::edge_probability(odds, owner.id.value, leave.value);
+            if (depths[stay.value] < depths[index] || depths[leave.value] >= depths[index] ||
+                exit_odds > branch_certain / 4 ||
+                std::ranges::any_of(current_.blocks[leave.value].instructions, phi_instruction)) continue;
+
+            const machine::BlockId second_id{static_cast<std::uint32_t>(current_.blocks.size())};
+            const auto fuse = [](machine::Instruction& dest, const machine::Instruction& cmp,
+                                 machine::BlockId truth, machine::BlockId falsity) {
+                dest.condition_predicate = cmp.opcode;
+                dest.uses = cmp.uses;
+                dest.operands = {cmp.operands[0], machine::BlockOperand{truth},
+                                 machine::BlockOperand{falsity}, cmp.operands[1]};
+            };
+            machine::Block continuation;
+            continuation.id = second_id;
+            continuation.location = branch.location;
+            continuation.label = "guard.continue";
+            continuation.reachable = owner.reachable;
+            continuation.predecessors = {owner.id};
+            continuation.successors = {stay, leave};
+            continuation.instructions = {branch};
+            fuse(continuation.instructions.back(), *second, stay, leave);
+            fuse(branch, *first, second_id, leave);
+            owner.successors[0] = second_id;
+
+            // Preserve the combined exit estimate when laying out the tests.
+            const auto first_stay = branch_certain - exit_odds / 2;
+            owner.prediction = BranchPrediction{second_id.value, leave.value, first_stay};
+            continuation.prediction = BranchPrediction{
+                stay.value, leave.value, (branch_certain - exit_odds) * branch_certain / first_stay};
+
+            auto& inside = current_.blocks[stay.value];
+            std::ranges::replace(inside.predecessors, owner.id, second_id);
+            for (auto& phi : inside.instructions) {
+                if (!phi_instruction(phi)) continue;
+                for (auto& operand : phi.operands) {
+                    auto* edge = std::get_if<machine::BlockOperand>(&operand);
+                    if (edge && edge->target == owner.id) edge->target = second_id;
+                }
+            }
+            current_.blocks[leave.value].predecessors.push_back(second_id);
+            current_.layout.push_back(second_id);
+            current_.blocks.push_back(std::move(continuation));
+        }
+    }
+
+    static bool speculatable_guard_instruction(const machine::Instruction& op) {
+        return op.kind == machine::InstructionKind::Target &&
+               !op.patch && !op.has_side_effects && !op.may_load && !op.may_store &&
+               !op.may_trap && op.clobbers.empty() && op.register_reservations.empty();
+    }
+
     void fuse_compare_branches() {
         if (!options_.compare_branch_fusion) return;
         std::vector<unsigned> uses(current_.virtual_registers.size());
@@ -13761,6 +13876,7 @@ private:
         }
 
         if (!options_.machine_combine || options_.optimize_for != OptimizationGoal::Speed) return;
+        split_loop_guards(uses);
         // BT puts bit (index modulo width) in CF. Its memory form uses the
         // high index bits to address adjacent words, so select registers only.
         for (auto& block : current_.blocks) {
@@ -17695,11 +17811,42 @@ private:
             options_.optimize_for != OptimizationGoal::Speed || !subtarget_.has_feature(Feature::Bmi2)) return;
         const auto reads = allocated_value_reads(current_);
         std::vector<const machine::Instruction*> shifts(reads.size());
-        for (const auto& block : current_.blocks)
-            for (const auto& op : block.instructions)
-                if (!op.patch && (op.opcode == Opcode::ShrSImm || op.opcode == Opcode::ShrUImm) &&
-                    op.defs.front().kind == machine::RegisterKind::Virtual)
+        std::vector<const machine::Instruction*> truncations(reads.size());
+        for (const auto& block : current_.blocks) {
+            for (const auto& op : block.instructions) {
+                if (op.patch || op.defs.size() != 1 ||
+                    op.defs.front().kind != machine::RegisterKind::Virtual) continue;
+                if (op.opcode == Opcode::ShrSImm || op.opcode == Opcode::ShrUImm)
                     shifts[op.defs.front().id] = &op;
+                else if (op.opcode == Opcode::Trunc)
+                    truncations[op.defs.front().id] = &op;
+            }
+        }
+        // A qword logical shift by at least 32 already clears its high
+        // dword. Preserve that fact through a truncation read only by a zero
+        // extension, before replacing the truncation with a partial rotate.
+        if (subtarget_.has_instruction(Instruction::Rorxq) &&
+            subtarget_.latency(Instruction::Shrq) <= subtarget_.latency(Instruction::Rorxq)) {
+            for (auto& block : current_.blocks) {
+                for (auto& op : block.instructions) {
+                    if (op.opcode != Opcode::Zext || op.patch || op.defs.front().mode.bits != 64)
+                        continue;
+                    const auto narrow = op.uses.front();
+                    if (narrow.kind != machine::RegisterKind::Virtual || narrow.mode.bits != 32 ||
+                        reads[narrow.id] != 1 || !truncations[narrow.id]) continue;
+                    const auto wide = truncations[narrow.id]->uses.front();
+                    if (wide.kind != machine::RegisterKind::Virtual || wide.mode.bits != 64 ||
+                        reads[wide.id] != 1) continue;
+                    const auto* shift = shifts[wide.id];
+                    if (!shift || shift->opcode != Opcode::ShrUImm ||
+                        std::get<machine::ImmediateOperand>(shift->operands[1]).value % 64 < 32)
+                        continue;
+                    op.opcode = Opcode::Reinterpret;
+                    op.uses.front() = wide;
+                    op.operands.front() = register_operand(wide);
+                }
+            }
+        }
         for (auto& block : current_.blocks) {
             for (auto& op : block.instructions) {
                 if (op.opcode != Opcode::Trunc || op.patch) continue;
