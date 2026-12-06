@@ -16,7 +16,7 @@
     return (a + b) % n; \
 } \
 [[noinline]] global T sum_div_##T(T a, T b, T n) { \
-    $::assume(n > 0 && n <= CAP && a >= 0 && b >= 0 && a < n && b < n); \
+    $::assume(a >= 0 && b >= 0 && a < n && b < n && n > 0 && n <= CAP); \
     return (a + b) / n; \
 }
 
@@ -29,8 +29,17 @@ QUOTIENTS(i32, 0x40000000i32)
 QUOTIENTS(u64, 0x8000000000000000u64)
 QUOTIENTS(i64, 0x4000000000000000i64)
 
+[[noinline]] global u32 late_limit(u32 a, u32 b, u32 n) {
+    if (a >= n || b >= n || n > 0x80000000u32) return 0;
+    return (a + b) % n;
+}
+
 [[noinline]] global u32 may_wrap(u32 a, u32 b, u32 n) {
     if (a >= n || b >= n) return 0;
+    return (a + b) % n;
+}
+[[noinline]] global i32 signed_may_wrap(i32 a, i32 b, i32 n) {
+    if (a < 0 || b < 0 || a >= n || b >= n) return 0;
     return (a + b) % n;
 }
 [[noinline]] global i32 signed_domain(i32 x, i32 n) {
@@ -144,7 +153,9 @@ global i32 test_entry() {
             }
         }
     }
-    if (may_wrap(0xfffffffeu32, 3, 0xffffffffu32) != 1) return 2;
+    if (may_wrap(0xfffffffeu32, 3, 0xffffffffu32) != 1 || signed_may_wrap(4, 3, 6) != 1 ||
+        late_limit(0x7fffffffu32, 1, 0x80000000u32) != 0 ||
+        late_limit(0x7fffffffu32, 0x7fffffffu32, 0x80000000u32) != 0x7ffffffeu32) return 2;
     if (signed_domain(-7, 3) != -2 || signed_domain(7, -3) != -2 ||
         signed_domain(-2147483647i32 - 1, -2147483647i32 - 1) != 1) return 3;
     if (negative_numerator(-9, 7) != -2 || negative_divisor(9, -4) != -2 ||

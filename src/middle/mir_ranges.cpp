@@ -527,15 +527,15 @@ public:
 
     // The greatest possible quotient, when it is zero or one.
     std::optional<unsigned> small_quotient(ValueId x, ValueId n, bool sign) {
+        const auto& value = function_.values[x.value];
+        using B = BinaryOperation;
+        const bool sum = value.kind == ValueKind::Binary && value.binary == B::Add;
+        if (sum && !no_wrap(value, sign)) return std::nullopt;
         const auto a = bounds(x);
         const auto b = bounds(n);
         if (!a || !b || a->bits != b->bits || infeasible_ ||
             (sign && a->smin < 0))
             return std::nullopt;
-        const auto& value = function_.values[x.value];
-        using B = BinaryOperation;
-        const bool sum = value.kind == ValueKind::Binary && value.binary == B::Add;
-        if (sum && !no_wrap(value, sign)) return std::nullopt;
         const auto less = sign ? B::SignedLess : B::UnsignedLess;
         const auto below = [&](ValueId left, ValueId right, bool strict) {
             const auto op = strict ? less : (sign ? B::SignedLessEqual : B::UnsignedLessEqual);
@@ -1003,17 +1003,32 @@ private:
     }
 
     bool no_wrap(const ManagedValue& v, bool sign) {
-        const auto a = bounds(v.operands[0]);
-        const auto b = bounds(v.operands[1]);
-        if (!a || !b || a->bits != b->bits || a->bits != integer_bits(v.type)) return false;
-        if (v.binary == BinaryOperation::Add) {
-            return sign ? checked_add(a->smin, b->smin, a->bits).has_value() &&
-                          checked_add(a->smax, b->smax, a->bits).has_value()
-                        : a->umax <= unsigned_max(a->bits) - b->umax;
+        const auto left = v.operands[0], right = v.operands[1];
+        const auto fits = [&] {
+            const auto a = bounds(left);
+            const auto b = bounds(right);
+            if (!a || !b || a->bits != b->bits || a->bits != integer_bits(v.type)) return false;
+            if (v.binary == BinaryOperation::Add) {
+                return sign ? checked_add(a->smin, b->smin, a->bits).has_value() &&
+                              checked_add(a->smax, b->smax, a->bits).has_value()
+                            : a->umax <= unsigned_max(a->bits) - b->umax;
+            }
+            return sign ? checked_subtract(a->smin, b->smax, a->bits).has_value() &&
+                          checked_subtract(a->smax, b->smin, a->bits).has_value()
+                        : a->umin >= b->umax;
+        };
+        if (fits()) return true;
+        // A later guard can tighten the limit in an earlier a < limit.
+        // Reapply just the retained comparisons touching either operand,
+        // once, before discarding a mathematical sum or difference.
+        bool touched = false;
+        for (const auto& fact : relations_) {
+            if (fact.left == left || fact.left == right || fact.right == left || fact.right == right) {
+                refine(fact.operation, fact.left, fact.right);
+                touched = true;
+            }
         }
-        return sign ? checked_subtract(a->smin, b->smax, a->bits).has_value() &&
-                      checked_subtract(a->smax, b->smin, a->bits).has_value()
-                    : a->umin >= b->umax;
+        return touched && !infeasible_ && fits();
     }
 
     // Each edge proves a <= b + offset in mathematical integers. Bound
