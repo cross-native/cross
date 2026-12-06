@@ -1687,6 +1687,8 @@ public:
             shuffle();
         } else if (value_.opcode == Op::VsignMask) {
             sign_mask(shape);
+        } else if (value_.opcode == Op::VmulWordsSigned || value_.opcode == Op::VmulWordsUnsigned) {
+            widening_word_product();
         } else if (value_.opcode == Op::Vmul && !shape.floating && shape.element_bits == 8) {
             byte_multiply();
         } else if (shape.element_bits == 8 && shape.lanes == 16 &&
@@ -4732,6 +4734,40 @@ private:
             packed_operation(Op::SimdPor, Op::SimdVpor, x2, x0, x2, vex);
             store_vector(target, x2, chunk);
         }
+    }
+
+    void widening_word_product() {
+        const auto words = [&](Reg input, unsigned scratch) {
+            const auto dest = xmm(scratch);
+            if (input.mode.bits == 64) {
+                if (const auto assigned = color(input)) return view(*assigned, 128);
+                load_float(input, dest);
+            } else {
+                const auto scalar = color(input).value_or(gpr("rax", 16));
+                load_integer(input, scalar);
+                form(Op::SimdMovd, {r(view(scalar, 32))}, r(dest));
+                form(Op::SimdPshuflw, {imm(0), r(dest)}, r(dest));
+            }
+            return dest;
+        };
+        auto left = words(value_.uses[0], 0);
+        auto right = words(value_.uses[1], 1);
+        const auto target = value_.defs.front();
+        auto low = resident(target, 128).value_or(xmm(2));
+        if (low == right) std::swap(left, right);
+        // Finish the high product before overwriting a dying input with
+        // the low product. Either input can be the two-address destination.
+        const std::array scratch{xmm(0), xmm(1), xmm(2)};
+        const auto high = *std::ranges::find_if(scratch, [&](Reg r) { return r != left && r != right; });
+        move(Op::SimdMovdqa, left, high);
+        form(value_.opcode == Op::VmulWordsSigned ? Op::SimdPmulhw : Op::SimdPmulhuw,
+             {r(right)}, r(high), true);
+        if (low == high)
+            low = *std::ranges::find_if(scratch, [&](Reg r) { return r != high && r != right; });
+        move(Op::SimdMovdqa, left, low);
+        form(Op::SimdPmullw, {r(right)}, r(low), true);
+        form(Op::SimdPunpcklwd, {r(high)}, r(low), true);
+        store_vector(target, low);
     }
 
     void dword_multiply_sse2() {
@@ -9797,6 +9833,42 @@ private:
         return select_composed_words(input, target);
     }
 
+    // Four low and four high word products interleave into four exact dwords.
+    // A scalar broadcast needs only its low word in each of the four lanes.
+    std::optional<machine::Instruction> select_widening_word_product(const mir::ManagedValue& value) {
+        using K = mir::ValueKind;
+        using C = mir::CastOperation;
+        const auto& type = hir_.type(value.type);
+        if (!options_.machine_combine || options_.optimize_for != OptimizationGoal::Speed ||
+            subtarget_.has_feature(Feature::Sse41) || value.kind != mir::ValueKind::Binary ||
+            value.binary != mir::BinaryOperation::Multiply || value.operands.size() != 2 ||
+            type.lanes != 4 || !type.element || type_bits(hir_, *type.element) != 32) return {};
+        std::array<machine::Register, 2> inputs;
+        std::optional<C> extension;
+        for (unsigned i = 0; i < inputs.size(); ++i) {
+            const auto& operand = source_->values[value.operands[i].value];
+            const bool uniform = operand.kind == K::Splat;
+            const auto& cast = uniform ? source_->values[operand.operands.front().value] : operand;
+            if (cast.kind != K::Cast || (cast.cast != C::SignExtend && cast.cast != C::ZeroExtend) ||
+                (extension && cast.cast != *extension)) return {};
+            const auto& narrow = source_->values[cast.operands.front().value];
+            if (uniform ? type_bits(hir_, narrow.type) != 16 : !word_quad_load(narrow)) return {};
+            inputs[i] = reg(narrow.id);
+            if (!uniform && current_.virtual_register_classes[inputs[i].id] !=
+                            machine::VirtualRegisterClass::Floating) return {};
+            extension = cast.cast;
+        }
+        auto inst = target_instruction(*extension == C::SignExtend ? Opcode::VmulWordsSigned
+                                                                   : Opcode::VmulWordsUnsigned, value.location);
+        inst.uses.assign(inputs.begin(), inputs.end());
+        for (const auto input : inputs) inst.operands.push_back(register_operand(input));
+        inst.defs = {reg(value.id)};
+        for (const auto name : {"xmm0", "xmm1", "xmm2"}) append_fixed_clobber(inst, name, machine::i128);
+        if (inputs[0].mode.bits == 16 || inputs[1].mode.bits == 16)
+            append_fixed_clobber(inst, "rax", machine::i64);
+        return inst;
+    }
+
     static bool wide_float_shift(const mir::ManagedFunction& function, const hir::Module& hir,
                                  const mir::ManagedValue& node, mir::BinaryOperation op) {
         if (node.kind != mir::ValueKind::Binary || node.binary != op ||
@@ -10952,6 +11024,7 @@ private:
             is_vector(hir_, source_->values[value.operands.front().value].type)) {
             const auto source_type =
                 source_->values[value.operands.front().value].type;
+            if (auto product = select_widening_word_product(value)) return *product;
             auto instruction = target_instruction(
                 vector_binary_opcode(value.binary),
                 value.location);
@@ -18842,6 +18915,7 @@ private:
                     Opcode::VbroadcastIndexed, Opcode::VbroadcastPointer, Opcode::VlaneStoreIndexed, Opcode::VlaneStorePointer,
                     Opcode::VindexedLoad, Opcode::VindexedStore, Opcode::Vload, Opcode::Vstore, Opcode::VpointerLoad, Opcode::VpointerStore,
                     Opcode::VglobalLoad, Opcode::VglobalStore, Opcode::Vadd, Opcode::Vsub, Opcode::Vand, Opcode::Vor, Opcode::Vxor,
+                    Opcode::VmulWordsSigned, Opcode::VmulWordsUnsigned,
                     Opcode::Vbswap16, Opcode::Vbswap16Mask, Opcode::VsignMask,
                     Opcode::Vselect, Opcode::VselectSign, Opcode::Vextremum, Opcode::VandNot,
                 };
@@ -23289,7 +23363,7 @@ std::optional<std::pair<std::string, std::string>> vex_spelling(
         "punpcklwd", "punpckldq", "punpcklqdq", "punpckhbw", "punpckhwd",
         "punpckhdq", "punpckhqdq", "packsswb", "packssdw", "packuswb",
         "packusdw", "paddb", "paddw", "paddd", "paddq", "psubb", "psubw",
-        "psubd", "psubq", "pmullw", "pmulld", "pmuludq", "pcmpeqb",
+        "psubd", "psubq", "pmullw", "pmulhw", "pmulhuw", "pmulld", "pmuludq", "pcmpeqb",
         "pcmpeqw", "pcmpeqd", "pcmpeqq", "pcmpgtb", "pcmpgtw", "pcmpgtd",
         "pcmpgtq", "psllw", "pslld", "psllq", "psrlw", "psrld", "psrlq",
         "psraw", "psrad", "pslldq", "psrldq", "pshufb", "insertps", "pinsrb",

@@ -323,7 +323,7 @@ constexpr std::string_view selected_mnemonics[] = {
     "psllq",
     "psrlq",
     "psllvd",
-    "pmullw",
+    "pmullw", "pmulhw",
     "pmulld",
     "pmuludq",
     "vpmullq",

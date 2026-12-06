@@ -42,6 +42,15 @@ union float_image { f32 value; u32 bits; };
     }
 }
 
+[[noinline]] global void adjacent_products() {
+    for (u32 i = 0; i < 39u32; ++i) {
+        i32 sum = 0;
+        for (u32 j = 0; j < 3u32; ++j)
+            sum += (i32)signal[i + j] * (i32)signal[i + j + 1u32];
+        filtered[i] = sum;
+    }
+}
+
 [[noinline]] global void subtract_windows() {
     for (u32 i = 0; i < 39u32; ++i) {
         i32 sum = 123;
@@ -181,8 +190,11 @@ global i32 test_main() {
     }
     for (u32 i = 0; i < 40u32; ++i) registers[i] = (f32)i;
     if (crowded_columns() != 780.0f32) return 5;
-    for (u32 i = 0; i < 56u32; ++i) signal[i] = (i16)(i * 41u32 + 29619u32);
+    for (u32 i = 0; i < 56u32; ++i) signal[i] = (i16)(i * 1193u32 + 29619u32);
+    signal[0] = -32768;
+    signal[1] = -32768;
     for (u32 i = 0; i < 16u32; ++i) weights[i] = i % 3u32 == 0u32 ? -30001 : 30003;
+    weights[0] = -32768;
     const volatile i16 *s = signal;
     const volatile i16 *w = weights;
     filtered[39] = -57;
@@ -196,6 +208,13 @@ global i32 test_main() {
         }
     }
     if (filtered[39] != -57) return 3;
+    adjacent_products();
+    for (u32 i = 0; i < 39u32; ++i) {
+        u32 expected = 0;
+        for (u32 j = 0; j < 3u32; ++j)
+            expected += (u32)((i32)s[i + j] * (i32)s[i + j + 1u32]);
+        if (filtered[i] != (i32)expected) return 13;
+    }
     subtract_windows();
     for (u32 i = 0; i < 39u32; ++i) {
         u32 expected = 123u32;
@@ -203,6 +222,7 @@ global i32 test_main() {
         if (filtered[i] != (i32)expected) return 8;
     }
     for (u32 i = 0; i < 56u32; ++i) magnitudes[i] = (u16)(i * 1193u32 + 43001u32);
+    magnitudes[0] = 65535u16;
     for (u32 i = 0; i < 56u32; ++i) words[i] = (i32)(i * 119039u32 - 32017u32);
     word_windows();
     const volatile i32 *word = words;

@@ -86,7 +86,7 @@ enum class Instruction : std::uint16_t {
     Psllq,
     Psrlq,
     Psllvd,
-    Pmullw,
+    Pmullw, Pmulhw,
     Pmulld,
     Pmuludq,
     Vpmullq,

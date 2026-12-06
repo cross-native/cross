@@ -185,6 +185,15 @@ public:
     }
     hir::TypeId packed(hir::TypeId type) { return module.vector_of(module.unqualified(type), lanes); }
 
+    bool native_shape(hir::TypeId type) const {
+        const auto width = bits(type);
+        return std::ranges::any_of(target.target().native_vector_widths, [&](const auto& shape) {
+            const auto feature = floating(type) ? shape.floating_feature : shape.integer_feature;
+            return shape.bits == lanes * width && width <= shape.lane_bits &&
+                   (feature.empty() || target.has_feature(feature));
+        });
+    }
+
     std::optional<OutputSubscript> subscript(ValueId id, BlockId use, bool at_zero = false) {
         const auto& v = b.function.values[id.value];
         const auto width = integer_bits(module, v.type);
@@ -457,11 +466,7 @@ public:
         if (!width) return {};
         const auto piece = lanes * width;
         if (piece > native_bits) return {};
-        const bool supported = std::ranges::any_of(target.target().native_vector_widths, [&](const auto& shape) {
-            const auto feature = floating(v.type) ? shape.floating_feature : shape.integer_feature;
-            return shape.bits == piece && width <= shape.lane_bits &&
-                   (feature.empty() || target.has_feature(feature));
-        });
+        const bool supported = native_shape(v.type);
         // A target can extend a sub-register load directly into native lanes.
         if (!supported && !(widening_input && v.kind == ValueKind::PointerLoad &&
                             piece * 2 == native_bits)) return {};
@@ -483,7 +488,7 @@ public:
             auto read = source.values[input.value];
             const auto widening = target.vector_operation({CostedVectorOperation::WideningMultiply,
                                                           width, lanes * width, false});
-            if ((!widening || widening->empty() || !options.machine_combine) &&
+            if ((!widening || widening->empty() || !options.machine_combine || !native_shape(source_type)) &&
                 inside(input) && read.kind == ValueKind::PointerLoad) {
                 const auto addr = read.operands[0];
                 const auto sub = address_subscript(addr, read.type, *uses.definition_block(input));
@@ -579,9 +584,16 @@ public:
                                 ? O::SignExtendHalfWidth : O::ZeroExtendHalfWidth;
                             const auto moves = target.vector_operation({extension, width, piece, false});
                             for (const auto operand : v.operands) {
-                                if (inside(operand) && !vectors.contains(operand.value) &&
-                                    uses.uses(operand).size() == 1 && moves)
-                                    folded += static_cast<unsigned>(moves->size());
+                                if (!inside(operand) || vectors.contains(operand.value) ||
+                                    uses.uses(operand).size() != 1 || !moves) continue;
+                                const auto& input = source.values[source.values[operand.value].operands.front().value];
+                                if (!native_shape(input.type) && input.kind == ValueKind::PointerLoad) {
+                                    const auto sub = address_subscript(input.operands.front(), input.type,
+                                                                       *uses.definition_block(input.id));
+                                    // A scalar load still needs a coefficient broadcast.
+                                    if (sub && !sub->stride) continue;
+                                }
+                                folded += static_cast<unsigned>(moves->size());
                             }
                         }
                     }
