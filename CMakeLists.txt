@@ -13408,23 +13408,16 @@ if(BUILD_TESTING)
                 -P "${CMAKE_SOURCE_DIR}/test/support/run_native.cmake")
         set_tests_properties(cross_runtime_record_loops_${record_level} PROPERTIES
             LABELS "check.runtime;arch.x86_64;backend.native;middle;feature.optimization;feature.records;feature.pointer;opt.${record_level}")
-        foreach(record_case "o32|vr4300,r3000|R4000|b,l||"
-                            "mips32r2|mips32r2|MIPS64R2-generic|b,l|-mfp32|"
-                            "allegrex|allegrex|MIPS64R2-generic|l||-msingle-float")
+        foreach(record_case "o32|vr4300,r3000|R4000|b,l|"
+                            "mips32r2|mips32r2|MIPS64R2-generic|b,l|-mfp32")
             string(REPLACE "|" ";" record_fields "${record_case}")
             list(GET record_fields 0 record_name)
             list(GET record_fields 1 record_cpus)
             list(GET record_fields 2 record_qemu)
             list(GET record_fields 3 record_endians)
             list(GET record_fields 4 record_options)
-            list(GET record_fields 5 record_as_flags)
             string(REPLACE "," ";" record_cpus "${record_cpus}")
             string(REPLACE "," ";" record_endians "${record_endians}")
-            set(record_startup "")
-            if(NOT record_as_flags STREQUAL "")
-                set(record_startup -DSTARTUP_AS=$<TARGET_FILE:cross_as>
-                    "-DSTARTUP_AS_FLAGS=${record_as_flags}")
-            endif()
             set(name cross_runtime_record_loops_mips_${record_name}_${record_level})
             add_test(NAME ${name}
                 COMMAND "${CMAKE_COMMAND}"
@@ -13435,7 +13428,7 @@ if(BUILD_TESTING)
                     -DEXPECTED=P
                     "-DCC_FLAGS=-${record_level};-fno-eval-calls;-DRECORD_FLOATS;${record_options}"
                     "-DMIPS_CPUS=${record_cpus}" -DQEMU_CPU=${record_qemu}
-                    "-DMIPS_ENDIANS=${record_endians}" ${record_startup}
+                    "-DMIPS_ENDIANS=${record_endians}"
                     -P "${CMAKE_SOURCE_DIR}/test/language/semantics/mips.cmake")
             set(record_labels "check.runtime;arch.mips;backend.native;middle;feature.optimization;feature.records;feature.pointer;feature.floating;opt.${record_level}")
             foreach(record_cpu IN LISTS record_cpus)
@@ -13451,6 +13444,26 @@ if(BUILD_TESTING)
             set_tests_properties(${name} PROPERTIES LABELS "${record_labels}"
                 SKIP_REGULAR_EXPRESSION "skipping MIPS")
         endforeach()
+        # Allegrex MADD shares its encoding with DMULT on the MIPS64 stand-in.
+        # Run the record loops with PPSSPP's Allegrex CPU.
+        set(name cross_runtime_record_loops_mips_allegrex_${record_level})
+        add_test(NAME ${name} COMMAND "${CMAKE_COMMAND}"
+            -DCC=$<TARGET_FILE:cross_cc>
+            -DSOURCE=${CMAKE_SOURCE_DIR}/test/target/mips/allegrex.x
+            -DPAIR_SOURCE=${CMAKE_SOURCE_DIR}/test/target/mips/i64_pair.x
+            -DBIT_SOURCE=${CMAKE_SOURCE_DIR}/test/language/semantics/bit_intrinsics.x
+            -DBUILTIN_SOURCE=${CMAKE_SOURCE_DIR}/test/target/mips/psp/builtins.x
+            -DSIGN_SOURCE=${CMAKE_SOURCE_DIR}/test/middle/record_loops.x
+            "-DSIGN_FLAGS=-${record_level};-fno-eval-calls;-DRECORD_FLOATS"
+            -DRUNTIME=${CMAKE_SOURCE_DIR}/test/target/mips/psp/runtime.x
+            -DMODULE_INFO=${CMAKE_SOURCE_DIR}/test/target/mips/psp/module_info.s
+            -DLINKER=${CMAKE_SOURCE_DIR}/test/target/mips/psp/link.ld
+            -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/runtime-record-loops-mips-allegrex-${record_level}/image
+            -DPPSSPP=${CROSS_PPSSPP_HEADLESS}
+            -P "${CMAKE_SOURCE_DIR}/test/target/mips/psp/runtime.cmake")
+        set_tests_properties(${name} PROPERTIES
+            LABELS "check.runtime;arch.mips;backend.native;middle;feature.optimization;feature.records;feature.pointer;feature.floating;opt.${record_level};isa.allegrex;endian.little"
+            SKIP_REGULAR_EXPRESSION "skipping PSP runtime test")
         foreach(record_endian big little)
             set(name cross_runtime_record_loops_mips_n64_${record_endian}_${record_level})
             add_test(NAME ${name}

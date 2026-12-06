@@ -73,7 +73,10 @@ run_checked(cross-bits "${CC}" -c -O2 -mprofile=psp-allegrex
             "${BIT_SOURCE}" -o "${bits}")
 run_checked(cross-builtins "${CC}" -c -O2 -mprofile=psp-allegrex
             "${BUILTIN_SOURCE}" -o "${builtins}")
-run_checked(cross-signs "${CC}" -c -O2 -mprofile=psp-allegrex -DSINGLE_ONLY
+if(NOT DEFINED SIGN_FLAGS)
+    set(SIGN_FLAGS -O2 -DSINGLE_ONLY)
+endif()
+run_checked(cross-signs "${CC}" -c -mprofile=psp-allegrex ${SIGN_FLAGS}
             -Dtest_entry=psp_sign_entry "${SIGN_SOURCE}" -o "${signs}")
 run_checked(cross-runtime "${CC}" -c -O2 -mprofile=psp-allegrex
             "${RUNTIME}" -o "${runtime}")
