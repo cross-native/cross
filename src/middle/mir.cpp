@@ -35016,6 +35016,135 @@ void round_function_slots(ManagedFunction& function, hir::Module& hir_module,
     compact_managed_values(function);
 }
 
+bool profitable_loop_rotation(const ManagedFunction& function,
+                              const ManagedModule& module, const hir::Module& hir_module,
+                              const Subtarget& subtarget, const CompilerOptions& options,
+                              const NaturalLoop& loop, std::span<const ValueId> guard,
+                              unsigned live_outs, unsigned carried_copies) {
+    if (options.optimize_for != OptimizationGoal::Speed || guard.empty()) return false;
+    const auto latch = loop.latches.front();
+    auto join = latch;
+    if (options.reorder_blocks) {
+        // A straight-line body can fall through into its top test. Look
+        // through a separate update block for paths that have to rejoin.
+        while (function.blocks[join.value].predecessors.size() == 1) {
+            const auto previous = function.blocks[join.value].predecessors.front();
+            if (previous == loop.header ||
+                function.blocks[previous.value].terminator.kind != TerminatorKind::Branch)
+                return false;
+            join = previous;
+        }
+    }
+    std::vector<sample::BlockCount> counts;
+    std::uint64_t entries = 1, trips = static_loop_iterations;
+    if (module.sample_profile) {
+        if (!sample_record(module, function, hir_module)) return false;
+        auto sampling = function;
+        assign_discriminators(sampling);
+        counts = sample_block_counts(module, sampling, hir_module);
+        if (counts.empty()) return false;
+        entries = counts[loop.preheader->value].executions;
+        trips = counts[latch.value].executions;
+        if (!entries || !trips) return false;
+    }
+    auto saved_visits = trips;
+    if (options.reorder_blocks) {
+        // One unconditional incoming edge can fall through. A predecessor
+        // with its own conditional test already transfers control. Credit
+        // only unconditional paths besides the most frequent one.
+        const auto& incoming = function.blocks[join.value].predecessors;
+        if (incoming.size() < 2) return false;
+        std::uint64_t hottest = 0;
+        saved_visits = 0;
+        for (const auto pred : incoming) {
+            if (function.blocks[pred.value].terminator.kind != TerminatorKind::Branch) continue;
+            const auto weight = counts.empty() ? std::uint64_t{1} : counts[pred.value].executions;
+            saved_visits += std::min({weight, hottest, UINT64_MAX - saved_visits});
+            hottest = std::max(weight, hottest);
+        }
+        saved_visits = counts.empty() ? trips * saved_visits / incoming.size()
+                                      : std::min(trips, saved_visits);
+        if (!saved_visits) return false;
+    }
+    const auto branch = subtarget.target().cost_model.conditional_branch;
+    const auto transfer = branch && subtarget.has_instruction(*branch)
+        ? std::max(1U, subtarget.instruction_cost(*branch).issue) : 1U;
+    // A recurrence taking another header phi on the backedge can need a
+    // parallel copy on every trip. Live-outs can need copies at the guard.
+    // The canonical header can maintain a native-width induction view.
+    // A bottom test can leave each consumer extending the narrow IV again.
+    const auto native_bits = subtarget.integer_register_bits();
+    if (options.ivopts && native_bits > hir_module.address_bits) {
+        const auto& test = function.values[guard.back().value];
+        for (const auto operand : test.operands) {
+            if (function.values[operand.value].kind != ValueKind::Phi) continue;
+            for (const auto block : loop.blocks) {
+                for (const auto id : function.blocks[block].values) {
+                    const auto& view = function.values[id.value];
+                    if (view.kind == ValueKind::Cast && view.cast == CastOperation::ZeroExtend &&
+                        type_bits(hir_module, view.type) == native_bits &&
+                        affine_phi_offset(function, view.operands.front(), operand, UINT64_MAX)) {
+                        ++carried_copies;
+                    }
+                }
+            }
+        }
+    }
+    if (carried_copies >= transfer) return false;
+    std::uint64_t entry_cost = std::uint64_t{transfer} + live_outs;
+    for (const auto id : guard) {
+        const auto& op = function.values[id.value];
+        // Charge an issue slot for a simple scalar operation. Other
+        // sequences need a target price before we can duplicate them.
+        if (op.kind == ValueKind::Cast) {
+            const auto convert = subtarget.target().cost_model.scalar_conversion_instructions;
+            if (!convert) return false;
+            entry_cost += convert(subtarget, op.cast,
+                type_bits(hir_module, function.values[op.operands[0].value].type),
+                type_bits(hir_module, op.type));
+        } else if (op.kind == ValueKind::Binary) {
+            const auto type = function.values[op.operands[0].value].type;
+            const auto bits = type_bits(hir_module, type);
+            // Address induction can replace the index limit with an end pointer.
+            const bool address_test = pointer_type(hir_module, type) && comparison(op.binary);
+            if ((!integer_type(hir_module, type) && !address_test) || bits > native_bits)
+                return false;
+            switch (op.binary) {
+            case BinaryOperation::Multiply:
+            case BinaryOperation::SignedDivide:
+            case BinaryOperation::UnsignedDivide:
+            case BinaryOperation::SignedRemainder:
+            case BinaryOperation::UnsignedRemainder: {
+                const auto multiply = op.binary == BinaryOperation::Multiply;
+                const auto cost = subtarget.integer_operation_cost(
+                    multiply ? CostedIntegerOperation::Multiply : CostedIntegerOperation::Divide,
+                    {bits, op.binary == BinaryOperation::SignedDivide ||
+                           op.binary == BinaryOperation::SignedRemainder});
+                if (!cost) return false;
+                entry_cost += *cost;
+                break;
+            }
+            default: ++entry_cost; break;
+            }
+        } else {
+            return false;
+        }
+    }
+    const auto cost = add(multiply(entries, entry_cost), multiply(trips, carried_copies));
+    if (!(cost < multiply(saved_visits, transfer))) return false;
+
+    const RegisterBudget budget(function, hir_module, subtarget, options);
+    if (!budget.modeled()) return false;
+    const auto pressure = loop_pressure(function, budget, block_liveness(function), loop.blocks);
+    const auto capacity = budget.capacity();
+    const auto calls = loop_call_abis(function, hir_module, subtarget.target(), loop.blocks);
+    const auto preserved = budget.capacity(calls);
+    // The copied scalar predicate can overlap the latch's last operation.
+    return pressure.peak[0] < capacity[0] && pressure.peak[1] <= capacity[1] &&
+           (calls.empty() || (pressure.across[0] < preserved[0] &&
+                              pressure.across[1] <= preserved[1]));
+}
+
 } // namespace
 
 void round_overaligned_slots(ManagedModule& module, hir::Module& hir_module,
@@ -36453,7 +36582,13 @@ void optimize_after_inlining(ManagedModule& module, hir::Module& hir_context,
         pipeline.add(
             PassId::LoopRotation,
             [&](ManagedFunction& function, FunctionAnalysisManager&) {
-                const bool changed = rotate_guarded_loops(function, hir_module, size_goal);
+                const auto price = [&](const NaturalLoop& loop, std::span<const ValueId> guard,
+                                       unsigned live_outs, unsigned carried_copies) {
+                    return profitable_loop_rotation(function, module, hir_module, subtarget, options,
+                                                    loop, guard, live_outs, carried_copies);
+                };
+                const bool changed = rotate_guarded_loops(function, hir_module, size_goal, nullptr,
+                                                          price);
                 if (changed)
                     simplify_rotated_loop(function, hir_module, subtarget, options, size_goal);
                 return changed ? PassResult::changed_cfg()

@@ -1190,7 +1190,8 @@ bool rotate_one_guarded_loop(ManagedFunction& function,
                              const NaturalLoop& loop,
                              const DominatorTree& dominators,
                              const UseLists& uses, bool size_goal,
-                             const floating::Environment* load_scheduling, DominatingEdgeIndex& edges) {
+                             const floating::Environment* load_scheduling, DominatingEdgeIndex& edges,
+                             const RotationPrice& price) {
     if (!loop.preheader || loop.latches.size() != 1 ||
         loop.header.value >= function.blocks.size()) {
         return false;
@@ -1484,14 +1485,22 @@ bool rotate_one_guarded_loop(ManagedFunction& function,
         first_test = continue_on_true ? UInt128{1} : UInt128{};
         specializes = true;
     }
-    // A top test of an inner loop, or of a loop whose body is its latch,
-    // costs no more than a bottom test once the target lays the loop out;
-    // copying it pays only when the first test specializes. Under a size
-    // goal rotation must add nothing: the guard folds to a constant.
+    // At a size goal the first test must disappear. For an inner or
+    // compact speed loop whose guard survives, require the caller to
+    // price the copied predicate and the state it carries.
     if (size_goal) {
         if (!first_test) return false;
     } else if ((loop.parent || *body_id == latch_id) && !specializes && !reload) {
-        return false;
+        if (!price) return false;
+        unsigned live_outs = 0, carried_copies = 0;
+        for (const auto& state : states) {
+            live_outs += std::ranges::any_of(uses.uses(state.header), [&](const ValueUse& use) {
+                return !loop.blocks.contains(use.block.value);
+            });
+            carried_copies += state.carried != state.header &&
+                              state_index.contains(state.carried.value);
+        }
+        if (!price(loop, guard_clone_order, live_outs, carried_copies)) return false;
     }
 
     // Validate the immutable use-list coordinates before allocating any new
@@ -2303,7 +2312,8 @@ bool factor_common_phi_tails(ManagedFunction& function,
 
 bool rotate_guarded_loops(ManagedFunction& function,
                           const hir::Module& hir_module, bool size_goal,
-                          const floating::Environment* load_scheduling) {
+                          const floating::Environment* load_scheduling,
+                          const RotationPrice& price) {
     // A rotation preserves dominance: every entry still goes through the
     // old header, and the new latch edges shortcut paths through it. Its
     // new loop has a conditional latch and cannot itself rotate again.
@@ -2330,7 +2340,7 @@ bool rotate_guarded_loops(ManagedFunction& function,
                 !dominators.dominates(*previous_header, *loop.preheader) ||
                 !dominators.dominates(*previous_exit, *loop.preheader))) break;
             if (!rotate_one_guarded_loop(function, hir_module, loop, dominators, uses,
-                                         size_goal, load_scheduling, edges)) {
+                                         size_goal, load_scheduling, edges, price)) {
                 if (previous_header) break;
                 rejected = true;
                 continue;

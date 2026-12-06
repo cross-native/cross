@@ -88,22 +88,25 @@ BlockId insert_edge_block(ManagedFunction& function, BlockId from, BlockId to);
     const DominatorTree& dominators, ValueId left, ValueId right,
     std::span<const std::pair<ValueId, ValueId>> equalities = {});
 
+using RotationPrice = std::function<bool(const NaturalLoop&, std::span<const ValueId>,
+                                         unsigned live_outs, unsigned carried_copies)>;
+
 // Convert a legal top-tested natural loop into an initial zero-trip guard
 // and a bottom-tested loop. The transform repairs value SSA and effect SSA
 // and deliberately rejects secondary exits, multiple latches, and
 // addressable blocks rather than weakening those invariants. An inner loop,
-// or one whose body is its latch, rotates only when its first test, given
-// the constant values its header phis enter with, folds an operation, or
-// the branches before the loop decide it: duplicating a test that does not
-// specialize costs code without saving work. Under a size goal a loop
-// rotates only when that first test folds to a constant or is decided, so
-// that no guard remains. With load scheduling, rotate only small tests with
+// or one whose body is its latch, rotates when its first test specializes
+// with the incoming values, a dominating branch decides it, or the speed
+// policy prices the remaining guard and edge copies as a win. A size goal
+// allows rotation only when that first test folds to a constant or is
+// decided, so that no guard remains. With load scheduling, rotate small tests with
 // a single ordinary integer reload of an invariant address, to overlap its
 // latency with work already in the latch.
 [[nodiscard]] bool rotate_guarded_loops(ManagedFunction& function,
                                         const hir::Module& hir_module,
                                         bool size_goal = false,
-                                        const floating::Environment* load_scheduling = nullptr);
+                                        const floating::Environment* load_scheduling = nullptr,
+                                        const RotationPrice& price = {});
 
 // Run after interprocedural cleanup, which can make load PRE profitable.
 [[nodiscard]] bool schedule_loop_test_loads(ManagedModule& module,
