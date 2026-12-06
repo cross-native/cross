@@ -257,6 +257,20 @@ TargetInfo make_target() {
     result.naked_lowering = NakedLowering::Constrained;
     // MIR splits 128-bit integers into 64-bit halves.
     result.selected_integer_bits = [](const Subtarget&) { return 64U; };
+    result.cost_model.polynomial_byte =
+        [](const Subtarget& subtarget, unsigned bits, std::uint64_t feedback)
+            -> std::optional<TargetCostModel::PolynomialByteInstruction> {
+        if (bits != 32 || !subtarget.has_feature("crc")) return std::nullopt;
+        const auto* name = feedback == 0xedb88320U ? "$::_crc32b" :
+                           feedback == 0x82f63b78U ? "$::_crc32cb" : nullptr;
+        if (!name) return std::nullopt;
+        const auto& target = subtarget.target();
+        const auto* form = find_instruction(target, name);
+        if (!form || subtarget.form_conflict(*form)) return std::nullopt;
+        const auto id = instruction_form_id(target, *form);
+        return TargetCostModel::PolynomialByteInstruction{
+            id, subtarget.latency(target.form_instructions[id.value]), 32};
+    };
     result.lock_free_atomic_widths = {{8, {}}, {16, {}}, {32, {}}, {64, {}}, {128, {}, true, 16, true}};
     // Advanced SIMD: vectors in the d and q views.
     result.native_vector_widths = {{64, "simd", "simd"}, {128, "simd", "simd"}};

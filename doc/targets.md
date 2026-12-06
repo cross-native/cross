@@ -335,6 +335,9 @@ Target options:
 | `-mprefer-vector-width=` | `none`, `128`, `256`, `512`: widest vector the compiler chooses on its own. |
 | `-mrisc-cisc-balance=` | `0` to `100`, default `50`: weighs optimization cost estimates from load/store RISC (`0`) to CISC (`100`) behavior; it changes code choices, not the instruction set. The x86-64 profiles set `100`; MIPS also accepts the option, and its profiles set `0`. |
 
+With SSE4.2 enabled, `$::_crc32` accepts a 32-bit accumulator and an 8-bit
+data operand. The instruction uses the Castagnoli polynomial.
+
 `model/x86_64.xm` ships the `x86-64` levels and an entry for each CPU name
 that GCC and Clang accept for 64-bit code, such as `k8`, `core2`,
 `nehalem`, `haswell`, `alderlake`, `sapphirerapids`, `knl`, `znver5`,

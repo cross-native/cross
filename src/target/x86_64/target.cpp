@@ -156,6 +156,20 @@ std::vector<InstructionCostId> integer_operation_instructions(
     return {};
 }
 
+std::optional<TargetCostModel::PolynomialByteInstruction> polynomial_byte(
+    const Subtarget& subtarget, unsigned bits, std::uint64_t feedback) {
+    if (bits != 32 || feedback != 0x82f63b78U) return std::nullopt;
+    const auto& target = subtarget.target();
+    for (const auto* form : find_instruction_forms(target, "$::_crc32")) {
+        if (form->operands.size() != 2 || form->operands[0].register_bits != 32 ||
+            form->operands[1].register_bits != 8 || subtarget.form_conflict(*form)) continue;
+        const auto id = instruction_form_id(target, *form);
+        return TargetCostModel::PolynomialByteInstruction{
+            id, subtarget.latency(target.form_instructions[id.value]), 8};
+    }
+    return std::nullopt;
+}
+
 unsigned integer_register_bits(const Subtarget&) { return 64; }
 
 // Moves take any alignment; a vector needs the feature of its width.
@@ -691,6 +705,7 @@ TargetInfo target = with_target_properties({
      .integer_register_bits = integer_register_bits,
      .select = x86_64::select_instructions,
      .vector_operation = x86_64::vector_operation_instructions,
+     .polynomial_byte = polynomial_byte,
      .select_size_delta = &x86_64::select_size_delta,
      .constant_store_pack_saving = constant_store_pack_saving},
     {{0, 0, 0, 0, true, true, true, true, false, true, true}},

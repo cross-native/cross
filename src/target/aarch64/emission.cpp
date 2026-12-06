@@ -588,6 +588,8 @@ private:
         }
         case Opcode::Adds: three("adds"); return;
         case Opcode::Subs: three("subs"); return;
+        case Opcode::Adcs: three("adcs"); return;
+        case Opcode::Sbcs: three("sbcs"); return;
         case Opcode::AddsImmediate: with_immediate("adds", false); return;
         case Opcode::SubsImmediate: with_immediate("subs", false); return;
         case Opcode::Add: three("add"); return;

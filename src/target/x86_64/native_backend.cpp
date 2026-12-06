@@ -4,6 +4,7 @@
 #include "target/x86_64/native_backend.hpp"
 #include "backend/native/tls.hpp"
 #include "middle/mir_analysis.hpp"
+#include "middle/mir_carry.hpp"
 #include "middle/mir_profile.hpp"
 #include "middle/mir_transform.hpp"
 #include "middle/shrink_wrap.hpp"
@@ -1976,6 +1977,12 @@ public:
         if (value_.kind == machine::InstructionKind::Copy || op == Op::ScalarMove ||
             op == Op::Expect) {
             scalar_copy(literal_pool);
+        } else if (op == Op::AddWithCarry || op == Op::SubWithBorrow) {
+            scalar_carry();
+        } else if (op == Op::CarryPreservingAdd) {
+            carry_preserving_add();
+        } else if (op == Op::CrcByte) {
+            crc_byte();
         } else if (op == Op::PhiLiteral) {
             const auto literal = std::get<machine::ImmediateOperand>(value_.operands[0]);
             const auto dest = std::get<machine::RegisterOperand>(value_.operands[1]).value;
@@ -3484,6 +3491,88 @@ private:
         auto& inst = form(dest.mode.bits == 64 ? Op::ScalarLeaqIndexed : Op::ScalarLealIndexed,
                          {r(view(base, 64)), r(view(index, 64)), imm(scale), imm(static_cast<std::uint64_t>(disp), true)}, r(dest));
         inst.may_load = false;
+    }
+
+    void scalar_carry() {
+        const auto target = value_.defs.front();
+        const auto bits = target.mode.bits;
+        const auto subtract = value_.opcode == Op::SubWithBorrow;
+        const bool in_flags = value_.uses[2] == flags();
+        if (!in_flags) {
+            const auto input = value_.uses[2];
+            const auto from = color(input).value_or(gpr("rax", input.mode.bits));
+            load_integer(input, from);
+            // BT has no byte or word register form. Bit zero of that
+            // register's dword view is still the incoming carry.
+            const auto wide = input.mode.bits == 64 ? 64U : 32U;
+            wide_form(wide == 64 ? Op::SimdBtq : Op::SimdBtl, {imm(0), r(view(from, wide))});
+        }
+
+        auto left = value_.uses[0];
+        auto right = value_.uses[1];
+        const auto destination = color(target);
+        if (!subtract && destination && color(right) == destination)
+            std::swap(left, right);
+        auto work = destination.value_or(gpr("rax", bits));
+        if (left != right && color(right) == work) work = gpr("rax", bits);
+        Operand rhs;
+        if (left == right) {
+            rhs = r(work);
+        } else if (const auto assigned = color(right)) {
+            rhs = r(*assigned);
+        } else if (!rematerialized_immediate(function_, right)) {
+            rhs = slot(right, bits);
+        } else {
+            const auto scratch = gpr("r11", bits);
+            load_integer(right, scratch);
+            rhs = r(scratch);
+        }
+        load_integer(left, work);
+        const auto adc = by_lane(bits, Op::ScalarAdcb, Op::ScalarAdcw, Op::ScalarAdcl, Op::SimdAdcq);
+        const auto sbb = by_lane(bits, Op::ScalarSbbb, Op::ScalarSbbw, Op::ScalarSbbl, Op::SimdSbbq);
+        auto& arithmetic = form(subtract ? sbb : adc, {rhs}, r(work), true);
+        arithmetic.uses.push_back(flags());
+        arithmetic.defs.push_back(flags());
+        if (std::holds_alternative<machine::StackSlotOperand>(rhs)) {
+            code_.back().uses.push_back(right);
+            code_.back().may_load = true;
+        }
+        store_integer(target, work);
+        if (value_.defs.size() != 2 || value_.defs[1] == flags()) return;
+        const auto output = value_.defs[1];
+        const auto out = color(output).value_or(gpr("rax", output.mode.bits));
+        const auto byte = view(out, 8);
+        wide_form(Op::SimdSetb, {}, r(byte));
+        if (output.mode.bits > 8)
+            form(Op::FrameMovzbl, {r(byte)}, r(view(out, 32)));
+        store_integer(output, out);
+    }
+
+    void crc_byte() {
+        const auto target = value_.defs.front();
+        const auto state = value_.uses[0];
+        const auto byte = value_.uses[1];
+        const auto dest = color(target).value_or(gpr("rax", 32));
+        const auto assigned = color(byte);
+        const auto from = !assigned || assigned->id == dest.id ? gpr("r11", 8) : *assigned;
+        load_integer(byte, from);
+        load_integer(state, dest);
+        form(Op::ScalarCrc32b, {r(from)}, r(dest), true);
+        store_integer(target, dest);
+    }
+
+    void carry_preserving_add() {
+        const auto target = value_.defs.front();
+        const auto bits = target.mode.bits;
+        const auto dest = color(target).value_or(gpr("rax", bits));
+        const auto left = value_.uses[0];
+        const auto right = value_.uses[1];
+        const auto base = color(left).value_or(gpr("rax", bits));
+        const auto index = color(right).value_or(gpr("r11", bits));
+        load_integer(left, base);
+        load_integer(right, index);
+        lea(base, index, 1, 0, dest);
+        store_integer(target, dest);
     }
 
     void integer_immediate(Op base, Op opcode, bool dword_sum) {
@@ -10660,6 +10749,18 @@ private:
             return instruction;
         }
         if (value.kind == ValueKind::MachineInstruction) {
+            const auto& form = instruction_form(subtarget_.target(), value.instruction_form);
+            if (form.name == "$::_crc32" && form.operands.size() == 2 &&
+                form.operands[0].register_bits == 32 && form.operands[1].register_bits == 8 &&
+                !subtarget_.form_conflict(form)) {
+                auto instruction = target_instruction(Opcode::CrcByte, value.location);
+                instruction.defs = {reg(value.id)};
+                instruction.uses = {reg(value.operands[0]), reg(value.operands[1])};
+                for (const auto use : instruction.uses) instruction.operands.push_back(register_operand(use));
+                append_fixed_clobber(instruction, "rax", machine::i64);
+                append_fixed_clobber(instruction, "r11", machine::i64);
+                return instruction;
+            }
             diagnostics_.error(
                 value.location,
                 "target instruction '" +
@@ -11453,6 +11554,52 @@ private:
         return home;
     }
 
+    static bool carry_preserving_value(const mir::ManagedFunction& function, const hir::Module& hir,
+                                       const mir::ManagedValue& value) {
+        using K = mir::ValueKind;
+        const auto scalar = [&](hir::TypeId type) {
+            const auto bits = type_bits(hir, type);
+            return (bits == 8 || bits == 16 || bits == 32 || bits == 64) &&
+                   !is_floating(hir, type) && !is_aggregate(hir, type) && !is_vector(hir, type);
+        };
+        switch (value.kind) {
+        case K::Binary:
+            return value.binary == mir::BinaryOperation::Add && scalar(value.type) &&
+                   type_bits(hir, value.type) >= 32;
+        case K::ConstantInteger:
+            return value.integer != 0 && scalar(value.type);
+        case K::Cast:
+            return scalar(value.type) && scalar(function.values[value.operands[0].value].type);
+        case K::Store: case K::PointerStore:
+            return scalar(function.values[value.operands.back().value].type);
+        case K::Load: case K::PointerLoad: case K::IndexedLoad:
+            return scalar(value.type);
+        case K::IndexedAddress: {
+            const auto& pointer = hir.type(value.type);
+            return pointer.pointee && scalar(*pointer.pointee);
+        }
+        case K::SlotAddress: case K::LifetimeStart: case K::LifetimeEnd:
+            return true;
+        default:
+            return false;
+        }
+    }
+
+    machine::Instruction lower_carry_step(const mir::ManagedValue& result,
+                                           const mir::CarryStep& step) {
+        const auto flags = machine::Register::physical_register(flags_storage, machine::i64);
+        auto operation = target_instruction(step.subtract ? Opcode::SubWithBorrow : Opcode::AddWithCarry,
+                                            result.location);
+        operation.inline_site = result.inline_site;
+        operation.uses = {reg(step.left), reg(step.right), step.input_in_flags ? flags : reg(step.input)};
+        operation.defs = {reg(result.id), step.output_in_flags ? flags : reg(step.output)};
+        if (!step.output_in_flags) operation.clobbers = {flags};
+        for (const auto reg : operation.uses) operation.operands.push_back(register_operand(reg));
+        append_fixed_clobber(operation, "rax", machine::i64);
+        append_fixed_clobber(operation, "r11", machine::i64);
+        return operation;
+    }
+
     void lower_blocks(const mir::ManagedFunction& source) {
         const auto record_captures = mir::record_result_captures(source);
         std::optional<mir::AccessAnalysis> accesses;
@@ -11464,6 +11611,17 @@ private:
             accesses.emplace(source, hir_, subtarget_.target(), nullptr,
                              machine::frame_slot_alias_roots(current_, source.slots.size()));
         }
+        const auto carry = !entity.naked && options_.machine_combine &&
+            options_.optimize_for == OptimizationGoal::Speed
+            ? mir::recognize_carry_steps(source, hir_, subtarget_,
+                [](const Subtarget& subtarget, unsigned bits, bool subtract) {
+                    if (bits != 8 && bits != 16 && bits != 32 && bits != 64) return false;
+                    const char width = bits == 64 ? 'q' : bits == 32 ? 'l' : bits == 16 ? 'w' : 'b';
+                    const auto name = std::string(subtract ? "sbb" : "adc") + width;
+                    const auto cost = find_instruction_cost(subtarget.target(), name);
+                    return cost && subtarget.has_instruction(*cost) && subtarget.latency(*cost) + 3 < 8;
+                }, carry_preserving_value)
+            : mir::CarrySelection{};
         const auto counts = mir::sample_block_counts(managed_, source, hir_);
         const auto predictions = mir::predict_branches(source);
         for (const auto& block : source.blocks) {
@@ -11496,6 +11654,11 @@ private:
                 selected();
                 previous = value;
                 const auto& managed_value = source.values[value.value];
+                if (carry.suppressed.contains(value.value)) continue;
+                if (const auto step = carry.steps.find(value.value); step != carry.steps.end()) {
+                    target.instructions.push_back(lower_carry_step(managed_value, step->second));
+                    continue;
+                }
                 if (managed_value.parameter_unused || managed_value.kind == mir::ValueKind::VoidValue ||
                     managed_value.kind == mir::ValueKind::RecordPieces ||
                     managed_value.kind == mir::ValueKind::RecordResultPiece ||
@@ -11521,6 +11684,11 @@ private:
                     if (is_vector(hir_, type)) frame.reset();
                 }
                 auto instruction = lower_value(managed_value, frame, target.instructions);
+                if (instruction.opcode == Opcode::Add && carry.between_steps.contains(value.value)) {
+                    instruction.opcode = Opcode::CarryPreservingAdd;
+                    append_fixed_clobber(instruction, "rax", machine::i64);
+                    append_fixed_clobber(instruction, "r11", machine::i64);
+                }
                 const auto environment = x87_environment_changes(instruction, subtarget_, options_);
                 if (environment.precision || environment.flush) {
                     instruction.clobbers.push_back(
@@ -16482,6 +16650,8 @@ private:
         // Keep their captures ahead of ordinary code so one allocated scratch
         // register cannot overwrite a later, not-yet-captured argument.
         if (parameter_instruction(instruction)) return true;
+        if (instruction.opcode == Opcode::AddWithCarry || instruction.opcode == Opcode::SubWithBorrow)
+            return true;
         if (instruction.kind != machine::InstructionKind::Target ||
             instruction.may_store ||
             instruction.has_side_effects || instruction.patch) {

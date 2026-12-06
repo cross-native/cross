@@ -941,6 +941,15 @@ struct TargetCostModel {
     // from a base register?
     bool (*base_displacement)(std::uint64_t access_bytes, std::int64_t bytes){};
     MemoryAccessInstructions memory_access{};
+    struct PolynomialByteInstruction {
+        InstructionFormId form;
+        unsigned latency;
+        unsigned input_bits;
+    };
+    // An instruction for one reflected, byte-at-a-time polynomial update.
+    // Its arguments are the state and the byte in the specified carrier.
+    std::optional<PolynomialByteInstruction> (*polynomial_byte)(
+        const Subtarget&, unsigned bits, std::uint64_t feedback){};
     // Cost of a bit-preserving scalar floating load or store for record
     // copies, or zero when the target has no such modeled access.
     unsigned (*floating_copy_access)(const Subtarget&, unsigned bytes,

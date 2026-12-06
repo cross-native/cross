@@ -8,6 +8,7 @@
 #include "backend/native/machine_transform.hpp"
 #include "backend/native/variable_locations.hpp"
 #include "middle/mir_analysis.hpp"
+#include "middle/mir_carry.hpp"
 #include "middle/mir_transform.hpp"
 #include "middle/mir_profile.hpp"
 #include "target/aarch64/abi.hpp"
@@ -259,6 +260,20 @@ public:
         create_registers();
         prepare_returned_cells();
         if (!entity.naked) machine::share_frame_slots(function, mir::slot_conflicts(source, hir_, options_.stack_reuse));
+        carry_steps_ = {};
+        if (!entity.naked && options_.machine_combine &&
+            options_.optimize_for == OptimizationGoal::Speed) {
+            carry_steps_ = mir::recognize_carry_steps(source, hir_, subtarget_,
+                [](const Subtarget& subtarget, unsigned bits, bool subtract) {
+                    if (bits != 8 && bits != 16 && bits != 32 && bits != 64) return false;
+                    const auto cost = find_instruction_cost(subtarget.target(), subtract ? "sbcs" : "adcs");
+                    // Narrow source operations include the promotions and
+                    // truncations of the two wrapping arithmetic results.
+                    const auto setup = bits >= 32 ? 2U : subtract ? 6U : 7U;
+                    const auto original = bits >= 32 ? 7U : 10U;
+                    return cost && subtarget.has_instruction(*cost) && subtarget.latency(*cost) + setup < original;
+                }, carry_preserving_value);
+        }
         find_fused_comparisons();
         find_folds();
         find_compare_chains();
@@ -1376,7 +1391,7 @@ private:
         chained_.clear();
         const auto chain_of = [&](mir::ValueId condition, std::uint32_t block) -> std::optional<Chain> {
             const auto& top = value(condition);
-            if (top.kind != mir::ValueKind::Binary ||
+            if (carry_steps_.suppressed.contains(condition.value) || top.kind != mir::ValueKind::Binary ||
                 (top.binary != mir::BinaryOperation::BitOr && top.binary != mir::BinaryOperation::BitAnd) ||
                 bits_of(condition) > 8 || uses_[condition.value] != 1 || block_of(condition) != block ||
                 fused_.contains(condition.value) || folded_.contains(condition.value)) {
@@ -1511,6 +1526,7 @@ private:
                 calls_[block.terminator.value->value] = calls;
             }
             for (auto at = block.values.rbegin(); at != block.values.rend(); ++at) {
+                if (carry_steps_.suppressed.contains(at->value) || carry_steps_.steps.contains(at->value)) continue;
                 const auto& item = value(*at);
                 if (widening_product(item)) {
                     for (const auto operand : item.operands)
@@ -1573,7 +1589,8 @@ private:
     // across which the operation's operands would stay live in its place.
     bool foldable(mir::ValueId id, const mir::ManagedValue& user) {
         const auto& item = value(id);
-        return options_.machine_combine &&
+        return options_.machine_combine && !carry_steps_.steps.contains(id.value) &&
+               !carry_steps_.suppressed.contains(id.value) &&
                (item.kind == mir::ValueKind::Binary || item.kind == mir::ValueKind::Unary ||
                 item.kind == mir::ValueKind::Cast || low_floating_lane(id)) &&
                uses_[id.value] == 1 && registers_[id.value] && block_of(id) == block_of(user.id) &&
@@ -2186,6 +2203,61 @@ private:
         return {};
     }
 
+    static bool carry_preserving_value(const mir::ManagedFunction& function, const hir::Module& hir,
+                                       const mir::ManagedValue& item) {
+        using K = mir::ValueKind;
+        using B = mir::BinaryOperation;
+        if (item.kind == K::Binary)
+            return is_general_scalar(hir, item.type) &&
+                   (item.binary == B::Add || item.binary == B::Subtract);
+        if (item.kind == K::Store || item.kind == K::PointerStore)
+            return is_general_scalar(hir, function.values[item.operands.back().value].type);
+        if (item.kind == K::Cast)
+            return is_general_scalar(hir, item.type) &&
+                   is_general_scalar(hir, function.values[item.operands.front().value].type);
+        if (item.kind == K::Load || item.kind == K::PointerLoad || item.kind == K::IndexedLoad)
+            return is_general_scalar(hir, item.type);
+        return item.kind == K::ConstantInteger || item.kind == K::IndexedAddress ||
+               item.kind == K::SlotAddress;
+    }
+
+    void lower_carry_step(mir::ValueId id, const mir::CarryStep& step) {
+        const auto bits = bits_of(id);
+        const auto width = operation_bits(bits);
+        if (!step.input_in_flags) {
+            auto input = reg(step.input);
+            if (bits < width) input = compute(Opcode::AndImmediate, width, {input}, {1});
+            if (step.subtract)
+                flag_instruction(Opcode::Cmp, {gpr(zero_register, width), input});
+            else
+                flag_instruction(Opcode::CmpImmediate, {input}, 1);
+        }
+        auto left = reg(step.left);
+        auto right = reg(step.right);
+        auto result = reg(id);
+        if (bits < width) {
+            const auto amount = width - bits;
+            left = compute(Opcode::LslImmediate, width, {left}, {amount});
+            right = compute(Opcode::LslImmediate, width, {right}, {amount});
+            // For addition, the low field reaches the narrow word exactly
+            // when C is set. Subtraction needs a zero low field so an
+            // incoming borrow always reaches the narrow word.
+            if (!step.subtract)
+                right = compute(Opcode::OrrImmediate, width, {right}, {low_mask(amount)});
+            result = new_register(width);
+        }
+        auto& operation = define(step.subtract ? Opcode::Sbcs : Opcode::Adcs, result, {left, right});
+        operation.uses.push_back(flags_register());
+        operation.defs.push_back(flags_register());
+        if (bits < width)
+            define(Opcode::LsrImmediate, reg(id), {result}, {width - bits});
+        if (!step.output_in_flags) {
+            const auto condition = step.subtract ? Condition::Lo : Condition::Hs;
+            define(Opcode::Cset, reg(step.output), {}, {static_cast<unsigned>(condition)})
+                .uses.push_back(flags_register());
+        }
+    }
+
     void lower_block(const mir::ManagedBlock& block) {
         auto& function = result_.function;
         machine::Block target;
@@ -2244,6 +2316,11 @@ private:
             }
             if (item.kind != mir::ValueKind::Phi && !pending_phi_copies_.empty()) {
                 flush_phi_copies();
+            }
+            if (carry_steps_.suppressed.contains(id.value)) continue;
+            if (const auto step = carry_steps_.steps.find(id.value); step != carry_steps_.steps.end()) {
+                lower_carry_step(id, step->second);
+                continue;
             }
             const auto first = block_->instructions.size();
             lower_value(item);
@@ -7416,6 +7493,7 @@ private:
     Diagnostics& diagnostics_;
     SelectedFunction result_;
     const mir::ManagedFunction* source_{};
+    mir::CarrySelection carry_steps_;
     mir::RecordResultCaptures record_captures_;
     const AbiEntry* abi_{};
     std::unordered_map<std::uint32_t, native::CallPreservation> call_preservations_;

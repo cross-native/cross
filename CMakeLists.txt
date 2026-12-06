@@ -245,6 +245,8 @@ add_library(cross_middle
     src/middle/mir_immutable.cpp
     src/middle/mir_assignment.cpp
     src/middle/mir_bits.cpp
+    src/middle/mir_linear.cpp
+    src/middle/mir_carry.cpp
     src/middle/mir_debug.cpp
     src/middle/mir_memory.cpp
     src/middle/mir_memory_vectorize.cpp
@@ -17451,6 +17453,19 @@ if(BUILD_TESTING)
         string(SUBSTRING "${stride_level}" 1 -1 stride_level)
         set_tests_properties(cross_runtime_x86_64_record_strides_${variant_name} PROPERTIES
             LABELS "check.runtime;arch.x86_64;backend.native;feature.optimization;opt.${stride_level}")
+    endforeach()
+    foreach(carry_case IN ITEMS x sysv_abi ms_abi aarch64 mips mipsel)
+        set(carry_arch x86_64)
+        if(carry_case STREQUAL "aarch64")
+            set(carry_arch aarch64)
+        elseif(carry_case MATCHES "^mips")
+            set(carry_arch mips)
+        endif()
+        add_test(NAME cross_carry_linear_${carry_case}
+            COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/test/middle/carry_linear.py"
+                    $<TARGET_FILE:cross_cc> ${carry_case} "${CMAKE_CURRENT_BINARY_DIR}/carry-linear-${carry_case}")
+        set_tests_properties(cross_carry_linear_${carry_case} PROPERTIES
+            LABELS "middle;arch.${carry_arch};check.runtime;feature.optimization" SKIP_RETURN_CODE 77)
     endforeach()
     # Selects of a decrement by its borrow and masked zero tests.
     add_test(NAME cross_x86_64_borrow_selects

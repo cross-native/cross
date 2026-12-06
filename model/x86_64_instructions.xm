@@ -12780,6 +12780,16 @@ instruction "rorxq" {
     writes = ["dst"];
 }
 
+instruction "crc32b" {
+    architecture = "x86-64";
+    builtin = "crc32";
+    operands = ["dst:gpr32", "src:gpr8"];
+    encoding = "forms";
+    features = ["sse4.2"];
+    reads = ["dst", "src"];
+    writes = ["dst"];
+}
+
 instruction "crc32q" {
     architecture = "x86-64";
     builtin = "crc32";

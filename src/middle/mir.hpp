@@ -587,6 +587,8 @@ void optimize(ManagedModule& module, hir::Module& hir_module,
               const data::Module* data_module = nullptr,
               const CallTransport& call_transport = {}, InlineBudgetUsage* usage = nullptr);
 
+void lower_linear_recurrences(ManagedModule& module, hir::Module& hir, data::Module& data,
+                              const Subtarget& subtarget, const CompilerOptions& options);
 void share_immutable_aggregates(ManagedModule& module, hir::Module& hir_module,
                                 data::Module& data_module, const Subtarget& subtarget,
                                 const CompilerOptions& options);
