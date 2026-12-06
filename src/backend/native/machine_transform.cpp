@@ -1837,6 +1837,24 @@ bool hoist_loop_constants(machine::Function& function,
             writes.push_back(instruction.defs.front());
             writes.insert(writes.end(), instruction.clobbers.begin(), instruction.clobbers.end());
         };
+        if (policy.prioritize_latch && !calls) {
+            const auto& predecessors = function.blocks[loop.header].predecessors;
+            const auto back_edge = [&](auto block) { return loop.members[block.value]; };
+            if (std::ranges::count_if(predecessors, back_edge) == 1) {
+                auto latch = *std::ranges::find_if(predecessors, back_edge);
+                std::vector<bool> tail(count);
+                while (latch.value != loop.header && !tail[latch.value]) {
+                    tail[latch.value] = true;
+                    const auto& incoming = function.blocks[latch.value].predecessors;
+                    if (incoming.size() != 1 || !back_edge(incoming.front()) ||
+                        function.blocks[incoming.front().value].successors.size() != 1) break;
+                    latch = incoming.front();
+                }
+                std::stable_partition(members.begin(), members.end(), [&](auto block) {
+                    return tail[block];
+                });
+            }
+        }
         for (const auto block : members) {
             auto& instructions = function.blocks[block].instructions;
             for (auto instruction = instructions.begin();

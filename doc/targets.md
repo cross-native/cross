@@ -1456,13 +1456,15 @@ needs their difference and the other edge can discard it. After allocation,
 `-fcprop-registers` can omit a copy between 64-bit registers known equal
 on a branch edge. A word arithmetic or bitwise instruction can read the
 original register directly when it overwrites the copy or is its last
-reader. Before register
-allocation, `-fcprop-registers` propagates copies and joins whose incoming
-values all name the same virtual register. `-fmachine-cse` and
+reader. Before register allocation, `-fcprop-registers` propagates copies
+and joins whose incoming values all name the same virtual register.
+`-fmachine-cse` and
 `-fmachine-load-cse` merge equal operations and loads of a block, such as
 the division of a quotient and its remainder, `-fmachine-dce` removes values
 that nothing reads, and `-fmove-loop-invariants` moves constants out of
-loops while registers remain. The vectorizers (`-ftree-loop-vectorize`,
+loops while registers remain. For speed in a loop with a single back
+edge and no calls, constants on the straight path to that edge have
+priority for those registers. The vectorizers (`-ftree-loop-vectorize`,
 `-ftree-slp-vectorize`, `-ftree-early-exit-vectorize`) form 128-bit vectors
 where the packed operations cost less than the scalar ones, but not where
 A64 computes them a lane at a time, as a multiplication of 64-bit lanes or

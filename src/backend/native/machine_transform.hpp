@@ -217,6 +217,8 @@ struct LoopConstantPolicy {
     std::vector<unsigned> capacity;
     std::vector<unsigned> colors;
     std::vector<std::uint64_t> frequencies;
+    // Give headroom first to definitions in a single latch's linear tail.
+    bool prioritize_latch{};
     // Volatile colors available throughout a loop with narrowed calls.
     std::function<std::vector<unsigned>(std::span<const std::uint32_t>)> spare_volatile_colors{};
     MachineInstructionPredicate costly_constant{};

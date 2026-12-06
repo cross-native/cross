@@ -8498,6 +8498,15 @@ if(BUILD_TESTING)
     set_tests_properties(cross_aarch64_codegen_bit_negate_runtime PROPERTIES
         LABELS "check.runtime;arch.aarch64;backend.native;feature.optimization;feature.floating;opt.O2"
         SKIP_REGULAR_EXPRESSION "skipping: qemu")
+    add_test(NAME cross_aarch64_codegen_loop_constant_priority
+        COMMAND "${CMAKE_COMMAND}" -DCC=$<TARGET_FILE:cross_cc>
+                -DAS=$<TARGET_FILE:cross_as> -DLD=$<TARGET_FILE:cross_ld>
+                -DSOURCE=${aarch64_codegen}/loop_constant_priority.x
+                -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/aarch64-codegen/loop-constant-priority
+                -P "${aarch64_codegen}/loop_constant_priority.cmake")
+    set_tests_properties(cross_aarch64_codegen_loop_constant_priority PROPERTIES
+        LABELS "check.compile;check.runtime;arch.aarch64;backend.native;feature.optimization;opt.O2"
+        SKIP_REGULAR_EXPRESSION "skipping: qemu")
     add_test(NAME cross_aarch64_codegen_integer_conditions_forms
         COMMAND "${CMAKE_COMMAND}" -DCC=$<TARGET_FILE:cross_cc>
                 -DSOURCE=${aarch64_codegen}/integer_conditions.x

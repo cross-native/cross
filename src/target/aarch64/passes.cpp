@@ -1161,6 +1161,7 @@ bool hoist_constants(machine::Function& function, const CompilerOptions& options
     policy.capacity = {colors.first > 3U ? colors.first - 3U : 0U,
                        colors.second > 2U ? colors.second - 2U : 0U};
     policy.colors = {colors.first, colors.second};
+    policy.prioritize_latch = options.optimize_for == OptimizationGoal::Speed;
     if (options.optimize_for == OptimizationGoal::Speed && options.ipa_ra) {
         policy.spare_volatile_colors = [&](std::span<const std::uint32_t> members) {
             native::DenseSet available(file.units.size());
