@@ -1895,7 +1895,15 @@ public:
 
     void layout_test() {
         const auto input = value_.uses.front();
-        const auto work = color(input).value_or(gpr("rax", input.mode.bits));
+        const auto assigned = color(input);
+        if (options_.fold_memory_operands && !assigned && !rematerialized_immediate(function_, input)) {
+            // CMP with zero tests the whole spilled value in its home.
+            auto& test = form(compare_form(input.mode.bits, false), {imm(0), slot(input, input.mode.bits)});
+            test.uses.push_back(input);
+            test.defs = {flags()};
+            return;
+        }
+        const auto work = assigned.value_or(gpr("rax", input.mode.bits));
         load_integer(input, work);
         form(compare_form(input.mode.bits, true), {r(work), r(work)}).defs = {flags()};
     }
@@ -13474,7 +13482,8 @@ private:
                         !std::holds_alternative<machine::ImmediateOperand>(op.operands[1]) ||
                         op.patch || op.has_side_effects || op.may_load || op.may_store) continue;
                     const auto base = binary_base_opcode(op.opcode);
-                    if (!has_property(base, OpcodeProperty::Comparison) ||
+                    if ((!has_property(base, OpcodeProperty::Comparison) &&
+                         !has_property(base, OpcodeProperty::Test)) ||
                         has_property(base, OpcodeProperty::Floating) || has_property(base, OpcodeProperty::Vector)) continue;
                     const auto it = branches.find(op.defs[0].id);
                     if (it == branches.end() || it->second == &block) continue;
@@ -13537,7 +13546,7 @@ private:
                  definition->opcode == Opcode::FcmpLe) &&
                 definition->uses.size() == 2 &&
                 definition->operands.size() == 2;
-            if (!comparison && !iszero && !floating) continue;
+            if (!comparison && !iszero && !floating && !has_property(base, OpcodeProperty::Test)) continue;
             if (floating) {
                 const auto truth = terminator.operands[1];
                 const auto falsity = terminator.operands[2];
@@ -22634,6 +22643,8 @@ private:
         add(LoweringPass::FuseVectorSignSelects,
             Stage::InstructionCombining, "fuse-vector-sign-selects",
             &MachineLowerer::fuse_vector_selects);
+        add(LoweringPass::FoldMaskedZeroTests, Stage::InstructionCombining,
+            "fold-masked-zero-tests", &MachineLowerer::fold_masked_zero_tests);
         add(LoweringPass::FuseCompareBranches, Stage::InstructionCombining,
             "fuse-compare-branches",
             &MachineLowerer::fuse_compare_branches);
@@ -22643,8 +22654,6 @@ private:
             &MachineLowerer::hoist_vector_comparison_sign_masks);
         add(LoweringPass::FormDenseJumpTables, Stage::ControlFlow,
             "form-dense-jump-tables", &MachineLowerer::form_dense_jump_tables);
-        add(LoweringPass::FoldMaskedZeroTests, Stage::InstructionCombining,
-            "fold-masked-zero-tests", &MachineLowerer::fold_masked_zero_tests);
         add(LoweringPass::FoldIndexedAddresses, Stage::InstructionCombining,
             "fold-indexed-addresses",
             &MachineLowerer::fold_indexed_memory_addresses);
