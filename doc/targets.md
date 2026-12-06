@@ -1456,7 +1456,8 @@ needs their difference and the other edge can discard it. After allocation,
 `-fcprop-registers` can omit a copy between 64-bit registers known equal
 on a branch edge. A word arithmetic or bitwise instruction that overwrites
 a copy can read the original register directly. Before register
-allocation, `-fcprop-registers` propagates copies, `-fmachine-cse` and
+allocation, `-fcprop-registers` propagates copies and joins whose incoming
+values all name the same virtual register. `-fmachine-cse` and
 `-fmachine-load-cse` merge equal operations and loads of a block, such as
 the division of a quotient and its remainder, `-fmachine-dce` removes values
 that nothing reads, and `-fmove-loop-invariants` moves constants out of

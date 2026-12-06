@@ -85,7 +85,12 @@ bool propagate_copies(machine::Function& function) {
     std::unordered_map<std::uint32_t, Register> replacements;
     for (const auto& block : function.blocks) {
         for (const auto& instruction : block.instructions) {
-            if (!plain_copy(instruction)) continue;
+            // A PHI that receives the same virtual register on every edge
+            // gives that value a second name, just as a copy does.
+            if (instruction.opcode == Opcode::Phi) {
+                if (instruction.uses.empty() || !std::ranges::all_of(instruction.uses,
+                    [&](Register use) { return use == instruction.uses.front(); })) continue;
+            } else if (!plain_copy(instruction)) continue;
             const auto to = instruction.defs.front();
             const auto from = instruction.uses.front();
             if (!virtual_register(to) || !virtual_register(from) || definitions[to.id] != 1 ||
@@ -132,7 +137,7 @@ bool propagate_copies(machine::Function& function) {
     }
     for (auto& block : function.blocks) {
         changed = std::erase_if(block.instructions, [&](const Instruction& instruction) {
-            if (!plain_copy(instruction)) return false;
+            if (instruction.opcode != Opcode::Phi && !plain_copy(instruction)) return false;
             const auto to = instruction.defs.front();
             return virtual_register(to) && replacements.contains(to.id) && !read[to.id];
         }) != 0 || changed;
