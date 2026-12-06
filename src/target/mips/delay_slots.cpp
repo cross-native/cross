@@ -1575,6 +1575,13 @@ bool FunctionPlanner::separates_hazard(const machine::Function& function,
             ? decode_opcode(value.opcode) : Opcode::None;
     };
     const auto first = opcode_of(before);
+    // Lending this word to an incoming transfer can reopen the merge
+    // load-use gap on every other traversal of the block.
+    if (options_.optimize_for == OptimizationGoal::Speed &&
+        (first == Opcode::MemoryLwr || first == Opcode::MemoryLdr) &&
+        load_gap(subtarget_, before, &function) &&
+        (register_units(subtarget_, function, before.defs) &
+         register_units(subtarget_, function, after.uses)).any()) return true;
     if (first == Opcode::Fmul && opcode_of(after) == Opcode::Fmul) {
         return subtarget_.has_feature(Feature::Fix4300);
     }

@@ -5,6 +5,13 @@
 global void copy_run(in u8 *destination, in const u8 *in_bytes, in uptr count) {
     u8 *whole_end = destination + (count & ~(uptr)7);
     u8 *end = destination + count;
+#if defined(SPLIT_LATCH)
+    while (destination != whole_end) {
+        $::memcpy(destination, in_bytes, 8);
+        destination += 8;
+        in_bytes += 8;
+    }
+#else
     if (destination < whole_end) {
         do {
             $::memcpy(destination, in_bytes, 8);
@@ -12,6 +19,7 @@ global void copy_run(in u8 *destination, in const u8 *in_bytes, in uptr count) {
             destination += 8;
         } while (destination < whole_end);
     }
+#endif
     while (destination != end) *destination++ = *in_bytes++;
 }
 

@@ -843,6 +843,8 @@ unsigned load_latency(const Subtarget& subtarget, const machine::Instruction& lo
     case Opcode::UnalignedLoadSigned:
     case Opcode::UnalignedLoadUnsigned:
         return subtarget.latency(wide ? I::Ldl : I::Lwl);
+    case Opcode::MemoryLwr: return subtarget.latency(I::Lwr);
+    case Opcode::MemoryLdr: return subtarget.latency(I::Ldr);
     default: return 0;
     }
 }
