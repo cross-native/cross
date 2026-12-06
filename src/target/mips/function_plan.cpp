@@ -340,6 +340,13 @@ std::optional<FunctionPlanner::LoopReadCost> FunctionPlanner::loop_load_pre_cost
     std::span<const std::uint64_t> runs, unsigned header, bool from_predicate,
     const BoundScheduler& scheduler) {
     select_final_frames_and_calls(function);
+    if (pic_ == PicModel::Pic && !function.needs_branch_base) {
+        // A far PIC branch can add a GOT base and post-call reloads. Let
+        // ordinary frame planning settle that requirement before pricing.
+        FunctionPlan plan(subtarget_);
+        FunctionPlanner probe(managed_, hir_, subtarget_, options_, diagnostics_, plan);
+        if (probe.requires_branch_base(function, scheduler)) return {};
+    }
     if (diagnostics_.errors() || !plan_function_code(function, scheduler)) return std::nullopt;
 
     // Final allocation can split critical edges for PHI copies and spills,

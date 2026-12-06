@@ -2942,6 +2942,9 @@ struct CachedJobs {
 };
 
 struct LoweringGroup {
+    explicit LoweringGroup(const std::unordered_set<std::uint32_t>& bases) : branch_bases(bases) {}
+
+    const std::unordered_set<std::uint32_t>& branch_bases;
     std::optional<mir::GroupEffects> effects;
     std::unordered_set<std::uint32_t> called;
     std::vector<std::size_t> positions;
@@ -2976,7 +2979,7 @@ public:
     machine::Module run(const std::unordered_set<std::uint32_t>& branch_bases,
                         CachedJobs* cached = nullptr) {
         const auto count = managed_.functions.size();
-        LoweringGroup group;
+        LoweringGroup group(branch_bases);
         group.positions.resize(hir_.functions.size(), count);
         group.ranks.resize(hir_.functions.size(), count);
         group.summaries.resize(hir_.functions.size());
@@ -3060,10 +3063,7 @@ public:
             FunctionPlan frame_plan(subtarget_);
             FunctionPlanner frame_lowering(managed_, hir_, subtarget_, options_, diagnostics, frame_plan);
             MachineLowerer worker(managed_, hir_, subtarget_, options_, diagnostics,
-                [&](machine::Function& function) {
-                    function.needs_branch_base = branch_bases.contains(function.source.value);
-                    return frame_lowering.lower_frame(function);
-                });
+                [&](machine::Function& function) { return frame_lowering.lower_frame(function); });
             worker.group_ = &group;
             lowered[index] = worker.lower_function(managed_.functions[index]);
         };
@@ -26214,7 +26214,7 @@ private:
 
     std::optional<mir::ManagedFunction> loop_load_pre_trial(
         const mir::ManagedFunction& source, const mir::GroupEffects* effects) const {
-        if (options_.debug_info || !managed_.probe_functions.empty() || pic_ != PicModel::None) return std::nullopt;
+        if (!managed_.probe_functions.empty()) return std::nullopt;
         return mir::trial_loop_load_pre(source, hir_, subtarget_, options_, effects);
     }
 
@@ -26379,6 +26379,7 @@ private:
         const auto& entity = hir_.function(source.source);
         traps_in_place_ = trap_order(options_, entity);
         current_.source = source.source;
+        current_.needs_branch_base = group_ && group_->branch_bases.contains(source.source.value);
         current_.source_entry = source.entry;
         current_.location = source.location;
         current_.symbol = entity.link_symbol;
@@ -28087,10 +28088,7 @@ machine::Module lower_managed_machine(
         FunctionPlan frame_plan(subtarget);
         FunctionPlanner frame_lowering(managed, hir_module, subtarget, options, diagnostics, frame_plan);
         auto module = MachineLowerer(managed, hir_module, subtarget, options, diagnostics,
-            [&](machine::Function& function) {
-                function.needs_branch_base = branch_bases.contains(function.source.value);
-                return frame_lowering.lower_frame(function);
-            }).run(branch_bases);
+            [&](machine::Function& function) { return frame_lowering.lower_frame(function); }).run(branch_bases);
         if (diagnostics.errors() == 0) {
             FunctionPlan pinned_plan(subtarget);
             FunctionPlanner pinned_frames(managed, hir_module, subtarget, options, diagnostics, pinned_plan);
@@ -28099,7 +28097,6 @@ machine::Module lower_managed_machine(
             native::FunctionJobs(order).run(options.jobs, diagnostics,
                 [&](std::size_t index, Diagnostics& local) {
                     auto& function = module.functions[index];
-                    function.needs_branch_base = branch_bases.contains(function.source.value);
                     if (&local == &diagnostics) {
                         pinned_frames.select_final_frames_and_calls(function);
                     } else {

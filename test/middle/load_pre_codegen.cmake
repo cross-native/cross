@@ -164,8 +164,19 @@ compile(rejection_disabled -O2 -mprofile=vr4300-o32 -fno-tree-pre)
 assembly_loop("${OUTPUT}-rejection.s" "\"edge_scan::scan\"" mips unused rejection carry)
 assembly_loop("${OUTPUT}-rejection_disabled.s" "\"edge_scan::scan\"" mips unused rejection reload)
 
+# Price GOT loads and call-clobbered $gp with the rest of the loop.
+compile(rejection_pic -O2 -mprofile=vr4300-o32 -fPIC -mshared -g)
+assembly_loop("${OUTPUT}-rejection_pic.s" "\"edge_scan::scan\"" mips unused rejection carry)
+compile(rejection_probes -O2 -mprofile=vr4300-o32 -fprofile-sample-capture)
+assembly_loop("${OUTPUT}-rejection_probes.s" "\"edge_scan::scan\"" mips unused rejection reload)
+
 set(SOURCE "${test_dir}/guarded_read.x")
 compile(guarded -O2 -mprofile=vr4300-o32 -mdata-bases=mips-gp)
 compile(guarded_disabled -O2 -mprofile=vr4300-o32 -mdata-bases=mips-gp -fno-tree-pre)
 assembly_loop("${OUTPUT}-guarded.s" "\"guarded_read::scan\"" mips unused guarded "guarded_read::enabled" carry)
 assembly_loop("${OUTPUT}-guarded_disabled.s" "\"guarded_read::scan\"" mips unused guarded "guarded_read::enabled" reload)
+compile(guarded_pic -O2 -mprofile=vr4300-o32 -fPIC -mshared -g)
+compile(guarded_executable -O2 -mprofile=vr4300-o32 -mabicalls -mno-shared)
+assembly_loop("${OUTPUT}-guarded_pic.s" "\"guarded_read::scan\"" mips unused guarded "guarded_read::enabled" carry)
+# The executable's clean path improves but its weighted entry and loop tie.
+assembly_loop("${OUTPUT}-guarded_executable.s" "\"guarded_read::scan\"" mips unused guarded "guarded_read::enabled" reload)
