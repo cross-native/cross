@@ -98,11 +98,12 @@ static void adjust(in u32 *p, in u32 step) {
 
 [[noinline]]
 global u32 call_clobber(in uptr i, in uptr n, in u32 *q, in u32 step) {
-    const struct Cell *p = &cells[i & 31];
+    struct Cell *p = &cells[i & 31];
     u32 total = 0;
     for (uptr j = 0; j < n; ++j) {
         if ((j & 3) == 1) continue;
         total += p->value;
+        if ((j & 1) != 0) ++p->value;
         adjust(q, step);
     }
     return total;
@@ -148,12 +149,12 @@ global i32 test_entry() {
     cells[3].value = 103;
     if (pointer_clobber(i, n, &cells[3].value, 5) != 693 || cells[3].value != 133) return 7;
     cells[3].value = 103;
-    if (call_clobber(i, n, &cells[3].value, 5) != 693 || cells[3].value != 133) return 8;
+    if (call_clobber(i, n, &cells[3].value, 5) != 696 || cells[3].value != 135) return 8;
     volatile_value = 10;
     $::atomic_store(&atomic_value, 10u32, $::memory::release);
     if (observe_volatile(n) != 108 || observe_atomic(n) != 108) return 9;
     if (bounded_field(i, 0) != 0 || unbounded_field(32, 0) != 0 ||
-        exact_store(i, 0, 5) != 0 || cells[3].value != 133) return 10;
+        exact_store(i, 0, 5) != 0 || cells[3].value != 135) return 10;
     return 0;
 }
 

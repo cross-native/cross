@@ -22896,6 +22896,13 @@ bool promote_loop_loads(ManagedFunction& function, const ManagedModule& module,
                         }
                     }
                 }
+                const auto forget_stores = [&] {
+                    for (const auto& [id, value] : plan.stores) plan.kills.insert(id);
+                    plan.stores.clear();
+                };
+                // Mixed exact writes and clobbers still use ordinary load
+                // PRE. They would need both a carried update and edge reloads.
+                if (!plan.kills.empty()) forget_stores();
                 // Without a write in the loop, loop-invariant motion moves it.
                 if ((plan.kills.empty() && plan.stores.empty()) ||
                     std::any_of(lifetimes.begin(), lifetimes.end(), [&](SlotId slot) {
@@ -22923,6 +22930,29 @@ bool promote_loop_loads(ManagedFunction& function, const ManagedModule& module,
                 }
                 if (!placement || (*placement == LoadPlacement::Entered && !tested)) continue;
                 plan.guarded = *placement == LoadPlacement::Entered && !continues;
+                const auto load_frequencies = [&]() -> const std::vector<std::uint64_t>& {
+                    if (!frequencies)
+                        frequencies = block_frequencies(module, function, hir_module,
+                                                        std::uint64_t{1} << 20);
+                    return *frequencies;
+                };
+                UInt128 copies;
+                if (!plan.stores.empty()) {
+                    const auto& runs = load_frequencies();
+                    // An updated value may need a copy into the carried
+                    // register. Charge it on the write path, not on the
+                    // paths that retain the already carried value.
+                    for (const auto& [id, value] : plan.stores)
+                        copies = add(copies, UInt128{runs[defined[id]->value]});
+                    UInt128 reads;
+                    for (const auto id : plan.group)
+                        reads = add(reads, UInt128{runs[defined[id]->value]});
+                    const auto setup = UInt128{runs[preheader.value] * (plan.guarded ? 2U : 1U)};
+                    if (!(add(setup, copies) < reads)) {
+                        forget_stores();
+                        copies = {};
+                    }
+                }
                 // Per block, the location's first and last event; whether it
                 // is read after the last call (1) or a call follows the last
                 // read (2); and whether it is read (1) or something may stop
@@ -23092,10 +23122,7 @@ bool promote_loop_loads(ManagedFunction& function, const ManagedModule& module,
                 // header runs at least as often as any block of the loop
                 // that no inner loop holds (a profile may count its line by
                 // the loop's entries).
-                if (!frequencies)
-                    frequencies = block_frequencies(module, function, hir_module,
-                                                    std::uint64_t{1} << 20);
-                const auto& runs = *frequencies;
+                const auto& runs = load_frequencies();
                 auto header_runs = runs[header.value];
                 for (const auto block : order) {
                     if (forest.innermost_loop(block) == loop_index)
@@ -23128,7 +23155,8 @@ bool promote_loop_loads(ManagedFunction& function, const ManagedModule& module,
                 for (const auto id : plan.replaced)
                     removed = add(removed, UInt128{frequency(*defined[id])});
                 // The preheader's load, and the test of a guard.
-                UInt128 added{runs[preheader.value] * (plan.guarded ? 2U : 1U)};
+                const auto setup = UInt128{runs[preheader.value] * (plan.guarded ? 2U : 1U)};
+                auto added = add(setup, copies);
                 for (const auto& [from, to] : plan.reloads)
                     added = add(added, UInt128{edge_frequency(from, to)});
                 if (!(added < removed)) continue;
