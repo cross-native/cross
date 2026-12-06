@@ -247,7 +247,82 @@ u32 sum(in u32 k, in u32 n) {
 
 #include "partition_walks.x"
 
+[[noinline]] global u32 nested_strides(in u32 seed) {
+    u32 left[88];
+    u32 right[104];
+    for (u32 i = 0; i < 88u32; ++i) left[i] = i + seed;
+    for (u32 i = 0; i < 104u32; ++i) right[i] = i * 3u32 - seed;
+    u32 sum = 0;
+    for (u32 row = 0; row < 8u32; ++row) {
+        for (u32 col = 0; col < 8u32; ++col) {
+            sum = sum * 33u32 + (left[row * 11u32 + col] ^ right[col * 13u32 + row]);
+        }
+    }
+    return sum;
+}
+
+[[noinline]] global u32 strided_displacement(in const u32 *values) {
+    u32 sum = 0;
+    for (u32 i = 0; i < 4u32; ++i) sum = sum * 33u32 + values[i * 8193u32];
+    return sum;
+}
+
+[[noinline]] global f32 strided_group(in const f32 *values) {
+    f32 sum = 0.0f32;
+    for (u32 i = 0; i < 16u32; ++i) sum += values[13u32 * i];
+    return sum;
+}
+
+[[noinline]] global u32 wrapping_lanes(in const u32 *values, in u8 start) {
+    u32 sum = 0;
+    for (u32 i = 0; i < 8u32; ++i) {
+        sum = sum * 5u32 + values[(u8)((u32)start + 13u32 * i)];
+    }
+    return sum;
+}
+
+[[noinline]] global u32 changing_bound(in const u32 *bound, in u32 *update) {
+    u32 result = 0;
+    for (u32 i = 0; i < *bound; ++i) {
+        result += i + 1u32;
+        *update = 1u32;
+    }
+    return result;
+}
+
+static u32 far_elements[24580];
+
 global u32 test_entry() {
+    const u32 seed = opaque(41u32);
+    u32 expected_nested = 0;
+    for (u32 i = 0; i < 64u32; ++i) {
+        u32 row = i >> 3;
+        u32 col = i & 7u32;
+        expected_nested = expected_nested * 33u32 +
+            ((row * 11u32 + col + seed) ^ ((col * 13u32 + row) * 3u32 - seed));
+    }
+    if (nested_strides(seed) != expected_nested) return 34u32;
+    far_elements[0] = 1u32;
+    far_elements[8193] = 2u32;
+    far_elements[16386] = 3u32;
+    far_elements[24579] = 4u32;
+    if (strided_displacement(far_elements) != 38218u32) return 35u32;
+    f32 samples[196];
+    for (u32 i = 0; i < 196u32; ++i) samples[i] = (f32)(i + seed);
+    if (strided_group(samples) != (f32)(1560u32 + seed * 16u32)) return 39u32;
+    for (u32 i = 0; i < 256u32; ++i) scalars[i] = i;
+    u32 expected_wrapped = 0;
+    for (u32 i = 0; i < 8u32; ++i) {
+        expected_wrapped = expected_wrapped * 5u32 + ((250u32 + 13u32 * i) & 255u32);
+    }
+    if (wrapping_lanes(scalars, (u8)opaque(250u32)) != expected_wrapped) return 40u32;
+    u32 bound = opaque(0u32);
+    u32 other = opaque(0u32);
+    if (changing_bound(&bound, &bound) != 0u32 || bound != 0u32) return 36u32;
+    bound = opaque(6u32);
+    if (changing_bound(&bound, &bound) != 1u32 || bound != 1u32) return 37u32;
+    bound = opaque(6u32);
+    if (changing_bound(&bound, &other) != 21u32 || other != 1u32) return 38u32;
     if (check_walks() != 0u32) return 30u32;
     for (u32 i = 0u32; i < 256u32; ++i) {
         scalars[i] = 3u32 * i + 1u32;

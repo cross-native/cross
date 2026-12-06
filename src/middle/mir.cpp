@@ -20267,10 +20267,11 @@ class RegisterBudget {
 public:
     RegisterBudget(const ManagedFunction& function, const hir::Module& module,
                    const Subtarget& subtarget, const CompilerOptions& options,
-                   unsigned vector_bits = 0)
+                   unsigned vector_bits = 0, std::optional<unsigned> integer_bits = std::nullopt)
         : function_(function), module_(module), target_(subtarget.target()) {
         if (const auto describe = target_.cost_model.register_pressure) {
-            const auto query = loop_register_query(function, module, subtarget, options);
+            auto query = loop_register_query(function, module, subtarget, options);
+            if (integer_bits) query.integer_bits = *integer_bits;
             const auto model = describe(subtarget, options, query);
             banks_ = {model.integer, model.floating};
             modeled_ = true;
@@ -21869,12 +21870,70 @@ bool move_loop_invariants(ManagedFunction& function,
                 }
                 return added;
             };
+            // A wide parameter or operation outside a loop can restrict
+            // the function-wide palette to registers usable in pairs.
+            // For a bound read by the header, ask for the narrow palette
+            // when no part of the loop forms or holds a pair and it makes
+            // no calls. The load has already passed the memory and
+            // first-read checks.
+            const auto narrow_bound_palette = [&](ValueId root) {
+                const auto load = loads.find(root.value);
+                if (options.optimize_for != OptimizationGoal::Speed ||
+                    !calls.empty() || !tested || load == loads.end() ||
+                    load->second != LoadPlacement::Preheader ||
+                    definition_block[root.value] != loop.header ||
+                    budget->weight(root)[0] != 1) return false;
+                const auto& test = function.values[terminator.value->value];
+                if (test.kind != ValueKind::Binary || !comparison(test.binary)) return false;
+                return std::ranges::any_of(test.operands, [&](ValueId id) {
+                    while (id != root) {
+                        const auto& value = function.values[id.value];
+                        if (value.kind != ValueKind::Cast || value.operands.size() != 1 ||
+                            (value.cast != CastOperation::Reinterpret &&
+                             value.cast != CastOperation::ZeroExtend &&
+                             value.cast != CastOperation::SignExtend)) return false;
+                        id = value.operands[0];
+                    }
+                    return true;
+                });
+            };
+            std::optional<unsigned> narrow_capacity;
+            const auto narrow_colors = [&] {
+                if (narrow_capacity) return *narrow_capacity;
+                narrow_capacity = capacity[0];
+                const auto wide = [&](ValueId id) { return budget->weight(id)[0] > 1; };
+                for (const auto block : loop.blocks) {
+                    const auto live_wide = [&](std::uint32_t id) { return wide(ValueId{id}); };
+                    if (std::ranges::any_of(function.blocks[block].values, wide) ||
+                        std::ranges::any_of(liveness->live_in[block], live_wide) ||
+                        std::ranges::any_of(liveness->live_out[block], live_wide)) {
+                        return *narrow_capacity;
+                    }
+                }
+                const RegisterBudget local(function, hir_module, subtarget, options,
+                                           0, subtarget.integer_register_bits());
+                const auto colors = local.capacity().front();
+                narrow_capacity = colors + colors * std::min(options.risc_cisc_balance, 100U) / 100U;
+                return *narrow_capacity;
+            };
             auto accepted = registers_added(required);
             const auto fits = [&](ValueId root, const std::array<unsigned, 2>& added) {
+                auto cap = capacity;
+                if (added[0] != 0 && peak[0] + added[0] > cap[0]) {
+                    if (narrow_bound_palette(root)) {
+                        const auto colors = narrow_colors();
+                        if (peak[0] + added[0] < colors) cap[0] = colors;
+                    } else if (narrow_capacity && added[0] <= accepted[0] &&
+                               peak[0] + added[0] < *narrow_capacity) {
+                        // A cast of an accepted load can take its place in
+                        // the same register instead of executing in the loop.
+                        cap[0] = *narrow_capacity;
+                    }
+                }
                 for (unsigned bank = 0; bank < added.size(); ++bank) {
                     if (added[bank] == 0) continue;
-                    if (peak[bank] + added[bank] > capacity[bank] ||
-                        across[bank] + added[bank] > preserved[bank]) {
+                    if (peak[bank] + added[bank] > cap[bank] ||
+                        (!calls.empty() && across[bank] + added[bank] > preserved[bank])) {
                         return false;
                     }
                 }
@@ -21882,7 +21941,7 @@ bool move_loop_invariants(ManagedFunction& function,
                 const auto bank = budget->weight(root)[1] != 0 ? 1U : 0U;
                 const auto interlock = budget->loop_load_interlock(bank);
                 if (interlock == 0 || added[bank] <= accepted[bank] ||
-                    peak[bank] + added[bank] < capacity[bank]) {
+                    peak[bank] + added[bank] < cap[bank]) {
                     return true;
                 }
 
@@ -21897,7 +21956,7 @@ bool move_loop_invariants(ManagedFunction& function,
                 if (original <= entered) return false;
                 auto saved = original - entered;
                 for (const auto block : loop.blocks) {
-                    if (block_peaks[block][bank] + added[bank] < capacity[bank]) continue;
+                    if (block_peaks[block][bank] + added[bank] < cap[bank]) continue;
                     const auto count = samples[block].executions;
                     if (count > (saved - 1) / interlock) return false;
                     saved -= count * interlock;
@@ -24425,9 +24484,17 @@ bool reduce_affine_address_inductions(
                    {hir_module.address_bits, bytes, 0, false});
     };
 
+    // A forward strided recurrence with an exact constant bound can use
+    // the endpoint whose validity the recurrence itself proves.
+    const auto exit_group = [&](const Group& group, bool exact_constant) {
+        return std::abs(group.scale) == 1 ||
+            (options.optimize_for == OptimizationGoal::Speed && exact_constant &&
+             group.scale > 1 && group.anchor == 0);
+    };
+
     // The bound an index tests when the chosen groups' recurrences leave it
     // counting passes only: the loop tests it against an invariant bound,
-    // a chosen unit-scale group accesses in every pass,
+    // a chosen group accesses in every pass and can test its endpoint,
     // everything else that reads the index is an address of a chosen group.
     // With an early exit, only an exact recurrence ending at its base can
     // use the pointer test: the untaken bound need not be in the object.
@@ -24441,23 +24508,10 @@ bool reduce_affine_address_inductions(
         if (function.blocks[loop.preheader.value].terminator.kind != TerminatorKind::Branch) {
             return std::nullopt;
         }
-        bool every_pass_unit = false;
-        std::unordered_set<std::uint32_t> bases;
-        for (std::size_t index = 0; index < groups.size(); ++index) {
-            if (!selected[index]) continue;
-            bases.insert(groups[index].base.value);
-            for (const auto& access : groups[index].accesses) {
-                every_pass_unit = every_pass_unit ||
-                    (std::abs(groups[index].scale) == 1 &&
-                     (!base_endpoint || (groups[index].scale == 1 &&
-                                         groups[index].anchor == 0)) &&
-                     dominators.dominates(access.block, latch));
-            }
-        }
         const auto& header = function.blocks[loop.header.value];
         const auto type = function.values[index_phi_id.value].type;
         const auto tested = tests_update ? update_id : index_phi_id;
-        if (!every_pass_unit || !header.terminator.value) return std::nullopt;
+        if (!header.terminator.value) return std::nullopt;
         const auto& condition =
             function.values[header.terminator.value->value];
         if (condition.kind != ValueKind::Binary ||
@@ -24493,6 +24547,22 @@ bool reduce_affine_address_inductions(
                                    });
             });
         if (!base_endpoint && !single_exit) return std::nullopt;
+        const auto start = phi_value_from(function.values[index_phi_id.value], loop.preheader);
+        const bool exact_constant = single_exit && start && integer_constant(*start) == 0 &&
+            integer_constant(bound).has_value();
+        bool every_pass = false;
+        std::unordered_set<std::uint32_t> bases;
+        for (std::size_t index = 0; index < groups.size(); ++index) {
+            if (!selected[index]) continue;
+            const auto& group = groups[index];
+            bases.insert(group.base.value);
+            every_pass |= exit_group(group, exact_constant) &&
+                (!base_endpoint || (group.scale == 1 && group.anchor == 0)) &&
+                std::ranges::any_of(group.accesses, [&](const Access& access) {
+                    return dominators.dominates(access.block, latch);
+                });
+        }
+        if (!every_pass) return std::nullopt;
         const UseLists uses(function);
         std::vector<ValueId> pending{index_phi_id};
         std::unordered_set<std::uint32_t> seen{index_phi_id.value};
@@ -25350,13 +25420,16 @@ bool reduce_affine_address_inductions(
                 auto weight = static_cast<std::uint64_t>(
                                   group.accesses.size()) *
                               address_cost * risc_weight;
-                if (!std::has_single_bit(group.element_size)) {
+                const auto byte_scale = options.optimize_for == OptimizationGoal::Speed
+                    ? group.element_size * static_cast<std::uint64_t>(std::abs(group.scale))
+                    : group.element_size;
+                if (!std::has_single_bit(byte_scale)) {
                     std::unordered_set<std::uint32_t> addresses;
                     for (const auto& access : group.accesses) {
                         addresses.insert(access.address.value);
                     }
                     weight += addresses.size() * 100U *
-                              multiply_latency(group.element_size);
+                              multiply_latency(byte_scale);
                 }
                 selected[index] = weight > 100U ||
                     (weight == 100U && !target.cost_model.indexed_address);
@@ -25481,7 +25554,7 @@ bool reduce_affine_address_inductions(
                 if (bound) {
                     for (std::size_t index = 0; index < groups.size(); ++index) {
                         const auto& group = groups[index];
-                        if (!choices[index] || std::abs(group.scale) != 1 ||
+                        if (!choices[index] || !exit_group(group, original && end.has_value()) ||
                             !std::any_of(group.accesses.begin(), group.accesses.end(),
                                 [&](const Access& access) { return dominators.dominates(access.block, latch); })) {
                             continue;
@@ -25861,7 +25934,7 @@ bool reduce_affine_address_inductions(
                 if (exact_start) {
                     for (const auto block : *exit_blocks) rewrite_addresses(block.value, false);
                 }
-                if (std::abs(group.scale) == 1 &&
+                if (exit_group(group, original && end.has_value() && single_exit) &&
                     (!base_endpoint || base_on_empty_walk(group)) &&
                     std::any_of(group.accesses.begin(), group.accesses.end(),
                                 [&](const Access& access) {
@@ -26228,6 +26301,7 @@ bool has_full_unroll_groups(const ManagedValue& bound, unsigned factor) {
 bool unroll_loop(ManagedFunction& function,
                  const UnrollLoopPattern& pattern,
                  const hir::Module& hir_module,
+                 const Subtarget& subtarget,
                  unsigned factor, const CompilerOptions& options,
                  bool reuse_limit, bool guard_group) {
     if (factor < 2) return false;
@@ -26253,6 +26327,113 @@ bool unroll_loop(ManagedFunction& function,
         hir::TypeId type;
         SourceLocation location;
     };
+    struct LaneAddress {
+        std::uint64_t stride;
+        std::optional<ValueId> base;
+    };
+    std::unordered_map<std::uint32_t, LaneAddress> lane_addresses;
+    const auto& target = subtarget.target();
+    const auto displacement = target.cost_model.base_displacement;
+    const auto& constant_bound = function.values[pattern.bound.value];
+    const auto address_bits = hir_module.address_bits;
+    if (full_groups && constant_bound.integer_high == 0 && address_bits > 0 &&
+        address_bits <= 64 && options.ivopts && options.combine_addresses &&
+        displacement && options.optimize_for == OptimizationGoal::Speed) {
+        const auto trips = constant_bound.integer;
+        const UseLists uses(function);
+        // An affine expression in the source index. Check each operation in
+        // its original width so a lane never crosses a narrow wrap.
+        struct AffineLane {
+            std::uint64_t scale;
+            std::uint64_t maximum;
+        };
+        std::unordered_map<std::uint32_t, std::optional<AffineLane>> known;
+        const auto affine = [&](ValueId id, auto& self) -> std::optional<AffineLane> {
+            if (id == pattern.index) return AffineLane{1, trips - 1};
+            if (const auto found = known.find(id.value); found != known.end()) return found->second;
+            const auto& value = function.values[id.value];
+            const auto bits = type_bits(hir_module, value.type);
+            if (!integer_type(hir_module, value.type) || bits == 0 || bits > 64) return std::nullopt;
+            const auto value_bits = bits - unsigned(signed_type(hir_module, value.type));
+            const auto limit = subtract(range_modulus(std::min(value_bits, address_bits - 1)), UInt128{1});
+            std::optional<AffineLane> result;
+            if (const auto constant = folded_integer_constant(function, hir_module, id)) {
+                if (!(limit < *constant)) result = AffineLane{0, constant->low};
+            } else if (value.kind == ValueKind::Cast && value.operands.size() == 1 &&
+                       (value.cast == CastOperation::Reinterpret ||
+                        value.cast == CastOperation::ZeroExtend ||
+                        value.cast == CastOperation::SignExtend)) {
+                result = self(value.operands[0], self);
+                if (result && (limit < UInt128{result->maximum} ||
+                    (value.cast == CastOperation::SignExtend &&
+                     result->maximum >= (std::uint64_t{1} <<
+                         (type_bits(hir_module, function.values[value.operands[0].value].type) - 1))))) {
+                    result.reset();
+                }
+            } else if (value.kind == ValueKind::Binary && value.operands.size() == 2 &&
+                       (value.binary == BinaryOperation::Add ||
+                        value.binary == BinaryOperation::Multiply)) {
+                const auto left = self(value.operands[0], self);
+                const auto right = self(value.operands[1], self);
+                if (left && right) {
+                    if (value.binary == BinaryOperation::Add) {
+                        const auto maximum = add(UInt128{left->maximum}, UInt128{right->maximum});
+                        if (!(limit < maximum)) {
+                            result = AffineLane{left->scale + right->scale, maximum.low};
+                        }
+                    } else if (left->scale == 0 || right->scale == 0) {
+                        const auto maximum = multiply(UInt128{left->maximum}, UInt128{right->maximum});
+                        if (!(limit < maximum)) {
+                            result = AffineLane{left->scale * right->maximum +
+                                                right->scale * left->maximum, maximum.low};
+                        }
+                    }
+                }
+            }
+            known.emplace(id.value, result);
+            return result;
+        };
+        for (const auto id : pattern.body_values) {
+            const auto& address = function.values[id.value];
+            if ((address.kind != ValueKind::IndexedAddress &&
+                 address.kind != ValueKind::IndexedLoad) ||
+                address.is_volatile_access || address.operands.size() != 2) continue;
+            const auto& pointer = hir_module.type(function.values[address.operands[0].value].type);
+            if (pointer.kind != hir::Type::Kind::Pointer || !pointer.pointee) continue;
+            const auto element = storage_size(hir_module, *pointer.pointee, target);
+            if (element == 0 || element > 8 || !std::has_single_bit(element) ||
+                (!integer_type(hir_module, *pointer.pointee) &&
+                 !floating_type(hir_module, *pointer.pointee))) continue;
+            const auto lane = affine(address.operands[1], affine);
+            if (!lane || lane->scale <= 1 || lane->scale > std::numeric_limits<std::int64_t>::max() /
+                (element * (factor - 1))) continue;
+            const auto byte_stride = lane->scale * element;
+            const auto last = static_cast<std::int64_t>(byte_stride * (factor - 1));
+            bool fits = true;
+            for (unsigned iteration = 1; iteration < factor; ++iteration) {
+                fits &= displacement(element, static_cast<std::int64_t>(byte_stride * iteration));
+            }
+            if (!fits) continue;
+            const auto indexed = target.cost_model.indexed_displacement;
+            if (indexed && indexed(byte_stride, last)) continue;
+            if (address.kind == ValueKind::IndexedAddress &&
+                (uses.uses(id).empty() || !std::ranges::all_of(uses.uses(id),
+                    [&](const ValueUse& use) {
+                        if (!use.user || use.kind != UseKind::Operand) return false;
+                        const auto& access = function.values[use.user->value];
+                        if (access.is_volatile_access || access.operands.empty() ||
+                            access.operands.front() != id) return false;
+                        if (access.kind == ValueKind::PointerLoad) {
+                            return storage_size(hir_module, access.type, target) == element;
+                        }
+                        return access.kind == ValueKind::PointerStore &&
+                            access.operands.size() == 2 && storage_size(
+                                hir_module, function.values[access.operands[1].value].type,
+                                target) == element;
+                    }))) continue;
+            lane_addresses.emplace(id.value, LaneAddress{lane->scale, {}});
+        }
+    }
     const auto affine_exit = [&]() -> std::optional<AffineExitInduction> {
         if (!options.ivopts ||
             !unsigned_integer_type(
@@ -26750,6 +26931,35 @@ bool unroll_loop(ManagedFunction& function,
                 if (!replacement) return false;
                 operand = *replacement;
             }
+            if (const auto found = lane_addresses.find(original.value);
+                found != lane_addresses.end()) {
+                auto& lanes = found->second;
+                if (iteration_number == 0 && clone.kind == ValueKind::IndexedLoad) {
+                    auto anchor = clone;
+                    anchor.kind = ValueKind::IndexedAddress;
+                    anchor.type = function.values[clone.operands[0].value].type;
+                    anchor.effect_input.reset();
+                    anchor.effect_output.reset();
+                    lanes.base = append_body_value(std::move(anchor));
+                    clone.kind = ValueKind::PointerLoad;
+                    clone.operands = {*lanes.base};
+                } else if (iteration_number != 0) {
+                    ManagedValue offset;
+                    offset.kind = ValueKind::ConstantInteger;
+                    offset.type = function.values[clone.operands[1].value].type;
+                    offset.location = clone.location;
+                    offset.inline_site = clone.inline_site;
+                    offset.integer = iteration_number * lanes.stride;
+                    const auto lane = append_body_value(std::move(offset));
+                    clone.operands = {*lanes.base, lane};
+                }
+                const bool remembers_base = iteration_number == 0 &&
+                    clone.kind == ValueKind::IndexedAddress;
+                const auto id = append_body_value(std::move(clone));
+                if (remembers_base) lanes.base = id;
+                iteration.emplace(original.value, id);
+                continue;
+            }
             const auto id = append_body_value(std::move(clone));
             iteration.emplace(original.value, id);
         }
@@ -26999,6 +27209,182 @@ bool loop_pressure_fits(const ManagedFunction& function,
         }
     }
     return true;
+}
+
+// Factor a bounded index into a base for this invocation of the loop and a
+// varying index. Keep the narrow sum unless both parts and their sum retain
+// their meaning as address indices. Form an interior base only when its
+// storage is known, including on an invocation with no passes.
+bool factor_loop_address_bases(ManagedFunction& function,
+                               const hir::Module& module,
+                               const Subtarget& subtarget,
+                               const CompilerOptions& options,
+                               const LoopForest& forest,
+                               const DominatorTree& dominators) {
+    if (!options.ivopts || !options.combine_addresses ||
+        options.optimize_for != OptimizationGoal::Speed ||
+        forest.loops().size() < 2) {
+        return false;
+    }
+    const auto& target = subtarget.target();
+    const auto address_type = *module.builtin(BuiltinType::Iptr);
+    const auto address_bits = module.address_bits;
+    if (address_bits == 0 || address_bits > 64) return false;
+    auto definitions = value_definition_blocks(function);
+    bool changed = false;
+    for (const auto& loop : forest.canonical_loops()) {
+        const auto& header = function.blocks[loop.header.value];
+        const auto& term = header.terminator;
+        if (term.kind != TerminatorKind::ConditionalBranch || !term.value ||
+            !loop.blocks.contains(term.successors[0].value) ||
+            loop.blocks.contains(term.successors[1].value)) continue;
+        const auto& test = function.values[term.value->value];
+        if (test.kind != ValueKind::Binary ||
+            test.binary != BinaryOperation::UnsignedLess ||
+            test.operands.size() != 2) continue;
+        const auto bound = folded_integer_constant(function, module, test.operands[1]);
+        const auto& index = function.values[test.operands[0].value];
+        const auto initial = phi_value_from(index, loop.preheader);
+        if (index.kind != ValueKind::Phi || !bound || bound->high != 0 ||
+            bound->low < 4 || !initial ||
+            folded_integer_constant(function, module, *initial) != UInt128{}) continue;
+        const auto update = std::ranges::find_if(index.incoming, [&](const PhiIncoming& edge) {
+            return edge.predecessor != loop.preheader;
+        });
+        if (index.incoming.size() != 2 || update == index.incoming.end()) continue;
+        const auto& next = function.values[update->value.value];
+        if (next.kind != ValueKind::Binary || next.binary != BinaryOperation::Add ||
+            next.operands.size() != 2 || next.operands[0] != index.id ||
+            folded_integer_constant(function, module, next.operands[1]) != UInt128{1}) {
+            continue;
+        }
+        // Only factor indices of the innermost loop. The address can be
+        // shared by the scalar body and by every copy of an unrolled group.
+        const auto natural_index = forest.innermost_loop(loop.header);
+        if (!natural_index) continue;
+        const auto& natural = forest.loops()[*natural_index];
+        if (!natural.parent || !natural.children.empty()) continue;
+        const auto available = [&](ValueId id) {
+            const auto definition = definitions[id.value];
+            return definition && dominators.dominates(*definition, loop.preheader);
+        };
+        using AddressKey = std::pair<std::uint32_t, std::uint32_t>;
+        std::map<AddressKey, ValueId> bases;
+        std::optional<bool> has_calls;
+        for (const auto raw_block : loop.blocks) {
+            const BlockId block{raw_block};
+            auto& values = function.blocks[raw_block].values;
+            if (!dominators.dominates(term.successors[0], block) ||
+                !std::ranges::all_of(natural.latches, [&](BlockId latch) {
+                    return dominators.dominates(block, latch);
+                })) continue;
+            for (std::size_t position = 0; position < values.size(); ++position) {
+                const auto id = values[position];
+                const auto address = function.values[id.value];
+                if ((address.kind != ValueKind::IndexedAddress &&
+                     address.kind != ValueKind::IndexedLoad) ||
+                    address.is_volatile_access || address.operands.size() != 2) continue;
+                const auto base = address.operands[0];
+                const auto original_index = address.operands[1];
+                if (!available(base)) continue;
+                auto source = original_index;
+                while (true) {
+                    const auto& value = function.values[source.value];
+                    if (value.kind != ValueKind::Cast || value.operands.size() != 1 ||
+                        (value.cast != CastOperation::Reinterpret &&
+                         value.cast != CastOperation::ZeroExtend)) break;
+                    source = value.operands[0];
+                }
+                const auto& sum = function.values[source.value];
+                if (sum.kind != ValueKind::Binary || sum.binary != BinaryOperation::Add ||
+                    sum.operands.size() != 2 || !unsigned_integer_type(module, sum.type)) {
+                    continue;
+                }
+                const bool left_invariant = available(sum.operands[0]);
+                if (left_invariant == available(sum.operands[1])) continue;
+                const auto invariant = sum.operands[left_invariant ? 0 : 1];
+                const auto varying = sum.operands[left_invariant ? 1 : 0];
+                if (folded_integer_constant(function, module, invariant)) continue;
+                const auto bits = type_bits(module, sum.type);
+                if (bits == 0 || bits > address_bits) continue;
+                auto root = base;
+                while (function.values[root.value].kind == ValueKind::Cast &&
+                       function.values[root.value].cast == CastOperation::Reinterpret &&
+                       function.values[root.value].operands.size() == 1) {
+                    root = function.values[root.value].operands[0];
+                }
+                const auto& storage = function.values[root.value];
+                // A slot address has a fixed extent and cannot name storage
+                // supplied by a caller.
+                if (storage.kind != ValueKind::SlotAddress || !storage.slot) continue;
+                const auto& pointer = module.type(function.values[base.value].type);
+                if (pointer.kind != hir::Type::Kind::Pointer || !pointer.pointee) continue;
+                const auto bytes = storage_size(module, *pointer.pointee, target);
+                if (bytes == 0 || bytes > 8 || !std::has_single_bit(bytes)) continue;
+                const auto extent = storage_size(
+                    module, function.slots[storage.slot->value].type, target);
+                const auto fixed = unsigned_bounds_on_entry(
+                    function, module, dominators, loop.preheader, invariant);
+                if (!fixed || fixed->second >= extent / bytes) continue;
+                const auto dynamic = unsigned_bounds_on_entry(
+                    function, module, dominators, block, varying);
+                const auto limit = (std::uint64_t{1} << std::min(bits, address_bits - 1)) - 1;
+                if (!dynamic || fixed->second > limit ||
+                    dynamic->second > limit - fixed->second) continue;
+
+                const auto append = [&](ManagedValue value, BlockId where) {
+                    value.id = ValueId{static_cast<std::uint32_t>(function.values.size())};
+                    const auto result = value.id;
+                    function.values.push_back(std::move(value));
+                    definitions.push_back(where);
+                    return result;
+                };
+                const auto widen = [&](ValueId operand, BlockId where) {
+                    if (type_bits(module, function.values[operand.value].type) == address_bits) {
+                        return operand;
+                    }
+                    ManagedValue value;
+                    value.kind = ValueKind::Cast;
+                    value.type = address_type;
+                    value.location = address.location;
+                    value.inline_site = address.inline_site;
+                    value.cast = CastOperation::ZeroExtend;
+                    value.operands = {operand};
+                    return append(std::move(value), where);
+                };
+                const AddressKey key{base.value, invariant.value};
+                auto found = bases.find(key);
+                if (found == bases.end()) {
+                    if (!has_calls) {
+                        has_calls = !loop_call_abis(function, module, target, loop.blocks).empty();
+                    }
+                    const std::array blocks{loop.header};
+                    if (*has_calls || !loop_pressure_fits(
+                            function, module, subtarget, options, blocks, 1, true)) continue;
+                    const auto offset = widen(invariant, loop.preheader);
+                    auto& preheader = function.blocks[loop.preheader.value].values;
+                    if (offset != invariant) preheader.push_back(offset);
+                    ManagedValue biased;
+                    biased.kind = ValueKind::IndexedAddress;
+                    biased.type = function.values[base.value].type;
+                    biased.location = address.location;
+                    biased.inline_site = address.inline_site;
+                    biased.operands = {base, offset};
+                    const auto row = append(std::move(biased), loop.preheader);
+                    preheader.push_back(row);
+                    found = bases.emplace(key, row).first;
+                }
+                const auto offset = widen(varying, block);
+                if (offset != varying) {
+                    values.insert(values.begin() + static_cast<std::ptrdiff_t>(position), offset);
+                    ++position;
+                }
+                function.values[id.value].operands = {found->second, offset};
+                changed = true;
+            }
+        }
+    }
+    return changed;
 }
 
 // A loop whose exit test an exact evaluation of its header recurrences
@@ -27470,7 +27856,7 @@ void unroll_loops(ManagedFunction& function,
             }
         };
         if (!options.unroll_register_pressure) {
-            if (unroll_loop(function, *pattern, hir_module, first_factor, options,
+            if (unroll_loop(function, *pattern, hir_module, subtarget, first_factor, options,
                             reuse_limit, guard_group(first_factor))) {
                 accept_remainder(first_factor);
             }
@@ -27487,7 +27873,7 @@ void unroll_loops(ManagedFunction& function,
             const BlockId header{
                 static_cast<std::uint32_t>(function.blocks.size())};
             const BlockId body{header.value + 1U};
-            if (!unroll_loop(candidate, *pattern, hir_module, selected, options,
+            if (!unroll_loop(candidate, *pattern, hir_module, subtarget, selected, options,
                              reuse_limit, guard_group(selected))) break;
             const std::array blocks{header, body};
             if (loop_pressure_fits(candidate, hir_module, subtarget, options,
@@ -36082,11 +36468,22 @@ void optimize_after_inlining(ManagedModule& module, hir::Module& hir_context,
             PassId::LoopInvariantMotion,
             [&](ManagedFunction& function,
                 FunctionAnalysisManager& analyses) {
-                return move_loop_invariants(
-                           function, module, hir_module, subtarget, options,
-                           analyses.loops().canonical_loops(), group_effects)
-                    ? PassResult::changed_cfg()
-                    : PassResult::changed_values();
+                const bool cfg = move_loop_invariants(
+                    function, module, hir_module, subtarget, options,
+                    analyses.loops().canonical_loops(), group_effects);
+                if (options.ivopts && options.combine_addresses &&
+                    options.optimize_for == OptimizationGoal::Speed) {
+                    if (cfg) {
+                        const DominatorTree dominators(function);
+                        const LoopForest forest(function, dominators);
+                        factor_loop_address_bases(
+                            function, hir_module, subtarget, options, forest, dominators);
+                    } else {
+                        factor_loop_address_bases(function, hir_module, subtarget, options,
+                                                  analyses.loops(), analyses.dominators());
+                    }
+                }
+                return cfg ? PassResult::changed_cfg() : PassResult::changed_values();
             });
     }
     if (options.bounds_trap && (options.tree_copy_prop || options.tree_ccp)) {

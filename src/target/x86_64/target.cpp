@@ -371,6 +371,9 @@ TargetInfo with_target_properties(TargetInfo info) {
     info.supports_manual_tail_outputs = true;
     info.cost_model.register_pressure = register_pressure;
     info.cost_model.memory_access = memory_access_instructions;
+    info.cost_model.base_displacement = [](std::uint64_t, std::int64_t bytes) {
+        return std::in_range<std::int32_t>(bytes);
+    };
     info.cost_model.indexed_displacement = [](std::uint64_t scale, std::int64_t bytes) {
         return std::has_single_bit(scale) && scale <= 8 && std::in_range<std::int32_t>(bytes);
     };

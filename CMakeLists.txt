@@ -13354,7 +13354,7 @@ if(BUILD_TESTING)
         set_tests_properties(cross_runtime_record_loops_aarch64_${record_level} PROPERTIES
             LABELS "check.runtime;arch.aarch64;backend.native;middle;feature.optimization;feature.records;feature.pointer;endian.little;opt.${record_level}")
     endforeach()
-    foreach(record_level O0 O2 Os)
+    foreach(record_level O0 O2 O3 Os)
         add_test(NAME cross_runtime_address_induction_${record_level}
             COMMAND "${CMAKE_COMMAND}"
                 -DCC=$<TARGET_FILE:cross_cc> -DHOST_CXX=${CMAKE_CXX_COMPILER}

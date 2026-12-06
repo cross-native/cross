@@ -932,6 +932,9 @@ struct TargetCostModel {
                                  unsigned bytes){};
     // Can a memory operand encode a scaled index and a byte displacement?
     bool (*indexed_displacement)(std::uint64_t scale, std::int64_t bytes){};
+    // Can a memory operand of this access width encode this byte offset
+    // from a base register?
+    bool (*base_displacement)(std::uint64_t access_bytes, std::int64_t bytes){};
     MemoryAccessInstructions memory_access{};
     // Cost of a bit-preserving scalar floating load or store for record
     // copies, or zero when the target has no such modeled access.

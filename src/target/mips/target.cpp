@@ -850,6 +850,9 @@ TargetInfo make_target(ByteOrder order, std::vector<TriplePrefix> prefixes) {
     result.instruction_model = &instruction_model;
     result.cost_model.register_pressure = register_pressure;
     result.cost_model.memory_access = memory_access_instructions;
+    result.cost_model.base_displacement = [](std::uint64_t, std::int64_t bytes) {
+        return std::in_range<std::int16_t>(bytes);
+    };
     result.cost_model.floating_copy_access = floating_copy_access;
     result.cost_model.integer_reload_latency = integer_reload_latency;
     result.cost_model.scalar_conversion_instructions = mips::scalar_conversion_instructions;

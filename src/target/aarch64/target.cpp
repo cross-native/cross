@@ -242,6 +242,12 @@ TargetInfo make_target() {
     result.cost_model.vector_operation = &aarch64::vector_operation_instructions;
     result.cost_model.memory_access = &aarch64::memory_access_instructions;
     result.cost_model.indexed_address = &aarch64::indexed_address_cost;
+    result.cost_model.base_displacement = [](std::uint64_t access_bytes, std::int64_t bytes) {
+        const auto positive_offset = static_cast<std::uint64_t>(bytes);
+        return (bytes >= -256 && bytes <= 255) ||
+            (access_bytes != 0 && bytes >= 0 && positive_offset % access_bytes == 0 &&
+             positive_offset / access_bytes < 4096);
+    };
     result.address_spaces = {{0, 0, 0, 0, true, true, true, true, false, true, true}};
     result.language_features = {{"integer128", {}}, {"variadics", {}}, {"atomics", {}},
                                 {"fixed_vectors", "m.simd"}};
