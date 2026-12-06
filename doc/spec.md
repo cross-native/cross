@@ -977,8 +977,10 @@ arithmetic, square roots, and conversions, not to operations that copy an
 operand such as unary `-` and `$::fmin`, and whether tininess is detected
 before or after rounding is target-defined. Which NaNs are signaling, the NaN
 that an invalid operation produces, and the NaN that an operation or
-conversion with a NaN operand produces are target-defined; translation-time
-evaluation uses the target's rules. Where a target's FPU may trap on a NaN operand or
+conversion with a NaN operand produces are target-defined, except that an
+operation with more than one NaN operand may produce the NaN that the target's
+rule gives for another order of those operands; translation-time evaluation
+uses the target's rules. Where a target's FPU may trap on a NaN operand or
 leaves the result to the implementation, translation-time evaluation does not
 evaluate the operation, so a mandatory evaluation of it is diagnosed. Machine operations that change x87 precision,
 rounding, or control state must restore the target default before ordinary
