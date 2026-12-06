@@ -151,9 +151,12 @@ BlockId insert_edge_block(ManagedFunction& function, BlockId from, BlockId to);
 // can only remove qualifying edges along those paths.
 using DominatingEdgeIndex = std::unordered_map<std::uint32_t, std::optional<BlockId>>;
 
-// Remove masks implied by integer bounds that cross direct private calls.
-void eliminate_private_call_masks(ManagedModule& module, const hir::Module& hir_module,
-                                  const CompilerOptions& options);
+// Seed the group's ordinary range queries from direct private calls.
+void seed_private_call_ranges(ManagedModule& module, const hir::Module& hir_module);
+
+// Simplify scalar operations decided by the range analysis.
+[[nodiscard]] bool fold_integer_ranges(ManagedFunction& function, const hir::Module& hir_module,
+                                       const DominatorTree& dominators, bool fold_conditions);
 
 // Inclusive unsigned bounds under the branch conditions on entry to a block.
 std::optional<std::pair<std::uint64_t, std::uint64_t>> unsigned_bounds_on_entry(

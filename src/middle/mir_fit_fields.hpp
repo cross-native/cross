@@ -10,9 +10,10 @@ namespace cross::mir {
 
 template<class Archive, class T> requires std::is_same_v<std::remove_cvref_t<T>, mir::ManagedFunction>
 void mir_fields(Archive& archive, T&& node) {
-    auto&& [interface_registers, inline_listing_estimate, source, location, result_type,
-        entry, parameters, slots, values, effects, blocks, body_labels, inline_sites,
-        debug_variables, debug_bindings] = node;
+    auto&& [interface_registers, private_call_ranges, inline_listing_estimate, source,
+        location, result_type, entry, parameters, slots, values, effects, blocks, body_labels,
+        inline_sites, debug_variables, debug_bindings] = node;
+    // Private call ranges are transient and seeded bodies bypass the fit cache.
     archive(interface_registers, inline_listing_estimate, source, location, result_type, entry,
         parameters, slots, values, effects, blocks, body_labels, inline_sites, debug_variables,
         debug_bindings);

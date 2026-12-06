@@ -481,6 +481,7 @@ struct ManagedLabel {
     BlockId block;
 };
 
+struct PrivateCallRanges;
 struct ManagedFunction;
 using InterfaceRegisters = std::optional<std::vector<std::string_view>> (*)(
     const ManagedFunction&, const hir::Module&, const Subtarget&, const CompilerOptions&);
@@ -488,6 +489,8 @@ using InterfaceRegisters = std::optional<std::vector<std::string_view>> (*)(
 struct ManagedFunction {
     // Target ABI service for pressure queries, retained by function copies.
     InterfaceRegisters interface_registers{};
+    // Immutable entry and direct-call bounds during scalar optimization.
+    std::shared_ptr<const PrivateCallRanges> private_call_ranges;
     std::uint64_t estimated_inline_bytes{};
     hir::FunctionId source;
     SourceLocation location;

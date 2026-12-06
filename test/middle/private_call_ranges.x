@@ -60,6 +60,39 @@ global u32 externally_called(in u32 a) { return (a & 31u32) | 32u32; }
 [[noinline]]
 global u32 external_site(in u32 a) { return externally_called(a & 31u32) & 63u32; }
 
+[[noinline, link_name("bounded_compare")]]
+static bool bounded_compare(in u32 a) { return a < 65u32; }
+
+[[noinline, link_name("bounded_select")]]
+static u32 bounded_select(in u32 a) { return a < 65u32 ? a + 1u32 : a + 23u32; }
+
+[[noinline]]
+global u32 bounded_site(in u32 a) {
+    return (u32)bounded_compare(a & 63u32) + bounded_select(a & 63u32);
+}
+
+[[noinline]]
+static u32 bounded_result(in u32 a) { return a & 63u32; }
+
+[[noinline]]
+global bool result_compare(in u32 a) { return bounded_result(a) < 65u32; }
+
+[[noinline, link_name("joined_compare")]]
+static bool joined_compare(in u32 a) { return a < 65u32; }
+
+[[noinline]]
+global bool joined_low(in u32 a) { return joined_compare(a & 63u32); }
+[[noinline]]
+global bool joined_wide(in u32 a) { return joined_compare(a & 127u32); }
+
+[[noinline, link_name("tail_compare")]]
+static bool tail_compare(in u32 a) { return a < 65u32; }
+
+[[noinline]]
+static bool tail_site(in u32 a) {
+    [[musttail]] return tail_compare(a & 63u32);
+}
+
 static u32 expected(in u32 a, in u32 b, in u32 step) {
     u32 x = (a + step) % 1000u32;
     u32 y = (b + step + 1u32) % 1000u32;
@@ -81,6 +114,8 @@ global i32 test_entry() {
         if (narrow_site(a) != result || wide_site(a) != result) return 4;
         u32 low = a % 32u32 + 32u32;
         if (indirect_target(a) != low || direct_site(a) != low || external_site(a) != low) return 5;
+        if (bounded_site(a) != (a & 63u32) + 2u32 || !result_compare(a)) return 6;
+        if (!joined_low(a) || joined_wide(a) != ((a & 127u32) < 65u32) || !tail_site(a)) return 7;
     }
     return 0;
 }

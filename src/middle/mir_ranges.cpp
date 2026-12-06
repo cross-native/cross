@@ -353,6 +353,15 @@ unsigned range_integer_bits(const hir::Module& module, hir::TypeId id) {
 using ArgumentBounds = std::unordered_map<std::uint32_t, Bounds>;
 using ReturnBounds = std::vector<std::optional<Bounds>>;
 
+} // namespace
+
+struct PrivateCallRanges {
+    std::vector<ArgumentBounds> arguments;
+    ReturnBounds returns;
+};
+
+namespace {
+
 class RangeContext;
 std::optional<std::pair<ValueId, bool>> edge_fact(
     const ManagedFunction& function, BlockId predecessor, BlockId successor);
@@ -365,8 +374,20 @@ void assume_dominating_edges(RangeContext& context, const ManagedFunction& funct
 class RangeContext {
 public:
     RangeContext(const ManagedFunction& function, const hir::Module& module,
-                 const DominatorTree& dominators, const ArgumentBounds* arguments = nullptr,
-                 const ReturnBounds* returns = nullptr, bool incoming_edges = false)
+                 const DominatorTree& dominators, bool incoming_edges = false)
+        : RangeContext(function, module, dominators, function.private_call_ranges.get(),
+                       incoming_edges) {}
+
+    RangeContext(const ManagedFunction& function, const hir::Module& module,
+                 const DominatorTree& dominators, const PrivateCallRanges* seeds,
+                 bool incoming_edges = false)
+        : RangeContext(function, module, dominators,
+                       seeds ? &seeds->arguments[function.source.value] : nullptr,
+                       seeds ? &seeds->returns : nullptr, incoming_edges) {}
+
+    RangeContext(const ManagedFunction& function, const hir::Module& module,
+                 const DominatorTree& dominators, const ArgumentBounds* arguments,
+                 const ReturnBounds* returns, bool incoming_edges = false)
         : function_(function), module_(module), dominators_(dominators),
           bool_type_(module.builtin(BuiltinType::Bool)), arguments_(arguments),
           returns_(returns), incoming_edges_(incoming_edges) {}
@@ -599,13 +620,14 @@ private:
         switch (value.kind) {
         case ValueKind::ConstantInteger: return exact_bounds(value.integer, bits);
         case ValueKind::Parameter:
-            if (arguments_) {
-                const auto found = arguments_->find(id.value);
-                if (found != arguments_->end()) return found->second;
+            if (arguments_ && !value.parameter_byte_offset && !value.parameter_address &&
+                !value.parameter_memory && !value.parameter_fields && !value.slot) {
+                const auto found = arguments_->find(value.parameter_index);
+                if (found != arguments_->end() && found->second.bits == bits) return found->second;
             }
             return full;
         case ValueKind::Call:
-            if (returns_ && value.callee && !value.slot) {
+            if (returns_ && value.callee && value.callee->value < returns_->size() && !value.slot) {
                 const auto& result = (*returns_)[value.callee->value];
                 if (result && result->bits == bits) return *result;
             }
@@ -2917,8 +2939,7 @@ bool thread_loop_latches(ManagedFunction& function, const ManagedModule& module,
         .thread_latches({module, subtarget, options, {}});
 }
 
-void eliminate_private_call_masks(ManagedModule& module, const hir::Module& hir_module,
-                                  const CompilerOptions& options) {
+void seed_private_call_ranges(ManagedModule& module, const hir::Module& hir_module) {
     struct FunctionInfo {
         ManagedFunction* body{};
         std::vector<hir::FunctionId> callees;
@@ -3026,7 +3047,8 @@ void eliminate_private_call_masks(ManagedModule& module, const hir::Module& hir_
                                 body.values[argument.value->value].type == type)
                                 bounds = where().bounds(*argument.value).value_or(bounds);
                         }
-                        const auto [incoming, fresh] = inputs.try_emplace(parameter.value, bounds);
+                        const auto formal = callee.body->values[parameter.value].parameter_index;
+                        const auto [incoming, fresh] = inputs.try_emplace(formal, bounds);
                         if (!fresh) incoming->second = join(incoming->second, bounds);
                     }
                 }
@@ -3044,47 +3066,74 @@ void eliminate_private_call_masks(ManagedModule& module, const hir::Module& hir_
         returns = std::move(next_returns);
     }
 
-    for (auto& info : functions) {
+    const auto seeds = std::make_shared<const PrivateCallRanges>(
+        PrivateCallRanges{std::move(arguments), std::move(returns)});
+    for (const auto& info : functions) {
         if (!info.dominators || !info.body->labels.empty()) continue;
-        auto& body = *info.body;
-        const auto& inputs = arguments[body.source.value];
-        if (inputs.empty() && std::ranges::none_of(info.callees, [&](auto callee) {
-            return returns[callee.value].has_value();
-        })) continue;
-        auto& dom = *info.dominators;
-        ValueReplacements replacements;
-        for (const auto& block : body.blocks) {
-            if (!dom.reachable(block.id)) continue;
-            std::optional<RangeContext> context, local;
-            for (const auto id : block.values) {
-                const auto& value = body.values[id.value];
-                if (value.kind != ValueKind::Binary || value.binary != BinaryOperation::BitAnd ||
-                    value.operands.size() != 2 || !range_integer_bits(hir_module, value.type)) continue;
+        if (!seeds->arguments[info.body->source.value].empty() ||
+            std::ranges::any_of(info.callees, [&](auto callee) {
+                return seeds->returns[callee.value].has_value();
+            })) {
+            info.body->private_call_ranges = seeds;
+        }
+    }
+}
+
+bool fold_integer_ranges(ManagedFunction& function, const hir::Module& hir_module,
+                         const DominatorTree& dom, bool fold_conditions) {
+    ValueReplacements replacements;
+    std::vector<std::pair<ValueId, bool>> constants;
+    DominatingEdgeIndex edges;
+    for (const auto& block : function.blocks) {
+        if (!dom.reachable(block.id)) continue;
+        std::optional<RangeContext> seeded, local;
+        const auto where = [&](bool use_seeds) -> RangeContext& {
+            auto& context = use_seeds ? seeded : local;
+            if (!context) {
+                const auto* seeds = use_seeds ? function.private_call_ranges.get() : nullptr;
+                context.emplace(function, hir_module, dom, seeds, true);
+                assume_dominating_edges(*context, function, dom, block.id, &edges);
+            }
+            return *context;
+        };
+        for (const auto id : block.values) {
+            const auto& value = function.values[id.value];
+            if (fold_conditions && value.kind == ValueKind::Select && value.operands.size() == 3) {
+                const auto condition = value.operands[0];
+                const auto truth = where(true).decide(condition);
+                if (truth && !where(true).infeasible() && !where(false).decide(condition))
+                    replacements.add(id, value.operands[*truth ? 1 : 2]);
+            } else if (fold_conditions &&
+                       ((value.kind == ValueKind::Binary && comparison(value.binary)) ||
+                        (value.kind == ValueKind::Unary && value.unary == UnaryOperation::IsZero))) {
+                const auto truth = where(true).decide(id);
+                if (truth && !where(true).infeasible() && !where(false).decide(id))
+                    constants.emplace_back(id, *truth);
+            } else if (value.kind == ValueKind::Binary && value.binary == BinaryOperation::BitAnd &&
+                       value.operands.size() == 2 && range_integer_bits(hir_module, value.type)) {
                 for (unsigned i = 0; i != 2; ++i) {
-                    const auto& mask = body.values[value.operands[i].value];
+                    const auto& mask = function.values[value.operands[i].value];
                     if (mask.kind != ValueKind::ConstantInteger) continue;
-                    if (!context) {
-                        context.emplace(body, hir_module, dom, &inputs, &returns, true);
-                        assume_dominating_edges(*context, body, dom, block.id, &info.edges);
-                    }
                     const auto source = value.operands[1 - i];
-                    const auto known = context->bounds(source);
-                    if (!known || context->infeasible() || (smear(known->umax) & ~mask.integer)) continue;
-                    if (!local) {
-                        local.emplace(body, hir_module, dom, nullptr, nullptr, true);
-                        assume_dominating_edges(*local, body, dom, block.id, &info.edges);
-                    }
-                    const auto plain = local->bounds(source);
+                    const auto known = where(true).bounds(source);
+                    if (!known || where(true).infeasible() || (smear(known->umax) & ~mask.integer)) continue;
+                    const auto plain = where(false).bounds(source);
                     if (plain && !(smear(plain->umax) & ~mask.integer)) continue;
                     replacements.add(id, source);
                     break;
                 }
             }
         }
-        if (replacements.empty()) continue;
-        replacements.apply(body);
-        remove_dead_values(body, hir_module, options.floating_environment);
     }
+    for (const auto& [id, truth] : constants) {
+        auto& value = function.values[id.value];
+        value.kind = ValueKind::ConstantInteger;
+        value.integer = truth;
+        value.integer_high = 0;
+        value.operands.clear();
+    }
+    replacements.apply(function);
+    return !constants.empty() || !replacements.empty();
 }
 
 std::optional<std::pair<std::uint64_t, std::uint64_t>> unsigned_bounds_on_entry(

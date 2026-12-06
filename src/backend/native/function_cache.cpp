@@ -75,9 +75,11 @@ public:
         fields(b.name, b.type, b.state, b.fields, b.record_bytes, b.record_alignment);
     }
     void put(const mir::ManagedFunction& node) {
-        const auto& [interface_registers, inline_listing_estimate, source, location, result_type,
-            entry, parameters, slots, values, effects, blocks, body_labels, inline_sites,
-            debug_variables, debug_bindings] = node;
+        const auto& [interface_registers, private_call_ranges, inline_listing_estimate, source,
+            location, result_type, entry, parameters, slots, values, effects, blocks, body_labels,
+            inline_sites, debug_variables, debug_bindings] = node;
+        // Scalar optimization has already consumed the range seeds.
+        (void)private_call_ranges;
         // The inliner estimates body bytes for the driver's listing. Native
         // selection and its side outputs never read that observation.
         (void)inline_listing_estimate;

@@ -444,7 +444,8 @@ bool FitCache::run(const Passes& inputs, ManagedModule& module, unsigned jobs, b
                    std::size_t first, const std::function<bool(ManagedFunction&)>& run) {
     auto& state = *state_;
     const bool measure = state.stats.is_open();
-    const bool cacheable = !serial && inputs.phase == "scalar";
+    const bool cacheable = !serial && (inputs.phase == "scalar" || inputs.phase == "scalar-prefix" ||
+                                       inputs.phase == "scalar-ranges");
     if (!cacheable && !measure) {
         std::atomic<bool> changed{};
         run_jobs(module.functions.size(), serial ? 1 : jobs, [&](std::size_t index) {
@@ -478,6 +479,12 @@ bool FitCache::run(const Passes& inputs, ManagedModule& module, unsigned jobs, b
     std::vector<std::size_t> fingerprints(measure ? module.functions.size() : 0);
     run_jobs(module.functions.size(), serial ? 1 : jobs, [&](std::size_t index) {
         auto& body = module.functions[index];
+        // Range seeds depend on the full group's call graph. Cached bodies
+        // key only the local MIR and may have been computed by a fit probe.
+        if (body.private_call_ranges) {
+            if (run(body)) changed.store(true, std::memory_order_relaxed);
+            return;
+        }
         auto key = body_key(body, layout, first, inputs, state.probe, false);
         Key portable;
         if (measure || directory)

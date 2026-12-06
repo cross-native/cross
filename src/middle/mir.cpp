@@ -18277,6 +18277,11 @@ std::optional<UInt128> unsigned_bound_in_block(
     const auto tighten = [&](UInt128 limit) {
         if (!bound || limit < *bound) bound = limit;
     };
+    if (function.private_call_ranges) {
+        const auto range = unsigned_bounds_on_entry(function, hir_module, dominance, block, index);
+        if (range && range->second != ~std::uint64_t{0})
+            tighten(UInt128{range->second + 1U, 0});
+    }
     const auto& definition = function.values[index.value];
     if (definition.kind == ValueKind::Binary &&
         definition.binary == BinaryOperation::BitAnd &&
@@ -35741,6 +35746,27 @@ void optimize_after_inlining(ManagedModule& module, hir::Module& hir_context,
                     : PassResult::unchanged();
             });
     }
+    if (options.ipa_vrp) {
+        // Expose the normalized call operands and return selects before
+        // solving the group. Keep the seeds through the later range queries.
+        std::optional<FitCache::Passes> prefix;
+        if (module.fit_cache)
+            prefix.emplace(*module.fit_cache, hir_module, group_effects, "scalar-prefix", !data_module);
+        (void)pipeline.run(module, {}, options.jobs, prefix ? &*prefix : nullptr);
+        pipeline = {};
+        seed_private_call_ranges(module, hir_module);
+        pipeline.add(PassId::IntegerSimplification,
+            [&](ManagedFunction& function, FunctionAnalysisManager& analyses) {
+                if (!function.private_call_ranges ||
+                    !fold_integer_ranges(function, hir_module, analyses.dominators(), options.tree_ccp))
+                    return PassResult::unchanged();
+                if (options.tree_ccp) {
+                    (void)propagate_constants(function);
+                    if (fold_constant_branches(function)) return PassResult::changed_cfg();
+                }
+                return PassResult::changed_values();
+            });
+    }
     // After if-conversion, so that only the branches selects do not replace
     // remain: value bounds decide some of them on every path to them, others
     // on the path from one edge.
@@ -36444,9 +36470,11 @@ void optimize_after_inlining(ManagedModule& module, hir::Module& hir_context,
 
     std::optional<FitCache::Passes> reuse;
     if (module.fit_cache)
-        reuse.emplace(*module.fit_cache, hir_module, group_effects, "scalar", !data_module);
+        reuse.emplace(*module.fit_cache, hir_module, group_effects,
+                      options.ipa_vrp ? "scalar-ranges" : "scalar", !data_module);
     (void)pipeline.run(module, {}, options.jobs, reuse ? &*reuse : nullptr);
-    if (options.ipa_vrp) eliminate_private_call_masks(module, hir_context, options);
+    if (options.ipa_vrp)
+        for (auto& function : module.functions) function.private_call_ranges.reset();
 
     // Cost observations reuse the ordinary scalar passes. Only the
     // candidate gets the packs, independently of the scalar cache.
