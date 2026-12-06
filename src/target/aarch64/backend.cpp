@@ -627,6 +627,10 @@ private:
                     }
                 }
             }
+            if (options.optimize_for == OptimizationGoal::Speed && options.register_allocation &&
+                options.cprop_registers && options.schedule_insns && !entity.naked) {
+                prefer_call_recurrences(body, endpoints);
+            }
             if (!endpoints.empty())
                 policy.ranked_endpoints = [&](std::uint32_t id) {
                     const auto found = endpoints.find(id);

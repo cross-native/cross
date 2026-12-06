@@ -5,7 +5,7 @@
 #include "backend/native/machine_liveness.hpp"
 #include "backend/native/machine_pass.hpp"
 #include "backend/native/machine_transform.hpp"
-#include "backend/native/register_file.hpp"
+#include "backend/native/register_allocation.hpp"
 #include "common/control_flow.hpp"
 #include "common/options.hpp"
 #include "target/subtarget.hpp"
@@ -288,19 +288,29 @@ KnownBits known_result(const Instruction& instruction, const std::vector<KnownBi
 // every x in [0, limit]. For m >= ceil(2^64 / divisor), the quotient
 // cannot be too small. The upper bound keeps x * (m * divisor - 2^64)
 // below 2^64, so even a remainder of divisor - 1 cannot round up.
-std::uint64_t word_reciprocal(std::uint32_t divisor, unsigned precision) {
+std::optional<std::uint64_t> word_reciprocal(std::uint32_t divisor, unsigned precision,
+                                             bool pack_divisor = false) {
     constexpr auto max = std::numeric_limits<std::uint64_t>::max();
     const auto exact = max / divisor + 1;
     const auto error = divisor - 1 - max % divisor;
     const auto limit = (std::uint64_t{1} << precision) - 1;
     const auto last = exact + (max / limit - error) / divisor;
-    auto best = exact;
+    std::optional<std::uint64_t> best;
+    const auto consider = [&](std::uint64_t multiplier) {
+        if (pack_divisor) {
+            constexpr auto word = std::uint64_t{1} << 32;
+            multiplier = (multiplier & ~(word - 1)) | divisor;
+            if (multiplier < exact) multiplier += word;
+        }
+        if (multiplier <= last &&
+            (!best || constant_instructions(multiplier, 64) < constant_instructions(*best, 64))) {
+            best = multiplier;
+        }
+    };
+    consider(exact);
     for (const unsigned bits : {48U, 32U, 16U}) {
         const auto low = (std::uint64_t{1} << bits) - 1;
-        const auto rounded = (exact + low) & ~low;
-        if (rounded <= last && constant_instructions(rounded, 64) < constant_instructions(best, 64)) {
-            best = rounded;
-        }
+        consider((exact + low) & ~low);
     }
     return best;
 }
@@ -371,11 +381,33 @@ bool reduce_constant_divides(machine::Function& function, const Subtarget& subta
             if (constant.definitions != 1 || !constant.value ||
                 *constant.value < 2 || *constant.value > 0xffffffffU ||
                 precision > 32 || precision < bit_width(*constant.value)) continue;
-            const auto magic = word_reciprocal(static_cast<std::uint32_t>(*constant.value), precision);
+            const auto divisor = static_cast<std::uint32_t>(*constant.value);
+            auto magic = *word_reciprocal(divisor, precision);
+            const auto divisor_setup = constant_instructions(divisor, wide ? 64U : 32U);
             const auto setup = constant_instructions(magic, 64);
-            const bool extra_register = constant.reads > 1;
-            const auto old_setup = extra_register ? 0U :
-                constant_instructions(*constant.value, wide ? 64U : 32U);
+            auto remainder = instructions.end();
+            if (constant.reads == 2) {
+                // The W-form multiply-subtract ignores the upper half of
+                // the divisor register. Use that half for reciprocal bits
+                // when the low word can be fixed without losing exactness.
+                remainder = std::find_if(instructions.begin() + static_cast<std::ptrdiff_t>(index + 1),
+                    instructions.end(), [&](const Instruction& use) {
+                        return use.opcode == Opcode::Msub && !use.patch && use.defs.size() == 1 &&
+                               use.defs.front().mode.bits <= 32 && use.uses.size() == 3 &&
+                               use.uses[0] == destination && use.uses[1] == rhs &&
+                               use.uses[2] == dividend;
+                    });
+                if (remainder != instructions.end()) {
+                    const auto packed = word_reciprocal(divisor, precision, true);
+                    if (packed && constant_instructions(*packed, 64) <= setup + divisor_setup) {
+                        magic = *packed;
+                    } else {
+                        remainder = instructions.end();
+                    }
+                }
+            }
+            const bool extra_register = constant.reads > 1 && remainder == instructions.end();
+            const auto old_setup = extra_register ? 0U : divisor_setup;
             // The midpoint is the tuning estimate for an unrestricted
             // input. Credit early termination below half the divider's width
             // when the dividend has that many significant bits at most.
@@ -389,10 +421,14 @@ bool reduce_constant_divides(machine::Function& function, const Subtarget& subta
             // Budget one extra formation if the new constant needs a
             // register while the original divisor is also live.
             const auto register_cost = extra_register ? setup : 0U;
-            if (std::max(multiply.latency, multiply.issue) + setup + register_cost >=
-                std::max(latency, occupancy) + old_setup) continue;
+            if (std::max(multiply.latency, multiply.issue) + constant_instructions(magic, 64) +
+                register_cost >= std::max(latency, occupancy) + old_setup) continue;
 
             const auto multiplier = new_multiplier();
+            if (remainder != instructions.end()) {
+                remainder->uses[1] = multiplier;
+                remainder->operands[1] = machine::RegisterOperand{multiplier};
+            }
             Instruction formation;
             formation.location = divide.location;
             formation.inline_site = divide.inline_site;
@@ -2407,6 +2443,70 @@ constexpr native::MachinePassInfo pass_infos[] = {
 
 std::span<const native::MachinePassInfo> selected_passes() { return pass_infos; }
 
+// If a loop returns its next state in the same fixed register as an
+// argument, finish the other reads of the old state before computing that
+// argument. The old state, the argument and the result can then share it.
+void prefer_call_recurrences(machine::Function& function,
+                             std::unordered_map<std::uint32_t, std::vector<native::RankedEndpoint>>& endpoints) {
+    if (!function.labels.empty()) return;
+    for (auto& block : function.blocks) {
+        auto& code = block.instructions;
+        if (code.empty() || code.front().opcode != Opcode::Phi) continue;
+        for (auto call = code.begin(); call != code.end(); ++call) {
+            if (call->kind != machine::InstructionKind::Call || !call->direct_callee ||
+                call->patch || call->defs.size() != 1 || std::next(call) == code.end()) continue;
+            const auto abi_reg = call->defs.front();
+            if (virtual_register(abi_reg) || abi_reg.id >= stack_pointer || abi_reg.mode.bits != 32 ||
+                std::ranges::find(call->uses, abi_reg) == call->uses.end()) continue;
+            const auto& capture = *std::next(call);
+            if (!plain_copy(capture) || capture.patch || capture.frame_effect ||
+                !capture.clobbers.empty() || capture.uses.front() != abi_reg ||
+                !virtual_register(capture.defs.front()) || capture.defs.front().mode != abi_reg.mode) continue;
+            const auto result = capture.defs.front();
+            const auto phi = std::find_if(code.begin(), call, [&](const Instruction& i) {
+                return i.opcode == Opcode::Phi && i.defs.front().mode == result.mode &&
+                       std::ranges::find(i.uses, result) != i.uses.end();
+            });
+            if (phi == call) continue;
+            const auto state = phi->defs.front();
+
+            auto first = call;
+            auto argument = call;
+            while (first != code.begin()) {
+                const auto copy = std::prev(first);
+                if (!plain_copy(*copy) || copy->patch || copy->frame_effect ||
+                    !copy->clobbers.empty() || virtual_register(copy->defs.front())) break;
+                first = copy;
+                if (first->defs.front() == abi_reg) argument = first;
+            }
+            if (argument == call || !virtual_register(argument->uses.front())) continue;
+            const auto value = argument->uses.front();
+            const auto producer = std::find_if(std::next(phi), first, [&](const Instruction& i) {
+                return i.defs.size() == 1 && i.defs.front() == value;
+            });
+            if (producer == first || producer->kind != machine::InstructionKind::Target ||
+                !(reads_word_operands(*producer) || producer->opcode == Opcode::Ubfx ||
+                  producer->opcode == Opcode::Sbfx || producer->opcode == Opcode::LsrImmediate) ||
+                producer->uses.size() != 1 || producer->uses.front() != state || producer->patch ||
+                producer->has_side_effects || producer->may_trap || !producer->clobbers.empty()) continue;
+            const auto reads = [](const Instruction& i, Register r) {
+                return std::ranges::find(i.uses, r) != i.uses.end();
+            };
+            if (std::any_of(std::next(producer), first, [&](const Instruction& i) {
+                    return reads(i, value) || i.patch || i.local_program ||
+                           i.has_side_effects || i.kind == machine::InstructionKind::Call;
+                }) || !std::any_of(std::next(producer), first, [&](const Instruction& i) {
+                    return reads(i, state);
+                })) continue;
+
+            std::rotate(producer, std::next(producer), first);
+            const native::RankedEndpoint endpoint{static_cast<std::uint16_t>(abi_reg.id), 3, true};
+            endpoints[state.id].push_back(endpoint);
+            endpoints[result.id].push_back(endpoint);
+        }
+    }
+}
+
 unsigned optimize_selected(machine::Function& function, const hir::Module& module,
                        const Subtarget& subtarget, const CompilerOptions& options,
                        const native::RegisterFile& file, const native::CallPreservation& own,
@@ -2585,6 +2685,39 @@ static void improve_fallthroughs(machine::Function& function, bool speed) {
         }
     }
 
+    // Give a detached two-block loop a falling-through entry. Its test
+    // stays at the latch and a copy guards the new entry. A group test that
+    // fits in one or two words repays the one saved jump on every entry.
+    if (speed) for (auto& incoming : function.blocks) {
+        const auto entry = positions[incoming.id.value];
+        if (entry == order.end() || incoming.successors.size() != 1 ||
+            incoming.instructions.empty() ||
+            incoming.instructions.back().kind != machine::InstructionKind::Branch ||
+            incoming.instructions.back().patch) continue;
+        const auto header = positions[incoming.successors.front().value];
+        if (header == order.end() || header == order.begin() || header == entry) continue;
+        const auto body = std::prev(header);
+        const auto next = std::next(entry);
+        if (body == order.begin() || body == entry || next == body ||
+            !explicit_exit(std::prev(body)) || successor(std::prev(body), body)) continue;
+        const auto& work = function.blocks[body->value];
+        const auto& test = function.blocks[header->value];
+        if (test.predecessors.size() != 2 || work.predecessors.size() != 1 ||
+            work.predecessors.front() != *header || work.successors.size() != 1 ||
+            work.successors.front() != *header || test.successors.size() != 2 ||
+            !successor(header, body) || successor(header, header) || successor(header, entry) ||
+            test.instructions.empty() || test.instructions.size() > 2 ||
+            test.instructions.back().kind != machine::InstructionKind::ConditionalBranch ||
+            test.instructions.back().patch ||
+            !std::all_of(test.instructions.begin(), test.instructions.end() - 1,
+                [](const Instruction& i) { return !i.patch && flag_comparison(i); }) ||
+            test.cold != incoming.cold || work.cold != incoming.cold) continue;
+        const auto after = std::next(header);
+        if (successor(header, after) && !successor(header, next)) continue;
+        order.splice(next, order, body, after);
+        copy_branch_test(function, incoming, test);
+    }
+
     // A two-exit loop can lay out its entry, header, body, latch, and exit
     // in that order if the latch takes a copy of a single-instruction
     // header test. That test replaces the entry's jump and leaves each
@@ -2710,53 +2843,56 @@ void elide_redundant_comparisons(machine::Function& fn) {
     }
 }
 
-// A word copy can also clear its destination's upper half. At the end of
-// a run of word copies, a call that reads only W and clobbers X makes
-// that clearing write unnecessary.
+// Track equality of the low words until a fixed call can prove a
+// redundant copy's upper-half clearing write dead.
 static void elide_word_call_copies(machine::Block& block) {
     std::array<unsigned, stack_pointer> values;
     std::array<Instruction*, stack_pointer> clearing{};
-    bool tracking = false;
+    unsigned next_value = stack_pointer;
+    std::iota(values.begin(), values.end(), 0U);
+    const auto forget = [&](Register r) {
+        if (r.id >= stack_pointer) return;
+        values[r.id] = next_value++;
+        clearing[r.id] = nullptr;
+    };
     for (auto& instruction : block.instructions) {
-        if (!plain_copy(instruction) || !instruction.clobbers.empty() ||
-            instruction.patch || instruction.frame_effect) {
-            if (tracking && instruction.kind == machine::InstructionKind::Call &&
-                instruction.direct_callee) {
-                for (const auto clobber : instruction.clobbers) {
-                    if (clobber.id >= stack_pointer || clobber.mode.bits != 64) continue;
-                    auto* copy = clearing[clobber.id];
-                    if (!copy) continue;
-                    const bool reads_wide = std::ranges::any_of(instruction.uses, [&](Register r) {
-                        return r.id == clobber.id && r.mode.bits > 32;
-                    });
-                    const bool live_across = std::ranges::any_of(instruction.live_across_call,
-                        [&](Register r) { return r.id == clobber.id; });
-                    if (!reads_wide && !live_across) copy->uses.front() = copy->defs.front();
-                }
-            }
-            tracking = false;
-            continue;
-        }
-        const auto to = instruction.defs.front();
-        const auto from = instruction.uses.front();
-        if (to.id == from.id) continue;
-        if (to.id >= stack_pointer || from.id >= stack_pointer ||
-            to.mode.bits > 32 || from.mode.bits > 32) {
-            tracking = false;
-            continue;
-        }
-        if (!tracking) {
-            std::iota(values.begin(), values.end(), 0U);
+        if (instruction.patch || instruction.frame_effect || instruction.local_program ||
+            instruction.opcode == Opcode::LocalLabel) {
+            std::iota(values.begin(), values.end(), next_value);
+            next_value += stack_pointer;
             clearing.fill(nullptr);
-            tracking = true;
+            continue;
         }
-        if (values[to.id] == values[from.id]) {
-            // A later word copy still sees the same low word. Keep the
-            // possible zero extension until the call's clobber proves it dead.
-            if (!clearing[to.id]) clearing[to.id] = &instruction;
-            else instruction.uses.front() = to;
+        if (plain_copy(instruction) && instruction.clobbers.empty()) {
+            const auto to = instruction.defs.front();
+            const auto from = instruction.uses.front();
+            if (to.id < stack_pointer && from.id < stack_pointer &&
+                to.mode.bits <= 32 && from.mode.bits <= 32) {
+                if (to.id == from.id) continue;
+                if (values[to.id] == values[from.id]) {
+                    if (!clearing[to.id]) clearing[to.id] = &instruction;
+                    else instruction.uses.front() = to;
+                }
+                values[to.id] = values[from.id];
+                continue;
+            }
         }
-        values[to.id] = values[from.id];
+        const bool direct_call = instruction.kind == machine::InstructionKind::Call && instruction.direct_callee;
+        const bool word_reads = direct_call || reads_word_operands(instruction);
+        for (const auto use : instruction.uses) {
+            if (use.id < stack_pointer && (!word_reads || use.mode.bits > 32)) clearing[use.id] = nullptr;
+        }
+        if (direct_call) {
+            for (const auto clobber : instruction.clobbers) {
+                if (clobber.id >= stack_pointer || clobber.mode.bits != 64) continue;
+                auto* copy = clearing[clobber.id];
+                const bool live_across = std::ranges::any_of(instruction.live_across_call,
+                    [&](Register r) { return r.id == clobber.id; });
+                if (copy && !live_across) copy->uses.front() = copy->defs.front();
+            }
+        }
+        for (const auto def : instruction.defs) forget(def);
+        for (const auto clobber : instruction.clobbers) forget(clobber);
     }
 }
 

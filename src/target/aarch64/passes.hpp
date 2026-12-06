@@ -8,11 +8,13 @@
 #include <functional>
 #include <span>
 #include <utility>
+#include <unordered_map>
 
 namespace cross {
 struct CompilerOptions;
 namespace native {
 struct RegisterFile;
+struct RankedEndpoint;
 struct CallPreservation;
 }
 }
@@ -33,6 +35,10 @@ unsigned optimize_selected(machine::Function& function, const hir::Module& modul
                            const Subtarget& subtarget, const CompilerOptions& options,
                            const native::RegisterFile& file, const native::CallPreservation& own,
                            const native::MachinePassObserver& observer, const ResultWidth& callee_width);
+
+// Allow a fixed argument register to carry state returned on a back edge.
+void prefer_call_recurrences(machine::Function& function,
+                             std::unordered_map<std::uint32_t, std::vector<native::RankedEndpoint>>& endpoints);
 
 // Control flow after PHI copies: blocks that only jump are bypassed, the
 // blocks are laid out, and loops that test at the top rotate.

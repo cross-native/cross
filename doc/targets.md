@@ -1475,9 +1475,11 @@ needs their difference and the other edge can discard it. After allocation,
 on a branch edge. A word arithmetic or bitwise instruction can read the
 original register directly when it overwrites the copy or is its last
 reader. A word copy can also disappear when its low bits are already in
-place and a direct call reads only the word before clobbering the full
-register. Before register allocation, `-fcprop-registers` propagates copies
-and joins whose incoming values all name the same virtual register.
+place and a direct call clobbers the full register before any wider read.
+Before register allocation, `-fcprop-registers` propagates copies and joins
+whose incoming values all name the same virtual register. At speed goals,
+`-fschedule-insns` can order the reads of a loop's carried word so the word,
+one of its derived arguments, and the direct call's result share a register.
 `-fmachine-cse` and
 `-fmachine-load-cse` merge equal operations and loads of a block, such as
 the division of a quotient and its remainder, `-fmachine-dce` removes values
@@ -1494,7 +1496,8 @@ an exact reciprocal. The selected tuning CPU supplies the divide's
 width-specific latency and occupancy. The estimate accounts for early
 termination when the dividend has known leading zeros. It charges for
 forming the reciprocal and holding it when a remainder still needs
-the divisor.
+the divisor. When the exact reciprocal interval permits it, a 32-bit
+`msub` for the remainder reads the divisor from the reciprocal's low word.
 
 The vectorizers (`-ftree-loop-vectorize`,
 `-ftree-slp-vectorize`, `-ftree-early-exit-vectorize`) form 128-bit vectors
@@ -1509,7 +1512,9 @@ in packed lanes and add them to the scalar accumulator in source order.
 With `-freorder-blocks`, blocks that only jump are bypassed,
 blocks are laid out by static branch frequencies so that a
 loop tests at its bottom, and when optimizing for speed a jump to a block
-that only compares and branches takes a copy of that test.
+that only compares and branches takes a copy of that test. A detached
+loop body and its latch test can move after the new entry guard when
+the other paths keep their fallthroughs.
 
 After register allocation, `-fpeephole2` joins two loads or two stores of
 4, 8, or 16 bytes at adjacent addresses from one base into one `ldp`,
