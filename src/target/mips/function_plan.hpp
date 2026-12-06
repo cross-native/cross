@@ -1205,7 +1205,8 @@ private:
     bool speculative_delay_instruction(
         const machine::Function& function,
         const machine::Instruction& candidate,
-        const machine::Block* source = nullptr) const;
+        const machine::Block* source = nullptr,
+        std::optional<machine::BlockId> donor = {}) const;
     void plan_fallthrough_delays(const machine::Function& function, SlotPlanning& slots);
     void settle_fallthrough_delays(const machine::Function& function, SlotPlanning& slots);
     static std::optional<std::size_t> given_delay_instruction(

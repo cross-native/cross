@@ -1725,8 +1725,6 @@ bool FunctionPlanner::nonfaulting_load(const machine::Instruction& load) const {
         load.operands.empty()) {
         return false;
     }
-    if (load.memory && load.memory->indexed_faultless &&
-        load.memory->size == (load.defs.front().mode.bits + 7U) / 8U) return true;
     std::optional<machine::SymbolOperand> address;
     if (opcode == Opcode::GlobalLoadSigned ||
         opcode == Opcode::GlobalLoadUnsigned ||
@@ -1870,16 +1868,26 @@ bool FunctionPlanner::previous_element_load(const machine::Function& function,
 // arithmetic.
 bool FunctionPlanner::speculative_delay_instruction(
     const machine::Function& function,
-    const machine::Instruction& candidate, const machine::Block* source) const {
+    const machine::Instruction& candidate, const machine::Block* source,
+    std::optional<machine::BlockId> donor) const {
     if (!single_delay_slot_instruction(function, candidate) ||
         candidate.has_side_effects || candidate.may_store ||
         candidate.defs.size() != 1) {
         return false;
     }
     if (candidate.may_load) {
-        return nonfaulting_load(candidate) ||
-               (source && options_.optimize_for == OptimizationGoal::Speed &&
-                previous_element_load(function, *source, candidate));
+        if (nonfaulting_load(candidate)) return true;
+        if (!source || !donor || options_.optimize_for != OptimizationGoal::Speed) return false;
+        const bool indexed = candidate.memory && candidate.memory->indexed_faultless &&
+            candidate.memory->size == (candidate.defs.front().mode.bits + 7U) / 8U;
+        if (!indexed && !previous_element_load(function, *source, candidate)) return false;
+        if (!source->sampled_executions().value_or(0)) return true;
+        // The donor path saves an issue cycle. The bypass path instead
+        // issues an extra memory request: budget its issue and load gap
+        // before the usual edge interlock checks price the fill.
+        const auto probability = edge_probability(plan_.profile_edges, *source, *donor);
+        const auto traffic = 1 + load_gap(subtarget_, candidate, &function);
+        return probability > (1 - probability) * traffic;
     }
     if (candidate.kind == machine::InstructionKind::Copy) return true;
     switch (decode_opcode(candidate.opcode)) {
@@ -2017,7 +2025,7 @@ void FunctionPlanner::plan_fallthrough_delays(const machine::Function& function,
         for (auto index = first; index + 1 < instructions.size();
              ++index) {
             const auto& candidate = instructions[index];
-            if (!speculative_delay_instruction(function, candidate, &block) ||
+            if (!speculative_delay_instruction(function, candidate, &block, *next) ||
                 (split_hilo_start(decode_opcode(candidate.opcode)) &&
                  !hilo_writer_fits_slot(function, block.id)) ||
                 (physical_registers(function, candidate.defs.front()) & live_taken).any()) {
@@ -2520,7 +2528,7 @@ void FunctionPlanner::plan_successor_delay_slots(const machine::Function& functi
             // edge does not read.
             if (speculative_against) {
                 if (candidate.kind == machine::InstructionKind::Target &&
-                    speculative_delay_instruction(function, candidate, &source) &&
+                    speculative_delay_instruction(function, candidate, &source, edge_target) &&
                     (!split_hilo_start(decode_opcode(candidate.opcode)) ||
                      hilo_delay_safe(source.id)) &&
                     !(physical_registers(function,

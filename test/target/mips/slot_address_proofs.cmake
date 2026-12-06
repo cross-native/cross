@@ -2,9 +2,10 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 
 cmake_minimum_required(VERSION 3.20)
-execute_process(COMMAND "${CC}" -target "${TARGET}" -march=${CPU} -mabi=o32
+set(flags -target "${TARGET}" -march=${CPU} -mabi=o32
     "${BRANCH_FLAG}" -O2 -fno-code-hoisting -fno-tree-pre -fno-if-conversion
-    -fno-unroll-loops -S "${SOURCE}" -o -
+    -fno-unroll-loops)
+execute_process(COMMAND "${CC}" ${flags} -S "${SOURCE}" -o -
     OUTPUT_VARIABLE assembly COMMAND_ERROR_IS_FATAL ANY)
 
 function(body name out)
@@ -45,5 +46,15 @@ if(MODE STREQUAL "ordinary" AND NOT CPU STREQUAL "r3000")
     body(bounded indexed)
     if(NOT indexed MATCHES "${ordinary}[^\n]*%lo\\(words")
         message(FATAL_ERROR "the bounded indexed load did not fill the slot\n${indexed}")
+    endif()
+    # The same field is still safe, but its bypass is now much more
+    # frequent than the path that reads it.
+    get_filename_component(dir "${SOURCE}" DIRECTORY)
+    execute_process(COMMAND "${CC}" ${flags} -fno-reorder-blocks-and-partition
+        "-fprofile-sample-use=${dir}/slot_address_proofs.prof" -S "${SOURCE}" -o -
+        OUTPUT_VARIABLE assembly COMMAND_ERROR_IS_FATAL ANY)
+    body(earlier_read cold)
+    if(NOT cold MATCHES "\tlw\t[^\n]*,4\\(" OR cold MATCHES "${ordinary}[^\n]*,4\\(")
+        message(FATAL_ERROR "the rare field read should keep its place\n${cold}")
     endif()
 endif()
