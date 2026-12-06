@@ -316,6 +316,17 @@ foreach(target x86 aarch64 mips mipsel)
     expect(${target}-observed-tag "${${target}_tag_read}" TRUE)
 endforeach()
 
+# An extent bounds the backedge even when the last header can enter a
+# body that takes a different exit. Disabling the extent proof keeps it rolled.
+set(function weighted_sentinel)
+foreach(target x86 aarch64 mips mipsel)
+    compile(${target}-extent-exits -O3 ${${target}})
+    expect(${target}-extent-exits "_tags" FALSE)
+    expect(${target}-extent-exits "samples" TRUE)
+    compile(${target}-extent-exits-disabled -O3 -fno-loop-bounds-from-extents ${${target}})
+    expect(${target}-extent-exits-disabled "_tags" TRUE)
+endforeach()
+
 # Samples before the loop can include calls that never reach its header.
 # Only the profile that samples the loop itself pays for its copied text.
 file(WRITE "${OUTPUT}/find-tag-cold.prof"

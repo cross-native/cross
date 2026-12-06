@@ -771,6 +771,15 @@ static u32 check_tag_exits() {
             }
         }
     }
+    for (u32 stop = 0u32; stop < opaque(4u32); ++stop) {
+        for (u32 j = 0u32; j < opaque(4u32); ++j) samples[j] = j + 1u32;
+        u32 hash = 1u32;
+        for (u32 k = 0u32; k < stop; ++k) hash = hash * 3u32 + weighted[k];
+        if ($::runtime(weighted_sentinel(stop + 1u32)) != hash * 3u32 + weighted[stop] + stop)
+            return 40u32;
+        samples[stop] = 0u32;
+        if ($::runtime(weighted_sentinel(9u32)) != hash + 71u32) return 41u32;
+    }
     for (u32 i = 0u32; i < opaque(4u32); ++i) samples[i] = i + 1u32;
     if ($::runtime(sentinel_match(4u32)) != 14u32) return 36u32;
     samples[3] = 0u32;

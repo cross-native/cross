@@ -31,6 +31,18 @@ global volatile u32 visits;
     return sum + 7u32 * i;
 }
 
+[[noinline]] global u32 weighted_sentinel(in u32 wanted) {
+    u32 hash = 1u32;
+    u32 i = 0u32;
+    while (samples[i] != 0u32) {
+        hash = 3u32 * hash + (u32)tags[i] * (u32)tag_weights[i];
+        u32 x = samples[i];
+        ++i;
+        if (x == wanted) return hash + i - 1u32;
+    }
+    return hash + 71u32;
+}
+
 [[noinline]] global u32 find_sample(in u32 wanted) {
     u32 i = 0u32;
     for (; i < 4u32; ++i) {

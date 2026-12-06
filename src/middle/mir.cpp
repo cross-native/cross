@@ -28056,7 +28056,7 @@ struct CompletePeel {
     // how often it can.
     unsigned backedges{};
     // The exit test reads what the recurrences do not decide: every pass
-    // keeps it, and the last pass leaves.
+    // keeps it until the bound proves which edge can continue.
     bool bounded{};
     // A bounded loop's exit that other blocks also reach needs a block of
     // its own on the exit edge before the loop is peeled.
@@ -28064,6 +28064,9 @@ struct CompletePeel {
     std::vector<std::pair<BlockId, BlockId>> early;
     bool discounted{};
     bool share_floating{};
+    // An extent with several exits decides the final backedge, even if
+    // either successor of the last header can still leave the loop.
+    bool keep_last_test{};
 };
 
 void peel_single_iteration_remainders(
@@ -29087,7 +29090,7 @@ std::pair<std::size_t, std::size_t> kept_operations(
                     found->first_carried = copy;
                 }
             }
-            if (block.id == peel.exiting && copy == peel.backedges) continue;
+            if (block.id == peel.exiting && copy == peel.backedges && !peel.keep_last_test) continue;
             const auto& terminator = block.terminator;
             const auto condition = folds && terminator.kind == TerminatorKind::ConditionalBranch &&
                     terminator.value ? evaluate(*terminator.value) : std::nullopt;
@@ -29216,7 +29219,7 @@ std::optional<CompletePeel> plan_complete_peel(
         const auto raw = std::min<std::uint64_t>(limit / size, times);
         const auto scan = static_cast<unsigned>(
             folds ? std::min<std::uint64_t>(16U * std::uint64_t{limit} / size, times) : raw);
-        const auto extent = extent_bounds && peel.early.empty()
+        const auto extent = extent_bounds && (peel.early.empty() || specialize)
             ? extent_bounded_passes(function, hir_module, target, environment,
                                     definitions, loop, latch, scan)
             : std::nullopt;
@@ -29226,7 +29229,10 @@ std::optional<CompletePeel> plan_complete_peel(
             function, hir_module, dominators, loop.preheader, loop.header,
             latch, *terminator.value, exit_on_true,
             peel.early.empty() ? extent.value_or(static_cast<unsigned>(raw)) : scan_visits, edges);
-        if (!passes) passes = extent;
+        if (!passes) {
+            passes = extent;
+            peel.keep_last_test = !peel.early.empty() && extent.has_value();
+        }
         if (!passes || (calls && *passes > 1U)) return std::nullopt;
         peel.backedges = *passes - 1U;
         peel.bounded = true;
@@ -29589,7 +29595,7 @@ std::pair<unsigned, unsigned> peel_completely(ManagedFunction& function,
                 return id == peel.header ? map_block(id, copy + 1U)
                                          : map_block(id, copy);
             };
-            if (source_id == peel.exiting && peel.bounded && copy != last) {
+            if (source_id == peel.exiting && peel.bounded && (copy != last || peel.keep_last_test)) {
                 for (auto& target : terminator.successors) {
                     if (target != peel.exit) target = successor(target);
                 }
@@ -29602,10 +29608,19 @@ std::pair<unsigned, unsigned> peel_completely(ManagedFunction& function,
                 terminator.successors = {copy == last ? peel.exit
                                                       : successor(inside)};
             } else if (source_id == peel.latch && copy == last) {
-                // The last pass leaves before its latch.
-                terminator.kind = TerminatorKind::Unreachable;
+                // A further header visit is impossible. With only an extent
+                // bound, this latch can still take its own exit.
                 terminator.value.reset();
-                terminator.successors.clear();
+                if (peel.keep_last_test && terminator.kind == TerminatorKind::ConditionalBranch &&
+                    terminator.successors[0] != terminator.successors[1]) {
+                    const auto other = terminator.successors[0] == peel.header
+                        ? terminator.successors[1] : terminator.successors[0];
+                    terminator.kind = TerminatorKind::Branch;
+                    terminator.successors = {successor(other)};
+                } else {
+                    terminator.kind = TerminatorKind::Unreachable;
+                    terminator.successors.clear();
+                }
             } else {
                 for (auto& target : terminator.successors) {
                     target = successor(target);
