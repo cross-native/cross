@@ -14444,6 +14444,13 @@ if(BUILD_TESTING)
         endforeach()
     endforeach()
     foreach(arch x86_64 aarch64 mips)
+        add_test(NAME cross_debug_invariance_${arch}
+            COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/test/backend/native/debug_invariance.py"
+                    $<TARGET_FILE:cross_cc> ${arch} "${CMAKE_CURRENT_BINARY_DIR}/debug-invariance-${arch}")
+        set_tests_properties(cross_debug_invariance_${arch} PROPERTIES
+            LABELS "check.compile;arch.${arch};backend.native;feature.debug;feature.optimization;opt.O1;opt.O2;opt.O3;opt.Os")
+    endforeach()
+    foreach(arch x86_64 aarch64 mips)
         add_test(NAME cross_debug_info_copies_${arch}
             COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/test/backend/native/debug_info_copies.py"
                     $<TARGET_FILE:cross_cc> ${arch} "${CMAKE_CURRENT_BINARY_DIR}/debug-info-copies-${arch}")
