@@ -67,13 +67,14 @@ compile(x86 -O2 -target x86_64-unknown-linux-gnu)
 compile(aarch64 -O2 -target aarch64-none-elf -mstrict-align)
 
 # The count, read in the loop's test, and the items pointer, read in its
-# body, both leave: the body's read behind a guard that runs it only when
-# the loop runs. The element address then advances as a pointer.
+# body, both leave. The guard may read the items field in its slot:
+# reading the count has already witnessed the span record. The pointer's
+# possibly invalid target is accessed only when the loop runs.
 expect_loop(mips span_total "${mips_load}" 1 "count and items were not hoisted")
 expect_loop(mips span_total "\tsll\t" 0 "the element index was not a pointer recurrence")
 function_body(mips span_total span_body)
-if(NOT span_body MATCHES "\tblez\t[^\n]*\n[^\n]*\n[^\n]*\n\tlw\t[^\n]*,4\\(")
-    message(FATAL_ERROR "the items pointer is read before the loop's guard\n${span_body}")
+if(NOT span_body MATCHES "\tblez\t[^\n]*\n([^\n]*\n[^\n]*\n)?\tlw\t[^\n]*,4\\(")
+    message(FATAL_ERROR "the items field should be read in or after the guard's slot\n${span_body}")
 endif()
 expect_loop(mips_no_licm span_total "${mips_load}" 3
             "-fno-move-loop-invariants moved a load")
