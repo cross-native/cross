@@ -1448,7 +1448,14 @@ with zero, on a sign, on one bit that an `and` keeps, or on a `bool` tests
 the register (`cbz`, `cbnz`, `tbz`, `tbnz`). A branch on a chain of up to
 four comparisons joined by `&&` or by `||`, and with
 `-fcompare-select-fusion` a select on one, compares the first and the others
-conditionally (`ccmp`, `ccmn`, `fccmp`, `fccmpe`). Before register
+conditionally (`ccmp`, `ccmn`, `fccmp`, `fccmpe`). A comparison with a folded
+operand, such as a mask tested with `tst`, can lead the chain. With
+`-fmachine-combine`, a select preserves the high zero bits common to its
+inputs. A branch comparing two registers can use `subs` when its successor
+needs their difference and the other edge can discard it. After allocation,
+`-fcprop-registers` can omit a copy between 64-bit registers known equal
+on a branch edge. A word arithmetic or bitwise instruction that overwrites
+a copy can read the original register directly. Before register
 allocation, `-fcprop-registers` propagates copies, `-fmachine-cse` and
 `-fmachine-load-cse` merge equal operations and loads of a block, such as
 the division of a quotient and its remainder, `-fmachine-dce` removes values

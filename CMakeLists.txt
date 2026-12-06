@@ -8498,6 +8498,22 @@ if(BUILD_TESTING)
     set_tests_properties(cross_aarch64_codegen_bit_negate_runtime PROPERTIES
         LABELS "check.runtime;arch.aarch64;backend.native;feature.optimization;feature.floating;opt.O2"
         SKIP_REGULAR_EXPRESSION "skipping: qemu")
+    add_test(NAME cross_aarch64_codegen_integer_conditions_forms
+        COMMAND "${CMAKE_COMMAND}" -DCC=$<TARGET_FILE:cross_cc>
+                -DSOURCE=${aarch64_codegen}/integer_conditions.x
+                -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/aarch64-codegen/integer-conditions-forms
+                -P "${aarch64_codegen}/integer_conditions.cmake")
+    set_tests_properties(cross_aarch64_codegen_integer_conditions_forms PROPERTIES
+        LABELS "check.compile;arch.aarch64;backend.native;feature.optimization;opt.O2")
+    add_test(NAME cross_aarch64_codegen_integer_conditions_runtime
+        COMMAND "${CMAKE_COMMAND}" -DCC=$<TARGET_FILE:cross_cc>
+                -DAS=$<TARGET_FILE:cross_as> -DLD=$<TARGET_FILE:cross_ld>
+                -DSOURCE=${aarch64_codegen}/integer_conditions.x
+                -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/aarch64-codegen/integer-conditions-runtime
+                -DFLAGS=-fcheck-machine-writes -P "${aarch64_codegen}/runtime.cmake")
+    set_tests_properties(cross_aarch64_codegen_integer_conditions_runtime PROPERTIES
+        LABELS "check.runtime;arch.aarch64;backend.native;feature.optimization;opt.O2"
+        SKIP_REGULAR_EXPRESSION "skipping: qemu")
     # Long products, extended indices, the zero register, and loads that
     # keep their extension (-fmachine-combine), and neg: the forms, and the
     # results with the option and without it.
