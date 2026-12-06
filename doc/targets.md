@@ -818,6 +818,17 @@ accounts for the writer's issue cycles separately from its result latency.
 The order must hold or reduce the wait at each reader of a load. Separating
 the loaded operand may use one extra live register when the weighted
 cycles saved cover its save and restore.
+At speed goals, `-fmachine-combine` can add or subtract products into a
+modular 32-bit accumulator in HI/LO on CPUs with the corresponding
+instructions and interlocks. The loop keeps the accumulator across its
+back edge when the CPU costs repay initialization and the final read.
+A call, another HI/LO operation, or a use of an intermediate sum keeps
+the ordinary operations. On 32-bit register and address targets,
+`-fivopts` with `-fcombine-addresses` can carry an affine index for a
+scalar floating-point load through a loop whose registers have room for
+the extra induction value. With `-fschedule-insns2`, a CPU with a load
+delay can use an adjacent independent integer instruction to separate
+a floating-point load from its first use.
 Under a profile that traps floating exceptions, an operation that may trap
 keeps its order with the other such operations and with loads.
 

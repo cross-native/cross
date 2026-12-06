@@ -210,5 +210,8 @@ X(Exts, "exts", Result)
 X(Exts32, "exts32", Result)
 
 X(Mtlo, "mtlo", HiloInput)
+X(Mthi, "mthi", HiloInput)
+X(Madd, "madd", HiloAccumulate)
+X(Msub, "msub", HiloAccumulate)
 X(Macc, "macc", Result)
 X(Dmacc, "dmacc", Result)

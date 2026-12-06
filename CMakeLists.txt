@@ -2508,6 +2508,72 @@ if(BUILD_TESTING)
             endif()
         endforeach()
     endforeach()
+    # Integer reductions must keep the wrapped word, including on a skipped
+    # entry. A loop that calls or divides still uses the ordinary arithmetic.
+    add_test(NAME cross_mips_word_reduction_codegen COMMAND "${CMAKE_COMMAND}"
+        -DCC=$<TARGET_FILE:cross_cc>
+        -DSOURCE=${CMAKE_SOURCE_DIR}/test/target/mips/word_reduction.x
+        -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/mips-word-reduction
+        -P "${CMAKE_SOURCE_DIR}/test/target/mips/word_reduction.cmake")
+    set_tests_properties(cross_mips_word_reduction_codegen PROPERTIES
+        LABELS "check.codegen;arch.mips;backend.native;feature.optimization;isa.mips32r2;isa.mips32r6;isa.mips64;isa.r3000;isa.allegrex;endian.big;endian.little;opt.O2")
+    foreach(cpu r3000 vr4300 mips32r2 mips32r6)
+        set(name cross_mips_word_reduction_${cpu})
+        if(cpu STREQUAL mips32r6)
+            set(emulator -DQEMU_CPU=mips32r6-generic -DMIPS_RELEASE6=ON)
+        else()
+            set(emulator -DQEMU_CPU=MIPS64R2-generic)
+        endif()
+        add_test(NAME ${name} COMMAND "${CMAKE_COMMAND}"
+            -DCC=$<TARGET_FILE:cross_cc>
+            -DSOURCE=${CMAKE_SOURCE_DIR}/test/target/mips/word_reduction.x
+            -DSTARTUP=${CMAKE_SOURCE_DIR}/test/support/mips_entry_start.s
+            -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/${name}
+            -DMIPS_CPUS=${cpu} ${emulator} -DEXPECTED=P
+            "-DCC_FLAGS=-O2;-fno-eval-calls"
+            -P "${CMAKE_SOURCE_DIR}/test/language/semantics/mips.cmake")
+        set_tests_properties(${name} PROPERTIES
+            LABELS "check.runtime;arch.mips;backend.native;feature.optimization;profile.o32;isa.${cpu};endian.big;endian.little;opt.O2"
+            SKIP_REGULAR_EXPRESSION "skipping MIPS")
+    endforeach()
+    foreach(endian big little)
+        foreach(cpu mips64 mips64r6)
+            set(name cross_mips_word_reduction_${cpu}_${endian})
+            if(cpu STREQUAL mips64r6)
+                set(emulator -DN64_QEMU_CPU=I6400 -DMIPS_RELEASE6=ON)
+            else()
+                set(emulator -DN64_QEMU_CPU=MIPS64R2-generic)
+            endif()
+            add_test(NAME ${name} COMMAND "${CMAKE_COMMAND}"
+                -DCC=$<TARGET_FILE:cross_cc>
+                -DSOURCE=${CMAKE_SOURCE_DIR}/test/target/mips/word_reduction.x
+                -DSTARTUP=${CMAKE_SOURCE_DIR}/test/support/mips_n64_entry_start.s
+                -DLINKER=${CMAKE_SOURCE_DIR}/test/target/mips/bare-n64.ld
+                -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/${name}
+                -DN64_ENDIAN=${endian} ${emulator}
+                "-DEXTRA_FLAGS=-O2 -fno-eval-calls -march=${cpu}"
+                -P "${CMAKE_SOURCE_DIR}/test/target/mips/n64_runtime.cmake")
+            set_tests_properties(${name} PROPERTIES
+                LABELS "check.runtime;arch.mips;backend.native;feature.optimization;profile.n64;isa.${cpu};endian.${endian};opt.O2"
+                SKIP_REGULAR_EXPRESSION "skipping MIPS")
+        endforeach()
+    endforeach()
+    add_test(NAME cross_mips_word_reduction_allegrex COMMAND "${CMAKE_COMMAND}"
+        -DCC=$<TARGET_FILE:cross_cc>
+        -DSOURCE=${CMAKE_SOURCE_DIR}/test/target/mips/allegrex.x
+        -DPAIR_SOURCE=${CMAKE_SOURCE_DIR}/test/target/mips/i64_pair.x
+        -DBIT_SOURCE=${CMAKE_SOURCE_DIR}/test/language/semantics/bit_intrinsics.x
+        -DBUILTIN_SOURCE=${CMAKE_SOURCE_DIR}/test/target/mips/psp/builtins.x
+        -DSIGN_SOURCE=${CMAKE_SOURCE_DIR}/test/target/mips/word_reduction.x
+        -DRUNTIME=${CMAKE_SOURCE_DIR}/test/target/mips/psp/runtime.x
+        -DMODULE_INFO=${CMAKE_SOURCE_DIR}/test/target/mips/psp/module_info.s
+        -DLINKER=${CMAKE_SOURCE_DIR}/test/target/mips/psp/link.ld
+        -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/mips-word-reduction-allegrex/image
+        -DPPSSPP=${CROSS_PPSSPP_HEADLESS}
+        -P "${CMAKE_SOURCE_DIR}/test/target/mips/psp/runtime.cmake")
+    set_tests_properties(cross_mips_word_reduction_allegrex PROPERTIES
+        LABELS "check.runtime;arch.mips;backend.native;feature.optimization;isa.allegrex;endian.little;opt.O2"
+        SKIP_REGULAR_EXPRESSION "skipping PSP runtime test")
     add_test(NAME cross_mips_hazard_schedule_codegen
         COMMAND "${CMAKE_COMMAND}"
                 -DCC=$<TARGET_FILE:cross_cc>

@@ -106,6 +106,8 @@ enum class LoweringPass : std::uint16_t {
     RematerializePhiConstants,
     HoistLoopConstants,
     ScheduleBlockLayout,
+    ReduceFpIndices,
+    FormHiloReductions,
     ScheduleInstructions,
     SplitEntryParameters,
     AllocateRegisters,
@@ -20137,6 +20139,477 @@ private:
         }
     }
 
+    // Keep a modular word reduction in HI/LO along a straight-line loop.
+    // The entry and exit also cover a zero-trip path that forwards the
+    // accumulator's seed. No instruction in the loop may observe
+    // the accumulator or occupy HI/LO independently of the reduction.
+    bool form_hilo_reductions(machine::Function& function) const {
+        using I = Instruction;
+        using K = machine::InstructionKind;
+        using R = machine::Register;
+        if (naked_ || !options_.machine_combine || !options_.register_allocation ||
+            options_.optimize_for != OptimizationGoal::Speed ||
+            release6(subtarget_) || !subtarget_.has_feature(Feature::HiloInterlocks) ||
+            !(subtarget_.has_feature(Feature::Mips32) || subtarget_.has_feature(Feature::Mips64) ||
+              subtarget_.has_feature(Feature::Allegrex)) ||
+            subtarget_.has_feature(Feature::FixR4000)) return false;
+        const auto madd = find_instruction_cost(subtarget_.target(), "madd");
+        const auto msub = find_instruction_cost(subtarget_.target(), "msub");
+        const auto mthi = find_instruction_cost(subtarget_.target(), "mthi");
+        if (!madd || !msub || !mthi || !subtarget_.has_instruction(*madd)) return false;
+
+        // A function using explicit HI/LO has its own liveness and save rules.
+        // Apply this transform only to managed, compiler-owned accumulators.
+        for (const auto& block : function.blocks) {
+            for (const auto& word : block.instructions) {
+                if (decode_opcode(word.opcode) == Opcode::Machine) return false;
+            }
+        }
+
+        struct Site {
+            machine::BlockId block;
+            std::size_t index;
+            bool operator==(const Site&) const = default;
+        };
+        const auto& blocks = function.blocks;
+        const auto code = [&](machine::BlockId block) -> const auto& {
+            return blocks[block.value].instructions;
+        };
+        const auto at = [&](Site site) -> const auto& {
+            return code(site.block)[site.index];
+        };
+        std::vector<std::optional<Site>> defs(function.virtual_registers.size());
+        std::vector<std::vector<Site>> uses(defs.size());
+        for (const auto& block : blocks) {
+            for (std::size_t index = 0; index < block.instructions.size(); ++index) {
+                const auto& word = block.instructions[index];
+                for (auto reg : word.defs)
+                    if (reg.kind == machine::RegisterKind::Virtual)
+                        defs[reg.id] = Site{block.id, index};
+                for (auto reg : word.uses)
+                    if (reg.kind == machine::RegisterKind::Virtual)
+                        uses[reg.id].push_back({block.id, index});
+            }
+        }
+        const auto definition = [&](R reg) -> std::optional<Site> {
+            if (reg.kind != machine::RegisterKind::Virtual || reg.mode != machine::i32 ||
+                function.virtual_register_classes[reg.id] != machine::VirtualRegisterClass::Integer)
+                return std::nullopt;
+            return defs[reg.id];
+        };
+        const auto cost = [&](InstructionCostId word) {
+            const auto info = subtarget_.instruction_cost(word);
+            return std::max(info.issue, info.latency);
+        };
+        const auto issue = [&](I word) { return subtarget_.instruction_cost(word).issue; };
+        const auto ordinary_product = selects_three_operand_multiply(subtarget_)
+            ? issue(I::Mul) : issue(I::Mult) + issue(I::Mflo);
+        const auto boundary = cost(*mthi) + cost(I::Mtlo) + cost(I::Mflo);
+        const auto frequencies = native::estimated_block_frequencies(function, 64);
+        struct Reduction {
+            Site phi;
+            Site product;
+            Site update;
+            std::optional<Site> exit_phi;
+            machine::BlockId entry, exit;
+            R seed, result;
+            Opcode operation;
+        };
+        std::vector<Reduction> reductions;
+        std::vector<bool> claimed(blocks.size());
+        for (const auto& header : blocks) {
+            if (!header.reachable || header.predecessors.size() != 2 ||
+                code(header.id).empty() || !phi_instruction(code(header.id).front())) continue;
+
+            for (auto latch : header.predecessors) {
+                const auto entry = header.predecessors[header.predecessors.front() == latch];
+                const auto& incoming = blocks[entry.value];
+                if (incoming.instructions.empty()) continue;
+                const bool guarded = incoming.successors.size() == 2 &&
+                    incoming.instructions.back().kind == K::ConditionalBranch;
+                if (!guarded && (incoming.successors.size() != 1 ||
+                    incoming.instructions.back().kind != K::Branch)) continue;
+                std::vector<machine::BlockId> path;
+                auto cursor = latch;
+                while (cursor != header.id && cursor != entry) {
+                    const auto& node = blocks[cursor.value];
+                    if (node.predecessors.size() != 1) break;
+                    path.push_back(cursor);
+                    cursor = node.predecessors.front();
+                    if (path.size() >= blocks.size()) break;
+                }
+                if (cursor != header.id) continue;
+                path.push_back(header.id);
+                std::ranges::reverse(path);
+                const auto in_loop = [&](machine::BlockId block) {
+                    return std::ranges::find(path, block) != path.end();
+                };
+                std::optional<machine::BlockId> exit;
+                machine::BlockId test;
+                bool valid = true;
+                for (std::size_t i = 0; i < path.size(); ++i) {
+                    const auto& node = blocks[path[i].value];
+                    const auto next = path[(i + 1) % path.size()];
+                    if (claimed[node.id.value] || node.instructions.empty() ||
+                        std::ranges::find(node.successors, next) == node.successors.end()) {
+                        valid = false;
+                        break;
+                    }
+                    const auto& transfer = node.instructions.back();
+                    if (node.successors.size() == 1 && transfer.kind == K::Branch) continue;
+                    if (exit || node.successors.size() != 2 ||
+                        transfer.kind != K::ConditionalBranch) {
+                        valid = false;
+                        break;
+                    }
+                    const auto target = node.successors[node.successors.front() == next];
+                    if (in_loop(target)) {
+                        valid = false;
+                        break;
+                    }
+                    exit = target;
+                    test = node.id;
+                }
+                if (!valid || !exit || (test != header.id && test != latch) ||
+                    claimed[entry.value] || claimed[exit->value]) continue;
+                const auto& outgoing = blocks[exit->value];
+                if (guarded) {
+                    if (outgoing.predecessors.size() != 2 ||
+                        std::ranges::find(outgoing.predecessors, entry) == outgoing.predecessors.end() ||
+                        std::ranges::find(incoming.successors, *exit) == incoming.successors.end()) continue;
+                } else if (outgoing.predecessors.size() != 1) {
+                    continue;
+                }
+
+                for (std::size_t i = 0; i < header.instructions.size(); ++i) {
+                    const auto& phi = header.instructions[i];
+                    if (!phi_instruction(phi)) break;
+                    const auto state = phi.defs.front();
+                    if (!definition(state) || phi.operands.size() != 4) continue;
+                    const auto edge = [&](std::size_t j) {
+                        return std::get<machine::BlockOperand>(phi.operands[j]).target;
+                    };
+                    const auto input = [&](std::size_t j) {
+                        return std::get<machine::RegisterOperand>(phi.operands[j]).value;
+                    };
+                    const bool first_is_entry = edge(0) == entry;
+                    if (edge(first_is_entry ? 2 : 0) != latch) continue;
+                    const auto seed = input(first_is_entry ? 1 : 3);
+                    const auto update_reg = input(first_is_entry ? 3 : 1);
+                    const auto update = definition(update_reg);
+                    if (!update || !in_loop(update->block)) continue;
+                    const auto& sum = at(*update);
+                    const bool subtract = sum.opcode == Opcode::Sub;
+                    if ((!subtract && sum.opcode != Opcode::Add) || sum.uses.size() != 2 ||
+                        sum.patch || sum.has_side_effects) continue;
+                    const bool first_is_state = sum.uses.front() == state;
+                    if (!first_is_state && (subtract || sum.uses.back() != state)) continue;
+                    const auto product_reg = sum.uses[first_is_state ? 1 : 0];
+                    const auto product = definition(product_reg);
+                    if (!product || !in_loop(product->block) || uses[product_reg.id].size() != 1 ||
+                        uses[product_reg.id].front() != *update) continue;
+                    const auto& mul = at(*product);
+                    if (mul.opcode != Opcode::Mul || mul.uses.size() != 2 ||
+                        mul.patch || mul.has_side_effects) continue;
+
+                    // At a head test the previous iteration's value is
+                    // still in HI/LO. At a latch test it is the new value.
+                    const bool exit_before_sum = test == header.id && header.id != latch &&
+                        update->block != header.id;
+                    const auto result = exit_before_sum ? state : update_reg;
+                    auto final_register = result;
+                    std::optional<Site> exit_phi;
+                    if (guarded) {
+                        // The zero-trip edge and the backedge's exit read
+                        // the same hardware accumulator at their join.
+                        for (std::size_t j = 0; j < outgoing.instructions.size(); ++j) {
+                            const auto& merge = outgoing.instructions[j];
+                            if (!phi_instruction(merge)) break;
+                            if (merge.operands.size() != 4) continue;
+                            const auto first = std::get<machine::BlockOperand>(merge.operands[0]).target;
+                            const auto skipped = std::get<machine::RegisterOperand>(
+                                merge.operands[first == entry ? 1 : 3]).value;
+                            const auto taken = std::get<machine::RegisterOperand>(
+                                merge.operands[first == entry ? 3 : 1]).value;
+                            if (skipped != seed || taken != result) continue;
+                            final_register = merge.defs.front();
+                            exit_phi = Site{*exit, j};
+                            break;
+                        }
+                        if (!exit_phi) continue;
+                    }
+                    const auto legal_uses = [&](R reg, Site recurrence_use) {
+                        return std::ranges::all_of(uses[reg.id], [&](Site use) {
+                            if (in_loop(use.block)) return use == recurrence_use;
+                            // A successor PHI consumes its input on the
+                            // edge, before the exit's accumulator read.
+                            if (reg != result) return false;
+                            if (guarded) return exit_phi == use;
+                            return use.block != *exit || !phi_instruction(at(use));
+                        });
+                    };
+                    if (!legal_uses(state, *update) ||
+                        !legal_uses(update_reg, {header.id, i})) continue;
+                    if (uses[result.id].size() < 2) continue;
+
+                    // Other multiplies, divides, calls and ABI-visible
+                    // register effects would interfere with the recurrence.
+                    const auto conflicts = [&](machine::BlockId block) {
+                        const auto& words = code(block);
+                        for (std::size_t j = 0; j < words.size(); ++j) {
+                            const auto& word = words[j];
+                            if (Site{block, j} == *product) continue;
+                            if (word.kind == K::Call || word.patch || word.delay_slot ||
+                                atomic_hilo_operation(word) ||
+                                split_hilo_start(decode_opcode(word.opcode)) ||
+                                split_hilo_read(decode_opcode(word.opcode))) return true;
+                        }
+                        return false;
+                    };
+                    if (std::ranges::any_of(path, conflicts)) continue;
+                    const auto word = subtract ? *msub : *madd;
+                    if (!subtarget_.has_instruction(word)) continue;
+                    const auto add = subtract ? I::Subu : I::Addu;
+                    // Independent products can overlap other iterations.
+                    // Compare their issue floor with the new HI/LO recurrence.
+                    const auto before = std::max(ordinary_product + issue(add), subtarget_.latency(add));
+                    const auto after = cost(word);
+                    if (before <= after) continue;
+                    const auto visits = std::max<std::uint64_t>(1, frequencies[entry.value]);
+                    const auto iterations = frequencies[update->block.value] / visits;
+                    if (boundary / (before - after) >= iterations) continue;
+
+                    reductions.push_back({{header.id, i}, *product, *update, exit_phi,
+                                          entry, *exit, seed, final_register,
+                                          subtract ? Opcode::WordProductSubtract
+                                                   : Opcode::WordProductAccumulate});
+                    claimed[entry.value] = claimed[exit->value] = true;
+                    for (const auto block : path) claimed[block.value] = true;
+                    break;
+                }
+                if (claimed[header.id.value]) break;
+            }
+        }
+
+        for (const auto& reduction : reductions) {
+            const auto& sum = at(reduction.update);
+            const auto& product = at(reduction.product);
+            auto accumulate = target_instruction(reduction.operation, sum.location);
+            accumulate.inline_site = sum.inline_site;
+            accumulate.debug_state = sum.debug_state;
+            accumulate.uses = {product.uses[0], product.uses[1]};
+            accumulate.operands = {register_operand(product.uses[0]),
+                                   register_operand(product.uses[1])};
+            accumulate.has_side_effects = true;
+
+            auto initialize = target_instruction(Opcode::WordAccumulatorInit, sum.location);
+            initialize.inline_site = sum.inline_site;
+            initialize.uses = {reduction.seed};
+            initialize.operands = {register_operand(reduction.seed)};
+            initialize.has_side_effects = true;
+
+            auto finish = target_instruction(Opcode::WordAccumulatorResult, sum.location);
+            finish.inline_site = sum.inline_site;
+            finish.defs = {reduction.result};
+            finish.has_side_effects = true;
+
+            auto& words = function.blocks[reduction.update.block.value].instructions;
+            words[reduction.update.index] = std::move(accumulate);
+            const auto erase = [&](Site site) {
+                auto& instructions = function.blocks[site.block.value].instructions;
+                instructions.erase(instructions.begin() + static_cast<std::ptrdiff_t>(site.index));
+            };
+            erase(reduction.product);
+            erase(reduction.phi);
+            if (reduction.exit_phi) erase(*reduction.exit_phi);
+            auto& entry_words = function.blocks[reduction.entry.value].instructions;
+            entry_words.insert(entry_words.end() - 1, std::move(initialize));
+            auto& exit_words = function.blocks[reduction.exit.value].instructions;
+            exit_words.insert(std::ranges::find_if_not(exit_words, phi_instruction), std::move(finish));
+        }
+        return !reductions.empty();
+    }
+
+    // On native word targets a selected index can carry its full
+    // modular displacement through the loop.
+    // Do this after selection, where the shifts that survive and the
+    // pressure of the scalar load's actual register banks are visible.
+    bool reduce_fp_indices(machine::Function& function) {
+        using K = machine::InstructionKind;
+        using R = machine::Register;
+        if (naked_ || !options_.ivopts || !options_.combine_addresses ||
+            !options_.machine_dce || !options_.register_allocation ||
+            options_.optimize_for != OptimizationGoal::Speed ||
+            subtarget_.selected_integer_bits() != 32 || hir_.address_bits != 32)
+            return false;
+
+        struct Definition {
+            machine::BlockId block;
+            std::size_t index;
+        };
+        std::vector<std::optional<Definition>> defs(function.virtual_registers.size());
+        std::vector<unsigned> reads(defs.size());
+        for (const auto& block : function.blocks) {
+            for (std::size_t i = 0; i < block.instructions.size(); ++i) {
+                const auto& instruction = block.instructions[i];
+                for (auto reg : instruction.defs)
+                    if (reg.kind == machine::RegisterKind::Virtual)
+                        defs[reg.id] = Definition{block.id, i};
+                for (auto reg : instruction.uses)
+                    if (reg.kind == machine::RegisterKind::Virtual)
+                        ++reads[reg.id];
+            }
+        }
+        const auto local_def = [&](R reg) -> std::optional<Definition> {
+            if (reg.kind != machine::RegisterKind::Virtual || reg.id >= defs.size() ||
+                reg.mode != machine::i32 ||
+                function.virtual_register_classes[reg.id] != machine::VirtualRegisterClass::Integer)
+                return std::nullopt;
+            return defs[reg.id];
+        };
+        const auto at = [&](const Definition& def) -> const auto& {
+            return function.blocks[def.block.value].instructions[def.index];
+        };
+        const auto value_of = [](const machine::Instruction& word) {
+            return word.operands.empty() ? nullptr
+                : std::get_if<machine::ImmediateOperand>(&word.operands.back());
+        };
+        const auto capacity = allocatable_gprs(function).size();
+        std::optional<native::MachineLiveness> liveness;
+        bool changed = false;
+        std::vector<machine::BlockId> rewritten;
+        for (auto& block : function.blocks) {
+            if (block.predecessors.size() != 2 || block.successors.size() != 2 ||
+                block.instructions.empty() || block.instructions.back().kind != K::ConditionalBranch ||
+                std::ranges::find(block.predecessors, block.id) == block.predecessors.end() ||
+                std::ranges::find(block.successors, block.id) == block.successors.end() ||
+                std::ranges::any_of(block.instructions, [](const auto& word) {
+                    return word.kind == K::Call || word.opcode == Opcode::Machine || word.patch;
+                })) continue;
+            const auto entry = block.predecessors[block.predecessors.front() == block.id];
+            if (std::ranges::find(rewritten, entry) != rewritten.end()) continue;
+
+            auto& words = block.instructions;
+            struct Recurrence {
+                std::size_t index;
+                R seed;
+                std::uint32_t stride;
+            };
+            std::optional<Recurrence> replacement;
+            for (const auto& load : words) {
+                if (load.opcode != Opcode::FpointerLoad || load.uses.size() != 1) continue;
+                const auto address = local_def(load.uses.front());
+                if (!address || address->block != block.id) continue;
+                const auto& indexed = at(*address);
+                if (indexed.opcode != Opcode::IndexedAddress || indexed.uses.size() != 2) continue;
+                const auto index = local_def(indexed.uses[1]);
+                if (!index || index->block != block.id || reads[indexed.uses[1].id] != 1) continue;
+
+                for (const auto& phi : words) {
+                    if (!phi_instruction(phi)) break;
+                    if (phi.defs.front().mode != machine::i32 || phi.operands.size() != 4) continue;
+                    const auto first = std::get<machine::BlockOperand>(phi.operands[0]).target;
+                    const auto seed = std::get<machine::RegisterOperand>(
+                        phi.operands[first == entry ? 1 : 3]).value;
+                    const auto step = local_def(std::get<machine::RegisterOperand>(
+                        phi.operands[first == entry ? 3 : 1]).value);
+                    const auto initial = local_def(seed);
+                    if (!initial || std::ranges::find(rewritten, initial->block) != rewritten.end() ||
+                        at(*initial).opcode != Opcode::Constant || !value_of(at(*initial)) ||
+                        value_of(at(*initial))->value != 0 || !step || step->block != block.id)
+                        continue;
+                    const auto& increment = at(*step);
+                    const auto* amount = value_of(increment);
+                    const auto counter = phi.defs.front();
+                    if (increment.opcode != Opcode::Add || !amount ||
+                        increment.uses.size() != 1 || increment.uses.front() != counter) continue;
+
+                    struct Affine {
+                        std::uint32_t coefficient;
+                        std::optional<R> seed;
+                        unsigned issue;
+                    };
+                    const auto affine = [&](auto&& self, R reg, unsigned depth) -> std::optional<Affine> {
+                        if (reg == counter) return Affine{1, {}, 0};
+                        const auto def = local_def(reg);
+                        if (!def || !depth) return std::nullopt;
+                        if (def->block != block.id) return Affine{0, reg, 0};
+                        if (reads[reg.id] != 1) return std::nullopt;
+                        const auto& word = at(*def);
+                        if (word.opcode == Opcode::Shl && word.uses.size() == 1) {
+                            const auto* shift = value_of(word);
+                            if (!shift || shift->value >= 32) return std::nullopt;
+                            const auto input = self(self, word.uses.front(), depth - 1);
+                            if (!input || input->seed) return std::nullopt;
+                            return Affine{input->coefficient << shift->value, {},
+                                input->issue + subtarget_.instruction_cost(Instruction::Sll).issue};
+                        }
+                        const bool sub = word.opcode == Opcode::Sub;
+                        if ((!sub && word.opcode != Opcode::Add) || word.uses.size() != 2)
+                            return std::nullopt;
+                        const auto left = self(self, word.uses.front(), depth - 1);
+                        const auto right = self(self, word.uses.back(), depth - 1);
+                        if (!left || !right || (right->seed && (left->seed || sub))) return std::nullopt;
+                        return Affine{sub ? left->coefficient - right->coefficient
+                                         : left->coefficient + right->coefficient,
+                                      left->seed ? left->seed : right->seed,
+                                      left->issue + right->issue + subtarget_.instruction_cost(
+                                          sub ? Instruction::Subu : Instruction::Addu).issue};
+                    };
+
+                    const auto access = affine(affine, indexed.uses[1], 6);
+                    const auto cost = subtarget_.instruction_cost(Instruction::Addiu);
+                    if (!access || access->issue <= 2 * std::max(cost.issue, cost.latency)) continue;
+                    const auto stride = access->coefficient * static_cast<std::uint32_t>(amount->value);
+                    if (!stride || (stride > 0x7fff && stride < 0xffff8000U)) continue;
+                    replacement = Recurrence{index->index, access->seed.value_or(seed), stride};
+                    break;
+                }
+                if (replacement) break;
+            }
+            if (!replacement) continue;
+            if (!liveness) liveness = native::virtual_liveness(function, phi_instruction);
+            const auto& live = liveness->blocks[liveness->index(block.id)];
+            unsigned pressure = 1;
+            live.in.each([&](std::size_t reg) {
+                if (function.virtual_register_classes[reg] == machine::VirtualRegisterClass::Integer)
+                    pressure += (function.virtual_registers[reg].bits + 31U) / 32U;
+            });
+            for (const auto& phi : words) {
+                if (!phi_instruction(phi)) break;
+                const auto reg = phi.defs.front();
+                if (function.virtual_register_classes[reg.id] == machine::VirtualRegisterClass::Integer)
+                    pressure += (reg.mode.bits + 31U) / 32U;
+            }
+            if (pressure >= capacity) continue;
+
+            const auto [index, seed, stride] = *replacement;
+            const auto root = words[index];
+            const auto current = root.defs.front();
+            const auto next = create_integer_temporary(function, machine::i32, root.location, "strided.index");
+            auto phi = target_instruction(Opcode::Phi, root.location);
+            phi.inline_site = root.inline_site;
+            phi.defs = {current};
+            phi.uses = {seed, next};
+            phi.operands = {machine::BlockOperand{entry}, register_operand(seed),
+                            machine::BlockOperand{block.id}, register_operand(next)};
+            auto step = target_instruction(Opcode::Add, root.location);
+            step.inline_site = root.inline_site;
+            step.uses = {current};
+            step.defs = {next};
+            step.operands = {register_operand(current),
+                             immediate_operand(static_cast<std::uint64_t>(static_cast<std::int32_t>(stride)),
+                                               0, machine::i32, true)};
+            words.erase(words.begin() + static_cast<std::ptrdiff_t>(index));
+            words.insert(words.begin(), std::move(phi));
+            words.insert(words.end() - 1, std::move(step));
+            rewritten.push_back(block.id);
+            changed = true;
+        }
+        if (changed) (void)native::eliminate_dead_definitions(function);
+        return changed;
+    }
+
     // At a speed goal, a second pass over the scheduled function lets each
     // region take a load-latency schedule, where stores order with memory
     // operations instead of ending regions, so that other operations move
@@ -20986,8 +21459,16 @@ private:
             };
             resources(form.implicit_reads, reads);
             resources(form.implicit_writes, writes);
-        } else if (split_hilo_read(opcode)) {
+        } else if (split_hilo_read(opcode) || opcode == Opcode::WordAccumulatorResult) {
             reads.push_back(opcode == Opcode::MoveFromHi ? hi_unit : lo_unit);
+        } else if (opcode == Opcode::WordAccumulatorInit ||
+                   opcode == Opcode::WordProductAccumulate || opcode == Opcode::WordProductSubtract) {
+            writes.push_back(hi_unit);
+            writes.push_back(lo_unit);
+            if (opcode != Opcode::WordAccumulatorInit) {
+                reads.push_back(hi_unit);
+                reads.push_back(lo_unit);
+            }
         } else if (split_hilo_start(opcode) ||
                    (!release6(subtarget_) && atomic_hilo_operation(instruction))) {
             writes.push_back(hi_unit);
@@ -24124,6 +24605,14 @@ private:
         passes.add(
             {{LoweringPass::SelectIntegerBranches}, Stage::Scheduling, "select-integer-branches"},
             [](machine::Function& function) { return select_integer_branches(function); });
+        passes.add(
+            {{LoweringPass::ReduceFpIndices}, Stage::InstructionCombining,
+             "reduce-fp-indices"},
+            [this](machine::Function& function) { return reduce_fp_indices(function); });
+        passes.add(
+            {{LoweringPass::FormHiloReductions}, Stage::InstructionCombining,
+             "form-hilo-reductions"},
+            [this](machine::Function& function) { return form_hilo_reductions(function); });
         passes.add(
             {{LoweringPass::ScheduleInstructions}, Stage::Scheduling,
               "schedule-instructions"},

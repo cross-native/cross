@@ -10,7 +10,7 @@
 namespace cross::mips::detail {
 
 enum class DataForm {
-    Result, Inputs, InPlace, ToFpr, Load, PcLoad, Store, EncodedResult, EncodedInPlace, Divide, HiloDivide, HiloInput, Fcc,
+    Result, Inputs, InPlace, ToFpr, Load, PcLoad, Store, EncodedResult, EncodedInPlace, Divide, HiloDivide, HiloInput, HiloAccumulate, Fcc,
 };
 
 static DataForm data_form(Opcode opcode) {
@@ -228,6 +228,13 @@ public:
                  {def(), use(), use(1)});
         } else if (op == O::Fneg) {
             word(wide(use()) ? O::DataNegD : O::DataNegS, {def(), use()});
+        } else if (op == O::WordAccumulatorInit) {
+            word(O::DataMthi, {zero()});
+            word(O::DataMtlo, {use()});
+        } else if (op == O::WordProductAccumulate || op == O::WordProductSubtract) {
+            word(op == O::WordProductAccumulate ? O::DataMadd : O::DataMsub, {use(), use(1)});
+        } else if (op == O::WordAccumulatorResult) {
+            word(O::DataMflo, {def()});
         } else if (op == O::MulAcc) {
             word(O::DataMtlo, {use(2)});
             word(wide(def()) ? O::DataDmacc : O::DataMacc, {def(), use(), use(1)});
@@ -296,7 +303,7 @@ private:
             if (const auto* r = std::get_if<machine::RegisterOperand>(&field.operand)) {
                 const bool output = form == DataForm::ToFpr ? index == 1 :
                     index == 0 && form != DataForm::Inputs && form != DataForm::HiloDivide &&
-                    form != DataForm::HiloInput && form != DataForm::Store;
+                    form != DataForm::HiloInput && form != DataForm::HiloAccumulate && form != DataForm::Store;
                 if (output) w.defs.push_back(r->value);
                 if (!output || form == DataForm::InPlace || form == DataForm::EncodedInPlace)
                     w.uses.push_back(r->value);
@@ -306,7 +313,11 @@ private:
             const auto mode = w.uses.back().mode;
             w.defs = {reg(hi_storage.value, mode), reg(lo_storage.value, mode)};
         } else if (form == DataForm::HiloInput) {
-            w.defs = {reg(lo_storage.value, w.uses.front().mode)};
+            const auto id = op == O::DataMthi ? hi_storage : lo_storage;
+            w.defs = {reg(id.value, w.uses.front().mode)};
+        } else if (form == DataForm::HiloAccumulate) {
+            w.defs = {reg(hi_storage.value), reg(lo_storage.value)};
+            w.uses.insert(w.uses.end(), w.defs.begin(), w.defs.end());
         } else if (op == O::DataMacc || op == O::DataDmacc) {
             w.uses.push_back(reg(hi_storage.value, w.defs.front().mode));
             w.uses.push_back(reg(lo_storage.value, w.defs.front().mode));
@@ -317,7 +328,8 @@ private:
                    ((op == O::DataMul || op == O::DataDmul) && !release6(subtarget_))) {
             w.clobbers = {reg(hi_storage.value), reg(lo_storage.value)};
         }
-        if (form == DataForm::EncodedResult || form == DataForm::EncodedInPlace) {
+        if (form == DataForm::EncodedResult || form == DataForm::EncodedInPlace ||
+            (form == DataForm::HiloAccumulate && feature(Feature::Allegrex))) {
             std::vector<std::int64_t> values;
             for (const auto& field : fields) {
                 const auto* r = std::get_if<machine::RegisterOperand>(&field.operand);
@@ -1135,7 +1147,8 @@ bool FunctionPlanner::issue_data_words(const machine::Function& function, const 
     for (const auto& word : found->second) {
         const auto op = decode_opcode(word.opcode);
         const auto form = data_form(op);
-        const bool raw = form == DataForm::EncodedResult || form == DataForm::EncodedInPlace;
+        const bool raw = form == DataForm::EncodedResult || form == DataForm::EncodedInPlace ||
+            (form == DataForm::HiloAccumulate && subtarget_.has_feature(Feature::Allegrex));
         const auto mnemonic = opcode_name(op).substr(std::string_view("mips.insn.").size());
         const bool memory_access = word.may_load || word.may_store;
         const auto* symbol = word.operands.empty() ? nullptr :

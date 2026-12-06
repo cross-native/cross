@@ -496,6 +496,99 @@ std::optional<FunctionPlanner::LoopReadCost> FunctionPlanner::loop_load_pre_cost
     return result;
 }
 
+// Fill an issued load delay with an independent integer word. At this
+// point fallthroughs may adjoin blocks, and the transfer and its actual
+// slot are visible. Labels, directives and slots still bound motion.
+void FunctionPlanner::fill_issued_load_delays() {
+    using I = Instruction;
+    auto words = plan_.hazards.code();
+    const auto get = [&](std::size_t index) {
+        return std::get_if<IssuedInstruction>(&words[index]);
+    };
+    const IssuedInstruction* word_before = nullptr;
+    std::vector<bool> slots(words.size());
+    for (std::size_t i = 0; i < words.size(); ++i) {
+        const auto* word = get(i);
+        if (!word) continue;
+        if (word_before) {
+            const auto flow = word_before->flow;
+            slots[i] = flow == WordFlow::Conditional || flow == WordFlow::Annulled ||
+                       flow == WordFlow::Jump || flow == WordFlow::Call;
+        }
+        word_before = word;
+    }
+    const auto independent = [](const WordEffects& donor, const WordEffects& crossed) {
+        return (donor.reads & crossed.writes).none() &&
+               (donor.writes & (crossed.reads | crossed.writes)).none();
+    };
+    const auto integer_work = [&](const IssuedInstruction& word) {
+        const auto& effects = word.effects;
+        if (word.width != 1 || word.flow != WordFlow::Next ||
+            word.padding != HazardGap::None || word.encoding ||
+            !effects.resources.empty() || effects.writes.test(1) ||
+            effects.writes.test(28) || effects.writes.test(29) || effects.writes.test(31))
+            return false;
+        const auto cost = subtarget_.instruction_cost(word.opcode);
+        if (cost.issue != 1 || cost.latency != 1) return false;
+        switch (static_cast<I>(word.opcode.value)) {
+        case I::Addu: case I::Addiu: case I::Subu:
+        case I::And: case I::Andi: case I::Or: case I::Ori:
+        case I::Xor: case I::Xori: case I::Nor: case I::Move:
+        case I::Sll: case I::Srl: case I::Sra:
+        case I::Slt: case I::Sltu: case I::Slti: case I::Sltiu:
+            return true;
+        default: return false;
+        }
+    };
+
+    bool changed = false;
+    for (std::size_t i = 2; i + 1 < words.size(); ++i) {
+        const auto* gap = get(i);
+        const auto* load = get(i - 1);
+        if (!gap || gap->padding != HazardGap::Load || !load || slots[i - 1] ||
+            !load->effects.in(HazardEvent::Load) || !load->effects.delayed_result ||
+            load->effects.delayed_result->value < fpr_physical_base) continue;
+        const auto offset = gap->directive_offset;
+        if (load->directive_offset != offset) continue;
+
+        const auto* previous = get(i - 2);
+        if (previous && !slots[i - 2] && previous->directive_offset == offset &&
+            integer_work(*previous) && independent(previous->effects, load->effects)) {
+            // Start the load earlier and keep the earlier word on the
+            // same execution path. Replay checks the new issue sequence.
+            std::swap(words[i - 2], words[i - 1]);
+            std::swap(words[i - 1], words[i]);
+            changed = true;
+            continue;
+        }
+        if (i + 2 == words.size()) continue;
+        const auto* consumer = get(i + 1);
+        const auto* later = get(i + 2);
+        if (consumer && later && consumer->directive_offset == offset &&
+            later->directive_offset == offset && consumer->flow == WordFlow::Next &&
+            !slots[i + 2] && integer_work(*later) &&
+            independent(later->effects, load->effects) &&
+            independent(later->effects, consumer->effects)) {
+            std::swap(words[i], words[i + 2]);
+            changed = true;
+            i += 2;
+        }
+    }
+    if (!changed) return;
+    const auto old_size = words.size();
+    std::erase_if(words, [](const PlannedCode& record) {
+        // Recompute every instance of the affected rule. Keep all other
+        // gaps and the explicit NOPs selected for actual slots.
+        const auto* word = std::get_if<IssuedInstruction>(&record);
+        return word && word->padding == HazardGap::Load;
+    });
+    auto trial = plan_.hazards;
+    trial.rebuild(std::move(words));
+    if (trial.code().size() < old_size &&
+        trial.verify([](const IssuedInstruction&) { return true; }).empty())
+        plan_.hazards.rebuild(trial.take_code());
+}
+
 bool FunctionPlanner::lower_function_plan(machine::Function& function, const BoundScheduler& scheduler,
                                           bool measure, bool* needs_branch_base) {
     plan_.data.clear();
@@ -517,6 +610,10 @@ bool FunctionPlanner::lower_function_plan(machine::Function& function, const Bou
         !hir_.function(function.source).naked)
         select_compact_transfers();
     plan_.hazards.pad_edges();
+    if (options_.schedule_insns2 && options_.register_allocation &&
+        options_.optimize_for == OptimizationGoal::Speed &&
+        !hir_.function(function.source).naked && !subtarget_.has_feature(Feature::LoadInterlocks))
+        fill_issued_load_delays();
     if (needs_branch_base) {
         if (!branch_overflows(plan_.hazards.code(), plan_.entry_alignment).empty())
             *needs_branch_base = true;

@@ -98,7 +98,9 @@ bool FunctionPlanner::writes_hilo(std::string_view opcode) const {
            opcode == "dmult" || opcode == "dmultu" ||
            opcode == "div" || opcode == "divu" ||
            opcode == "ddiv" || opcode == "ddivu" ||
-           opcode == "mthi" || opcode == "mtlo";
+           opcode == "mthi" || opcode == "mtlo" ||
+           opcode == "madd" || opcode == "maddu" ||
+           opcode == "msub" || opcode == "msubu";
 }
 
 bool FunctionPlanner::memory_load(std::string_view opcode) {

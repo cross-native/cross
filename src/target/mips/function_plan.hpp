@@ -840,6 +840,7 @@ private:
     bool branch_scratch_available(const machine::Function& function) const;
     bool prepare_function(machine::Function& function);
     bool may_end_short_loop(const machine::Function& function) const;
+    void fill_issued_load_delays();
     bool lower_function_plan(machine::Function& function, const BoundScheduler& scheduler,
                              bool measure, bool* needs_branch_base);
     bool plan_function_code(machine::Function& function, const BoundScheduler& scheduler,
