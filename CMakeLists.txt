@@ -2212,6 +2212,71 @@ if(BUILD_TESTING)
             LABELS "check.runtime;arch.mips;backend.native;feature.delay_slots;feature.memory;profile.o32;isa.vr4300;endian.big;endian.little;opt.O2"
             SKIP_REGULAR_EXPRESSION "skipping MIPS")
     endforeach()
+    function(cross_mips_late_runtime name source cpu endian level feature)
+        cmake_parse_arguments(PARSE_ARGV 6 case "" "EXPECTED" "")
+        if(NOT case_EXPECTED)
+            set(case_EXPECTED P)
+        endif()
+        set(name cross_mips_late_edges_${name}_${endian})
+        set(dir "${CMAKE_SOURCE_DIR}/test/target/mips")
+        set(qemu R4000)
+        if(cpu STREQUAL "mips32r2")
+            set(qemu 24Kf)
+        endif()
+        set(order big)
+        if(endian STREQUAL "l")
+            set(order little)
+        endif()
+        set(callee)
+        if(source MATCHES "/(split_store|late_frame_edges)[.]x$")
+            set(callee -DCALLEE_SOURCE=${dir}/split_store_clobber.x)
+        endif()
+        add_test(NAME ${name} COMMAND "${CMAKE_COMMAND}" -DCC=$<TARGET_FILE:cross_cc>
+            -DSOURCE=${source} ${callee} -DSTARTUP=${dir}/call_pressure_start.s
+            -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/${name} -DMIPS_CPUS=${cpu}
+            -DMIPS_ENDIANS=${endian} -DMIPS_SINGLE_CASE=ON -DQEMU_CPU=${qemu}
+            -DEXPECTED=${case_EXPECTED} "-DCC_FLAGS=-${level};-fno-eval-calls;${case_UNPARSED_ARGUMENTS}"
+            -P "${CMAKE_SOURCE_DIR}/test/language/semantics/mips.cmake")
+        set_tests_properties(${name} PROPERTIES
+            LABELS "check.runtime;arch.mips;backend.native;isa.${cpu};endian.${order};opt.${level};${feature}"
+            SKIP_REGULAR_EXPRESSION "skipping MIPS")
+    endfunction()
+    set(late_dir "${CMAKE_SOURCE_DIR}/test/target/mips")
+    foreach(endian b l)
+        cross_mips_late_runtime(reverse ${late_dir}/reverse_merge.x vr4300 ${endian} O2 feature.memory)
+        foreach(stride 32760 32761)
+            cross_mips_late_runtime(stride_${stride} ${late_dir}/merge_step_limit.x
+                vr4300 ${endian} O2 feature.memory -DSTRIDE=${stride})
+        endforeach()
+        cross_mips_late_runtime(transfers ${late_dir}/late_transfer_edges.x
+            vr4300 ${endian} O2 feature.delay_slots)
+        cross_mips_late_runtime(pre ${late_dir}/late_pre_edges.x
+            vr4300 ${endian} O3 feature.memory -g)
+        cross_mips_late_runtime(pre_pic ${CMAKE_SOURCE_DIR}/test/middle/load_pre.x
+            vr4300 ${endian} O2 "feature.memory;feature.pic" -g -fPIC -mshared)
+    endforeach()
+    foreach(level O2 Os)
+        cross_mips_late_runtime(frames_${level} ${late_dir}/late_frame_edges.x
+            vr4300 b ${level} feature.calls -mprofile=n64)
+    endforeach()
+    foreach(profile split_store split_store_direct)
+        cross_mips_late_runtime(${profile} ${late_dir}/split_store.x vr4300 b O2
+            feature.register_allocation -fno-rematerialize "-fprofile-sample-use=${late_dir}/${profile}.prof")
+    endforeach()
+    foreach(cpu r3000 vr4300 mips32r2)
+        cross_mips_late_runtime(hazards_${cpu} ${late_dir}/late_hazard_edges.x
+            ${cpu} b O2 feature.scheduling)
+    endforeach()
+    cross_mips_late_runtime(hazards_n64 ${late_dir}/late_hazard_edges.x
+        vr4300 b O2 "feature.errata;profile.n64" -mprofile=n64)
+    cross_mips_late_runtime(guarded_fp ${late_dir}/late_hazard_edges.x vr4300 b O2
+        feature.floating -mprofile=n64 -ffp-exception-behavior=strict -DCHECK_TRAP)
+    cross_mips_late_runtime(taken_fp_trap ${late_dir}/late_hazard_edges.x vr4300 b O2
+        feature.floating -mprofile=n64 -ffp-exception-behavior=strict -DCHECK_TRAP -DTAKE_INVALID EXPECTED T)
+    add_test(NAME cross_mips_late_edges_codegen
+        COMMAND "${Python3_EXECUTABLE}" "${late_dir}/late_edges_codegen.py" $<TARGET_FILE:cross_cc>)
+    set_tests_properties(cross_mips_late_edges_codegen PROPERTIES
+        LABELS "check.codegen;arch.mips;backend.native;feature.memory;feature.scheduling;isa.r3000;isa.vr4300;isa.mips32r2;opt.O2")
     set(merge_copy_source ${CMAKE_SOURCE_DIR}/test/target/mips/merge_copy_step.x)
     foreach(copy_endian big little)
         set(copy_target mips-unknown-elf)

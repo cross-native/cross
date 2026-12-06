@@ -73,5 +73,22 @@ global i32 test_entry() {
     measure_samples(&blocks[0], &modes[0], 4, &scratch[0], &output[0]);
     if (output[0] != 11.0f32 || output[1] != 8.0f32 ||
         output[2] != 0.0f32 || output[3] != -3.0f32) return 4;
+
+    // A rotated latch may return through either bounds test. Leave both
+    // canaries in place when the inner loop stops at its first element,
+    // midway through the array, or after shifting the whole prefix.
+    const i32 expected[5][5] = {
+        {12, 10, 11, 12, 13}, {11, 12, 13, 4, 1}, {10, 12, 13, 4, 1},
+        {10, 11, 13, 4, 1}, {10, 11, 12, 4, 1}
+    };
+    for (i32 barrier = 0; barrier <= 4; ++barrier) {
+        i32 row[7] = {99, 1, 2, 3, 4, 5, 101};
+        row[1 + barrier] = 12;
+        fill_gaps(&row[1], 5, 8);
+        if (row[0] != 99 || row[6] != 101) return 5;
+        for (i32 i = 0; i < 5; ++i) if (row[1 + i] != expected[barrier][i]) return 6;
+    }
+    measure_samples((struct Samples **)1uptr, (i32 *)1uptr, -1,
+                    (f32 *)1uptr, (f32 *)1uptr);
     return 0;
 }

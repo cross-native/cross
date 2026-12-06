@@ -56,7 +56,10 @@ _start:
         LOAD32 $22, 0x8a5a0776
         LOAD32 $23, 0x8a5a0887
         LOAD32 $30, 0x8a5a0998
-        jal test_entry
+        # o32 PIC entry points use their own address to establish $gp.
+        lui $25,%hi(test_entry)
+        addiu $25,$25,%lo(test_entry)
+        jalr $25
         nop
         bne $29,$16,fail
         nop

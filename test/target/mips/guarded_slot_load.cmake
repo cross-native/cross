@@ -11,6 +11,11 @@ foreach(mode variable fixed)
     # Keep the fixed read in the loop, where the slot filler sees it too.
     execute_process(COMMAND "${CC}" -S -O2 -mprofile=vr4300-o32 -mno-branch-likely
         -fno-tree-pre ${flags} "${SOURCE}" -o - OUTPUT_VARIABLE assembly COMMAND_ERROR_IS_FATAL ANY)
+    string(REGEX MATCH "\ngather_float:\n[^;]*[.]end gather_float" fp "${assembly}")
+    if(NOT fp MATCHES "\tlwc1\t[^\n]*%lo[(]float_cells" OR
+       fp MATCHES "\tb(eq|ne)\t[^\n]+\n\tlwc1\t[^\n]*%lo[(]float_cells")
+        message(FATAL_ERROR "floating indexed load must execute inside its guarded arm\n${fp}")
+    endif()
     string(REGEX MATCH "\ngather:\n[^;]*[.]end gather" body "${assembly}")
     set(load "\tlw\t[^\n]*%lo[(]cells")
     if(NOT body MATCHES "${load}")
