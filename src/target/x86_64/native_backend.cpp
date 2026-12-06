@@ -20540,30 +20540,48 @@ private:
                                                  current_.virtual_registers[source].bits)) continue;
                     if (definition->opcode != Opcode::Load && definition->opcode != Opcode::PointerLoad &&
                         definition->opcode != Opcode::IndexedLoad && definition->opcode != Opcode::Constant) {
-                        // A colored scalar operation can write the join's register when
-                        // this removes an edge copy without breaking a coalesced operand.
                         if (options_.optimize_for != OptimizationGoal::Speed || !old || old == color ||
                             !general(source) || range.forward_phis.size() != 1 ||
-                            scalar_arithmetic(base_opcode(definition->opcode)).empty() ||
-                            !range.endpoints.empty() || !range.ranked_endpoints.empty() ||
-                            range.forbidden.contains(color->value) ||
-                            std::ranges::find(range.candidates, color->value, &native::RegisterCandidate::first)
-                                == range.candidates.end()) continue;
-                        const auto uses_old = [&](std::uint32_t other) {
-                            return current_.virtual_register_assignments[other] == old;
+                            scalar_arithmetic(base_opcode(definition->opcode)).empty()) continue;
+                        // Recolor the whole set of coalesced operands or leave it alone.
+                        std::vector<std::uint32_t> group{source};
+                        const auto fits = [&](std::uint32_t member) {
+                            const auto& candidate = problem.values[member];
+                            if (!eligible[member] || !general(member) || !defining[member] ||
+                                is_phi(*defining[member]) || parameter_endpoints[member] ||
+                                fixed_result_endpoints[member] || fixed_argument_endpoints[member] ||
+                                direct_return_endpoints[member] || !candidate.backedges.empty() ||
+                                !candidate.endpoints.empty() || !candidate.ranked_endpoints.empty() ||
+                                std::ranges::any_of(candidate.forward_phis, [&](auto phi) { return phi != id; }) ||
+                                (!problem.reservations.empty() && problem.reservations[member].contains(color->value)) ||
+                                candidate.forbidden.contains(color->value) ||
+                                std::ranges::find(candidate.candidates, color->value, &native::RegisterCandidate::first)
+                                    == candidate.candidates.end() ||
+                                problem.needs_call_split(member, {static_cast<std::uint16_t>(color->value)},
+                                                         current_.virtual_registers[member].bits) ||
+                                std::ranges::any_of(candidate.neighbors, [&](auto other) {
+                                    return current_.virtual_register_assignments[other] == color;
+                                })) return false;
+                            // Preserve both sides of each active home scratch conflict.
+                            return std::ranges::none_of(problem.home_effects, [&](const auto& effect) {
+                                return effect.affected.contains(member) &&
+                                    (effect.units.contains(old->value) || effect.units.contains(color->value)) &&
+                                    (effect.triggers.empty() || std::ranges::any_of(effect.triggers, [&](auto value) {
+                                        return !current_.virtual_register_assignments[value.value];
+                                    }));
+                            });
                         };
-                        if (std::ranges::any_of(range.destructive, uses_old) ||
-                            std::ranges::any_of(range.affinities, uses_old)) continue;
-                        // A spilled operand can reserve a scratch across this
-                        // range. Changing its conflict would rerun coloring
-                        // and can introduce cycles on other PHI edges.
-                        if (std::ranges::any_of(problem.home_effects, [&](const auto& effect) {
-                            return effect.affected.contains(source) &&
-                                (effect.units.contains(old->value) || effect.units.contains(color->value)) &&
-                                (effect.triggers.empty() || std::ranges::any_of(effect.triggers, [&](auto value) {
-                                    return !current_.virtual_register_assignments[value.value];
-                                }));
-                        })) continue;
+                        std::size_t i = 0;
+                        for (; i < group.size() && fits(group[i]); ++i) {
+                            const auto& member = problem.values[group[i]];
+                            for (const auto* partners : {&member.destructive, &member.affinities})
+                                for (const auto other : *partners)
+                                    if (current_.virtual_register_assignments[other] == old &&
+                                        std::ranges::find(group, other) == group.end()) group.push_back(other);
+                        }
+                        if (i == group.size())
+                            for (const auto member : group) current_.virtual_register_assignments[member] = color;
+                        continue;
                     }
                     if (std::ranges::none_of(range.neighbors,
                         [&](std::uint32_t other) {
