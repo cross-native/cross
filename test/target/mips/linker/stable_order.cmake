@@ -502,6 +502,62 @@ expect_symbols("cluster grows in place" "${out}/in-place.elf" work=80004020 next
 file(READ "${out}/in-place.tsv" churn)
 expect("cluster growth reason" "${churn}" "moved\tcluster-growth\t48\t16\t[^\t]*next[^\t]*\t304\t16\t")
 
+stable_object(packed start:32:17 work:36:34 next:16:51 follow:16:68 rest:16:85 late:16:102)
+file(WRITE "${out}/packed.temporal" "temporal 1\npiece 0 100 start\n")
+set(packed_slots
+    "/* cross-order-slot 0 32 0 0 0 \"*(.text.start)\" */\n"
+    "/* cross-order-slot 32 32 0 0 0 \"*(.text.work)\" */\n"
+    "/* cross-order-slot 64 16 1 0 0 \"*(.text.next)\" */\n"
+    "/* cross-order-slot 80 16 2 0 0 \"*(.text.follow)\" */\n")
+math(EXPR packed_origin "0x80004000")
+math(EXPR packed_late "${packed_origin} + 120")
+math(EXPR packed_tail_late "${packed_origin} + 100")
+temporal_seed(packed
+    "/* cross-order-range \".text\" 0 0 64 80 120 */\n"
+    "/* cross-order-start ${packed_origin} 4 */\n" ${packed_slots}
+    "/* cross-order-slot 104 16 2 0 0 \"*(.text.rest)\" */\n"
+    "/* cross-order-range \".text\" 1 120 136 */\n"
+    "/* cross-order-start ${packed_late} 4 */\n"
+    "/* cross-order-slot 120 16 0 0 0 \"*(.text.late)\" */\n")
+temporal_update(packed packed packed packed "*(.text.start .text.work .text.next .text.follow .text.rest) *(.text.late)"
+                --section-order-padding=0)
+expect_symbols("growth reaches a gap across cluster boundaries" "${out}/packed.elf"
+               work=80004020 next=80004044 follow=80004054 rest=80004068 late=80004078)
+file(READ "${out}/packed.tsv" churn)
+expect("packed growth reason" "${churn}" "moved\tcluster-growth\t64\t16\t[^\t]*next[^\t]*\t68\t16\t")
+run_checked("consume repaired cluster boundaries" "${LD}" -T "${out}/packed.ld" "${out}/packed.o"
+            -o "${out}/packed-use.elf")
+expect_symbols("consumed growth preserves the repaired layout" "${out}/packed-use.elf"
+               work=80004020 next=80004044 follow=80004054 rest=80004068 late=80004078)
+
+temporal_seed(packed-cost
+    "/* cross-order-range \".text\" 0 0 64 80 120 */\n"
+    "/* cross-order-start ${packed_origin} 4 */\n" ${packed_slots}
+    "/* cross-order-slot 96 16 2 0 0 \"*(.text.rest)\" */\n"
+    "/* cross-order-range \".text\" 1 120 136 */\n"
+    "/* cross-order-start ${packed_late} 4 */\n"
+    "/* cross-order-slot 120 16 0 0 0 \"*(.text.late)\" */\n")
+temporal_update(packed-cost packed packed-cost packed "*(.text.start .text.work .text.next .text.follow .text.rest) *(.text.late)"
+                --section-order-padding=0)
+expect_symbols("moving three retained slots costs more than the append" "${out}/packed-cost.elf"
+               work=80004070 next=80004040 follow=80004050 rest=80004060 late=80004094)
+
+stable_object(packed-tail start:32:17 work:36:34 next:16:51 follow:16:68 late:16:102)
+temporal_seed(packed-tail
+    "/* cross-order-range \".text\" 0 0 64 80 96 */\n"
+    "/* cross-order-start ${packed_origin} 4 */\n" ${packed_slots}
+    "/* cross-order-range \".text\" 1 100 116 */\n"
+    "/* cross-order-start ${packed_tail_late} 4 */\n"
+    "/* cross-order-slot 100 16 0 0 0 \"*(.text.late)\" */\n")
+temporal_update(packed-tail packed-tail packed-tail packed "*(.text.start .text.work .text.next .text.follow) *(.text.late)"
+                --section-order-padding=4)
+expect_symbols("padding budget can extend the repaired range" "${out}/packed-tail.elf"
+               work=80004020 next=80004044 follow=80004054 late=80004064)
+temporal_update(packed-tail-zero packed-tail packed-tail packed "*(.text.start .text.work .text.next .text.follow) *(.text.late)"
+                --section-order-padding=0)
+expect_symbols("range repair cannot overspend the padding budget" "${out}/packed-tail-zero.elf"
+               work=80004060 next=80004040 follow=80004050 late=80004084)
+
 stable_object(advance start:32:17 lead:32:51 fill:192:34 extra:32:68 late:32:102)
 file(WRITE "${out}/advance.temporal" "temporal 1\npiece 0 100 \"lead\"\npiece 1 30 \"late\"\nedge 0 1 30\n")
 temporal_seed(advance

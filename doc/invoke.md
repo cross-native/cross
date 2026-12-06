@@ -1510,10 +1510,11 @@ boundaries, and slots in versioned comments.
 cluster when it is first placed. With both slack and reserve set to
 zero, a fresh order records the placement of a profile link with an
 empty INCLUDE. A seed keeps its existing reserves.
-The linker retains each surviving section's offset within its range while
-its size and alignment fit. Shrinkage and removal free space. An unmatched
-section inherits an old slot when its bytes and relocation fingerprint
-match a single removed section and the match is unique in both directions.
+Fitting sections retain their offsets except when moved for a profile
+update or to make room for growth. Shrinkage and removal free space.
+An unmatched section inherits an old slot when its bytes and relocation
+fingerprint match a single removed section and the match is unique in
+both directions.
 A profile update can make an existing section eligible to move when
 another cluster has a free slot and accounts for at least 60% of the
 section's recorded call weight, and the home cluster's share falls by at
@@ -1531,18 +1532,24 @@ that price. The estimate uses the seed's recorded starts and capacities.
 Equal costs favor existing space, the home cluster
 for growth or the preferred cluster for a profile move, then descending
 call weight and cluster order. An outgrown section can also keep its
-offset if later members of its cluster can move within the cluster by
-whole cache-way periods while honoring alignment. The linker can use the
-new cluster's remaining space for subsequent sections in the same link.
+offset by moving an overlapping suffix by whole cache-way periods
+within its cluster. If the best append would advance a following range
+with a recorded absolute start, the linker also tries keeping the old
+offset by moving consecutive overlapping slots the smallest aligned
+distance. The score includes interference, any additional range extent,
+and one cache line's byte price for each retained slot this trial moves,
+as well as the charge for displacing later ranges. Any extension past
+the range end must fit the remaining padding budget. The linker can use
+the new cluster's remaining space for subsequent sections in the same link.
 
 An append can use the range's trailing slack before extending its end.
 The linker prices the extension beyond the old end.
 
 `--section-order-padding=BYTES` sets a cumulative byte budget for each
-seeded range. If the section fits in the range, a new cluster charges its
-entire extension against the budget. Otherwise the budget covers the
-bytes beyond the minimally aligned append, including any additional
-line shift. The default is one cache way multiplied by the combined
+seeded range. When a gap in the range could hold the section, an append
+charges its entire extension against the budget. Otherwise the budget
+covers the bytes beyond the minimally aligned append, including any
+additional line shift. The default is one cache way multiplied by the combined
 heat of the sections seeking placement divided by the hottest linked
 section's heat, rounded down and capped at one way and the seed range's
 capacity. Heat comes from samples when present and temporal visits
