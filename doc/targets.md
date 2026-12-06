@@ -255,7 +255,9 @@ With `-ffold-memory-operands`, a branch can compare a spilled condition
 with zero in its stack slot. Speed builds can also compare a scalar
 directly with a spill slot, test a mask in the slot, and update a spill
 slot with integer arithmetic when the next reload overwrites the scratch
-register.
+register. With `-fpeephole2`, a speed build can reuse a 32- or 64-bit
+spill reload across operations that preserve its register and private
+stack slot, including stores through program pointers.
 
 | Triple | Format | Default ABI |
 | --- | --- | --- |

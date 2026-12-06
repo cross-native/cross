@@ -25299,6 +25299,46 @@ private:
         std::erase_if(code, [&](const auto&) { return removed[index++]; });
     }
 
+    static void reuse_spill_reloads(const machine::Function& function, std::vector<machine::Instruction>& code) {
+        struct Reload {
+            machine::Register value;
+            machine::Register scratch;
+            machine::StackSlotOperand home;
+        };
+        std::optional<Reload> known;
+        std::erase_if(code, [&](const auto& op) {
+            if (op.opcode == Opcode::SpillRestore && !op.patch && op.defs.size() == 1 && op.uses.size() == 1) {
+                const auto value = op.uses.front();
+                const auto scratch = op.defs.front();
+                const auto& home = std::get<machine::StackSlotOperand>(op.operands.front());
+                if (scratch.kind == machine::RegisterKind::Physical && value.kind == machine::RegisterKind::Virtual &&
+                    (home.mode.bits == 32 || home.mode.bits == 64) && scratch.mode == home.mode &&
+                    value.mode == home.mode && function.stack_slots[home.slot.value].spill_for) {
+                    if (known && known->value == value && known->scratch == scratch && known->home == home)
+                        return true;
+                    known = Reload{value, scratch, home};
+                    return false;
+                }
+            }
+            if (!known) return false;
+            // Ordinary pointer stores address program objects. A compiler spill
+            // has no program-visible address. A frame store or unknown expansion
+            // ends the proof, as does any write to a view of the scratch.
+            const bool pointer_store = op.opcode == Opcode::ScalarPointerStore || op.opcode == Opcode::ScalarIndexedStore;
+            const bool explicit_writes = explicit_simd_form(op.opcode) || op.opcode == Opcode::IntrinsicNoop;
+            const auto writes = [&](machine::Register reg) {
+                return reg == known->value || same_storage(function, reg, known->scratch);
+            };
+            if (op.patch || op.kind != machine::InstructionKind::Target ||
+                (!pointer_store && (!explicit_writes || op.may_store || op.has_side_effects)) ||
+                std::ranges::any_of(op.defs, writes) || std::ranges::any_of(op.clobbers, writes) ||
+                std::ranges::any_of(op.register_reservations, [&](const auto& reservation) {
+                    return reservation.unit.value == known->scratch.id;
+                })) known.reset();
+            return false;
+        });
+    }
+
     void select_residual_scalars(machine::Function& function) {
         std::unordered_set<std::uint32_t> zero_extended_dwords;
         const bool inspect_dwords = options_.peephole2 && !has_calls(function);
@@ -25393,6 +25433,8 @@ private:
             if (options_.machine_combine) fold_result_tests(code);
             if (options_.fold_memory_operands && options_.optimize_for == OptimizationGoal::Speed)
                 fold_spill_updates(function, code);
+            if (options_.peephole2 && options_.optimize_for == OptimizationGoal::Speed)
+                reuse_spill_reloads(function, code);
             body = std::move(code);
         };
         for (auto& block : function.blocks) {

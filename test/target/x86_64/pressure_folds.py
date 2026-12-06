@@ -16,14 +16,16 @@ args = [cc, "-target", "x86_64-unknown-linux-gnu", "-mabi=" + abi,
 home = r"-?\d*\(%r(?:bp|sp)\)"
 
 for fixture in (tests / "backend/native/scratch_colors.x",
-                tests / "target/x86_64/loop_operand_folds.x", Path(__file__).with_suffix(".x")):
+                tests / "target/x86_64/loop_operand_folds.x",
+                tests / "language/semantics/memory_intrinsics.x", Path(__file__).with_suffix(".x")):
     source = directory / fixture.name
     source.write_text(fixture.read_text() +
-                      '\n[[abi("sysv_abi")]] global u32 check_pressure() { return test_entry(); }\n')
+                      '\n[[abi("sysv_abi")]] global u32 check_pressure() { return (u32)test_entry(); }\n')
     flags = {"scratch_colors": ["-g"], "loop_operand_folds": ["-march=x86-64-v3"],
-             "pressure_folds": ["-fno-register-allocation"]}[fixture.stem]
+             "memory_intrinsics": ["-g", "-I", str(fixture.parent)], "pressure_folds": ["-fno-register-allocation"]}[fixture.stem]
     for folded in (True, False):
-        mode = [] if folded else ["-fno-fold-memory-operands"]
+        disable = "-fno-peephole2" if fixture.stem == "memory_intrinsics" else "-fno-fold-memory-operands"
+        mode = [] if folded else [disable]
         assembly = subprocess.check_output([*args, *flags, *mode, "-S", source, "-o", "-"], text=True)
         if fixture.stem == "scratch_colors":
             body = assembly.split("\ncrowded:\n", 1)[1].split("\n.size crowded,", 1)[0]
@@ -35,6 +37,16 @@ for fixture in (tests / "backend/native/scratch_colors.x",
                                   ("masked", r"testb\s+\$16, " + home)):
                 symbol = assembly.split("\n" + name + ":\n", 1)[1].split("\n.size " + name + ",", 1)[0]
                 assert bool(re.search(pattern, symbol)) == folded, symbol
+        elif fixture.stem == "memory_intrinsics":
+            symbol = re.search(r"^(__cross_static_\d+_check_copy):$", assembly, re.M).group(1)
+            body = assembly.split("\n" + symbol + ":\n", 1)[1].split("\n.size " + symbol + ",", 1)[0]
+            stores = list(re.finditer(r"^\tmovb\s+%\w+, (?:[123])?\((%\w+),%\w+\)$", body, re.M))
+            assert len(stores) >= 4, body
+            first, fourth = stores[0], stores[3]
+            assert re.search(r"\tmovq\s+" + home + r", " + first.group(1) + r"\n\Z", body[:first.start()]), body
+            reloads = re.findall(r"^\tmovq\s+" + home + r", " + first.group(1) + "$",
+                                 body[first.end():fourth.start()], re.M)
+            assert len(reloads) == (0 if folded else 3), body
         elif folded:
             body = assembly.split("\nupdate_rows:\n", 1)[1].split("\n.size update_rows,", 1)[0]
             assert re.search(r"^\taddl\s+%\w+, %\w+\n\tjns\s", body, re.M), body
