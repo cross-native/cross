@@ -25,6 +25,8 @@ foreach(mode default no-cprop-registers no-machine-combine no-compare-select-fus
             check(${symbol} "cset " FALSE)
         endforeach()
         check(distance_cost "subs x" TRUE)
+        check(remainder "cmp x" TRUE)
+        check(remainder "subs x" FALSE)
         check(mixed_view "mov w" FALSE)
         check(adjust "uxtb " FALSE)
         check(picked "mov x0, x[0-9]+" FALSE)

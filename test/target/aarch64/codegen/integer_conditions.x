@@ -40,6 +40,20 @@
     return left - right;
 }
 
+[[noinline, runtime_only]] global u64 remainder(in u64 value, in u64 step) {
+    while (value >= step) value = value - step;
+    return value;
+}
+
+[[noinline, runtime_only]] global u64 accumulate(in u64 a, in u64 b, in u32 n) {
+    for (u32 i = 0; i < n; ++i) {
+        if ((u32)a == (u32)b) a = b;
+        else a = a * 3u64 + b;
+        b += i;
+    }
+    return a;
+}
+
 global u32 test_main() {
     if (bounded_mask(1u32, 16u32, 2u32) != 22u32) return 1u32;
     if (bounded_mask(2u32, 16u32, 2u32) != 10u32) return 2u32;
@@ -57,5 +71,8 @@ global u32 test_main() {
     if (adjust(&value, 7u32, 9u32) != 153u32 || value != 17u8) return 13u32;
     if (picked(5u64, 5u64, 1u64) != 3u64) return 14u32;
     if (picked(8u64, 3u64, 2u64) != 140u64) return 15u32;
+    if (remainder(3u64, 7u64) != 3u64) return 16u32;
+    if (remainder(29u64, 7u64) != 1u64) return 17u32;
+    if (accumulate(9u64, 0x100000009u64, 1u32) != 0x100000009u64) return 18u32;
     return 0u32;
 }
