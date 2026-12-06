@@ -20950,6 +20950,8 @@ private:
         (void)merge_tails(function);
         (void)layout_blocks(function);
         (void)select_integer_branches(function);
+        (void)reduce_fp_indices(function);
+        (void)form_hilo_reductions(function);
         (void)schedule_instructions(function);
         (void)carry_operations(function);
         (void)split_entry_parameters(function);
