@@ -17957,7 +17957,37 @@ private:
 
     // A copy into the register that already holds its source emits nothing.
     void eliminate_identity_copies() {
+        // LEA reads both operands without overwriting them. An adjacent
+        // fixed-register capture consumed only by this sum can stay in its
+        // incoming register until the read, even if the caller keeps it.
+        const bool capture_sums = options_.peephole2 && options_.optimize_for == OptimizationGoal::Speed &&
+            subtarget_.has_instruction(Instruction::Leaq) &&
+            subtarget_.latency(Instruction::Leaq) <= subtarget_.latency(Instruction::Addq) +
+                                                     subtarget_.latency(Instruction::Movq);
+        std::optional<std::vector<unsigned>> capture_reads;
         for (auto& block : current_.blocks) {
+            for (std::size_t i = 1; capture_sums && i < block.instructions.size(); ++i) {
+                const auto& copy = block.instructions[i - 1];
+                const auto& sum = block.instructions[i];
+                if (copy.kind != machine::InstructionKind::Copy || copy.defs.size() != 1 ||
+                    copy.uses.size() != 1 || copy.patch || copy.has_side_effects || !copy.clobbers.empty() ||
+                    sum.opcode != Opcode::Add || sum.defs.size() != 1 || sum.uses.size() != 2 ||
+                    !sum.ties.empty() || sum.patch || !sum.clobbers.empty() || defines_arithmetic_flags(sum)) continue;
+                const auto value = copy.defs.front();
+                const auto incoming = copy.uses.front();
+                if (value.kind != machine::RegisterKind::Virtual || incoming.kind != machine::RegisterKind::Physical ||
+                    value.mode != machine::i64 || incoming.mode != value.mode ||
+                    sum.defs.front().mode != value.mode || (sum.uses[0] != value && sum.uses[1] != value)) continue;
+                const auto* reg = canonical_storage_view({incoming.id});
+                const auto dest = register_unit(current_, sum.defs.front());
+                const auto other = register_unit(current_, sum.uses[sum.uses[0] == value ? 1 : 0]);
+                if (!reg || reg->register_class != RegisterClass::integer || reg->storage_name == "rsp" ||
+                    !dest || !other || other == dest || incoming.id == *dest ||
+                    register_unit(current_, value) != dest) continue;
+                if (!capture_reads) capture_reads = allocated_value_reads(current_);
+                if ((*capture_reads)[value.id] == 1)
+                    current_.virtual_register_assignments[value.id] = machine::PhysicalRegisterId{incoming.id};
+            }
             std::erase_if(block.instructions, [&](const machine::Instruction& value) {
                 if (value.defs.size() != 1 || value.uses.size() != 1 ||
                     value.uses.front().kind == machine::RegisterKind::Physical) return false;
@@ -20446,15 +20476,32 @@ private:
                 if (!color) continue;
                 for (const auto source : problem.values[id].forward_phis) {
                     const auto* definition = defining[source];
-                    if (!definition || !eligible[source] || !problem.values[source].backedges.empty() ||
+                    const auto& range = problem.values[source];
+                    const auto old = current_.virtual_register_assignments[source];
+                    if (!definition || !eligible[source] || !range.backedges.empty() ||
                         parameter_endpoints[source] || fixed_result_endpoints[source] ||
                         fixed_argument_endpoints[source] || direct_return_endpoints[source] ||
                         (!problem.reservations.empty() && problem.reservations[source].contains(color->value)) ||
                         problem.needs_call_split(source, {static_cast<std::uint16_t>(color->value)},
-                                                 current_.virtual_registers[source].bits) ||
-                        (definition->opcode != Opcode::Load && definition->opcode != Opcode::PointerLoad &&
-                         definition->opcode != Opcode::IndexedLoad && definition->opcode != Opcode::Constant)) continue;
-                    if (std::ranges::none_of(problem.values[source].neighbors,
+                                                 current_.virtual_registers[source].bits)) continue;
+                    if (definition->opcode != Opcode::Load && definition->opcode != Opcode::PointerLoad &&
+                        definition->opcode != Opcode::IndexedLoad && definition->opcode != Opcode::Constant) {
+                        // A colored scalar operation can write the join's register when
+                        // this removes an edge copy without breaking a coalesced operand.
+                        if (options_.optimize_for != OptimizationGoal::Speed || !old || old == color ||
+                            !general(source) || range.forward_phis.size() != 1 ||
+                            scalar_arithmetic(base_opcode(definition->opcode)).empty() ||
+                            !range.endpoints.empty() || !range.ranked_endpoints.empty() ||
+                            range.forbidden.contains(color->value) ||
+                            std::ranges::find(range.candidates, color->value, &native::RegisterCandidate::first)
+                                == range.candidates.end()) continue;
+                        const auto uses_old = [&](std::uint32_t other) {
+                            return current_.virtual_register_assignments[other] == old;
+                        };
+                        if (std::ranges::any_of(range.destructive, uses_old) ||
+                            std::ranges::any_of(range.affinities, uses_old)) continue;
+                    }
+                    if (std::ranges::none_of(range.neighbors,
                         [&](std::uint32_t other) {
                             return current_.virtual_register_assignments[other] == color;
                         })) current_.virtual_register_assignments[source] = color;
