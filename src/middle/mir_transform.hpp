@@ -596,7 +596,8 @@ private:
                                               const hir::Module& hir_module,
                                               const ConstantObjects& objects,
                                               const TargetInfo& target,
-                                              std::span<const std::optional<hir::ObjectId>> arguments = {});
+                                              std::span<const std::optional<hir::ObjectId>> arguments = {},
+                                              std::unordered_set<std::uint32_t>* folded_blocks = nullptr);
 void fold_private_object_reads(ManagedModule& module, const hir::Module& hir_module,
                                const ConstantObjects& objects, const TargetInfo& target);
 

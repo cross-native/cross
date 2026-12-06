@@ -743,6 +743,7 @@ static u32 check_tag_exits() {
                 prefix += (u32)tags[k];
                 if (k == stop) break;
             }
+            if ($::runtime(find_sample(stop + change)) != stop) return 38u32;
             u32 raw_tag = stop == 4u32 ? 0u32 : (u32)tags[stop];
             if ($::runtime(read_observed_tag(raw_tag)) != prefix) return 36u32;
             u32 wanted = stop == 4u32 ? 0u32 : (u32)tags[stop] + stop + change;

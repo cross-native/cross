@@ -307,11 +307,22 @@ foreach(target x86 aarch64 mips mipsel)
     foreach(mode Os Oz)
         compile(${target}-limited-${mode} -${mode} ${${target}})
         expect(${target}-limited-${mode} "_tags" TRUE)
+        compile(${target}-limited-${mode}-enabled -${mode} -fpeel-loops ${${target}})
+        expect(${target}-limited-${mode}-enabled "_tags" TRUE)
     endforeach()
     set(function read_observed_tag)
     compile(${target}-observed-tag -O3 ${${target}})
     expect(${target}-observed-tag "_tags" TRUE)
     expect(${target}-observed-tag "${${target}_tag_read}" TRUE)
+endforeach()
+
+# A once-per-call search in mutable data keeps the shared load and loop
+# when specializing its induction would only duplicate the match sites.
+set(function find_sample)
+foreach(target mips mipsel)
+    compile(${target}-mutable-search -O3 ${${target}})
+    expect(${target}-mutable-search "samples" TRUE)
+    expect(${target}-mutable-search "\tlw\t[^\n]*,12[(]" FALSE)
 endforeach()
 
 # Only the multiply and add on the accumulator of prime_weights survive

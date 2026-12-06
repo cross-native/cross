@@ -2977,7 +2977,8 @@ bool fold_constant_object_reads(ManagedFunction& function,
                                 const hir::Module& hir_module,
                                 const ConstantObjects& objects,
                                 const TargetInfo& target,
-                                std::span<const std::optional<hir::ObjectId>> arguments) {
+                                std::span<const std::optional<hir::ObjectId>> arguments,
+                                std::unordered_set<std::uint32_t>* folded_blocks) {
     const AccessAnalysis analysis(function, hir_module, target);
     ValueReplacements replacements;
     std::unordered_set<std::uint32_t> removed;
@@ -3007,6 +3008,7 @@ bool fold_constant_object_reads(ManagedFunction& function,
                     bits = objects.read_scalar(hir_module, load.type, *object, address.offset, access->size);
             }
             if (bits) {
+                if (folded_blocks) folded_blocks->insert(block.id.value);
                 ManagedValue constant;
                 constant.id = ValueId{
                     static_cast<std::uint32_t>(function.values.size())};

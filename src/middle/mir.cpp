@@ -29777,7 +29777,7 @@ void split_edge(ManagedFunction& function, BlockId from, BlockId to) {
 // Close direct uses on a dominating exit. A phi that already reads a loop
 // edge is closed. Each copy will contribute that edge's value and effect.
 bool close_peel_exits(ManagedFunction& function, const CompletePeel& peel,
-                      const CanonicalLoop& loop, const DominatorTree& dom) {
+                      const CanonicalLoop& loop, const DominatorTree& dom, bool allow_shared_exit) {
     const UseLists uses(function);
     std::vector<BlockId> exits{peel.exit};
     for (const auto& edge : peel.early) exits.push_back(edge.second);
@@ -29790,8 +29790,9 @@ bool close_peel_exits(ManagedFunction& function, const CompletePeel& peel,
                     at = function.values[use.user->value].incoming[use.index].predecessor;
                 if (loop.blocks.contains(at.value)) continue;
                 const auto where = std::ranges::find_if(exits, [&](BlockId exit) {
-                    return dom.dominates(exit, at) &&
-                        std::ranges::all_of(function.blocks[exit.value].predecessors, [&](BlockId pred) {
+                    const auto& predecessors = function.blocks[exit.value].predecessors;
+                    return (allow_shared_exit || predecessors.size() == 1) && dom.dominates(exit, at) &&
+                        std::ranges::all_of(predecessors, [&](BlockId pred) {
                             return loop.blocks.contains(pred.value) && dom.dominates(block, pred);
                         });
                 });
@@ -29829,7 +29830,8 @@ bool profitable_exit_copies(const ManagedFunction& function, const ManagedFuncti
                             const hir::Module& module, const ManagedModule& managed,
                             const Subtarget& subtarget, const CompilerOptions& options,
                             const CanonicalLoop& loop, std::span<const ManagedBlock> blocks,
-                            std::span<const BlockId> origins) {
+                            std::span<const BlockId> origins, bool nested,
+                            const std::unordered_set<std::uint32_t>& folded_reads) {
     const auto first = blocks.front().id.value;
     const auto local = [&](BlockId id) { return id.value >= first && id.value - first < blocks.size(); };
     const auto control = subtarget.target().cost_model.conditional_branch;
@@ -29888,6 +29890,7 @@ bool profitable_exit_copies(const ManagedFunction& function, const ManagedFuncti
     }
     std::size_t new_size = 0, new_tests = 0, kept = 0, visited = 0;
     std::int64_t saving = 0;
+    bool specializes = false;
     std::unordered_set<std::uint32_t> region;
     while (!ready.empty()) {
         const auto id = ready.back();
@@ -29905,6 +29908,7 @@ bool profitable_exit_copies(const ManagedFunction& function, const ManagedFuncti
             if (kept > options.peel_limit) return false;
             new_size += cost;
             new_tests += test && !truth;
+            specializes |= folded_reads.contains(id.value) || (truth && original.id != loop.header);
             region.insert(id.value);
         }
         saving += (static_cast<std::int64_t>(rolled[original.id.value]) -
@@ -29955,12 +29959,16 @@ bool profitable_exit_copies(const ManagedFunction& function, const ManagedFuncti
     }
     const auto growth = new_size - std::min(old_size, new_size);
     if (growth > budget || saving <= 0) return false;
+    // Pure loop-control savings do not repay fetching a longer search
+    // once per call. An enclosing loop can reuse the copied instructions.
+    if (growth && !specializes && !nested) return false;
     auto expected = static_cast<std::uint64_t>(saving);
     if (growth && managed.sample_profile) {
         // Extra text also occupies the function on paths bypassing the loop.
         if (counts.empty()) return false;
         const auto entries = counts[loop.preheader.value].executions;
         const auto calls = counts[function.entry.value].executions;
+        if (!specializes && (growth > fetch || !calls || entries / 2 < calls)) return false;
         if (entries < calls) {
             const auto frequency = static_cast<std::uint64_t>(
                 static_cast<unsigned __int128>(entries) * branch_certain / calls);
@@ -29981,10 +29989,11 @@ bool try_early_peel(ManagedFunction& function, const hir::Module& module,
                     const Subtarget& subtarget, const CompilerOptions& options,
                     const CanonicalLoop& loop, const DominatorTree& dom,
                     const CompletePeel& peel, const ManagedModule& managed,
-                    const ConstantObjects* objects, const BytePointers& byte_pointers) {
+                    const ConstantObjects* objects, const BytePointers& byte_pointers, bool nested) {
     if (!options.tree_fre || !peel.backedges) return false;
     auto candidate = function;
-    if (!close_peel_exits(candidate, peel, loop, dom)) return false;
+    if (!close_peel_exits(candidate, peel, loop, dom, options.optimize_for == OptimizationGoal::Speed))
+        return false;
     std::vector<BlockId> origins;
     const auto [first, count] = peel_completely(candidate, module, peel, nullptr, nullptr, false, &origins);
     // Cost the post-peel cleanup without moving it ahead of other loop
@@ -30008,10 +30017,12 @@ bool try_early_peel(ManagedFunction& function, const hir::Module& module,
     if (forward_memory_values(trial, module, subtarget.target(), nullptr, &room))
         eliminate_fully_redundant_expressions(trial, module, subtarget, options, byte_pointers);
     const bool shares_floating = peel.share_floating && !peel.bounded && float_ops() < before;
+    std::unordered_set<std::uint32_t> folded_reads;
     if (!shares_floating) {
         if (options.optimize_for != OptimizationGoal::Speed) return false;
         for (unsigned round = 0; round < std::max(1U, options.ccp_rounds); ++round) {
-            bool changed = objects && fold_constant_object_reads(trial, module, *objects, subtarget.target());
+            bool changed = objects && fold_constant_object_reads(
+                trial, module, *objects, subtarget.target(), {}, &folded_reads);
             changed |= fold_constants(trial, module, options.floating_environment, subtarget.nan_encoding());
             if (!changed) break;
         }
@@ -30024,7 +30035,7 @@ bool try_early_peel(ManagedFunction& function, const hir::Module& module,
         for (const auto& block : blocks) kept += copied_operations(trial, block);
         if (kept > options.peel_limit) return false;
     } else if (!profitable_exit_copies(function, trial, module, managed, subtarget, options,
-                                       loop, blocks, origins)) {
+                                       loop, blocks, origins, nested, folded_reads)) {
         return false;
     }
     function = std::move(candidate);
@@ -30137,7 +30148,8 @@ bool peel_loops_completely(ManagedFunction& function, const ManagedModule& manag
             }
             if (!peel->early.empty()) {
                 if (!try_early_peel(function, hir_module, subtarget, options, loop,
-                                    dominators, *peel, managed, objects, byte_pointers)) continue;
+                                    dominators, *peel, managed, objects, byte_pointers,
+                                    inner && forest.loops()[*inner].parent)) continue;
             } else if (peel->dedicate_exit) {
                 split_edge(function, peel->exiting, peel->exit);
             } else {
