@@ -22823,6 +22823,474 @@ bool promote_loop_stores(const ManagedModule& module, ManagedFunction& function,
     return changed;
 }
 
+// A recipe is a value already in SSA, or a pure operation to form on an
+// incoming edge. Recipes stay separate from the function until a plan pays.
+class LoopLoadAddress {
+public:
+    LoopLoadAddress(const ManagedFunction& function, const hir::Module& module,
+                    const floating::Environment& environment, const UseLists& uses,
+                    const NaturalLoop& loop)
+        : function_(function), module_(module), environment_(environment), uses_(uses),
+          loop_(loop), first_(function.values.size()) {}
+
+    std::optional<ValueId> at_header(ValueId id, unsigned depth = 0) {
+        if (depth == 32) return std::nullopt;
+        const auto owner = uses_.definition_block(id);
+        if (!owner) return std::nullopt;
+        const auto& value = function_.values[id.value];
+        if (!loop_.blocks.contains(owner->value) ||
+            (*owner == loop_.header && value.kind == ValueKind::Phi)) return id;
+        return rewrite(value, [&](ValueId operand) { return at_header(operand, depth + 1); });
+    }
+
+    std::optional<ValueId> on_edge(ValueId id, BlockId from, BlockId to) {
+        if (id.value >= first_) {
+            const auto value = recipes_[id.value - first_].value;
+            return rewrite(value, [&](ValueId operand) { return on_edge(operand, from, to); });
+        }
+        if (uses_.definition_block(id) != to) return id;
+        const auto& value = function_.values[id.value];
+        if (value.kind == ValueKind::Phi) {
+            const auto edge = std::ranges::find(value.incoming, from, &PhiIncoming::predecessor);
+            if (edge == value.incoming.end()) return std::nullopt;
+            return edge->value;
+        }
+        return rewrite(value, [&](ValueId operand) { return on_edge(operand, from, to); });
+    }
+
+    bool available(ValueId id, BlockId at, const DominatorTree& dominators) const {
+        if (id.value >= first_) {
+            return std::ranges::all_of(recipes_[id.value - first_].value.operands,
+                [&](ValueId op) { return available(op, at, dominators); });
+        }
+        const auto owner = uses_.definition_block(id);
+        return owner && dominators.dominates(*owner, at);
+    }
+
+    bool has_phi(ValueId id, const auto& matches) const {
+        if (id.value >= first_) {
+            return std::ranges::any_of(recipes_[id.value - first_].value.operands,
+                [&](ValueId op) { return has_phi(op, matches); });
+        }
+        const auto owner = uses_.definition_block(id);
+        return owner && function_.values[id.value].kind == ValueKind::Phi && matches(*owner);
+    }
+
+    ValueId form(ManagedFunction& function, BlockId at, ValueId id,
+                 std::unordered_map<std::uint32_t, ValueId>& formed) const {
+        if (id.value < first_) return id;
+        if (const auto live = formed.find(id.value); live != formed.end()) return live->second;
+        auto value = recipes_[id.value - first_].value;
+        for (auto& operand : value.operands) operand = form(function, at, operand, formed);
+        value.id = ValueId{static_cast<std::uint32_t>(function.values.size())};
+        const auto result = value.id;
+        function.blocks[at.value].values.push_back(result);
+        function.values.push_back(std::move(value));
+        formed.emplace(id.value, result);
+        return result;
+    }
+
+private:
+    template<class Translate>
+    std::optional<ValueId> rewrite(const ManagedValue& value, const Translate& translate) {
+        if (value.effect_input || value.effect_output || value.patch_sink ||
+            (value.id.value < first_ &&
+             traps_where_speculated(value, function_, module_, environment_)) ||
+            (!integer_type(module_, value.type) && !pointer_type(module_, value.type))) {
+            return std::nullopt;
+        }
+        switch (value.kind) {
+        case ValueKind::Binary:
+            if (value.binary == BinaryOperation::UnsignedDivide ||
+                value.binary == BinaryOperation::SignedDivide ||
+                value.binary == BinaryOperation::UnsignedRemainder ||
+                value.binary == BinaryOperation::SignedRemainder) return std::nullopt;
+            break;
+        case ValueKind::Cast:
+            if (value.cast > CastOperation::Reinterpret) return std::nullopt;
+            break;
+        case ValueKind::ConstantInteger:
+        case ValueKind::SlotAddress:
+        case ValueKind::GlobalAddress:
+        case ValueKind::IndexedAddress:
+        case ValueKind::Unary:
+        case ValueKind::Select:
+            break;
+        default:
+            return std::nullopt;
+        }
+        auto clone = value;
+        for (auto& op : clone.operands) {
+            const auto translated = translate(op);
+            if (!translated) return std::nullopt;
+            op = *translated;
+        }
+        if (value.id.value >= first_ && value.operands == clone.operands) return value.id;
+        const auto source = value.id.value < first_ ? value.id
+            : recipes_[value.id.value - first_].source;
+        // A translation may return to the original address after it has
+        // followed a latch phi to the path that keeps the old operands.
+        for (const auto& recipe : recipes_) {
+            if (recipe.source == source && recipe.value.operands == clone.operands)
+                return recipe.value.id;
+        }
+        if (recipes_.size() == 64) return std::nullopt;
+        clone.id = ValueId{static_cast<std::uint32_t>(first_ + recipes_.size())};
+        recipes_.push_back({source, std::move(clone)});
+        return recipes_.back().value.id;
+    }
+
+    const ManagedFunction& function_;
+    const hir::Module& module_;
+    const floating::Environment& environment_;
+    const UseLists& uses_;
+    const NaturalLoop& loop_;
+    std::size_t first_;
+    struct Recipe {
+        ValueId source;
+        ManagedValue value;
+    };
+    std::vector<Recipe> recipes_;
+};
+
+struct LoopLoadEvent {
+    ValueId value;
+    bool call{};
+    bool stops{};
+    std::optional<MemoryAccess> written;
+};
+
+// Load PRE for an address whose header phis retain their inputs on some
+// backedges. A write that can reach the location rules out this plan;
+// invariant addresses (including locations written on cold paths) use
+// the ordinary availability and anticipation calculation below.
+template<class Frequency, class EdgeFrequency, class OutermostEdge, class RegisterCosts>
+bool promote_carried_loop_load(
+    ManagedFunction& function, const hir::Module& hir_module, const TargetInfo& target,
+    const CompilerOptions& options, const DominatorTree& dominators, const NaturalLoop& loop,
+    const AccessAnalysis& analysis, const std::vector<BlockId>& order,
+    const std::unordered_map<std::uint32_t, std::size_t>& position,
+    const std::vector<std::vector<LoopLoadEvent>>& events, const std::vector<ValueId>& loads,
+    const std::vector<SlotId>& lifetimes, const std::vector<bool>& labeled,
+    const Frequency& frequency, const EdgeFrequency& edge_frequency,
+    const OutermostEdge& outermost_edge, const RegisterCosts& register_costs,
+    std::vector<std::pair<BlockId, BlockId>>& splits) {
+    const auto header = loop.header;
+    const auto entry = *loop.preheader;
+    const auto& environment = options.floating_environment;
+    const UseLists uses(function);
+    const auto inside = [&](BlockId block) { return loop.blocks.contains(block.value); };
+    const auto& test = function.blocks[header.value].terminator;
+    const bool top_tested = test.kind == TerminatorKind::ConditionalBranch && test.value &&
+        inside(test.successors[0]) != inside(test.successors[1]);
+    const bool exit_on_true = top_tested && !inside(test.successors[0]);
+    for (const auto id : loads) {
+        const auto& load = function.values[id.value];
+        const auto block = *uses.definition_block(id);
+        const auto& type = hir_module.type(load.type);
+        if ((load.kind != ValueKind::IndexedLoad && load.kind != ValueKind::PointerLoad) ||
+            !outermost_edge(block, block) || load.partial_update_read || load.copy_out_read ||
+            (type.kind != hir::Type::Kind::Pointer &&
+             (type.kind != hir::Type::Kind::Builtin || type.builtin == BuiltinType::Void))) {
+            continue;
+        }
+        LoopLoadAddress address(function, hir_module, environment, uses, loop);
+        std::vector<ValueId> operands;
+        for (const auto operand : load.operands) {
+            const auto recipe = address.at_header(operand);
+            if (!recipe) break;
+            operands.push_back(*recipe);
+        }
+        if (operands.size() != load.operands.size() ||
+            !std::ranges::any_of(operands, [&](ValueId root) {
+                return address.has_phi(root, [&](BlockId owner) { return owner == header; });
+            })) continue;
+
+        const auto access = *analysis.access(load);
+        if (std::ranges::any_of(lifetimes, [&](SlotId slot) {
+                return analysis.may_touch(slot, access);
+            })) continue;
+        bool clobbered = false;
+        for (const auto& block_events : events) {
+            for (const auto& event : block_events) {
+                if (event.written) {
+                    const auto& written = event.written->address;
+                    // A displacement comparison within one iteration says
+                    // nothing about the value arriving on a different edge.
+                    clobbered |= (written.base == access.address.base &&
+                                  written.id == access.address.id) ||
+                                 analysis.may_read_written(*event.written, access);
+                } else if (event.call) {
+                    clobbered |= !analysis.call_preserves(function.values[event.value.value], access);
+                }
+            }
+        }
+        if (clobbered) continue;
+
+        const auto alignment = assumed_alignment(function, hir_module, target, load);
+        const auto& pointer = hir_module.type(function.values[load.operands[0].value].type);
+        const bool mapped = faultless_access(function, hir_module, target, access, alignment) ||
+            (pointer.pointee && alignment <=
+                hir::layout_alignment(hir_module, *pointer.pointee, target).value_or(1) &&
+             faultless_indexed_load(function, hir_module, target, access));
+        std::optional<ValueId> guard;
+        if (!mapped) {
+            // Least fixpoint: a cycle without a read, a possible trap,
+            // a call, or an exit cannot establish anticipation.
+            std::vector<bool> ahead(order.size()), stops(order.size());
+            for (std::size_t index = 0; index < order.size(); ++index) {
+                for (const auto& event : events[index]) {
+                    if (event.value == id) {
+                        ahead[index] = true;
+                        break;
+                    }
+                    if (event.stops) {
+                        stops[index] = true;
+                        break;
+                    }
+                }
+            }
+            for (bool more = true; more;) {
+                more = false;
+                for (std::size_t index = order.size(); index-- > 0;) {
+                    if (ahead[index] || stops[index]) continue;
+                    const auto& term = function.blocks[order[index].value].terminator;
+                    if (term.kind != TerminatorKind::Branch &&
+                        term.kind != TerminatorKind::ConditionalBranch) continue;
+                    if (!std::ranges::all_of(term.successors, [&](BlockId next) {
+                            return inside(next) && ahead[position.at(next.value)];
+                        })) continue;
+                    ahead[index] = true;
+                    more = true;
+                }
+            }
+            if (!ahead.front()) {
+                if (!top_tested || stops.front() ||
+                    !ahead[position.at(test.successors[exit_on_true ? 1 : 0].value)] ||
+                    function.blocks[header.value].effect != test.effect) continue;
+                guard = address.at_header(*test.value);
+                if (!guard) continue;
+            }
+        }
+        const bool first_enters = guard &&
+            first_test_continues(function, hir_module, dominators, entry, header,
+                                 *test.value, exit_on_true);
+
+        struct Guard {
+            ValueId value;
+            bool when_true;
+        };
+        struct Edge {
+            enum class Kind { Retain, Reload, Merge };
+            BlockId from;
+            BlockId to;
+            Kind kind;
+            std::vector<ValueId> operands;
+            std::vector<Guard> guards;
+        };
+        std::vector<Edge> plan;
+        std::vector<BlockId> carry_from;
+        std::vector<bool> merges(function.blocks.size());
+        UInt128 added;
+        const auto plan_edge = [&](auto&& self, BlockId from, BlockId to,
+                                   const std::vector<ValueId>& roots, const std::vector<Guard>& tests)
+            -> bool {
+            if (std::count(function.blocks[from.value].terminator.successors.begin(),
+                           function.blocks[from.value].terminator.successors.end(), to) != 1 ||
+                plan.size() >= order.size() * 2) return false;
+            std::vector<ValueId> translated;
+            for (const auto root : roots) {
+                const auto incoming = address.on_edge(root, from, to);
+                if (!incoming) return false;
+                translated.push_back(*incoming);
+            }
+            if (inside(from) && translated == operands) {
+                plan.push_back({from, to, Edge::Kind::Retain, {}, {}});
+                carry_from.push_back(from);
+                return true;
+            }
+            std::vector<Guard> conditions;
+            if (from != entry || !first_enters) {
+                for (const auto& test : tests) {
+                    const auto value = address.on_edge(test.value, from, to);
+                    if (!value) return false;
+                    conditions.push_back({*value, test.when_true});
+                }
+            }
+            const auto& source = function.blocks[from.value];
+            const auto& terminator = source.terminator;
+            // Follow a latch's address phis through their predecessors.
+            // A single-predecessor block can separate the merge from the latch.
+            bool can_merge = from != header && inside(from) && outermost_edge(from, from) &&
+                !merges[from.value] && (mapped || std::ranges::none_of(
+                    events[position.at(from.value)], &LoopLoadEvent::stops)) &&
+                std::ranges::any_of(translated, [&](ValueId root) {
+                    return address.has_phi(root, [&](BlockId owner) {
+                        return owner == from ||
+                            (terminator.kind == TerminatorKind::Branch &&
+                             source.predecessors.size() == 1 && owner != header &&
+                             outermost_edge(owner, owner) && dominators.dominates(owner, from));
+                    });
+                });
+            if (can_merge && terminator.kind != TerminatorKind::Branch) {
+                can_merge = terminator.kind == TerminatorKind::ConditionalBranch &&
+                    terminator.value && terminator.successors.size() == 2 &&
+                    !inside(terminator.successors[terminator.successors[0] == to ? 1 : 0]);
+                if (can_merge && !mapped)
+                    conditions.push_back({*terminator.value, terminator.successors[0] == to});
+            }
+            if (can_merge) {
+                merges[from.value] = true;
+                for (const auto pred : source.predecessors) {
+                    if (!self(self, pred, from, translated, conditions)) return false;
+                }
+                plan.push_back({from, to, Edge::Kind::Merge, {}, {}});
+                return true;
+            }
+            if ((from != entry && !outermost_edge(from, to)) || labeled[from.value] ||
+                !std::ranges::all_of(translated, [&](ValueId root) {
+                    return address.available(root, from, dominators);
+                }) || !std::ranges::all_of(conditions, [&](const Guard& test) {
+                    return address.available(test.value, from, dominators);
+                })) return false;
+            const auto runs = edge_frequency(from, to);
+            added = add(added, UInt128{runs});
+            added = add(added, multiply(UInt128{runs}, UInt128{conditions.size()}));
+            if (!conditions.empty() && inside(from)) carry_from.push_back(from);
+            plan.push_back({from, to, Edge::Kind::Reload, std::move(translated), std::move(conditions)});
+            return true;
+        };
+
+        std::vector<Guard> tests;
+        if (guard) tests.push_back({*guard, !exit_on_true});
+        bool feasible = true;
+        for (const auto from : function.blocks[header.value].predecessors) {
+            if (!plan_edge(plan_edge, from, header, operands, tests)) {
+                feasible = false;
+                break;
+            }
+        }
+        const bool retains = std::ranges::any_of(plan, [](const Edge& edge) {
+            return edge.kind == Edge::Kind::Retain;
+        });
+        const UInt128 removed{frequency(block)};
+        if (!feasible || !retains || !(added < removed)) continue;
+        carry_from.push_back(block);
+        register_costs(id, carry_from, added);
+        if (!(added < removed)) continue;
+
+        const auto prototype = load;
+        const auto add_phi = [&](BlockId at) {
+            ManagedValue phi;
+            phi.id = ValueId{static_cast<std::uint32_t>(function.values.size())};
+            phi.location = prototype.location;
+            phi.inline_site = prototype.inline_site;
+            phi.kind = ValueKind::Phi;
+            phi.type = prototype.type;
+            const auto result = phi.id;
+            auto& values = function.blocks[at.value].values;
+            values.insert(values.begin(), result);
+            function.values.push_back(std::move(phi));
+            return result;
+        };
+        const auto carried = add_phi(header);
+        std::map<std::uint32_t, ValueId> phis{{header.value, carried}};
+        for (const auto& edge : plan) {
+            if (edge.kind == Edge::Kind::Merge) {
+                const auto phi = add_phi(edge.from);
+                phis.emplace(edge.from.value, phi);
+            }
+        }
+        const auto split = [&](BlockId from, BlockId to, BlockId after) {
+            const auto inserted = insert_edge_block(function, from, to);
+            splits.push_back({inserted, after});
+            return inserted;
+        };
+        for (const auto& edge : plan) {
+            auto incoming = edge.from;
+            auto value = carried;
+            if (edge.kind == Edge::Kind::Merge) {
+                value = phis.at(edge.from.value);
+            } else if (edge.kind == Edge::Kind::Reload) {
+                if (function.blocks[incoming.value].terminator.successors.size() != 1)
+                    incoming = split(incoming, edge.to, edge.from);
+                auto at = incoming;
+                if (!edge.guards.empty()) {
+                    // Only the continuing path may read. On the failing
+                    // path the original header test skips every use.
+                    const auto join = split(at, edge.to, edge.from);
+                    at = split(at, join, edge.from);
+                    auto fallback = carried;
+                    if (edge.from == entry) {
+                        ManagedValue zero;
+                        zero.id = ValueId{static_cast<std::uint32_t>(function.values.size())};
+                        zero.location = prototype.location;
+                        zero.type = prototype.type;
+                        zero.kind = floating_type(hir_module, prototype.type)
+                            ? ValueKind::ConstantFloating : ValueKind::ConstantInteger;
+                        fallback = zero.id;
+                        function.blocks[incoming.value].values.push_back(fallback);
+                        function.values.push_back(std::move(zero));
+                    }
+                    std::unordered_map<std::uint32_t, ValueId> formed;
+                    const auto append_test = [&](ManagedValue test) {
+                        test.id = ValueId{static_cast<std::uint32_t>(function.values.size())};
+                        const auto result = test.id;
+                        function.blocks[incoming.value].values.push_back(result);
+                        function.values.push_back(std::move(test));
+                        return result;
+                    };
+                    std::optional<ValueId> predicate;
+                    for (const auto& condition : edge.guards) {
+                        auto test_value = address.form(function, incoming, condition.value, formed);
+                        ManagedValue operation;
+                        operation.type = function.values[test_value.value].type;
+                        operation.location = prototype.location;
+                        if (!condition.when_true) {
+                            operation.kind = ValueKind::Unary;
+                            operation.unary = UnaryOperation::IsZero;
+                            operation.operands = {test_value};
+                            test_value = append_test(operation);
+                        }
+                        if (predicate) {
+                            operation.kind = ValueKind::Binary;
+                            operation.binary = BinaryOperation::BitAnd;
+                            operation.operands = {*predicate, test_value};
+                            test_value = append_test(std::move(operation));
+                        }
+                        predicate = test_value;
+                    }
+                    auto& term = function.blocks[incoming.value].terminator;
+                    term.kind = TerminatorKind::ConditionalBranch;
+                    term.value = predicate;
+                    term.successors = {at, join};
+                    function.blocks[join.value].predecessors.push_back(incoming);
+                    auto& effect = function.effects[function.blocks[join.value].effect.value];
+                    effect.incoming.push_back({incoming, term.effect});
+                    const auto phi = add_phi(join);
+                    function.values[phi.value].incoming.push_back({incoming, fallback});
+                    value = phi;
+                    incoming = join;
+                }
+                auto reload = prototype;
+                std::unordered_map<std::uint32_t, ValueId> formed;
+                for (std::size_t i = 0; i < reload.operands.size(); ++i)
+                    reload.operands[i] = address.form(function, at, edge.operands[i], formed);
+                const auto loaded = append_effectful_value(function, at, std::move(reload));
+                if (!edge.guards.empty()) function.values[value.value].incoming.push_back({at, loaded});
+                else value = loaded;
+            }
+            function.values[phis.at(edge.to.value).value].incoming.push_back({incoming, value});
+        }
+        ValueReplacements replacements;
+        replacements.add(id, carried);
+        replacements.apply(function);
+        remove_effectful_values(function, {id.value});
+        return true;
+    }
+    return false;
+}
+
 // GCC's and LLVM GVN's load PRE for loops (-ftree-pre): a scalar load of a
 // loop whose address the loop does not change, and whose bytes only some
 // of the loop's paths may write, keeps its value in a register across the
@@ -22861,6 +23329,7 @@ bool promote_loop_loads(ManagedFunction& function, const ManagedModule& module,
         std::vector<bool> labeled(function.blocks.size());
         for (const auto& label : function.labels) labeled[label.block.value] = true;
         std::optional<std::vector<std::uint64_t>> frequencies;
+        std::optional<std::vector<std::optional<BranchPrediction>>> predictions;
         std::optional<RegisterBudget> budget;
         BlockLiveness liveness;
         decltype(CallRegisterRoom::room) call_room;
@@ -22883,20 +23352,16 @@ bool promote_loop_loads(ManagedFunction& function, const ManagedModule& module,
             // The loop's memory operations and the operations that may stop
             // a pass, by block. Any other effect, but a lifetime marker, may
             // write anything.
-            struct Event {
-                ValueId value;
-                bool call{};
-                bool stops{};
-                std::optional<MemoryAccess> written;
-            };
-            std::vector<std::vector<Event>> events(order.size());
+            std::vector<std::vector<LoopLoadEvent>> events(order.size());
             std::vector<ValueId> loads;
             std::vector<SlotId> lifetimes;
             bool unknown = false;
+            bool machine_form = false;
             for (std::size_t index = 0; index < order.size() && !unknown; ++index) {
                 for (const auto id : function.blocks[order[index].value].values) {
                     const auto& value = function.values[id.value];
                     if (value.kind == ValueKind::PatchValue) unknown = true;
+                    machine_form |= value.kind == ValueKind::MachineInstruction;
                     const bool stops = traps_in_place(value, function, hir_module, environment);
                     if (!value.effect_input && !value.effect_output) {
                         if (stops) events[index].push_back({id, false, true, std::nullopt});
@@ -22958,6 +23423,91 @@ bool promote_loop_loads(ManagedFunction& function, const ManagedModule& module,
                 auto at = forest.innermost_loop(from);
                 while (at && !loops[*at].blocks.contains(to.value)) at = loops[*at].parent;
                 return at == loop_index;
+            };
+            const auto load_frequencies = [&]() -> const std::vector<std::uint64_t>& {
+                if (!frequencies)
+                    frequencies = block_frequencies(module, function, hir_module,
+                                                    std::uint64_t{1} << 20);
+                return *frequencies;
+            };
+            // The loads it removes and adds, by how often they run; the
+            // header runs at least as often as any block of the loop
+            // that no inner loop holds (a profile may count its line by
+            // the loop's entries).
+            std::optional<std::uint64_t> header_runs;
+            const auto frequency = [&](BlockId block) {
+                const auto& runs = load_frequencies();
+                if (block != header) return runs[block.value];
+                if (!header_runs) {
+                    header_runs = runs[header.value];
+                    for (const auto member : order) {
+                        if (forest.innermost_loop(member) == loop_index)
+                            header_runs = std::max(*header_runs, runs[member.value]);
+                    }
+                }
+                return *header_runs;
+            };
+            // An edge runs at most as often as its ends, and one that
+            // leaves a loop at most as often as the loop is entered.
+            const auto edge_frequency = [&](BlockId from, BlockId to) {
+                if (function.blocks[from.value].terminator.successors.size() == 1)
+                    return frequency(from);
+                auto result = std::min(frequency(from), frequency(to));
+                std::optional<std::size_t> left;
+                for (auto at = forest.innermost_loop(from);
+                     at && !loops[*at].blocks.contains(to.value); at = loops[*at].parent) {
+                    left = at;
+                }
+                if (left) {
+                    std::uint64_t entries = 0;
+                    for (const auto predecessor : predecessors(loops[*left].header)) {
+                        if (!loops[*left].blocks.contains(predecessor.value))
+                            entries += load_frequencies()[predecessor.value];
+                    }
+                    result = std::min(result, entries);
+                }
+                return result;
+            };
+            const auto prepare_budget = [&] {
+                if (!budget) {
+                    budget.emplace(function, hir_module, subtarget, options);
+                    if (budget->modeled()) {
+                        liveness = block_liveness(function);
+                        call_room = preserved_register_room(function, hir_module, subtarget,
+                                                            options, *budget, liveness);
+                    }
+                }
+                return budget->modeled();
+            };
+            const auto capacity = [&] {
+                auto result = budget->capacity();
+                for (auto& colors : result)
+                    colors += colors * std::min(options.risc_cisc_balance, 100U) / 100U;
+                return result;
+            };
+            const auto room_on_edge = [&](BlockId from, BlockId to, std::array<unsigned, 2> room) {
+                auto live = liveness.live_in[to.value];
+                // Phi operands are live only on their own edge.
+                for (const auto id : function.blocks[to.value].values) {
+                    const auto& phi = function.values[id.value];
+                    if (phi.kind != ValueKind::Phi) continue;
+                    for (const auto& incoming : phi.incoming)
+                        if (incoming.predecessor == from) live.insert(incoming.value.value);
+                }
+                for (const auto id : live) {
+                    const auto held = budget->weight(ValueId{id});
+                    for (unsigned bank = 0; bank < room.size(); ++bank)
+                        room[bank] -= std::min(room[bank], held[bank]);
+                }
+                return room;
+            };
+            // Each displaced color costs a store and a reload.
+            const auto charge_registers = [](UInt128& added, const std::array<unsigned, 2>& units,
+                                              const std::array<unsigned, 2>& room, std::uint64_t runs) {
+                for (unsigned bank = 0; bank < units.size(); ++bank) {
+                    for (auto color = room[bank]; color < units[bank]; ++color)
+                        added = add(added, shift_left(UInt128{runs}, 1));
+                }
             };
             struct Plan {
                 ValueId prototype;
@@ -23051,12 +23601,6 @@ bool promote_loop_loads(ManagedFunction& function, const ManagedModule& module,
                 }
                 if (!placement || (*placement == LoadPlacement::Entered && !tested)) continue;
                 plan.guarded = *placement == LoadPlacement::Entered && !continues;
-                const auto load_frequencies = [&]() -> const std::vector<std::uint64_t>& {
-                    if (!frequencies)
-                        frequencies = block_frequencies(module, function, hir_module,
-                                                        std::uint64_t{1} << 20);
-                    return *frequencies;
-                };
                 UInt128 copies;
                 if (!plan.stores.empty()) {
                     const auto& runs = load_frequencies();
@@ -23239,69 +23783,21 @@ bool promote_loop_loads(ManagedFunction& function, const ManagedModule& module,
                     }
                 }
                 if (!safe) continue;
-                // The loads it removes and adds, by how often they run; the
-                // header runs at least as often as any block of the loop
-                // that no inner loop holds (a profile may count its line by
-                // the loop's entries).
-                const auto& runs = load_frequencies();
-                auto header_runs = runs[header.value];
-                for (const auto block : order) {
-                    if (forest.innermost_loop(block) == loop_index)
-                        header_runs = std::max(header_runs, runs[block.value]);
-                }
-                const auto frequency = [&](BlockId block) {
-                    return block == header ? header_runs : runs[block.value];
-                };
-                // An edge runs at most as often as its ends, and one that
-                // leaves a loop at most as often as the loop is entered.
-                const auto edge_frequency = [&](BlockId from, BlockId to) {
-                    if (function.blocks[from.value].terminator.successors.size() == 1)
-                        return frequency(from);
-                    auto result = std::min(frequency(from), frequency(to));
-                    std::optional<std::size_t> left;
-                    for (auto at = forest.innermost_loop(from);
-                         at && !loops[*at].blocks.contains(to.value); at = loops[*at].parent) {
-                        left = at;
-                    }
-                    if (left) {
-                        std::uint64_t entries = 0;
-                        for (const auto from : predecessors(loops[*left].header)) {
-                            if (!loops[*left].blocks.contains(from.value)) entries += runs[from.value];
-                        }
-                        result = std::min(result, entries);
-                    }
-                    return result;
-                };
                 UInt128 removed;
                 for (const auto id : plan.replaced)
                     removed = add(removed, UInt128{frequency(*defined[id])});
                 // The preheader's load, and the test of a guard.
-                const auto setup = UInt128{runs[preheader.value] * (plan.guarded ? 2U : 1U)};
+                const auto setup = UInt128{load_frequencies()[preheader.value] * (plan.guarded ? 2U : 1U)};
                 auto added = add(setup, copies);
                 for (const auto& [from, to] : plan.reloads)
                     added = add(added, UInt128{edge_frequency(from, to)});
                 if (!(added < removed)) continue;
-                if (!budget) {
-                    budget.emplace(function, hir_module, subtarget, options);
-                    if (budget->modeled()) {
-                        liveness = block_liveness(function);
-                        call_room = preserved_register_room(function, hir_module, subtarget,
-                                                            options, *budget, liveness);
-                    }
-                }
-                if (budget->modeled()) {
+                if (prepare_budget()) {
                     const auto units = budget->weight(first);
-                    auto capacity = budget->capacity();
-                    for (auto& colors : capacity)
-                        colors += colors * std::min(options.risc_cisc_balance, 100U) / 100U;
-                    // A displaced color costs a store and a reload. Count only
-                    // the extra colors this live range would displace.
+                    const auto colors = capacity();
                     const auto charge = [&](const std::array<unsigned, 2>& room,
                                             std::uint64_t executions) {
-                        for (unsigned bank = 0; bank < units.size(); ++bank) {
-                            for (auto color = room[bank]; color < units[bank]; ++color)
-                                added = add(added, shift_left(UInt128{executions}, 1));
-                        }
+                        charge_registers(added, units, room, executions);
                     };
                     for (std::size_t index = 0; index < count; ++index) {
                         const auto block = order[index];
@@ -23310,21 +23806,7 @@ bool promote_loop_loads(ManagedFunction& function, const ManagedModule& module,
                             if (!leaves[index] || !inside(next) || !needed[position.at(next.value)] ||
                                 !known_in[position.at(next.value)]) continue;
                             needed_out = true;
-                            // Phi operands are live only on their own edge.
-                            auto live = liveness.live_in[next.value];
-                            for (const auto id : function.blocks[next.value].values) {
-                                const auto& phi = function.values[id.value];
-                                if (phi.kind != ValueKind::Phi) continue;
-                                for (const auto& incoming : phi.incoming)
-                                    if (incoming.predecessor == block) live.insert(incoming.value.value);
-                            }
-                            auto room = capacity;
-                            for (const auto id : live) {
-                                const auto held = budget->weight(ValueId{id});
-                                for (unsigned bank = 0; bank < room.size(); ++bank)
-                                    room[bank] -= std::min(room[bank], held[bank]);
-                            }
-                            charge(room, edge_frequency(block, next));
+                            charge(room_on_edge(block, next, colors), edge_frequency(block, next));
                         }
                         // A kill ends the old live range. Its edge reload has
                         // already been paid for and needs no preserved color.
@@ -23341,7 +23823,62 @@ bool promote_loop_loads(ManagedFunction& function, const ManagedModule& module,
                 plan.saved = subtract(removed, added);
                 plans.push_back(std::move(plan));
             }
-            if (plans.empty()) continue;
+            const auto try_carried = [&] {
+                if (!speed || machine_form) return false;
+                const auto register_costs = [&](ValueId value, std::vector<BlockId>& pending,
+                                                UInt128& added) {
+                    if (!prepare_budget()) return;
+                    const auto units = budget->weight(value);
+                    const auto colors = capacity();
+                    std::vector<bool> seen(function.blocks.size());
+                    while (!pending.empty()) {
+                        const auto block = pending.back();
+                        pending.pop_back();
+                        if (seen[block.value]) continue;
+                        seen[block.value] = true;
+                        for (const auto& event : events[position.at(block.value)]) {
+                            if (event.call)
+                                charge_registers(added, units, call_room.at(event.value.value), frequency(block));
+                        }
+                        if (block == header) continue;
+                        for (const auto from : predecessors(block)) {
+                            const auto room = room_on_edge(from, block, colors);
+                            charge_registers(added, units, room, edge_frequency(from, block));
+                            pending.push_back(from);
+                        }
+                    }
+                };
+                // A conditional insertion uses the probability of its own
+                // edge. Keep the frequency bounds derived from sample counts.
+                const auto reload_frequency = [&](BlockId from, BlockId to) {
+                    auto result = edge_frequency(from, to);
+                    if (function.blocks[from.value].terminator.kind != TerminatorKind::ConditionalBranch)
+                        return result;
+                    if (!predictions) {
+                        const auto samples = sample_block_counts(module, function, hir_module);
+                        predictions = !samples.empty() && samples[function.entry.value].executions
+                            ? std::vector<std::optional<BranchPrediction>>{}
+                            : predict_branches(function);
+                    }
+                    if (predictions->empty() || !(*predictions)[from.value]) return result;
+                    const auto& prediction = *(*predictions)[from.value];
+                    const auto odds = prediction.truth == to.value ? prediction.taken
+                                                             : branch_certain - prediction.taken;
+                    return std::min(result, apply_branch_probability(frequency(from), odds));
+                };
+                if (!promote_carried_loop_load(function, hir_module, target, options, dominators,
+                        loop, analysis, order, position, events, loads, lifetimes, labeled,
+                        frequency, reload_frequency, outermost_edge, register_costs, splits)) {
+                    return false;
+                }
+                // Do not reconsider the reloads that this rule just placed.
+                promoted = changed = true;
+                return true;
+            };
+            if (plans.empty()) {
+                (void)try_carried();
+                continue;
+            }
             // The most profitable location whose value fits the registers,
             // first among those that need no guard: a guard needs a header
             // that loads nothing.
@@ -23360,7 +23897,10 @@ bool promote_loop_loads(ManagedFunction& function, const ManagedModule& module,
                 chosen = &plan;
                 break;
             }
-            if (!chosen) continue;
+            if (!chosen) {
+                (void)try_carried();
+                continue;
+            }
             const auto& plan = *chosen;
             auto prototype = function.values[plan.prototype.value];
             prototype.effect_input.reset();
@@ -23442,18 +23982,23 @@ bool promote_loop_loads(ManagedFunction& function, const ManagedModule& module,
             changed = true;
         }
     }
-    // Each edge's block follows the block it leaves, as split_edge places it.
+    // Each edge block follows its original source, including when a
+    // later plan adds an edge block to a split made by an earlier plan.
     if (!splits.empty()) {
+        std::vector<std::vector<BlockId>> following(function.blocks.size());
+        std::vector<bool> inserted(function.blocks.size());
+        for (const auto& [block, from] : splits) {
+            following[from.value].push_back(block);
+            inserted[block.value] = true;
+        }
         std::vector<BlockId> order;
         order.reserve(function.blocks.size());
-        for (std::uint32_t index = 0; index < function.blocks.size(); ++index) {
-            const BlockId block{index};
-            if (std::any_of(splits.begin(), splits.end(),
-                            [&](const auto& split) { return split.first == block; }))
-                continue;
+        const auto append = [&](auto&& self, BlockId block) -> void {
             order.push_back(block);
-            for (const auto& [inserted, from] : splits)
-                if (from == block) order.push_back(inserted);
+            for (const auto next : following[block.value]) self(self, next);
+        };
+        for (const auto& block : function.blocks) {
+            if (!inserted[block.id.value]) append(append, block.id);
         }
         reorder_blocks(function, order);
     }

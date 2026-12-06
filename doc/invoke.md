@@ -403,6 +403,12 @@ preset, profile, or command line), and whether it is `implemented` or only
 | `-fzero-init-in-data` | Put zero-valued static objects with the initialized data instead of zero-filled storage such as `.bss`, so that an image patcher can change them; reads of such an object keep reading memory even when it is `const`. |
 | `-ffile-prefix-map=OLD=NEW` | Spell source paths that start with `OLD` as `NEW` in `$::source::file`, internal symbol names, and debugging information; line markers and diagnostics show the unmapped presumed file name, and dependency files list the actual inputs. Repeatable; the last matching mapping applies. |
 
+With `-ftree-pre` under a speed goal, a loop may carry a loaded value
+when the loop preserves its address operands along some paths and
+leaves the location's bytes alone. The compiler reads the new address
+on the incoming paths that change it. A copied loop test guards the
+read when the address may fault and the loop could skip the read.
+
 With `-fmerge-constants`, the native ELF compiler puts terminated string
 literals in `.rodata.strE.A`, where `E` is the element size and `A` the
 literal's alignment, both in bytes. With both `-fdata-sections` and
