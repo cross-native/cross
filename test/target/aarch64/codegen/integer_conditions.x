@@ -54,6 +54,21 @@
     return a;
 }
 
+// The counter reaching the join after the nested stores has a single
+// incoming value. The loop header and increment have distinct inputs.
+[[noinline, runtime_only]] global u32 count_changes(in u32 *p, in u32 n) {
+    u32 count = 0u32;
+    for (u32 i = 0u32; i < n; ++i) {
+        u32 prior = p[i];
+        if (prior == 0u32) {
+            if (p[2] == 0u32) p[1] = p[1] > 15u32 ? p[1] - 15u32 : 7u32;
+            p[3] = 0u32;
+        }
+        if (prior != p[i]) ++count;
+    }
+    return count;
+}
+
 global u32 test_main() {
     if (bounded_mask(1u32, 16u32, 2u32) != 22u32) return 1u32;
     if (bounded_mask(2u32, 16u32, 2u32) != 10u32) return 2u32;
@@ -74,5 +89,10 @@ global u32 test_main() {
     if (remainder(3u64, 7u64) != 3u64) return 16u32;
     if (remainder(29u64, 7u64) != 1u64) return 17u32;
     if (accumulate(9u64, 0x100000009u64, 1u32) != 0x100000009u64) return 18u32;
+    u32 cells[4] = {1u32, 0u32, 0u32, 9u32};
+    if (count_changes(cells, 4u32) != 1u32 || cells[1] != 7u32 || cells[3] != 0u32) return 19u32;
+    cells[0] = 0u32;
+    cells[1] = 40u32;
+    if (count_changes(cells, 3u32) != 0u32 || cells[1] != 10u32) return 20u32;
     return 0u32;
 }

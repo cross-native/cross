@@ -41,3 +41,28 @@ foreach(mode default no-cprop-registers no-machine-combine no-compare-select-fus
         check(either_mask "ccmp " FALSE)
     endif()
 endforeach()
+
+# Count the repeated-input PHI itself so the test is independent of the
+# register numbers chosen for the other PHIs at the loop header and exit.
+foreach(phase selection propagate-copies)
+    execute_process(COMMAND "${CC}" -target aarch64-none-elf -O1 -S
+        --print-machine-after=${phase} "${SOURCE}" -o "${OUTPUT}/join.s"
+        ERROR_VARIABLE dump COMMAND_ERROR_IS_FATAL ANY)
+    string(REGEX MATCH "function count_changes\n[^#]*" body "${dump}")
+    string(REGEX MATCHALL "aarch64[.]phi [^\n]+" phis "${body}")
+    if(NOT phis)
+        message(FATAL_ERROR "missing count_changes PHIs after ${phase}")
+    endif()
+    set(uniform FALSE)
+    foreach(phi IN LISTS phis)
+        if(phi MATCHES "^aarch64[.]phi bb[0-9]+, (%[0-9]+):i32, bb[0-9]+, (%[0-9]+):i32$")
+            if(CMAKE_MATCH_1 STREQUAL CMAKE_MATCH_2)
+                set(uniform TRUE)
+            endif()
+        endif()
+    endforeach()
+    if((phase STREQUAL "selection" AND NOT uniform) OR
+       (phase STREQUAL "propagate-copies" AND uniform))
+        message(FATAL_ERROR "unexpected PHIs after ${phase}\n${phis}")
+    endif()
+endforeach()
