@@ -243,13 +243,19 @@ capture establishes that those PCs were observable.
 
 For speed, the x86-64 register allocator can write a scalar arithmetic
 result directly into the register that receives it at a forward join
-when this preserves existing operand coalescing and spill-scratch conflicts.
+when the result and its coalesced operands can share the new register
+across their live ranges, including uses of spill scratch registers.
 A flag-free 64-bit sum can use `lea` to read an incoming register when
 this removes its only copy. With `-fmachine-combine` and
 `-fcompare-branch-fusion`, a branch can test a constant mask on a
-value already live at the branch. With `-ffold-memory-operands`, a
-branch can compare a spilled condition with zero directly in its stack
-slot.
+value already live at the branch. A speed build can also branch on one
+variable-indexed bit of a 32- or 64-bit register when the target's
+`bt` latency is no greater than the shift and test it replaces.
+With `-ffold-memory-operands`, a branch can compare a spilled condition
+with zero in its stack slot. Speed builds can also compare a scalar
+directly with a spill slot, test a mask in the slot, and update a spill
+slot with integer arithmetic when the next reload overwrites the scratch
+register.
 
 | Triple | Format | Default ABI |
 | --- | --- | --- |

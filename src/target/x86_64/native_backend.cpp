@@ -2167,37 +2167,58 @@ public:
                 std::get<machine::ImmediateOperand>(value_.operands[5]).value,
                 std::get<machine::ImmediateOperand>(value_.operands[6]));
         } else {
-            load_integer(left, left_reg);
-            const auto cmp = by_lane(bits, Op::SimdCmpb, Op::SimdCmpw, Op::SimdCmpl, Op::SimdCmpq);
+            const auto frame_input = [&](Reg input) {
+                return options_.fold_memory_operands && options_.optimize_for == OptimizationGoal::Speed &&
+                       !color(input) && !rematerialized_immediate(function_, input);
+            };
+            const bool bit = op == Op::BitSet || op == Op::BitClear;
+            const bool in_frame = !bit && frame_input(left) &&
+                (value_.uses.size() == 1 || color(value_.uses.back()));
+            const auto lhs = [&](unsigned width) -> Operand {
+                if (in_frame) return slot(left, width);
+                return r(view(left_reg, width));
+            };
+            if (!in_frame) load_integer(left, left_reg);
+            const auto compare = [&](Op selected, Operand right, Operand left_operand, std::optional<Reg> home = {}) {
+                auto& inst = form(selected, {std::move(right), std::move(left_operand)});
+                if (in_frame) inst.uses.push_back(left);
+                if (home) inst.uses.push_back(*home);
+                inst.defs = {flags()};
+            };
+            const auto cmp = compare_form(bits, false);
             const auto test = [](unsigned width) {
                 return by_lane(width, Op::SimdTestb, Op::SimdTestw, Op::SimdTestl, Op::SimdTestq);
             };
             if (has_property(op, OpcodeProperty::Test)) {
                 const auto& mask = std::get<machine::ImmediateOperand>(value_.operands.back());
                 const auto width = masked_test_bits(bits, mask);
-                form(test(width), {imm(mask.value, true), r(view(left_reg, width))}).defs = {flags()};
+                compare(test(width), imm(mask.value, true), lhs(width));
                 return op == Op::TestEqImm ? Op::FlagsEq : Op::FlagsNe;
             }
             if (has_property(op, OpcodeProperty::Immediate)) {
                 const auto& bound = std::get<machine::ImmediateOperand>(value_.operands.back());
                 // The predicates read the same flags from either form.
                 // A register test omits the encoded zero.
-                if (bound.value == 0 && bound.high == 0 &&
+                if (!in_frame && bound.value == 0 && bound.high == 0 &&
                     (optimizing_for_size(options_) || base == Op::CmpSlt || base == Op::CmpSge)) {
                     form(test(bits), {r(left_reg), r(left_reg)}).defs = {flags()};
                 } else {
-                    form(cmp, {imm(bound.value, bits == 64), r(left_reg)}).defs = {flags()};
+                    compare(cmp, imm(bound.value, bits == 64), lhs(bits));
                 }
             } else {
                 const auto right = value_.uses.back();
-                const auto right_reg = color(right).value_or(gpr("rcx", bits));
-                load_integer(right, right_reg);
-                if (op == Op::BitClear || op == Op::BitSet) {
-                    form(bits == 64 ? Op::SimdBtq : Op::SimdBtl,
-                         {r(view(right_reg, bits)), r(left_reg)}).defs = {flags()};
-                    return op == Op::BitSet ? Op::FlagsUlt : Op::FlagsUge;
+                if (!bit && frame_input(right)) {
+                    compare(cmp, slot(right, bits), lhs(bits), right);
+                } else {
+                    const auto right_reg = color(right).value_or(gpr("rcx", bits));
+                    load_integer(right, right_reg);
+                    const auto rhs = r(view(right_reg, bits));
+                    if (bit) {
+                        form(bits == 64 ? Op::SimdBtq : Op::SimdBtl, {rhs, r(left_reg)}).defs = {flags()};
+                        return op == Op::BitSet ? Op::FlagsUlt : Op::FlagsUge;
+                    }
+                    compare(cmp, rhs, lhs(bits));
                 }
-                form(cmp, {r(view(right_reg, bits)), r(left_reg)}).defs = {flags()};
             }
         }
         switch (decode_opcode(base)) {
@@ -25213,6 +25234,71 @@ private:
         }
     }
 
+    static void fold_spill_updates(const machine::Function& function, std::vector<machine::Instruction>& code) {
+        const auto same_home = [&](const machine::StackSlotOperand& a, const machine::Operand& operand) {
+            const auto* b = std::get_if<machine::StackSlotOperand>(&operand);
+            if (!b || a.mode != b->mode || a.offset != b->offset) return false;
+            const auto& left = function.stack_slots[a.slot.value];
+            const auto& right = function.stack_slots[b->slot.value];
+            return left.spill_for && right.spill_for && left.frame_offset && left.frame_offset == right.frame_offset;
+        };
+        std::vector<bool> removed(code.size());
+        const auto flags = machine::Register::physical_register(flags_storage, machine::i64);
+        for (std::size_t i = 0; i + 3 < code.size(); ++i) {
+            auto& load = code[i];
+            auto& alu = code[i + 1];
+            const auto& save = code[i + 2];
+            const auto& next = code[i + 3];
+            if (load.opcode != Opcode::SpillRestore || save.opcode != Opcode::SpillSave ||
+                next.opcode != Opcode::SpillRestore || load.uses.size() != 1 || save.defs.size() != 1 ||
+                alu.operands.size() != 2 || alu.uses.empty() || alu.defs.size() != 2 || alu.defs[1] != flags ||
+                alu.patch || alu.has_side_effects) continue;
+            const auto reg = load.defs.front();
+            const auto bits = reg.mode.bits;
+            if ((bits != 32 && bits != 64) || alu.defs.front() != reg || save.uses.front() != reg ||
+                alu.operands[1] != register_operand(reg) || next.defs.front().id != reg.id ||
+                next.defs.front().kind != reg.kind || next.defs.front().mode.bits < 32) continue;
+            const auto op = alu.opcode;
+            if (op != Opcode::SimdAddl && op != Opcode::SimdAddq &&
+                op != Opcode::SimdXorl && op != Opcode::SimdXorq &&
+                op != Opcode::SimdAndl && op != Opcode::SimdAndq &&
+                op != Opcode::SimdOrl && op != Opcode::SimdOrq) continue;
+            const auto home = std::get<machine::StackSlotOperand>(save.operands.front());
+            if (home.mode != reg.mode) continue;
+            const auto* other = std::get_if<machine::StackSlotOperand>(&alu.operands[0]);
+            auto previous = load.uses.front();
+            auto input = alu.operands[0];
+            if (other && same_home(home, *other)) {
+                // The second input is already the destination. Keep the first load.
+                previous = alu.uses.back();
+                input = register_operand(reg);
+            } else if (same_home(home, load.operands.front())) {
+                if (other) {
+                    // A memory destination needs its other input in a register.
+                    load.operands.front() = *other;
+                    load.uses = {alu.uses.back()};
+                    input = register_operand(reg);
+                } else {
+                    if (const auto* rhs = std::get_if<machine::RegisterOperand>(&input);
+                        rhs && same_storage(function, rhs->value, reg)) continue;
+                    removed[i] = true;
+                }
+            } else continue;
+            // The next reload kills the entire work register, including the
+            // high half after a dword operation. Only the flags and home survive.
+            alu.operands = {input, home};
+            alu.uses = {previous};
+            if (const auto* rhs = std::get_if<machine::RegisterOperand>(&input)) alu.uses.push_back(rhs->value);
+            alu.defs = {flags, save.defs.front()};
+            alu.ties.clear();
+            alu.may_load = true;
+            alu.may_store = true;
+            removed[i + 2] = true;
+        }
+        std::size_t index = 0;
+        std::erase_if(code, [&](const auto&) { return removed[index++]; });
+    }
+
     void select_residual_scalars(machine::Function& function) {
         std::unordered_set<std::uint32_t> zero_extended_dwords;
         const bool inspect_dwords = options_.peephole2 && !has_calls(function);
@@ -25305,6 +25391,8 @@ private:
                 }
             }
             if (options_.machine_combine) fold_result_tests(code);
+            if (options_.fold_memory_operands && options_.optimize_for == OptimizationGoal::Speed)
+                fold_spill_updates(function, code);
             body = std::move(code);
         };
         for (auto& block : function.blocks) {

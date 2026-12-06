@@ -12919,6 +12919,13 @@ if(BUILD_TESTING)
     set_tests_properties(cross_bounded_indices_codegen PROPERTIES
         LABELS "check.compile;arch.x86_64;arch.mips;arch.aarch64;middle;backend.native;feature.optimization;isa.mips64;profile.n64;opt.O2")
     foreach(x86_fold_abi x sysv_abi ms_abi)
+        set(pressure_test cross_x86_64_pressure_folds_${x86_fold_abi})
+        add_test(NAME ${pressure_test} COMMAND "${Python3_EXECUTABLE}"
+            "${CMAKE_SOURCE_DIR}/test/target/x86_64/pressure_folds.py"
+            $<TARGET_FILE:cross_cc> "${CMAKE_CXX_COMPILER}"
+            "${CMAKE_CURRENT_BINARY_DIR}/${pressure_test}" ${x86_fold_abi})
+        set_tests_properties(${pressure_test} PROPERTIES
+            LABELS "arch.x86_64;backend.native;check.codegen;check.runtime;feature.optimization;opt.O2")
         foreach(bit_cpu x86-64 x86-64-v3)
             set(bit_test cross_x86_64_bit_branches_${x86_fold_abi}_${bit_cpu})
             add_test(NAME ${bit_test} COMMAND "${Python3_EXECUTABLE}"
