@@ -19045,9 +19045,17 @@ private:
                 (cls != machine::VirtualRegisterClass::Vector ||
                  current_.virtual_registers[id].bits <= allocatable_vector_bits);
         }
+        std::vector<bool> narrow_integer_views(count);
         std::vector<std::pair<std::uint32_t, std::size_t>> parameter_definitions;
         for (auto& block : current_.blocks) {
             for (auto& instruction : block.instructions) {
+                if (instruction.opcode == Opcode::Trunc && !instruction.patch &&
+                    instruction.defs.size() == 1 && instruction.uses.size() == 1) {
+                    const auto result = instruction.defs.front();
+                    if (result.kind == machine::RegisterKind::Virtual && result.mode.bits < 32 &&
+                        instruction.uses.front().mode.bits > result.mode.bits)
+                        narrow_integer_views[result.id] = true;
+                }
                 const bool parameter =
                     instruction.source_parameter ||
                     instruction.opcode == Opcode::Parameter ||
@@ -19475,14 +19483,18 @@ private:
                 }
                 if (rax && rcx && rdx && folded_compare(*item) && stages_integer(item->uses.front())) {
                     item->home_register_effects.push_back({{{rdx->storage_id}}, {{item->uses.front().id}}});
-                    // A narrow memory comparison can read the low byte or
-                    // word in its original register. Keep DL and DX available
-                    // for this view; the home effect covers a spilled input.
+                    // A truncation can share its source register. Let this
+                    // input keep DL or DX without making RDX generally
+                    // available to other ranges across the comparison.
                     if (options_.optimize_for == OptimizationGoal::Speed &&
                         item->kind == machine::InstructionKind::ConditionalBranch &&
-                        item->uses.front().mode.bits < 32) {
+                        narrow_integer_views[item->uses.front().id]) {
                         const auto scratch = machine::Register::physical_register({rdx->storage_id}, machine::i64);
-                        if (std::erase(item->clobbers, scratch)) deferred_compare_scratch.push_back(&*item);
+                        if (std::erase(item->clobbers, scratch)) {
+                            reserve(*item, {rdx->storage_id}, {Scope::Across, Scope::Uses},
+                                    machine::VirtualRegisterId{item->uses.front().id});
+                            deferred_compare_scratch.push_back(item);
+                        }
                     }
                 }
                 if (!conditional && rax && rcx) {
