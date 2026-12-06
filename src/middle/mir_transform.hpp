@@ -503,14 +503,24 @@ enum class LoadPlacement : std::uint8_t {
     const AccessAnalysis& analysis,
     std::span<const std::optional<BlockId>> definitions);
 
+// The alignment that load or store `value` assumes of its address: the one
+// proven for it, else its type's, which a typedef request may lower.
+[[nodiscard]] std::uint64_t assumed_alignment(const ManagedFunction& function,
+                                              const hir::Module& hir_module,
+                                              const TargetInfo& target,
+                                              const ManagedValue& value);
+
 // Whether `access` reads bytes at a constant place within a slot or an
-// object that the compilation group defines, which cannot fault.
+// object that the compilation group defines, which cannot fault for an
+// access that assumes `alignment`: the storage's alignment and the offset
+// are multiples of it.
 [[nodiscard]] bool faultless_access(const ManagedFunction& function,
                                     const hir::Module& hir_module,
-                                    const TargetInfo& target, const MemoryAccess& access);
+                                    const TargetInfo& target, const MemoryAccess& access,
+                                    std::uint64_t alignment);
 
 // Where a load of `access` at `position` of `block`, a block of LOOP, may run
-// once before the loop instead: anywhere when its bytes cannot fault
+// once before the loop instead: anywhere when its bytes cannot fault for it
 // (faultless_access); otherwise when the loop's first pass runs it before a
 // latch or an exit, except the header's first test (Entered), and after no
 // inner loop, call or other effect that may not return, or floating

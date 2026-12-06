@@ -2280,19 +2280,38 @@ std::unordered_map<std::uint32_t, LoadPlacement> invariant_loop_loads(
     return result;
 }
 
+std::uint64_t assumed_alignment(const ManagedFunction& function, const hir::Module& hir_module,
+                                const TargetInfo& target, const ManagedValue& value) {
+    if (value.memory_alignment != 0) return value.memory_alignment;
+    const auto type =
+        store_kind(value.kind) ? function.values[value.operands.back().value].type : value.type;
+    const auto natural = hir::natural_alignment(hir_module, type, target).value_or(1);
+    const auto requested = hir_module.type(type).alignment;
+    return requested && requested < natural ? requested : natural;
+}
+
 bool faultless_access(const ManagedFunction& function, const hir::Module& hir_module,
-                      const TargetInfo& target, const MemoryAccess& access) {
+                      const TargetInfo& target, const MemoryAccess& access,
+                      std::uint64_t alignment) {
     const auto& address = access.address;
     if (address.index || address.offset < 0 || address.base == Address::Base::Value) return false;
-    std::optional<std::uint64_t> size;
+    std::optional<hir::TypeId> type;
+    unsigned requested = 1;
     if (address.base == Address::Base::Slot) {
-        size = hir::layout_size(hir_module, function.slots[address.id].type, target);
+        type = function.slots[address.id].type;
+        requested = function.slots[address.id].minimum_alignment;
     } else if (const auto& object = hir_module.object(hir::ObjectId{address.id});
                object.definition && !object.weak) {
-        size = hir::layout_size(hir_module, object.type, target);
+        type = object.type;
+        requested = object.minimum_alignment;
     }
-    return size && static_cast<std::uint64_t>(address.offset) <= *size &&
-           access.size <= *size - static_cast<std::uint64_t>(address.offset);
+    if (!type) return false;
+    const auto size = hir::layout_size(hir_module, *type, target);
+    const auto aligned = std::max<std::uint64_t>(
+        hir::layout_alignment(hir_module, *type, target).value_or(1), requested);
+    const auto offset = static_cast<std::uint64_t>(address.offset);
+    return size && offset <= *size && access.size <= *size - offset &&
+           aligned % alignment == 0 && offset % alignment == 0;
 }
 
 std::optional<LoadPlacement> loop_load_placement(
@@ -2301,7 +2320,11 @@ std::optional<LoadPlacement> loop_load_placement(
     const CanonicalLoop& loop, const DominatorTree& dominators,
     const AccessAnalysis& analysis, BlockId block, std::size_t position,
     const MemoryAccess& access) {
-    if (faultless_access(function, hir_module, target, access)) return LoadPlacement::Preheader;
+    const auto& load = function.values[function.blocks[block.value].values[position].value];
+    if (faultless_access(function, hir_module, target, access,
+                         assumed_alignment(function, hir_module, target, load))) {
+        return LoadPlacement::Preheader;
+    }
     // A load that may fault runs in every first pass: every latch and exit
     // lies after it, except the header's exit when the first test passes,
     // and no inner loop lies before it.

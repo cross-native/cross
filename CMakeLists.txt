@@ -10834,6 +10834,52 @@ if(BUILD_TESTING)
         set_tests_properties(cross_runtime_load_pre_aarch64_${pre_level} PROPERTIES
             LABELS "check.runtime;arch.aarch64;backend.native;middle;feature.optimization;feature.memory;endian.little;opt.${pre_level}")
     endforeach()
+    # Guarded loads at addresses that the alignment of their objects and
+    # their offsets do not align, which stay behind their guards.
+    foreach(aligned_level O2 O3)
+        add_test(NAME cross_runtime_speculated_alignment_${aligned_level}
+            COMMAND "${CMAKE_COMMAND}"
+                -DCC=$<TARGET_FILE:cross_cc> -DHOST_CXX=${CMAKE_CXX_COMPILER}
+                -DSOURCE=${CMAKE_SOURCE_DIR}/test/middle/speculated_alignment.x
+                -DRUNNER=${CMAKE_SOURCE_DIR}/test/support/native_entry.cpp
+                -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/runtime-speculated-alignment-${aligned_level}
+                -DENTRY=test_entry -DEXPECTED=0 "-DCC_FLAGS=-${aligned_level};-fno-eval-calls"
+                -P "${CMAKE_SOURCE_DIR}/test/support/run_native.cmake")
+        set_tests_properties(cross_runtime_speculated_alignment_${aligned_level} PROPERTIES
+            LABELS "check.runtime;arch.x86_64;backend.native;middle;feature.optimization;feature.memory;opt.${aligned_level}")
+        add_test(NAME cross_runtime_speculated_alignment_mips_${aligned_level}
+            COMMAND "${CMAKE_COMMAND}"
+                -DCC=$<TARGET_FILE:cross_cc>
+                -DSOURCE=${CMAKE_SOURCE_DIR}/test/middle/speculated_alignment.x
+                -DSTARTUP=${CMAKE_SOURCE_DIR}/test/support/mips_entry_start.s
+                -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/runtime-speculated-alignment-mips-${aligned_level}
+                -DEXPECTED=P "-DCC_FLAGS=-${aligned_level};-fno-eval-calls"
+                -P "${CMAKE_SOURCE_DIR}/test/language/semantics/mips.cmake")
+        set_tests_properties(cross_runtime_speculated_alignment_mips_${aligned_level} PROPERTIES
+            LABELS "check.runtime;arch.mips;backend.native;middle;feature.optimization;feature.memory;isa.vr4300;isa.r3000;endian.big;endian.little;opt.${aligned_level}"
+            SKIP_REGULAR_EXPRESSION "skipping MIPS")
+        add_test(NAME cross_runtime_speculated_alignment_aarch64_${aligned_level}
+            COMMAND "${CMAKE_COMMAND}"
+                -DCC=$<TARGET_FILE:cross_cc>
+                -DAS=$<TARGET_FILE:cross_as>
+                -DLD=$<TARGET_FILE:cross_ld>
+                -DSOURCE=${CMAKE_SOURCE_DIR}/test/middle/speculated_alignment.x
+                -DEXTRA_ASSEMBLY=${CMAKE_SOURCE_DIR}/test/middle/speculated_alignment_aarch64.s
+                -DOPT_LEVEL=-${aligned_level} "-DFLAGS=-fno-eval-calls -mstrict-align"
+                -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/runtime-speculated-alignment-aarch64-${aligned_level}
+                -P "${CMAKE_SOURCE_DIR}/test/target/aarch64/codegen/runtime.cmake")
+        set_tests_properties(cross_runtime_speculated_alignment_aarch64_${aligned_level} PROPERTIES
+            LABELS "check.runtime;arch.aarch64;backend.native;middle;feature.optimization;feature.memory;endian.little;opt.${aligned_level}")
+    endforeach()
+    add_test(NAME cross_speculated_alignment_codegen
+        COMMAND "${CMAKE_COMMAND}"
+                -DPYTHON=${Python3_EXECUTABLE}
+                -DCC=$<TARGET_FILE:cross_cc>
+                -DSOURCE=${CMAKE_SOURCE_DIR}/test/middle/speculated_alignment.x
+                -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/speculated-alignment-codegen
+                -P "${CMAKE_SOURCE_DIR}/test/middle/speculated_alignment_codegen.cmake")
+    set_tests_properties(cross_speculated_alignment_codegen PROPERTIES
+        LABELS "check.compile;arch.x86_64;arch.aarch64;arch.mips;middle;backend.native;feature.optimization;feature.memory;isa.vr4300;profile.o32;opt.O2;opt.O3")
     # Truncated loads shifted right by whole bytes, which load the selected
     # bytes narrower, at each level and in both byte orders.
     foreach(shifted_level O0 O2 O3)

@@ -29,3 +29,21 @@ foreach(mode variable fixed)
         message(FATAL_ERROR "fixed in-bounds load should fill the ordinary slot\n${body}")
     endif()
 endforeach()
+
+# The extent cases repeat gather's control flow at constant addresses. Only a
+# whole word within its object, at an offset that the object's alignment
+# aligns, may fill the ordinary slot. A skipped word outside its object can
+# still lie in mapped RAM, where only the slot shows the speculation.
+foreach(name first_word last_word aligned_object past_end before_start misaligned_word partial_word byte_object)
+    string(REGEX MATCH "\n${name}:\n[^;]*[.]end ${name}" body "${assembly}")
+    if(NOT body MATCHES "\tlw\t[^\n]*(%lo[(]|,-4[(])")
+        message(FATAL_ERROR "${name} lost its test load")
+    endif()
+    if(body MATCHES "\tb(eq|ne)\t[^\n]+\n\tlw\t")
+        if(NOT name MATCHES "^(first_word|last_word|aligned_object)$")
+            message(FATAL_ERROR "${name} speculated a load without a complete aligned word")
+        endif()
+    elseif(name MATCHES "^(first_word|last_word|aligned_object)$")
+        message(FATAL_ERROR "${name} lost its safe slot load")
+    endif()
+endforeach()

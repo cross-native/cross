@@ -18452,7 +18452,8 @@ bool widen_bounded_index_additions(ManagedFunction& function,
 
 // Whether a load may run where the source does not run it: an ordinary load
 // of a defined, ordinary global object, at an element its index provably
-// stays within where BLOCK runs.
+// stays within where BLOCK runs, whose address the object's alignment and
+// the element size align as the load assumes.
 bool dereferenceable_load(const ManagedValue& load,
                           const ManagedFunction& function,
                           const hir::Module& hir_module,
@@ -18496,11 +18497,17 @@ bool dereferenceable_load(const ManagedValue& load,
     if (pointer.kind != hir::Type::Kind::Pointer || !pointer.pointee) {
         return false;
     }
+    const auto& storage = hir_module.object(*object.object);
     const auto stride = storage_size(hir_module, *pointer.pointee, target);
     const auto element = storage_size(hir_module, load.type, target);
-    const auto size =
-        storage_size(hir_module, hir_module.object(*object.object).type, target);
+    const auto size = storage_size(hir_module, storage.type, target);
     if (stride == 0 || element == 0 || element > stride || size < stride) {
+        return false;
+    }
+    const auto alignment = assumed_alignment(function, hir_module, target, load);
+    if (std::max<std::uint64_t>(storage_alignment(hir_module, storage.type, target),
+                                storage.minimum_alignment) % alignment != 0 ||
+        stride % alignment != 0) {
         return false;
     }
     const auto bound = unsigned_bound_in_block(function, hir_module, dominance,
@@ -22153,7 +22160,9 @@ bool promote_loop_stores(const ManagedModule& module, ManagedFunction& function,
                 const auto& access = candidate.access;
                 const auto& address = access.address;
                 const auto& store = function.values[candidate.id.value];
-                if (!candidate.store || !faultless_access(function, hir_module, target, access) ||
+                // Exit stores run only after source stores, so the bytes
+                // need only lie in the storage; an entry load is aligned below.
+                if (!candidate.store || !faultless_access(function, hir_module, target, access, 1) ||
                     std::ranges::any_of(lifetimes, [&](SlotId slot) {
                         return analysis.may_touch(slot, access);
                     })) {
@@ -22245,8 +22254,8 @@ bool promote_loop_stores(const ManagedModule& module, ManagedFunction& function,
                     const auto& a = left.address;
                     const auto& b = right.address;
                     if (a.base != b.base || a.id != b.id ||
-                        !faultless_access(function, hir_module, target, left) ||
-                        !faultless_access(function, hir_module, target, right)) {
+                        !faultless_access(function, hir_module, target, left, 1) ||
+                        !faultless_access(function, hir_module, target, right, 1)) {
                         return false;
                     }
                     const bool equal = a.offset == b.offset;
@@ -22854,9 +22863,13 @@ bool promote_loop_loads(ManagedFunction& function, const ManagedModule& module,
                 }
                 Plan plan;
                 plan.prototype = first;
+                // Copies of the first load replace the loads of its group,
+                // which must assume the alignment that it does.
+                const auto alignment = assumed_alignment(function, hir_module, target, load);
                 for (const auto id : loads) {
                     const auto& other = function.values[id.value];
-                    if (other.type == load.type && analysis.access(other) == access) {
+                    if (other.type == load.type && analysis.access(other) == access &&
+                        assumed_alignment(function, hir_module, target, other) == alignment) {
                         grouped.insert(id.value);
                         plan.group.insert(id.value);
                     }
@@ -22879,7 +22892,7 @@ bool promote_loop_loads(ManagedFunction& function, const ManagedModule& module,
                     })) {
                     continue;
                 }
-                const bool mapped = faultless_access(function, hir_module, target, access);
+                const bool mapped = faultless_access(function, hir_module, target, access, alignment);
                 // The preheader may load where a load of the group may run
                 // before the loop, as loop-invariant motion places one.
                 std::optional<LoadPlacement> placement;
@@ -35361,7 +35374,9 @@ std::optional<ManagedFunction> trial_loop_load_pre(
                     (id != test.id && std::ranges::find(test.operands, id) == test.operands.end())) continue;
                 const auto access = memory.access(read);
                 if (!access || access->address.base != MemoryAddress::Base::Object ||
-                    !faultless_access(source, hir_module, subtarget.target(), *access)) continue;
+                    !faultless_access(source, hir_module, subtarget.target(), *access,
+                                      assumed_alignment(source, hir_module, subtarget.target(), read)))
+                    continue;
                 const auto& object = hir_module.object(hir::ObjectId{access->address.id});
                 const auto align = std::max<std::uint64_t>(object.minimum_alignment,
                     hir::layout_alignment(hir_module, object.type, subtarget.target()).value_or(1));
