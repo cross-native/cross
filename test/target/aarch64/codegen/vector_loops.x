@@ -7,10 +7,8 @@
 // store, shifts by lanes, strict and reassociated floating sums, searches
 // that leave early, and straight-line floating expressions (SLP). Each is
 // checked against a reference whose volatile reads keep it scalar, over
-// counts with and without a tail and at offsets that overlap. Arrays are
-// 16-byte aligned: the virt machine with its MMU off faults on unaligned
-// accesses, which -mstrict-align avoids. test_main returns 0, or the
-// number of the failed check.
+// counts with and without a tail and at offsets that overlap. test_main
+// returns 0, or the number of the failed check.
 
 global u64 data64[96] [[aligned(16)]];
 global u32 data32[96] [[aligned(16)]];

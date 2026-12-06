@@ -48,7 +48,8 @@ else:
         machine = ["-M", "malta", "-cpu", "24Kf", "-m", "64M", "-bios", "none", "-no-reboot"]
     else:
         start = tests / "target/aarch64/codegen/start.s"
-        mc_flags = c_flags = []
+        mc_flags = ["-I", start.parent]
+        c_flags = []
         link = ["-T", start.with_name("bare.ld")]
         machine = ["-M", "virt", "-cpu", "cortex-a57", "-m", "128M", "-semihosting"]
     run(mc, "--filetype=obj", "--triple=" + triple, *mc_flags, start, "-o", startup)

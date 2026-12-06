@@ -4,7 +4,8 @@
 # Compiles SOURCE, one input or a list of them, for AArch64 with OPT_LEVEL
 # and FLAGS, links it with start.s through the Cross as and ld, and runs the
 # image on QEMU's virt machine: the test passes when the program exits with
-# status 0 (see start.s for the statuses of failed checks).
+# EXPECTED_STATUS, 0 by default (see start.s for the statuses of failed
+# checks).
 
 cmake_minimum_required(VERSION 3.20)
 
@@ -21,6 +22,9 @@ if(NOT DEFINED TARGET OR "${TARGET}" STREQUAL "")
 endif()
 if(NOT DEFINED QEMU_CPU)
     set(QEMU_CPU cortex-a57)
+endif()
+if(NOT DEFINED EXPECTED_STATUS)
+    set(EXPECTED_STATUS 0)
 endif()
 find_program(QEMU NAMES qemu-system-aarch64)
 if(NOT QEMU)
@@ -49,9 +53,8 @@ if(DEFINED C_SOURCE AND NOT "${C_SOURCE}" STREQUAL "")
         message(STATUS "skipping: Clang is required")
         return()
     endif()
-    # Clang keeps every access aligned, as code for the MMU off must.
-    run_checked(clang "${CLANG}" -target aarch64-none-elf -ffreestanding -fno-builtin
-                -mno-unaligned-access -O2 -c "${C_SOURCE}" -o "${OUTPUT}/c.o")
+    run_checked(clang "${CLANG}" -target aarch64-none-elf -ffreestanding -fno-builtin -O2
+                -c "${C_SOURCE}" -o "${OUTPUT}/c.o")
     list(APPEND objects "${OUTPUT}/c.o")
 endif()
 # EXTRA_ASSEMBLY, an assembly file of the test's own.
@@ -69,6 +72,6 @@ run_checked(link "${LD}" -T "${CMAKE_CURRENT_LIST_DIR}/bare.ld" ${LD_FLAGS} ${ob
 execute_process(COMMAND "${QEMU}" -M virt -cpu "${QEMU_CPU}" -nographic -semihosting
                         -kernel "${OUTPUT}/program.elf"
                 TIMEOUT 120 RESULT_VARIABLE status OUTPUT_VARIABLE out ERROR_VARIABLE err)
-if(NOT status STREQUAL "0")
+if(NOT status STREQUAL "${EXPECTED_STATUS}")
     message(FATAL_ERROR "${SOURCE} ${OPT_LEVEL} ${FLAGS} failed check ${status}\n${out}${err}")
 endif()

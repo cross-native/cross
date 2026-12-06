@@ -39,21 +39,10 @@ elseif(ARCH STREQUAL "aarch64")
     set(OPT_LEVEL -${LEVEL})
     string(JOIN " " FLAGS ${flags})
     if(TRAP)
-        execute_process(COMMAND "${CC}" -target aarch64-none-elf ${flags} -c "${source}"
-            -o "${OUTPUT}/program.o" COMMAND_ERROR_IS_FATAL ANY)
-        execute_process(COMMAND "${AS}" -target aarch64-none-elf "${CMAKE_CURRENT_LIST_DIR}/trap_start.s"
-            -o "${OUTPUT}/start.o" COMMAND_ERROR_IS_FATAL ANY)
-        execute_process(COMMAND "${LD}" -T "${ROOT}/test/target/aarch64/codegen/bare.ld"
-            "${OUTPUT}/start.o" "${OUTPUT}/program.o" -o "${OUTPUT}/program.elf" COMMAND_ERROR_IS_FATAL ANY)
-        find_program(QEMU NAMES qemu-system-aarch64 REQUIRED)
-        execute_process(COMMAND "${QEMU}" -M virt -cpu cortex-a57 -nographic -semihosting
-            -kernel "${OUTPUT}/program.elf" RESULT_VARIABLE status TIMEOUT 20)
-        if(NOT status STREQUAL "0")
-            message(FATAL_ERROR "empty function did not trap: ${status}")
-        endif()
-    else()
-        include("${ROOT}/test/target/aarch64/codegen/runtime.cmake")
+        # The empty function's brk, exception class 0x3c, ends the program.
+        set(EXPECTED_STATUS 188)
     endif()
+    include("${ROOT}/test/target/aarch64/codegen/runtime.cmake")
 elseif(ABI STREQUAL "n64" OR ABI STREQUAL "x64")
     set(STARTUP "${ROOT}/test/support/mips_n64_entry_start.s")
     set(LINKER "${ROOT}/test/target/mips/bare-n64.ld")

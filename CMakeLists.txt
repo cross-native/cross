@@ -15176,8 +15176,7 @@ if(BUILD_TESTING)
 
     # Record copies and initializers in register-wide units: x86-64 natively
     # and through LLVM IR, o32 on R3000 and VR4300 and n64, each in both byte
-    # orders, and AArch64 on the virt machine without the packed records,
-    # whose misaligned accesses fault there; and the code of the copies at O2.
+    # orders, and AArch64 on the virt machine; and the code of the copies at O2.
     foreach(level O0 O2 Os)
         set(copies_labels "feature.records;feature.initializer;feature.optimization;opt.${level}")
         set(copies_flags "-${level};-fno-eval-calls")

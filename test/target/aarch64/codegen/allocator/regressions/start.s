@@ -1,6 +1,8 @@
-// Bare-metal startup for the allocator fuzzer on QEMU virt: canaries in
-// x19-x29, calls fz_run, checks the canaries and sp, prints fz_out as
-// 16 hex digits per line, and exits through semihosting.
+// Bare-metal startup for the allocator fuzzer on QEMU virt: maps the RAM as
+// normal memory (../../bare.s), sets canaries in x19-x29, calls fz_run,
+// checks the canaries and sp, prints fz_out as 16 hex digits per line, and
+// exits through semihosting with 0, or with 128 plus the exception class of
+// a fault.
 	.section .text.start,"ax",@progbits
 	.globl	_start
 	.type	_start, %function
@@ -11,6 +13,7 @@ _start:
 	movz	x0, #0x30, lsl #16
 	msr	cpacr_el1, x0
 	isb
+	bl	map_normal_memory
 	mov	x19, #0x1900
 	mov	x20, #0x2000
 	mov	x21, #0x2100
@@ -104,11 +107,8 @@ bad:
 	mov	x0, x4
 	bl	print_hex
 done:
-	adrp	x1, exit_block
-	add	x1, x1, :lo12:exit_block
-	mov	w0, #0x18
-	hlt	#0xf000
-2:	b	2b
+	mov	x0, #0
+	b	semihost_exit
 
 print_hex:
 	movz	x1, #0x900, lsl #16
@@ -129,7 +129,7 @@ print_hex:
 
 	.data
 	.p2align	3
-exit_block:
-	.xword	0x20026, 0
 saved_sp:
 	.xword	0
+
+	.include "../../bare.s"
