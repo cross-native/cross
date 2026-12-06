@@ -812,7 +812,9 @@ bool build_output_groups(ManagedFunction& trial, const ManagedFunction& original
     const auto bytes = g.bits(output_type) / 8;
     const auto sub = g.address_subscript(source_store.operands[0], output_type, *uses.definition_block(nest.store));
     if (!sub || sub->stride != 1 || !g.varying_load) return false;
-    if (streams > 1 && !g.shared_uniform && !g.paired_windows) return false;
+    if (streams > 1 && !g.paired_windows &&
+        (!g.shared_uniform || original.values[original_bound.value].kind != ValueKind::ConstantInteger))
+        return false;
     const auto alignment = source_store.memory_alignment ? source_store.memory_alignment : bytes;
     const auto store_cost = g.memory_cost(bytes * lanes, alignment, true, true);
     if (!store_cost) return false;

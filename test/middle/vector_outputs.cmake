@@ -106,6 +106,12 @@ if(ARCH STREQUAL "x86-64")
         endforeach()
         expect(${mode} mixed_windows "punpckhwd" FALSE)
     endforeach()
+    # A dynamic count can amortize a full eight-word product. A plain
+    # dword group keeps four outputs when the longer tail is unpriced.
+    foreach(mode packed packed_o3)
+        expect(${mode} bounded_products "andl[ \t]+[$](4294967288|-8)," TRUE)
+        expect(${mode} pointer_windows "andl[ \t]+[$](4294967292|-4)," TRUE)
+    endforeach()
     expect(one_pack bounded_products "punpckhwd" FALSE)
     compile(separate -fno-machine-combine)
     expect(separate signed_windows "psrad" TRUE)
