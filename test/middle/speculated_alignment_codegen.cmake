@@ -57,14 +57,14 @@ function(expect_loop_loads name arch expected)
 endfunction()
 
 # select_words of output NAME reads its word on both paths and selects with
-# SELECT; select_bytes branches around its read.
+# an instruction that matches SELECT; select_bytes branches around its read.
 function(expect_selects name select)
     function_body(${name} select_words words)
-    if(NOT words MATCHES "\t${select}")
+    if(NOT words MATCHES "${select}")
         message(FATAL_ERROR "${name}: the aligned read was not if-converted\n${words}")
     endif()
     function_body(${name} select_bytes bytes)
-    if(bytes MATCHES "\t${select}")
+    if(bytes MATCHES "${select}")
         message(FATAL_ERROR "${name}: a misaligned read runs on both paths\n${bytes}")
     endif()
 endfunction()
@@ -74,6 +74,7 @@ compile(aarch64 -O2 -target aarch64-none-elf -mstrict-align)
 compile(aarch64_O3 -O3 -target aarch64-none-elf -mstrict-align)
 compile(mips -O2 -mprofile=vr4300-o32)
 compile(mips_no_pre -O2 -mprofile=vr4300-o32 -fno-tree-pre)
+compile(mips32r2_O3 -O3 -target mips-unknown-elf -march=mips32r2)
 
 # The aligned words leave their loops; the other reads stay behind their
 # guards.
@@ -86,5 +87,6 @@ endforeach()
 expect_loop_loads(mips_no_pre mips 0 licm_aligned)
 expect_loop_loads(mips_no_pre mips 1 pre_aligned licm_misaligned licm_bytes)
 
-expect_selects(x86 cmov)
-expect_selects(aarch64_O3 csel)
+expect_selects(x86 "\tcmov")
+expect_selects(aarch64_O3 "\tcsel")
+expect_selects(mips32r2_O3 "movn")

@@ -10871,6 +10871,19 @@ if(BUILD_TESTING)
         set_tests_properties(cross_runtime_speculated_alignment_aarch64_${aligned_level} PROPERTIES
             LABELS "check.runtime;arch.aarch64;backend.native;middle;feature.optimization;feature.memory;endian.little;opt.${aligned_level}")
     endforeach()
+    # MIPS32 Release 2 if-converts with conditional moves at -O3.
+    add_test(NAME cross_runtime_speculated_alignment_mips32r2_O3
+        COMMAND "${CMAKE_COMMAND}"
+            -DCC=$<TARGET_FILE:cross_cc>
+            -DSOURCE=${CMAKE_SOURCE_DIR}/test/middle/speculated_alignment.x
+            -DSTARTUP=${CMAKE_SOURCE_DIR}/test/support/mips_entry_start.s
+            -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/runtime-speculated-alignment-mips32r2-O3
+            -DEXPECTED=P "-DCC_FLAGS=-O3;-fno-eval-calls"
+            -DMIPS_CPUS=mips32r2 -DQEMU_CPU=MIPS64R2-generic
+            -P "${CMAKE_SOURCE_DIR}/test/language/semantics/mips.cmake")
+    set_tests_properties(cross_runtime_speculated_alignment_mips32r2_O3 PROPERTIES
+        LABELS "check.runtime;arch.mips;backend.native;middle;feature.optimization;feature.memory;profile.o32;isa.mips32r2;endian.big;endian.little;opt.O3"
+        SKIP_REGULAR_EXPRESSION "skipping MIPS")
     add_test(NAME cross_speculated_alignment_codegen
         COMMAND "${CMAKE_COMMAND}"
                 -DPYTHON=${Python3_EXECUTABLE}
@@ -10879,7 +10892,7 @@ if(BUILD_TESTING)
                 -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/speculated-alignment-codegen
                 -P "${CMAKE_SOURCE_DIR}/test/middle/speculated_alignment_codegen.cmake")
     set_tests_properties(cross_speculated_alignment_codegen PROPERTIES
-        LABELS "check.compile;arch.x86_64;arch.aarch64;arch.mips;middle;backend.native;feature.optimization;feature.memory;isa.vr4300;profile.o32;opt.O2;opt.O3")
+        LABELS "check.compile;arch.x86_64;arch.aarch64;arch.mips;middle;backend.native;feature.optimization;feature.memory;isa.vr4300;isa.mips32r2;profile.o32;opt.O2;opt.O3")
     # Truncated loads shifted right by whole bytes, which load the selected
     # bytes narrower, at each level and in both byte orders.
     foreach(shifted_level O0 O2 O3)
