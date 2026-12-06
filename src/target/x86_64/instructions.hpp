@@ -112,6 +112,7 @@ enum class Instruction : std::uint16_t {
     Shrq,
     Sarl,
     Sarq,
+    Vpmovsxwd, Vpmovzxwd,
     Count,
 };
 

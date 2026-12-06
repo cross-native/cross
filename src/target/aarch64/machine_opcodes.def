@@ -329,6 +329,12 @@ X(VectorSt1, "aarch64.vector.st1")
 // accumulator plus or minus the product of integer lanes (mla, mls), which
 // copy the accumulator as fmla does.
 X(VectorCmtst, "aarch64.vector.cmtst")
+X(VectorSmull, "aarch64.vector.smull")
+X(VectorUmull, "aarch64.vector.umull")
+X(VectorSmlal, "aarch64.vector.smlal")
+X(VectorUmlal, "aarch64.vector.umlal")
+X(VectorSmlsl, "aarch64.vector.smlsl")
+X(VectorUmlsl, "aarch64.vector.umlsl")
 X(VectorMla, "aarch64.vector.mla")
 X(VectorMls, "aarch64.vector.mls")
 // Floating lanes multiplied by one lane of a register (by element): the

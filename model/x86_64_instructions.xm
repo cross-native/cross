@@ -7720,6 +7720,24 @@ instruction "vpxor.2" {
     writes = ["dst"];
 }
 
+instruction "vpmovsxwd" {
+    architecture = "x86-64";
+    operands = ["dst:ymm", "src:xmm"];
+    encoding = "forms";
+    features = ["avx2"];
+    reads = ["src"];
+    writes = ["dst"];
+}
+
+instruction "vpmovzxwd" {
+    architecture = "x86-64";
+    operands = ["dst:ymm", "src:xmm"];
+    encoding = "forms";
+    features = ["avx2"];
+    reads = ["src"];
+    writes = ["dst"];
+}
+
 instruction "vpmulld" {
     architecture = "x86-64";
     operands = ["dst:xmm", "op1:xmm", "op2:xmm"];

@@ -184,7 +184,8 @@ private:
             "ext", "zip1", "zip2", "trn2", "dup", "movi", "ins", "umov", "not", "cmeq", "cmgt", "cmge", "cmhi", "cmhs", "cmle", "cmlt",
             "sshl", "ushl", "shl", "sshr", "ushr", "addp", "umaxp", "addv", "faddp", "fcmeq", "fcmgt",
             "fcmge", "fcmle", "fcmlt", "uxtl", "sxtl", "xtn", "fcvtl", "fcvtn", "bsl", "bit", "bif",
-            "fmla", "fmls", "ld1", "ld1r", "cmtst", "mla", "mls", "uminv", "umaxv", "sminv", "smaxv",
+            "fmla", "fmls", "ld1", "ld1r", "cmtst", "mla", "mls",
+            "smull", "umull", "smlal", "umlal", "smlsl", "umlsl", "uminv", "umaxv", "sminv", "smaxv",
             "uminp", "sminp", "smaxp", "umin", "umax", "smin", "smax"};
         if (std::find(std::begin(vector_first_def), std::end(vector_first_def), mnemonic) !=
             std::end(vector_first_def)) {
@@ -985,6 +986,19 @@ private:
                   ", #" + std::to_string(immediate_at(instruction, 1)));
             return;
         case Opcode::VectorUxtl: resize("uxtl", -3); return;
+        case Opcode::VectorSmull: case Opcode::VectorUmull:
+        case Opcode::VectorSmlal: case Opcode::VectorUmlal:
+        case Opcode::VectorSmlsl: case Opcode::VectorUmlsl: {
+            const bool product = opcode == Opcode::VectorSmull || opcode == Opcode::VectorUmull;
+            const unsigned first = product ? 0 : 1;
+            const auto arrangement = immediate_at(instruction, first + 2);
+            const auto name = opcode_name(instruction.opcode);
+            line(std::string(name.substr(name.rfind('.') + 1)) + ' ' +
+                 vector(instruction.defs.front(), arrangement) + ", " +
+                 vector(register_at(instruction, first), arrangement - 3) + ", " +
+                 vector(register_at(instruction, first + 1), arrangement - 3));
+            return;
+        }
         case Opcode::VectorSxtl: resize("sxtl", -3); return;
         case Opcode::VectorXtn: resize("xtn", 3); return;
         case Opcode::VectorFcvtl: resize("fcvtl", -3); return;

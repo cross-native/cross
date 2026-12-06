@@ -666,6 +666,10 @@ private:
                 case Opcode::VectorInsertLane:
                 case Opcode::VectorFmla:
                 case Opcode::VectorFmls:
+                case Opcode::VectorSmlal:
+                case Opcode::VectorUmlal:
+                case Opcode::VectorSmlsl:
+                case Opcode::VectorUmlsl:
                 case Opcode::VectorMla:
                 case Opcode::VectorMls:
                 case Opcode::VectorFmlaElement:
@@ -932,6 +936,8 @@ private:
             result.distinct.emplace_back(instruction.defs.front(), instruction.uses[1]);
         } else if (opcode == Opcode::VectorFmla || opcode == Opcode::VectorFmls ||
                    opcode == Opcode::VectorMla || opcode == Opcode::VectorMls ||
+                   opcode == Opcode::VectorSmlal || opcode == Opcode::VectorUmlal ||
+                   opcode == Opcode::VectorSmlsl || opcode == Opcode::VectorUmlsl ||
                    opcode == Opcode::VectorFmlaElement || opcode == Opcode::VectorFmlsElement) {
             result.distinct.emplace_back(instruction.defs.front(), instruction.uses[1]);
             result.distinct.emplace_back(instruction.defs.front(), instruction.uses[2]);

@@ -219,6 +219,15 @@ bool expand_wide_integers(ManagedFunction& function, hir::Module& hir_module,
                                              const CompilerOptions& options,
                                              bool floating, unsigned element_bits);
 
+// Strip-mine independent output lanes around an ordered inner recurrence.
+[[nodiscard]] bool vectorize_output_loops(ManagedFunction& function, hir::Module& module,
+                                          const Subtarget& target, const CompilerOptions& options,
+                                          std::span<const CanonicalLoop> loops, const DominatorTree& dom,
+                                          const UseLists& uses);
+[[nodiscard]] bool packed_output_pressure_fits(const ManagedFunction& function, const hir::Module& module,
+                                               const Subtarget& target, const CompilerOptions& options,
+                                               std::span<const BlockId> blocks, unsigned native_bits);
+
 // Pack contiguous narrow fill/copy and bitwise store streams into general
 // registers, with alignment peeling, overlap guards, and scalar cleanup.
 [[nodiscard]] bool vectorize_memory_loops(

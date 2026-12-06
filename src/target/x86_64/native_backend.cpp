@@ -1310,6 +1310,14 @@ VectorShape vector_shape(const machine::Instruction& value) {
     return {};
 }
 
+bool packed_word_extension(const machine::Instruction& instruction) {
+    if (instruction.opcode != Opcode::Vcast || instruction.operands.size() != 3 ||
+        instruction.uses.front().mode.bits != 128 || instruction.defs.front().mode.bits != 256) return false;
+    const auto* from = std::get_if<machine::ImmediateOperand>(&instruction.operands[1]);
+    const auto* to = std::get_if<machine::ImmediateOperand>(&instruction.operands[2]);
+    return from && to && from->value == 16 && to->value == 32 && from->high == 8 && to->high == 8;
+}
+
 unsigned memory_vector_width(const Subtarget& subtarget, machine::Register value) {
     if (value.mode.bits >= 512 && subtarget.has_feature(Feature::Avx512f)) {
         return 512;
@@ -5011,6 +5019,14 @@ private:
         const auto& metadata = std::get<machine::ImmediateOperand>(value_.operands[1]);
         const auto from_bits = static_cast<unsigned>(metadata.value);
         const bool from_float = (metadata.high & (1ULL << 32U)) != 0;
+        if (options_.optimize_for == OptimizationGoal::Speed && subtarget_.has_feature(Feature::Avx2) &&
+            preferred_vector_width(options_) >= 256 && packed_word_extension(value_)) {
+            const auto words = load_vector(input, 0);
+            const auto destination = resident(output, 256).value_or(xmm(0, 256));
+            form(metadata.is_signed ? Op::SimdVpmovsxwd : Op::SimdVpmovzxwd, {r(words)}, r(destination));
+            store_vector(output, destination);
+            return;
+        }
         if (from_bits == to.element_bits && from_float == to.floating) {
             copy_vector(input, output);
             return;
@@ -10739,6 +10755,9 @@ private:
                                             machine::IntegerMode mode) {
                 append_fixed_clobber(instruction, name, mode);
             };
+            if (options_.optimize_for == OptimizationGoal::Speed && subtarget_.has_feature(Feature::Avx2) &&
+                preferred_vector_width(options_) >= 256 && packed_word_extension(instruction))
+                append_clobber("xmm0", machine::i128);
             const auto source_bits = reg(value.operands.front()).mode.bits;
             const auto target_bits = reg(value.id).mode.bits;
             const bool converts_floating =
@@ -18733,6 +18752,9 @@ private:
                         shapes.size() >= 2 &&
                         shapes[0]->value == shapes[1]->value &&
                         shapes[0]->high == shapes[1]->high;
+                    if (options_.optimize_for == OptimizationGoal::Speed && subtarget_.has_feature(Feature::Avx2) &&
+                        preferred_vector_width(options_) >= 256 && packed_word_extension(instruction))
+                        vector_register_safe = true;
                 }
                 const bool has_zmm_value = any_operand([](machine::Register reg) { return reg.mode.bits == 512; });
                 // AVX-512F has no byte/word packed arithmetic or broadcasts.

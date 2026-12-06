@@ -1463,6 +1463,30 @@ private:
     // an increment that csinc selects, and the zero extension of a
     // comparison whose negation csetm sets. Users claim operands from the
     // end of a block, so an operation that a user absorbs absorbs nothing.
+    struct WideningProduct {
+        mir::ValueId left, right;
+        bool sign;
+    };
+
+    std::optional<WideningProduct> widening_product(const mir::ManagedValue& item) const {
+        if (options_.optimize_for != OptimizationGoal::Speed || !options_.machine_combine ||
+            item.kind != mir::ValueKind::Binary || item.binary != mir::BinaryOperation::Multiply)
+            return {};
+        const auto shape = vector_shape(item.type);
+        if (!shape || shape->floating || shape->bits != 128) return {};
+        const auto& left = value(item.operands[0]);
+        const auto& right = value(item.operands[1]);
+        if (left.kind != mir::ValueKind::Cast || right.kind != mir::ValueKind::Cast ||
+            left.cast != right.cast || (left.cast != mir::CastOperation::SignExtend &&
+            left.cast != mir::CastOperation::ZeroExtend)) return {};
+        for (const auto operand : {left.operands[0], right.operands[0]}) {
+            const auto narrow = shape_of(operand);
+            if (!narrow || narrow->floating || narrow->bits != 64 ||
+                narrow->lanes != shape->lanes || !held(operand)) return {};
+        }
+        return WideningProduct{left.operands[0], right.operands[0], left.cast == mir::CastOperation::SignExtend};
+    }
+
     void find_folds() {
         folded_.clear();
         halfword_reversals_.clear();
@@ -1487,8 +1511,12 @@ private:
                 calls_[block.terminator.value->value] = calls;
             }
             for (auto at = block.values.rbegin(); at != block.values.rend(); ++at) {
-                if (folded_.contains(at->value)) continue;
                 const auto& item = value(*at);
+                if (widening_product(item)) {
+                    for (const auto operand : item.operands)
+                        if (foldable(operand, item)) folded_.insert(operand.value);
+                }
+                if (folded_.contains(at->value)) continue;
                 if (fold_halfword_reverse(item) || fold_fields(item) || fold_shifted_difference(item)) continue;
                 if (const auto operand = folded_operand(item)) folded_.insert(operand->value);
                 // A comparison that cset sets as its zero extension, or that
@@ -1947,14 +1975,15 @@ private:
             // folds nothing.
             const auto shape = vector_shape(item.type);
             if (!shape || item.kind != mir::ValueKind::Binary ||
-                (shape->floating ? !floating_contraction(options_) : shape->element_bits > 32) ||
+                (shape->floating && !floating_contraction(options_)) ||
                 (item.binary != BinaryOperation::Add && item.binary != BinaryOperation::Subtract) ||
                 kept_lanes(item)) {
                 return std::nullopt;
             }
             for (const auto side : {item.operands[1], item.operands[0]}) {
                 if (side == item.operands[0] && item.binary == BinaryOperation::Subtract) break;
-                if (binary_is(side, BinaryOperation::Multiply) && foldable(side, item)) return side;
+                if (binary_is(side, BinaryOperation::Multiply) && foldable(side, item) &&
+                    (shape->floating || shape->element_bits <= 32 || widening_product(value(side)))) return side;
             }
             return std::nullopt;
         }
@@ -5356,10 +5385,22 @@ private:
             default: unsupported(item.location, "this floating vector operation"); return;
             }
         }
+        if (const auto wide = widening_product(item)) {
+            define(wide->sign ? Opcode::VectorSmull : Opcode::VectorUmull, to,
+                   {reg(wide->left), reg(wide->right)}, {arrangement});
+            return;
+        }
         for (const auto side : {right, left}) {
             if (!folded_.contains(side.value)) continue;
             const auto& product = value(side);
             const auto other = side == right ? left : right;
+            if (const auto wide = widening_product(product)) {
+                const auto opcode = item.binary == BinaryOperation::Add
+                    ? (wide->sign ? Opcode::VectorSmlal : Opcode::VectorUmlal)
+                    : (wide->sign ? Opcode::VectorSmlsl : Opcode::VectorUmlsl);
+                define(opcode, to, {reg(other), reg(wide->left), reg(wide->right)}, {arrangement});
+                return;
+            }
             define(item.binary == BinaryOperation::Add ? Opcode::VectorMla : Opcode::VectorMls, to,
                    {reg(other), reg(product.operands[0]), reg(product.operands[1])}, {arrangement});
             return;

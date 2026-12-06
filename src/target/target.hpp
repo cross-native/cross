@@ -840,6 +840,9 @@ enum class CostedVectorOperation {
     Compare,
     Select,
     ExtractOrdered,
+    SignExtendHalfWidth,
+    ZeroExtendHalfWidth,
+    WideningMultiply,
     FloatToSignedInteger,
     FloatToUnsignedInteger,
 };

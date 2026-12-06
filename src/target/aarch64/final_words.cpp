@@ -586,6 +586,10 @@ private:
         case Opcode::VectorInsertLane:
         case Opcode::VectorFmla:
         case Opcode::VectorFmls:
+        case Opcode::VectorSmlal:
+        case Opcode::VectorUmlal:
+        case Opcode::VectorSmlsl:
+        case Opcode::VectorUmlsl:
         case Opcode::VectorMla:
         case Opcode::VectorMls:
         case Opcode::VectorFmlaElement:

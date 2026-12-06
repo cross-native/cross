@@ -1,0 +1,194 @@
+// Copyright (C) 2026 Cross contributors
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+static f32 columns[17 * 40];
+static f32 scales[17];
+static f32 results[40];
+static i16 signal[56];
+static i16 weights[16];
+static i32 filtered[40];
+static volatile u32 lengths[6] = {0, 1, 4, 8, 37, 39};
+union float_image { f32 value; u32 bits; };
+
+[[noinline]] global void ordered_columns(in u32 n) {
+    if (n > 40u32) return;
+    for (u32 i = 0; i < n; ++i) {
+        f32 sum = -0.0f32;
+        for (u32 j = 0; j < 17u32; ++j)
+            sum += scales[j] * columns[j * 40u32 + i];
+        results[i] = sum;
+    }
+}
+
+[[noinline]] global void signed_windows() {
+    for (u32 i = 0; i < 39u32; ++i) {
+        i32 sum = 0;
+        for (u32 j = 0; j < 16u32; ++j)
+            sum += (i32)signal[i + j] * (i32)weights[j];
+        filtered[i] = sum / 32768;
+    }
+}
+
+[[noinline]] global void small_windows() {
+    for (u32 i = 0; i < 39u32; ++i) {
+        i32 sum = 0;
+        for (u32 j = 0; j < 3u32; ++j)
+            sum += (i32)signal[i + j] * (i32)weights[j];
+        filtered[i] = sum / 8;
+    }
+}
+
+[[noinline]] global void subtract_windows() {
+    for (u32 i = 0; i < 39u32; ++i) {
+        i32 sum = 123;
+        for (u32 j = 0; j < 3u32; ++j) sum -= (i32)signal[i + j] * (i32)weights[j];
+        filtered[i] = sum;
+    }
+}
+
+static i32 words[56];
+[[noinline]] global void word_windows() {
+    for (u32 i = 0; i < 39u32; ++i) {
+        i32 sum = 0;
+        for (u32 j = 0; j < 3u32; ++j) sum += words[i + j] * words[j];
+        filtered[i] = sum / 8;
+    }
+}
+
+static i64 wide_sums[40];
+[[noinline]] global void wide_windows() {
+    for (u32 i = 0; i < 39u32; ++i) {
+        i64 sum = 17i64;
+        for (u32 j = 0; j < 3u32; ++j) sum += (i64)words[i + j] * (i64)words[j];
+        wide_sums[i] = sum;
+    }
+}
+
+static u16 magnitudes[56];
+static u32 totals[40];
+[[noinline]] global void unsigned_windows() {
+    for (u32 i = 0; i < 39u32; ++i) {
+        u32 sum = 0;
+        for (u32 j = 0; j < 3u32; ++j)
+            sum += (u32)magnitudes[i + j] * (u32)magnitudes[j];
+        totals[i] = sum;
+    }
+}
+
+[[noinline]] global void overlapping(in i32 *destination, in const i32 *input) {
+    for (u32 i = 0; i < 27u32; ++i) {
+        i32 sum = 0;
+        for (u32 j = 0; j < 3u32; ++j) sum += input[i + j];
+        destination[i] = sum;
+    }
+}
+
+// Each volatile read precedes the nest and stays live to the final sum.
+static volatile f32 registers[40];
+#define HELD(OP) OP(0) OP(1) OP(2) OP(3) OP(4) OP(5) OP(6) OP(7) OP(8) OP(9) \
+    OP(10) OP(11) OP(12) OP(13) OP(14) OP(15) OP(16) OP(17) OP(18) OP(19) \
+    OP(20) OP(21) OP(22) OP(23) OP(24) OP(25) OP(26) OP(27) OP(28) OP(29) \
+    OP(30) OP(31) OP(32) OP(33) OP(34) OP(35) OP(36) OP(37) OP(38) OP(39)
+#define SAVE(N) f32 held##N = registers[N];
+#define SUM(N) + held##N
+[[noinline]] global f32 crowded_columns() {
+    HELD(SAVE)
+    for (u32 i = 0; i < 40u32; ++i) {
+        f32 sum = -0.0f32;
+        for (u32 j = 0; j < 17u32; ++j)
+            sum += scales[j] * columns[j * 40u32 + i];
+        results[i] = sum;
+    }
+    return 0.0f32 HELD(SUM);
+}
+
+global i32 test_main() {
+    for (u32 j = 0; j < 17u32; ++j) {
+        scales[j] = j % 2u32 == 0u32 ? -1.0f32 : 1.0f32;
+        for (u32 i = 0; i < 40u32; ++i) {
+            columns[j * 40u32 + i] = j % 3u32 == 0u32 ? 16777216.0f32 :
+                j % 3u32 == 1u32 ? (f32)(i % 5u32) : -16777216.0f32;
+        }
+    }
+    const volatile f32 *a = scales;
+    const volatile f32 *b = columns;
+    for (u32 c = 0; c < 6u32; ++c) {
+        u32 n = lengths[c];
+        for (u32 i = 0; i < 40u32; ++i) results[i] = -99.0f32;
+        ordered_columns(n);
+        for (u32 i = 0; i < 40u32; ++i) {
+            f32 sum = -0.0f32;
+            for (u32 j = 0; j < 17u32; ++j) sum += a[j] * b[j * 40u32 + i];
+            union float_image expected, actual;
+            expected.value = i < n ? sum : -99.0f32;
+            actual.value = results[i];
+            if (actual.bits != expected.bits) return 1;
+        }
+    }
+    // Separately rounded, (1+2^-23)*(1-2^-23) rounds to 1. Fusing
+    // the addition to -1 instead leaves a nonzero result.
+    union float_image above, below;
+    above.bits = 0x3f800001u32;
+    below.bits = 0x3f7ffffeu32;
+    for (u32 j = 0; j < 17u32; ++j) {
+        scales[j] = j == 0u32 ? -1.0f32 : j == 1u32 ? above.value : 0.0f32;
+        for (u32 i = 0; i < 40u32; ++i) columns[j * 40u32 + i] = j == 1u32 ? below.value : 1.0f32;
+    }
+    ordered_columns(37u32);
+    for (u32 i = 0; i < 37u32; ++i) {
+        union float_image actual;
+        actual.value = results[i];
+        if (actual.bits != 0u32) return 10;
+    }
+    for (u32 i = 0; i < 40u32; ++i) registers[i] = (f32)i;
+    if (crowded_columns() != 780.0f32) return 5;
+    for (u32 i = 0; i < 56u32; ++i) signal[i] = (i16)(i * 41u32 + 29619u32);
+    for (u32 i = 0; i < 16u32; ++i) weights[i] = i % 3u32 == 0u32 ? -30001 : 30003;
+    const volatile i16 *s = signal;
+    const volatile i16 *w = weights;
+    filtered[39] = -57;
+    for (u32 mode = 0; mode < 2u32; ++mode) {
+        if (mode == 0u32) signed_windows(); else small_windows();
+        for (u32 i = 0; i < 39u32; ++i) {
+            u32 sum = 0;
+            for (u32 j = 0; j < (mode == 0u32 ? 16u32 : 3u32); ++j)
+                sum += (u32)((i32)s[i + j] * (i32)w[j]);
+            if (filtered[i] != (i32)sum / (mode == 0u32 ? 32768 : 8)) return 2;
+        }
+    }
+    if (filtered[39] != -57) return 3;
+    subtract_windows();
+    for (u32 i = 0; i < 39u32; ++i) {
+        u32 expected = 123u32;
+        for (u32 j = 0; j < 3u32; ++j) expected -= (u32)((i32)s[i + j] * (i32)w[j]);
+        if (filtered[i] != (i32)expected) return 8;
+    }
+    for (u32 i = 0; i < 56u32; ++i) magnitudes[i] = (u16)(i * 1193u32 + 43001u32);
+    for (u32 i = 0; i < 56u32; ++i) words[i] = (i32)(i * 119039u32 - 32017u32);
+    word_windows();
+    const volatile i32 *word = words;
+    for (u32 i = 0; i < 39u32; ++i) {
+        u32 expected = 0;
+        for (u32 j = 0; j < 3u32; ++j) expected += (u32)word[i + j] * (u32)word[j];
+        if (filtered[i] != (i32)expected / 8) return 7;
+    }
+    wide_windows();
+    for (u32 i = 0; i < 39u32; ++i) {
+        i64 expected = 17i64;
+        for (u32 j = 0; j < 3u32; ++j) expected += (i64)word[i + j] * (i64)word[j];
+        if (wide_sums[i] != expected) return 11;
+    }
+    unsigned_windows();
+    const volatile u16 *m = magnitudes;
+    for (u32 i = 0; i < 39u32; ++i) {
+        u32 expected = 0;
+        for (u32 j = 0; j < 3u32; ++j) expected += (u32)m[i + j] * (u32)m[j];
+        if (totals[i] != expected) return 6;
+    }
+    i32 reference[32];
+    for (i32 i = 0; i < 32; ++i) { reference[i] = i - 4; filtered[i] = i - 4; }
+    overlapping(&filtered[1], filtered);
+    for (i32 i = 0; i < 27; ++i) reference[i + 1] = reference[i] + reference[i + 1] + reference[i + 2];
+    for (i32 i = 0; i < 32; ++i) if (filtered[i] != reference[i]) return 4;
+    return 0;
+}

@@ -24131,7 +24131,8 @@ bool loop_pressure_fits(const ManagedFunction& function,
                         const CompilerOptions& options,
                         std::span<const BlockId> blocks,
                         unsigned extra_integer, bool entries_only,
-                        std::optional<unsigned> integer_bits = std::nullopt);
+                        std::optional<unsigned> integer_bits = std::nullopt,
+                        unsigned packed_piece_bits = 0);
 
 bool reduce_affine_address_inductions(
     ManagedFunction& function, const hir::Module& hir_module,
@@ -27179,10 +27180,13 @@ bool loop_pressure_fits(const ManagedFunction& function,
                         const CompilerOptions& options,
                         std::span<const BlockId> blocks,
                         unsigned extra_integer, bool entries_only,
-                        std::optional<unsigned> integer_bits) {
-    const RegisterBudget budget(function, module, subtarget, options, 0, integer_bits);
-    if (!budget.modeled()) return true;
+                        std::optional<unsigned> integer_bits,
+                        unsigned packed_piece_bits) {
+    const RegisterBudget budget(function, module, subtarget, options, packed_piece_bits,
+                                integer_bits);
+    if (!budget.modeled() && !packed_piece_bits) return true;
     auto capacity = budget.capacity();
+    if (!budget.modeled()) capacity[1] = budget.volatile_vector_capacity();
     // Toward CISC, spills fold into memory operands and cost less than
     // the loop overhead unrolling removes; tolerate up to twice the colors.
     for (auto& colors : capacity) {
@@ -27190,8 +27194,15 @@ bool loop_pressure_fits(const ManagedFunction& function,
     }
     // Integer literals fold into instructions or are rematerialized.
     const auto weight = [&](ValueId id) {
-        return function.values[id.value].kind == ValueKind::ConstantInteger
-            ? std::array<unsigned, 2>{} : budget.weight(id);
+        const auto& value = function.values[id.value];
+        if (value.kind == ValueKind::ConstantInteger) return std::array<unsigned, 2>{};
+        if (packed_piece_bits && !budget.modeled() && floating_type(module, value.type))
+            return std::array<unsigned, 2>{0, 1};
+        if (packed_piece_bits && vector_type(module, value.type)) {
+            const auto bits = type_bits(module, value.type);
+            return std::array<unsigned, 2>{0, (bits + packed_piece_bits - 1) / packed_piece_bits};
+        }
+        return budget.weight(id);
     };
     using LiveSet = std::unordered_set<std::uint32_t>;
     const auto liveness = block_liveness(function);
@@ -30513,6 +30524,13 @@ std::optional<VectorLoopPattern> find_vector_loop(
 }
 
 } // namespace
+
+bool packed_output_pressure_fits(const ManagedFunction& function, const hir::Module& module,
+                                 const Subtarget& target, const CompilerOptions& options,
+                                 std::span<const BlockId> blocks, unsigned native_bits) {
+    return loop_pressure_fits(function, module, target, options, blocks, 0, false,
+                              std::nullopt, native_bits);
+}
 
 unsigned preferred_vector_bits(const Subtarget& subtarget,
                                const CompilerOptions& options,
@@ -36596,8 +36614,17 @@ void optimize_after_inlining(ManagedModule& module, hir::Module& hir_context,
         pipeline.add_serial(
             PassId::MemoryVectorization,
             [&](ManagedFunction& function, FunctionAnalysisManager& analyses) {
+                bool outputs = false;
+                if (!subtarget.target().native_vector_widths.empty() &&
+                    options.optimize_for == OptimizationGoal::Speed) {
+                    while (vectorize_output_loops(function, hir_context, subtarget, options,
+                               analyses.loops().canonical_loops(), analyses.dominators(), analyses.uses())) {
+                        analyses.invalidate(PreservedAnalyses::none());
+                        outputs = true;
+                    }
+                }
                 return vectorize_memory_loops(function, hir_context, subtarget,
-                                               options, analyses.loops().canonical_loops())
+                                               options, analyses.loops().canonical_loops()) || outputs
                     ? PassResult::changed_cfg() : PassResult::unchanged();
             });
         pipeline.add_serial(

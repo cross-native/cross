@@ -248,6 +248,7 @@ add_library(cross_middle
     src/middle/mir_debug.cpp
     src/middle/mir_memory.cpp
     src/middle/mir_memory_vectorize.cpp
+    src/middle/mir_output_vectorize.cpp
     src/middle/mir_pass.cpp
     src/middle/mir_fit_cache.cpp
     src/middle/mir_profile.cpp
@@ -8190,6 +8191,23 @@ if(BUILD_TESTING)
             set_tests_properties(cross_x86_64_vector_loop_entry_${entry_level} PROPERTIES
                 LABELS "check.runtime;arch.x86_64;backend.native;middle;feature.vector;feature.optimization;opt.${entry_level}")
         endif()
+    endforeach()
+    foreach(output_arch aarch64 x86-64 x86-64-v3)
+        if(output_arch STREQUAL "aarch64")
+            set(output_label arch.aarch64)
+        elseif(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
+            set(output_label arch.x86_64)
+        else()
+            continue()
+        endif()
+        add_test(NAME cross_vector_outputs_${output_arch}
+            COMMAND "${CMAKE_COMMAND}" -DCC=$<TARGET_FILE:cross_cc> -DAS=$<TARGET_FILE:cross_as>
+                -DLD=$<TARGET_FILE:cross_ld> -DHOST_CXX=${CMAKE_CXX_COMPILER}
+                -DSOURCE=${CMAKE_SOURCE_DIR}/test/middle/vector_outputs.x -DARCH=${output_arch}
+                -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/vector-outputs-${output_arch}
+                -P "${CMAKE_SOURCE_DIR}/test/middle/vector_outputs.cmake")
+        set_tests_properties(cross_vector_outputs_${output_arch} PROPERTIES
+            LABELS "check.runtime;${output_label};backend.native;middle;feature.codegen;feature.vector;feature.optimization")
     endforeach()
     foreach(select_level O2 O3)
         add_test(NAME cross_aarch64_vector_loop_selects_${select_level}

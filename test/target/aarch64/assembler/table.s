@@ -1818,6 +1818,24 @@
 	sqdmlsl v27.2d, v18.2s, v31.s[0] // sqdmlsl/v2d-element
 	sqdmlsl2 v27.2d, v18.4s, v31.s[0] // sqdmlsl2/v2d-element
 	sqdmlsl d27, s18, v31.s[0] // sqdmlsl/d-element
+	smull v27.8h, v18.8b, v31.8b // smull/v8h-v8b
+	smull v27.4s, v18.4h, v31.4h // smull/v4s-v4h
+	smull v27.2d, v18.2s, v31.2s // smull/v2d-v2s
+	umull v27.8h, v18.8b, v31.8b // umull/v8h-v8b
+	umull v27.4s, v18.4h, v31.4h // umull/v4s-v4h
+	umull v27.2d, v18.2s, v31.2s // umull/v2d-v2s
+	smlal v27.8h, v18.8b, v31.8b // smlal/v8h-v8b
+	smlal v27.4s, v18.4h, v31.4h // smlal/v4s-v4h
+	smlal v27.2d, v18.2s, v31.2s // smlal/v2d-v2s
+	umlal v27.8h, v18.8b, v31.8b // umlal/v8h-v8b
+	umlal v27.4s, v18.4h, v31.4h // umlal/v4s-v4h
+	umlal v27.2d, v18.2s, v31.2s // umlal/v2d-v2s
+	smlsl v27.8h, v18.8b, v31.8b // smlsl/v8h-v8b
+	smlsl v27.4s, v18.4h, v31.4h // smlsl/v4s-v4h
+	smlsl v27.2d, v18.2s, v31.2s // smlsl/v2d-v2s
+	umlsl v27.8h, v18.8b, v31.8b // umlsl/v8h-v8b
+	umlsl v27.4s, v18.4h, v31.4h // umlsl/v4s-v4h
+	umlsl v27.2d, v18.2s, v31.2s // umlsl/v2d-v2s
 	smull v27.4s, v18.4h, v15.h[0] // smull/v4s-element
 	smull2 v27.4s, v18.8h, v15.h[0] // smull2/v4s-element
 	smull v27.2d, v18.2s, v31.s[0] // smull/v2d-element

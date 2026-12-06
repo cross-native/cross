@@ -92,6 +92,11 @@ inline std::vector<InstructionCostId> vector_operation_instructions(
     const Subtarget& subtarget, const VectorOperationCostQuery& query) {
     using I = Instruction;
     using O = CostedVectorOperation;
+    if (query.operation == O::SignExtendHalfWidth || query.operation == O::ZeroExtendHalfWidth) {
+        if (query.floating || query.element_bits != 32 || query.vector_bits != 256 ||
+            !subtarget.has_feature(Feature::Avx2)) return {};
+        return {query.operation == O::SignExtendHalfWidth ? I::Vpmovsxwd : I::Vpmovzxwd};
+    }
     if (query.operation == O::ExtractOrdered) {
         const auto lanes = query.vector_bits / query.element_bits;
         const auto lanes_per_chunk = 128U / query.element_bits;

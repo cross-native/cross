@@ -943,6 +943,30 @@ X(VectorCmtst, "cmtst",
   "rd:v2s, rn:v2s, rm:v2s | reads=rn,rm writes=rd",
   "rd:v4s, rn:v4s, rm:v4s | reads=rn,rm writes=rd",
   "rd:v2d, rn:v2d, rm:v2d | reads=rn,rm writes=rd")
+X(VectorSmull, "smull",
+  "rd:v8h, rn:v8b, rm:v8b | reads=rn,rm writes=rd",
+  "rd:v4s, rn:v4h, rm:v4h | reads=rn,rm writes=rd",
+  "rd:v2d, rn:v2s, rm:v2s | reads=rn,rm writes=rd")
+X(VectorUmull, "umull",
+  "rd:v8h, rn:v8b, rm:v8b | reads=rn,rm writes=rd",
+  "rd:v4s, rn:v4h, rm:v4h | reads=rn,rm writes=rd",
+  "rd:v2d, rn:v2s, rm:v2s | reads=rn,rm writes=rd")
+X(VectorSmlal, "smlal",
+  "rd:v8h, rn:v8b, rm:v8b | reads=rd,rn,rm writes=rd",
+  "rd:v4s, rn:v4h, rm:v4h | reads=rd,rn,rm writes=rd",
+  "rd:v2d, rn:v2s, rm:v2s | reads=rd,rn,rm writes=rd")
+X(VectorUmlal, "umlal",
+  "rd:v8h, rn:v8b, rm:v8b | reads=rd,rn,rm writes=rd",
+  "rd:v4s, rn:v4h, rm:v4h | reads=rd,rn,rm writes=rd",
+  "rd:v2d, rn:v2s, rm:v2s | reads=rd,rn,rm writes=rd")
+X(VectorSmlsl, "smlsl",
+  "rd:v8h, rn:v8b, rm:v8b | reads=rd,rn,rm writes=rd",
+  "rd:v4s, rn:v4h, rm:v4h | reads=rd,rn,rm writes=rd",
+  "rd:v2d, rn:v2s, rm:v2s | reads=rd,rn,rm writes=rd")
+X(VectorUmlsl, "umlsl",
+  "rd:v8h, rn:v8b, rm:v8b | reads=rd,rn,rm writes=rd",
+  "rd:v4s, rn:v4h, rm:v4h | reads=rd,rn,rm writes=rd",
+  "rd:v2d, rn:v2s, rm:v2s | reads=rd,rn,rm writes=rd")
 X(VectorMla, "mla",
   "rd:v8b, rn:v8b, rm:v8b | reads=rd,rn,rm writes=rd",
   "rd:v16b, rn:v16b, rm:v16b | reads=rd,rn,rm writes=rd",

@@ -157,6 +157,14 @@ inline std::vector<InstructionCostId> vector_operation_instructions(
         !lanes || (query.floating && query.element_bits < 32)) {
         return {};
     }
+    if (query.operation == O::WideningMultiply) {
+        if (query.vector_bits != 128 || query.floating || query.element_bits < 16) return {};
+        return {I::VectorSmull};
+    }
+    if (query.operation == O::SignExtendHalfWidth || query.operation == O::ZeroExtendHalfWidth) {
+        if (query.vector_bits != 128 || query.floating || query.element_bits < 16) return {};
+        return {query.operation == O::SignExtendHalfWidth ? I::VectorSxtl : I::VectorUxtl};
+    }
     if (query.operation == O::ExtractOrdered) {
         // Lane zero is already a scalar register view.
         return std::vector<InstructionCostId>(
