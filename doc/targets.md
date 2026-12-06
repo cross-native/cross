@@ -1454,8 +1454,9 @@ operand, such as a mask tested with `tst`, can lead the chain. With
 inputs. A branch comparing two registers can use `subs` when its successor
 needs their difference and the other edge can discard it. After allocation,
 `-fcprop-registers` can omit a copy between 64-bit registers known equal
-on a branch edge. A word arithmetic or bitwise instruction that overwrites
-a copy can read the original register directly. Before register
+on a branch edge. A word arithmetic or bitwise instruction can read the
+original register directly when it overwrites the copy or is its last
+reader. Before register
 allocation, `-fcprop-registers` propagates copies and joins whose incoming
 values all name the same virtual register. `-fmachine-cse` and
 `-fmachine-load-cse` merge equal operations and loads of a block, such as

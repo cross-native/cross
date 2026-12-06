@@ -2604,19 +2604,38 @@ void elide_redundant_copies(machine::Function& function) {
     }
 }
 
-// A word ALU operation that overwrites a preceding copy can read its source
-// directly. Both operands are encoded as W registers even for an X source.
+// A word ALU operation can read the source of a preceding copy directly
+// when it overwrites the copy or the copied value dies here.
 static void bypass_word_copies(machine::Function& fn, const Units& units) {
+    std::optional<native::MachineLiveness> live;
     for (auto& block : fn.blocks) {
         auto& code = block.instructions;
         for (std::size_t at = 1; at < code.size(); ++at) {
             const auto& copy = code[at - 1];
             auto& op = code[at];
             if (!plain_copy(copy) || !reads_word_operands(op) || op.patch || copy.patch || copy.frame_effect ||
-                !copy.clobbers.empty() || copy.defs[0].mode.bits > 32) continue;
+                !copy.clobbers.empty()) continue;
             const auto dest = units(copy.defs[0]), source = units(copy.uses[0]);
             if (!dest || !source || *dest >= stack_pointer || *source >= stack_pointer ||
-                dest == source || units(op.defs[0]) != dest) continue;
+                dest == source) continue;
+            if (units(op.defs[0]) != dest) {
+                const auto reads_dest = [&](const Register& reg) { return units(reg) == dest; };
+                if (!std::ranges::any_of(op.uses, reads_dest)) continue;
+                const auto end = code.end();
+                const auto next = std::find_if(code.begin() + static_cast<std::ptrdiff_t>(at + 1),
+                    end, [&](const Instruction& later) {
+                        return std::ranges::any_of(later.uses, reads_dest) ||
+                               std::ranges::any_of(later.defs, reads_dest) ||
+                               std::ranges::any_of(later.clobbers, reads_dest);
+                    });
+                if (next != end) {
+                    if (std::ranges::any_of(next->uses, reads_dest)) continue;
+                } else {
+                    if (!live) live = native::unit_liveness(fn, zero_register + 1,
+                        [](const Instruction&) { return false; }, true);
+                    if (live->blocks[live->index(block.id)].out.contains(*dest)) continue;
+                }
+            }
             for (auto& use : op.uses)
                 if (units(use) == dest) use = copy.uses[0];
             for (auto& operand : op.operands)

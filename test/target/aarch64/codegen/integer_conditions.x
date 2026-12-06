@@ -19,6 +19,23 @@
     return x + (u64)(hash & 3u32);
 }
 
+[[abi("aapcs64"), noinline, runtime_only]]
+global u32 combine_words(in u32 a, in u32 b) {
+    return (a << 5u32) ^ b;
+}
+
+[[abi("aapcs64"), noinline, runtime_only]]
+global u32 mask_at_call(in u64 x, in u32 salt) {
+    u32 result = combine_words((u32)x & 15u32, salt);
+    return (u32)(x >> 32) + result;
+}
+
+[[abi("aapcs64"), noinline, runtime_only]]
+global u32 live_after_mask(in u64 x, in u32 salt) {
+    u32 result = combine_words((u32)x & 15u32, salt);
+    return (u32)x + result;
+}
+
 [[noinline, runtime_only]] global u32 adjust(in u8 *p, in u32 c, in u32 limit) {
     u8 prior = *p;
     u32 n = c < limit ? 4u32 : (u32)prior;
@@ -94,5 +111,7 @@ global u32 test_main() {
     cells[0] = 0u32;
     cells[1] = 40u32;
     if (count_changes(cells, 3u32) != 0u32 || cells[1] != 10u32) return 20u32;
+    if (mask_at_call(0xdeadbeef800000a3u64, 21u32) != 0xdeadbf64u32) return 21u32;
+    if (live_after_mask(0xdeadbeef800000a3u64, 21u32) != 0x80000118u32) return 22u32;
     return 0u32;
 }
