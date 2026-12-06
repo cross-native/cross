@@ -21630,14 +21630,40 @@ bool move_loop_invariants(ManagedFunction& function,
     std::unordered_set<std::uint32_t> stale_liveness;
     std::optional<RegisterBudget> budget;
     std::optional<std::vector<std::uint64_t>> frequencies;
+    std::optional<std::vector<sample::BlockCount>> speculation_counts;
     // A guard costs a test where its loop is entered.
     const bool guards = options.optimize_for == OptimizationGoal::Speed;
     bool cfg_changed = false;
     for (auto& loop : loops) {
         if (!dominators) dominators.emplace(function);
         if (!analysis) analysis.emplace(function, hir_module, target, group_effects);
-        const auto loads = invariant_loop_loads(function, hir_module, target, options,
-                                                loop, *dominators, *analysis, definition_block);
+        auto loads = invariant_loop_loads(function, hir_module, target, options,
+                                          loop, *dominators, *analysis, definition_block);
+        // A newly speculatable read still costs a load on every entry. A
+        // measured cold read should keep its old placement if it cannot
+        // save more reads than that entry load costs.
+        if (module.sample_profile && options.optimize_for == OptimizationGoal::Speed) {
+            for (auto next = loads.begin(); next != loads.end();) {
+                const auto found = next++;
+                if (found->second != LoadPlacement::Preheader) continue;
+                const auto id = ValueId{found->first};
+                const auto access = analysis->access(function.values[id.value]);
+                if (!access || !faultless_indexed_load(function, hir_module, target, *access)) continue;
+                if (!speculation_counts)
+                    speculation_counts = sample_block_counts(module, function, hir_module);
+                if (speculation_counts->empty()) break;
+                const auto block = *definition_block[id.value];
+                const auto& counts = *speculation_counts;
+                if (counts[block.value].executions > counts[loop.preheader.value].executions) continue;
+                const auto& values = function.blocks[block.value].values;
+                const auto position = std::ranges::find(values, id) - values.begin();
+                const auto placement = loop_load_placement(
+                    function, hir_module, target, environment, loop, *dominators, *analysis,
+                    block, static_cast<std::size_t>(position), *access);
+                if (placement) found->second = *placement;
+                else loads.erase(found);
+            }
+        }
         const auto& terminator = function.blocks[loop.header.value].terminator;
         const bool tested = terminator.kind == TerminatorKind::ConditionalBranch &&
             terminator.value && terminator.successors.size() == 2 &&
@@ -21953,6 +21979,7 @@ bool move_loop_invariants(ManagedFunction& function,
         uses.reset();
         liveness.reset();
         frequencies.reset();
+        speculation_counts.reset();
     }
     return cfg_changed;
 }
