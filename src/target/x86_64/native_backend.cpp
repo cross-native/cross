@@ -20509,6 +20509,16 @@ private:
                         };
                         if (std::ranges::any_of(range.destructive, uses_old) ||
                             std::ranges::any_of(range.affinities, uses_old)) continue;
+                        // A spilled operand can reserve a scratch across this
+                        // range. Changing its conflict would rerun coloring
+                        // and can introduce cycles on other PHI edges.
+                        if (std::ranges::any_of(problem.home_effects, [&](const auto& effect) {
+                            return effect.affected.contains(source) &&
+                                (effect.units.contains(old->value) || effect.units.contains(color->value)) &&
+                                (effect.triggers.empty() || std::ranges::any_of(effect.triggers, [&](auto value) {
+                                    return !current_.virtual_register_assignments[value.value];
+                                }));
+                        })) continue;
                     }
                     if (std::ranges::none_of(range.neighbors,
                         [&](std::uint32_t other) {
