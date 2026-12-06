@@ -5,6 +5,7 @@
 #include "target/subtarget.hpp"
 
 #include <algorithm>
+#include <array>
 #include <bit>
 #include <unordered_map>
 #include <unordered_set>
@@ -137,6 +138,11 @@ struct OutputSubscript {
     std::uint64_t minimum{};
 };
 
+struct UniformRead {
+    ValueId id;
+    unsigned work;
+};
+
 // Compute addresses at lane zero in scalar arithmetic. Crossing an integer
 // wrap within the group would make a single contiguous load incorrect.
 class OutputGroup {
@@ -151,7 +157,7 @@ public:
     const UseLists& uses;
     const DominatorTree& dom;
     const AccessAnalysis& memory;
-    const unsigned lanes, native_bits;
+    const unsigned lanes, native_bits, streams;
     BlockId at;
     EffectId effect;
     std::unordered_map<std::uint32_t, ValueId> scalars, vectors;
@@ -161,7 +167,11 @@ public:
     unsigned copy_index{};
     std::unordered_map<std::uint32_t, ValueId> first_addresses{};
     std::vector<ValueId> guarded_reads{};
-    unsigned uniform_reads{};
+    std::vector<UniformRead> uniform_reads{};
+    unsigned stream{};
+    bool paired_windows{}, shared_uniform{};
+    std::unordered_map<std::uint32_t, ValueId> uniform_vectors{}, full_words{};
+    std::unordered_map<std::uint32_t, std::array<ValueId, 2>> word_products{};
     std::optional<std::uint64_t> safe_outputs{};
 
     unsigned memory_cost(unsigned bytes, unsigned alignment, bool store, bool vector) const {
@@ -248,7 +258,7 @@ public:
             const auto offset = l->maximum + r->maximum;
             if (!offset) return {};
             const auto count = max - offset + 1;
-            if (count < lanes) return {};
+            if (count < lanes * streams) return {};
             safe_outputs = std::min(count, safe_outputs.value_or(count));
             high = max;
         }
@@ -279,16 +289,17 @@ public:
         scalars.emplace(id.value, copy);
         return copy;
     }
-    ValueId splat(ValueId scalar_value) {
+    ValueId splat(ValueId scalar_value, unsigned count) {
         ManagedValue v;
         v.kind = ValueKind::Splat;
         const auto type = b.function.values[scalar_value.value].type;
         const auto element = module.unqualified(type);
-        v.type = module.vector_of(element, lanes);
+        v.type = module.vector_of(element, count);
         if (type != element) scalar_value = b.cast(at, element, CastOperation::Reinterpret, scalar_value);
         v.operands = {scalar_value};
         return b.append(at, std::move(v));
     }
+    ValueId splat(ValueId value) { return splat(value, lanes); }
     // Ignore offsets when comparing storage: successive outputs can use a
     // different subscript even when two scalar accesses share an SSA index.
     ValueId root(ValueId address) const {
@@ -410,43 +421,46 @@ public:
         select.operands = {*safe, limit, nest.outputs.zero};
         return b.append(pre, std::move(select));
     }
-    std::optional<ValueId> read_address(ValueId address, const OutputSubscript& sub, unsigned access_bytes) {
+    std::optional<ValueId> read_address(ValueId address, const OutputSubscript& sub, unsigned access_bytes,
+                                        unsigned first_lane) {
+        std::optional<ValueId> pointer;
+        std::uint64_t offset = sub.stride * first_lane;
         if (copy_index && sub.term_step && first_addresses.contains(address.value)) {
-            const auto first = first_addresses.at(address.value);
-            if (!*sub.term_step) return first;
-            auto v = source.values[address.value];
-            const auto elem = module.type(v.type).pointee;
-            const auto bytes = hir::layout_size(module, *elem, target.target()).value();
-            const auto offset = *sub.term_step * copy_index * bytes;
-            const auto fits = target.target().cost_model.base_displacement;
-            if (!options.combine_addresses || !fits || offset > INT64_MAX ||
-                !fits(access_bytes, static_cast<std::int64_t>(offset))) ++address_cost;
-            const auto delta = b.constant(at, *module.builtin(BuiltinType::Uptr), *sub.term_step * copy_index);
-            v.operands = {first, delta};
-            return b.append(at, std::move(v));
+            pointer = first_addresses.at(address.value);
+            offset += *sub.term_step * copy_index;
+        } else {
+            pointer = scalar(address);
+            if (!copy_index && pointer) first_addresses.emplace(address.value, *pointer);
         }
-        const auto pointer = scalar(address);
-        if (!copy_index && pointer) first_addresses.emplace(address.value, *pointer);
-        return pointer;
+        if (!pointer || !offset) return pointer;
+        auto v = source.values[address.value];
+        const auto elem = *module.type(v.type).pointee;
+        const auto bytes = hir::layout_size(module, elem, target.target()).value();
+        const auto fits = target.target().cost_model.base_displacement;
+        if (!options.combine_addresses || !fits || offset > INT64_MAX / bytes ||
+            !fits(access_bytes, static_cast<std::int64_t>(offset * bytes))) ++address_cost;
+        const auto delta = b.constant(at, *module.builtin(BuiltinType::Uptr), offset);
+        v.operands = {*pointer, delta};
+        return b.append(at, std::move(v));
     }
-    std::optional<ValueId> load(ValueId id, ManagedValue v, bool scalar_carrier) {
+    std::optional<ValueId> load(ValueId id, ManagedValue v, bool scalar_carrier,
+                                unsigned count, unsigned first_lane) {
         const auto addr = v.operands[0];
         if (!independent(addr)) return {};
         const auto sub = address_subscript(addr, v.type, *uses.definition_block(id));
         if (!sub) return {};
         const auto stride = sub->stride;
         const auto bytes = bits(v.type) / 8;
-        const auto pointer = read_address(addr, *sub, bytes * (stride ? lanes : 1));
+        const auto pointer = read_address(addr, *sub, bytes * (stride ? count : 1), first_lane);
         if (!pointer) return {};
         const auto alignment = v.memory_alignment ? v.memory_alignment : bytes;
-        const auto cost = memory_cost(bytes * (stride ? lanes : 1), alignment, false, stride != 0 && !scalar_carrier);
+        const auto cost = memory_cost(bytes * (stride ? count : 1), alignment, false, stride != 0 && !scalar_carrier);
         if (!cost) return {};
         packed_cost += cost + !stride;
         scalar_cost += target.memory_access_instructions(options, {bytes, alignment, false, false});
         reads.insert(id.value);
-        if (!stride) ++uniform_reads;
         if (stride) {
-            v.type = packed(v.type);
+            v.type = module.vector_of(module.unqualified(v.type), count);
             const auto ptr = module.pointer_to(v.type);
             v.operands[0] = b.cast(at, ptr, CastOperation::Reinterpret, *pointer);
             v.memory_alignment = alignment;
@@ -456,11 +470,81 @@ public:
             varying_load = true;
         } else v.operands[0] = *pointer;
         const auto read = b.operation(at, std::move(v), effect);
-        return stride ? read : splat(read);
+        if (stride) return read;
+        uniform_reads.push_back({read, cost + 1});
+        return splat(read, count);
+    }
+
+    // Each half uses ordinary MIR operations, so a target may select it
+    // independently. A pair shares both full-width word inputs.
+    ValueId half_words(ValueId words, hir::TypeId element, unsigned half) {
+        const auto word = *module.builtin(BuiltinType::U64);
+        const auto pair = module.vector_of(word, 2);
+        const auto parts = b.cast(at, pair, CastOperation::Reinterpret, words);
+        const auto index = b.constant(at, *module.builtin(BuiltinType::U32), half);
+        ManagedValue extract;
+        extract.kind = ValueKind::ExtractElement;
+        extract.type = word;
+        extract.operands = {parts, index};
+        const auto piece = b.append(at, std::move(extract));
+        return b.cast(at, packed(element), CastOperation::Reinterpret, piece);
+    }
+
+    bool word_operands(const ManagedValue& product) const {
+        const auto& left = source.values[product.operands[0].value];
+        const auto& right = source.values[product.operands[1].value];
+        if (left.kind != ValueKind::Cast || right.kind != ValueKind::Cast || left.cast != right.cast ||
+            (left.cast != CastOperation::SignExtend && left.cast != CastOperation::ZeroExtend)) return false;
+        for (const auto* cast : {&left, &right}) {
+            const auto input = cast->operands[0];
+            const auto& read = source.values[input.value];
+            if (read.kind != ValueKind::PointerLoad || !inside(input) || bits(read.type) * lanes != 64 ||
+                bits(read.type) * 2 != bits(product.type)) return false;
+        }
+        return true;
+    }
+
+    std::optional<ValueId> paired_product(ValueId id, const ManagedValue& product, unsigned cost) {
+        if (const auto found = word_products.find(id.value); found != word_products.end())
+            return found->second[stream];
+        std::array<ValueId, 2> words;
+        std::array<hir::TypeId, 2> elements;
+        const auto& left = source.values[product.operands[0].value];
+        for (unsigned i = 0; i < words.size(); ++i) {
+            const auto input = source.values[product.operands[i].value].operands[0];
+            const auto& read = source.values[input.value];
+            elements[i] = read.type;
+            if (const auto found = full_words.find(input.value); found != full_words.end()) {
+                words[i] = found->second;
+            } else {
+                const auto wide = load(input, read, false, 2 * lanes, 0);
+                if (!wide) return {};
+                words[i] = *wide;
+                full_words.emplace(input.value, *wide);
+            }
+        }
+        std::array<ValueId, 2> halves;
+        const auto type = packed(product.type);
+        for (unsigned half = 0; half < 2; ++half) {
+            const auto a = half_words(words[0], elements[0], half);
+            const auto c = half_words(words[1], elements[1], half);
+            const auto x = b.cast(at, type, left.cast, a);
+            const auto y = b.cast(at, type, left.cast, c);
+            halves[half] = b.binary(at, type, BinaryOperation::Multiply, x, y);
+        }
+        packed_cost += cost;
+        scalar_cost += 3;
+        word_products.emplace(id.value, halves);
+        paired_windows = true;
+        return halves[stream];
     }
 
     std::optional<ValueId> vector(ValueId id, bool widening_input = false) {
         if (const auto it = vectors.find(id.value); it != vectors.end()) return it->second;
+        if (const auto it = uniform_vectors.find(id.value); it != uniform_vectors.end()) {
+            shared_uniform |= stream != 0;
+            return it->second;
+        }
         auto v = b.function.values[id.value];
         const auto width = bits(v.type);
         if (!width) return {};
@@ -475,7 +559,12 @@ public:
             const auto x = scalar(id);
             if (x) result = splat(*x);
         } else if (v.kind == ValueKind::PointerLoad) {
-            result = load(id, std::move(v), !supported);
+            const auto address = v.operands[0];
+            result = load(id, std::move(v), !supported, lanes, lanes * stream);
+            if (result && streams > 1) {
+                const auto sub = address_subscript(address, source.values[id.value].type, *uses.definition_block(id));
+                if (sub && !sub->stride) uniform_vectors.emplace(id.value, *result);
+            }
         } else if (v.kind == ValueKind::Cast &&
                    (v.cast == CastOperation::Reinterpret || v.cast == CastOperation::SignExtend ||
                     v.cast == CastOperation::ZeroExtend)) {
@@ -494,17 +583,19 @@ public:
                 const auto sub = address_subscript(addr, read.type, *uses.definition_block(input));
                 if (sub && !sub->stride) {
                     if (!independent(addr)) return {};
-                    const auto pointer = read_address(addr, *sub, bits(read.type) / 8);
+                    const auto pointer = read_address(addr, *sub, bits(read.type) / 8, 0);
                     if (!pointer) return {};
                     read.operands[0] = *pointer;
+                    const auto work = memory_cost(bits(read.type) / 8, bits(read.type) / 8, false, false) + 2;
                     const auto scalar_read = b.operation(at, std::move(read), effect);
                     const auto extended = b.cast(at, v.type, v.cast, scalar_read);
                     const auto broadcast = splat(extended);
                     reads.insert(input.value);
                     vectors.emplace(id.value, broadcast);
-                    packed_cost += 3;
+                    packed_cost += work;
                     scalar_cost += 2;
-                    ++uniform_reads;
+                    uniform_reads.push_back({scalar_read, work});
+                    uniform_vectors.emplace(id.value, broadcast);
                     return broadcast;
                 }
             }
@@ -522,6 +613,11 @@ public:
         } else if (v.kind == ValueKind::Binary) {
             using O = CostedVectorOperation;
             const auto op = v.binary;
+            if (streams == 2 && op == BinaryOperation::Multiply && options.machine_combine && word_operands(v)) {
+                const auto pair = target.vector_operation({CostedVectorOperation::PairedWideningMultiply,
+                                                           width, native_bits, false});
+                if (pair && !pair->empty()) return paired_product(id, v, static_cast<unsigned>(pair->size()));
+            }
             if (op == BinaryOperation::SignedDivide && !floating(v.type)) {
                 const auto& denominator = b.function.values[v.operands[1].value];
                 if (denominator.kind != ValueKind::ConstantInteger || denominator.integer_high ||
@@ -615,13 +711,15 @@ public:
 
 struct OutputPrice {
     std::uint64_t group_work{}, static_work{};
-    unsigned broadcasts{};
+    std::vector<UniformRead> broadcasts;
+    unsigned streams{};
 };
 
 bool build_output_groups(ManagedFunction& trial, const ManagedFunction& original, hir::Module& module,
                          const Subtarget& target, const CompilerOptions& options, const CanonicalLoop& outer,
                          const OutputNest& nest, const UseLists& uses, const DominatorTree& dom,
-                         unsigned lanes, unsigned native_bits, unsigned copies, std::vector<BlockId>& blocks, OutputPrice& price) {
+                         unsigned lanes, unsigned native_bits, unsigned streams, unsigned copies,
+                         std::vector<BlockId>& blocks, OutputPrice& price) {
     LoopBuilder b{trial, original.blocks[outer.header.value].location};
     const auto pre = outer.preheader;
     const auto groups = b.block();
@@ -634,35 +732,44 @@ bool build_output_groups(ManagedFunction& trial, const ManagedFunction& original
     const auto tap_type = original.values[nest.terms.index.value].type;
     const auto sum_type = original.values[nest.accumulator.value].type;
     const AccessAnalysis memory(original, module, target.target());
-    OutputGroup g{b, original, module, target, options, outer, nest, uses, dom, memory, lanes, native_bits, pre,
+    OutputGroup g{b, original, module, target, options, outer, nest, uses, dom, memory, lanes, native_bits, streams, pre,
                   original.blocks[pre.value].terminator.effect, {}, {}, {}};
     const auto original_bound = nest.outputs.bound;
     if (g.inside(original_bound) && original.values[original_bound.value].kind != ValueKind::ConstantInteger)
         return false;
     const auto bound = g.scalar(original_bound);
     if (!bound) return false;
-    const auto step = b.constant(pre, index_type, lanes);
+    const auto group_lanes = lanes * streams;
+    const auto step = b.constant(pre, index_type, group_lanes);
     const auto index_bits = integer_bits(module, index_type);
     if (!index_bits || !integer_bits(module, tap_type)) return false;
-    const auto mask = b.constant(pre, index_type, (UINT64_MAX >> (64 - index_bits)) & -std::uint64_t(lanes));
-    const auto limit = b.binary(pre, index_type, BinaryOperation::BitAnd, *bound, mask);
+    ValueId limit;
+    if (!std::has_single_bit(group_lanes)) {
+        const auto& n = original.values[original_bound.value];
+        if (n.kind != ValueKind::ConstantInteger) return false;
+        limit = b.constant(pre, index_type, n.integer - n.integer % group_lanes);
+    } else {
+        const auto mask = b.constant(pre, index_type, (UINT64_MAX >> (64 - index_bits)) & -std::uint64_t(group_lanes));
+        limit = b.binary(pre, index_type, BinaryOperation::BitAnd, *bound, mask);
+    }
     const auto index = b.phi(groups, index_type, {{pre, nest.outputs.zero}, {finish, {}}});
     g.at = start;
     g.effect = trial.blocks[start.value].effect;
     g.scalars.emplace(nest.outputs.index.value, index);
     const auto initial = g.vector(nest.initial);
     if (!initial) return false;
-    auto sum = *initial;
+    std::vector<ValueId> sums(streams, *initial);
     std::optional<ValueId> tap;
     if (!complete) {
         const auto zero = b.constant(start, tap_type, 0);
         tap = b.phi(term, tap_type, {{start, zero}, {term, {}}});
-        sum = b.phi(term, g.packed(sum_type), {{start, sum}, {term, {}}});
+        for (auto& sum : sums)
+            sum = b.phi(term, g.packed(sum_type), {{start, sum}, {term, {}}});
         b.branch(start, {term}, g.effect);
         g.effect = trial.blocks[term.value].effect;
     }
     g.at = term;
-    const auto carried = sum;
+    const auto carried = sums;
     for (unsigned k = 0; k < copies; ++k) {
         g.copy_index = k;
         auto tap_index = tap.value_or(ValueId{});
@@ -672,53 +779,82 @@ bool build_output_groups(ManagedFunction& trial, const ManagedFunction& original
         }
         g.scalars = {{nest.outputs.index.value, index},
                      {nest.terms.index.value, tap_index}};
-        g.vectors = {{nest.accumulator.value, sum}};
-        const auto next = g.vector(nest.update);
-        if (!next || (copies > 1 && g.packed_cost + g.address_cost > options.peel_limit)) return false;
+        g.uniform_vectors.clear();
+        g.word_products.clear();
+        g.full_words.clear();
+        for (unsigned i = 0; i < streams; ++i) {
+            g.stream = i;
+            g.vectors = {{nest.accumulator.value, sums[i]}};
+            const auto next = g.vector(nest.update);
+            if (!next || ((copies > 1 || streams > 1) &&
+                          g.packed_cost + g.address_cost > options.peel_limit)) return false;
+            sums[i] = *next;
+        }
         if (!complete && k + 1 == copies) {
             const auto stride = b.constant(term, tap_type, copies);
             const auto advance = b.binary(term, tap_type, BinaryOperation::Add, *tap, stride);
             const auto last = b.constant(term, tap_type, nest.trips);
             const auto again = b.binary(term, truth, BinaryOperation::UnsignedLess, advance, last);
             trial.values[tap->value].incoming[1].value = advance;
-            trial.values[carried.value].incoming[1].value = *next;
+            for (unsigned i = 0; i < streams; ++i)
+                trial.values[carried[i].value].incoming[1].value = sums[i];
             b.branch(term, {term, finish}, g.effect, again);
             g.effect = trial.blocks[finish.value].effect;
         }
-        sum = *next;
     }
     const auto body_cost = g.packed_cost + g.address_cost;
     const auto scalar_body = g.scalar_cost + g.address_cost;
     g.at = finish;
     g.scalars = {{nest.outputs.index.value, index}};
-    g.vectors = {{nest.accumulator.value, sum}};
-    auto store = original.values[nest.store.value];
-    const auto result = g.vector(store.operands[1]);
-    if (!result || !g.varying_load) return false;
-    // A read outside the recognized expression can have a distinct effect.
+    g.uniform_vectors.clear();
+    const auto& source_store = original.values[nest.store.value];
+    const auto output_type = original.values[source_store.operands[1].value].type;
+    const auto bytes = g.bits(output_type) / 8;
+    const auto sub = g.address_subscript(source_store.operands[0], output_type, *uses.definition_block(nest.store));
+    if (!sub || sub->stride != 1 || !g.varying_load) return false;
+    if (streams > 1 && !g.shared_uniform && !g.paired_windows) return false;
+    const auto alignment = source_store.memory_alignment ? source_store.memory_alignment : bytes;
+    const auto store_cost = g.memory_cost(bytes * lanes, alignment, true, true);
+    if (!store_cost) return false;
+    const auto ptr = module.pointer_to(g.packed(output_type));
+    auto first_output_cost = body_cost;
+    for (unsigned i = 0; i < streams; ++i) {
+        g.stream = i;
+        g.vectors = {{nest.accumulator.value, sums[i]}};
+        const auto result = g.vector(source_store.operands[1]);
+        const auto base = g.scalar(source_store.operands[0]);
+        if (!result || !base) return false;
+        auto address = *base;
+        if (i) {
+            auto offset = original.values[source_store.operands[0].value];
+            const auto delta = b.constant(finish, *module.builtin(BuiltinType::Uptr), i * lanes);
+            offset.operands = {address, delta};
+            address = b.append(finish, std::move(offset));
+        }
+        const auto destination = b.cast(finish, ptr, CastOperation::Reinterpret, address);
+        auto store = source_store;
+        store.operands = {destination, *result};
+        store.memory_alignment = alignment;
+        store.type_classes = 0;
+        store.access_offset.reset();
+        store.access_record.reset();
+        b.operation(finish, std::move(store), g.effect);
+        if (!i) first_output_cost = g.packed_cost + g.address_cost;
+    }
     for (const auto block : outer.blocks) {
         for (const auto id : original.blocks[block].values)
             if (original.values[id.value].kind == ValueKind::PointerLoad && !g.reads.contains(id.value)) return false;
     }
-    const auto output_type = original.values[store.operands[1].value].type;
-    const auto bytes = g.bits(output_type) / 8;
-    const auto sub = g.address_subscript(store.operands[0], output_type, *uses.definition_block(nest.store));
-    if (!sub || sub->stride != 1) return false;
-    const auto address = g.scalar(store.operands[0]);
-    if (!address) return false;
-    const auto alignment = store.memory_alignment ? store.memory_alignment : bytes;
-    const auto store_cost = g.memory_cost(bytes * lanes, alignment, true, true);
-    if (!store_cost) return false;
     const auto repeats = std::uint64_t{nest.trips} / copies;
     const auto group_cost = repeats * (body_cost + (complete ? 0 : 2)) +
-        g.packed_cost + g.address_cost - body_cost + store_cost + 3;
+        g.packed_cost + g.address_cost - body_cost + streams * store_cost + 3;
     const auto scalar_work = lanes * (repeats * (scalar_body + (complete ? 0 : 2)) +
                                       g.scalar_cost + g.address_cost - scalar_body + 3);
     const auto& work_bound = original.values[original_bound.value];
     const auto groups_estimate = work_bound.kind == ValueKind::ConstantInteger
-        ? work_bound.integer / lanes : 1;
+        ? work_bound.integer / group_lanes : 1;
     const auto pre_size = trial.blocks[pre.value].values.size();
-    const auto safe_limit = g.guarded_limit(store.operands[0], limit, pre);
+    const auto safe_limit = g.guarded_limit(source_store.operands[0], limit, pre);
     if (!safe_limit || group_cost >= scalar_work) return false;
     unsigned guard_work = 0;
     const auto& entry = trial.blocks[pre.value].values;
@@ -743,21 +879,29 @@ bool build_output_groups(ManagedFunction& trial, const ManagedFunction& original
     // Charge the copied packed operations and their scalar addresses against
     // the peel budget. Only complete a peel together with a cheaper group.
     price.group_work = group_cost + guard_work / groups_estimate;
-    price.static_work = body_cost;
-    price.broadcasts = complete ? g.uniform_reads : 0;
+    // The first output conversion and store also appear with one native pack.
+    // Charge their duplicates to the same size budget as the extra terms.
+    price.static_work = body_cost + (g.packed_cost + g.address_cost - first_output_cost) +
+                        (streams - 1) * store_cost;
+    price.streams = streams;
+    if (streams > 1 && work_bound.kind == ValueKind::ConstantInteger) {
+        const auto extra = work_bound.integer % group_lanes - work_bound.integer % lanes;
+        price.group_work += extra * (scalar_work / group_lanes) / groups_estimate;
+    }
     trial.blocks[groups.value].copies_priced = true;
     trial.blocks[term.value].copies_priced = true;
-    const auto ptr = module.pointer_to(g.packed(output_type));
-    const auto destination = b.cast(finish, ptr, CastOperation::Reinterpret, *address);
-    store.operands = {destination, *result};
-    store.memory_alignment = alignment;
-    store.type_classes = 0;
-    store.access_offset.reset();
-    store.access_record.reset();
-    b.operation(finish, std::move(store), g.effect);
     const auto next = b.binary(finish, index_type, BinaryOperation::Add, index, step);
     trial.values[index.value].incoming[1].value = next;
 
+    const auto& n = original.values[original_bound.value];
+    const bool once = streams > 1 && *safe_limit == limit && n.kind == ValueKind::ConstantInteger &&
+                      n.integer / group_lanes == 1;
+    if (complete && !once) price.broadcasts = std::move(g.uniform_reads);
+    if (once) {
+        auto& phi = trial.values[index.value];
+        phi.kind = ValueKind::ConstantInteger;
+        phi.incoming.clear();
+    }
     auto& header = trial.blocks[outer.header.value];
     std::erase(header.predecessors, pre);
     std::erase_if(trial.effects[header.effect.value].incoming, [&](const auto& e) { return e.predecessor == pre; });
@@ -765,16 +909,21 @@ bool build_output_groups(ManagedFunction& trial, const ManagedFunction& original
         auto& phi = trial.values[id.value];
         for (auto& edge : phi.incoming) {
             if (edge.predecessor != pre) continue;
-            edge.predecessor = groups;
+            edge.predecessor = once ? finish : groups;
             if (id == nest.outputs.index) edge.value = *safe_limit;
         }
     }
-    const auto& n = original.values[original_bound.value];
-    if (*safe_limit == limit && n.kind == ValueKind::ConstantInteger && n.integer % lanes == 0)
+    if (*safe_limit == limit && n.kind == ValueKind::ConstantInteger && n.integer % group_lanes == 0)
         header.terminator.value = b.constant(outer.header, truth, 0);
     b.branch(pre, {groups}, original.blocks[pre.value].terminator.effect);
-    b.branch(groups, {start, outer.header}, trial.blocks[groups.value].effect, continuing);
-    b.branch(finish, {groups}, g.effect);
+    if (once) {
+        b.branch(groups, {start}, trial.blocks[groups.value].effect);
+        b.branch(finish, {outer.header}, g.effect);
+        price.group_work -= 3;
+    } else {
+        b.branch(groups, {start, outer.header}, trial.blocks[groups.value].effect, continuing);
+        b.branch(finish, {groups}, g.effect);
+    }
     kill_packed_debug_bindings(trial, outer, groups);
     blocks = {groups, start};
     if (!complete) blocks.insert(blocks.end(), {term, finish});
@@ -811,40 +960,92 @@ bool vectorize_output_loops(ManagedFunction& function, hir::Module& module,
                 const auto lanes = candidate / bits;
                 if (!std::has_single_bit(lanes) ||
                     (count.kind == ValueKind::ConstantInteger && count.integer < lanes)) continue;
-                auto trial = function;
-                OutputPrice rolled;
-                std::vector<BlockId> blocks;
-                if (!build_output_groups(trial, function, module, target, options, outer, *nest, uses,
-                                         dom, lanes, candidate, 1, blocks, rolled)) continue;
-                bool fits = packed_output_pressure_fits(trial, module, target, options, blocks, candidate);
+                std::vector<unsigned> factors{1};
                 if (options.peel_loops && options.peel_limit && options.peel_times > 1) {
-                    auto best = rolled;
                     const auto limit = std::min({nest->trips, options.peel_times, options.peel_limit});
-                    std::vector<unsigned> factors;
                     for (unsigned d = 1; d <= std::min(limit, nest->trips / d); ++d) {
                         if (nest->trips % d) continue;
                         if (d > 1) factors.push_back(d);
                         const auto q = nest->trips / d;
                         if (q > d && q <= limit) factors.push_back(q);
                     }
-                    for (const unsigned copies : factors) {
-                        auto expanded = function;
-                        OutputPrice price;
-                        if (build_output_groups(expanded, function, module, target, options, outer, *nest, uses,
-                                                dom, lanes, candidate, copies, blocks, price) &&
-                            price.static_work <= options.peel_limit &&
-                            (price.group_work < best.group_work || (price.group_work == best.group_work &&
-                             price.static_work < best.static_work)) &&
-                            packed_output_pressure_fits(expanded, module, target, options, blocks, candidate,
-                                options.move_loop_invariants ? price.broadcasts : 0)) {
-                            best = price;
-                            trial = std::move(expanded);
-                            fits = true;
+                }
+                std::vector<unsigned> groups{1};
+                const bool fixed = count.kind == ValueKind::ConstantInteger;
+                const auto pair = target.vector_operation({CostedVectorOperation::PairedWideningMultiply,
+                                                           bits, candidate, fp});
+                if (options.peel_loops && options.peel_limit && options.peel_times > 1) {
+                    if (!fixed && pair && !pair->empty()) groups.push_back(2);
+                    if (fixed) {
+                        const auto packs = count.integer / lanes;
+                        // Try a whole row as well as power-of-two groups.
+                        const auto registers = packed_output_registers(function, module, target, options, candidate);
+                        const auto limit = std::min<std::uint64_t>({packs, options.peel_times, registers});
+                        for (unsigned n = 2; n <= limit; n *= 2) {
+                            groups.push_back(n);
+                            if (n > limit / 2) break;
                         }
+                        if (packs > 1 && packs <= limit && !std::has_single_bit(packs))
+                            groups.push_back(static_cast<unsigned>(packs));
                     }
                 }
-                if (!fits) continue;
-                function = std::move(trial);
+                std::optional<ManagedFunction> selected;
+                OutputPrice best;
+                for (const auto streams : groups) for (const auto copies : factors) {
+                    auto trial = function;
+                    OutputPrice price;
+                    std::vector<BlockId> blocks;
+                    if (!build_output_groups(trial, function, module, target, options, outer, *nest, uses,
+                                             dom, lanes, candidate, streams, copies, blocks, price)) continue;
+                    if ((copies > 1 || streams > 1) && price.static_work > options.peel_limit) continue;
+                    const auto fits = [&](unsigned broadcasts) {
+                        return packed_output_pressure_fits(trial, module, target, options, blocks,
+                                                           candidate, broadcasts);
+                    };
+                    unsigned hoisted = options.move_loop_invariants
+                        ? static_cast<unsigned>(price.broadcasts.size()) : 0;
+                    if (!fits(hoisted)) {
+                        if (!hoisted || !fixed || count.integer / (lanes * streams) <= 1) continue;
+                        // An advancing accumulator can overlap its next coefficient read
+                        // with the current product. Bound concurrent reads by issue width.
+                        const auto total = hoisted;
+                        const auto reloads_fit = [&](unsigned kept) {
+                            const unsigned ready = options.schedule_insns
+                                ? std::min({total - kept, streams, target.issue_width()}) : 0;
+                            return fits(kept + ready);
+                        };
+                        if (!reloads_fit(0)) continue;
+                        // A read retained at its use supplies its splat without
+                        // occupying a register across successive output groups.
+                        unsigned low = 0, high = hoisted;
+                        while (low + 1 < high) {
+                            const auto mid = low + (high - low) / 2;
+                            if (reloads_fit(mid)) low = mid;
+                            else high = mid;
+                        }
+                        hoisted = low;
+                        std::stable_sort(price.broadcasts.begin(), price.broadcasts.end(),
+                            [](const auto& a, const auto& b) { return a.work > b.work; });
+                        for (auto i = hoisted; i < price.broadcasts.size(); ++i)
+                            trial.values[price.broadcasts[i].id.value].keep_in_loop = true;
+                    }
+                    // The body price already includes a load and splat at
+                    // every use. Credit only reads predicted to move.
+                    if (fixed && hoisted) {
+                        const auto trips = count.integer / (lanes * streams);
+                        std::uint64_t saved = 0;
+                        for (unsigned i = 0; i < hoisted; ++i) saved += price.broadcasts[i].work;
+                        price.group_work -= std::min(price.group_work, saved - (saved + trips - 1) / trips);
+                    }
+                    const auto work = price.group_work * best.streams;
+                    const auto previous = best.group_work * streams;
+                    if (selected && (work > previous ||
+                        (work == previous && price.static_work >= best.static_work))) continue;
+                    best = std::move(price);
+                    selected = std::move(trial);
+                }
+                if (!selected) continue;
+                function = std::move(*selected);
                 return true;
             }
         }

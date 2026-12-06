@@ -229,6 +229,8 @@ bool expand_wide_integers(ManagedFunction& function, hir::Module& hir_module,
                                           const Subtarget& target, const CompilerOptions& options,
                                           std::span<const CanonicalLoop> loops, const DominatorTree& dom,
                                           const UseLists& uses);
+[[nodiscard]] unsigned packed_output_registers(const ManagedFunction&, const hir::Module&,
+                                               const Subtarget&, const CompilerOptions&, unsigned native_bits);
 [[nodiscard]] bool packed_output_pressure_fits(const ManagedFunction& function, const hir::Module& module,
                                                const Subtarget& target, const CompilerOptions& options,
                                                std::span<const BlockId> blocks, unsigned native_bits,

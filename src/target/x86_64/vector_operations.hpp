@@ -92,6 +92,9 @@ inline std::vector<InstructionCostId> vector_operation_instructions(
     const Subtarget& subtarget, const VectorOperationCostQuery& query) {
     using I = Instruction;
     using O = CostedVectorOperation;
+    if (query.operation == O::PairedWideningMultiply && !query.floating && query.element_bits == 32 &&
+        query.vector_bits == 128 && !subtarget.has_feature(Feature::Sse41))
+        return {I::Movdqa, I::Pmullw, I::Pmulhw, I::Movdqa, I::Punpcklwd, I::Punpckhwd};
     if (query.operation == O::WideningMultiply && !query.floating && query.element_bits == 32 &&
         query.vector_bits == 128 && !subtarget.has_feature(Feature::Sse41))
         return {I::Movdqa, I::Pmullw, I::Movdqa, I::Pmulhw, I::Punpcklwd};

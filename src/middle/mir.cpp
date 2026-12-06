@@ -21729,6 +21729,7 @@ bool move_loop_invariants(ManagedFunction& function,
                     for (const auto id : block.values) {
                         if (invariant.contains(id.value)) continue;
                         const auto& value = function.values[id.value];
+                        if (value.keep_in_loop) continue;
                         const auto load = loads.find(id.value);
                         const bool movable_load = load != loads.end() &&
                             (load->second == LoadPlacement::Preheader || guarded);
@@ -30558,6 +30559,12 @@ std::optional<VectorLoopPattern> find_vector_loop(
 }
 
 } // namespace
+
+unsigned packed_output_registers(const ManagedFunction& function, const hir::Module& module,
+                                 const Subtarget& target, const CompilerOptions& options, unsigned native_bits) {
+    const RegisterBudget budget(function, module, target, options, native_bits);
+    return budget.modeled() ? budget.capacity()[1] : budget.volatile_vector_capacity();
+}
 
 bool packed_output_pressure_fits(const ManagedFunction& function, const hir::Module& module,
                                  const Subtarget& target, const CompilerOptions& options,

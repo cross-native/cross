@@ -344,6 +344,8 @@ struct ManagedValue {
     // have separate SSA values/control paths but must agree on cell metadata.
     std::uint32_t patch_id{};
     bool is_volatile_access{};
+    // The packed loop's pressure trial priced this load at its use.
+    bool keep_in_loop{};
     // An inline trap introduced by a checked array subscript.
     bool array_bounds_trap{};
     // A source [[musttail]] return owns this call. Optimizers and targets must

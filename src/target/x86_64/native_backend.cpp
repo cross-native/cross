@@ -1691,6 +1691,19 @@ public:
             sign_mask(shape);
         } else if (value_.opcode == Op::VmulWordsSigned || value_.opcode == Op::VmulWordsUnsigned) {
             widening_word_product();
+        } else if (value_.opcode == Op::VwordHalf) {
+            const auto source = load_vector(value_.uses.front(), 0);
+            const auto target = value_.defs.front();
+            const auto half = std::get<machine::ImmediateOperand>(value_.operands.back()).value;
+            if (half) {
+                const auto dest = color(target) ? view(*color(target), 128) : xmm(0);
+                form(Op::SimdPshufd, {imm(0xee), r(source)}, r(dest));
+                store_float(target, dest);
+            } else store_float(target, source);
+        } else if (value_.opcode == Op::VwordLowProduct || value_.opcode == Op::VwordSignedHigh ||
+                   value_.opcode == Op::VwordUnsignedHigh || value_.opcode == Op::VwordZipLow ||
+                   value_.opcode == Op::VwordZipHigh) {
+            word_binary();
         } else if (value_.opcode == Op::Vmul && !shape.floating && shape.element_bits == 8) {
             byte_multiply();
         } else if (shape.element_bits == 8 && shape.lanes == 16 &&
@@ -4824,6 +4837,25 @@ private:
             packed_operation(Op::SimdPor, Op::SimdVpor, x2, x0, x2, vex);
             store_vector(target, x2, chunk);
         }
+    }
+
+    void word_binary() {
+        auto left = load_vector(value_.uses[0], 0);
+        auto right = load_vector(value_.uses[1], 1);
+        const auto target = value_.defs.front();
+        auto dest = resident(target, 128).value_or(xmm(0));
+        const bool zip = value_.opcode == Op::VwordZipLow || value_.opcode == Op::VwordZipHigh;
+        if (dest == right && left != right) {
+            if (!zip) std::swap(left, right);
+            else dest = right == xmm(0) ? xmm(2) : xmm(0);
+        }
+        const auto op = value_.opcode == Op::VwordZipLow ? Op::SimdPunpcklwd :
+                        value_.opcode == Op::VwordZipHigh ? Op::SimdPunpckhwd :
+                        value_.opcode == Op::VwordSignedHigh ? Op::SimdPmulhw :
+                        value_.opcode == Op::VwordUnsignedHigh ? Op::SimdPmulhuw : Op::SimdPmullw;
+        move(Op::SimdMovdqa, left, dest);
+        form(op, {r(right)}, r(dest), true);
+        store_vector(target, dest);
     }
 
     void widening_word_product() {
@@ -9923,9 +9955,72 @@ private:
         return select_composed_words(input, target);
     }
 
+    // A vector of eight words, viewed as two qwords and projected back to
+    // four words, denotes exactly one contiguous half of its source.
+    std::optional<std::pair<mir::ValueId, unsigned>> word_half(const mir::ManagedValue& slice) const {
+        using K = mir::ValueKind;
+        const auto cast = [](const auto& v) { return v.kind == K::Cast && v.cast == mir::CastOperation::Reinterpret; };
+        const auto shape = [&](hir::TypeId type, unsigned lanes, unsigned bits) {
+            const auto& t = hir_.type(type);
+            return t.kind == hir::Type::Kind::Vector && t.element && !t.scalable &&
+                   t.lanes == lanes && type_bits(hir_, *t.element) == bits && !is_floating(hir_, *t.element);
+        };
+        if (!cast(slice) || !shape(slice.type, 4, 16)) return {};
+        const auto& extract = source_->values[slice.operands[0].value];
+        if (extract.kind != K::ExtractElement) return {};
+        const auto& index = source_->values[extract.operands[1].value];
+        const auto& pair = source_->values[extract.operands[0].value];
+        if (!cast(pair) || !shape(pair.type, 2, 64) || index.kind != K::ConstantInteger ||
+            index.integer_high || index.integer > 1) return {};
+        const auto id = pair.operands[0];
+        if (!shape(source_->values[id.value].type, 8, 16)) return {};
+        return std::pair{id, static_cast<unsigned>(index.integer)};
+    }
+
+    std::optional<machine::Instruction> select_word_halves(const mir::ManagedValue& value,
+                                                         std::vector<machine::Instruction>& before) {
+        using K = mir::ValueKind;
+        using C = mir::CastOperation;
+        std::array<mir::ValueId, 2> inputs;
+        std::optional<C> extension;
+        std::optional<unsigned> half;
+        for (unsigned i = 0; i < inputs.size(); ++i) {
+            const auto& wide = source_->values[value.operands[i].value];
+            if (wide.kind != K::Cast || (wide.cast != C::SignExtend && wide.cast != C::ZeroExtend) ||
+                (extension && *extension != wide.cast)) return {};
+            const auto slice = word_half(source_->values[wide.operands.front().value]);
+            if (!slice || (half && *half != slice->second)) return {};
+            extension = wide.cast;
+            half = slice->second;
+            inputs[i] = slice->first;
+        }
+        const auto operation = [&](Opcode op, machine::Register left, machine::Register right,
+                                   machine::Register out) {
+            auto inst = target_instruction(op, value.location);
+            inst.defs = {out};
+            inst.uses = {left, right};
+            inst.operands = {register_operand(left), register_operand(right)};
+            for (const auto name : {"xmm0", "xmm1", "xmm2"})
+                append_fixed_clobber(inst, name, machine::i128);
+            return inst;
+        };
+        if (!word_products_ || word_products_->inputs != inputs || word_products_->extension != *extension) {
+            const auto low = scalar_temporary(machine::i128, value.location, machine::VirtualRegisterClass::Vector);
+            const auto high = scalar_temporary(machine::i128, value.location, machine::VirtualRegisterClass::Vector);
+            const auto a = reg(inputs[0]), b = reg(inputs[1]);
+            before.push_back(operation(*extension == C::SignExtend ? Opcode::VwordSignedHigh : Opcode::VwordUnsignedHigh,
+                                       a, b, high));
+            before.push_back(operation(Opcode::VwordLowProduct, a, b, low));
+            word_products_ = WordProducts{inputs, *extension, low, high};
+        }
+        return operation(*half ? Opcode::VwordZipHigh : Opcode::VwordZipLow,
+                         word_products_->low, word_products_->high, reg(value.id));
+    }
+
     // Four low and four high word products interleave into four exact dwords.
     // A scalar broadcast needs only its low word in each of the four lanes.
-    std::optional<machine::Instruction> select_widening_word_product(const mir::ManagedValue& value) {
+    std::optional<machine::Instruction> select_widening_word_product(
+        const mir::ManagedValue& value, std::vector<machine::Instruction>& before) {
         using K = mir::ValueKind;
         using C = mir::CastOperation;
         const auto& type = hir_.type(value.type);
@@ -9933,6 +10028,7 @@ private:
             subtarget_.has_feature(Feature::Sse41) || value.kind != mir::ValueKind::Binary ||
             value.binary != mir::BinaryOperation::Multiply || value.operands.size() != 2 ||
             type.lanes != 4 || !type.element || type_bits(hir_, *type.element) != 32) return {};
+        if (auto shared = select_word_halves(value, before)) return shared;
         std::array<machine::Register, 2> inputs;
         std::optional<C> extension;
         for (unsigned i = 0; i < inputs.size(); ++i) {
@@ -10912,6 +11008,15 @@ private:
             }
         }
         if (value.kind == ValueKind::Cast) {
+            if (const auto slice = word_half(value)) {
+                auto instruction = target_instruction(Opcode::VwordHalf, value.location);
+                const auto source = reg(slice->first);
+                instruction.uses = {source};
+                instruction.defs = {reg(value.id)};
+                instruction.operands = {register_operand(source), immediate_operand(slice->second, 0, machine::i32)};
+                append_fixed_clobber(instruction, "xmm0", machine::i128);
+                return instruction;
+            }
             if (const auto words = select_float_words(value)) return *words;
             const auto source_type =
                 source_->values[value.operands.front().value].type;
@@ -11126,7 +11231,7 @@ private:
             is_vector(hir_, source_->values[value.operands.front().value].type)) {
             const auto source_type =
                 source_->values[value.operands.front().value].type;
-            if (auto product = select_widening_word_product(value)) return *product;
+            if (auto product = select_widening_word_product(value, before)) return *product;
             auto instruction = target_instruction(
                 vector_binary_opcode(value.binary),
                 value.location);
@@ -11626,6 +11731,7 @@ private:
         const auto counts = mir::sample_block_counts(managed_, source, hir_);
         const auto predictions = mir::predict_branches(source);
         for (const auto& block : source.blocks) {
+            word_products_.reset();
             machine::Block target;
             target.id = {block.id.value};
             target.location = block.location;
@@ -19172,7 +19278,9 @@ private:
                     Opcode::VbroadcastIndexed, Opcode::VbroadcastPointer, Opcode::VlaneStoreIndexed, Opcode::VlaneStorePointer,
                     Opcode::VindexedLoad, Opcode::VindexedStore, Opcode::Vload, Opcode::Vstore, Opcode::VpointerLoad, Opcode::VpointerStore,
                     Opcode::VglobalLoad, Opcode::VglobalStore, Opcode::Vadd, Opcode::Vsub, Opcode::Vand, Opcode::Vor, Opcode::Vxor,
-                    Opcode::VmulWordsSigned, Opcode::VmulWordsUnsigned,
+                    Opcode::VmulWordsSigned, Opcode::VmulWordsUnsigned, Opcode::VwordLowProduct,
+                    Opcode::VwordSignedHigh, Opcode::VwordUnsignedHigh, Opcode::VwordZipLow, Opcode::VwordZipHigh,
+                    Opcode::VwordHalf,
                     Opcode::Vbswap16, Opcode::Vbswap16Mask, Opcode::VsignMask,
                     Opcode::Vselect, Opcode::VselectSign, Opcode::Vextremum, Opcode::VandNot,
                 };
@@ -21018,6 +21126,12 @@ private:
             };
             policy.destructive = [&](const machine::Instruction& operation) -> std::vector<machine::OperandTie> {
                 if (!operation.ties.empty()) return operation.ties;
+                // Low and high products can overwrite either dead input. A word
+                // interleave can overwrite only the low-product operand.
+                if (operation.opcode == Opcode::VwordLowProduct || operation.opcode == Opcode::VwordSignedHigh ||
+                    operation.opcode == Opcode::VwordUnsignedHigh) return {{0, 0}, {0, 1}};
+                if (operation.opcode == Opcode::VwordZipLow || operation.opcode == Opcode::VwordZipHigh)
+                    return {{0, 0}};
                 if (operation.defs.size() != 1 || operation.uses.empty() ||
                     operation.defs.front().mode.bits > 64) return {};
                 const auto base = x86_64::base_opcode(operation.opcode);
@@ -23316,7 +23430,8 @@ private:
                 if (!is_vector(hir_, value.type)) return false;
                 const auto bits = type_bits(hir_, value.type);
                 if (bits == 128 || bits == 256 || bits == 512) return false;
-                if (options_.optimize_for != OptimizationGoal::Speed || !word_quad_load(value)) return true;
+                if (options_.optimize_for != OptimizationGoal::Speed ||
+                    (!word_quad_load(value) && !word_half(value))) return true;
                 if (!word_uses) word_uses.emplace(source);
                 const auto& users = word_uses->uses(value.id);
                 if (users.empty() || !std::ranges::all_of(users, [&](const mir::ValueUse& use) {
@@ -23584,6 +23699,12 @@ private:
     const mir::ManagedFunction* source_{};
     // Gives the selected instructions what the variables hold, for -g.
     native::DebugBindingSelection* debug_selection_{};
+    struct WordProducts {
+        std::array<mir::ValueId, 2> inputs;
+        mir::CastOperation extension;
+        machine::Register low, high;
+    };
+    std::optional<WordProducts> word_products_;
     std::unordered_set<std::uint32_t> transferred_words_;
     std::unordered_set<std::uint32_t> software_float_returns_;
     std::vector<std::optional<machine::VirtualRegisterId>> value_registers_;
