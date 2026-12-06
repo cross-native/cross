@@ -1240,6 +1240,7 @@ symbol with non-default visibility.
 | `--print-section-order=FILE` | Write the order to FILE as input section descriptions with a comment giving the cache interference score when cache facts are available. |
 | `--section-order-seed=FILE` | Preserve slots from a previous stable or ordinary order fragment. Omit to compute a fresh order. |
 | `--section-order-slack=BYTES` | Reserve this many bytes after each newly placed hot cluster. The default is zero. |
+| `--section-order-reserve=BYTES` | Reserve space before each fresh ordered range and record its absolute start. The default is 64 bytes. |
 | `--section-order-report=FILE` | Write stable order changes and padding totals to FILE. |
 
 **Whole-program exports.** `--print-export-list=FILE` writes one ELF link
@@ -1469,7 +1470,7 @@ that emits the refined image. `--print-section-order` writes the
 preceding profile order and cannot be used in the same invocation.
 
 **Stable code order.** Pass any of `--section-order-seed`,
-`--section-order-slack`, or `--section-order-report` with
+`--section-order-slack`, `--section-order-reserve`, or `--section-order-report` with
 `--print-section-order` and a sample or temporal profile to generate a
 stable fragment. Use the same
 GNU or image layout with `INCLUDE order.ld` when generating the order or
@@ -1499,15 +1500,15 @@ GNU ld and Cross `ld`. Source selectors use Cross `ld`.
 
 A seed can also be an ordinary fragment from `--print-section-order`.
 Import it with its original objects and script to capture their offsets
-and sizes. Use `--section-order-slack=0` to keep its packed layout when
-importing it. A stable fragment records the code ranges, cluster
+and sizes. Use `--section-order-slack=0 --section-order-reserve=0` to keep
+its packed layout when importing it. A stable fragment records the code ranges, cluster
 boundaries, and slots in versioned comments.
 
 `--section-order-slack=BYTES` reserves that many bytes after each hot
-cluster when it is first placed. A fresh order with zero slack records
-the same placement as a link with the same objects, script, and profiles
-that omits order generation. A seed keeps its existing reserves.
-The linker retains each surviving section's output-relative offset while
+cluster when it is first placed. With both slack and reserve set to
+zero, a fresh order records the placement of a profile link with an
+empty INCLUDE. A seed keeps its existing reserves.
+The linker retains each surviving section's offset within its range while
 its size and alignment fit. Shrinkage and removal free space. An unmatched
 section inherits an old slot when its bytes and relocation fingerprint
 match a single removed section and the match is unique in both directions.
@@ -1534,35 +1535,25 @@ descending call weight to placed sections, breaking ties by cluster
 order. They append a cluster if no gap fits. Profile-moved sections use
 the first gap in the preferred cluster.
 
-The fixed offsets are scoped to each input section description. Keep the
-script's output section addresses, descriptions, and INCLUDE sites
-consistent across links. If an earlier description outgrows its reserve
-and reaches the next range, the linker advances that range by the smallest
-multiple of its input alignment that clears the overlap. With cache facts,
-it can spend additional padding to preserve the range's cache sets by
-moving it by a multiple of one cache way's size. The padding budget is
-one way's size multiplied by the range's total heat divided by the heat
-of the hottest linked code section. Heat comes from samples where
-available and from temporal visits otherwise. When a range has temporal
-visits, the linker also tries line shifts within this budget and chooses
-the lowest interference with code already placed. A range with zero heat
-uses alignment alone.
+`--section-order-reserve=BYTES` leaves space before each fresh ordered
+description, at least 64 bytes by default. The linker rounds the reserve
+up to the range alignment and aligns the start after it. The fragment
+records the absolute start and emits location-counter assignments to
+the resulting absolute slot addresses. Put the INCLUDE before the
+descriptions it represents. Code placed before those descriptions
+follows the script.
 
-To give one range room to grow before the following range, advance the
-location counter between their descriptions when generating the fresh
-seed. For example, use this script with `--defsym=range_reserve=512` on
-that first link. Omit the symbol on seeded updates and fragment links.
-The seed records the following range's start, so later growth can use
-the gap before that range has to move.
-
-```text
-.text : {
-    INCLUDE order.ld
-    *(.text.main.*)
-    . += DEFINED(range_reserve) ? range_reserve : 0;
-    *(.text.aux.*)
-}
-```
+A seeded link keeps that absolute start while the preceding content ends
+at or below it, even if the output section's base changes. If the prefix
+grows past the anchor, the range advances by the smallest multiple of
+its recorded alignment that clears the overlap. The written fragment
+records the new start. Generate a fresh order to restore the reserve.
+A zero reserve records the packed start. Older seeds with relative slots
+keep their relative placement. When a preceding description overflows into such a
+range, the linker can spend padding to preserve its cache sets or, with
+temporal visits, try line shifts. The padding budget is one cache way's
+size multiplied by the range's heat divided by the hottest section's
+heat.
 
 Stable ranges require explicit code-only input descriptions without
 `SUBALIGN`. Regenerate the fragment for changed objects before consuming
@@ -1570,7 +1561,10 @@ it. The link fails if linker-generated thunks overrun a reserved slot.
 
 The fragment reports total padding in bytes. `--section-order-report=FILE`
 writes a tab-separated report with the old and new section selectors,
-output-relative offsets, sizes, and reasons for changes. A seed's
+output-relative offsets, sizes, and reasons for changes. For absolute
+ranges, a `# start` row gives the old and new absolute starts, the
+forward displacement in bytes, and the padding before the range.
+A whole-range shift appears in that row. A seed's
 literal selector that the new fragment writes as a source selector for the
 same section is reported as `respelled` rather than `renamed`. The report
 also gives the number of clusters, occupied bytes, and padding bytes per range.

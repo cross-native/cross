@@ -33,6 +33,11 @@ struct Placement {
     const script::OutputSection* statement{};
     // Null for /DISCARD/.
     OutputSection* output{};
+    struct OrderAnchor {
+        std::uint64_t address{};
+        std::uint64_t alignment{1};
+        [[nodiscard]] std::optional<std::uint64_t> start(std::uint64_t minimum, std::uint64_t limit) const;
+    };
     struct Item {
         // Null for orphan input sections.
         const script::SectionItem* item{};
@@ -42,9 +47,13 @@ struct Placement {
         // assignment's.
         std::uint64_t offset{};
         std::uint64_t value{};
-        // Output-relative offsets of stable code slots and the reserved end.
+        // Slot offsets are relative to the anchor, or to the output
+        // section when the range has no anchor.
         std::map<const InputSection*, std::uint64_t> order_slots;
         std::optional<std::uint64_t> order_end;
+        std::optional<OrderAnchor> order_anchor;
+        std::uint64_t order_reserve{};
+        std::uint64_t order_offset{};
     };
     std::vector<Item> items;
     // Whether input sections, data, assignments, or fills were placed in

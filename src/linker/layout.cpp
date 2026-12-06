@@ -1291,6 +1291,14 @@ std::optional<std::uint64_t> Link::end_at_start(Placement& placement, std::uint6
     return std::nullopt;
 }
 
+std::optional<std::uint64_t> Placement::OrderAnchor::start(std::uint64_t minimum, std::uint64_t limit) const {
+    const auto base = std::max(address, minimum);
+    const auto remainder = (base - address) % alignment;
+    const auto adjustment = remainder ? alignment - remainder : 0;
+    if (base > limit || adjustment > limit - base) return std::nullopt;
+    return base + adjustment;
+}
+
 void Link::lay_out_body(Placement& placement, std::uint64_t start, std::optional<std::uint64_t> subalign,
                         bool final) {
     auto* output = placement.output;
@@ -1305,19 +1313,33 @@ void Link::lay_out_body(Placement& placement, std::uint64_t start, std::optional
     const auto pad = [&](std::uint64_t from) {
         if (final && dot_ > from) placement.padding.push_back({from - start, dot_ - from, fill});
     };
-    const auto order_pad = [&](std::uint64_t offset) {
+    const auto order_pad = [&](std::uint64_t offset, std::uint64_t base = 0) {
         const auto from = dot_;
-        if (offset < dot_ - start || offset > mask(~std::uint64_t{}) - start) {
+        if (offset > mask(~std::uint64_t{}) - start - base || base + offset < dot_ - start) {
             if (final) diagnostics_.command_error("stable section order overflows a slot in '" + output->name + "'");
             expression_failed_ = true;
             return;
         }
-        dot_ = start + offset;
+        dot_ = start + base + offset;
         pad(from);
     };
     for (auto& item : placement.items) {
         if (!item.item || std::holds_alternative<script::InputPattern>(*item.item)) {
             item.offset = dot_ - start;
+            item.order_offset = 0;
+            if (item.order_anchor) {
+                const auto limit = mask(~std::uint64_t{});
+                const auto at = dot_ <= limit && item.order_reserve <= limit - dot_
+                              ? item.order_anchor->start(dot_ + item.order_reserve, limit) : std::nullopt;
+                if (!at) {
+                    if (final) diagnostics_.command_error("stable section order exceeds the address space in '" +
+                                                          output->name + "'");
+                    expression_failed_ = true;
+                    return;
+                }
+                item.order_offset = *at - start;
+                order_pad(item.order_offset);
+            }
             auto reserved_end = item.order_end;
             for (auto* section : item.sections) {
                 // An input folded into another has no placement or padding of its own.
@@ -1329,13 +1351,13 @@ void Link::lay_out_body(Placement& placement, std::uint64_t start, std::optional
                 if (item.order_end) {
                     const auto slot = item.order_slots.find(section);
                     if (slot != item.order_slots.end()) {
-                        order_pad(slot->second);
+                        order_pad(slot->second, item.order_offset);
                         if (dot_ % section->alignment != 0) {
                             if (final) diagnostics_.command_error("stable section order misaligns " + section->name);
                             expression_failed_ = true;
                         }
                     } else if (reserved_end && section->size == 0) {
-                        order_pad(*reserved_end);
+                        order_pad(*reserved_end, item.order_offset);
                         reserved_end.reset();
                     }
                 }
@@ -1346,7 +1368,7 @@ void Link::lay_out_body(Placement& placement, std::uint64_t start, std::optional
                 section->offset = dot_ - start;
                 dot_ += section->size;
             }
-            if (reserved_end) order_pad(*reserved_end);
+            if (reserved_end) order_pad(*reserved_end, item.order_offset);
         } else if (const auto* data = std::get_if<script::Data>(item.item)) {
             item.offset = dot_ - start;
             if (image && final) {

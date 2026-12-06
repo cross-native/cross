@@ -36,7 +36,7 @@ function(stable_link name object profile)
          "  /DISCARD/ : { *(.text .data .bss .reginfo .MIPS.abiflags .pdr .gnu.attributes) }\n}\n")
     run_checked("${name}" "${LD}" -T "${script}" "${out}/${object}.o"
                 "--sample-profile=${out}/${profile}.prof" "--print-section-order=${order}"
-                --section-order-slack=32 "--section-order-report=${out}/${name}.tsv"
+                --section-order-slack=32 --section-order-reserve=0 "--section-order-report=${out}/${name}.tsv"
                 -o "${out}/${name}.elf" ${ARGN})
 endfunction()
 
@@ -168,9 +168,16 @@ foreach(pass before after)
          "  /DISCARD/ : { *(.text .data .bss .reginfo .MIPS.abiflags .pdr .gnu.attributes) }\n}\n")
     run_checked("split ${pass}" "${LD}" -T "${out}/split.ld" "${out}/split-${pass}.o" "${model}"
                 -march=tiny-direct "--sample-profile=${out}/split.prof" "--print-section-order=${order}"
-                "--section-order-seed=${split_seed}" "--section-order-report=${out}/split-${pass}.tsv"
+                "--section-order-seed=${split_seed}" --section-order-reserve=0 "--section-order-report=${out}/split-${pass}.tsv"
                 -o "${out}/split-${pass}.elf")
-    set(split_seed "${order}")
+    if(pass STREQUAL before)
+        # This case exercises the cache padding policy of a prior v1
+        # fragment whose slots were relative to the output section.
+        file(READ "${order}" relative)
+        string(REGEX REPLACE "/\\* cross-order-start [^\n]*\n" "" relative "${relative}")
+        set(split_seed "${out}/split-before-relative.order")
+        file(WRITE "${split_seed}" "${relative}")
+    endif()
 endforeach()
 expect_symbols("second description before" "${out}/split-before.elf" late_a=80004020 late_b=80004030)
 expect_symbols("second description after" "${out}/split-after.elf" late_a=80004120 late_b=80004130)
@@ -189,7 +196,7 @@ foreach(case "unaligned;none;80004070" "unaligned;low;80004070" "near;low;800041
     list(GET case 2 address)
     run_checked("split ${object} ${profile}" "${LD}" -T "${out}/split.ld" "${out}/split-${object}.o" "${model}"
                 -march=tiny-direct "--sample-profile=${out}/${profile}.prof" "--print-section-order=${order}"
-                "--section-order-seed=${out}/split-before.order" -o "${out}/split-cost.elf")
+                "--section-order-seed=${split_seed}" -o "${out}/split-cost.elf")
     expect_symbols("split ${object} ${profile}" "${out}/split-cost.elf" late_a=${address})
 endforeach()
 
@@ -203,7 +210,7 @@ foreach(pass first repeat)
          "  /DISCARD/ : { *(.text .data .bss .reginfo .MIPS.abiflags .pdr .gnu.attributes) }\n}\n")
     run_checked("high stable ${pass}" "${LD}" -T "${out}/high.ld" "${out}/split-before.o"
                 "--sample-profile=${out}/split.prof" "--print-section-order=${order}"
-                "--section-order-seed=${high_seed}" -o "${out}/high.elf")
+                "--section-order-seed=${high_seed}" --section-order-reserve=0 -o "${out}/high.elf")
     set(high_seed "${order}")
 endforeach()
 expect_symbols("high stable range" "${out}/high.elf" start=ffffd000 late_b=ffffd030)
@@ -260,7 +267,8 @@ foreach(inputs forward reverse)
     endif()
     expect_symbols("ordinary temporal fragment ${inputs}" "${out}/shared-ordinary-${inputs}.elf" ${shared_positions})
     run_checked("fresh temporal fragment ${inputs}" ${shared} ${objects}
-                "--print-section-order=${out}/shared.order" --section-order-slack=0 -o "${out}/shared-fresh-${inputs}.elf")
+                "--print-section-order=${out}/shared.order" --section-order-slack=0 --section-order-reserve=0
+                -o "${out}/shared-fresh-${inputs}.elf")
     expect_symbols("fresh temporal fragment ${inputs}" "${out}/shared-fresh-${inputs}.elf" ${shared_positions})
     file(STRINGS "${out}/shared.order" fresh_scores REGEX "cache interference score")
     if(NOT fresh_scores STREQUAL ordinary_scores)
@@ -276,6 +284,78 @@ foreach(inputs forward reverse)
     expect_symbols("seeded temporal fragment ${inputs}" "${out}/shared-seeded-${inputs}.elf" ${shared_positions})
     expect_file("seeded temporal fragment ${inputs}" "${out}/shared.order" "${shared_fragment}")
 endforeach()
+
+# Two independently anchored ranges follow a growing output section, with
+# an unaligned prefix in the first range's output section.
+stable_object(anchors start:32:17 peer:32:34 late_a:32:51 late_b:32:68)
+file(READ "${out}/anchors.s" assembly)
+string(REPLACE ".balign 4" ".balign 32" assembly "${assembly}")
+file(WRITE "${out}/anchors.s" "${assembly}")
+run_checked("assemble aligned ranges" "${AS}" -target mips-unknown-elf "${out}/anchors.s" -o "${out}/anchors.o")
+file(WRITE "${out}/anchors.ld"
+     "ENTRY(start)\nSECTIONS { . = 0x80005000;\n"
+     "  .data : { . += prefix_bytes; }\n"
+     "  .text : { . += 3; INCLUDE ${out}/anchors.order *(.text.start .text.peer) *(.text.late*) }\n"
+     "  /DISCARD/ : { *(.text .data .bss .reginfo .MIPS.abiflags .pdr .gnu.attributes) }\n}\n")
+file(WRITE "${out}/anchors.prof" "start:200:1\npeer:100:1\nlate_a:200:1\nlate_b:100:1\n")
+set(anchors "${LD}" -T "${out}/anchors.ld" "${out}/anchors.o")
+set(anchor_flags "--sample-profile=${out}/anchors.prof" "--print-section-order=${out}/anchors.order"
+                 "--section-order-report=${out}/anchors.tsv")
+foreach(case "fresh;32;80005080;800050a0;80005100;80005120;0;93"
+             "grow;96;80005080;800050a0;80005100;80005120;0;29"
+             "overflow;128;800050a0;800050c0;80005100;80005120;32;29"
+             "shrink;0;80005080;800050a0;80005100;80005120;0;125"
+             "refresh;128;800050e0;80005100;80005160;80005180;0;93")
+    list(GET case 0 name)
+    list(GET case 1 length)
+    list(GET case 2 first)
+    list(GET case 3 second)
+    list(GET case 4 third)
+    list(GET case 5 fourth)
+    list(GET case 6 advance)
+    list(GET case 7 reserve_left)
+    set(seed_args)
+    if(NOT name MATCHES "^(fresh|refresh)$")
+        set(seed_args "--section-order-seed=${out}/anchors.seed")
+    endif()
+    run_checked("write anchored range ${name}" ${anchors} "--defsym=prefix_bytes=${length}"
+                ${anchor_flags} ${seed_args} -o "${out}/anchored.elf")
+    expect_symbols("anchored range ${name}" "${out}/anchored.elf"
+                   start=${first} peer=${second} late_a=${third} late_b=${fourth})
+    file(READ "${out}/anchors.tsv" churn)
+    expect("range start churn ${name}" "${churn}" "# start\t[0-9-]+\t[0-9]+\t${advance}\t${reserve_left}\n")
+    if(churn MATCHES "\nmoved\t")
+        message(FATAL_ERROR "a range displacement was reported as a slot move: ${churn}")
+    endif()
+    if(name STREQUAL fresh)
+        configure_file("${out}/anchors.order" "${out}/anchors.seed" COPYONLY)
+    endif()
+    run_checked("consume anchored range ${name}" ${anchors} "--defsym=prefix_bytes=${length}"
+                -o "${out}/anchor-consumed.elf")
+    run_checked("anchored consume identity ${name}" "${CMAKE_COMMAND}" -E compare_files
+                "${out}/anchored.elf" "${out}/anchor-consumed.elf")
+endforeach()
+run_checked("round custom reserve" ${anchors} --defsym=prefix_bytes=32 ${anchor_flags}
+            --section-order-reserve=1 -o "${out}/anchored-custom.elf")
+expect_symbols("round custom reserve" "${out}/anchored-custom.elf"
+               start=80005060 peer=80005080 late_a=800050c0 late_b=800050e0)
+if(GNU_LD)
+    gnu_order_script("${out}/anchors.ld" "${out}/anchors.order" "${out}/anchors-gnu.ld")
+    run_checked("GNU consume absolute range" "${GNU_LD}" -EB -T "${out}/anchors-gnu.ld"
+                --defsym=prefix_bytes=32 "${out}/anchors.o" -o "${out}/anchors-gnu.elf")
+    expect_symbols("GNU consume absolute range" "${out}/anchors-gnu.elf"
+                   start=80005060 peer=80005080 late_a=800050c0 late_b=800050e0)
+endif()
+run_checked("packed range" ${anchors} --defsym=prefix_bytes=32 ${anchor_flags} --section-order-reserve=0
+            -o "${out}/anchors-packed.elf")
+configure_file("${out}/anchors.order" "${out}/anchors-packed.seed" COPYONLY)
+expect_symbols("packed range" "${out}/anchors-packed.elf" start=80005040 peer=80005060)
+run_checked("keep packed range after shrinkage" ${anchors} --defsym=prefix_bytes=0 ${anchor_flags}
+            "--section-order-seed=${out}/anchors-packed.seed" -o "${out}/anchors-packed-shrink.elf")
+expect_symbols("kept packed range" "${out}/anchors-packed-shrink.elf" start=80005040 peer=80005060)
+run_failing("invalid range reserve" ${anchors} --defsym=prefix_bytes=32 ${anchor_flags}
+            --section-order-reserve=-1 -o "${out}/bad.elf")
+expect("invalid range reserve" "${run_stderr}" "--section-order-reserve expects a byte count")
 
 # A manually constructed seed can offer gaps without assigning every input.
 function(temporal_seed name)

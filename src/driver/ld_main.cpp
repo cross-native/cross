@@ -120,6 +120,8 @@ void print_help() {
                           preserve slots from a previous order fragment
   --section-order-slack=BYTES
                           reserve bytes after each new hot cluster (default 0)
+  --section-order-reserve=BYTES
+                          reserve bytes before each new range (default 64)
   --section-order-report=FILE
                           write stable order changes and padding to FILE
 )";
@@ -294,17 +296,19 @@ public:
                     return false;
                 }
                 options.stable_order.seed = *value;
-            } else if ((value = take(argument, "--section-order-slack", {}))) {
-                std::uint32_t slack{};
+            } else if (const bool reserve = argument.starts_with("--section-order-reserve");
+                       (value = take(argument, reserve ? "--section-order-reserve" : "--section-order-slack", {}))) {
+                std::uint32_t bytes{};
                 const auto end = value->data() + value->size();
-                const auto parsed = std::from_chars(value->data(), end, slack);
+                const auto parsed = std::from_chars(value->data(), end, bytes);
                 if (parsed.ec != std::errc{} || parsed.ptr != end) {
                     if (!failed_) {
-                        diagnostics_.command_error("--section-order-slack expects a byte count from 0 to 4294967295");
+                        diagnostics_.command_error(std::string(reserve ? "--section-order-reserve" : "--section-order-slack") +
+                                                   " expects a byte count from 0 to 4294967295");
                     }
                     return false;
                 }
-                options.stable_order.slack = slack;
+                (reserve ? options.stable_order.reserve : options.stable_order.slack) = bytes;
             } else if ((value = take(argument, "--section-order-report", {}))) {
                 if (value->empty()) {
                     if (!failed_) diagnostics_.command_error("--section-order-report expects a file name");
