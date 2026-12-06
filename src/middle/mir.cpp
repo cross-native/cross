@@ -21287,6 +21287,21 @@ LoopPressure loop_pressure(const ManagedFunction& function, const RegisterBudget
     return result;
 }
 
+// When the loop neither forms nor holds a register pair, a wide value
+// elsewhere in the function need not restrict its allocation palette.
+bool loop_uses_integer_pairs(const ManagedFunction& function,
+                             const RegisterBudget& budget,
+                             const BlockLiveness& liveness,
+                             const CanonicalLoop& loop) {
+    const auto wide = [&](ValueId id) { return budget.weight(id)[0] > 1; };
+    const auto live_wide = [&](std::uint32_t id) { return wide(ValueId{id}); };
+    return std::ranges::any_of(loop.blocks, [&](std::uint32_t block) {
+        return std::ranges::any_of(function.blocks[block].values, wide) ||
+            std::ranges::any_of(liveness.live_in[block], live_wide) ||
+            std::ranges::any_of(liveness.live_out[block], live_wide);
+    });
+}
+
 // Whether an invariant costs about as much to compute again in each pass
 // as to reload: a literal or an address that the target forms from
 // literals and the frame, or a cast or constant offset of one.
@@ -21901,14 +21916,8 @@ bool move_loop_invariants(ManagedFunction& function,
             const auto narrow_colors = [&] {
                 if (narrow_capacity) return *narrow_capacity;
                 narrow_capacity = capacity[0];
-                const auto wide = [&](ValueId id) { return budget->weight(id)[0] > 1; };
-                for (const auto block : loop.blocks) {
-                    const auto live_wide = [&](std::uint32_t id) { return wide(ValueId{id}); };
-                    if (std::ranges::any_of(function.blocks[block].values, wide) ||
-                        std::ranges::any_of(liveness->live_in[block], live_wide) ||
-                        std::ranges::any_of(liveness->live_out[block], live_wide)) {
-                        return *narrow_capacity;
-                    }
+                if (loop_uses_integer_pairs(function, *budget, *liveness, loop)) {
+                    return *narrow_capacity;
                 }
                 const RegisterBudget local(function, hir_module, subtarget, options,
                                            0, subtarget.integer_register_bits());
@@ -24121,7 +24130,8 @@ bool loop_pressure_fits(const ManagedFunction& function,
                         const hir::Module& module, const Subtarget& subtarget,
                         const CompilerOptions& options,
                         std::span<const BlockId> blocks,
-                        unsigned extra_integer, bool entries_only);
+                        unsigned extra_integer, bool entries_only,
+                        std::optional<unsigned> integer_bits = std::nullopt);
 
 bool reduce_affine_address_inductions(
     ManagedFunction& function, const hir::Module& hir_module,
@@ -25632,9 +25642,17 @@ bool reduce_affine_address_inductions(
                 const auto added = chosen - (bound ? 1U : 0U) +
                     (extended && bound && integer_constant(*bound) != 0 ? 1U : 0U);
                 const std::array header{loop.header};
-                if (added != 0 &&
-                    !loop_pressure_fits(function, hir_module, subtarget,
-                                        options, header, added, true)) {
+                bool fits = added == 0 || loop_pressure_fits(
+                    function, hir_module, subtarget, options, header, added, true);
+                if (!fits && bound && options.optimize_for == OptimizationGoal::Speed &&
+                    loop_call_abis(function, hir_module, target, loop.blocks).empty()) {
+                    const RegisterBudget budget(function, hir_module, subtarget, options);
+                    const auto live = block_liveness(function);
+                    fits = !loop_uses_integer_pairs(function, budget, live, loop) &&
+                        loop_pressure_fits(function, hir_module, subtarget, options,
+                                           header, added, true, subtarget.integer_register_bits());
+                }
+                if (!fits) {
                     for (std::size_t index = 0; index < groups.size();
                          ++index) {
                         if (extended || std::has_single_bit(groups[index].element_size)) {
@@ -25959,11 +25977,16 @@ bool reduce_affine_address_inductions(
                                                latch, groups, selected, base_endpoint);
             if (!bound || read_elsewhere(index_phi_id, {condition_id, update_id}) ||
                 read_elsewhere(update_id, {index_phi_id, condition_id})) continue;
-            const auto base_exit = std::ranges::find_if(every_pass, [&](const auto& candidate) {
-                return candidate.second->reflected == reverse_ends_at_base;
-            });
-            const auto [pointer_id, group] = base_exit != every_pass.end()
-                ? *base_exit : every_pass.front();
+            // Prefer an ordinary unit-scale endpoint when there is one.
+            // A scaled stream can take the counter's place when no such
+            // stream covers the exit.
+            const auto base_exit = std::ranges::min_element(
+                every_pass, std::ranges::less{}, [&](const auto& candidate) {
+                    const auto& group = *candidate.second;
+                    return std::pair{group.reflected != reverse_ends_at_base,
+                                     std::abs(group.scale) != 1};
+                });
+            const auto [pointer_id, group] = *base_exit;
             const auto comparison = function.values[condition_id.value].binary;
             // Keep the integer test when the iteration count can branch
             // directly on zero and the stream advances its address anyway.
@@ -27155,8 +27178,9 @@ bool loop_pressure_fits(const ManagedFunction& function,
                         const hir::Module& module, const Subtarget& subtarget,
                         const CompilerOptions& options,
                         std::span<const BlockId> blocks,
-                        unsigned extra_integer, bool entries_only) {
-    const RegisterBudget budget(function, module, subtarget, options);
+                        unsigned extra_integer, bool entries_only,
+                        std::optional<unsigned> integer_bits) {
+    const RegisterBudget budget(function, module, subtarget, options, 0, integer_bits);
     if (!budget.modeled()) return true;
     auto capacity = budget.capacity();
     // Toward CISC, spills fold into memory operands and cost less than
@@ -27242,6 +27266,14 @@ bool factor_loop_address_bases(ManagedFunction& function,
         if (test.kind != ValueKind::Binary ||
             test.binary != BinaryOperation::UnsignedLess ||
             test.operands.size() != 2) continue;
+        // A fixed bound pays for the base only when there is no earlier
+        // exit. Search loops can leave before the first access.
+        if (std::ranges::any_of(loop.blocks, [&](std::uint32_t block) {
+                return block != loop.header.value && std::ranges::any_of(
+                    function.blocks[block].terminator.successors, [&](BlockId next) {
+                        return !loop.blocks.contains(next.value);
+                    });
+            })) continue;
         const auto bound = folded_integer_constant(function, module, test.operands[1]);
         const auto& index = function.values[test.operands[0].value];
         const auto initial = phi_value_from(index, loop.preheader);
@@ -27271,6 +27303,21 @@ bool factor_loop_address_bases(ManagedFunction& function,
         using AddressKey = std::pair<std::uint32_t, std::uint32_t>;
         std::map<AddressKey, ValueId> bases;
         std::optional<bool> has_calls;
+        std::optional<bool> narrow_loop;
+        const auto row_base_fits = [&] {
+            const std::array blocks{loop.header};
+            if (loop_pressure_fits(function, module, subtarget, options, blocks, 1, true)) {
+                return true;
+            }
+            if (!narrow_loop) {
+                const RegisterBudget budget(function, module, subtarget, options);
+                const auto live = block_liveness(function);
+                narrow_loop = !loop_uses_integer_pairs(function, budget, live, loop);
+            }
+            return *narrow_loop && loop_pressure_fits(
+                function, module, subtarget, options, blocks, 1, true,
+                subtarget.integer_register_bits());
+        };
         for (const auto raw_block : loop.blocks) {
             const BlockId block{raw_block};
             auto& values = function.blocks[raw_block].values;
@@ -27358,9 +27405,7 @@ bool factor_loop_address_bases(ManagedFunction& function,
                     if (!has_calls) {
                         has_calls = !loop_call_abis(function, module, target, loop.blocks).empty();
                     }
-                    const std::array blocks{loop.header};
-                    if (*has_calls || !loop_pressure_fits(
-                            function, module, subtarget, options, blocks, 1, true)) continue;
+                    if (*has_calls || !row_base_fits()) continue;
                     const auto offset = widen(invariant, loop.preheader);
                     auto& preheader = function.blocks[loop.preheader.value].values;
                     if (offset != invariant) preheader.push_back(offset);
