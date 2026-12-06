@@ -1,0 +1,42 @@
+# Copyright (C) 2026 Cross contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
+
+cmake_minimum_required(VERSION 3.20)
+
+function(compile label)
+    execute_process(COMMAND "${CC}" -O2 -S ${FLAGS} ${ARGN} "${SOURCE}" -o -
+        RESULT_VARIABLE status OUTPUT_VARIABLE assembly ERROR_VARIABLE stderr)
+    if(NOT status EQUAL 0)
+        message(FATAL_ERROR "${label} failed to compile\n${stderr}")
+    endif()
+    set(assembly "${assembly}" PARENT_SCOPE)
+endfunction()
+
+function(expect_mask function immediate present)
+    string(FIND "${assembly}" "\n${function}:\n" start)
+    if(start EQUAL -1)
+        message(FATAL_ERROR "missing ${function} in ${TARGET} assembly")
+    endif()
+    string(SUBSTRING "${assembly}" ${start} -1 text)
+    string(REGEX MATCH "\n[.](end|size)[ \t]+${function}([,\n]|$)" marker "${text}")
+    if(marker STREQUAL "")
+        message(FATAL_ERROR "missing end of ${function} in ${TARGET} assembly")
+    endif()
+    string(FIND "${text}" "${marker}" end)
+    string(SUBSTRING "${text}" 0 ${end} text)
+    set(pattern "\t(and[a-z]*|ext|ubfx)[ \t][^\n]*${immediate}([,\n]|$)")
+    if((present AND NOT text MATCHES "${pattern}") OR (NOT present AND text MATCHES "${pattern}"))
+        message(FATAL_ERROR "mask '${pattern}' expected ${present} for ${TARGET}\n${text}")
+    endif()
+endfunction()
+
+compile(enabled)
+expect_mask(bounded_pair "(1023|0x3ff|,10)" FALSE)
+foreach(function wide_site recursive_site indirectly_called externally_called)
+    expect_mask(${function} "(31|0x1f|,5)" TRUE)
+endforeach()
+foreach(function recursive_sum direct_site external_site)
+    expect_mask(${function} "(63|0x3f|,6)" TRUE)
+endforeach()
+compile(disabled -fno-ipa-vrp)
+expect_mask(bounded_pair "(1023|0x3ff|,10)" TRUE)

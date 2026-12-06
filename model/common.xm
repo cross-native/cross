@@ -75,6 +75,7 @@ optimization "O0" {
     f.stack-reuse = "none";
     f.align-loops = false;
     f.ipa-ra = false;
+    f.ipa-vrp = false;
     f.ipa-pure-const = false;
     f.ipa-modref = false;
     f.strict-aliasing = false;
@@ -152,6 +153,7 @@ optimization "O2" {
     f.crossjumping = true;
     f.reorder-blocks-and-partition = true;
     f.ipa-ra = true;
+    f.ipa-vrp = true;
     f.ipa-pure-const = true;
     f.private-abi = true;
     f.tree-sra = true;

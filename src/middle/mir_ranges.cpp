@@ -28,6 +28,7 @@ struct Bounds {
     std::uint64_t umax{};
     std::int64_t smin{};
     std::int64_t smax{};
+    friend bool operator==(const Bounds&, const Bounds&) = default;
 };
 
 std::uint64_t unsigned_max(unsigned bits) {
@@ -349,14 +350,26 @@ unsigned range_integer_bits(const hir::Module& module, hir::TypeId id) {
     }
 }
 
+using ArgumentBounds = std::unordered_map<std::uint32_t, Bounds>;
+using ReturnBounds = std::vector<std::optional<Bounds>>;
+
+class RangeContext;
+std::optional<std::pair<ValueId, bool>> edge_fact(
+    const ManagedFunction& function, BlockId predecessor, BlockId successor);
+void assume_dominating_edges(RangeContext& context, const ManagedFunction& function,
+                             const DominatorTree& dominators, BlockId block,
+                             DominatingEdgeIndex* edges = nullptr);
+
 // The bounds of integer values, at a point that facts about branch outcomes
 // and the incoming values of phis on one path describe.
 class RangeContext {
 public:
     RangeContext(const ManagedFunction& function, const hir::Module& module,
-                 const DominatorTree& dominators)
+                 const DominatorTree& dominators, const ArgumentBounds* arguments = nullptr,
+                 const ReturnBounds* returns = nullptr, bool incoming_edges = false)
         : function_(function), module_(module), dominators_(dominators),
-          bool_type_(module.builtin(BuiltinType::Bool)) {}
+          bool_type_(module.builtin(BuiltinType::Bool)), arguments_(arguments),
+          returns_(returns), incoming_edges_(incoming_edges) {}
 
     std::optional<Bounds> bounds(ValueId id) { return evaluate(id, 0); }
 
@@ -535,18 +548,33 @@ private:
         return full_bounds(bits == 0 ? 64U : bits);
     }
 
-    // Whether PHI takes its value from PREDECESSOR over a back edge, from a
-    // block that PHI's block dominates. That value is one of an earlier
-    // pass through PHI's block than the one the facts describe.
-    bool back_edge(ValueId phi, BlockId predecessor) const {
-        for (const auto successor :
-             function_.blocks[predecessor.value].terminator.successors) {
+    std::optional<BlockId> phi_successor(ValueId phi, BlockId predecessor) const {
+        for (const auto successor : function_.blocks[predecessor.value].terminator.successors) {
             const auto& values = function_.blocks[successor.value].values;
-            if (std::find(values.begin(), values.end(), phi) != values.end()) {
-                return dominators_.dominates(successor, predecessor);
-            }
+            if (std::ranges::find(values, phi) != values.end()) return successor;
         }
-        return false;
+        return std::nullopt;
+    }
+
+    std::optional<Bounds> incoming_bounds(ValueId phi, const PhiIncoming& incoming,
+                                          unsigned depth) {
+        const auto successor = phi_successor(phi, incoming.predecessor);
+        if (incoming_edges_ && successor) {
+            // The input describes this edge's traversal. Facts at the PHI's
+            // uses need not hold then, including across a loop backedge.
+            RangeContext edge(function_, module_, dominators_, arguments_, returns_);
+            assume_dominating_edges(edge, function_, dominators_, incoming.predecessor);
+            if (const auto fact = edge_fact(function_, incoming.predecessor, *successor))
+                edge.assume(fact->first, fact->second);
+            const auto result = edge.evaluate(incoming.value, depth + 1);
+            if (edge.infeasible()) return std::nullopt;
+            return result;
+        }
+        // A backedge supplies a value from an earlier iteration. This
+        // context's local facts describe the current one.
+        return successor && dominators_.dominates(*successor, incoming.predecessor)
+            ? without_facts().operand_bounds(incoming.value, depth)
+            : operand_bounds(incoming.value, depth);
     }
 
     // A context without this one's facts.
@@ -556,7 +584,8 @@ private:
         }
         if (!plain_) {
             plain_ = std::make_unique<RangeContext>(function_, module_,
-                                                    dominators_);
+                                                    dominators_, arguments_,
+                                                    returns_, incoming_edges_);
         }
         return *plain_;
     }
@@ -569,6 +598,18 @@ private:
         };
         switch (value.kind) {
         case ValueKind::ConstantInteger: return exact_bounds(value.integer, bits);
+        case ValueKind::Parameter:
+            if (arguments_) {
+                const auto found = arguments_->find(id.value);
+                if (found != arguments_->end()) return found->second;
+            }
+            return full;
+        case ValueKind::Call:
+            if (returns_ && value.callee && !value.slot) {
+                const auto& result = (*returns_)[value.callee->value];
+                if (result && result->bits == bits) return *result;
+            }
+            return full;
         case ValueKind::Cast: {
             if (value.operands.size() != 1) return full;
             const auto source_bits = integer_bits(
@@ -695,6 +736,18 @@ private:
             if (const auto truth = decide_at(value.operands[0], depth + 1)) {
                 return operand(*truth ? 1 : 2);
             }
+            if (incoming_edges_) {
+                std::optional<Bounds> result;
+                for (const auto truth : {true, false}) {
+                    RangeContext arm(function_, module_, dominators_, arguments_, returns_);
+                    arm.assume(value.operands[0], truth);
+                    const auto next = arm.operand_bounds(value.operands[truth ? 1 : 2], depth);
+                    if (arm.infeasible()) continue;
+                    if (next.bits != bits) return full;
+                    result = result ? join(*result, next) : next;
+                }
+                return result.value_or(full);
+            }
             const auto left = operand(1);
             const auto right = operand(2);
             return left.bits == bits && right.bits == bits ? join(left, right)
@@ -704,15 +757,13 @@ private:
             if (!active_.insert(id.value).second) return full;
             std::optional<Bounds> result;
             for (const auto& incoming : value.incoming) {
-                const auto next =
-                    back_edge(id, incoming.predecessor)
-                        ? without_facts().operand_bounds(incoming.value, depth)
-                        : operand_bounds(incoming.value, depth);
-                if (next.bits != bits) {
+                const auto next = incoming_bounds(id, incoming, depth);
+                if (!next) continue;
+                if (next->bits != bits) {
                     result = full;
                     break;
                 }
-                result = result ? join(*result, next) : next;
+                result = result ? join(*result, *next) : *next;
             }
             active_.erase(id.value);
             return result.value_or(full);
@@ -1105,6 +1156,9 @@ private:
     const hir::Module& module_;
     const DominatorTree& dominators_;
     std::optional<hir::TypeId> bool_type_;
+    const ArgumentBounds* arguments_;
+    const ReturnBounds* returns_;
+    bool incoming_edges_;
     std::unordered_map<std::uint32_t, Bounds> known_;
     std::unordered_map<std::uint32_t, ValueId> chosen_;
     std::vector<Relation> relations_;
@@ -1139,7 +1193,7 @@ std::optional<std::pair<ValueId, bool>> edge_fact(
 void assume_dominating_edges(RangeContext& context,
                              const ManagedFunction& function,
                              const DominatorTree& dominators, BlockId block,
-                             DominatingEdgeIndex* edges = nullptr) {
+                             DominatingEdgeIndex* edges) {
     std::vector<std::pair<ValueId, bool>> facts;
     std::vector<BlockId> skipped;
     std::optional<BlockId> at = block;
@@ -2861,6 +2915,176 @@ bool thread_loop_latches(ManagedFunction& function, const ManagedModule& module,
                          const CompilerOptions& options) {
     return JumpThreader(function, hir_module, options.thread_jumps_limit)
         .thread_latches({module, subtarget, options, {}});
+}
+
+void eliminate_private_call_masks(ManagedModule& module, const hir::Module& hir_module,
+                                  const CompilerOptions& options) {
+    struct FunctionInfo {
+        ManagedFunction* body{};
+        std::vector<hir::FunctionId> callees;
+        std::vector<std::pair<std::size_t, ValueId>> parameters;
+        std::optional<DominatorTree> dominators;
+        DominatingEdgeIndex edges;
+        bool private_entry{};
+    };
+    std::vector<FunctionInfo> functions(hir_module.functions.size());
+    std::vector<bool> directly_called(functions.size()), tail_called(functions.size());
+    const auto aliases = alias_targets(hir_module);
+    for (auto& body : module.functions) {
+        auto& info = functions[body.source.value];
+        const auto& entity = hir_module.function(body.source);
+        info.body = &body;
+        info.private_entry = private_direct_entry(entity, aliases) && !entity.naked &&
+            body.labels.empty() && std::ranges::none_of(body.values, [](const auto& value) {
+                return value.kind == ValueKind::PatchValue;
+            });
+        for (const auto& block : body.blocks) {
+            for (const auto id : block.values) {
+                const auto& call = body.values[id.value];
+                if (call.kind != ValueKind::Call || !call.callee || !module.owns(*call.callee)) continue;
+                info.callees.push_back(*call.callee);
+                directly_called[call.callee->value] = true;
+                if (call.must_tail) tail_called[call.callee->value] = true;
+            }
+        }
+    }
+    const auto components = strongly_connected_components(functions.size(), [&](auto id) -> const auto& {
+        return functions[id].callees;
+    });
+    for (const auto& body : module.functions) {
+        auto& info = functions[body.source.value];
+        if (!info.private_entry || !directly_called[body.source.value] || tail_called[body.source.value] ||
+            std::ranges::any_of(info.callees, [&](auto callee) {
+                return components[callee.value] == components[body.source.value];
+            })) {
+            info.private_entry = false;
+            continue;
+        }
+        const auto& entity = hir_module.function(body.source);
+        for (std::size_t i = 0; i < std::min(entity.parameters.size(), body.parameters.size()); ++i) {
+            const auto id = body.parameters[i];
+            const auto& value = body.values[id.value];
+            if (entity.parameters[i].mode == ParameterMode::In &&
+                value.kind == ValueKind::Parameter && range_integer_bits(hir_module, value.type) &&
+                !value.parameter_byte_offset && !value.parameter_address &&
+                !value.parameter_memory && !value.parameter_fields && !value.slot)
+                info.parameters.emplace_back(i, id);
+        }
+    }
+
+    for (auto& info : functions) {
+        if (info.body && (info.private_entry || std::ranges::any_of(info.callees, [&](auto callee) {
+            return functions[callee.value].private_entry;
+        }))) info.dominators.emplace(*info.body);
+    }
+    std::vector<ArgumentBounds> arguments(functions.size());
+    ReturnBounds returns(functions.size());
+    // Start at unknown and narrow using the previous round's facts. Every
+    // round is conservative, even if the round budget leaves a chain open.
+    for (unsigned round = 0; round != 8; ++round) {
+        std::vector<ArgumentBounds> next_arguments(functions.size());
+        ReturnBounds next_returns(functions.size());
+        for (auto& info : functions) {
+            if (!info.dominators) continue;
+            const auto& body = *info.body;
+            const auto owner = body.source.value;
+            const auto& dom = *info.dominators;
+            const auto return_bits = range_integer_bits(hir_module, body.result_type);
+            const bool structured = body.labels.empty();
+            for (const auto& block : body.blocks) {
+                if (structured && !dom.reachable(block.id)) continue;
+                const auto& term = block.terminator;
+                const bool returns_integer = info.private_entry && return_bits &&
+                    term.kind == TerminatorKind::Return && term.value && !term.in_memory;
+                std::optional<RangeContext> context;
+                const auto where = [&]() -> RangeContext& {
+                    if (!context) {
+                        context.emplace(body, hir_module, dom, &arguments[owner], &returns, structured);
+                        if (structured) assume_dominating_edges(*context, body, dom, block.id, &info.edges);
+                    }
+                    return *context;
+                };
+                if (returns_integer) {
+                    auto bound = where().bounds(*term.value).value_or(full_bounds(return_bits));
+                    if (bound.bits != return_bits || where().infeasible()) bound = full_bounds(return_bits);
+                    auto& result = next_returns[owner];
+                    result = result ? join(*result, bound) : bound;
+                }
+                for (const auto id : block.values) {
+                    const auto& call = body.values[id.value];
+                    if (call.kind != ValueKind::Call || !call.callee) continue;
+                    const auto& callee = functions[call.callee->value];
+                    if (!callee.private_entry) continue;
+                    auto& inputs = next_arguments[call.callee->value];
+                    for (const auto& [index, parameter] : callee.parameters) {
+                        const auto type = callee.body->values[parameter.value].type;
+                        const auto bits = range_integer_bits(hir_module, type);
+                        auto bounds = full_bounds(bits);
+                        if (index < call.call_arguments.size()) {
+                            const auto& argument = call.call_arguments[index];
+                            if (argument.value && !argument.in_memory && !argument.cell &&
+                                body.values[argument.value->value].type == type)
+                                bounds = where().bounds(*argument.value).value_or(bounds);
+                        }
+                        const auto [incoming, fresh] = inputs.try_emplace(parameter.value, bounds);
+                        if (!fresh) incoming->second = join(incoming->second, bounds);
+                    }
+                }
+            }
+        }
+        for (auto& inputs : next_arguments) {
+            std::erase_if(inputs, [](const auto& entry) {
+                return entry.second == full_bounds(entry.second.bits);
+            });
+        }
+        for (auto& result : next_returns)
+            if (result && *result == full_bounds(result->bits)) result.reset();
+        if (arguments == next_arguments && returns == next_returns) break;
+        arguments = std::move(next_arguments);
+        returns = std::move(next_returns);
+    }
+
+    for (auto& info : functions) {
+        if (!info.dominators || !info.body->labels.empty()) continue;
+        auto& body = *info.body;
+        const auto& inputs = arguments[body.source.value];
+        if (inputs.empty() && std::ranges::none_of(info.callees, [&](auto callee) {
+            return returns[callee.value].has_value();
+        })) continue;
+        auto& dom = *info.dominators;
+        ValueReplacements replacements;
+        for (const auto& block : body.blocks) {
+            if (!dom.reachable(block.id)) continue;
+            std::optional<RangeContext> context, local;
+            for (const auto id : block.values) {
+                const auto& value = body.values[id.value];
+                if (value.kind != ValueKind::Binary || value.binary != BinaryOperation::BitAnd ||
+                    value.operands.size() != 2 || !range_integer_bits(hir_module, value.type)) continue;
+                for (unsigned i = 0; i != 2; ++i) {
+                    const auto& mask = body.values[value.operands[i].value];
+                    if (mask.kind != ValueKind::ConstantInteger) continue;
+                    if (!context) {
+                        context.emplace(body, hir_module, dom, &inputs, &returns, true);
+                        assume_dominating_edges(*context, body, dom, block.id, &info.edges);
+                    }
+                    const auto source = value.operands[1 - i];
+                    const auto known = context->bounds(source);
+                    if (!known || context->infeasible() || (smear(known->umax) & ~mask.integer)) continue;
+                    if (!local) {
+                        local.emplace(body, hir_module, dom, nullptr, nullptr, true);
+                        assume_dominating_edges(*local, body, dom, block.id, &info.edges);
+                    }
+                    const auto plain = local->bounds(source);
+                    if (plain && !(smear(plain->umax) & ~mask.integer)) continue;
+                    replacements.add(id, source);
+                    break;
+                }
+            }
+        }
+        if (replacements.empty()) continue;
+        replacements.apply(body);
+        remove_dead_values(body, hir_module, options.floating_environment);
+    }
 }
 
 std::optional<std::pair<std::uint64_t, std::uint64_t>> unsigned_bounds_on_entry(

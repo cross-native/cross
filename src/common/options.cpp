@@ -823,6 +823,9 @@ std::span<const OptionDefinition> common_option_definitions() {
         {"f.ipa-ra", {}, OptionValueKind::Boolean, false, {}, 0, 0,
          OptionCategory::Optimization, true, OptionImplementation::Implemented,
          "direct-call clobber narrowing for bodies no other definition replaces"},
+        {"f.ipa-vrp", {}, OptionValueKind::Boolean, false, {}, 0, 0,
+         OptionCategory::Optimization, true, OptionImplementation::Implemented,
+         "integer argument and result ranges of private direct calls"},
         {"f.ipa-pure-const", {}, OptionValueKind::Boolean, false, {}, 0, 0,
          OptionCategory::Optimization, true, OptionImplementation::Partial,
          "managed-function purity and removability inference"},
@@ -1368,6 +1371,7 @@ bool resolve_registered_options(
     options.omit_frame_pointer =
         resolved_bool(options, "f.omit-frame-pointer");
     options.ipa_ra = resolved_bool(options, "f.ipa-ra");
+    options.ipa_vrp = resolved_bool(options, "f.ipa-vrp");
     options.ipa_pure_const =
         resolved_bool(options, "f.ipa-pure-const");
     options.ipa_modref = resolved_bool(options, "f.ipa-modref");

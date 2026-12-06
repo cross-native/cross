@@ -306,6 +306,7 @@ struct CompilerOptions {
     bool inline_functions{};
     bool inline_functions_called_once{};
     bool ipa_ra{};
+    bool ipa_vrp{};
     bool ipa_pure_const{};
     bool ipa_modref{};
     bool strict_aliasing{};

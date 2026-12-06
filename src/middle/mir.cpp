@@ -36443,6 +36443,8 @@ void optimize_after_inlining(ManagedModule& module, hir::Module& hir_context,
     if (module.fit_cache)
         reuse.emplace(*module.fit_cache, hir_module, group_effects, "scalar", !data_module);
     (void)pipeline.run(module, {}, options.jobs, reuse ? &*reuse : nullptr);
+    if (options.ipa_vrp) eliminate_private_call_masks(module, hir_context, options);
+
     // Cost observations reuse the ordinary scalar passes. Only the
     // candidate gets the packs, independently of the scalar cache.
     if (native && size_goal && options.tree_slp_vectorize && module.allow_constant_store_packs &&

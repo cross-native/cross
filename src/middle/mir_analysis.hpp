@@ -18,6 +18,10 @@ namespace cross::mir {
 std::optional<UInt128> unsigned_upper_bound_at_exit(const ManagedFunction& function,
                                                   ValueId value, BlockId at);
 bool has_reachable_return(const ManagedFunction& function);
+
+std::unordered_set<std::string_view> alias_targets(const hir::Module& module);
+[[nodiscard]] bool private_direct_entry(const hir::Function& function,
+                                        const std::unordered_set<std::string_view>& aliases);
 // The exception behavior of the floating operations of `function`: that of
 // its [[fp_exceptions]] attribute, or else the options' in `environment`.
 floating::ExceptionBehavior exception_behavior(const ManagedFunction& function,

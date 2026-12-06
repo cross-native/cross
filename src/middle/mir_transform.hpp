@@ -151,6 +151,10 @@ BlockId insert_edge_block(ManagedFunction& function, BlockId from, BlockId to);
 // can only remove qualifying edges along those paths.
 using DominatingEdgeIndex = std::unordered_map<std::uint32_t, std::optional<BlockId>>;
 
+// Remove masks implied by integer bounds that cross direct private calls.
+void eliminate_private_call_masks(ManagedModule& module, const hir::Module& hir_module,
+                                  const CompilerOptions& options);
+
 // Inclusive unsigned bounds under the branch conditions on entry to a block.
 std::optional<std::pair<std::uint64_t, std::uint64_t>> unsigned_bounds_on_entry(
     const ManagedFunction& function, const hir::Module& module,

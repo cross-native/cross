@@ -2643,6 +2643,7 @@ int run_cc(int argc, char** argv, Diagnostics& diagnostics, CompilerOptions& opt
                                    CompilerOptions& options) -> std::optional<std::uint64_t> {
                 if (module.functions.empty()) return 0;
                 options.ipa_ra = false;
+                options.ipa_vrp = false;
                 options.private_abi = false;
                 options.ipa_cp_clone = false;
                 options.debug_info.reset();

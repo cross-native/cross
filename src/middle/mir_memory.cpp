@@ -2831,8 +2831,6 @@ bool fold_constant_object_reads(ManagedFunction& function,
     return true;
 }
 
-namespace {
-
 std::unordered_set<std::string_view> alias_targets(const hir::Module& hir_module) {
     std::unordered_set<std::string_view> targets;
     for (const auto& function : hir_module.functions) {
@@ -2846,14 +2844,12 @@ std::unordered_set<std::string_view> alias_targets(const hir::Module& hir_module
     return targets;
 }
 
-bool private_entry(const hir::Function& callee, const std::unordered_set<std::string_view>& aliases) {
+bool private_direct_entry(const hir::Function& callee, const std::unordered_set<std::string_view>& aliases) {
     return callee.abi_contract == hir::AbiContract::Dynamic && !callee.address_taken &&
            callee.linkage != Linkage::Global && !callee.used && !callee.retain && !callee.weak &&
            !callee.alias_target && !callee.weakref_target && callee.labels.empty() &&
            !callee.section && !callee.fixed_address && !callee.variadic && !aliases.contains(callee.link_symbol);
 }
-
-} // namespace
 
 // The addresses common to all incoming calls of a private function. A
 // missing argument, a different address, or an external entry loses the fact.
@@ -2868,7 +2864,7 @@ void fold_private_object_reads(ManagedModule& module, const hir::Module& hir_mod
                 const auto& call = caller.values[id.value];
                 if (call.kind != ValueKind::Call || !call.callee) continue;
                 const auto& callee = hir_module.function(*call.callee);
-                if (!private_entry(callee, aliases)) continue;
+                if (!private_direct_entry(callee, aliases)) continue;
                 const auto [entry, first] = incoming.try_emplace(callee.id.value, callee.parameters.size());
                 for (std::size_t i = 0; i < callee.parameters.size(); ++i) {
                     auto& common = entry->second[i];
@@ -3008,7 +3004,7 @@ void find_invariant_objects(const ManagedModule& module, const hir::Module& hir,
     for (const auto id : module.object_definitions) observe_storage({id});
     const auto private_body = [&](hir::FunctionId id) {
         const auto& entity = hir.function(id);
-        return nodes[id.value].body && private_entry(entity, aliases);
+        return nodes[id.value].body && private_direct_entry(entity, aliases);
     };
     for (const auto& function : module.functions) {
         const auto& frame = nodes[function.source.value];
