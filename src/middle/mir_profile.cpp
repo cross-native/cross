@@ -745,6 +745,130 @@ std::uint64_t comparison_probability(const ManagedFunction& function, ValueId co
 
 } // namespace
 
+std::optional<std::uint64_t> loop_exit_retest_probability(
+    const ManagedFunction& function, BlockId block) {
+    const auto zero_test = [&](ValueId id) -> std::optional<std::pair<ValueId, bool>> {
+        const auto& value = function.values[id.value];
+        if (value.kind == ValueKind::Unary && value.unary == UnaryOperation::IsZero) {
+            return std::pair{value.operands.front(), true};
+        }
+        if (value.kind != ValueKind::Binary ||
+            (value.binary != BinaryOperation::Equal && value.binary != BinaryOperation::NotEqual))
+            return std::nullopt;
+        for (const auto side : {0U, 1U}) {
+            if (is_zero(function.values[value.operands[side].value]))
+                return std::pair{value.operands[1U - side], value.binary == BinaryOperation::Equal};
+        }
+        return std::nullopt;
+    };
+    const auto& join = function.blocks[block.value];
+    if (!join.terminator.value) return std::nullopt;
+    const auto retest = zero_test(*join.terminator.value);
+    if (!retest) return std::nullopt;
+
+    struct Exit {
+        BlockId branch;
+        unsigned side;
+    };
+    const auto chase_exit = [&](BlockId from) -> std::optional<Exit> {
+        auto to = block;
+        for (unsigned depth = 0; depth < 8; ++depth) {
+            const auto& pred = function.blocks[from.value];
+            const auto& term = pred.terminator;
+            if (term.kind == TerminatorKind::ConditionalBranch && term.value &&
+                term.successors.size() == 2 && term.successors[0] != term.successors[1])
+                return Exit{from, term.successors[0] == to ? 0U : 1U};
+            if (term.kind != TerminatorKind::Branch || pred.predecessors.size() != 1) break;
+            to = from;
+            from = pred.predecessors.front();
+        }
+        return std::nullopt;
+    };
+    const auto reaches = [&](BlockId from, BlockId to) {
+        for (unsigned depth = 0; depth < 8; ++depth) {
+            if (from == to) return true;
+            const auto& next = function.blocks[from.value];
+            if (next.terminator.kind != TerminatorKind::Branch || next.predecessors.size() != 1)
+                break;
+            from = next.terminator.successors.front();
+        }
+        return false;
+    };
+    const auto estimate = [&](ValueId counter, unsigned counter_side,
+                              ValueId predicate, unsigned early_side) {
+        const auto hinted = [&](ValueId condition, std::uint64_t fallback) {
+            const auto expect = expected_condition(function, condition);
+            return expect ? (*expect ? 9 : 1) * branch_certain / 10 : fallback;
+        };
+        const auto odds = [](std::uint64_t truth, unsigned side) {
+            return side == 0 ? truth : branch_certain - truth;
+        };
+        const auto default_exit = branch_certain / static_loop_iterations;
+        const auto exhausted = odds(hinted(counter, odds(default_exit, counter_side)), counter_side);
+        const auto early_exit = odds(hinted(predicate, comparison_probability(function, predicate)),
+                                     early_side);
+        const auto stopped = apply_branch_probability(branch_certain - exhausted, early_exit);
+        // Both exit masses would be multiplied by the same sum of
+        // continuation probabilities over successive trips.
+        const auto zero = exhausted * branch_certain / (exhausted + stopped);
+        return retest->second ? zero : branch_certain - zero;
+    };
+
+    // Short-circuit lowering can join the two paths before branching.
+    // The counter's zero edge supplies a constant to the predicate phi.
+    if (join.predecessors.size() == 1) {
+        const auto exit = chase_exit(join.predecessors.front());
+        if (!exit) return std::nullopt;
+        const auto& dispatch = function.blocks[exit->branch.value];
+        const auto condition = *dispatch.terminator.value;
+        const auto test = zero_test(condition);
+        const auto& phi = function.values[test ? test->first.value : condition.value];
+        if (phi.kind != ValueKind::Phi || phi.incoming.size() != 2 ||
+            std::find(dispatch.values.begin(), dispatch.values.end(), phi.id) == dispatch.values.end())
+            return std::nullopt;
+        const bool exits_on_zero = (test && test->second) == (exit->side == 0);
+        for (unsigned side = 0; side < 2; ++side) {
+            const auto& bypass = phi.incoming[side];
+            const auto& check = phi.incoming[1 - side];
+            const auto& bypass_value = function.values[bypass.value.value];
+            if (bypass_value.kind != ValueKind::ConstantInteger || is_zero(bypass_value) != exits_on_zero)
+                continue;
+            const auto& header = function.blocks[bypass.predecessor.value].terminator;
+            const auto& early = function.blocks[check.predecessor.value];
+            if (header.kind != TerminatorKind::ConditionalBranch || !header.value ||
+                early.terminator.kind != TerminatorKind::Branch ||
+                early.predecessors != std::vector<BlockId>{bypass.predecessor}) continue;
+            const auto counter = zero_test(*header.value);
+            if (!counter || counter->first != retest->first) continue;
+            const unsigned zero_side = counter->second ? 0U : 1U;
+            if (header.successors[zero_side] != exit->branch ||
+                header.successors[1 - zero_side] != early.id ||
+                !reaches(dispatch.terminator.successors[1 - exit->side], bypass.predecessor)) continue;
+            return estimate(*header.value, zero_side, check.value, exits_on_zero ? 1U : 0U);
+        }
+        return std::nullopt;
+    }
+
+    if (join.predecessors.size() != 2) return std::nullopt;
+    auto counted = chase_exit(join.predecessors[0]);
+    auto early = chase_exit(join.predecessors[1]);
+    if (!counted || !early || counted->branch == early->branch) return std::nullopt;
+    for (unsigned side = 0; side < 2; ++side, std::swap(counted, early)) {
+        const auto& header = function.blocks[counted->branch.value].terminator;
+        const auto& test = function.blocks[early->branch.value].terminator;
+        const auto counter = zero_test(*header.value);
+        if (!counter || counter->first != retest->first ||
+            counter->second != (counted->side == 0) ||
+            function.blocks[early->branch.value].predecessors.size() != 1 ||
+            !reaches(header.successors[1 - counted->side], early->branch) ||
+            !reaches(test.successors[1 - early->side], counted->branch))
+            continue;
+
+        return estimate(*header.value, counted->side, *test.value, early->side);
+    }
+    return std::nullopt;
+}
+
 std::vector<std::optional<BranchPrediction>> predict_branches(
     const ManagedFunction& function) {
     const auto count = function.blocks.size();

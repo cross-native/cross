@@ -50,6 +50,11 @@ void assign_discriminators(ManagedModule& module, unsigned jobs = 1);
 [[nodiscard]] std::vector<std::optional<BranchPrediction>> predict_branches(
     const ManagedFunction& function);
 
+// Estimate a zero test reached from the two distinct exits of a loop:
+// exhaustion of the counter, or an early exit after its nonzero test.
+[[nodiscard]] std::optional<std::uint64_t> loop_exit_retest_probability(
+    const ManagedFunction& function, BlockId block);
+
 // How often each block of `function` runs, by position: sample_block_counts
 // where the profile counts the function's entry, otherwise
 // static_block_frequencies' estimate with the entry weighing `entry` and

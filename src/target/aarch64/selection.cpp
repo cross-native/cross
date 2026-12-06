@@ -274,6 +274,11 @@ public:
                     return cost && subtarget.has_instruction(*cost) && subtarget.latency(*cost) + setup < original;
                 }, carry_preserving_value);
         }
+        accesses_.reset();
+        if (!entity.naked && options_.peephole2 && options_.register_allocation) {
+            accesses_.emplace(source, hir_, target_, nullptr,
+                             machine::frame_slot_alias_roots(function, source.slots.size()));
+        }
         find_fused_comparisons();
         find_folds();
         find_compare_chains();
@@ -1836,7 +1841,9 @@ private:
         const bool subtract_from_zero = binary_is(item.id, B::Subtract) &&
                                         constant_of(item.operands[0]) == 0;
         const bool negate = subtract_from_zero || unary_is(item.id, mir::UnaryOperation::Negate);
-        if (!join && !extend && !negate) return false;
+        const auto shift = constant_shift(item.id);
+        const bool insert = shift && shift->kind == ShiftKind::Lsl && shift->amount != 0;
+        if (!join && !extend && !negate && !insert) return false;
         std::vector<mir::ValueId> consumed;
         auto a = shifted_bits(item.operands[subtract_from_zero ? 1 : 0], item, consumed);
         FieldForm form{};
@@ -1851,6 +1858,18 @@ private:
             if (!width || a.shift >= 0 || a.mask != low_mask(width) ||
                 static_cast<unsigned>(-a.shift) + width > bits) return false;
             form = {Opcode::Ubfx, {}, a.source, static_cast<unsigned>(-a.shift), width, 0};
+        } else if (insert) {
+            // UBFIZ shifts a low field into an otherwise zero word.
+            const auto width = static_cast<unsigned>(std::countr_one(a.mask));
+            if (a.shift != 0 || !width || a.mask != low_mask(width) || width >= bits - shift->amount)
+                return false;
+            // UBFIZ and UBFX are aliases of UBFM.
+            if (options_.optimize_for == OptimizationGoal::Speed &&
+                subtarget_.latency(aarch64::Instruction::Ubfx) >
+                    subtarget_.latency(aarch64::Instruction::And) +
+                    subtarget_.latency(aarch64::Instruction::Lsl))
+                return false;
+            form = {Opcode::Ubfiz, {}, a.source, shift->amount, width, 0};
         } else {
             auto b = shifted_bits(item.operands[1], item, consumed);
             const auto all = low_mask(bits);
@@ -2331,11 +2350,27 @@ private:
                 item, *source_, hir_, options_.floating_environment);
             const bool in_place =
                 mir::traps_in_place(item, *source_, hir_, options_.floating_environment);
+            Instruction* access = nullptr;
+            unsigned memory_instructions = 0;
             for (auto at = first; at < block_->instructions.size(); ++at) {
                 auto& instruction = block_->instructions[at];
+                if (instruction.may_load || instruction.may_store) {
+                    access = &instruction;
+                    ++memory_instructions;
+                }
                 if (instruction.kind == machine::InstructionKind::Target) {
                     instruction.may_trap = instruction.may_trap || speculated;
                     instruction.has_side_effects = instruction.has_side_effects || in_place;
+                }
+            }
+            if (accesses_ && memory_instructions == 1 && !access->has_side_effects) {
+                auto memory = accesses_->access(item);
+                using Base = mir::MemoryAddress::Base;
+                if (memory) {
+                    const auto& address = memory->address;
+                    const auto origin = address.origin.value_or(std::pair{address.base, address.id});
+                    if (origin.first == Base::Slot && !source_->slots[origin.second].result)
+                        access->memory = std::move(memory);
                 }
             }
         }
@@ -2362,7 +2397,7 @@ private:
         if (const auto it = fields_.find(item.id.value); it != fields_.end()) {
             const auto& f = it->second;
             if (f.opcode == Opcode::AndImmediate) define(f.opcode, reg(item.id), {reg(f.source)}, {f.mask});
-            else if (f.opcode == Opcode::Ubfx || f.opcode == Opcode::Sbfx)
+            else if (f.opcode == Opcode::Ubfx || f.opcode == Opcode::Sbfx || f.opcode == Opcode::Ubfiz)
                 define(f.opcode, reg(item.id), {reg(f.source)}, {f.start, f.width});
             else define(f.opcode, reg(item.id), {reg(f.base), reg(f.source)}, {f.start, f.width});
             return;
@@ -3497,9 +3532,20 @@ private:
             // A 32-bit index that a cast extends, which the access extends.
             bool is_signed = false;
             const auto source = extension_source(index, is_signed);
-            if (options_.machine_combine && source && bits_of(index) == 64 && bits_of(*source) == 32) {
-                return Address::indexed(reg(base), reg(*source), shift,
-                                        is_signed ? IndexExtend::Signed : IndexExtend::Unsigned);
+            if (options_.machine_combine && source && bits_of(index) == 64) {
+                const auto& input = value(*source);
+                const auto bits = bits_of(*source);
+                const bool zero_extending_load = !is_signed && !is_signed_integer(hir_, input.type) &&
+                    (bits == 8 || bits == 16) && !extended_loads_.contains(source->value) &&
+                    !cell_loads_.contains(source->value) && !vanishing_values_.contains(source->value) &&
+                    (!input.slot || !hard_slots_.contains(input.slot->value)) &&
+                    (input.kind == mir::ValueKind::Load || input.kind == mir::ValueKind::GlobalLoad ||
+                     input.kind == mir::ValueKind::IndexedLoad ||
+                     (input.kind == mir::ValueKind::PointerLoad &&
+                      !returned_channels_.contains(input.operands.front().value)));
+                if (bits == 32 || zero_extending_load)
+                    return Address::indexed(reg(base), reg(*source), shift,
+                                            is_signed ? IndexExtend::Signed : IndexExtend::Unsigned);
             }
             return Address::indexed(reg(base), reg(index), shift);
         }
@@ -7494,6 +7540,7 @@ private:
     SelectedFunction result_;
     const mir::ManagedFunction* source_{};
     mir::CarrySelection carry_steps_;
+    std::optional<mir::AccessAnalysis> accesses_;
     mir::RecordResultCaptures record_captures_;
     const AbiEntry* abi_{};
     std::unordered_map<std::uint32_t, native::CallPreservation> call_preservations_;

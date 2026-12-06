@@ -107,6 +107,68 @@ const u64 expected[6][9] = {
     return sum;
 }
 
+[[noinline]] static u32 insert_word(in u32 value) {
+    return (value & 7u32) << 17u32;
+}
+
+[[noinline]] static u64 insert_doubleword(in u64 value) {
+    return (value & 31u64) << 51u32;
+}
+
+[[noinline]] static u32 insert_sparse(in u32 value) {
+    return (value & 5u32) << 17u32;
+}
+
+[[noinline]] static u32 loaded_index(in const u8 *input, in const u32 *table) {
+    const u8 index = *input;
+    return table[(uptr)index] ^ (u32)index;
+}
+
+[[noinline]] static u32 signed_loaded_index(in const i8 *input, in const u32 *table) {
+    const i8 index = *input;
+    return table[(iptr)index] ^ (u32)(i32)index;
+}
+
+[[noinline]] static u32 retest_exit(in const u8 *input, in u32 left, in u8 byte, in u32 hash) {
+    while (left != 0u32) {
+        if (input[left - 1u32] != byte) break;
+        --left;
+    }
+    if (left == 0u32) hash = hash * 29u32 + (u32)byte;
+    return hash;
+}
+
+[[noinline]] static void read_words(in u32 *to, in const u32 *from) {
+    for (u32 i = 0u32; i < 8u32; ++i) to[i] = from[i];
+}
+
+[[noinline]] static u32 distinct_frames(in const u32 *input, in u32 count) {
+    u32 left[8];
+    u32 right[8];
+    read_words(&left[0], input);
+    read_words(&right[0], input + 8);
+    u32 sum = 0u32;
+    const u32 *a = &left[0];
+    u32 *b = &right[0];
+    for (u32 i = 0u32; i < count; i += 2u32) {
+        const u32 first = a[0];
+        b[0] = (b[0] ^ first) + sum;
+        const u32 second = a[1];
+        b[1] = (b[1] ^ second) + b[0];
+        sum += b[1];
+        a += 2;
+        b += 2;
+    }
+    return sum ^ right[0];
+}
+
+[[noinline]] static u32 overlapping(in u32 *dest, in const u32 *source, in u32 seed) {
+    dest[0] = seed;
+    const u32 value = source[0];
+    dest[1] = value + 1u32;
+    return value;
+}
+
 global u32 test_main() {
     for (u32 i = 0u32; i < 6u32; ++i) {
         const u32 a = words[i];
@@ -161,5 +223,20 @@ global u32 test_main() {
     const u32 add_by[3] = {1u32, 0u32, 2u32};
     if (add_columns(&add_to[0], &add_by[0], 3u32 + z) != 1u32 ||
         add_to[0] != 0u32 || add_to[1] != 0u32 || add_to[2] != 2u32) return 30u32;
+    if (insert_word(words[1] + 3u32) != 0x60000u32 ||
+        insert_doubleword(term) != 0x78000000000000u64 ||
+        insert_sparse(words[1] + 3u32) != 0x20000u32) return 31u32;
+    const u8 index[1] = {2u8};
+    const i8 signed_index[1] = {-1i8};
+    if (loaded_index(&index[0], &table[0]) != (30u32 ^ 2u32) ||
+        signed_loaded_index(&signed_index[0], &table[1]) != (10u32 ^ 0xffffffffu32)) return 32u32;
+    const u32 seed = words[0] + 1u32;
+    if (retest_exit(&complete[0], 4u32 + z, 1u8, seed) != 59u32 ||
+        retest_exit(&partial[0], 4u32 + z, 1u8, seed) != 2u32 ||
+        retest_exit(&partial[0], z, 4u8, seed) != 62u32) return 33u32;
+    const u32 frame_input[16] = {1u32, 2u32, 3u32, 4u32, 5u32, 6u32, 7u32, 8u32,
+                                 8u32, 7u32, 6u32, 5u32, 4u32, 3u32, 2u32, 1u32};
+    if (distinct_frames(&frame_input[0], 4u32 + z) != 43u32) return 34u32;
+    if (overlapping(&table[0], &table[0], 15u32 + z) != 15u32 || table[1] != 16u32) return 35u32;
     return 0u32;
 }

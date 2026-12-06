@@ -257,6 +257,9 @@ KnownBits known_result(const Instruction& instruction, const std::vector<KnownBi
     case Opcode::Cset: return unsigned_value(1);
     case Opcode::Clz: return unsigned_value(7);
     case Opcode::Ubfx: return unsigned_value(static_cast<unsigned>(immediate(2)));
+    case Opcode::Ubfiz:
+        return unsigned_value(static_cast<unsigned>(immediate(1)) +
+                              std::min(source(0).zero, static_cast<unsigned>(immediate(2))));
     // umov zero-extends its lane.
     case Opcode::VectorExtract: return unsigned_value(static_cast<unsigned>(immediate(2)));
     case Opcode::LoadS8:
@@ -551,6 +554,13 @@ bool eliminate_redundant_extensions(machine::Function& function, const ResultWid
             }
             const auto from = known[instruction.uses.front().id];
             const bool word = instruction.defs.front().mode.bits <= 32;
+            if (instruction.opcode == Opcode::Ubfiz &&
+                from.zero <= std::get<machine::ImmediateOperand>(instruction.operands[2]).value) {
+                instruction.opcode = machine_opcode(Opcode::LslImmediate);
+                instruction.operands.pop_back();
+                changed = true;
+                continue;
+            }
             bool redundant = false;
             switch (decode_opcode(instruction.opcode)) {
             case Opcode::Uxtb: redundant = from.zero <= 8; break;
@@ -1631,11 +1641,23 @@ std::optional<Place> place_of(const Units& units, const Instruction& instruction
 // slot and a register, or what MIR's access analysis tells apart.
 bool disjoint(const Place& left, const Instruction& first, const std::optional<Place>& right,
               const Instruction& second) {
-    if (first.memory && second.memory && !mir::may_alias(*first.memory, *second.memory)) return true;
     if (!right) return left.space != Place::Space::Register && left.private_slot;
     if (left.space == right->space && left.base == right->base) {
         return left.offset + static_cast<std::int64_t>(left.bytes) <= right->offset ||
                right->offset + static_cast<std::int64_t>(right->bytes) <= left.offset;
+    }
+    if (first.memory && second.memory &&
+        first.memory->size == left.bytes && second.memory->size == right->bytes) {
+        const auto slot = [](const mir::MemoryAddress& address) {
+            return address.origin.value_or(std::pair{address.base, address.id}).second;
+        };
+        // Selection records only local frame origins and uses the same root
+        // for every local sharing one frame color.
+        const auto& a = first.memory->address;
+        const auto& b = second.memory->address;
+        if (slot(a) != slot(b) ||
+            (a.base == b.base && a.id == b.id &&
+             !mir::may_alias(*first.memory, *second.memory))) return true;
     }
     if (left.space == Place::Space::Slot && right->space == Place::Space::Slot) return true;
     const auto outside = [](const Place& place) {
@@ -1898,7 +1920,9 @@ bool cluster_accesses(machine::Function& function, bool speed) {
                 return false;
             for (auto i = index + 1; i < code.size() && i <= at + window; ++i) {
                 const auto& instruction = code[i];
-                if (instruction.may_store || barrier(instruction) ||
+                if (barrier(instruction) ||
+                    (instruction.may_store && !disjoint(second.place, code[at],
+                                                       place_of(units, instruction), instruction)) ||
                     touches(units, instruction, first.place.base, false)) break;
                 if (i <= at) continue;
                 const auto next = pair_candidate(units, instruction);

@@ -19365,6 +19365,31 @@ bool if_convert_one_diamond(ManagedFunction& function,
     auto speculative_cost = selections_cost;
     for (const auto* arm : arms) speculative_cost += arm_cost(*arm);
     if (!profitable(speculative_cost)) return false;
+    // A zero branch on the reused counter needs no flags-producing test.
+    // Compare its transfer and weighted arm work with the test, select
+    // and speculative work paid on both paths.
+    if (!selects_branch && selections_cost && !steps_only &&
+        speculative_cost > selections_cost && branch_cost &&
+        subtarget.target().cost_model.cheaper_zero_branch &&
+        options.optimize_for == OptimizationGoal::Speed &&
+        options.compare_branch_fusion && options.reorder_blocks &&
+        !options.if_conversion_limit_explicit && !options.if_conversion_memory_limit_explicit) {
+        if (const auto odds = loop_exit_retest_probability(function, owner.id)) {
+            const auto truth_cost = truth_source != owner.id ? arm_cost(truth) : 0U;
+            const auto falsity_cost = falsity_source != owner.id ? arm_cost(falsity) : 0U;
+            const auto cold_odds = std::min(*odds, branch_certain - *odds);
+            const auto cold_cost = *odds < branch_certain / 2 ? truth_cost : falsity_cost;
+            const auto hot_cost = truth_cost + falsity_cost - cold_cost;
+            if (cold_cost > hot_cost && cold_odds < branch_certain / 2) {
+                const auto transfer = branch_cost * cost_scale;
+                const auto extra_transfer = hot_cost ? transfer
+                    : apply_branch_probability(transfer, cold_odds);
+                const auto branchy = transfer + hot_cost + extra_transfer +
+                    apply_branch_probability(cold_cost - hot_cost, cold_odds);
+                if (branchy < speculative_cost + cost_scale) return false;
+            }
+        }
+    }
     // A partial diamond still enters the shared join. Charge its selects
     // against the removed branch, and keep the ordinary speculation budget.
     // A boolean-valued increment pays for one predicate operation even
