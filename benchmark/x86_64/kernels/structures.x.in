@@ -1,0 +1,181 @@
+// Copyright (C) 2026 Cross contributors
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+static u32 structure_next(in u32 seed) {
+    return seed * 1664525u32 + 1013904223u32;
+}
+
+[[abi("@ABI@"), link_name("@PREFIX@binary_heap"), noinline]]
+global u64 benchmark_binary_heap(in u64 state, in uptr rounds) {
+    u32 heap[512];
+    u32 seed = (u32)state;
+    u32 hash = (u32)(state >> 32);
+    for (uptr round = 0; round < rounds; ++round) {
+        for (u32 size = 0; size < 512u32; ++size) {
+            seed = structure_next(seed);
+            u32 node = size;
+            while (node != 0u32) {
+                u32 parent = (node - 1u32) >> 1;
+                if (heap[parent] <= seed) {
+                    break;
+                }
+                heap[node] = heap[parent];
+                node = parent;
+            }
+            heap[node] = seed;
+        }
+        for (u32 end = 511u32; end != 0u32; --end) {
+            hash = hash * 31u32 + heap[0];
+            u32 value = heap[end];
+            u32 node = 0;
+            u32 child = 1u32;
+            while (child < end) {
+                if (child + 1u32 < end && heap[child + 1u32] < heap[child]) {
+                    ++child;
+                }
+                if (heap[child] >= value) {
+                    break;
+                }
+                heap[node] = heap[child];
+                node = child;
+                child = 2u32 * node + 1u32;
+            }
+            heap[node] = value;
+        }
+        hash = hash * 31u32 + heap[0];
+    }
+    return hash;
+}
+
+struct hash_entry {
+    u32 key;
+    u32 value;
+};
+
+[[abi("@ABI@"), link_name("@PREFIX@hash_probe"), noinline]]
+global u64 benchmark_hash_probe(in u64 state, in uptr rounds) {
+    struct hash_entry table[1024];
+    u32 seed = (u32)state;
+    u32 hash = (u32)(state >> 32);
+    for (uptr round = 0; round < rounds; ++round) {
+        for (u32 i = 0; i < 1024u32; ++i) {
+            table[i].key = 0;
+        }
+        u32 start = seed;
+        for (u32 i = 0; i < 704u32; ++i) {
+            seed = structure_next(seed);
+            u32 key = (seed >> 8) + 1u32;
+            u32 pos = (key * 2654435761u32) >> 22;
+            while (table[pos].key != 0u32 && table[pos].key != key) {
+                pos = (pos + 1u32) & 1023u32;
+            }
+            table[pos].key = key;
+            table[pos].value = seed ^ i;
+        }
+        for (u32 i = 0; i < 1024u32; ++i) {
+            start = structure_next(start);
+            u32 key = (start >> 8) + 1u32;
+            u32 pos = (key * 2654435761u32) >> 22;
+            while (table[pos].key != 0u32 && table[pos].key != key) {
+                pos = (pos + 1u32) & 1023u32;
+            }
+            if (table[pos].key == key) {
+                hash = hash * 31u32 + table[pos].value;
+            } else {
+                hash = hash * 31u32 + key;
+            }
+        }
+    }
+    return hash;
+}
+
+struct search_node {
+    u32 key;
+    u16 left;
+    u16 right;
+};
+
+[[abi("@ABI@"), link_name("@PREFIX@bst_lookup"), noinline]]
+global u64 benchmark_bst_lookup(in u64 state, in uptr rounds) {
+    struct search_node tree[512];
+    u32 seed = (u32)state;
+    u32 hash = (u32)(state >> 32);
+    for (uptr round = 0; round < rounds; ++round) {
+        u16 root = 0;
+        u16 used = 1u32;
+        u32 start = seed;
+        for (u32 i = 0; i < 511u32; ++i) {
+            seed = structure_next(seed);
+            u32 key = seed >> 12;
+            u16 *link = &root;
+            while (*link != 0u32) {
+                u16 node = *link;
+                if (key == tree[node].key) {
+                    break;
+                }
+                if (key < tree[node].key) {
+                    link = &tree[node].left;
+                } else {
+                    link = &tree[node].right;
+                }
+            }
+            if (*link == 0u32) {
+                tree[used].key = key;
+                tree[used].left = 0;
+                tree[used].right = 0;
+                *link = used++;
+            }
+        }
+        for (u32 i = 0; i < 768u32; ++i) {
+            start = structure_next(start);
+            u32 key = start >> 12;
+            u16 node = root;
+            while (node != 0u32 && tree[node].key != key) {
+                if (key < tree[node].key) {
+                    node = tree[node].left;
+                } else {
+                    node = tree[node].right;
+                }
+            }
+            hash = hash * 31u32 + node;
+        }
+    }
+    return hash;
+}
+
+[[abi("@ABI@"), link_name("@PREFIX@horspool"), noinline]]
+global u64 benchmark_horspool(in u64 state, in uptr rounds) {
+    u8 text[4096];
+    u8 needle[9];
+    u8 skip[256];
+    u32 seed = (u32)state;
+    for (u32 i = 0; i < 4096u32; ++i) {
+        seed = structure_next(seed);
+        text[i] = (u8)(97u32 + (seed >> 28));
+    }
+    u32 hash = (u32)(state >> 32);
+    for (uptr round = 0; round < rounds; ++round) {
+        u32 sample = 1024u32 + (hash & 2047u32);
+        for (u32 i = 0; i < 9u32; ++i) {
+            needle[i] = text[sample + i];
+        }
+        for (u32 i = 0; i < 256u32; ++i) {
+            skip[i] = 9u32;
+        }
+        for (u32 i = 0; i < 8u32; ++i) {
+            skip[needle[i]] = (u8)(8u32 - i);
+        }
+        u32 from = 0;
+        while (from + 9u32 <= 4096u32) {
+            u32 left = 9u32;
+            while (left != 0u32 && text[from + left - 1u32] == needle[left - 1u32]) {
+                --left;
+            }
+            if (left == 0u32) {
+                hash = hash * 31u32 + from;
+            }
+            from += skip[text[from + 8u32]];
+        }
+    }
+    return hash;
+}

@@ -932,6 +932,17 @@ static constexpr KernelDescriptor<ScalarFunction> scalar_kernels[] = {
     {"game_collide", "game-floating", reference_game_collide},
 };
 
+struct FixedScalarDescriptor {
+    std::string_view name;
+    std::string_view category;
+    std::size_t rounds;
+    std::uint64_t checksum;
+};
+
+static constexpr FixedScalarDescriptor fixed_scalar_kernels[] = {
+@FIXED_SCALAR_DESCRIPTORS@
+};
+
 static constexpr KernelDescriptor<MemoryFunction> memory_kernels[] = {
     {"reduce", "reduction", reference_reduce},
     {"xor_reduce", "reduction", reference_xor_reduce},
@@ -1080,6 +1091,22 @@ int main(int argc, char **argv) {
             [&](std::size_t work) {
                 return kernel.reference(UINT64_C(0x123456789abcdef0), work);
             },
+            [] { return true; }, target_ns, samples);
+    }
+    for (std::size_t index = 0; index < std::size(fixed_scalar_kernels); ++index) {
+        const auto &kernel = fixed_scalar_kernels[index];
+        benchmark_kernel(
+            kernel.name, kernel.category, kernel.rounds,
+            [&](const Variant &variant, std::size_t repetitions) {
+                const auto fn = variant.scalar[std::size(scalar_kernels) + index];
+                std::uint64_t result = 0;
+                for (std::size_t repeat = 0; repeat < repetitions; ++repeat) {
+                    result = fn(UINT64_C(0x123456789abcdef0), kernel.rounds);
+                    consume(result);
+                }
+                return result;
+            },
+            [&](std::size_t) { return kernel.checksum; },
             [] { return true; }, target_ns, samples);
     }
     for (std::size_t index = 0; index < std::size(memory_kernels); ++index) {

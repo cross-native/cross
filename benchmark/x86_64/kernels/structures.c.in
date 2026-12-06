@@ -1,0 +1,180 @@
+// Copyright (C) 2026 Cross contributors
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+#include <stddef.h>
+#include <stdint.h>
+
+static uint32_t structure_next(uint32_t seed) {
+    return seed * 1664525u + 1013904223u;
+}
+
+__attribute__((noinline)) uint64_t @PREFIX@binary_heap(uint64_t state, size_t rounds) {
+    uint32_t heap[512];
+    uint32_t seed = (uint32_t)state;
+    uint32_t hash = (uint32_t)(state >> 32);
+    for (size_t round = 0; round < rounds; ++round) {
+        for (uint32_t size = 0; size < 512u; ++size) {
+            seed = structure_next(seed);
+            uint32_t node = size;
+            while (node != 0u) {
+                uint32_t parent = (node - 1u) >> 1;
+                if (heap[parent] <= seed) {
+                    break;
+                }
+                heap[node] = heap[parent];
+                node = parent;
+            }
+            heap[node] = seed;
+        }
+        for (uint32_t end = 511u; end != 0u; --end) {
+            hash = hash * 31u + heap[0];
+            uint32_t value = heap[end];
+            uint32_t node = 0;
+            uint32_t child = 1u;
+            while (child < end) {
+                if (child + 1u < end && heap[child + 1u] < heap[child]) {
+                    ++child;
+                }
+                if (heap[child] >= value) {
+                    break;
+                }
+                heap[node] = heap[child];
+                node = child;
+                child = 2u * node + 1u;
+            }
+            heap[node] = value;
+        }
+        hash = hash * 31u + heap[0];
+    }
+    return hash;
+}
+
+struct hash_entry {
+    uint32_t key;
+    uint32_t value;
+};
+
+__attribute__((noinline)) uint64_t @PREFIX@hash_probe(uint64_t state, size_t rounds) {
+    struct hash_entry table[1024];
+    uint32_t seed = (uint32_t)state;
+    uint32_t hash = (uint32_t)(state >> 32);
+    for (size_t round = 0; round < rounds; ++round) {
+        for (uint32_t i = 0; i < 1024u; ++i) {
+            table[i].key = 0;
+        }
+        uint32_t start = seed;
+        for (uint32_t i = 0; i < 704u; ++i) {
+            seed = structure_next(seed);
+            uint32_t key = (seed >> 8) + 1u;
+            uint32_t pos = (key * 2654435761u) >> 22;
+            while (table[pos].key != 0u && table[pos].key != key) {
+                pos = (pos + 1u) & 1023u;
+            }
+            table[pos].key = key;
+            table[pos].value = seed ^ i;
+        }
+        for (uint32_t i = 0; i < 1024u; ++i) {
+            start = structure_next(start);
+            uint32_t key = (start >> 8) + 1u;
+            uint32_t pos = (key * 2654435761u) >> 22;
+            while (table[pos].key != 0u && table[pos].key != key) {
+                pos = (pos + 1u) & 1023u;
+            }
+            if (table[pos].key == key) {
+                hash = hash * 31u + table[pos].value;
+            } else {
+                hash = hash * 31u + key;
+            }
+        }
+    }
+    return hash;
+}
+
+struct search_node {
+    uint32_t key;
+    uint16_t left;
+    uint16_t right;
+};
+
+__attribute__((noinline)) uint64_t @PREFIX@bst_lookup(uint64_t state, size_t rounds) {
+    struct search_node tree[512];
+    uint32_t seed = (uint32_t)state;
+    uint32_t hash = (uint32_t)(state >> 32);
+    for (size_t round = 0; round < rounds; ++round) {
+        uint16_t root = 0;
+        uint16_t used = 1u;
+        uint32_t start = seed;
+        for (uint32_t i = 0; i < 511u; ++i) {
+            seed = structure_next(seed);
+            uint32_t key = seed >> 12;
+            uint16_t *link = &root;
+            while (*link != 0u) {
+                uint16_t node = *link;
+                if (key == tree[node].key) {
+                    break;
+                }
+                if (key < tree[node].key) {
+                    link = &tree[node].left;
+                } else {
+                    link = &tree[node].right;
+                }
+            }
+            if (*link == 0u) {
+                tree[used].key = key;
+                tree[used].left = 0;
+                tree[used].right = 0;
+                *link = used++;
+            }
+        }
+        for (uint32_t i = 0; i < 768u; ++i) {
+            start = structure_next(start);
+            uint32_t key = start >> 12;
+            uint16_t node = root;
+            while (node != 0u && tree[node].key != key) {
+                if (key < tree[node].key) {
+                    node = tree[node].left;
+                } else {
+                    node = tree[node].right;
+                }
+            }
+            hash = hash * 31u + node;
+        }
+    }
+    return hash;
+}
+
+__attribute__((noinline)) uint64_t @PREFIX@horspool(uint64_t state, size_t rounds) {
+    uint8_t text[4096];
+    uint8_t needle[9];
+    uint8_t skip[256];
+    uint32_t seed = (uint32_t)state;
+    for (uint32_t i = 0; i < 4096u; ++i) {
+        seed = structure_next(seed);
+        text[i] = (uint8_t)(97u + (seed >> 28));
+    }
+    uint32_t hash = (uint32_t)(state >> 32);
+    for (size_t round = 0; round < rounds; ++round) {
+        uint32_t sample = 1024u + (hash & 2047u);
+        for (uint32_t i = 0; i < 9u; ++i) {
+            needle[i] = text[sample + i];
+        }
+        for (uint32_t i = 0; i < 256u; ++i) {
+            skip[i] = 9u;
+        }
+        for (uint32_t i = 0; i < 8u; ++i) {
+            skip[needle[i]] = (uint8_t)(8u - i);
+        }
+        uint32_t from = 0;
+        while (from + 9u <= 4096u) {
+            uint32_t left = 9u;
+            while (left != 0u && text[from + left - 1u] == needle[left - 1u]) {
+                --left;
+            }
+            if (left == 0u) {
+                hash = hash * 31u + from;
+            }
+            from += skip[text[from + 8u]];
+        }
+    }
+    return hash;
+}

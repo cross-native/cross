@@ -1,0 +1,168 @@
+// Copyright (C) 2026 Cross contributors
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+static u32 numeric_next(in u32 seed) {
+    return seed * 1664525u32 + 1013904223u32;
+}
+
+[[abi("@ABI@"), link_name("@PREFIX@limb_add"), noinline]]
+global u64 benchmark_limb_add(in u64 state, in uptr rounds) {
+    u32 left[512];
+    u32 right[512];
+    u32 seed = (u32)state;
+    for (u32 i = 0; i < 512u32; ++i) {
+        seed = numeric_next(seed);
+        left[i] = seed;
+        seed = numeric_next(seed);
+        right[i] = seed;
+    }
+    u32 carry = 0;
+    for (uptr round = 0; round < rounds; ++round) {
+        for (u32 i = 0; i < 512u32; ++i) {
+            u32 a = left[i];
+            u32 sum = a + right[i];
+            u32 result = sum + carry;
+            carry = (u32)(sum < a) | (u32)(result < sum);
+            left[i] = result;
+        }
+    }
+    u32 hash = 0;
+    for (u32 i = 0; i < 512u32; ++i) {
+        hash = hash * 31u32 + left[i];
+    }
+    return ((u64)carry << 32) | hash;
+}
+
+[[abi("@ABI@"), link_name("@PREFIX@limb_mul"), noinline]]
+global u64 benchmark_limb_mul(in u64 state, in uptr rounds) {
+    u32 left[24];
+    u32 right[24];
+    u32 result[48];
+    u32 seed = (u32)state;
+    for (u32 i = 0; i < 24u32; ++i) {
+        seed = numeric_next(seed);
+        left[i] = seed;
+        seed = numeric_next(seed);
+        right[i] = seed;
+    }
+    u32 hash = (u32)(state >> 32);
+    for (uptr round = 0; round < rounds; ++round) {
+        left[0] ^= hash;
+        for (u32 i = 0; i < 48u32; ++i) {
+            result[i] = 0;
+        }
+        for (u32 i = 0; i < 24u32; ++i) {
+            u32 carry = 0;
+            for (u32 j = 0; j < 24u32; ++j) {
+                u64 sum = (u64)left[i] * right[j] + result[i + j] + carry;
+                result[i + j] = (u32)sum;
+                carry = (u32)(sum >> 32);
+            }
+            result[i + 24u32] = carry;
+        }
+        for (u32 i = 0; i < 48u32; ++i) {
+            hash = hash * 31u32 + result[i];
+        }
+    }
+    return hash;
+}
+
+[[abi("@ABI@"), link_name("@PREFIX@fir_q15"), noinline]]
+global u64 benchmark_fir_q15(in u64 state, in uptr rounds) {
+    i16 samples[1039];
+    i16 coefficients[16];
+    i32 output[1024];
+    u32 seed = (u32)state;
+    for (u32 i = 0; i < 1039u32; ++i) {
+        seed = numeric_next(seed);
+        samples[i] = (i16)((i32)(seed >> 16) - 32768);
+    }
+    for (u32 i = 0; i < 16u32; ++i) {
+        seed = numeric_next(seed);
+        coefficients[i] = (i16)((i32)(seed >> 21) - 1024);
+    }
+    u32 hash = (u32)(state >> 32);
+    for (uptr round = 0; round < rounds; ++round) {
+        samples[0] = (i16)((i32)(hash >> 16) - 32768);
+        for (u32 i = 0; i < 1024u32; ++i) {
+            i32 sum = 0;
+            for (u32 tap = 0; tap < 16u32; ++tap) {
+                sum += (i32)samples[i + tap] * coefficients[tap];
+            }
+            output[i] = sum / 32768;
+        }
+        for (u32 i = 0; i < 1024u32; ++i) {
+            hash = hash * 31u32 + (u32)output[i];
+        }
+    }
+    return hash;
+}
+
+#ifndef BENCHMARK_WITHOUT_FLOAT
+[[abi("@ABI@"), link_name("@PREFIX@matmul_f32"), noinline]]
+global u64 benchmark_matmul_f32(in u64 state, in uptr rounds) {
+    f32 left[576];
+    f32 right[576];
+    f32 output[576];
+    u32 seed = (u32)state;
+    for (u32 i = 0; i < 576u32; ++i) {
+        seed = numeric_next(seed);
+        left[i] = (f32)((i32)(seed >> 26) - 32);
+        seed = numeric_next(seed);
+        right[i] = (f32)((i32)(seed >> 26) - 32);
+    }
+    u32 hash = (u32)(state >> 32);
+    for (uptr round = 0; round < rounds; ++round) {
+        left[0] = (f32)((i32)(hash & 63u32) - 32);
+        for (u32 row = 0; row < 24u32; ++row) {
+            for (u32 column = 0; column < 24u32; ++column) {
+                f32 sum = 0.0f32;
+                for (u32 k = 0; k < 24u32; ++k) {
+                    sum += left[row * 24u32 + k] * right[k * 24u32 + column];
+                }
+                output[row * 24u32 + column] = sum;
+            }
+        }
+        // All products and sums are exact small integers in binary32.
+        for (u32 i = 0; i < 576u32; ++i) {
+            hash = hash * 31u32 + (u32)(i32)output[i];
+        }
+    }
+    return hash;
+}
+#endif
+
+[[abi("@ABI@"), link_name("@PREFIX@csr_matvec"), noinline]]
+global u64 benchmark_csr_matvec(in u64 state, in uptr rounds) {
+    u16 offsets[257];
+    u16 columns[1792];
+    u32 coefficients[1792];
+    u32 vector[256];
+    u32 seed = (u32)state;
+    u32 end = 0;
+    for (u32 row = 0; row < 256u32; ++row) {
+        offsets[row] = (u16)end;
+        seed = numeric_next(seed);
+        u32 count = seed >> 29;
+        for (u32 j = 0; j < count; ++j) {
+            seed = numeric_next(seed);
+            columns[end] = (u16)(seed >> 24);
+            coefficients[end] = (seed >> 8) & 65535u32;
+            ++end;
+        }
+        vector[row] = seed;
+    }
+    offsets[256] = (u16)end;
+    u32 hash = (u32)(state >> 32);
+    for (uptr round = 0; round < rounds; ++round) {
+        vector[0] = hash;
+        for (u32 row = 0; row < 256u32; ++row) {
+            u32 sum = 0;
+            for (u32 i = offsets[row]; i < offsets[row + 1u32]; ++i) {
+                sum += coefficients[i] * vector[columns[i]];
+            }
+            hash = hash * 31u32 + sum;
+        }
+    }
+    return hash;
+}

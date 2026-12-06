@@ -1,0 +1,94 @@
+// Copyright (C) 2026 Cross contributors
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+#include <stddef.h>
+#include <stdint.h>
+
+static const uint8_t alphabet[65] =
+    "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+
+static uint32_t base64_checksum(const uint8_t *data, uint32_t length, uint32_t hash) {
+    for (uint32_t i = 0; i < length; ++i) {
+        hash = (hash << 5) + hash + data[i];
+    }
+    return hash;
+}
+
+__attribute__((noinline)) uint64_t @PREFIX@base64_encode(uint64_t state, size_t rounds) {
+    uint8_t input[1538];
+    uint8_t output[2052];
+    uint32_t seed = (uint32_t)state;
+    for (uint32_t i = 0; i < 1538u; ++i) {
+        seed = seed * 1664525u + 1013904223u;
+        input[i] = (uint8_t)(seed >> 24);
+    }
+    uint32_t hash = (uint32_t)(state >> 32);
+    for (size_t round = 0; round < rounds; ++round) {
+        uint32_t cursor = 0;
+        input[0] ^= (uint8_t)hash;
+        for (uint32_t i = 0; i < 1536u; i += 3u) {
+            uint32_t a = input[i];
+            uint32_t b = input[i + 1u];
+            uint32_t c = input[i + 2u];
+            output[cursor] = alphabet[a >> 2];
+            output[cursor + 1u] = alphabet[((a & 3u) << 4) | (b >> 4)];
+            output[cursor + 2u] = alphabet[((b & 15u) << 2) | (c >> 6)];
+            output[cursor + 3u] = alphabet[c & 63u];
+            cursor += 4u;
+        }
+        uint32_t a = input[1536];
+        uint32_t b = input[1537];
+        output[2048] = alphabet[a >> 2];
+        output[2049] = alphabet[((a & 3u) << 4) | (b >> 4)];
+        output[2050] = alphabet[(b & 15u) << 2];
+        output[2051] = '=';
+        hash = base64_checksum(output, 2052u, hash);
+    }
+    return hash;
+}
+
+__attribute__((noinline)) uint64_t @PREFIX@base64_decode(uint64_t state, size_t rounds) {
+    uint8_t input[2052];
+    uint8_t output[1538];
+    uint8_t map[256];
+    for (uint32_t i = 0; i < 256u; ++i) {
+        map[i] = 255u;
+    }
+    for (uint32_t i = 0; i < 64u; ++i) {
+        map[alphabet[i]] = (uint8_t)i;
+    }
+    uint32_t seed = (uint32_t)state;
+    for (uint32_t i = 0; i < 2051u; ++i) {
+        seed = seed * 1664525u + 1013904223u;
+        input[i] = alphabet[seed >> 26];
+    }
+    input[2050] = alphabet[map[input[2050]] & 60u];
+    input[2051] = '=';
+    uint32_t hash = (uint32_t)(state >> 32);
+    for (size_t round = 0; round < rounds; ++round) {
+        uint32_t cursor = 0;
+        input[0] = alphabet[hash & 63u];
+        for (uint32_t i = 0; i < 2052u; i += 4u) {
+            uint32_t a = map[input[i]];
+            uint32_t b = map[input[i + 1u]];
+            uint32_t c = map[input[i + 2u]];
+            uint32_t d = map[input[i + 3u]];
+            if ((a | b | c | d) >= 64u) {
+                if (i != 2048u || (a | b | c) >= 64u ||
+                    input[i + 3u] != '=' || (c & 3u) != 0u) {
+                    return 0xffffffffffffffffull;
+                }
+                output[cursor] = (uint8_t)((a << 2) | (b >> 4));
+                output[cursor + 1u] = (uint8_t)((b << 4) | (c >> 2));
+                cursor += 2u;
+            } else {
+                output[cursor] = (uint8_t)((a << 2) | (b >> 4));
+                output[cursor + 1u] = (uint8_t)((b << 4) | (c >> 2));
+                output[cursor + 2u] = (uint8_t)((c << 6) | d);
+                cursor += 3u;
+            }
+        }
+        hash = base64_checksum(output, cursor, hash);
+    }
+    return hash;
+}

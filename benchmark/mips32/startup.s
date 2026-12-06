@@ -3,7 +3,6 @@
 
         .set    noreorder
         .set    noat
-        .set    mips3
         .section .text.boot,"ax",@progbits
         .globl  _start
         .ent    _start

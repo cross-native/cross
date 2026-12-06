@@ -27,11 +27,13 @@ generator, fixed-point physics, a slot bitmap, table-driven angles, a 4x4
 transform, and box collisions). Each category has multiple kernels. Scores
 first take a geometric mean within each category and then weight categories
 equally; the robust speed gate also has to survive removing any one category.
-Code size is built as seven separate scalar, call, linear-memory,
-indirect-memory, control, floating, and game units and is checked again after
-removing any one unit. The `scene` and `logic` templates beside them belong to
-the bare-metal [MIPS](../mips32/README.md) and [AArch64](../aarch64/README.md)
-corpora only.
+The [shared fixed-work kernels](../README.md) add checksums, codecs, indexed
+data structures and text search, and numerical routines. The runner repeats
+an entire invocation to calibrate time for these kernels and checks its result
+against the fixed checksum. Code size is measured by source unit, with a
+second calculation that removes each unit in turn. The `scene`, `logic`,
+and `boundary` templates belong to the bare-metal [MIPS](../mips32/README.md)
+and [AArch64](../aarch64/README.md) corpora.
 
 Build Cross into `build/` as described in [doc/install.md](../../doc/install.md)
 (or pass another compiler with `--cross-cc`), then run from the repository root:

@@ -22,6 +22,9 @@ from collections.abc import Awaitable, Callable, Iterable, Mapping, Sequence
 from dataclasses import asdict, dataclass
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from breadth_kernels import BREADTH_KERNELS  # noqa: E402
+
 
 class BenchmarkError(RuntimeError):
     """Report an invalid benchmark setup or failed tool invocation."""
@@ -168,6 +171,7 @@ BUILD_UNITS: tuple[str, ...] = (
     "control",
     "floating",
     "game",
+    *dict.fromkeys(kernel.unit for kernel in BREADTH_KERNELS),
 )
 CATEGORIES: tuple[str, ...] = (
     "integer",
@@ -185,6 +189,7 @@ CATEGORIES: tuple[str, ...] = (
     "fp-dependency",
     "game-integer",
     "game-floating",
+    *dict.fromkeys(kernel.category for kernel in BREADTH_KERNELS),
 )
 KIND_ORDER: tuple[str, ...] = (
     "scalar",
@@ -266,6 +271,8 @@ KERNELS: tuple[KernelSpec, ...] = (
     KernelSpec("game_angles", "game-floating", "game", "scalar"),
     KernelSpec("game_transform", "game-floating", "game", "scalar"),
     KernelSpec("game_collide", "game-floating", "game", "scalar"),
+    *(KernelSpec(kernel.name, kernel.category, kernel.unit, "scalar")
+      for kernel in BREADTH_KERNELS),
 )
 
 
@@ -561,6 +568,16 @@ def runner_fragments(
     )
 
 
+def fixed_scalar_descriptors() -> str:
+    """Render the input size and expected result shared with QEMU."""
+
+    return "\n".join(
+        f'    {{"{kernel.name}", "{kernel.category}", {kernel.rounds}, '
+        f'UINT64_C({kernel.checksum:#x})}},'
+        for kernel in BREADTH_KERNELS
+    )
+
+
 async def measure_pipeline(pipeline: Callable[[], Awaitable[None]], runs: int) -> float:
     """Warm a compilation pipeline and return median end-to-end milliseconds."""
 
@@ -844,6 +861,7 @@ async def run_generated_code(
             "DECLARATIONS": declarations,
             "FUNCTION_ARRAYS": array_fields,
             "VARIANTS": variants,
+            "FIXED_SCALAR_DESCRIPTORS": fixed_scalar_descriptors(),
         },
     )
     executable = config.output_dir / (
@@ -1445,11 +1463,12 @@ def benchmark_corpus_sha256(source_dir: Path) -> str:
 
     inputs = [
         source_dir / "runner.cpp.in",
+        source_dir.parent / "breadth_kernels.py",
         *sorted((source_dir / "kernels").glob("*.in")),
     ]
     digest = hashlib.sha256()
     for path in inputs:
-        relative = path.relative_to(source_dir).as_posix().encode("utf-8")
+        relative = path.relative_to(source_dir.parent).as_posix().encode("utf-8")
         digest.update(len(relative).to_bytes(4, "little"))
         digest.update(relative)
         digest.update(bytes.fromhex(sha256_file(path)))

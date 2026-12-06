@@ -109,27 +109,26 @@ def mca_instruction(instruction: str, label: str) -> str:
     return instruction
 
 
-def gcc_flags(level: str) -> tuple[str, ...]:
-    """Return the standalone VR4300/o32 flags for the MIPS GCC toolchain."""
+def gcc_flags(level: str, cpu: str = "vr4300") -> tuple[str, ...]:
+    """Return standalone o32 flags for the selected MIPS GCC CPU."""
 
+    workaround = ("-mfix4300", "-mbranch-likely") if cpu == "vr4300" else ()
     return (
         f"-{level}",
         "-G0",
         "-fomit-frame-pointer",
         "-fno-PIC",
-        "-mips3",
-        "-march=vr4300",
-        "-mtune=vr4300",
+        f"-march={cpu}",
+        f"-mtune={cpu}",
         "-mabi=32",
         "-mlong32",
         "-mgp32",
         "-mhard-float",
         "-mno-shared",
         "-mno-abicalls",
-        "-mfix4300",
+        *workaround,
         "-mno-check-zero-division",
         "-mno-memcpy",
-        "-mbranch-likely",
         "-ffreestanding",
         "-fno-builtin",
         "-fno-stack-protector",
@@ -143,14 +142,14 @@ def gcc_flags(level: str) -> tuple[str, ...]:
     )
 
 
-def clang_flags(level: str) -> tuple[str, ...]:
-    """Return Clang's closest available standalone MIPS III/o32 policy."""
+def clang_flags(level: str, cpu: str = "mips2") -> tuple[str, ...]:
+    """Return Clang's standalone flags for the selected o32 ISA."""
 
     return (
         f"-{level}",
         "--target=mips-unknown-elf",
-        "-march=mips3",
-        "-mtune=mips3",
+        f"-march={cpu}",
+        f"-mtune={cpu}",
         "-mabi=o32",
         "-mfp32",
         "-G0",
@@ -170,21 +169,6 @@ def clang_flags(level: str) -> tuple[str, ...]:
     )
 
 
-def cross_flags(level: str) -> tuple[str, ...]:
-    """Return the native Cross VR4300/o32 policy."""
-
-    return (
-        f"-{level}",
-        "-mprofile=vr4300-o32",
-        # Match GCC's early-VR4300 floating-multiply workaround so neither
-        # pipeline is credited for omitting required target separation.
-        "-mfix4300",
-        "-ffp-contract=off",
-        "-fno-unwind-tables",
-        "-fno-asynchronous-unwind-tables",
-    )
-
-
 async def assemble_startup(config: driver.Configuration, output: Path) -> None:
     """Assemble the Malta startup."""
 
@@ -193,7 +177,7 @@ async def assemble_startup(config: driver.Configuration, output: Path) -> None:
             config.tools.llvm_mc,
             "--filetype=obj",
             "--triple=mips-unknown-elf",
-            "--mcpu=mips3",
+            f"--mcpu={config.target.startup_cpu}",
             "--mattr=+noabicalls",
             config.target.directory / "startup.s",
             "-o",
@@ -276,7 +260,7 @@ def qemu_command(
         "-M",
         "malta",
         "-cpu",
-        "R4000",
+        config.target.qemu_cpu,
         "-m",
         "64M",
         "-bios",
@@ -315,10 +299,16 @@ class Mips32(driver.Target):
     default_levels = "O3,Oz"
     default_gcc = "mips64-elf-gcc"
     default_qemu = "qemu-system-mips64"
+    variant = "vr4300"
+    qemu_cpu = "R4000"
+    gcc_cpu = "vr4300"
+    # Clang's MIPS III o32 lowering fails the representative u64 probe.
+    clang_cpu = "mips2"
+    startup_cpu = "mips3"
     runtime_metric = (
         "Runtime metric: median QEMU `-icount` CP0 Count ticks; lower is "
         "better. One tick is 6.25 executed instructions of any kind, so ticks "
-        "compare dynamic instruction counts, not VR4300 cycles."
+        "compare dynamic instruction counts."
     )
     mca_triple = "mips64-unknown-elf"
     mca_cpu = "mips3"
@@ -339,7 +329,8 @@ class Mips32(driver.Target):
         "llc": "Cross MIR -> LLVM IR -> opt -> llc MIPS",
     }
     report_limits = (
-        "GCC is tuned for `vr4300`; LLVM exposes only generic `mips3` here.",
+        "GCC is tuned for `vr4300`. Clang uses compatible MIPS II/o32 "
+        "since its MIPS III backend cannot lower the o32 u64 probe.",
         "CP0 Count under QEMU `-icount` counts executed instructions; it does not model VR4300 multiply, divide, and floating-point latencies, interlocks, or caches. The `vr4300` cost-model tables price those latencies.",
         "The optional LLVM-MCA layer uses LLVM's hypothetical one-wide generic MIPS3 scheduling model, not a calibrated VR4300. It preserves executed paths and intra-TB dependencies but not cross-TB dependencies, branch prediction, caches, or TLBs; independently repeating every TB can overstate dependencies for calls and other non-self-loop blocks.",
     )
@@ -352,9 +343,6 @@ class Mips32(driver.Target):
         ),
     }
 
-    cross_flags = staticmethod(cross_flags)
-    gcc_flags = staticmethod(gcc_flags)
-    clang_flags = staticmethod(clang_flags)
     assemble_startup = staticmethod(assemble_startup)
     link = staticmethod(link_wrapped_image)
     qemu_command = staticmethod(qemu_command)
@@ -362,7 +350,26 @@ class Mips32(driver.Target):
     instruction_operands = staticmethod(instruction_operands)
     branch_target = staticmethod(branch_target)
 
+    def cross_flags(self, level: str) -> tuple[str, ...]:
+        # Cross and GCC use the early-VR4300 floating-multiply workaround.
+        workaround = ("-mfix4300",) if self.variant == "vr4300" else ()
+        return (
+            f"-{level}",
+            *self.cost_flags(),
+            *workaround,
+            "-ffp-contract=off",
+            "-fno-unwind-tables",
+            "-fno-asynchronous-unwind-tables",
+        )
+
+    def gcc_flags(self, level: str) -> tuple[str, ...]:
+        return gcc_flags(level, self.gcc_cpu)
+
+    def clang_flags(self, level: str) -> tuple[str, ...]:
+        return clang_flags(level, self.clang_cpu)
+
     def add_arguments(self, parser: argparse.ArgumentParser) -> None:
+        parser.add_argument("--variant", choices=VARIANTS, default=self.variant)
         parser.add_argument("--llvm-objcopy", default="llvm-objcopy")
         parser.add_argument("--lld", default="ld.lld")
 
@@ -375,20 +382,80 @@ class Mips32(driver.Target):
     def llc_flags(self) -> tuple[str, ...]:
         return (
             "-mtriple=mips-unknown-elf",
-            "-mcpu=mips3",
+            f"-mcpu={self.startup_cpu}",
             "-target-abi=o32",
             "-mattr=+noabicalls",
         )
 
     def libgcc_flags(self) -> tuple[str, ...]:
-        return ("-mabi=32", "-march=vr4300")
+        return ("-mabi=32", f"-march={self.gcc_cpu}")
 
     def cost_flags(self) -> tuple[str, ...]:
-        return cross_flags("O3")[1:2]
+        return ("-mprofile=vr4300-o32",)
+
+
+class R3000(Mips32):
+    """MIPS I code on the Malta R4000 execution stand-in."""
+
+    name = "mips32-r3000"
+    variant = "r3000"
+    title = "MIPS I/o32 code-generation comparison"
+    description = "R3000 / MIPS I / big-endian o32"
+    isa = "MIPS I/o32"
+    gcc_cpu = "r3000"
+    clang_cpu = "mips1"
+    startup_cpu = "mips1"
+    default_cost_cpu = "r3000"
+    cross_features = frozenset({"float"})
+    pipeline_unit_gaps = {
+        "clang": frozenset({"floating"}),
+        "llc": frozenset({"floating"}),
+    }
+    report_limits = (
+        "QEMU Malta runs MIPS I on its R4000 stand-in. The R3000 model prices "
+        "MIPS I load delays and operation costs independently of QEMU ticks.",
+        "LLVM MIPS I lowering cannot compile the older f64 source unit.",
+    )
+
+    def cost_flags(self) -> tuple[str, ...]:
+        return ("-mprofile=r3000-o32",)
+
+
+class Mips32r2(Mips32):
+    """MIPS32 Release 2 code on QEMU's Malta 24Kf."""
+
+    name = "mips32-r2"
+    variant = "mips32r2"
+    title = "MIPS32 Release 2/o32 code-generation comparison"
+    description = "MIPS32 Release 2 / big-endian o32"
+    isa = "MIPS32 Release 2/o32"
+    qemu_cpu = "24Kf"
+    gcc_cpu = "mips32r2"
+    clang_cpu = "mips32r2"
+    startup_cpu = "mips32r2"
+    mca_cpu = "mips32r2"
+    mca_name = "generic `mips32r2`"
+    mca_prologue = (*Mips32.mca_prologue[:2], "        .set mips32r2", "        .text")
+    default_cost_cpu = "mips32r2"
+    report_limits = (
+        "QEMU Malta uses the 24Kf. The generic MIPS32 Release 2 cost model "
+        "estimates instruction costs and dependencies within each traced block.",
+    )
+
+    def cost_flags(self) -> tuple[str, ...]:
+        return ("-target", "mips-unknown-elf", "-mabi=o32", "-march=mips32r2")
 
 
 TARGET = Mips32()
+VARIANTS = {"vr4300": TARGET, "r3000": R3000(), "mips32r2": Mips32r2()}
+
+
+def main(argv: Sequence[str]) -> int:
+    parser = argparse.ArgumentParser(add_help=False)
+    parser.add_argument("--variant", choices=VARIANTS, default="vr4300")
+    arguments, _ = parser.parse_known_args(argv)
+    return driver.main(VARIANTS[arguments.variant], argv)
 
 
 if __name__ == "__main__":
-    raise SystemExit(driver.main(TARGET))
+    raise SystemExit(main(sys.argv[1:]))

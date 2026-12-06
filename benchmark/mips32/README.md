@@ -1,4 +1,4 @@
-# MIPS III/o32 code-generation comparison
+# MIPS/o32 code-generation comparison
 
 This corpus compares equivalent standalone kernels through:
 
@@ -11,14 +11,14 @@ This corpus compares equivalent standalone kernels through:
   pipeline; and
 - `clang`: equivalent freestanding C through Clang and LLVM.
 
-The driver capability-probes both direct Clang lowering and the representative
-Cross LLVM-IR-to-`llc` path. It adds their rows only when complete MIPS III/o32
-`u64` probes succeed; target registration alone is not considered support.
+The driver probes direct Clang lowering and the Cross LLVM-IR-to-`llc` path
+with a representative `u64` unit. Use `--compilers cross,gcc,clang` to
+compare the native Cross and C pipelines.
 
 The Cross and C sources are the paired templates in
 `benchmark/x86_64/kernels`, one pair per source unit. Every kernel belongs to
-a category and every category to one of four groups, which the report scores
-separately; no reported score mixes groups:
+a category and every category to one group. The report scores these groups
+separately.
 
 | Group | Units | Work |
 | --- | --- | --- |
@@ -26,6 +26,7 @@ separately; no reported score mixes groups:
 | 64-bit integer | `scalar`, `calls`, `memory`, `indirect`, `control` | `u64` arithmetic, reductions, streaming, gathers, branches, and searches |
 | f64 floating | `floating` | double-precision throughput and dependency chains |
 | private call boundaries | `boundary` | 32-bit helpers that are not inlined: parameters that live across calls to a platform routine, values passed from one helper to the next, and results returned through `out` parameters (pointers in the C twin) |
+| additional workloads | `checksums`, `codecs`, `structures`, `numeric`, `base64` | [Fixed-work inputs](../README.md) for checksums, codecs, indexed data structures, search, and numerical routines |
 
 The 64-bit integer group mostly measures one difference: native Cross keeps a
 `u64` in one 64-bit VR4300 register inside a function, while GCC under `-mgp32`
@@ -43,12 +44,11 @@ categories weigh equally whatever their kernel count. Report cells are
 Text size by group sums the executable text of the source units whose kernels
 all belong to that group.
 
-Every generated native Cross object must have no undefined symbols. GCC and
-LLVM competitors may use target compiler-runtime helpers from the selected o32
-`libgcc`; the driver validates and names every reference, links only the
-required archive members, and charges their bytes to that pipeline. Each
-candidate is linked with the same GCC-built freestanding runner and executed on
-QEMU's R4000 Malta model. Checksums must agree bit-for-bit across every
+Every generated native Cross object must have no undefined symbols. Peers may
+use compiler-runtime helpers from the selected o32 `libgcc` and the runner's
+freestanding `memcpy`. The driver names these references and charges linked
+helper bytes to the pipeline that uses them. Each target uses a common
+freestanding runner compiled with GCC. Checksums must agree bit-for-bit across every
 pipeline and preset. A comparison pipeline that cannot compile a kernel omits
 it, the report lists the omission, and that pipeline's ratios use only the
 kernels both pipelines ran.
@@ -65,8 +65,7 @@ an isolated two-invocation runner for every kernel, records QEMU's executed
 translation blocks, and prices each block twice, weighting both by the block's
 dynamic executions. Candidate objects and any linked `libgcc` helpers are
 included; runner, startup, and wrapper code are excluded by link-map origin.
-The first price is LLVM-MCA's dependency/resource simulation with LLVM's generic
-one-wide MIPS3 model, which is not a VR4300. The second is an in-order model of
+The first price uses LLVM-MCA's generic MIPS scheduling model. The second is an in-order model of
 the CPU entry that `--cost-cpu` names (default `vr4300`), described below,
 whose table has the VR4300's load, multiply, divide, and floating-point
 latencies.
@@ -78,6 +77,20 @@ subtracting the common runner/startup footprint. Linker padding and extracted
 runtime support remain charged to the candidate. The intended objectives are
 `O3` for speed and `Oz` for minimum size by default. `--levels` also accepts
 `O2` and `Os` for comparisons at the standard speed and size presets.
+
+Select a target with `--variant`. The default is `vr4300`.
+
+| Variant | Cross and GCC code | Clang code | QEMU Malta CPU | Cross cycle model |
+| --- | --- | --- | --- | --- |
+| `vr4300` | VR4300 | MIPS II | R4000 | `vr4300` |
+| `r3000` | MIPS I | MIPS I | R4000 | `r3000` |
+| `mips32r2` | MIPS32 Release 2 | MIPS32 Release 2 | 24Kf | `mips32r2` |
+
+Clang uses MIPS II for the VR4300 because its MIPS III/o32 backend fails the
+`u64` probe. Cross and GCC enable the early-VR4300 multiply workaround.
+The R3000 lacks the square root instruction used by `game_normals`. LLVM's
+MIPS I backend also omits the older `floating` unit, which requires double
+loads. QEMU uses the R4000 as an execution stand-in for VR4300 and R3000 code.
 
 The runner needs a `mips64-elf` GCC, found on `PATH` as `mips64-elf-gcc` or
 given with `--gcc`. Build Cross into `build/` as described in
@@ -91,8 +104,13 @@ python benchmark/mips32/run.py
 For a shorter validation run:
 
 ```text
-python benchmark/mips32/run.py --levels O3 --samples 3 --run-name quick
+python benchmark/mips32/run.py --variant r3000 --levels O3 --samples 3 \
+  --compilers cross,gcc,clang --run-name quick
 ```
+
+GCC selects its default `libgcc` using the requested architecture. If the
+toolchain ships only a VR4300 archive, provide a compatible o32 archive with
+`--libgcc PATH` for MIPS32 Release 2.
 
 Restrict runtime, pipeline, and per-function reporting to selected kernels.
 Each source unit containing one of them is still compiled as a whole, so linked

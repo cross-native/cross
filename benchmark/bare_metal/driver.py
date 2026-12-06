@@ -26,7 +26,11 @@ from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import asdict, dataclass
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from breadth_kernels import BREADTH_KERNELS  # noqa: E402
+
 RUNNER_TEMPLATE = Path(__file__).resolve().with_name("runner.c.in")
+MEMCPY_SOURCE = RUNNER_TEMPLATE.with_name("memcpy.c")
 
 
 class BenchmarkError(RuntimeError):
@@ -251,6 +255,7 @@ class Target:
     mca_prologue: tuple[str, ...] = ()
     default_cost_cpu: str | None = None
     pipelines: Mapping[str, str] = {}
+    pipeline_unit_gaps: Mapping[str, frozenset[str]] = {}
     report_limits: tuple[str, ...] = ()
     runner_fields: Mapping[str, str] = {}
 
@@ -388,6 +393,8 @@ KERNELS: tuple[Kernel, ...] = (
     kernel("boundary_actors", "boundaries", "boundary", "scalar", 256),
     kernel("boundary_blend", "boundaries", "boundary", "scalar", 512),
     kernel("boundary_results", "boundaries", "boundary", "scalar", 512),
+    *(kernel(value.name, value.category, value.unit, "scalar", value.rounds, value.requires)
+      for value in BREADTH_KERNELS),
 )
 
 # Every category belongs to one group, and no reported score mixes groups:
@@ -398,6 +405,7 @@ GROUPS: Mapping[str, str] = {
     "int64": "64-bit integer",
     "f64": "f64 floating",
     "boundary": "private call boundaries (32-bit)",
+    "breadth": "additional workloads",
 }
 CATEGORY_GROUPS: Mapping[str, str] = {
     "integer": "int64",
@@ -420,6 +428,7 @@ CATEGORY_GROUPS: Mapping[str, str] = {
     "game-logic": "game",
     "game-data": "game",
     "boundaries": "boundary",
+    **dict.fromkeys((value.category for value in BREADTH_KERNELS), "breadth"),
 }
 
 
@@ -434,40 +443,34 @@ def grouped_categories(kernels: Sequence[Kernel]) -> dict[str, tuple[str, ...]]:
     }
 
 
-# Kernel features that a comparison pipeline cannot compile on any target.
-# Each such pipeline omits the kernels that need one; ratios against it use
-# the kernels both pipelines ran.
-PIPELINE_GAPS: Mapping[str, frozenset[str]] = {}
-
-
 def supported(value: Kernel, target: Target) -> bool:
     """Return whether native Cross compiles a kernel for a target."""
 
     return set(value.requires) <= target.cross_features
 
 
-def available(value: Kernel, compiler: str) -> bool:
-    """Return whether a pipeline compiles a kernel that native Cross supports."""
+def available(value: Kernel, compiler: str, target: Target) -> bool:
+    """Return whether a peer pipeline compiles this kernel's source unit."""
 
-    return not set(value.requires) & PIPELINE_GAPS.get(compiler, frozenset())
+    return value.unit not in target.pipeline_unit_gaps.get(compiler, frozenset())
 
 
-def exclusion_flags(target: Target, compiler: str | None = None) -> tuple[str, ...]:
-    """Return the macros that omit kernels a target or pipeline cannot compile.
-
-    Kernel units guard such code with `#ifndef BENCHMARK_WITHOUT_<FEATURE>`.
-    """
+def exclusion_flags(target: Target) -> tuple[str, ...]:
+    """Return the macros that omit kernels a target cannot compile."""
 
     required = {name for value in KERNELS for name in value.requires}
-    missing = required - target.cross_features
-    missing |= required & PIPELINE_GAPS.get(compiler or "", frozenset())
-    return tuple(f"-DBENCHMARK_WITHOUT_{name.upper()}" for name in sorted(missing))
+    return tuple(
+        f"-DBENCHMARK_WITHOUT_{name.upper()}"
+        for name in sorted(required - target.cross_features)
+    )
 
 
-def pipeline_kernels(kernels: Sequence[Kernel], compiler: str) -> tuple[Kernel, ...]:
+def pipeline_kernels(
+    kernels: Sequence[Kernel], compiler: str, target: Target
+) -> tuple[Kernel, ...]:
     """Return the selected kernels that a pipeline compiles."""
 
-    return tuple(value for value in kernels if available(value, compiler))
+    return tuple(value for value in kernels if available(value, compiler, target))
 
 
 def resolve_tool(value: str, description: str) -> Path:
@@ -1076,10 +1079,10 @@ async def inspect_object(
             f"{path.name} violates Cross's standalone contract: "
             + ", ".join(sorted(symbols))
         )
-    unknown = symbols - config.libgcc_symbols
+    unknown = symbols - config.libgcc_symbols - {"memcpy"}
     if unknown:
         raise BenchmarkError(
-            f"{path.name} has unresolved non-libgcc symbols: "
+            f"{path.name} has unresolved runtime symbols: "
             + ", ".join(sorted(unknown))
         )
     text_bytes, load_bytes = await measure_sections(config, path)
@@ -1099,7 +1102,7 @@ async def inspect_object(
         for value in KERNELS
         if value.unit == unit
         and supported(value, config.target)
-        and available(value, compiler)
+        and available(value, compiler, config.target)
     }
     if unit_sizes.keys() != expected:
         missing = sorted(expected - unit_sizes.keys())
@@ -1110,7 +1113,7 @@ async def inspect_object(
         )
     selected = {
         value.name
-        for value in pipeline_kernels(config.kernels, compiler)
+        for value in pipeline_kernels(config.kernels, compiler, config.target)
         if value.unit == unit
     }
     kernel_sizes = {
@@ -1144,7 +1147,7 @@ async def build_unit(
     stem = f"{compiler}-{level}-{unit}"
     object_path = config.output_dir / f"{stem}.o"
     prefix = "bench_"
-    exclusions = exclusion_flags(target, compiler)
+    exclusions = exclusion_flags(target)
     if compiler in {"cross", "gcc-gimple", "gcc-rtl", "llc"}:
         source = config.output_dir / f"{stem}.x"
         write_rendered(
@@ -1580,6 +1583,29 @@ def qemu_command(
     )
 
 
+async def peer_runtime(config: Configuration, symbols: Sequence[str]) -> tuple[Path, ...]:
+    """Link the peer's required runtime, with memory copies charged to the peer."""
+
+    if not symbols:
+        return ()
+    if "memcpy" not in symbols:
+        return (config.libgcc,)
+    copy = config.output_dir / "peer-memcpy.o"
+    if not copy.exists():
+        await run_command(
+            (
+                config.tools.gcc,
+                *config.target.gcc_flags("O2"),
+                "-fno-tree-loop-distribute-patterns",
+                "-c",
+                MEMCPY_SOURCE,
+                "-o",
+                copy,
+            )
+        )
+    return (copy, config.libgcc)
+
+
 async def run_variant(
     config: Configuration,
     compiler: str,
@@ -1595,12 +1621,12 @@ async def run_variant(
     runtime_symbols = tuple(
         sorted({symbol for build in builds for symbol in build.runtime_symbols})
     )
-    support_archives: tuple[Path, ...] = (config.libgcc,) if runtime_symbols else ()
+    support = await peer_runtime(config, runtime_symbols)
     linked = await link_image(
         config,
         stem,
         (startup_object, runner_object, *(build.object_path for build in builds)),
-        support_archives,
+        support,
     )
     linked_text, linked_load = await measure_sections(config, linked.elf)
     unit_text = sum(build.text_bytes for build in builds)
@@ -1648,7 +1674,7 @@ async def run_variant(
             compiler,
             level,
             config.samples,
-            pipeline_kernels(config.kernels, compiler),
+            pipeline_kernels(config.kernels, compiler, config.target),
         ),
         image_record,
     )
@@ -1670,12 +1696,12 @@ async def measure_pipeline_kernel(
     target = config.target
     stem = f"pipeline-{compiler}-{level}-{kernel_value.name}"
     runtime_symbols = build.runtime_symbols
-    support_archives: tuple[Path, ...] = (config.libgcc,) if runtime_symbols else ()
+    support = await peer_runtime(config, runtime_symbols)
     linked = await link_image(
         config,
         stem,
         (startup_object, runner_object, build.object_path),
-        support_archives,
+        support,
     )
     hotblocks_log = config.output_dir / f"{stem}.hotblocks.csv"
     hotblocks_log.unlink(missing_ok=True)
@@ -1698,9 +1724,7 @@ async def measure_pipeline_kernel(
     blocks = parse_hotblocks(
         hotblocks_log.read_text(encoding="utf-8"), target.address_mask
     )
-    origins = [str(build.object_path.resolve())]
-    if support_archives:
-        origins.append(str(config.libgcc.resolve()))
+    origins = [str(path.resolve()) for path in (build.object_path, *support)]
     ranges = parse_link_map_code_ranges(
         linked.link_map.read_text(encoding="utf-8", errors="replace"),
         origins,
@@ -1778,7 +1802,7 @@ async def run_pipeline_metrics(
     for level in config.levels:
         for compiler in compilers:
             print(f"modeling pipeline {compiler}/{level} ...", flush=True)
-            for value in pipeline_kernels(config.kernels, compiler):
+            for value in pipeline_kernels(config.kernels, compiler, config.target):
                 records.append(
                     await measure_pipeline_kernel(
                         config,
@@ -1794,11 +1818,14 @@ async def run_pipeline_metrics(
 
 
 def verify_checksums(records: Sequence[RuntimeRecord]) -> None:
-    """Require bit-exact results across every compiler and preset."""
+    """Require bit-exact results across compilers, presets, and fixed references."""
 
     grouped: defaultdict[str, set[str]] = defaultdict(set)
     for record in records:
         grouped[record.kernel].add(record.checksum)
+    for kernel in BREADTH_KERNELS:
+        if kernel.name in grouped:
+            grouped[kernel.name].add(f"{kernel.checksum:016x}")
     mismatched = {name: values for name, values in grouped.items() if len(values) != 1}
     if mismatched:
         details = ", ".join(
@@ -1906,11 +1933,14 @@ def value_table(
         + " |",
         "|---|" + "---:|" * len(groups),
     ]
+    measured = {(value.compiler, value.category) for value in records if value.level == level}
     for compiler in compilers:
         rows.append(
             f"| {compiler} | "
             + " | ".join(
                 f"{score(records, compiler, level, field, categories):.4f}"
+                if any((compiler, category) in measured for category in categories)
+                else "n/a"
                 for categories in groups.values()
             )
             + " |"
@@ -1999,17 +2029,18 @@ def kernel_table(
             for compiler in compilers
         }
         best_peer = min(
-            value
-            for compiler, value in scores.items()
-            if compiler != "cross" and value is not None
+            (value for compiler, value in scores.items()
+             if compiler != "cross" and value is not None),
+            default=None,
         )
+        comparison = scores["cross"] / best_peer if best_peer is not None else None
         rows.append(
             f"| {kernel_value.name} | {CATEGORY_GROUPS[kernel_value.category]} | "
             + " | ".join(
                 "n/a" if scores[name] is None else f"{scores[name]:.4f}"
                 for name in compilers
             )
-            + f" | {scores['cross'] / best_peer:.3f}x |"
+            + f" | {format_ratio(comparison)} |"
         )
     return rows
 
@@ -2213,7 +2244,7 @@ def generate_report(
     owners = unit_groups(config.kernels)
     peers = [compiler for compiler in compilers if compiler != "cross"]
     omitted = {
-        compiler: [value for value in config.kernels if not available(value, compiler)]
+        compiler: [value for value in config.kernels if not available(value, compiler, config.target)]
         for compiler in compilers
     }
     partial = {
@@ -2224,21 +2255,15 @@ def generate_report(
             (
                 "## Pipeline omissions",
                 "",
-                "These pipelines cannot compile some kernels on any target, so their "
-                "images omit them and their ratios use the kernels both pipelines ran; "
-                "their linked-image sizes exclude the omitted code:",
+                "These pipeline images omit unsupported kernels. Ratios use the "
+                "kernels both pipelines ran.",
                 "",
             )
         )
         for compiler, values in omitted.items():
             if values:
-                gaps = sorted(
-                    {name for value in values for name in value.requires}
-                    & PIPELINE_GAPS[compiler]
-                )
                 lines.append(
-                    f"- `{compiler}` omits {', '.join(value.name for value in values)} "
-                    f"(needs {', '.join(gaps)})."
+                    f"- `{compiler}` omits {', '.join(value.name for value in values)}."
                 )
         lines.append("")
     ordered = sorted(
@@ -2457,8 +2482,10 @@ def generate_report(
                     for compiler in compilers
                 }
                 best_peer = min(
-                    sizes[compiler] for compiler in peers if sizes[compiler] is not None
+                    (sizes[compiler] for compiler in peers if sizes[compiler] is not None),
+                    default=None,
                 )
+                comparison = sizes["cross"] / best_peer if best_peer is not None else None
                 lines.append(
                     f"| {kernel_value.name} | "
                     f"{CATEGORY_GROUPS[kernel_value.category]} | "
@@ -2466,7 +2493,7 @@ def generate_report(
                         "n/a" if sizes[name] is None else str(sizes[name])
                         for name in compilers
                     )
-                    + f" | {sizes['cross'] / best_peer:.3f}x |"
+                    + f" | {format_ratio(comparison)} |"
                 )
             lines.extend(
                 (
@@ -2479,7 +2506,7 @@ def generate_report(
         (
             "## Interpretation limits",
             "",
-            "- Native Cross objects must be strictly standalone. Peer compiler-runtime references are resolved from GCC's target libgcc, named in the report, and charged to linked benchmark size.",
+            "- Native Cross objects must be strictly standalone. Peer runtime references use GCC's target libgcc and the freestanding memcpy when required. They are named and charged to linked benchmark size.",
             "- `net link` is the linked benchmark size minus the measured source-unit sizes. Runtime members and alignment can increase it. Merging and relaxation can decrease it.",
             "- Per-kernel function sizes measure each public symbol. Shared compiler-runtime members cannot be attributed to one function and remain charged only in the whole-image totals.",
             "- A `--kernels` subset still compiles each containing source unit as a whole. Its runtime, pipeline, and per-function rows are filtered, while whole-image totals also include unselected companion functions from those units.",
@@ -2549,17 +2576,19 @@ async def discover_revision(trunk: Path) -> tuple[str, str]:
 
 
 async def discover_libgcc(
-    target: Target, gcc: Path, llvm_nm: Path
+    target: Target, gcc: Path, llvm_nm: Path, override: Path | None = None
 ) -> tuple[Path, frozenset[str]]:
     """Find the selected libgcc and inventory its resolvable symbols."""
 
-    located = await run_command(
-        (gcc, *target.libgcc_flags(), "-print-libgcc-file-name")
-    )
-    output = located.stdout.strip()
-    if not output:
-        raise BenchmarkError(f"{target.label} GCC did not report a libgcc path")
-    libgcc = Path(output).resolve()
+    if override is None:
+        located = await run_command(
+            (gcc, *target.libgcc_flags(), "-print-libgcc-file-name")
+        )
+        output = located.stdout.strip()
+        if not output:
+            raise BenchmarkError(f"{target.label} GCC did not report a libgcc path")
+        override = Path(output)
+    libgcc = override.resolve()
     if not libgcc.is_file():
         raise BenchmarkError(f"{target.label} GCC reported a missing libgcc: {libgcc}")
     inventory = await run_command((llvm_nm, "--defined-only", "--format=posix", libgcc))
@@ -2591,6 +2620,7 @@ def parse_arguments(target: Target, argv: Sequence[str]) -> argparse.Namespace:
     parser.add_argument("--llvm-objdump", default="llvm-objdump")
     parser.add_argument("--llvm-mca", default="llvm-mca")
     parser.add_argument("--target-ld")
+    parser.add_argument("--libgcc", type=Path, help="target runtime archive override")
     target.add_arguments(parser)
     parser.add_argument("--qemu", default=target.default_qemu)
     parser.add_argument("--pipeline-timing", action="store_true")
@@ -2603,6 +2633,10 @@ def parse_arguments(target: Target, argv: Sequence[str]) -> argparse.Namespace:
             help="cpu entry whose `cc --print-costs` latencies price the traced paths",
         )
     parser.add_argument("--levels", default=target.default_levels)
+    parser.add_argument(
+        "--compilers",
+        help="comma-separated pipeline subset including cross (default: all available)",
+    )
     parser.add_argument(
         "--kernels",
         default=",".join(value.name for value in KERNELS),
@@ -2705,7 +2739,9 @@ async def configuration_from_arguments(
         qemu=qemu,
         llvm_mca=llvm_mca,
     )
-    libgcc, libgcc_symbols = await discover_libgcc(target, tools.gcc, tools.llvm_nm)
+    libgcc, libgcc_symbols = await discover_libgcc(
+        target, tools.gcc, tools.llvm_nm, arguments.libgcc
+    )
     cost_cpu = arguments.cost_cpu if target.default_cost_cpu is not None else None
     instruction_costs: dict[str, InstructionCost] = {}
     if arguments.pipeline_timing and cost_cpu is not None:
@@ -2750,14 +2786,41 @@ async def async_main(target: Target, argv: Sequence[str]) -> int:
     arguments = parse_arguments(target, argv)
     config = await configuration_from_arguments(target, arguments)
     config.output_dir.mkdir(parents=True, exist_ok=True)
+    (config.output_dir / "peer-memcpy.o").unlink(missing_ok=True)
     versions = await tool_versions(config.tools)
-    clang_supported, clang_message = await probe_clang(config)
-    llc_supported, llc_message = await probe_llc(config)
-    optional_compilers = (
+    selected = tuple(target.pipelines)
+    if arguments.compilers is not None:
+        selected = tuple(dict.fromkeys(arguments.compilers.split(",")))
+        if (
+            len(selected) < 2
+            or "cross" not in selected
+            or set(selected) - target.pipelines.keys()
+        ):
+            raise BenchmarkError("--compilers must select cross and at least one known peer pipeline")
+    clang_supported, clang_message = (
+        await probe_clang(config) if "clang" in selected else (False, "not selected")
+    )
+    llc_supported, llc_message = (
+        await probe_llc(config) if "llc" in selected else (False, "not selected")
+    )
+    if arguments.compilers is not None:
+        for name, supported, message in (
+            ("clang", clang_supported, clang_message),
+            ("llc", llc_supported, llc_message),
+        ):
+            if name in selected and not supported:
+                raise BenchmarkError(f"requested {name} pipeline failed its probe: {message}")
+    available_compilers = (
+        *BASE_COMPILERS,
         *(("clang",) if clang_supported else ()),
         *(("llc",) if llc_supported else ()),
     )
-    compilers = (*BASE_COMPILERS, *optional_compilers)
+    compilers = tuple(
+        name for name in available_compilers
+        if name in selected and pipeline_kernels(config.kernels, name, target)
+    )
+    if len(compilers) < 2:
+        raise BenchmarkError("no selected peer supports any of the selected kernels")
     print(f"Direct Clang probe: {clang_message}", flush=True)
     print(f"LLVM llc probe: {llc_message}", flush=True)
     unsupported_probes = await probe_unsupported(config)
@@ -2774,20 +2837,19 @@ async def async_main(target: Target, argv: Sequence[str]) -> int:
     for level in config.levels:
         for compiler in compilers:
             print(f"building {compiler}/{level} ...", flush=True)
-            kernels = pipeline_kernels(config.kernels, compiler)
+            kernels = pipeline_kernels(config.kernels, compiler, config.target)
             for unit in dict.fromkeys(value.unit for value in kernels):
                 builds.append(await build_unit(config, compiler, level, unit))
 
     # Pipelines that omit kernels call the rest from a runner of their own.
     runners: dict[tuple[str, ...], tuple[Path, tuple[int, int]]] = {}
     for compiler in compilers:
-        key = tuple(value.name for value in pipeline_kernels(config.kernels, compiler))
+        kernels = pipeline_kernels(config.kernels, compiler, target)
+        key = tuple(value.name for value in kernels)
         if key in runners:
             continue
         name = f"runner-{compiler}" if runners else "runner"
-        runner_object, startup_object = await build_runner(
-            config, pipeline_kernels(config.kernels, compiler), name
-        )
+        runner_object, startup_object = await build_runner(config, kernels, name)
         runner_size = await measure_sections(config, runner_object)
         startup_size = await measure_sections(config, startup_object)
         runners[key] = (
@@ -2804,7 +2866,7 @@ async def async_main(target: Target, argv: Sequence[str]) -> int:
                 for value in builds
                 if value.compiler == compiler and value.level == level
             ]
-            kernels = pipeline_kernels(config.kernels, compiler)
+            kernels = pipeline_kernels(config.kernels, compiler, config.target)
             runner_object, harness_size = runners[
                 tuple(value.name for value in kernels)
             ]
@@ -2850,6 +2912,7 @@ async def async_main(target: Target, argv: Sequence[str]) -> int:
                 "host": platform.platform(),
                 "generated_at": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
                 "revision": config.revision,
+                "target": target.description,
                 "levels": config.levels,
                 "cross_extra_flags": config.cross_extra_flags,
                 "gcc_extra_flags": config.gcc_extra_flags,
@@ -2894,11 +2957,11 @@ async def async_main(target: Target, argv: Sequence[str]) -> int:
     return 0
 
 
-def main(target: Target) -> int:
+def main(target: Target, argv: Sequence[str] | None = None) -> int:
     """Translate benchmark failures into a concise CLI diagnostic."""
 
     try:
-        return asyncio.run(async_main(target, sys.argv[1:]))
+        return asyncio.run(async_main(target, sys.argv[1:] if argv is None else argv))
     except BenchmarkError as error:
         print(f"benchmark: error: {error}", file=sys.stderr)
         return 1

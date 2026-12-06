@@ -1,0 +1,166 @@
+// Copyright (C) 2026 Cross contributors
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+#include <stddef.h>
+#include <stdint.h>
+
+static uint32_t numeric_next(uint32_t seed) {
+    return seed * 1664525u + 1013904223u;
+}
+
+__attribute__((noinline)) uint64_t @PREFIX@limb_add(uint64_t state, size_t rounds) {
+    uint32_t left[512];
+    uint32_t right[512];
+    uint32_t seed = (uint32_t)state;
+    for (uint32_t i = 0; i < 512u; ++i) {
+        seed = numeric_next(seed);
+        left[i] = seed;
+        seed = numeric_next(seed);
+        right[i] = seed;
+    }
+    uint32_t carry = 0;
+    for (size_t round = 0; round < rounds; ++round) {
+        for (uint32_t i = 0; i < 512u; ++i) {
+            uint32_t a = left[i];
+            uint32_t sum = a + right[i];
+            uint32_t result = sum + carry;
+            carry = (uint32_t)(sum < a) | (uint32_t)(result < sum);
+            left[i] = result;
+        }
+    }
+    uint32_t hash = 0;
+    for (uint32_t i = 0; i < 512u; ++i) {
+        hash = hash * 31u + left[i];
+    }
+    return ((uint64_t)carry << 32) | hash;
+}
+
+__attribute__((noinline)) uint64_t @PREFIX@limb_mul(uint64_t state, size_t rounds) {
+    uint32_t left[24];
+    uint32_t right[24];
+    uint32_t result[48];
+    uint32_t seed = (uint32_t)state;
+    for (uint32_t i = 0; i < 24u; ++i) {
+        seed = numeric_next(seed);
+        left[i] = seed;
+        seed = numeric_next(seed);
+        right[i] = seed;
+    }
+    uint32_t hash = (uint32_t)(state >> 32);
+    for (size_t round = 0; round < rounds; ++round) {
+        left[0] ^= hash;
+        for (uint32_t i = 0; i < 48u; ++i) {
+            result[i] = 0;
+        }
+        for (uint32_t i = 0; i < 24u; ++i) {
+            uint32_t carry = 0;
+            for (uint32_t j = 0; j < 24u; ++j) {
+                uint64_t sum = (uint64_t)left[i] * right[j] + result[i + j] + carry;
+                result[i + j] = (uint32_t)sum;
+                carry = (uint32_t)(sum >> 32);
+            }
+            result[i + 24u] = carry;
+        }
+        for (uint32_t i = 0; i < 48u; ++i) {
+            hash = hash * 31u + result[i];
+        }
+    }
+    return hash;
+}
+
+__attribute__((noinline)) uint64_t @PREFIX@fir_q15(uint64_t state, size_t rounds) {
+    int16_t samples[1039];
+    int16_t coefficients[16];
+    int32_t output[1024];
+    uint32_t seed = (uint32_t)state;
+    for (uint32_t i = 0; i < 1039u; ++i) {
+        seed = numeric_next(seed);
+        samples[i] = (int16_t)((int32_t)(seed >> 16) - 32768);
+    }
+    for (uint32_t i = 0; i < 16u; ++i) {
+        seed = numeric_next(seed);
+        coefficients[i] = (int16_t)((int32_t)(seed >> 21) - 1024);
+    }
+    uint32_t hash = (uint32_t)(state >> 32);
+    for (size_t round = 0; round < rounds; ++round) {
+        samples[0] = (int16_t)((int32_t)(hash >> 16) - 32768);
+        for (uint32_t i = 0; i < 1024u; ++i) {
+            int32_t sum = 0;
+            for (uint32_t tap = 0; tap < 16u; ++tap) {
+                sum += (int32_t)samples[i + tap] * coefficients[tap];
+            }
+            output[i] = sum / 32768;
+        }
+        for (uint32_t i = 0; i < 1024u; ++i) {
+            hash = hash * 31u + (uint32_t)output[i];
+        }
+    }
+    return hash;
+}
+
+#ifndef BENCHMARK_WITHOUT_FLOAT
+__attribute__((noinline)) uint64_t @PREFIX@matmul_f32(uint64_t state, size_t rounds) {
+    float left[576];
+    float right[576];
+    float output[576];
+    uint32_t seed = (uint32_t)state;
+    for (uint32_t i = 0; i < 576u; ++i) {
+        seed = numeric_next(seed);
+        left[i] = (float)((int32_t)(seed >> 26) - 32);
+        seed = numeric_next(seed);
+        right[i] = (float)((int32_t)(seed >> 26) - 32);
+    }
+    uint32_t hash = (uint32_t)(state >> 32);
+    for (size_t round = 0; round < rounds; ++round) {
+        left[0] = (float)((int32_t)(hash & 63u) - 32);
+        for (uint32_t row = 0; row < 24u; ++row) {
+            for (uint32_t column = 0; column < 24u; ++column) {
+                float sum = 0.0f;
+                for (uint32_t k = 0; k < 24u; ++k) {
+                    sum += left[row * 24u + k] * right[k * 24u + column];
+                }
+                output[row * 24u + column] = sum;
+            }
+        }
+        // All products and sums are exact small integers in binary32.
+        for (uint32_t i = 0; i < 576u; ++i) {
+            hash = hash * 31u + (uint32_t)(int32_t)output[i];
+        }
+    }
+    return hash;
+}
+#endif
+
+__attribute__((noinline)) uint64_t @PREFIX@csr_matvec(uint64_t state, size_t rounds) {
+    uint16_t offsets[257];
+    uint16_t columns[1792];
+    uint32_t coefficients[1792];
+    uint32_t vector[256];
+    uint32_t seed = (uint32_t)state;
+    uint32_t end = 0;
+    for (uint32_t row = 0; row < 256u; ++row) {
+        offsets[row] = (uint16_t)end;
+        seed = numeric_next(seed);
+        uint32_t count = seed >> 29;
+        for (uint32_t j = 0; j < count; ++j) {
+            seed = numeric_next(seed);
+            columns[end] = (uint16_t)(seed >> 24);
+            coefficients[end] = (seed >> 8) & 65535u;
+            ++end;
+        }
+        vector[row] = seed;
+    }
+    offsets[256] = (uint16_t)end;
+    uint32_t hash = (uint32_t)(state >> 32);
+    for (size_t round = 0; round < rounds; ++round) {
+        vector[0] = hash;
+        for (uint32_t row = 0; row < 256u; ++row) {
+            uint32_t sum = 0;
+            for (uint32_t i = offsets[row]; i < offsets[row + 1u]; ++i) {
+                sum += coefficients[i] * vector[columns[i]];
+            }
+            hash = hash * 31u + sum;
+        }
+    }
+    return hash;
+}

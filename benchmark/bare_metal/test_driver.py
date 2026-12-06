@@ -52,7 +52,9 @@ def test_linker_merging_reduces_charged_size(tmp_path: Path, monkeypatch: pytest
 
     image = driver.LinkedImage(tmp_path / "image.elf", tmp_path / "image.bin", tmp_path / "image.map")
     unit = driver.BuildRecord("clang", "Os", "unit", tmp_path / "unit.o", 80, 128, 256, (), ())
-    config = SimpleNamespace(output_dir=tmp_path, timeout_seconds=1, samples=1, kernels=())
+    config = SimpleNamespace(
+        output_dir=tmp_path, timeout_seconds=1, samples=1, kernels=(), target=driver.Target()
+    )
     monkeypatch.setattr(driver, "link_image", AsyncMock(return_value=image))
     monkeypatch.setattr(driver, "measure_sections", AsyncMock(return_value=(100, 144)))
     monkeypatch.setattr(driver, "qemu_command", lambda *args, **kwargs: ())
@@ -272,7 +274,7 @@ def test_every_category_has_one_group_and_several_kernels() -> None:
     for category in categories:
         assert sum(value.category == category for value in driver.KERNELS) >= 2
     groups = driver.grouped_categories(driver.KERNELS)
-    assert list(groups) == ["game", "int64", "f64", "boundary"]
+    assert list(groups) == ["game", "int64", "f64", "boundary", "breadth"]
     listed = sorted(c for members in groups.values() for c in members)
     assert listed == sorted(categories)
 
@@ -334,6 +336,22 @@ def test_geometric_mean_requires_positive_values() -> None:
         driver.geometric_mean((1.0, 0.0))
 
 
+def test_modeled_table_handles_a_pipeline_missing_a_group() -> None:
+    """A peer missing a whole group still gets a row in the model report."""
+
+    records = [
+        driver.PipelineRecord(
+            "cross", "O3", "fp-throughput", "dot", 8, 16, 2.0, 16, 2.0, 16, 2.0,
+            None, None, 1
+        ),
+    ]
+    rows = driver.value_table(
+        records, ("cross", "clang"), "O3", {"f64": ("fp-throughput",)},
+        "instructions_per_unit", "instructions/work",
+    )
+    assert rows[-2:] == ["| cross | 2.0000 |", "| clang | n/a |"]
+
+
 def test_availability_omits_kernels_and_defines_exclusions() -> None:
     """A kernel needing a feature native Cross lacks is omitted everywhere."""
 
@@ -343,6 +361,7 @@ def test_availability_omits_kernels_and_defines_exclusions() -> None:
         "polynomial", "dot", "axpy", "quotient", "recurrence", "iir",
         "game_rng", "game_angles", "game_transform", "game_collide",
         "game_matrix", "game_normals", "game_heading", "game_bounds", "game_actors",
+        "matmul_f32",
     }
     assert driver.exclusion_flags(target) == (
         "-DBENCHMARK_WITHOUT_FLOAT",
@@ -350,7 +369,6 @@ def test_availability_omits_kernels_and_defines_exclusions() -> None:
     )
     target.cross_features = frozenset({"float", "float_intrinsics"})
     assert driver.exclusion_flags(target) == ()
-    assert driver.exclusion_flags(target, "gcc") == ()
 
 
 def test_pipeline_gaps_omit_kernels_from_that_pipeline_only() -> None:
@@ -360,8 +378,7 @@ def test_pipeline_gaps_omit_kernels_from_that_pipeline_only() -> None:
     target = IntegerTarget()
     target.cross_features = frozenset({"float", "float_intrinsics"})
     for compiler in ("gcc-gimple", "gcc-rtl", "gcc"):
-        assert driver.exclusion_flags(target, compiler) == ()
-        assert driver.pipeline_kernels(driver.KERNELS, compiler) == driver.KERNELS
+        assert driver.pipeline_kernels(driver.KERNELS, compiler, target) == driver.KERNELS
     records = [
         driver.RuntimeRecord("cross", "O3", "game-math", "a", 1, 1, 2.0, "0"),
         driver.RuntimeRecord("cross", "O3", "game-math", "b", 1, 1, 50.0, "0"),

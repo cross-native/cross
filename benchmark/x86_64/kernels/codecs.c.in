@@ -1,0 +1,196 @@
+// Copyright (C) 2026 Cross contributors
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+#include <stddef.h>
+#include <stdint.h>
+
+static uint32_t codec_next(uint32_t seed) {
+    return seed * 1664525u + 1013904223u;
+}
+
+__attribute__((noinline)) uint64_t @PREFIX@utf8_decode(uint64_t state, size_t rounds) {
+    uint8_t bytes[8194];
+    uint32_t length = 0;
+    uint32_t seed = (uint32_t)state;
+    for (uint32_t i = 0; i < 2048u; ++i) {
+        seed = codec_next(seed);
+        uint32_t tag = seed >> 28;
+        if (tag < 11u) {
+            bytes[length++] = (uint8_t)(32u + ((seed >> 16) & 63u));
+        } else if (tag < 14u) {
+            bytes[length++] = (uint8_t)(194u + ((seed >> 18) & 15u));
+            bytes[length++] = (uint8_t)(128u | ((seed >> 12) & 63u));
+        } else if (tag == 14u) {
+            bytes[length++] = 230u;
+            bytes[length++] = (uint8_t)(128u | ((seed >> 18) & 63u));
+            bytes[length++] = (uint8_t)(128u | ((seed >> 12) & 63u));
+        } else {
+            bytes[length++] = 240u;
+            bytes[length++] = (uint8_t)(144u | ((seed >> 24) & 15u));
+            bytes[length++] = (uint8_t)(128u | ((seed >> 18) & 63u));
+            bytes[length++] = (uint8_t)(128u | ((seed >> 12) & 63u));
+        }
+    }
+    // A bad lead byte and a stray continuation exercise recovery.
+    bytes[length++] = 193u;
+    bytes[length++] = 128u;
+    uint32_t hash = (uint32_t)(state >> 32);
+    uint32_t errors = 0;
+    for (size_t round = 0; round < rounds; ++round) {
+        uint32_t i = 0;
+        while (i < length) {
+            uint32_t lead = bytes[i++];
+            uint32_t value = lead;
+            if (lead >= 128u) {
+                uint32_t count = 0;
+                uint32_t minimum = 0;
+                if (lead >= 194u && lead <= 223u) {
+                    count = 1u;
+                    minimum = 128u;
+                    value = lead & 31u;
+                } else if (lead >= 224u && lead <= 239u) {
+                    count = 2u;
+                    minimum = 2048u;
+                    value = lead & 15u;
+                } else if (lead >= 240u && lead <= 244u) {
+                    count = 3u;
+                    minimum = 65536u;
+                    value = lead & 7u;
+                }
+                uint32_t used = 0;
+                while (used < count && i + used < length) {
+                    uint32_t next = bytes[i + used];
+                    if ((next & 192u) != 128u) {
+                        break;
+                    }
+                    value = (value << 6) | (next & 63u);
+                    ++used;
+                }
+                if (count == 0u || used != count || value < minimum ||
+                    value > 0x10ffffu || (value >= 0xd800u && value <= 0xdfffu)) {
+                    ++errors;
+                    value = 0xfffdu;
+                } else {
+                    i += used;
+                }
+            }
+            hash = hash * 31u + value;
+        }
+    }
+    return ((uint64_t)errors << 32) | hash;
+}
+
+__attribute__((noinline)) uint64_t @PREFIX@run_length(uint64_t state, size_t rounds) {
+    uint8_t input[2048];
+    uint8_t encoded[4096];
+    uint32_t seed = (uint32_t)state;
+    uint32_t pos = 0;
+    while (pos < 2048u) {
+        seed = codec_next(seed);
+        uint32_t count = 1u + ((seed >> 16) & 31u);
+        uint8_t value = (uint8_t)(seed >> 24);
+        while (count != 0u && pos < 2048u) {
+            input[pos++] = value;
+            --count;
+        }
+    }
+    uint32_t hash = (uint32_t)(state >> 32);
+    for (size_t round = 0; round < rounds; ++round) {
+        input[0] = (uint8_t)hash;
+        uint32_t used = 0;
+        uint32_t i = 0;
+        while (i < 2048u) {
+            uint8_t value = input[i++];
+            uint32_t count = 1u;
+            while (i < 2048u && count < 255u && input[i] == value) {
+                ++i;
+                ++count;
+            }
+            encoded[used++] = (uint8_t)count;
+            encoded[used++] = value;
+        }
+        for (uint32_t j = 0; j < used; j += 2u) {
+            hash = hash * 33u + ((uint32_t)encoded[j] << 8) + encoded[j + 1u];
+        }
+    }
+    return hash;
+}
+
+__attribute__((noinline)) uint64_t @PREFIX@lz_match(uint64_t state, size_t rounds) {
+    uint8_t bytes[1040];
+    uint32_t seed = (uint32_t)state;
+    for (uint32_t i = 0; i < 1040u; ++i) {
+        seed = codec_next(seed);
+        if (i >= 48u && (i & 63u) < 44u) {
+            bytes[i] = bytes[i - 48u];
+        } else {
+            bytes[i] = (uint8_t)(seed >> 27);
+        }
+    }
+    uint32_t hash = (uint32_t)(state >> 32);
+    for (size_t round = 0; round < rounds; ++round) {
+        uint32_t pos = 64u + (hash & 15u);
+        while (pos < 1024u) {
+            uint32_t best_length = 0;
+            uint32_t best_distance = 0;
+            // Matches can overlap, as when repeating a short phrase.
+            for (uint32_t distance = 1u; distance <= 64u; ++distance) {
+                uint32_t from = pos - distance;
+                if (bytes[from + best_length] != bytes[pos + best_length]) {
+                    continue;
+                }
+                uint32_t count = 0;
+                while (count < 16u && bytes[from + count] == bytes[pos + count]) {
+                    ++count;
+                }
+                if (count > best_length) {
+                    best_length = count;
+                    best_distance = distance;
+                    if (count == 16u) {
+                        break;
+                    }
+                }
+            }
+            if (best_length >= 3u) {
+                hash = hash * 31u + (best_distance << 8) + best_length;
+                pos += best_length;
+            } else {
+                hash = hash * 31u + bytes[pos++];
+            }
+        }
+    }
+    return hash;
+}
+
+// A complete canonical code with lengths 1, 3, 3, 3, 4, 4.
+static const uint8_t decode_first[5] = {0, 0, 0, 4, 14};
+static const uint8_t decode_count[5] = {0, 1, 0, 3, 2};
+static const uint8_t decode_offset[5] = {0, 0, 1, 1, 4};
+static const uint8_t decode_symbols[6] = {32, 97, 105, 116, 101, 110};
+
+__attribute__((noinline)) uint64_t @PREFIX@huffman_decode(uint64_t state, size_t rounds) {
+    uint8_t bytes[1024];
+    uint32_t seed = (uint32_t)state;
+    for (uint32_t i = 0; i < 1024u; ++i) {
+        seed = codec_next(seed);
+        bytes[i] = (uint8_t)(seed >> 24);
+    }
+    uint32_t hash = (uint32_t)(state >> 32);
+    for (size_t round = 0; round < rounds; ++round) {
+        uint32_t bit = hash & 7u;
+        while (bit <= 8188u) {
+            uint32_t code = 0;
+            for (uint32_t length = 1u; length <= 4u; ++length) {
+                uint32_t next = (uint32_t)bytes[bit >> 3] >> (7u - (bit & 7u));
+                ++bit;
+                code = (code << 1) | (next & 1u);
+                uint32_t offset = code - decode_first[length];
+                if (offset < decode_count[length]) {
+                    hash = hash * 31u + decode_symbols[decode_offset[length] + offset];
+                    break;
+                }
+            }
+        }
+    }
+    return hash;
+}

@@ -21,10 +21,9 @@ copy and fill loops in the standalone image.
 
 The Cross and C sources reuse the paired templates in
 `benchmark/x86_64/kernels`; their global functions use the AAPCS64 C ABI
-(`aapcs64`) of the GCC-built runner. Kernels belong to the game-shaped,
-64-bit integer, and f64 floating groups that the
-[MIPS benchmark](../mips32/README.md) describes, and the report scores each
-group separately. Native Cross compiles the integer and scalar
+(`aapcs64`) of the GCC-built runner. The report scores game-shaped, 64-bit
+integer, f64 floating, private call-boundary, and
+[additional fixed-work](../README.md) groups separately. Native Cross compiles the integer and scalar
 floating-point code of every kernel for AArch64
 ([doc/targets.md](../../doc/targets.md#aarch64-code-generation)).
 
@@ -34,9 +33,9 @@ GCC and Clang compile with `-mcpu=cortex-a57 -ffreestanding -fno-builtin
 vectorize with Advanced SIMD, and so does native Cross where its MIR
 vectorizers form vectors. Every
 generated native Cross object must have no undefined symbols. GCC and LLVM
-competitors may use compiler-runtime helpers from the selected `libgcc`; the
-driver validates and names every reference, links only the required archive
-members, and charges their bytes to that pipeline.
+competitors may use target `libgcc` helpers and the runner's freestanding
+`memcpy`. The driver names those references and charges linked helper bytes
+to the pipeline that uses them.
 
 Each candidate is linked with the same GCC-built freestanding runner and
 startup, and runs at EL1 on QEMU's `virt` machine with `-cpu cortex-a57`. The
@@ -81,7 +80,8 @@ python benchmark/aarch64/run.py
 The default presets are `O3` and `Oz`; `--levels` also accepts `O2` and `Os`:
 
 ```text
-python benchmark/aarch64/run.py --levels O2,O3,Os,Oz --samples 3 --run-name presets
+python benchmark/aarch64/run.py --levels O2,O3,Os,Oz --samples 3 \
+  --compilers cross,gcc,clang --run-name presets
 ```
 
 To add the path-weighted LLVM-MCA estimate:

@@ -45,6 +45,20 @@ def test_native_cross_compiles_every_kernel() -> None:
     assert driver.exclusion_flags(TARGET) == ()
 
 
+def test_r3000_guards_sqrt_and_keeps_the_shared_fixed_work() -> None:
+    """The R3000 can run the new workloads with both C peers."""
+
+    r3000 = benchmark.VARIANTS["r3000"]
+    native = tuple(value for value in driver.KERNELS if driver.supported(value, r3000))
+    clang = driver.pipeline_kernels(native, "clang", r3000)
+    assert set(driver.KERNELS) - set(native) == {
+        value for value in driver.KERNELS if value.name == "game_normals"
+    }
+    assert {value.unit for value in set(native) - set(clang)} == {"floating"}
+    assert {value.name for value in driver.BREADTH_KERNELS} <= {value.name for value in clang}
+    assert driver.exclusion_flags(r3000) == ("-DBENCHMARK_WITHOUT_FLOAT_INTRINSICS",)
+
+
 def test_parse_hotblocks_normalizes_mips32_addresses() -> None:
     """QEMU sign-extended PCs must map back to linked ELF32 addresses."""
 
