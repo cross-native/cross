@@ -651,6 +651,8 @@ static u32 same_digits(in u32 count) {
     return 1u32;
 }
 
+static u32 check_tag_exits();
+
 static u32 check_bounded() {
     const u32 minutes[5] = {0u32, 9u32, 10u32, 45u32, 59u32};
     for (u32 k = 0u32; k < opaque(5u32); ++k) {
@@ -708,7 +710,7 @@ static u32 check_bounded() {
         }
         if ($::runtime(count_down(bytes[k])) != total) return 35u32;
     }
-    return 0u32;
+    return check_tag_exits();
 }
 
 #include "peel_exit_values.xh"
@@ -788,8 +790,6 @@ static u32 check_bounded() {
 }
 
 global u32 test_entry() {
-    u32 tag_result = check_tag_exits();
-    if (tag_result != 0u32) return tag_result;
     const u32 extent = check_extent_prices();
     if (extent != 0u32) return extent;
     if (check_bounded() != 0u32) return check_bounded();
