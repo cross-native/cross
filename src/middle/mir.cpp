@@ -20292,14 +20292,35 @@ class RegisterBudget {
 public:
     RegisterBudget(const ManagedFunction& function, const hir::Module& module,
                    const Subtarget& subtarget, const CompilerOptions& options,
-                   unsigned vector_bits = 0, std::optional<unsigned> integer_bits = std::nullopt)
+                   unsigned vector_bits = 0, std::optional<unsigned> integer_bits = std::nullopt,
+                   bool use_abi = false)
         : function_(function), module_(module), target_(subtarget.target()) {
+        const auto* abi = use_abi ? find_abi(target_, module.function(function.source).abi) : nullptr;
         if (const auto describe = target_.cost_model.register_pressure) {
             auto query = loop_register_query(function, module, subtarget, options);
             if (integer_bits) query.integer_bits = *integer_bits;
             const auto model = describe(subtarget, options, query);
             banks_ = {model.integer, model.floating};
             modeled_ = true;
+        } else if (abi) {
+            // Without an allocation palette, use the scalar ABI's volatile
+            // registers. Using a preserved register may add a save and restore.
+            for (const auto& bank : abi->banks) {
+                if (bank.arguments.empty()) continue;
+                const auto* arg = find_register(target_, bank.arguments.front());
+                if (!arg || (!arg->address_capable && !arg->instruction_vector_values)) continue;
+                auto& out = banks_[arg->address_capable ? 0 : 1];
+                if (out.register_bits) continue;
+                out.register_class = bank.register_class;
+                out.register_bits = bank.register_bits;
+                out.vector_bits = arg->instruction_vector_values ? bank.register_bits : 0;
+                for (const auto& name : abi->call_clobbers) {
+                    const auto* reg = find_register(target_, name);
+                    if (reg && reg->register_class == bank.register_class && !reg->compiler_owned)
+                        out.registers.push_back(reg->name);
+                }
+            }
+            modeled_ = !banks_[0].registers.empty();
         } else if (vector_bits) {
             // Without a pressure palette, the ABI and writable vector views
             // still describe which packed registers a leaf can clobber.
@@ -20315,7 +20336,8 @@ public:
             for (const auto name : banks_[bank].registers) {
                 const auto* reg = find_register(target_, name);
                 if (!reg || (modeled_ && reg->register_class != banks_[bank].register_class) ||
-                    !subtarget.supports_registry_feature(reg->feature)) continue;
+                    !subtarget.supports_registry_feature(reg->feature) ||
+                    (abi && register_reserved(target_, options, *abi, name))) continue;
                 const auto reserved = [&](std::string_view name) {
                     const auto* other = find_register(target_, name);
                     return other && other->storage == reg->storage;
@@ -21269,16 +21291,17 @@ struct LoopPressure {
 LoopPressure loop_pressure(const ManagedFunction& function, const RegisterBudget& budget,
                            const BlockLiveness& liveness,
                            const std::unordered_set<std::uint32_t>& blocks,
-                           std::span<std::array<unsigned, 2>> block_peaks = {}) {
+                           std::span<std::array<unsigned, 2>> block_peaks = {},
+                           bool count_register_units = false) {
     LoopPressure result;
     const auto count = [&](const std::unordered_set<std::uint32_t>& live,
                            std::array<unsigned, 2>& most) {
         std::array<unsigned, 2> pressure{};
         for (const auto id : live) {
+            if (count_register_units && function.values[id].kind == ValueKind::ConstantInteger) continue;
             const auto units = budget.weight(ValueId{id});
-            for (unsigned bank = 0; bank < pressure.size(); ++bank) {
-                if (units[bank] == 1) ++pressure[bank];
-            }
+            for (unsigned bank = 0; bank < pressure.size(); ++bank)
+                pressure[bank] += count_register_units ? units[bank] : static_cast<unsigned>(units[bank] == 1);
         }
         for (unsigned bank = 0; bank < pressure.size(); ++bank) {
             most[bank] = std::max(most[bank], pressure[bank]);
@@ -21317,10 +21340,10 @@ LoopPressure loop_pressure(const ManagedFunction& function, const RegisterBudget
 bool loop_uses_integer_pairs(const ManagedFunction& function,
                              const RegisterBudget& budget,
                              const BlockLiveness& liveness,
-                             const CanonicalLoop& loop) {
+                             const std::unordered_set<std::uint32_t>& blocks) {
     const auto wide = [&](ValueId id) { return budget.weight(id)[0] > 1; };
     const auto live_wide = [&](std::uint32_t id) { return wide(ValueId{id}); };
-    return std::ranges::any_of(loop.blocks, [&](std::uint32_t block) {
+    return std::ranges::any_of(blocks, [&](std::uint32_t block) {
         return std::ranges::any_of(function.blocks[block].values, wide) ||
             std::ranges::any_of(liveness.live_in[block], live_wide) ||
             std::ranges::any_of(liveness.live_out[block], live_wide);
@@ -21942,7 +21965,7 @@ bool move_loop_invariants(ManagedFunction& function,
             const auto narrow_colors = [&] {
                 if (narrow_capacity) return *narrow_capacity;
                 narrow_capacity = capacity[0];
-                if (loop_uses_integer_pairs(function, *budget, *liveness, loop)) {
+                if (loop_uses_integer_pairs(function, *budget, *liveness, loop.blocks)) {
                     return *narrow_capacity;
                 }
                 const RegisterBudget local(function, hir_module, subtarget, options,
@@ -26220,7 +26243,7 @@ bool reduce_affine_address_inductions(
                     loop_call_abis(function, hir_module, target, loop.blocks).empty()) {
                     const RegisterBudget budget(function, hir_module, subtarget, options);
                     const auto live = block_liveness(function);
-                    fits = !loop_uses_integer_pairs(function, budget, live, loop) &&
+                    fits = !loop_uses_integer_pairs(function, budget, live, loop.blocks) &&
                         loop_pressure_fits(function, hir_module, subtarget, options,
                                            header, added, true, subtarget.integer_register_bits());
                 }
@@ -27899,7 +27922,7 @@ bool factor_loop_address_bases(ManagedFunction& function,
             if (!narrow_loop) {
                 const RegisterBudget budget(function, module, subtarget, options);
                 const auto live = block_liveness(function);
-                narrow_loop = !loop_uses_integer_pairs(function, budget, live, loop);
+                narrow_loop = !loop_uses_integer_pairs(function, budget, live, loop.blocks);
             }
             return *narrow_loop && loop_pressure_fits(
                 function, module, subtarget, options, blocks, 1, true,
@@ -28038,8 +28061,9 @@ struct CompletePeel {
     // A bounded loop's exit that other blocks also reach needs a block of
     // its own on the exit edge before the loop is peeled.
     bool dedicate_exit{};
-    std::optional<std::pair<BlockId, BlockId>> early;
+    std::vector<std::pair<BlockId, BlockId>> early;
     bool discounted{};
+    bool share_floating{};
 };
 
 void peel_single_iteration_remainders(
@@ -28526,15 +28550,21 @@ bool iteration_integer(const hir::Module& hir_module, hir::TypeId type) {
     return integer_type(hir_module, type) && type_bits(hir_module, type) != 0;
 }
 
-// Evaluates pure integer computations in one pass through a loop, given
-// the values its header phis take in that pass. Phis elsewhere, memory, and
-// nonintegers have no value.
+class IterationEvaluator;
+std::optional<UInt128> decided_constant_read(
+    const ManagedFunction&, const hir::Module&, const TargetInfo&,
+    const ConstantObjects&, IterationEvaluator&, const ManagedValue&, unsigned = 0);
+
+// The trip proof evaluates only pure integer operations on known header
+// phis. The cost simulation can also read scalar bits from immutable data.
 class IterationEvaluator {
 public:
     IterationEvaluator(const ManagedFunction& function,
                        const hir::Module& hir_module,
-                       const std::unordered_map<std::uint32_t, UInt128>& phis)
-        : function_(function), hir_module_(hir_module), phis_(phis) {}
+                       const std::unordered_map<std::uint32_t, UInt128>& phis,
+                       const TargetInfo* target = nullptr, const ConstantObjects* objects = nullptr)
+        : function_(function), hir_module_(hir_module), phis_(phis),
+          target_(target), objects_(objects) {}
 
     std::optional<UInt128> operator()(ValueId id, unsigned depth = 0) {
         if (const auto found = memo_.find(id.value); found != memo_.end()) {
@@ -28549,6 +28579,8 @@ private:
     std::optional<UInt128> evaluate(ValueId id, unsigned depth) {
         const auto& value = function_.values[id.value];
         if (!iteration_integer(hir_module_, value.type)) return std::nullopt;
+        if (objects_ && (value.kind == ValueKind::IndexedLoad || value.kind == ValueKind::PointerLoad))
+            return decided_constant_read(function_, hir_module_, *target_, *objects_, *this, value, depth);
         const auto bits = type_bits(hir_module_, value.type);
         const auto operand_bits = [&](std::size_t index) {
             return type_bits(hir_module_,
@@ -28603,6 +28635,8 @@ private:
     const ManagedFunction& function_;
     const hir::Module& hir_module_;
     const std::unordered_map<std::uint32_t, UInt128>& phis_;
+    const TargetInfo* target_;
+    const ConstantObjects* objects_;
     std::unordered_map<std::uint32_t, std::optional<UInt128>> memo_;
 };
 
@@ -28789,8 +28823,8 @@ std::optional<std::int64_t> decided_index(const ManagedFunction& function,
                                           const hir::Module& hir_module,
                                           const TargetInfo& target,
                                           IterationEvaluator& evaluate,
-                                          ValueId id) {
-    const auto value = evaluate(id);
+                                          ValueId id, unsigned depth = 0) {
+    const auto value = evaluate(id, depth);
     const auto size =
         hir::natural_size(hir_module, function.values[id.value].type, target);
     if (!value || !size || *size == 0 || *size > 8) return std::nullopt;
@@ -28805,26 +28839,22 @@ std::optional<std::int64_t> decided_index(const ManagedFunction& function,
     return static_cast<std::int64_t>(integer);
 }
 
-// Whether a load of a pass reads a constant object at an address whose
-// indices the header recurrences decide, so that folding them makes it a
-// read of constant bytes, which folds too.
-bool decided_constant_read(const ManagedFunction& function,
-                           const hir::Module& hir_module,
-                           const TargetInfo& target,
-                           const ConstantObjects& objects,
-                           IterationEvaluator& evaluate,
-                           const ManagedValue& load) {
+// The bits at the load's pass-specific address, in target byte order.
+std::optional<UInt128> decided_constant_read(
+    const ManagedFunction& function, const hir::Module& hir_module,
+    const TargetInfo& target, const ConstantObjects& objects,
+    IterationEvaluator& evaluate, const ManagedValue& load, unsigned depth) {
     const bool indexed = load.kind == ValueKind::IndexedLoad;
     if (load.is_volatile_access ||
         (!indexed && load.kind != ValueKind::PointerLoad) ||
         load.operands.size() != (indexed ? 2U : 1U)) {
-        return false;
+        return std::nullopt;
     }
     std::int64_t offset = 0;
     // Adds `index` elements of the pointee of `pointer`.
     const auto displace = [&](ValueId index, hir::TypeId pointer) {
         const auto value =
-            decided_index(function, hir_module, target, evaluate, index);
+            decided_index(function, hir_module, target, evaluate, index, depth + 1);
         if (!value) return false;
         const auto& type = hir_module.type(pointer);
         const auto stride =
@@ -28845,18 +28875,18 @@ bool decided_constant_read(const ManagedFunction& function,
     auto address = load.operands[0];
     if (indexed &&
         !displace(load.operands[1], function.values[address.value].type)) {
-        return false;
+        return std::nullopt;
     }
     const auto pointer = [&](ValueId id) {
         return hir_module.type(function.values[id.value].type).kind ==
                hir::Type::Kind::Pointer;
     };
-    for (unsigned depth = 0; depth < 64; ++depth) {
+    for (unsigned step = 0; step < 64; ++step) {
         const auto& value = function.values[address.value];
         if (value.kind == ValueKind::GlobalAddress && value.object) {
             const auto size = hir::natural_size(hir_module, load.type, target);
-            return size && *size != 0 &&
-                   objects.read_scalar(hir_module, load.type, *value.object,
+            if (!size || !*size) return std::nullopt;
+            return objects.read_scalar(hir_module, load.type, *value.object,
                                        offset, *size);
         }
         if (value.kind == ValueKind::Cast &&
@@ -28869,10 +28899,10 @@ bool decided_constant_read(const ManagedFunction& function,
                    displace(value.operands[1], value.type)) {
             address = value.operands[0];
         } else {
-            return false;
+            return std::nullopt;
         }
     }
-    return false;
+    return std::nullopt;
 }
 
 // Extra header recurrences can decide addresses and internal branches even
@@ -28928,7 +28958,7 @@ bool free_peel_cast(const ManagedFunction& function, const hir::Module& module,
 std::pair<std::size_t, std::size_t> kept_operations(
     const ManagedFunction& function, const hir::Module& hir_module,
     const TargetInfo& target, const ConstantObjects* objects,
-    bool folds, bool forwards, const CanonicalLoop& loop, const CompletePeel& peel,
+    bool folds, bool forwards, bool specialize, const CanonicalLoop& loop, const CompletePeel& peel,
     const DominatorTree& dominators,
     const std::vector<std::optional<BlockId>>& definitions) {
     std::vector<ValueId> phis;
@@ -28968,7 +28998,7 @@ std::pair<std::size_t, std::size_t> kept_operations(
     std::size_t kept = 0;
     std::size_t free_casts = 0;
     for (unsigned copy = 0; copy <= peel.backedges; ++copy) {
-        IterationEvaluator evaluate(function, hir_module, state);
+        IterationEvaluator evaluate(function, hir_module, state, &target, specialize ? objects : nullptr);
         const AccessAnalysis::IndexValue index_value = [&](ValueId id) {
             return decided_index(function, hir_module, target, evaluate, id);
         };
@@ -29010,8 +29040,8 @@ std::pair<std::size_t, std::size_t> kept_operations(
             default: break;
             }
             return evaluate(id) ||
-                   (objects && decided_constant_read(function, hir_module, target,
-                                                     *objects, evaluate, value));
+                   (objects && (!specialize || !iteration_integer(hir_module, value.type)) &&
+                    decided_constant_read(function, hir_module, target, *objects, evaluate, value));
         };
 
         std::vector<BlockId> pending{loop.header};
@@ -29092,7 +29122,7 @@ std::optional<CompletePeel> plan_complete_peel(
     const DominatorTree& dominators,
     const std::vector<std::optional<BlockId>>& definitions,
     const CanonicalLoop& loop, unsigned limit, unsigned times,
-    bool extent_bounds, DominatingEdgeIndex& edges) {
+    bool extent_bounds, DominatingEdgeIndex& edges, bool specialize = false) {
     if (function.blocks[loop.header.value].copies_priced) return {};
     if (std::any_of(function.labels.begin(), function.labels.end(),
                     [&](const ManagedLabel& label) {
@@ -29123,12 +29153,11 @@ std::optional<CompletePeel> plan_complete_peel(
         }
         for (const auto successor : block.terminator.successors) {
             if (loop.blocks.contains(successor.value)) continue;
-            if (!exit_edge) {
+            if (!exit_edge || block.id == loop.header) {
+                if (exit_edge) peel.early.push_back(*exit_edge);
                 exit_edge = {block.id, successor};
             } else {
-                if (peel.early) return std::nullopt;
-                peel.early = {block.id, successor};
-                if (block.id == loop.header) peel.early.swap(exit_edge);
+                peel.early.emplace_back(block.id, successor);
             }
         }
         for (const auto id : block.values) {
@@ -29152,9 +29181,11 @@ std::optional<CompletePeel> plan_complete_peel(
         }
     }
     if (!exit_edge) return std::nullopt;
-    if (peel.early && (!floating_work || calls || !folds ||
-                       exit_edge->first != loop.header ||
-                       peel.early->first == loop.header)) return std::nullopt;
+    peel.share_floating = floating_work && peel.early.size() == 1;
+    if (!peel.early.empty() && ((!specialize && !peel.share_floating) || calls || !folds ||
+        exit_edge->first != loop.header ||
+        std::ranges::any_of(peel.early, [&](const auto& edge) { return edge.first == loop.header; })))
+        return std::nullopt;
     peel.exiting = exit_edge->first;
     peel.exit = exit_edge->second;
     const auto& terminator = function.blocks[peel.exiting.value].terminator;
@@ -29169,7 +29200,7 @@ std::optional<CompletePeel> plan_complete_peel(
         const auto budget = calls ? std::min<std::size_t>(size, limit) : limit;
         if (copies * size <= budget) return true;
         const auto [kept, before_discounts] = kept_operations(
-            function, hir_module, target, objects, folds, forwards,
+            function, hir_module, target, objects, folds, forwards, specialize,
             loop, peel, dominators, definitions);
         peel.discounted = before_discounts > budget;
         return kept <= budget;
@@ -29177,7 +29208,7 @@ std::optional<CompletePeel> plan_complete_peel(
     auto decided = iteration_state(function, hir_module, definitions, loop,
                                    latch, *terminator.value);
     if (!decided) {
-        if (peel.early) return std::nullopt;
+        if (!specialize && !peel.early.empty()) return std::nullopt;
         // Every pass may leave, so give a shared exit an edge of its own.
         const auto& exit = function.blocks[peel.exit.value];
         if (size == 0 || function.effects[exit.effect.value].kind != EffectKind::Phi)
@@ -29185,20 +29216,22 @@ std::optional<CompletePeel> plan_complete_peel(
         const auto raw = std::min<std::uint64_t>(limit / size, times);
         const auto scan = static_cast<unsigned>(
             folds ? std::min<std::uint64_t>(16U * std::uint64_t{limit} / size, times) : raw);
-        const auto extent = extent_bounds
+        const auto extent = extent_bounds && peel.early.empty()
             ? extent_bounded_passes(function, hir_module, target, environment,
                                     definitions, loop, latch, scan)
             : std::nullopt;
+        // The final header can only exit and does not consume a body pass.
+        const auto scan_visits = scan + (scan != std::numeric_limits<unsigned>::max());
         auto passes = range_bounded_passes(
             function, hir_module, dominators, loop.preheader, loop.header,
             latch, *terminator.value, exit_on_true,
-            extent.value_or(static_cast<unsigned>(raw)), edges);
+            peel.early.empty() ? extent.value_or(static_cast<unsigned>(raw)) : scan_visits, edges);
         if (!passes) passes = extent;
         if (!passes || (calls && *passes > 1U)) return std::nullopt;
         peel.backedges = *passes - 1U;
         peel.bounded = true;
         peel.dedicate_exit = exit.predecessors.size() != 1;
-        if (extent && !fits()) return std::nullopt;
+        if ((extent || !peel.early.empty()) && !fits()) return std::nullopt;
         return peel;
     }
     auto& [phis, state] = *decided;
@@ -29214,7 +29247,7 @@ std::optional<CompletePeel> plan_complete_peel(
             return std::nullopt;
         if (leaves) {
             peel.backedges = backedges;
-            return peel.early || fits() ? std::optional{std::move(peel)} : std::nullopt;
+            return peel.share_floating || fits() ? std::optional{std::move(peel)} : std::nullopt;
         }
         if ((std::uint64_t{backedges} + 2U) * size > 16U * std::uint64_t{limit})
             return std::nullopt;
@@ -29395,7 +29428,7 @@ struct PeelLayout {
 std::pair<unsigned, unsigned> peel_completely(ManagedFunction& function,
                      const hir::Module& hir_module, const CompletePeel& peel,
                      PeelLayout* batch = nullptr, const UseLists* uses = nullptr,
-                     bool locate_copies = false) {
+                     bool locate_copies = false, std::vector<BlockId>* origins = nullptr) {
     const unsigned copies = peel.backedges + 1U;
     const unsigned last = peel.backedges;
     const auto block_base = static_cast<std::uint32_t>(function.blocks.size());
@@ -29599,7 +29632,7 @@ std::pair<unsigned, unsigned> peel_completely(ManagedFunction& function,
                           return incoming.predecessor == peel.preheader;
                       });
     }
-    if (!peel.bounded && !peel.early) {
+    if (!peel.bounded && peel.early.empty()) {
         for (auto& binding : function.debug_bindings) {
             if (binding.block.value < block_base && !block_index.contains(binding.block.value) && binding.value)
                 binding.value = map_value(*binding.value, last);
@@ -29626,53 +29659,54 @@ std::pair<unsigned, unsigned> peel_completely(ManagedFunction& function,
         for (std::uint32_t i = 0; i < block_base; ++i)
             if (!block_index.contains(i)) outside.push_back(BlockId{i});
     }
-    if (peel.bounded) {
+    if (peel.bounded && peel.early.empty()) {
         leave_bounded_peel(
             function, hir_module, peel, outside, copies, map_block,
             map_effect, map_value, [&](ValueId id) {
                 return phi_index.contains(id.value) || member_index.contains(id.value);
             });
     }
-    std::replace(exit.predecessors.begin(), exit.predecessors.end(),
-                 peel.exiting, last_exiting);
-    for (auto& incoming : function.effects[exit.effect.value].incoming) {
-        if (incoming.predecessor != peel.exiting) continue;
-        incoming.predecessor = last_exiting;
-        incoming.effect = map_effect(exiting_effect, last);
-    }
-    // Code after the loop reads the values of the last pass.
-    for (const auto owner : outside) {
-        if (peel.bounded) break;
-        auto& block = function.blocks[owner.value];
-        for (const auto id : block.values) {
-            auto& value = function.values[id.value];
-            for (auto& operand : value.operands) operand = map_value(operand, last);
-            for (auto& argument : value.call_arguments) {
-                if (argument.value) {
-                    argument.value = map_value(*argument.value, last);
+    if (peel.early.empty()) {
+        std::replace(exit.predecessors.begin(), exit.predecessors.end(),
+                     peel.exiting, last_exiting);
+        for (auto& incoming : function.effects[exit.effect.value].incoming) {
+            if (incoming.predecessor != peel.exiting) continue;
+            incoming.predecessor = last_exiting;
+            incoming.effect = map_effect(exiting_effect, last);
+        }
+        // Code after the loop reads the values of the last pass.
+        for (const auto owner : outside) {
+            if (peel.bounded) break;
+            auto& block = function.blocks[owner.value];
+            for (const auto id : block.values) {
+                auto& value = function.values[id.value];
+                for (auto& operand : value.operands) operand = map_value(operand, last);
+                for (auto& argument : value.call_arguments) {
+                    if (argument.value) {
+                        argument.value = map_value(*argument.value, last);
+                    }
                 }
-            }
-            for (auto& incoming : value.incoming) {
-                if (incoming.predecessor == peel.exiting) {
-                    incoming.predecessor = last_exiting;
-                }
-                if (!peel.early || incoming.predecessor != peel.early->first ||
-                    block.id != peel.early->second)
+                for (auto& incoming : value.incoming) {
+                    if (incoming.predecessor == peel.exiting) {
+                        incoming.predecessor = last_exiting;
+                    }
                     incoming.value = map_value(incoming.value, last);
+                }
+            }
+            if (block.terminator.value) {
+                block.terminator.value = map_value(*block.terminator.value, last);
             }
         }
-        if (block.terminator.value) {
-            block.terminator.value = map_value(*block.terminator.value, last);
-        }
     }
-
-    if (peel.early) {
-        const auto [from, to] = *peel.early;
+    auto repeated_exits = peel.early;
+    if (!repeated_exits.empty()) repeated_exits.emplace_back(peel.exiting, peel.exit);
+    for (const auto& [from, to] : repeated_exits) {
+        const unsigned begin = from == peel.exiting && !peel.bounded ? last : 0U;
         auto& side = function.blocks[to.value];
         std::erase(side.predecessors, from);
         auto& incoming_effects = function.effects[side.effect.value].incoming;
         std::erase_if(incoming_effects, [&](const EffectIncoming& e) { return e.predecessor == from; });
-        for (unsigned copy = 0; copy < copies; ++copy) {
+        for (unsigned copy = begin; copy < copies; ++copy) {
             const auto pred = map_block(from, copy);
             side.predecessors.push_back(pred);
             incoming_effects.push_back(
@@ -29684,7 +29718,7 @@ std::pair<unsigned, unsigned> peel_completely(ManagedFunction& function,
             const auto value = phi_value_from(phi, from);
             if (!value) continue;
             std::erase_if(phi.incoming, [&](const PhiIncoming& e) { return e.predecessor == from; });
-            for (unsigned copy = 0; copy < copies; ++copy)
+            for (unsigned copy = begin; copy < copies; ++copy)
                 phi.incoming.push_back({map_block(from, copy), map_value(*value, copy)});
         }
     }
@@ -29701,12 +29735,14 @@ std::pair<unsigned, unsigned> peel_completely(ManagedFunction& function,
     if (batch) return {};
     const auto order = layout.order();
     std::pair<unsigned, unsigned> region{};
-    if (peel.early || locate_copies) {
+    if (!peel.early.empty() || locate_copies) {
         const auto live = reachable_blocks(function, {}, {}, true);
         for (const auto id : order) {
             if (!live[id.value]) continue;
-            if (id.value >= block_base) ++region.second;
-            else if (!region.second) ++region.first;
+            if (id.value >= block_base) {
+                ++region.second;
+                if (origins) origins->push_back(peel.blocks[(id.value - block_base) % block_count]);
+            } else if (!region.second) ++region.first;
         }
     }
     reorder_blocks(function, order);
@@ -29738,54 +29774,219 @@ void split_edge(ManagedFunction& function, BlockId from, BlockId to) {
     reorder_blocks(function, order);
 }
 
-// Give direct users of an early-exit value a phi on that exit. Other
-// live-outs must already be edge operands or leave by the counted exit.
-bool close_early_exit(ManagedFunction& function, const CompletePeel& peel,
+// Close direct uses on a dominating exit. A phi that already reads a loop
+// edge is closed. Each copy will contribute that edge's value and effect.
+bool close_peel_exits(ManagedFunction& function, const CompletePeel& peel,
                       const CanonicalLoop& loop, const DominatorTree& dom) {
-    const auto [from, to] = *peel.early;
     const UseLists uses(function);
-    auto& side = function.blocks[to.value];
+    std::vector<BlockId> exits{peel.exit};
+    for (const auto& edge : peel.early) exits.push_back(edge.second);
     for (const auto block : peel.blocks) {
         for (const auto id : function.blocks[block.value].values) {
-            std::optional<ValueId> merged;
+            std::unordered_map<std::uint32_t, ValueId> merged;
             for (const auto& use : uses.uses(id)) {
                 auto at = use.block;
                 if (use.kind == UseKind::PhiIncoming)
                     at = function.values[use.user->value].incoming[use.index].predecessor;
                 if (loop.blocks.contains(at.value)) continue;
-                if (function.blocks[peel.exit.value].predecessors.size() == 1 &&
-                    dom.dominates(peel.exit, at)) continue;
-                if (side.predecessors.size() != 1 || !dom.dominates(to, at))
-                    return false;
-                if (!merged) {
+                const auto where = std::ranges::find_if(exits, [&](BlockId exit) {
+                    return dom.dominates(exit, at) &&
+                        std::ranges::all_of(function.blocks[exit.value].predecessors, [&](BlockId pred) {
+                            return loop.blocks.contains(pred.value) && dom.dominates(block, pred);
+                        });
+                });
+                if (where == exits.end()) return false;
+                if (!merged.contains(where->value)) {
+                    auto& exit = function.blocks[where->value];
                     ManagedValue phi;
                     phi.type = function.values[id.value].type;
-                    phi.location = side.location;
+                    phi.location = exit.location;
                     phi.kind = ValueKind::Phi;
                     phi.id = {static_cast<std::uint32_t>(function.values.size())};
-                    phi.incoming = {{from, id}};
-                    merged = phi.id;
+                    for (const auto pred : exit.predecessors) phi.incoming.push_back({pred, id});
+                    merged.emplace(where->value, phi.id);
+                    exit.values.insert(exit.values.begin(), phi.id);
                     function.values.push_back(std::move(phi));
-                    side.values.insert(side.values.begin(), *merged);
                 }
-                rewrite_recorded_use(function, use, id, *merged);
+                rewrite_recorded_use(function, use, id, merged.at(where->value));
             }
         }
     }
     return true;
 }
 
-// An unknown early exit may avoid all later passes. Price the copies after
-// forwarding, and require them to share arithmetic along the continuing path.
+std::size_t copied_operations(const ManagedFunction& function, const ManagedBlock& block) {
+    return static_cast<std::size_t>(std::ranges::count_if(block.values, [&](ValueId id) {
+        const auto kind = function.values[id.value].kind;
+        return kind != ValueKind::Phi && kind != ValueKind::ConstantInteger &&
+               kind != ValueKind::ConstantFloating;
+    }));
+}
+
+// Compare the same paths through the rolled body and its specialized copies.
+// Charge each copy's text even when a previous copy usually exits.
+bool profitable_exit_copies(const ManagedFunction& function, const ManagedFunction& trial,
+                            const hir::Module& module, const ManagedModule& managed,
+                            const Subtarget& subtarget, const CompilerOptions& options,
+                            const CanonicalLoop& loop, std::span<const ManagedBlock> blocks,
+                            std::span<const BlockId> origins) {
+    const auto first = blocks.front().id.value;
+    const auto local = [&](BlockId id) { return id.value >= first && id.value - first < blocks.size(); };
+    const auto control = subtarget.target().cost_model.conditional_branch;
+    const unsigned branch = control ? std::max(1U, subtarget.instruction_cost(*control).issue) : 1U;
+    const auto body_cost = [&](const ManagedFunction& body, const ManagedBlock& block) {
+        return block.values.empty() ? std::size_t{0} :
+            estimated_instructions(body, module, subtarget, options, {}, block.values);
+    };
+    std::vector<std::size_t> rolled(function.blocks.size());
+    std::size_t old_size = 0, old_tests = 0;
+    for (const auto member : loop.blocks) {
+        const auto& block = function.blocks[member];
+        rolled[member] = body_cost(function, block) +
+            branch * (block.terminator.kind == TerminatorKind::ConditionalBranch ||
+                      std::ranges::find(block.terminator.successors, loop.header) != block.terminator.successors.end());
+        old_size += rolled[member];
+        old_tests += block.terminator.kind == TerminatorKind::ConditionalBranch;
+    }
+    const auto predictions = predict_branches(function);
+    std::vector<sample::BlockCount> counts;
+    if (managed.sample_profile) {
+        auto sampling = function;
+        assign_discriminators(sampling);
+        counts = sample_block_counts(managed, sampling, module);
+    }
+    if (!counts.empty() && !counts[loop.preheader.value].executions) return false;
+    const auto odds = [&](const ManagedBlock& block) {
+        if (!counts.empty()) {
+            const auto total = counts[block.id.value].executions;
+            for (unsigned i = 0; i < 2 && total; ++i) {
+                const auto& to = function.blocks[block.terminator.successors[i].value];
+                if (to.predecessors.size() != 1) continue;
+                const auto n = std::min(total, counts[to.id.value].executions);
+                const auto probability = static_cast<std::uint64_t>(
+                    static_cast<unsigned __int128>(n) * branch_certain / total);
+                return i == 0 ? probability : branch_certain - probability;
+            }
+        }
+        const auto& prediction = predictions[block.id.value];
+        return prediction ? prediction->taken : branch_certain / 2;
+    };
+
+    std::vector<unsigned> predecessors(blocks.size());
+    std::vector<bool> reachable(blocks.size());
+    std::vector<std::uint64_t> visits(blocks.size());
+    std::vector<BlockId> ready;
+    for (const auto& block : blocks) {
+        auto& n = predecessors[block.id.value - first];
+        n = static_cast<unsigned>(std::ranges::count_if(block.predecessors, local));
+        if (!n) {
+            if (origins[block.id.value - first] != loop.header) return false;
+            reachable[block.id.value - first] = true;
+            visits[block.id.value - first] = branch_certain;
+            ready.push_back(block.id);
+        }
+    }
+    std::size_t new_size = 0, new_tests = 0, kept = 0, visited = 0;
+    std::int64_t saving = 0;
+    std::unordered_set<std::uint32_t> region;
+    while (!ready.empty()) {
+        const auto id = ready.back();
+        ready.pop_back();
+        ++visited;
+        const auto i = id.value - first;
+        const auto& block = trial.blocks[id.value];
+        const auto& original = function.blocks[origins[i].value];
+        const auto& term = block.terminator;
+        const bool test = term.kind == TerminatorKind::ConditionalBranch;
+        const auto truth = test ? folded_integer_constant(trial, module, *term.value) : std::nullopt;
+        const auto cost = body_cost(trial, block) + (test && !truth ? branch : 0U);
+        if (reachable[i]) {
+            kept += copied_operations(trial, block);
+            if (kept > options.peel_limit) return false;
+            new_size += cost;
+            new_tests += test && !truth;
+            region.insert(id.value);
+        }
+        saving += (static_cast<std::int64_t>(rolled[original.id.value]) -
+                   static_cast<std::int64_t>(cost)) * static_cast<std::int64_t>(visits[i]);
+        const auto taken = !test ? visits[i] : truth ? (*truth != UInt128{} ? visits[i] : 0U) :
+                           apply_branch_probability(visits[i], odds(original));
+        for (unsigned edge = 0; edge < term.successors.size(); ++edge) {
+            const auto next = term.successors[edge];
+            if (!local(next)) continue;
+            if (reachable[i] && (!truth || (edge == 0) == (*truth != UInt128{})))
+                reachable[next.value - first] = true;
+            visits[next.value - first] += edge == 0 ? taken : visits[i] - taken;
+            if (!--predecessors[next.value - first]) ready.push_back(next);
+        }
+    }
+    if (visited != blocks.size() || saving <= 0) return false;
+    const auto [budget, fetch] = loop_instruction_budget(subtarget, options);
+    if (new_size > old_size + budget) return false;
+    const RegisterBudget registers(trial, module, subtarget, options, 0, std::nullopt, true);
+    if (registers.modeled()) {
+        const auto live = block_liveness(trial);
+        auto capacity = registers.capacity();
+        if (!loop_uses_integer_pairs(trial, registers, live, region)) {
+            const RegisterBudget narrow(trial, module, subtarget, options,
+                                        0, subtarget.integer_register_bits(), true);
+            capacity[0] = narrow.capacity()[0];
+        }
+        const RegisterBudget original(function, module, subtarget, options, 0, std::nullopt, true);
+        const auto before = loop_pressure(function, original, block_liveness(function), loop.blocks, {}, true);
+        std::vector<std::array<unsigned, 2>> peaks(trial.blocks.size());
+        loop_pressure(trial, registers, live, region, peaks, true);
+        // Charge a store and reload for each additional live register over
+        // capacity at a block's peak, at that copy's execution frequency.
+        const auto bytes = std::max(1U, subtarget.integer_register_bits() / 8U);
+        const auto load = subtarget.memory_access_instructions(options, {bytes, bytes, false, false});
+        const auto store = subtarget.memory_access_instructions(options, {bytes, bytes, true, false});
+        const auto pair = std::max(1U, load) + std::max(1U, store);
+        for (const auto id : region) {
+            for (unsigned bank = 0; bank < capacity.size(); ++bank) {
+                const auto available = std::max(before.peak[bank], capacity[bank]);
+                if (peaks[id][bank] <= available) continue;
+                const auto excess = peaks[id][bank] - available;
+                new_size += excess * pair;
+                saving -= static_cast<std::int64_t>(visits[id - first]) * excess *
+                          (pair + registers.loop_load_interlock(bank));
+            }
+        }
+    }
+    const auto growth = new_size - std::min(old_size, new_size);
+    if (growth > budget || saving <= 0) return false;
+    auto expected = static_cast<std::uint64_t>(saving);
+    if (growth && managed.sample_profile) {
+        // Extra text also occupies the function on paths bypassing the loop.
+        if (counts.empty()) return false;
+        const auto entries = counts[loop.preheader.value].executions;
+        const auto calls = counts[function.entry.value].executions;
+        if (entries < calls) {
+            const auto frequency = static_cast<std::uint64_t>(
+                static_cast<unsigned __int128>(entries) * branch_certain / calls);
+            expected = apply_branch_probability(expected, frequency);
+        }
+    }
+    // Each additional conditional site also needs its own prediction,
+    // even when all the copies fit in the instruction cache.
+    const auto extra_tests = new_tests - std::min(old_tests, new_tests);
+    const auto prediction_cost = growth ? extra_tests * branch * branch_certain : 0;
+    return expected > prediction_cost &&
+        static_cast<unsigned __int128>(expected - prediction_cost) * fetch > growth * branch_certain;
+}
+
+// Try the copied CFG off to the side: exits can shorten the path through
+// it. Preserve the existing budget for shared floating expressions.
 bool try_early_peel(ManagedFunction& function, const hir::Module& module,
                     const Subtarget& subtarget, const CompilerOptions& options,
                     const CanonicalLoop& loop, const DominatorTree& dom,
-                    const CompletePeel& peel,
-                    const BytePointers& byte_pointers) {
+                    const CompletePeel& peel, const ManagedModule& managed,
+                    const ConstantObjects* objects, const BytePointers& byte_pointers) {
     if (!options.tree_fre || !peel.backedges) return false;
     auto candidate = function;
-    if (!close_early_exit(candidate, peel, loop, dom)) return false;
-    const auto [first, count] = peel_completely(candidate, module, peel);
+    if (!close_peel_exits(candidate, peel, loop, dom)) return false;
+    std::vector<BlockId> origins;
+    const auto [first, count] = peel_completely(candidate, module, peel, nullptr, nullptr, false, &origins);
     // Cost the post-peel cleanup without moving it ahead of other loop
     // decisions or changing the optimization options for the function.
     auto trial = candidate;
@@ -29806,18 +30007,26 @@ bool try_early_peel(ManagedFunction& function, const hir::Module& module,
     const auto room = call_register_room(trial, module, subtarget, options);
     if (forward_memory_values(trial, module, subtarget.target(), nullptr, &room))
         eliminate_fully_redundant_expressions(trial, module, subtarget, options, byte_pointers);
-    if (float_ops() >= before) return false;
+    const bool shares_floating = peel.share_floating && !peel.bounded && float_ops() < before;
+    if (!shares_floating) {
+        if (options.optimize_for != OptimizationGoal::Speed) return false;
+        for (unsigned round = 0; round < std::max(1U, options.ccp_rounds); ++round) {
+            bool changed = objects && fold_constant_object_reads(trial, module, *objects, subtarget.target());
+            changed |= fold_constants(trial, module, options.floating_environment, subtarget.nan_encoding());
+            if (!changed) break;
+        }
+        simplify_integer_operations(trial, module, subtarget.target(), false, options.tree_dce);
+    }
     if (options.tree_dce)
         eliminate_dead_values(trial, module, options.floating_environment);
-    unsigned kept = 0;
-    for (const auto& block : blocks) {
-        for (const auto id : block.values) {
-            const auto& v = trial.values[id.value];
-            if (v.kind != ValueKind::Phi && v.kind != ValueKind::ConstantInteger &&
-                v.kind != ValueKind::ConstantFloating) ++kept;
-        }
+    if (shares_floating) {
+        std::size_t kept = 0;
+        for (const auto& block : blocks) kept += copied_operations(trial, block);
+        if (kept > options.peel_limit) return false;
+    } else if (!profitable_exit_copies(function, trial, module, managed, subtarget, options,
+                                       loop, blocks, origins)) {
+        return false;
     }
-    if (kept > options.peel_limit) return false;
     function = std::move(candidate);
     return true;
 }
@@ -29839,7 +30048,7 @@ unsigned packed_peel_lanes(const ManagedFunction& function, const hir::Module& m
 }
 
 bool packed_peel_shape(const ManagedFunction& function, const CompletePeel& peel) {
-    return !peel.bounded && !peel.early && peel.backedges >= 2 &&
+    return !peel.bounded && peel.early.empty() && peel.backedges >= 2 &&
            peel.exiting == peel.header && peel.blocks.front() == peel.header &&
            std::ranges::all_of(peel.blocks, [&](BlockId id) {
                return id == peel.header ||
@@ -29850,7 +30059,7 @@ bool packed_peel_shape(const ManagedFunction& function, const CompletePeel& peel
 enum class ScalarPeelPhase { Only, BeforePacking, AfterPacking };
 
 // Completely peels loops in the loop forest's innermost-first order.
-bool peel_loops_completely(ManagedFunction& function, const hir::Module& hir_module,
+bool peel_loops_completely(ManagedFunction& function, const ManagedModule& managed, const hir::Module& hir_module,
                            const Subtarget& subtarget, const CompilerOptions& options,
                            const ConstantObjects* objects, const BytePointers& byte_pointers,
                            const VectorWidthEntry* width,
@@ -29873,7 +30082,7 @@ bool peel_loops_completely(ManagedFunction& function, const hir::Module& hir_mod
                 function, hir_module, subtarget.target(), options.floating_environment,
                 objects, options.tree_ccp, options.tree_fre, dominators, definitions, loop,
                 options.peel_limit, options.peel_times,
-                options.loop_bounds_from_extents, edges);
+                options.loop_bounds_from_extents, edges, options.optimize_for == OptimizationGoal::Speed);
             if (!peel) {
                 if (batch) break;
                 continue;
@@ -29896,7 +30105,7 @@ bool peel_loops_completely(ManagedFunction& function, const hir::Module& hir_mod
             // has its new predecessors and the detached header only its
             // unconditional latch. No copied phi has a backedge.
             const auto inner = forest.innermost_loop(loop.header);
-            const bool linear = !peel->early && !peel->dedicate_exit &&
+            const bool linear = peel->early.empty() && !peel->dedicate_exit &&
                 peel->exiting == loop.header && peel->latch != loop.header && inner && !forest.loops()[*inner].parent &&
                 function.blocks[peel->exit.value].predecessors.size() == 1 &&
                 std::all_of(peel->blocks.begin(), peel->blocks.end(), [&](BlockId id) {
@@ -29926,9 +30135,9 @@ bool peel_loops_completely(ManagedFunction& function, const hir::Module& hir_mod
                 edited = true;
                 continue;
             }
-            if (peel->early) {
+            if (!peel->early.empty()) {
                 if (!try_early_peel(function, hir_module, subtarget, options, loop,
-                                    dominators, *peel, byte_pointers)) continue;
+                                    dominators, *peel, managed, objects, byte_pointers)) continue;
             } else if (peel->dedicate_exit) {
                 split_edge(function, peel->exiting, peel->exit);
             } else {
@@ -34291,7 +34500,7 @@ bool prefer_peeled_reduction(
     const auto peel = plan_complete_peel(trial, module, subtarget.target(),
         options.floating_environment, nullptr, options.tree_ccp, options.tree_fre, dom, trial_definitions,
         *loop, options.peel_limit, options.peel_times, options.loop_bounds_from_extents, edges);
-    if (!peel || peel->bounded || peel->early) return false;
+    if (!peel || peel->bounded || !peel->early.empty()) return false;
     function = std::move(trial);
     return true;
 }
@@ -37444,7 +37653,7 @@ void optimize_after_inlining(ManagedModule& module, hir::Module& hir_context,
         ? slp_width(subtarget) : nullptr;
     const auto peel = [&, pack_peels](ManagedFunction& function, ScalarPeelPhase phase) {
         if (!peel_loops_completely(
-                function, hir_module, subtarget, options,
+                function, module, hir_module, subtarget, options,
                 constant_objects ? &*constant_objects : nullptr, byte_pointers,
                 pack_peels, phase)) {
             return PassResult::unchanged();

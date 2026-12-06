@@ -1,0 +1,58 @@
+// Copyright (C) 2026 Cross contributors
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+static const u16 tags[4] = {11u16, 7u16, 23u16, 17u16};
+static const u16 tag_weights[4] = {3u16, 5u16, 2u16, 7u16};
+global u32 samples[4];
+global volatile u32 visits;
+
+[[noinline]] global u32 find_tag(in u32 wanted, in u32 other) {
+    u32 sum = 1u32;
+    u32 i = 0u32;
+    for (; i < 4u32; ++i) {
+        u32 tag = (u32)tags[i] * (i + 1u32);
+        sum = sum * 3u32 + samples[i];
+        if (tag == wanted) break;
+        if (tag == other) return sum + 13u32 * i;
+    }
+    return sum + 7u32 * i;
+}
+
+[[noinline]] global u32 limited_tag(in u32 wanted, in u32 limit) {
+    if (limit > 4u32) return 93u32;
+    u32 sum = 1u32;
+    u32 i = 0u32;
+    for (u32 remaining = limit; remaining != 0u32; --remaining) {
+        visits = visits + 1u32;
+        sum = sum * 3u32 + samples[i];
+        if (wanted == (u32)tags[i] * (u32)tag_weights[i]) break;
+        ++i;
+    }
+    return sum + 7u32 * i;
+}
+
+[[noinline]] global u32 read_observed_tag(in u32 wanted) {
+    const volatile u16 *observed = tags;
+    u32 sum = 0u32;
+    for (u32 i = 0u32; i < 4u32; ++i) {
+        u32 value = (u32)observed[i];
+        sum += value;
+        if (value == wanted) break;
+    }
+    return sum;
+}
+
+[[noinline]] global u32 tag_accumulators(in u32 stop, in u32 a, in u32 b,
+                                        in u32 c, in u32 d, in u32 e, in u32 f) {
+    for (u32 i = 0u32; i < 4u32; ++i) {
+        u32 x = samples[i];
+        a += x * b;
+        b ^= a + c;
+        c += b * d;
+        d ^= c + e;
+        e += d * f;
+        f ^= e + a;
+        if (x + (u32)tags[i] == stop) break;
+    }
+    return a + b + c + d + e + f;
+}

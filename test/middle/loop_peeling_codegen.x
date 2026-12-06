@@ -220,3 +220,5 @@ global u32 observed(in u32 base) {
     }
     return total;
 }
+
+#include "peel_exit_values.xh"

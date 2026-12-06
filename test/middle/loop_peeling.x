@@ -7,7 +7,7 @@
 // read after the loop, branches, calls, and volatile accesses in the body,
 // nested and triangular loops, loops over constant tables, whose entries
 // fold in each copy, next to writable ones, whose loads stay, floating
-// bodies, and loops left in place because they have a second exit, make
+// bodies, loops with several exits, and loops left in place because they make
 // more passes than -fpeel-times allows, or have copies that would keep too
 // many operations.
 // Searches whose exit test reads memory are peeled to the extent of the
@@ -711,7 +711,62 @@ static u32 check_bounded() {
     return 0u32;
 }
 
+#include "peel_exit_values.xh"
+
+static u32 check_tag_exits() {
+    const u32 match[5] = {11u32, 14u32, 69u32, 68u32, 0u32};
+    const u32 weighted[5] = {33u32, 35u32, 46u32, 119u32, 0u32};
+    for (u32 change = 0u32; change < opaque(2u32); ++change) {
+        for (u32 i = 0u32; i < opaque(4u32); ++i) samples[i] = i + change;
+        for (u32 stop = 0u32; stop <= opaque(4u32); ++stop) {
+            u32 a = 1u32, b = 2u32, c = 3u32, d = 4u32, e = 5u32, f = 6u32;
+            for (u32 k = 0u32; k < opaque(4u32); ++k) {
+                a += (k + change) * b;
+                b ^= a + c;
+                c += b * d;
+                d ^= c + e;
+                e += d * f;
+                f ^= e + a;
+                if (k == stop) break;
+            }
+            u32 prefix = 0u32;
+            for (u32 k = 0u32; k < opaque(4u32); ++k) {
+                prefix += (u32)tags[k];
+                if (k == stop) break;
+            }
+            u32 raw_tag = stop == 4u32 ? 0u32 : (u32)tags[stop];
+            if ($::runtime(read_observed_tag(raw_tag)) != prefix) return 36u32;
+            u32 wanted = stop == 4u32 ? 0u32 : (u32)tags[stop] + stop + change;
+            if ($::runtime(tag_accumulators(wanted, 1u32, 2u32, 3u32, 4u32, 5u32, 6u32)) !=
+                a + b + c + d + e + f) return 35u32;
+            for (u32 n = 0u32; n <= opaque(4u32); ++n) {
+                u32 i = 0u32;
+                u32 sum = 1u32;
+                u32 count = 0u32;
+                for (; i < n; ++i) {
+                    sum = sum * 3u32 + i + change;
+                    ++count;
+                    if (i == stop) break;
+                }
+                visits = 0u32;
+                if ($::runtime(limited_tag(weighted[stop], n)) != sum + 7u32 * i ||
+                    visits != count) return 32u32;
+                if (n == 4u32) {
+                    if ($::runtime(find_tag(match[stop], 0u32)) != sum + 7u32 * i)
+                        return 33u32;
+                    u32 weight = i == 4u32 ? 7u32 : 13u32;
+                    if ($::runtime(find_tag(0u32, match[stop])) != sum + weight * i)
+                        return 34u32;
+                }
+            }
+        }
+    }
+    return 0u32;
+}
+
 global u32 test_entry() {
+    u32 tag_result = check_tag_exits();
+    if (tag_result != 0u32) return tag_result;
     const u32 extent = check_extent_prices();
     if (extent != 0u32) return extent;
     if (check_bounded() != 0u32) return check_bounded();
