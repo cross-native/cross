@@ -48,6 +48,8 @@ struct AllocationPolicy {
     InstructionPredicate is_phi;
     bool copy_affinities{true};
     bool coalesce_colored_copies{};
+    // Recolor forwarding joins when that reduces static and weighted copies.
+    bool price_loop_phi_copies{};
     // Retain simultaneous values even when their only storage is a stack home.
     bool stack_home_interference{};
     // Track fixed operands of selected, block-local transport sequences.

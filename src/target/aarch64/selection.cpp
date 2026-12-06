@@ -1816,11 +1816,20 @@ private:
         const bool join = binary_is(item.id, B::BitOr);
         const bool extend = item.kind == mir::ValueKind::Cast &&
                             item.cast == mir::CastOperation::ZeroExtend;
-        if (!join && !extend) return false;
+        const bool subtract_from_zero = binary_is(item.id, B::Subtract) &&
+                                        constant_of(item.operands[0]) == 0;
+        const bool negate = subtract_from_zero || unary_is(item.id, mir::UnaryOperation::Negate);
+        if (!join && !extend && !negate) return false;
         std::vector<mir::ValueId> consumed;
-        auto a = shifted_bits(item.operands[0], item, consumed);
+        auto a = shifted_bits(item.operands[subtract_from_zero ? 1 : 0], item, consumed);
         FieldForm form{};
-        if (extend) {
+        if (negate) {
+            // The modular negation of an isolated bit is its sign extension.
+            // Comparisons already have their own CSETM form.
+            if (a.mask != 1 || a.shift > 0 || static_cast<unsigned>(-a.shift) >= bits ||
+                bits_of(a.source) < 32) return false;
+            form = {Opcode::Sbfx, {}, a.source, static_cast<unsigned>(-a.shift), 1, 0};
+        } else if (extend) {
             const auto width = static_cast<unsigned>(std::countr_one(a.mask));
             if (!width || a.shift >= 0 || a.mask != low_mask(width) ||
                 static_cast<unsigned>(-a.shift) + width > bits) return false;
@@ -2276,7 +2285,8 @@ private:
         if (const auto it = fields_.find(item.id.value); it != fields_.end()) {
             const auto& f = it->second;
             if (f.opcode == Opcode::AndImmediate) define(f.opcode, reg(item.id), {reg(f.source)}, {f.mask});
-            else if (f.opcode == Opcode::Ubfx) define(f.opcode, reg(item.id), {reg(f.source)}, {f.start, f.width});
+            else if (f.opcode == Opcode::Ubfx || f.opcode == Opcode::Sbfx)
+                define(f.opcode, reg(item.id), {reg(f.source)}, {f.start, f.width});
             else define(f.opcode, reg(item.id), {reg(f.base), reg(f.source)}, {f.start, f.width});
             return;
         }
@@ -3551,7 +3561,16 @@ private:
             store_vector(reg(data), address, *shape, vector_alignment(item), item.is_volatile_access);
             return;
         }
-        store(zero_or_register(data), address, bytes, access_alignment(item, value(data).type),
+        auto source = data;
+        const auto& cast = value(data);
+        if (options_.machine_dce && cast.kind == mir::ValueKind::Cast &&
+            cast.cast == mir::CastOperation::Truncate && foldable(data, item)) {
+            const auto input = cast.operands.front();
+            // Integer stores read only the low bytes of their data register.
+            if (registers_[input.value] && is_general_scalar(hir_, value(input).type) &&
+                !claimed(input)) source = input;
+        }
+        store(zero_or_register(source), address, bytes, access_alignment(item, value(data).type),
               item.is_volatile_access);
     }
 
@@ -4014,10 +4033,15 @@ private:
             if (folded && binary_is(*folded, BinaryOperation::Multiply)) {
                 const auto& product = value(*folded);
                 if (const auto factors = long_product(product)) {
-                    define(factors->is_signed ? (add ? Opcode::Smaddl : Opcode::Smsubl)
-                                              : (add ? Opcode::Umaddl : Opcode::Umsubl),
-                           to, {factors->left, factors->right, reg(other)});
-                    return;
+                    using I = aarch64::Instruction;
+                    const auto cost = factors->is_signed ? (add ? I::Smaddl : I::Smsubl)
+                                                         : (add ? I::Umaddl : I::Umsubl);
+                    if (price_long_product(product, cost, add ? I::Madd : I::Msub)) {
+                        define(factors->is_signed ? (add ? Opcode::Smaddl : Opcode::Smsubl)
+                                                  : (add ? Opcode::Umaddl : Opcode::Umsubl),
+                               to, {factors->left, factors->right, reg(other)});
+                        return;
+                    }
                 }
                 define(add ? Opcode::Madd : Opcode::Msub, to,
                        {reg(product.operands[0]), reg(product.operands[1]), reg(other)});
@@ -4036,9 +4060,12 @@ private:
         }
         case BinaryOperation::Multiply:
             if (const auto factors = long_product(item)) {
-                define(factors->is_signed ? Opcode::Smull : Opcode::Umull, to,
-                       {factors->left, factors->right});
-                return;
+                using I = aarch64::Instruction;
+                if (price_long_product(item, factors->is_signed ? I::Smull : I::Umull, I::Mul)) {
+                    define(factors->is_signed ? Opcode::Smull : Opcode::Umull, to,
+                           {factors->left, factors->right});
+                    return;
+                }
             }
             if (options_.machine_combine && known) {
                 const auto factor = value_of(*known);
@@ -4166,6 +4193,16 @@ private:
         bool is_signed{};
     };
 
+    bool price_long_product(const mir::ManagedValue& product, InstructionCostId long_form,
+                            InstructionCostId ordinary) const {
+        // Where a load has already extended a factor, the long form need
+        // not save a separate extension. Favor it only at equal or lower cost.
+        return options_.optimize_for != OptimizationGoal::Speed ||
+               std::ranges::none_of(product.operands,
+                   [&](mir::ValueId id) { return load_extensions_.contains(id.value); }) ||
+               subtarget_.latency(long_form) <= subtarget_.latency(ordinary);
+    }
+
     std::optional<LongFactors> long_product(const mir::ManagedValue& product) {
         if (!options_.machine_combine || bits_of(product.id) != 64) return std::nullopt;
         struct Extended {
@@ -4173,6 +4210,13 @@ private:
             bool is_signed{};
         };
         const auto extended = [&](mir::ValueId id) -> std::optional<Extended> {
+            if (load_extensions_.contains(id.value)) {
+                const auto& cast = value(id);
+                if (bits_of(cast.operands.front()) != 32) return std::nullopt;
+                // The extending load defines this register. Its W view
+                // recovers the word regardless of the extension it used.
+                return Extended{id, cast.cast == mir::CastOperation::SignExtend};
+            }
             bool is_signed = false;
             const auto source = extension_source(id, is_signed);
             if (!source || bits_of(*source) != 32) return std::nullopt;

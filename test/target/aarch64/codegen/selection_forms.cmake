@@ -1,11 +1,10 @@
 # Copyright (C) 2026 Cross contributors
 # SPDX-License-Identifier: GPL-3.0-or-later
 #
-# The assembly of selection_forms.x under -fmachine-combine: long products,
-# csneg and csinv, extended indices, the zero register, and loads without
-# their extension;
-# neg in every case; and none of the others without the option. Cross as
-# and llvm-mc encode the forms alike.
+# The assembly of selection_forms.x under -fmachine-combine, including long
+# products, integer views, conditional operations, extended indices, and the
+# zero register. The O3 case checks loop PHI copies. Cross as and llvm-mc
+# encode the selection forms alike.
 
 cmake_minimum_required(VERSION 3.20)
 
@@ -58,11 +57,32 @@ endfunction()
 
 compile(combined)
 compile(plain -fno-machine-combine)
+compile(loop_phi -O3 -march=cortex-a57 -fivopts)
 
 expect(combined product_unsigned "umull x0, w0, w1\n")
 expect(combined product_signed "smull x0, w0, w1\n")
 expect(combined product_added "umaddl x0, w0, w1, x2\n")
 expect(combined product_subtracted "smsubl x0, w0, w1, x2\n")
+expect(combined product_loaded "umaddl x[0-9]+, w[0-9]+, w[0-9]+, x[0-9]+\n")
+expect(combined product_loaded_signed "smsubl x[0-9]+, w[0-9]+, w[0-9]+, x[0-9]+\n")
+expect(combined add_top_word "add x[0-9]+, x[0-9]+, x[0-9]+, lsr #32\n")
+reject(combined add_top_word "(ubfx|lsr) ")
+expect(combined sub_middle_word "ubfx x[0-9]+, x[0-9]+, #16, #32\n")
+reject(combined sub_middle_word "sub [^\n]*lsr")
+expect(combined store_low_word "str w[0-9]+, \\[x[0-9]+\\]\n")
+reject(combined store_low_word "mov w[0-9]+, w[0-9]+\n")
+expect(combined low_bit_mask "sbfx w[0-9]+, w[0-9]+, #0, #1\n")
+expect(combined shifted_bit_mask "sbfx x[0-9]+, x[0-9]+, #19, #1\n")
+reject(combined two_bit_negation "sbfx ")
+reject(plain low_bit_mask "sbfx ")
+expect(combined add_columns "orr w[0-9]+, w[0-9]+, w[0-9]+\n")
+reject(combined add_columns "uxtb ")
+body("${loop_phi}" carried_length carried)
+string(REGEX MATCHALL "\tmov w[0-9]+, w[0-9]+\n" word_copies "${carried}")
+list(LENGTH word_copies copy_count)
+if(copy_count GREATER 3)
+    message(FATAL_ERROR "carried_length has ${copy_count} register copies\n${carried}")
+endif()
 expect(combined product_constant "umull x0, w0, w[0-9]+\n")
 expect(combined negate "neg w0, w0\n")
 expect(combined absolute "subs w[0-9]+, w0, w1\n")
@@ -87,7 +107,8 @@ endforeach()
 # index_sum's remainder loop may copy the unrolled loop's index (a PHI copy,
 # not an extension) since its main loop steps a pointer.
 reject(combined widened_load "mov w[0-9]+, w[0-9]+\n")
-foreach(function product_unsigned product_signed product_added product_subtracted product_constant)
+foreach(function product_unsigned product_signed product_added product_subtracted product_constant
+                 product_loaded product_loaded_signed)
     reject(plain ${function} "(s|u)(mull|maddl|msubl) ")
 endforeach()
 foreach(function load_unsigned load_signed store_index index_sum)

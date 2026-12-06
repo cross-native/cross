@@ -1,6 +1,7 @@
 // Copyright (C) 2026 Cross contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "backend/native/register_allocation.hpp"
+#include "backend/native/machine_transform.hpp"
 #include "backend/native/register_verifier.hpp"
 #include "common/control_flow.hpp"
 
@@ -1062,6 +1063,137 @@ std::vector<std::optional<std::uint32_t>> color_spill_homes(
     return spill_colors;
 }
 
+// A join may forward the previous iteration's value on most edges and
+// update it on others. Give the join the loop header's color if this
+// moves the copies to fewer edges and reduces their weighted execution.
+static void recolor_loop_phi_copies(machine::Function& function, const RegisterFile& file,
+    const CallPreservation& own, const AllocationPolicy& policy, const AllocationProblem& problem,
+    std::vector<std::optional<RegisterCandidate>>& colors) {
+    for (std::size_t index = 0; index < function.blocks.size(); ++index) {
+        if (function.blocks[index].id.value != index) return;
+    }
+    struct Copy {
+        std::uint32_t destination, source;
+    };
+    struct Edge {
+        std::uint32_t predecessor;
+        std::vector<Copy> copies;
+        bool supported{true};
+    };
+    std::vector<Edge> edges;
+    const auto count = colors.size();
+    std::vector<std::vector<std::size_t>> edges_of(count);
+    std::vector<std::optional<std::uint32_t>> join_block(count);
+    std::vector<bool> fixed(count);
+    for (const auto& block : function.blocks) {
+        if (std::ranges::any_of(block.instructions, policy.is_phi)) {
+            for (const auto predecessor : block.predecessors) {
+                const auto& from = function.blocks[problem.live.index(predecessor)];
+                Edge edge{predecessor.value, {}, from.successors.size() == 1 &&
+                    from.edge_programs.empty() && block.edge_programs.empty()};
+                for (const auto& phi : block.instructions) {
+                    if (!policy.is_phi(phi)) continue;
+                    const auto destination = phi.defs.front();
+                    for (std::size_t i = 0; i + 1 < phi.operands.size(); i += 2) {
+                        if (std::get<machine::BlockOperand>(phi.operands[i]).target != predecessor) continue;
+                        const auto source = std::get<machine::RegisterOperand>(phi.operands[i + 1]).value;
+                        if (virtual_reg(destination)) {
+                            if (block.predecessors.size() > 1)
+                                join_block[destination.id] = block.id.value;
+                            edges_of[destination.id].push_back(edges.size());
+                        }
+                        if (virtual_reg(source) && source != destination)
+                            edges_of[source.id].push_back(edges.size());
+                        if (!virtual_reg(destination) || !virtual_reg(source) || destination.mode != source.mode ||
+                            !colors[destination.id] || !colors[source.id] ||
+                            colors[destination.id]->count != 1 || colors[source.id]->count != 1) {
+                            edge.supported = false;
+                        } else {
+                            edge.copies.push_back({destination.id, source.id});
+                        }
+                        break;
+                    }
+                }
+                edges.push_back(std::move(edge));
+            }
+        }
+        for (const auto& instruction : block.instructions) {
+            if (instruction.kind != InstructionKind::Copy) continue;
+            for (const auto* operands : {&instruction.defs, &instruction.uses})
+                for (const auto reg : *operands)
+                    if (virtual_reg(reg)) fixed[reg.id] = true;
+        }
+    }
+
+    std::optional<std::vector<std::uint64_t>> frequency;
+    for (std::uint32_t id = 0; id < count; ++id) {
+        const auto& value = problem.values[id];
+        if (!join_block[id] || fixed[id] || !colors[id] || colors[id]->count != 1 ||
+            !value.destructive.empty() || !value.endpoints.empty() ||
+            !value.ranked_endpoints.empty() || !value.operand_affinities.empty()) continue;
+        const auto original = *colors[id];
+        for (const auto partner : value.backedges) {
+            if (!colors[partner]) continue;
+            const auto color = *colors[partner];
+            if (color == original || color.count != 1 || own.preserved_bits[color.first] ||
+                std::ranges::find(value.candidates, color) == value.candidates.end() ||
+                file.intersects(value.forbidden, color) ||
+                problem.needs_call_split(id, color, function.virtual_registers[id].bits) ||
+                std::ranges::any_of(value.neighbors, [&](auto other) {
+                    return colors[other] && file.overlaps(color, *colors[other]);
+                })) continue;
+            // The join itself must be the latch. If a conditional exit
+            // still intervenes, the copies would move before that test.
+            const auto copies_to_header = [&](std::size_t index) {
+                const auto& edge = edges[index];
+                return edge.supported && edge.predecessor == *join_block[id] &&
+                       std::ranges::any_of(edge.copies, [&](const Copy& copy) {
+                           return copy.source == id && copy.destination == partner;
+                       });
+            };
+            if (std::ranges::none_of(edges_of[id], copies_to_header)) continue;
+            // Do not introduce or break cycles in a parallel transfer.
+            // Other copies on an affected edge must be independent.
+            const auto difference = [&](const Edge& edge) -> std::optional<int> {
+                if (!edge.supported) return std::nullopt;
+                int delta = 0;
+                bool touches_candidate = false;
+                for (const auto& copy : edge.copies) {
+                    if (copy.source == copy.destination) continue;
+                    const auto a = *colors[copy.destination], b = *colors[copy.source];
+                    if (copy.source == id || copy.destination == id) {
+                        if (touches_candidate) return std::nullopt;
+                        touches_candidate = true;
+                        const auto other = copy.source == id ? a : b;
+                        delta += static_cast<int>(other != color) - static_cast<int>(other != original);
+                    } else if (a != b && (a == color || b == color || a == original || b == original)) {
+                        return std::nullopt;
+                    }
+                }
+                return delta;
+            };
+            std::vector<std::pair<std::uint32_t, int>> traffic;
+            int moves = 0;
+            for (const auto index : edges_of[id]) {
+                const auto& edge = edges[index];
+                const auto delta = difference(edge);
+                if (!delta) break;
+                moves += *delta;
+                traffic.emplace_back(edge.predecessor, *delta);
+            }
+            if (moves >= 0 || traffic.size() != edges_of[id].size()) continue;
+            if (!frequency) frequency = estimated_block_frequencies(function, 1024);
+            __int128 weighted = 0;
+            for (const auto& [from, delta] : traffic)
+                weighted += static_cast<__int128>((*frequency)[from]) * delta;
+            if (weighted >= 0) continue;
+            colors[id] = color;
+            function.virtual_register_assignments[id] = machine::PhysicalRegisterId{color.first};
+            break;
+        }
+    }
+}
+
 // A join's arms can all get one color before its loop-carried consumer
 // gets another. Recolor the already coalesced ranges together. Each move
 // removes a PHI copy without breaking an existing copy or destructive tie.
@@ -1336,6 +1468,8 @@ std::size_t color_registers(machine::Function& function, const RegisterFile& fil
 
     if (policy.coalesce_colored_copies)
         coalesce_colored_copies(function, file, own, policy, problem, assigned);
+    if (policy.price_loop_phi_copies)
+        recolor_loop_phi_copies(function, file, own, policy, problem, assigned);
     std::size_t uncolored = 0;
     for (auto id : order) if (!assigned[id]) ++uncolored;
     (void)mark_call_splits(function, problem, order);

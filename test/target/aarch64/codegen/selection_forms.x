@@ -3,11 +3,10 @@
 
 // Selection forms of AArch64: products of extended words (smull, umull,
 // smaddl, umaddl, smsubl, umsubl), neg, csneg and csinv, indices that the
-// access extends,
-// the zero register as stored data and as a csel source, and loads whose
-// extension the load already performed. The expected values were computed
-// independently of the compiler. test_main returns 0, or the number of the
-// failed check.
+// access extends, and the zero register as stored data and as a csel source.
+// Also check integer views, carry bits and copies on loop edges. The expected
+// values were computed independently of the compiler. test_main returns 0,
+// or the number of the failed check.
 
 volatile u32 words[6] = {0x00000001u32, 0xfffffff0u32, 0x80000000u32, 0x7fffffffu32, 0x12345678u32, 0x9abcdef0u32};
 volatile u64 constant_term = 0x0123456789abcdefu64;
@@ -30,6 +29,53 @@ const u64 expected[6][9] = {
 [[noinline]] static i64 product_signed(in i32 a, in i32 b) { return (i64)a * (i64)b; }
 [[noinline]] static u64 product_added(in u32 a, in u32 b, in u64 c) { return c + (u64)a * (u64)b; }
 [[noinline]] static i64 product_subtracted(in i32 a, in i32 b, in i64 c) { return c - (i64)a * (i64)b; }
+[[noinline]] static u64 product_loaded(in const u32 *a, in const u32 *b, in u64 c) {
+    return c + (u64)*a * (u64)*b;
+}
+[[noinline]] static i64 product_loaded_signed(in const i32 *a, in const i32 *b, in i64 c) {
+    return c - (i64)*a * (i64)*b;
+}
+[[noinline]] static u64 add_top_word(in u64 a, in u64 b) {
+    return b + (u64)(u32)(a >> 32u32);
+}
+[[noinline]] static u64 sub_middle_word(in u64 a, in u64 b) {
+    return b - (u64)(u32)(a >> 16u32);
+}
+[[noinline]] static u64 store_low_word(in u32 *to, in u64 a, in u64 b) {
+    const u64 sum = a + b;
+    *to = (u32)sum;
+    return sum;
+}
+[[noinline]] static u32 low_bit_mask(in u32 a) { return 0u32 - (a & 1u32); }
+[[noinline]] static u64 shifted_bit_mask(in u64 a) { return 0u64 - ((a >> 19u32) & 1u64); }
+[[noinline]] static u32 two_bit_negation(in u32 a) { return 0u32 - (a & 3u32); }
+[[noinline]] static u32 add_columns(in u32 *left, in const u32 *right, in u32 count) {
+    u32 carry = 0u32;
+    for (u32 i = 0; i < count; ++i) {
+        const u32 before = left[i];
+        const u32 sum = before + right[i];
+        const u32 result = sum + carry;
+        carry = (u32)(sum < before) | (u32)(result < sum);
+        left[i] = result;
+    }
+    return carry;
+}
+[[abi("aapcs64"), noinline]] static u32 carried_length(
+    in const u8 *values, in u32 count, in u32 limit) {
+    u32 best = 0u32;
+    u32 at = 0u32;
+    for (u32 i = 1; i < count; ++i) {
+        if (values[i] != values[best]) continue;
+        u32 pos = 0u32;
+        while (pos < limit && values[i + pos] == values[pos]) ++pos;
+        if (pos > best) {
+            best = pos;
+            at = i;
+            if (best == limit) return (at << 16u32) + best;
+        }
+    }
+    return (at << 16u32) + best;
+}
 [[noinline]] static u64 product_constant(in u32 a) { return (u64)a * 1000000u64; }
 [[noinline]] static i64 product_negative(in i32 a) { return (i64)a * -3i64; }
 [[noinline]] static u32 negate(in u32 a) { return 0u32 - a; }
@@ -93,5 +139,27 @@ global u32 test_main() {
     if (absolute(3i32 + (i32)z, 10i32) != 7i32 || absolute(10i32 + (i32)z, 3i32) != 7i32) return 16u32;
     if (invert_if(0x0f0f0000u32 + z, 1u32) != 0xf0f0ffffu32 || invert_if(5u32 + z, 0u32) != 5u32) return 17u32;
     if (element_pair(&longs[0], 1u32 + z) != 0x100000005u64) return 19u32;
+    const u32 lhs = words[1];
+    const u32 rhs = words[2];
+    const i32 signed_lhs = (i32)lhs;
+    const i32 signed_rhs = (i32)rhs;
+    const u64 term = constant_term;
+    if (product_loaded(&lhs, &rhs, term) != expected[1][2]) return 20u32;
+    if ((u64)product_loaded_signed(&signed_lhs, &signed_rhs, (i64)term) != expected[1][3]) return 21u32;
+    if (add_top_word(term, 42u64 + z) != 0x01234591u64) return 22u32;
+    if (sub_middle_word(term, 0x100000000u64 + z) != 0xba987655u64) return 23u32;
+    if (store_low_word(&table[1], term, 1u64 + z) != 0x0123456789abcdf0u64 ||
+        table[1] != 0x89abcdf0u32 || table[2] != 30u32) return 24u32;
+    if (low_bit_mask(words[0]) != 0xffffffffu32 || low_bit_mask(words[1]) != 0u32) return 25u32;
+    if (shifted_bit_mask(term) != 0xffffffffffffffffu64 || shifted_bit_mask(term >> 11u32) != 0u64) return 26u32;
+    if (two_bit_negation(words[3]) != 0xfffffffdu32) return 27u32;
+    const u8 partial[7] = {1u8, 2u8, 1u8, 3u8, 1u8, 2u8, 1u8};
+    const u8 complete[4] = {1u8, 1u8, 1u8, 1u8};
+    if (carried_length(&partial[0], 5u32 + z, 3u32) != 0x00020001u32) return 28u32;
+    if (carried_length(&complete[0], 2u32 + z, 3u32) != 0x00010003u32) return 29u32;
+    u32 add_to[3] = {0xffffffffu32, 0xffffffffu32, 0xffffffffu32};
+    const u32 add_by[3] = {1u32, 0u32, 2u32};
+    if (add_columns(&add_to[0], &add_by[0], 3u32 + z) != 1u32 ||
+        add_to[0] != 0u32 || add_to[1] != 0u32 || add_to[2] != 2u32) return 30u32;
     return 0u32;
 }

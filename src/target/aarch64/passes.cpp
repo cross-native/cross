@@ -268,6 +268,13 @@ KnownBits known_result(const Instruction& instruction, const std::vector<KnownBi
         const auto mask = immediate(1) & (word ? 0xffffffffU : ~std::uint64_t{0});
         return unsigned_value(std::min(bit_width(mask), source(0).zero));
     }
+    case Opcode::Orr:
+    case Opcode::Eor:
+        if (instruction.operands.size() == 2) {
+            return unsigned_value(std::min(word ? 32U : 64U,
+                std::max(source(0).zero, source(1).zero)));
+        }
+        return word ? KnownBits{32, 64} : KnownBits{};
     case Opcode::Mul:
         return unsigned_value(std::min(word ? 32U : 64U, source(0).zero + source(1).zero));
     case Opcode::AddImmediate:
@@ -762,6 +769,26 @@ bool fold_register_operands(machine::Function& function) {
                 code.erase(code.begin() + static_cast<std::ptrdiff_t>(at - 1));
                 changed = true;
                 continue;
+            }
+
+            // A field that reaches the top of the encoded word is a
+            // logical right shift. Use the ALU's shifted operand.
+            if (producer.opcode == Opcode::Ubfx && !compare && alu.operands.size() == 2) {
+                const auto lsb = std::get<machine::ImmediateOperand>(producer.operands[1]).value;
+                const auto width = std::get<machine::ImmediateOperand>(producer.operands[2]).value;
+                const auto bits = result.mode.bits > 32 ? 64U : 32U;
+                const bool swap = add && alu.uses[0] == result;
+                if (lsb + width == bits && (swap || alu.uses[1] == result)) {
+                    const auto first = alu.uses[swap ? 1 : 0];
+                    const auto input = producer.uses.front();
+                    alu.uses = {first, input};
+                    alu.operands = {machine::RegisterOperand{first}, machine::RegisterOperand{input},
+                                    machine::ImmediateOperand{1, 0, machine::i64, false},
+                                    machine::ImmediateOperand{lsb, 0, machine::i64, false}};
+                    code.erase(code.begin() + static_cast<std::ptrdiff_t>(at - 1));
+                    changed = true;
+                    continue;
+                }
             }
 
             const auto kind = register_extension(decode_opcode(producer.opcode));
