@@ -2192,6 +2192,11 @@ public:
                 const auto right = value_.uses.back();
                 const auto right_reg = color(right).value_or(gpr("rcx", bits));
                 load_integer(right, right_reg);
+                if (op == Op::BitClear || op == Op::BitSet) {
+                    form(bits == 64 ? Op::SimdBtq : Op::SimdBtl,
+                         {r(view(right_reg, bits)), r(left_reg)}).defs = {flags()};
+                    return op == Op::BitSet ? Op::FlagsUlt : Op::FlagsUge;
+                }
                 form(cmp, {r(view(right_reg, bits)), r(left_reg)}).defs = {flags()};
             }
         }
@@ -13713,6 +13718,46 @@ private:
                     definition->operands.end());
             }
             block.instructions.erase(definition);
+        }
+
+        if (!options_.machine_combine || options_.optimize_for != OptimizationGoal::Speed) return;
+        // BT puts bit (index modulo width) in CF. Its memory form uses the
+        // high index bits to address adjacent words, so select registers only.
+        for (auto& block : current_.blocks) {
+            auto& code = block.instructions;
+            if (code.size() < 2) continue;
+            auto& branch = code.back();
+            if (branch.kind != machine::InstructionKind::ConditionalBranch ||
+                (branch.condition_predicate != Opcode::TestEqImm &&
+                 branch.condition_predicate != Opcode::TestNeImm) || branch.uses.size() != 1) continue;
+            const auto* mask = std::get_if<machine::ImmediateOperand>(&branch.operands.back());
+            const auto value = branch.uses.front();
+            const auto& shift = code[code.size() - 2];
+            if (!mask || mask->value != 1 || mask->high || value.kind != machine::RegisterKind::Virtual ||
+                uses[value.id] != 1 || (value.mode.bits != 32 && value.mode.bits != 64) ||
+                (shift.opcode != Opcode::ShrU && shift.opcode != Opcode::ShrS) ||
+                shift.defs.size() != 1 || shift.defs.front() != value || shift.uses.size() != 2 ||
+                shift.patch || shift.has_side_effects) continue;
+            const bool wide = value.mode.bits == 64;
+            const bool logical = shift.opcode == Opcode::ShrU;
+            const auto bt = wide ? Instruction::Btq : Instruction::Btl;
+            const auto right = selects_bmi2_shifts(subtarget_)
+                ? (logical ? (wide ? Instruction::Shrxq : Instruction::Shrxl)
+                           : (wide ? Instruction::Sarxq : Instruction::Sarxl))
+                : (logical ? (wide ? Instruction::Shrq : Instruction::Shrl)
+                           : (wide ? Instruction::Sarq : Instruction::Sarl));
+            if (!subtarget_.has_instruction(bt) ||
+                subtarget_.latency(bt) > subtarget_.latency(right) + subtarget_.latency(Instruction::Testb))
+                continue;
+            if (std::ranges::any_of(current_.debug_states, [&](const auto& state) {
+                return std::ranges::any_of(state, [&](const auto& binding) { return binding.value == value; });
+            })) continue;
+            branch.condition_predicate = branch.condition_predicate == Opcode::TestEqImm
+                ? Opcode::BitClear : Opcode::BitSet;
+            branch.uses = shift.uses;
+            branch.operands.front() = shift.operands.front();
+            branch.operands.back() = shift.operands.back();
+            code.erase(code.end() - 2);
         }
     }
 

@@ -12918,6 +12918,17 @@ if(BUILD_TESTING)
                 -P "${CMAKE_SOURCE_DIR}/test/middle/bounded_indices.cmake")
     set_tests_properties(cross_bounded_indices_codegen PROPERTIES
         LABELS "check.compile;arch.x86_64;arch.mips;arch.aarch64;middle;backend.native;feature.optimization;isa.mips64;profile.n64;opt.O2")
+    foreach(x86_fold_abi x sysv_abi ms_abi)
+        foreach(bit_cpu x86-64 x86-64-v3)
+            set(bit_test cross_x86_64_bit_branches_${x86_fold_abi}_${bit_cpu})
+            add_test(NAME ${bit_test} COMMAND "${Python3_EXECUTABLE}"
+                "${CMAKE_SOURCE_DIR}/test/target/x86_64/bit_branches.py"
+                $<TARGET_FILE:cross_cc> "${CMAKE_CXX_COMPILER}"
+                "${CMAKE_CURRENT_BINARY_DIR}/${bit_test}" ${x86_fold_abi} ${bit_cpu})
+            set_tests_properties(${bit_test} PROPERTIES SKIP_RETURN_CODE 77
+                LABELS "arch.x86_64;backend.native;check.codegen;check.runtime;feature.optimization;opt.O2")
+        endforeach()
+    endforeach()
     add_test(NAME cross_x86_64_loop_operand_folds COMMAND "${CMAKE_COMMAND}"
         -DCC=$<TARGET_FILE:cross_cc> -DHOST_CXX=${CMAKE_CXX_COMPILER}
         -DSOURCE=${CMAKE_SOURCE_DIR}/test/target/x86_64/loop_operand_folds.x

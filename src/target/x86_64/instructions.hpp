@@ -106,6 +106,12 @@ enum class Instruction : std::uint16_t {
     Andq,
     Xorq,
     Xorpd,
+    Btl,
+    Btq,
+    Shrl,
+    Shrq,
+    Sarl,
+    Sarq,
     Count,
 };
 
