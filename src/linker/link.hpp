@@ -295,12 +295,9 @@ private:
     void patch_frame_pointers(OutputSection& output);
 
     // The order of hot code for the instruction cache (order.cpp).
-    bool order_sections();
+    bool order_sections(std::function<bool()>& finish);
     bool refine_icache_order(bool has_thunks);
     bool write_icache_map();
-    bool write_stable_order();
-    std::string stable_order_fragment_;
-    std::string stable_order_report_;
 
     // Placement and addresses (layout.cpp).
     bool place_sections();

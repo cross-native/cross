@@ -1289,7 +1289,9 @@ with execution counts before producing the sample text.
   way's worth, at which it interferes least with the code already in the
   sets it takes, the smallest of equal ones. Code of the same output section
   outside the description that ran counts as already there. Code that never
-  ran from the description, largest first, fills the gap. Set conflicts
+  ran from the description fills the gap in descending size, taking sections
+  that fit after alignment. The cluster follows the fillers with ordinary
+  alignment. Set conflicts
   occur when the number of lines exceeds the ways. The model weighs calls
   between the sections, including observed paths up to four calls deep, and
   co-activity among callees of a common ancestor. The path weight accounts
@@ -1306,7 +1308,9 @@ with execution counts before producing the sample text.
   interference score. Without cache facts, the order follows the clusters.
 
 The order depends only on the inputs, the script, the profile, and the
-cache, and is the same on every host. `--print-section-order=FILE` writes
+cache, and is the same on every host. For an unsorted description ordered
+with temporal cache facts, placement ties follow input-file name and then
+section order within that file. `--print-section-order=FILE` writes
 one input section description per line. It writes `*(source("NAME"))`
 when a defined function or object identifies the section, including
 symbols whose link and source names are the same. It qualifies ambiguous
@@ -1317,8 +1321,10 @@ profiles accept source names for function and call-target records, with
 link names taking precedence at a function's profile lookup.
 Each description's order follows a comment naming its output section
 and script line. With cache facts, a second comment reports the modeled
-score for that description. It is a weighted sum over cache sets. Lower
-scores indicate less estimated interference with the same inputs and cache.
+score for that description. It sums conflicts between its code and all
+profiled code in the same output section, using their final cache sets
+and counting each pair once per description. Lower scores indicate less
+estimated interference with the same inputs and cache.
 
 In a GNU or image layout, place `INCLUDE FILE` inside the output section immediately before the
 descriptions to order. Fragments with source selectors use Cross `ld`.
@@ -1498,7 +1504,9 @@ importing it. A stable fragment records the code ranges, cluster
 boundaries, and slots in versioned comments.
 
 `--section-order-slack=BYTES` reserves that many bytes after each hot
-cluster when it is first placed. A seed keeps its existing reserves.
+cluster when it is first placed. A fresh order with zero slack records
+the same placement as a link with the same objects, script, and profiles
+that omits order generation. A seed keeps its existing reserves.
 The linker retains each surviving section's output-relative offset while
 its size and alignment fit. Shrinkage and removal free space. An unmatched
 section inherits an old slot when its bytes and relocation fingerprint

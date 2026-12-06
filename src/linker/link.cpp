@@ -1557,7 +1557,9 @@ bool Link::run(std::span<const std::string> scope_definitions) {
     const ContextFactory factory = [this](const InputSection& section) { return context(section); };
     if (dynamic_) size_dynamic_relocations(position_independent() ?
         target_->relative_relocations(included_sections(), factory) : 0);
-    if (!options_.profile_link && (options_.sample_profile || options_.temporal_profile) && !order_sections()) return false;
+    std::function<bool()> finish_section_order;
+    if (!options_.profile_link && (options_.sample_profile || options_.temporal_profile) &&
+        !order_sections(finish_section_order)) return false;
     // Lay out again until the program headers that SIZEOF_HEADERS counts,
     // the target's thunks, and the dynamic relocations settle.
     bool has_thunks = false;
@@ -1606,7 +1608,7 @@ bool Link::run(std::span<const std::string> scope_definitions) {
     if (diagnostics_.errors() || !write_contents() ||
         (options_.fatal_warnings && diagnostics_.warnings())) return false;
     if (options_.print_icache_map && !options_.profile_link && !write_icache_map()) return false;
-    if (scoped_) return write_stable_order();
+    if (scoped_) return !finish_section_order || finish_section_order();
     if ((!scopes.empty() || !options_.image_outputs.empty()) && !run_output_script(true)) return false;
     if (options_.executable_output) {
         if (options_.binary_output) {
@@ -1614,7 +1616,8 @@ bool Link::run(std::span<const std::string> scope_definitions) {
         } else if (!write_executable(options_.output)) return false;
     }
     if (options_.map) write_map(*options_.map);
-    return diagnostics_.errors() == 0 && write_export_list(exports) && write_stable_order();
+    return diagnostics_.errors() == 0 && write_export_list(exports) &&
+           (!finish_section_order || finish_section_order());
 }
 
 bool link(const Options& options, TargetLookup lookup, Diagnostics& diagnostics) {

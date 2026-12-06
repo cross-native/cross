@@ -227,6 +227,57 @@ foreach(slack -1 4294967296 16x)
 endforeach()
 
 # Seeded links use measured cross-section reuse even without call weights.
+#
+# A second description has to see the same starting layout when the link
+# also saves an order. Equal-size fillers span two objects to exercise ties
+# in either command-line order. Conflicts span both descriptions.
+stable_object(shared_a main:160:17 lead:112:34 one:128:51 work:192:68 late:64:85 two:80:102)
+stable_object(shared_b side:128:119 three:112:136)
+file(WRITE "${out}/shared.temporal"
+     "temporal 1\npiece 0 300 main\npiece 1 200 lead\npiece 2 100 work\npiece 3 75 late\n"
+     "edge 0 1 200\nedge 0 2 500\nedge 0 3 200\n")
+file(WRITE "${out}/shared.ld"
+     "ENTRY(main)\nSECTIONS { . = 0x80004000;\n"
+     "  .text : { INCLUDE ${out}/shared.order *(.text.main .text.lead .text.one .text.side) *(.text.*) }\n"
+     "  /DISCARD/ : { *(.text .data .bss .reginfo .MIPS.abiflags .pdr .gnu.attributes) }\n}\n")
+set(shared "${LD}" -T "${out}/shared.ld" "${model}" -march=tiny-direct
+           "--temporal-profile=${out}/shared.temporal")
+set(shared_positions one=80004000 main=80004080 lead=80004120 side=80004190
+                     two=80004210 work=80004260 late=80004320 three=80004360)
+foreach(inputs forward reverse)
+    set(objects "${out}/shared_a.o" "${out}/shared_b.o")
+    if(inputs STREQUAL reverse)
+        list(REVERSE objects)
+    endif()
+    file(WRITE "${out}/shared.order" "")
+    run_checked("plain temporal ${inputs}" ${shared} ${objects} -o "${out}/shared-plain-${inputs}.elf")
+    expect_symbols("plain temporal ${inputs}" "${out}/shared-plain-${inputs}.elf" ${shared_positions})
+    run_checked("ordinary temporal fragment ${inputs}" ${shared} ${objects}
+                "--print-section-order=${out}/shared.order" -o "${out}/shared-ordinary-${inputs}.elf")
+    file(STRINGS "${out}/shared.order" ordinary_scores REGEX "cache interference score")
+    if(NOT ordinary_scores STREQUAL "/* cache interference score = 2700 */;/* cache interference score = 2500 */")
+        message(FATAL_ERROR "ordinary temporal scores ${inputs}: ${ordinary_scores}")
+    endif()
+    expect_symbols("ordinary temporal fragment ${inputs}" "${out}/shared-ordinary-${inputs}.elf" ${shared_positions})
+    run_checked("fresh temporal fragment ${inputs}" ${shared} ${objects}
+                "--print-section-order=${out}/shared.order" --section-order-slack=0 -o "${out}/shared-fresh-${inputs}.elf")
+    expect_symbols("fresh temporal fragment ${inputs}" "${out}/shared-fresh-${inputs}.elf" ${shared_positions})
+    file(STRINGS "${out}/shared.order" fresh_scores REGEX "cache interference score")
+    if(NOT fresh_scores STREQUAL ordinary_scores)
+        message(FATAL_ERROR "fresh temporal scores ${inputs}: ${fresh_scores}, expected ${ordinary_scores}")
+    endif()
+    if(inputs STREQUAL forward)
+        file(READ "${out}/shared.order" shared_fragment)
+        file(WRITE "${out}/shared.seed" "${shared_fragment}")
+    endif()
+    expect_file("fresh temporal fragment ${inputs}" "${out}/shared.order" "${shared_fragment}")
+    run_checked("seeded temporal fragment ${inputs}" ${shared} ${objects} "--print-section-order=${out}/shared.order"
+                "--section-order-seed=${out}/shared.seed" -o "${out}/shared-seeded-${inputs}.elf")
+    expect_symbols("seeded temporal fragment ${inputs}" "${out}/shared-seeded-${inputs}.elf" ${shared_positions})
+    expect_file("seeded temporal fragment ${inputs}" "${out}/shared.order" "${shared_fragment}")
+endforeach()
+
+# A manually constructed seed can offer gaps without assigning every input.
 function(temporal_seed name)
     file(WRITE "${out}/${name}.seed" "/* cross-order-v1 */\n/* cross-order-profile 0 */\n" ${ARGN})
 endfunction()
