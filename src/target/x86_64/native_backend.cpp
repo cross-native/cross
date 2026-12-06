@@ -1310,14 +1310,6 @@ VectorShape vector_shape(const machine::Instruction& value) {
     return {};
 }
 
-bool packed_word_extension(const machine::Instruction& instruction) {
-    if (instruction.opcode != Opcode::Vcast || instruction.operands.size() != 3 ||
-        instruction.uses.front().mode.bits != 128 || instruction.defs.front().mode.bits != 256) return false;
-    const auto* from = std::get_if<machine::ImmediateOperand>(&instruction.operands[1]);
-    const auto* to = std::get_if<machine::ImmediateOperand>(&instruction.operands[2]);
-    return from && to && from->value == 16 && to->value == 32 && from->high == 8 && to->high == 8;
-}
-
 unsigned memory_vector_width(const Subtarget& subtarget, machine::Register value) {
     if (value.mode.bits >= 512 && subtarget.has_feature(Feature::Avx512f)) {
         return 512;
@@ -1334,6 +1326,22 @@ unsigned preferred_vector_width(const CompilerOptions& options) {
     return preference == "128" ? 128U
          : preference == "256" ? 256U
          : 512U;
+}
+
+bool packed_word_extension(const machine::Instruction& instruction, const machine::Function& function,
+                           const Subtarget& subtarget, const CompilerOptions& options) {
+    if (instruction.opcode != Opcode::Vcast || instruction.operands.size() != 3 ||
+        instruction.uses.size() != 1 || instruction.defs.size() != 1) return false;
+    const auto* from = std::get_if<machine::ImmediateOperand>(&instruction.operands[1]);
+    const auto* to = std::get_if<machine::ImmediateOperand>(&instruction.operands[2]);
+    if (!from || !to || from->value != 16 || to->value != 32 || from->high != to->high) return false;
+    if (from->high == 4) {
+        const auto input = instruction.uses.front();
+        return input.kind == machine::RegisterKind::Virtual && input.mode.bits == 64 &&
+               function.virtual_register_classes[input.id] == machine::VirtualRegisterClass::Floating;
+    }
+    return from->high == 8 && subtarget.has_feature(Feature::Avx2) &&
+           preferred_vector_width(options) >= 256 && options.optimize_for == OptimizationGoal::Speed;
 }
 
 std::string packed_lane_suffix(unsigned element_bits) {
@@ -5019,11 +5027,18 @@ private:
         const auto& metadata = std::get<machine::ImmediateOperand>(value_.operands[1]);
         const auto from_bits = static_cast<unsigned>(metadata.value);
         const bool from_float = (metadata.high & (1ULL << 32U)) != 0;
-        if (options_.optimize_for == OptimizationGoal::Speed && subtarget_.has_feature(Feature::Avx2) &&
-            preferred_vector_width(options_) >= 256 && packed_word_extension(value_)) {
-            const auto words = load_vector(input, 0);
-            const auto destination = resident(output, 256).value_or(xmm(0, 256));
-            form(metadata.is_signed ? Op::SimdVpmovsxwd : Op::SimdVpmovzxwd, {r(words)}, r(destination));
+        if (packed_word_extension(value_, function_, subtarget_, options_)) {
+            const auto width = output.mode.bits;
+            const auto destination = resident(output, width).value_or(xmm(0, width));
+            if (width == 128) {
+                load_float(input, destination);
+                form(Op::SimdPunpcklwd, {r(destination)}, r(destination), true);
+                form(metadata.is_signed ? Op::SimdPsrad : Op::SimdPsrld,
+                     {imm(16)}, r(destination), true);
+            } else {
+                const auto words = load_vector(input, 0);
+                form(metadata.is_signed ? Op::SimdVpmovsxwd : Op::SimdVpmovzxwd, {r(words)}, r(destination));
+            }
             store_vector(output, destination);
             return;
         }
@@ -9412,7 +9427,22 @@ private:
         }
     }
 
-    void create_registers(const mir::ManagedFunction& source) {
+    bool word_quad_load(const mir::ManagedValue& value) const {
+        using K = mir::ValueKind;
+        if (value.kind != K::Load && value.kind != K::PointerLoad &&
+            value.kind != K::GlobalLoad && value.kind != K::IndexedLoad) return false;
+        const auto& type = hir_.type(value.type);
+        return type.kind == hir::Type::Kind::Vector && type.lanes == 4 &&
+               type.element && type_bits(hir_, *type.element) == 16;
+    }
+
+    bool scalar_vector_load(const mir::ManagedValue& value) const {
+        return is_vector(hir_, value.type) &&
+               current_.virtual_register_classes[reg(value.id).id] == machine::VirtualRegisterClass::Floating;
+    }
+
+    void create_registers(const mir::ManagedFunction& source,
+                          const std::unordered_set<std::uint32_t>& word_loads) {
         value_registers_.assign(source.values.size(), std::nullopt);
         for (const auto& value : source.values) {
             if (!has_result(value)) continue;
@@ -9430,6 +9460,7 @@ private:
             current_.virtual_register_classes.push_back(
                 is_aggregate(hir_, value.type)
                     ? machine::VirtualRegisterClass::Memory
+                    : word_loads.contains(value.id.value) ? machine::VirtualRegisterClass::Floating
                     : is_vector(hir_, value.type)
                     ? machine::VirtualRegisterClass::Vector
                     : is_floating(hir_, value.type)
@@ -10161,7 +10192,7 @@ private:
                     ? Opcode::FixedLoad
                     : is_aggregate(hir_, value.type)
                           ? Opcode::AggregateLoad
-                    : is_vector(hir_, value.type)
+                    : scalar_vector_load(value) ? Opcode::Fload : is_vector(hir_, value.type)
                           ? Opcode::Vload
                     : is_floating(hir_, value.type)
                           ? Opcode::Fload : Opcode::Load,
@@ -10215,7 +10246,7 @@ private:
         if (value.kind == ValueKind::PointerLoad) {
             auto instruction = target_instruction(
                 is_aggregate(hir_, value.type) ? Opcode::AggregatePointerLoad :
-                is_vector(hir_, value.type) ? Opcode::VpointerLoad :
+                scalar_vector_load(value) ? Opcode::FpointerLoad : is_vector(hir_, value.type) ? Opcode::VpointerLoad :
                 is_floating(hir_, value.type) ? Opcode::FpointerLoad : Opcode::PointerLoad,
                 value.location);
             const auto address = reg(value.operands.front());
@@ -10279,7 +10310,7 @@ private:
         }
         if (value.kind == ValueKind::IndexedLoad) {
             auto instruction =
-                target_instruction(is_vector(hir_, value.type)
+                target_instruction(scalar_vector_load(value) ? Opcode::FindexedLoad : is_vector(hir_, value.type)
                                        ? Opcode::VindexedLoad
                                    : is_floating(hir_, value.type)
                                        ? Opcode::FindexedLoad : Opcode::IndexedLoad,
@@ -10310,7 +10341,7 @@ private:
             auto instruction =
                 target_instruction(is_aggregate(hir_, value.type)
                                        ? Opcode::AggregateGlobalLoad
-                                   : is_vector(hir_, value.type)
+                                   : scalar_vector_load(value) ? Opcode::FglobalLoad : is_vector(hir_, value.type)
                                        ? Opcode::VglobalLoad
                                    : is_floating(hir_, value.type)
                                        ? Opcode::FglobalLoad : Opcode::GlobalLoad,
@@ -10755,8 +10786,7 @@ private:
                                             machine::IntegerMode mode) {
                 append_fixed_clobber(instruction, name, mode);
             };
-            if (options_.optimize_for == OptimizationGoal::Speed && subtarget_.has_feature(Feature::Avx2) &&
-                preferred_vector_width(options_) >= 256 && packed_word_extension(instruction))
+            if (packed_word_extension(instruction, current_, subtarget_, options_))
                 append_clobber("xmm0", machine::i128);
             const auto source_bits = reg(value.operands.front()).mode.bits;
             const auto target_bits = reg(value.id).mode.bits;
@@ -18899,8 +18929,7 @@ private:
                         shapes.size() >= 2 &&
                         shapes[0]->value == shapes[1]->value &&
                         shapes[0]->high == shapes[1]->high;
-                    if (options_.optimize_for == OptimizationGoal::Speed && subtarget_.has_feature(Feature::Avx2) &&
-                        preferred_vector_width(options_) >= 256 && packed_word_extension(instruction))
+                    if (packed_word_extension(instruction, current_, subtarget_, options_))
                         vector_register_safe = true;
                 }
                 const bool has_zmm_value = any_operand([](machine::Register reg) { return reg.mode.bits == 512; });
@@ -22915,12 +22944,27 @@ private:
         }
         if (!interfaces_placeable(source)) return std::nullopt;
         const auto& entity = hir_.function(source.source);
+        std::optional<mir::UseLists> word_uses;
+        std::unordered_set<std::uint32_t> word_loads;
         const auto unsupported_vector = std::find_if(
             source.values.begin(), source.values.end(),
             [&](const mir::ManagedValue& value) {
                 if (!is_vector(hir_, value.type)) return false;
                 const auto bits = type_bits(hir_, value.type);
-                return bits != 128 && bits != 256 && bits != 512;
+                if (bits == 128 || bits == 256 || bits == 512) return false;
+                if (options_.optimize_for != OptimizationGoal::Speed || !word_quad_load(value)) return true;
+                if (!word_uses) word_uses.emplace(source);
+                const auto& users = word_uses->uses(value.id);
+                if (users.empty() || !std::ranges::all_of(users, [&](const mir::ValueUse& use) {
+                    if (!use.user) return false;
+                    const auto& cast = source.values[use.user->value];
+                    const auto& to = hir_.type(cast.type);
+                    return cast.kind == mir::ValueKind::Cast && (cast.cast == mir::CastOperation::SignExtend ||
+                           cast.cast == mir::CastOperation::ZeroExtend) && to.kind == hir::Type::Kind::Vector &&
+                           to.lanes == 4 && to.element && type_bits(hir_, *to.element) == 32;
+                })) return true;
+                word_loads.insert(value.id.value);
+                return false;
             });
         if (unsupported_vector != source.values.end()) {
             diagnostics_.error(
@@ -22959,7 +23003,7 @@ private:
                        value.kind == mir::ValueKind::DynamicAlloca ||
                        value.kind == mir::ValueKind::DynamicStackRestore;
             });
-        create_registers(source);
+        create_registers(source, word_loads);
         create_stack_slots(source);
         hard_register_boundaries_ = std::any_of(
             current_.stack_slots.begin(), current_.stack_slots.end(),

@@ -474,6 +474,8 @@ struct ManagedBlock {
     ManagedTerminator terminator;
     EffectId effect;
     std::vector<ProbeOrigin> probes{};
+    // The output vectorizer has already priced copies of this loop.
+    bool copies_priced{};
 };
 
 struct ManagedLabel {

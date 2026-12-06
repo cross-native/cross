@@ -843,6 +843,8 @@ enum class CostedVectorOperation {
     SignExtendHalfWidth,
     ZeroExtendHalfWidth,
     WideningMultiply,
+    WideningMultiplyAdd,
+    WideningMultiplySubtract,
     FloatToSignedInteger,
     FloatToUnsignedInteger,
 };

@@ -24132,7 +24132,7 @@ bool loop_pressure_fits(const ManagedFunction& function,
                         std::span<const BlockId> blocks,
                         unsigned extra_integer, bool entries_only,
                         std::optional<unsigned> integer_bits = std::nullopt,
-                        unsigned packed_piece_bits = 0);
+                        unsigned packed_piece_bits = 0, unsigned invariant_vectors = 0);
 
 bool reduce_affine_address_inductions(
     ManagedFunction& function, const hir::Module& hir_module,
@@ -27181,7 +27181,7 @@ bool loop_pressure_fits(const ManagedFunction& function,
                         std::span<const BlockId> blocks,
                         unsigned extra_integer, bool entries_only,
                         std::optional<unsigned> integer_bits,
-                        unsigned packed_piece_bits) {
+                        unsigned packed_piece_bits, unsigned invariant_vectors) {
     const RegisterBudget budget(function, module, subtarget, options, packed_piece_bits,
                                 integer_bits);
     if (!budget.modeled() && !packed_piece_bits) return true;
@@ -27192,6 +27192,11 @@ bool loop_pressure_fits(const ManagedFunction& function,
     for (auto& colors : capacity) {
         colors += colors * std::min(options.risc_cisc_balance, 100U) / 100U;
     }
+    // A later LICM can keep all the copied uniform reads live in the
+    // output loop. A memory operand cannot supply a lane broadcast on
+    // all targets, so use the native palette for these lifetimes.
+    if (invariant_vectors)
+        capacity[1] = budget.modeled() ? budget.capacity()[1] : budget.volatile_vector_capacity();
     // Integer literals fold into instructions or are rematerialized.
     const auto weight = [&](ValueId id) {
         const auto& value = function.values[id.value];
@@ -27209,7 +27214,7 @@ bool loop_pressure_fits(const ManagedFunction& function,
     const auto& live_in = liveness.live_in;
     const auto& live_out = liveness.live_out;
     const auto fits = [&](const LiveSet& live) {
-        std::array<unsigned, 2> pressure{extra_integer, 0U};
+        std::array<unsigned, 2> pressure{extra_integer, invariant_vectors};
         for (const auto id : live) {
             const auto units = weight(ValueId{id});
             for (unsigned bank = 0; bank < units.size(); ++bank) {
@@ -27830,6 +27835,7 @@ void unroll_loops(ManagedFunction& function,
     const auto initial_blocks = function.blocks.size();
     auto definitions = value_definition_blocks(function);
     for (const auto& loop : loops) {
+        if (function.blocks[loop.header.value].copies_priced) continue;
         const auto pattern =
             find_unrollable_loop(function, hir_module, loop, definitions);
         if (!pattern || pattern->body_values.empty() || pattern->body_values.size() > 48) continue;
@@ -28516,6 +28522,7 @@ std::optional<CompletePeel> plan_complete_peel(
     const std::vector<std::optional<BlockId>>& definitions,
     const CanonicalLoop& loop, unsigned limit, unsigned times,
     bool extent_bounds, DominatingEdgeIndex& edges) {
+    if (function.blocks[loop.header.value].copies_priced) return {};
     if (std::any_of(function.labels.begin(), function.labels.end(),
                     [&](const ManagedLabel& label) {
                         return loop.blocks.contains(label.block.value);
@@ -30527,9 +30534,10 @@ std::optional<VectorLoopPattern> find_vector_loop(
 
 bool packed_output_pressure_fits(const ManagedFunction& function, const hir::Module& module,
                                  const Subtarget& target, const CompilerOptions& options,
-                                 std::span<const BlockId> blocks, unsigned native_bits) {
+                                 std::span<const BlockId> blocks, unsigned native_bits,
+                                 unsigned invariant_vectors) {
     return loop_pressure_fits(function, module, target, options, blocks, 0, false,
-                              std::nullopt, native_bits);
+                              std::nullopt, native_bits, invariant_vectors);
 }
 
 unsigned preferred_vector_bits(const Subtarget& subtarget,

@@ -226,7 +226,8 @@ bool expand_wide_integers(ManagedFunction& function, hir::Module& hir_module,
                                           const UseLists& uses);
 [[nodiscard]] bool packed_output_pressure_fits(const ManagedFunction& function, const hir::Module& module,
                                                const Subtarget& target, const CompilerOptions& options,
-                                               std::span<const BlockId> blocks, unsigned native_bits);
+                                               std::span<const BlockId> blocks, unsigned native_bits,
+                                               unsigned invariant_vectors = 0);
 
 // Pack contiguous narrow fill/copy and bitwise store streams into general
 // registers, with alignment peeling, overlap guards, and scalar cleanup.

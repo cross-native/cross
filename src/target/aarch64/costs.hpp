@@ -157,8 +157,11 @@ inline std::vector<InstructionCostId> vector_operation_instructions(
         !lanes || (query.floating && query.element_bits < 32)) {
         return {};
     }
-    if (query.operation == O::WideningMultiply) {
+    if (query.operation == O::WideningMultiply || query.operation == O::WideningMultiplyAdd ||
+        query.operation == O::WideningMultiplySubtract) {
         if (query.vector_bits != 128 || query.floating || query.element_bits < 16) return {};
+        if (query.operation == O::WideningMultiplyAdd) return {I::VectorSmlal};
+        if (query.operation == O::WideningMultiplySubtract) return {I::VectorSmlsl};
         return {I::VectorSmull};
     }
     if (query.operation == O::SignExtendHalfWidth || query.operation == O::ZeroExtendHalfWidth) {

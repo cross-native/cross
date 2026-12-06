@@ -121,7 +121,8 @@ public:
         fields(id, location, kind, input, operation, incoming);
     }
     void put(const mir::ManagedBlock& node) {
-        const auto& [id, location, values, predecessors, terminator, effect, probes] = node;
+        const auto& [id, location, values, predecessors, terminator, effect, probes, copies_priced] = node;
+        (void)copies_priced; // Consumed before instruction selection.
         fields(id, location, values, predecessors, terminator, effect, probes);
     }
     void put(const mir::ProbeOrigin& node) {

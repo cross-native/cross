@@ -1,8 +1,12 @@
 // Copyright (C) 2026 Cross contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-static f32 columns[17 * 40];
-static f32 scales[17];
+#ifndef ORDERED_TERMS
+#define ORDERED_TERMS 17u32
+#endif
+
+static f32 columns[ORDERED_TERMS * 40];
+static f32 scales[ORDERED_TERMS];
 static f32 results[40];
 static i16 signal[56];
 static i16 weights[16];
@@ -14,7 +18,7 @@ union float_image { f32 value; u32 bits; };
     if (n > 40u32) return;
     for (u32 i = 0; i < n; ++i) {
         f32 sum = -0.0f32;
-        for (u32 j = 0; j < 17u32; ++j)
+        for (u32 j = 0; j < ORDERED_TERMS; ++j)
             sum += scales[j] * columns[j * 40u32 + i];
         results[i] = sum;
     }
@@ -83,6 +87,41 @@ static u32 totals[40];
     }
 }
 
+[[noinline]] global void pointer_windows(in u32 *dst, in const u32 *samples,
+                                        in const u32 *taps, in u32 count) {
+    for (u32 i = 0; i < count; ++i) {
+        u32 sum = 13u32;
+        for (u32 j = 0; j < 3u32; ++j) sum += samples[i + j + 1u32] * taps[j + 2u32];
+        dst[i] = sum;
+    }
+}
+
+static i32 check_pointer_windows() {
+    u32 actual[96], expected[96];
+    const volatile u32 *reference = expected;
+    pointer_windows((u32 *)0uptr, (const u32 *)0uptr, (const u32 *)0uptr, lengths[0]);
+    // Samples occupy [26,26+n+2), coefficients [65,68). Sweep the
+    // destination past each boundary, including exact adjacency.
+    for (u32 n = 0; n <= 23u32; ++n) {
+        for (u32 dst = 0; dst <= 72u32; ++dst) {
+            for (u32 i = 0; i < 96u32; ++i) {
+                expected[i] = i * 197u32 + 11u32;
+                actual[i] = expected[i];
+            }
+            pointer_windows(&actual[dst], &actual[25], &actual[63], n);
+            for (u32 i = 0; i < n; ++i) {
+                u32 sum = 13u32;
+                for (u32 j = 0; j < 3u32; ++j)
+                    sum += reference[26u32 + i + j] * reference[65u32 + j];
+                expected[dst + i] = sum;
+            }
+            for (u32 i = 0; i < 96u32; ++i)
+                if (expected[i] != actual[i]) return 12;
+        }
+    }
+    return 0;
+}
+
 // Each volatile read precedes the nest and stays live to the final sum.
 static volatile f32 registers[40];
 #define HELD(OP) OP(0) OP(1) OP(2) OP(3) OP(4) OP(5) OP(6) OP(7) OP(8) OP(9) \
@@ -95,7 +134,7 @@ static volatile f32 registers[40];
     HELD(SAVE)
     for (u32 i = 0; i < 40u32; ++i) {
         f32 sum = -0.0f32;
-        for (u32 j = 0; j < 17u32; ++j)
+        for (u32 j = 0; j < ORDERED_TERMS; ++j)
             sum += scales[j] * columns[j * 40u32 + i];
         results[i] = sum;
     }
@@ -103,7 +142,7 @@ static volatile f32 registers[40];
 }
 
 global i32 test_main() {
-    for (u32 j = 0; j < 17u32; ++j) {
+    for (u32 j = 0; j < ORDERED_TERMS; ++j) {
         scales[j] = j % 2u32 == 0u32 ? -1.0f32 : 1.0f32;
         for (u32 i = 0; i < 40u32; ++i) {
             columns[j * 40u32 + i] = j % 3u32 == 0u32 ? 16777216.0f32 :
@@ -118,7 +157,7 @@ global i32 test_main() {
         ordered_columns(n);
         for (u32 i = 0; i < 40u32; ++i) {
             f32 sum = -0.0f32;
-            for (u32 j = 0; j < 17u32; ++j) sum += a[j] * b[j * 40u32 + i];
+            for (u32 j = 0; j < ORDERED_TERMS; ++j) sum += a[j] * b[j * 40u32 + i];
             union float_image expected, actual;
             expected.value = i < n ? sum : -99.0f32;
             actual.value = results[i];
@@ -130,7 +169,7 @@ global i32 test_main() {
     union float_image above, below;
     above.bits = 0x3f800001u32;
     below.bits = 0x3f7ffffeu32;
-    for (u32 j = 0; j < 17u32; ++j) {
+    for (u32 j = 0; j < ORDERED_TERMS; ++j) {
         scales[j] = j == 0u32 ? -1.0f32 : j == 1u32 ? above.value : 0.0f32;
         for (u32 i = 0; i < 40u32; ++i) columns[j * 40u32 + i] = j == 1u32 ? below.value : 1.0f32;
     }
@@ -190,5 +229,5 @@ global i32 test_main() {
     overlapping(&filtered[1], filtered);
     for (i32 i = 0; i < 27; ++i) reference[i + 1] = reference[i] + reference[i + 1] + reference[i + 2];
     for (i32 i = 0; i < 32; ++i) if (filtered[i] != reference[i]) return 4;
-    return 0;
+    return check_pointer_windows();
 }

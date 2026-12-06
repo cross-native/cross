@@ -55,8 +55,8 @@ void mir_fields(Archive& archive, T&& node) {
 }
 template<class Archive, class T> requires std::is_same_v<std::remove_cvref_t<T>, mir::ManagedBlock>
 void mir_fields(Archive& archive, T&& node) {
-    auto&& [id, location, values, predecessors, terminator, effect, probes] = node;
-    archive(id, location, values, predecessors, terminator, effect, probes);
+    auto&& [id, location, values, predecessors, terminator, effect, probes, copies_priced] = node;
+    archive(id, location, values, predecessors, terminator, effect, probes, copies_priced);
 }
 template<class Archive, class T> requires std::is_same_v<std::remove_cvref_t<T>, mir::ProbeOrigin>
 void mir_fields(Archive& archive, T&& node) {

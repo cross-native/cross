@@ -8261,19 +8261,27 @@ if(BUILD_TESTING)
     foreach(output_arch aarch64 x86-64 x86-64-v3)
         if(output_arch STREQUAL "aarch64")
             set(output_label arch.aarch64)
+            set(output_abis aapcs64)
         elseif(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
             set(output_label arch.x86_64)
+            set(output_abis sysv_abi x ms_abi)
         else()
             continue()
         endif()
-        add_test(NAME cross_vector_outputs_${output_arch}
-            COMMAND "${CMAKE_COMMAND}" -DCC=$<TARGET_FILE:cross_cc> -DAS=$<TARGET_FILE:cross_as>
-                -DLD=$<TARGET_FILE:cross_ld> -DHOST_CXX=${CMAKE_CXX_COMPILER}
-                -DSOURCE=${CMAKE_SOURCE_DIR}/test/middle/vector_outputs.x -DARCH=${output_arch}
-                -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/vector-outputs-${output_arch}
-                -P "${CMAKE_SOURCE_DIR}/test/middle/vector_outputs.cmake")
-        set_tests_properties(cross_vector_outputs_${output_arch} PROPERTIES
-            LABELS "check.runtime;${output_label};backend.native;middle;feature.codegen;feature.vector;feature.optimization")
+        foreach(output_abi IN LISTS output_abis)
+            set(output_name ${output_arch})
+            if(output_abi STREQUAL "x" OR output_abi STREQUAL "ms_abi")
+                string(APPEND output_name "-${output_abi}")
+            endif()
+            add_test(NAME cross_vector_outputs_${output_name}
+                COMMAND "${CMAKE_COMMAND}" -DCC=$<TARGET_FILE:cross_cc> -DAS=$<TARGET_FILE:cross_as>
+                    -DLD=$<TARGET_FILE:cross_ld> -DHOST_CXX=${CMAKE_CXX_COMPILER}
+                    -DSOURCE=${CMAKE_SOURCE_DIR}/test/middle/vector_outputs.x -DARCH=${output_arch} -DABI=${output_abi}
+                    -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/vector-outputs-${output_name}
+                    -P "${CMAKE_SOURCE_DIR}/test/middle/vector_outputs.cmake")
+            set_tests_properties(cross_vector_outputs_${output_name} PROPERTIES
+                LABELS "check.runtime;${output_label};backend.native;middle;feature.codegen;feature.vector;feature.optimization")
+        endforeach()
     endforeach()
     foreach(select_level O2 O3)
         add_test(NAME cross_aarch64_vector_loop_selects_${select_level}
