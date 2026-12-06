@@ -29846,7 +29846,8 @@ bool profitable_exit_copies(const ManagedFunction& function, const ManagedFuncti
                             const Subtarget& subtarget, const CompilerOptions& options,
                             const CanonicalLoop& loop, std::span<const ManagedBlock> blocks,
                             std::span<const BlockId> origins, bool nested,
-                            const std::unordered_set<std::uint32_t>& folded_reads) {
+                            const std::unordered_set<std::uint32_t>& folded_reads,
+                            std::uint64_t growth_entry_threshold) {
     const auto first = blocks.front().id.value;
     const auto local = [&](BlockId id) { return id.value >= first && id.value - first < blocks.size(); };
     const auto control = subtarget.target().cost_model.conditional_branch;
@@ -29985,7 +29986,9 @@ bool profitable_exit_copies(const ManagedFunction& function, const ManagedFuncti
         // test. Only visits supported at the header can repay added text.
         const auto entries = std::min(counts[loop.preheader.value].executions,
                                       counts[loop.header.value].executions);
-        if (!entries) return false;
+        // Rare entries can pay for a compact copy chain. Fetching several
+        // extra lines on a cold call can cost more than the saved branches.
+        if (!entries || (growth > fetch && entries < growth_entry_threshold)) return false;
         const auto calls = counts[function.entry.value].executions;
         if (!specializes && (growth > fetch || !calls || entries / 2 < calls)) return false;
         if (entries < calls) {
@@ -30008,7 +30011,8 @@ bool try_early_peel(ManagedFunction& function, const hir::Module& module,
                     const Subtarget& subtarget, const CompilerOptions& options,
                     const CanonicalLoop& loop, const DominatorTree& dom,
                     const CompletePeel& peel, const ManagedModule& managed,
-                    const ConstantObjects* objects, const BytePointers& byte_pointers, bool nested) {
+                    const ConstantObjects* objects, const BytePointers& byte_pointers, bool nested,
+                    std::uint64_t growth_entry_threshold) {
     if (!options.tree_fre || !peel.backedges) return false;
     auto candidate = function;
     if (!close_peel_exits(candidate, peel, loop, dom, options.optimize_for == OptimizationGoal::Speed))
@@ -30054,7 +30058,7 @@ bool try_early_peel(ManagedFunction& function, const hir::Module& module,
         for (const auto& block : blocks) kept += copied_operations(trial, block);
         if (kept > options.peel_limit) return false;
     } else if (!profitable_exit_copies(function, trial, module, managed, subtarget, options,
-                                       loop, blocks, origins, nested, folded_reads)) {
+                                       loop, blocks, origins, nested, folded_reads, growth_entry_threshold)) {
         return false;
     }
     function = std::move(candidate);
@@ -30093,7 +30097,7 @@ bool peel_loops_completely(ManagedFunction& function, const ManagedModule& manag
                            const Subtarget& subtarget, const CompilerOptions& options,
                            const ConstantObjects* objects, const BytePointers& byte_pointers,
                            const VectorWidthEntry* width,
-                           ScalarPeelPhase phase) {
+                           ScalarPeelPhase phase, std::uint64_t growth_entry_threshold) {
     bool changed = false;
     while (true) {
         const DominatorTree dominators(function);
@@ -30168,7 +30172,7 @@ bool peel_loops_completely(ManagedFunction& function, const ManagedModule& manag
             if (!peel->early.empty()) {
                 if (!try_early_peel(function, hir_module, subtarget, options, loop,
                                     dominators, *peel, managed, objects, byte_pointers,
-                                    inner && forest.loops()[*inner].parent)) continue;
+                                    inner && forest.loops()[*inner].parent, growth_entry_threshold)) continue;
             } else if (peel->dedicate_exit) {
                 split_edge(function, peel->exiting, peel->exit);
             } else {
@@ -37682,11 +37686,13 @@ void optimize_after_inlining(ManagedModule& module, hir::Module& hir_context,
         options.optimize_for == OptimizationGoal::Speed &&
         options.floating_environment.behavior == floating::ExceptionBehavior::Ignore
         ? slp_width(subtarget) : nullptr;
+    const auto growth_entry_threshold = options.peel_loops && options.optimize_for == OptimizationGoal::Speed
+        ? sample_working_set_count(module, 990) : 0;
     const auto peel = [&, pack_peels](ManagedFunction& function, ScalarPeelPhase phase) {
         if (!peel_loops_completely(
                 function, module, hir_module, subtarget, options,
                 constant_objects ? &*constant_objects : nullptr, byte_pointers,
-                pack_peels, phase)) {
+                pack_peels, phase, growth_entry_threshold)) {
             return PassResult::unchanged();
         }
         if (options.tree_ccp) {
