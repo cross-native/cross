@@ -527,7 +527,8 @@ enum class LoadPlacement : std::uint8_t {
 [[nodiscard]] bool faultless_indexed_load(const ManagedFunction& function,
                                           const hir::Module& hir_module,
                                           const TargetInfo& target,
-                                          const MemoryAccess& access);
+                                          const MemoryAccess& access,
+                                          std::uint64_t required_alignment = 1);
 
 // Where a load of `access` at `position` of `block`, a block of LOOP, may run
 // once before the loop instead: anywhere when its bytes cannot fault for it

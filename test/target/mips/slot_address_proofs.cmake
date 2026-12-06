@@ -1,0 +1,49 @@
+# Copyright (C) 2026 Cross contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
+
+cmake_minimum_required(VERSION 3.20)
+execute_process(COMMAND "${CC}" -target "${TARGET}" -march=${CPU} -mabi=o32
+    "${BRANCH_FLAG}" -O2 -fno-code-hoisting -fno-tree-pre -fno-if-conversion
+    -fno-unroll-loops -S "${SOURCE}" -o -
+    OUTPUT_VARIABLE assembly COMMAND_ERROR_IS_FATAL ANY)
+
+function(body name out)
+    string(FIND "${assembly}" "\n${name}:\n" start)
+    if(start EQUAL -1)
+        message(FATAL_ERROR "missing ${name}")
+    endif()
+    string(SUBSTRING "${assembly}" ${start} -1 code)
+    string(FIND "${code}" "\n.end ${name}" end)
+    string(SUBSTRING "${code}" 0 ${end} code)
+    set(${out} "${code}" PARENT_SCOPE)
+endfunction()
+
+set(ordinary "\t(b(eq|ne|gez|gtz|lez|ltz)|bc1[tf])\t[^\n]+\n\tlw\t")
+body(both_read common)
+string(REGEX MATCHALL "\tlw\t" common_loads "${common}")
+list(LENGTH common_loads count)
+if(CPU STREQUAL "r3000")
+    if(NOT count EQUAL 2 OR common MATCHES "${ordinary}")
+        message(FATAL_ERROR "R3000 must retain the loads and their load delays\n${common}")
+    endif()
+elseif(NOT count EQUAL 1 OR NOT common MATCHES "${ordinary}")
+    message(FATAL_ERROR "the common load did not fill the ordinary slot\n${common}")
+endif()
+
+foreach(name store_first call_first different_base different_index one_past misaligned)
+    body(${name} actual)
+    if(actual MATCHES "${ordinary}")
+        message(FATAL_ERROR "${name} speculates an unproved load\n${actual}")
+    endif()
+endforeach()
+
+if(MODE STREQUAL "ordinary" AND NOT CPU STREQUAL "r3000")
+    body(earlier_read previous)
+    if(NOT previous MATCHES "${ordinary}[^\n]*,4\\(")
+        message(FATAL_ERROR "the earlier field read did not prove the slot load\n${previous}")
+    endif()
+    body(bounded indexed)
+    if(NOT indexed MATCHES "${ordinary}[^\n]*%lo\\(words")
+        message(FATAL_ERROR "the bounded indexed load did not fill the slot\n${indexed}")
+    endif()
+endif()

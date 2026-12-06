@@ -2403,7 +2403,8 @@ bool faultless_access(const ManagedFunction& function, const hir::Module& hir_mo
 }
 
 bool faultless_indexed_load(const ManagedFunction& function, const hir::Module& hir_module,
-                            const TargetInfo& target, const MemoryAccess& access) {
+                            const TargetInfo& target, const MemoryAccess& access,
+                            std::uint64_t required_alignment) {
     const auto& address = access.address;
     if (!address.index || address.offset < 0 || address.scale == 0 || !access.point ||
         address.base == Address::Base::Value) return false;
@@ -2413,7 +2414,8 @@ bool faultless_indexed_load(const ManagedFunction& function, const hir::Module& 
     if (!pointer.pointee || pointer.address_space != 0) return false;
     const auto alignment = hir::layout_alignment(hir_module, *pointer.pointee, target);
     const auto offset = static_cast<std::uint64_t>(address.offset);
-    if (!alignment || offset % *alignment != 0 || address.scale % *alignment != 0) return false;
+    if (!alignment || offset % *alignment != 0 || address.scale % *alignment != 0 ||
+        offset % required_alignment != 0 || address.scale % required_alignment != 0) return false;
 
     hir::TypeId storage_type;
     unsigned minimum_alignment;
@@ -2429,8 +2431,9 @@ bool faultless_indexed_load(const ManagedFunction& function, const hir::Module& 
         minimum_alignment = object.minimum_alignment;
     }
     const auto base_alignment = hir::layout_alignment(hir_module, storage_type, target);
-    if (!base_alignment || std::max<std::uint64_t>(*base_alignment, minimum_alignment) < *alignment)
-        return false;
+    if (!base_alignment) return false;
+    const auto aligned = std::max<std::uint64_t>(*base_alignment, minimum_alignment);
+    if (aligned < *alignment || aligned % required_alignment != 0) return false;
     const auto max_index = nonnegative_index_max(function, hir_module, target, *address.index);
     const auto size = hir::layout_size(hir_module, storage_type, target);
     if (!max_index || !size || *size == 0 || offset > *size || access.size > *size - offset)

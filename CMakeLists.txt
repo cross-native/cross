@@ -2212,6 +2212,46 @@ if(BUILD_TESTING)
             LABELS "check.runtime;arch.mips;backend.native;feature.delay_slots;feature.memory;profile.o32;isa.vr4300;endian.big;endian.little;opt.O2"
             SKIP_REGULAR_EXPRESSION "skipping MIPS")
     endforeach()
+    set(slot_proof_source ${CMAKE_SOURCE_DIR}/test/target/mips/slot_address_proofs.x)
+    foreach(cpu r3000 vr4300 mips32r2)
+        foreach(endian b l)
+            if(endian STREQUAL "b")
+                set(order big)
+                set(target mips-unknown-elf)
+            else()
+                set(order little)
+                set(target mipsel-unknown-elf)
+            endif()
+            set(slot_modes ordinary)
+            if(NOT cpu STREQUAL "r3000")
+                list(APPEND slot_modes likely)
+            endif()
+            foreach(mode IN LISTS slot_modes)
+                set(branch_flag -mno-branch-likely)
+                if(mode STREQUAL "likely")
+                    set(branch_flag -mbranch-likely)
+                endif()
+                set(name cross_mips_slot_address_proofs_${cpu}_${endian}_${mode})
+                add_test(NAME ${name}_codegen
+                    COMMAND "${CMAKE_COMMAND}" -DCC=$<TARGET_FILE:cross_cc>
+                        -DSOURCE=${slot_proof_source} -DCPU=${cpu} -DTARGET=${target}
+                        -DBRANCH_FLAG=${branch_flag} -DMODE=${mode}
+                        -P "${CMAKE_SOURCE_DIR}/test/target/mips/slot_address_proofs.cmake")
+                set_tests_properties(${name}_codegen PROPERTIES
+                    LABELS "check.codegen;arch.mips;backend.native;feature.delay_slots;feature.memory;profile.o32;isa.${cpu};endian.${order};opt.O2")
+                add_test(NAME ${name}_runtime
+                    COMMAND "${CMAKE_COMMAND}" -DCC=$<TARGET_FILE:cross_cc>
+                        -DSOURCE=${slot_proof_source}
+                        -DSTARTUP=${CMAKE_SOURCE_DIR}/test/support/mips_entry_start.s
+                        -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/${name} -DMIPS_CPUS=${cpu}
+                        -DMIPS_ENDIANS=${endian} -DEXPECTED=P "-DCC_FLAGS=-O2;${branch_flag}"
+                        -P "${CMAKE_SOURCE_DIR}/test/language/semantics/mips.cmake")
+                set_tests_properties(${name}_runtime PROPERTIES
+                    LABELS "check.runtime;arch.mips;backend.native;feature.delay_slots;feature.memory;profile.o32;isa.${cpu};endian.${order};opt.O2"
+                    SKIP_REGULAR_EXPRESSION "skipping MIPS")
+            endforeach()
+        endforeach()
+    endforeach()
     function(cross_mips_late_runtime name source cpu endian level feature)
         cmake_parse_arguments(PARSE_ARGV 6 case "" "EXPECTED" "")
         if(NOT case_EXPECTED)

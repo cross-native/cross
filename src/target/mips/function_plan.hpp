@@ -1199,9 +1199,13 @@ private:
                              machine::BlockId successor) const;
     void compute_physical_liveness(const machine::Function& function);
     bool nonfaulting_load(const machine::Instruction& load) const;
+    bool previous_element_load(const machine::Function& function,
+                               const machine::Block& source,
+                               const machine::Instruction& load) const;
     bool speculative_delay_instruction(
         const machine::Function& function,
-        const machine::Instruction& candidate) const;
+        const machine::Instruction& candidate,
+        const machine::Block* source = nullptr) const;
     void plan_fallthrough_delays(const machine::Function& function, SlotPlanning& slots);
     void settle_fallthrough_delays(const machine::Function& function, SlotPlanning& slots);
     static std::optional<std::size_t> given_delay_instruction(
@@ -1220,6 +1224,12 @@ private:
     ExitSlot plan_exit_slot(const machine::Function& function, const BlockPlan& block,
                                 const machine::Instruction& transfer);
     bool fill_common_branch_slots(machine::Function& function, const SlotPlanning& slots);
+    std::optional<std::pair<InstructionPosition, InstructionPosition>>
+    common_successor_loads(const machine::Function& function,
+                           const machine::Block& source) const;
+    bool fill_common_successor_load(machine::Function& function, machine::Block& source,
+                                    const SlotPlanning& slots);
+    bool fill_common_successor_loads(machine::Function& function, const SlotPlanning& slots);
     void fold_likely_slot_constants(machine::Function& function, BlockTransfers& layout) const;
     void exchange_branch_slots(machine::Function& function, BlockTransfers& layout) const;
     bool fill_branch_load_gaps(machine::Function& function, const SlotPlanning& slots);

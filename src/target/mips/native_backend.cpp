@@ -7769,6 +7769,19 @@ private:
                 if ((instruction.may_load || instruction.may_store) &&
                     scalar_memory_access(instruction)) {
                     instruction.memory = accesses.access(managed_value);
+                    if (instruction.may_load && options_.delayed_branch &&
+                        options_.optimize_for == OptimizationGoal::Speed &&
+                        instruction.memory && instruction.memory->address.index &&
+                        instruction.memory->address.base == mir::MemoryAddress::Base::Object &&
+                        instruction.defs.size() == 1) {
+                        auto& memory = *instruction.memory;
+                        const auto& object = hir_.object(hir::ObjectId{memory.address.id});
+                        const auto width = (instruction.defs.front().mode.bits + 7U) / 8U;
+                        memory.indexed_faultless = width && memory.size == width &&
+                            !object.is_thread_local &&
+                            mir::faultless_indexed_load(source, hir_, subtarget_.target(),
+                                                        memory, width);
+                    }
                     if (combine_frame) {
                         // A variable-index access keeps the base register.
                         // Let constant stores use it to fill delay slots.

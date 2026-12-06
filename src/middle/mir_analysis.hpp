@@ -164,6 +164,9 @@ struct MemoryAccess {
     std::optional<hir::DefinedRecords> defined;
     // Query context is not part of a location's identity.
     std::optional<ValueId> point;
+    // Selection proved this indexed read valid independently of its path.
+    // This belongs to the access, not to the register carrying its address.
+    bool indexed_faultless{};
     friend bool operator==(const MemoryAccess& left, const MemoryAccess& right) {
         return left.address == right.address && left.size == right.size &&
                left.type_classes == right.type_classes && left.sharing == right.sharing &&

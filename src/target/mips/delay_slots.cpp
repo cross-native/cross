@@ -1725,6 +1725,8 @@ bool FunctionPlanner::nonfaulting_load(const machine::Instruction& load) const {
         load.operands.empty()) {
         return false;
     }
+    if (load.memory && load.memory->indexed_faultless &&
+        load.memory->size == (load.defs.front().mode.bits + 7U) / 8U) return true;
     std::optional<machine::SymbolOperand> address;
     if (opcode == Opcode::GlobalLoadSigned ||
         opcode == Opcode::GlobalLoadUnsigned ||
@@ -1786,6 +1788,81 @@ bool FunctionPlanner::nonfaulting_load(const machine::Instruction& load) const {
         static_cast<std::uint64_t>(address->addend) + access <= size;
 }
 
+// An earlier load has already proved an address accessible. A typed
+// member access also names its containing record under the effective-type
+// rules. Use that extent only with a matching base, index and record
+// placement, and get alignment from the machine load that actually ran.
+bool FunctionPlanner::previous_element_load(const machine::Function& function,
+                                             const machine::Block& source,
+                                             const machine::Instruction& load) const {
+    if (!load.memory || !displacement_access(load, subtarget_)) return false;
+    const auto base = load.uses.front();
+    const auto assigned = assigned_gpr(function, base);
+    if (!assigned || *assigned == "at") return false;
+    const auto read_base = physical_registers(function, base);
+    if (read_base.none()) return false;
+    const auto& wanted = *load.memory;
+    if (!wanted.size || wanted.size * 8 != load.defs.front().mode.bits) return false;
+    const auto displacement = [](const machine::Instruction& op) {
+        if (op.operands.size() == 2) {
+            if (const auto* imm = std::get_if<machine::ImmediateOperand>(&op.operands.back()))
+                return static_cast<std::int64_t>(imm->value);
+        }
+        return std::int64_t{0};
+    };
+    const auto covers = [&](const machine::Instruction& prior) {
+        if (!prior.may_load || !prior.memory || !displacement_access(prior, subtarget_) ||
+            !single_delay_slot_instruction(function, prior) ||
+            !same_physical_assignment(function, prior.uses.front(), base)) return false;
+        const auto& seen = *prior.memory;
+        if (!seen.size || seen.size * 8 != prior.defs.front().mode.bits ||
+            seen.size % wanted.size != 0) return false;
+        const auto delta = static_cast<__int128>(displacement(load)) - displacement(prior);
+        if (delta % wanted.size != 0) return false;
+        if (delta >= 0 && delta + wanted.size <= seen.size) return true;
+        const auto& x = wanted.address;
+        const auto& y = seen.address;
+        return wanted.sharing && wanted.sharing == seen.sharing &&
+            wanted.sharing->placement && !wanted.sharing->placement->loose &&
+            wanted.record_offset && seen.record_offset &&
+            x.base == y.base && x.id == y.id && x.index == y.index && x.scale == y.scale &&
+            delta == static_cast<__int128>(x.offset) - y.offset &&
+            delta == static_cast<__int128>(*wanted.record_offset) - *seen.record_offset &&
+            static_cast<__int128>(*wanted.record_offset) + wanted.size <=
+                wanted.sharing->placement->size &&
+            static_cast<__int128>(*seen.record_offset) + seen.size <=
+                wanted.sharing->placement->size;
+    };
+    const auto barrier = [&](const machine::Instruction& op) {
+        return op.kind == machine::InstructionKind::Call || op.opcode == Opcode::Machine ||
+            op.has_side_effects || op.may_store || op.may_trap || op.patch ||
+            op.frame_effect || op.local_program || op.opcode == Opcode::LifetimeStart ||
+            op.opcode == Opcode::LifetimeEnd ||
+            ((register_units(subtarget_, function, op.defs) |
+              register_units(subtarget_, function, op.clobbers)) & read_base).any();
+    };
+    auto at = &source;
+    for (unsigned depth = 0; depth != 4; ++depth) {
+        if (at->instructions.empty() || barrier(at->instructions.back())) break;
+        const auto& slot = at->instructions.back().delay_slot;
+        if (slot && slot->opcode != Opcode::Nop) break;
+        for (auto next = at->instructions.rbegin() + 1; next != at->instructions.rend(); ++next) {
+            if (barrier(*next)) return false;
+            if (covers(*next)) return true;
+            if (!no_output_prefix(function, *next) &&
+                !single_delay_slot_instruction(function, *next)) return false;
+        }
+        if (at->predecessors.size() != 1 || at->id == function.entry ||
+            labeled_block(function, at->id)) break;
+        const auto before = at->predecessors.front();
+        if (before == at->id || edge_has_phi_copies(function, before, at->id)) break;
+        at = find_block(function, before);
+        if (!at) break;
+    }
+    return false;
+}
+
+
 // An operation that a branch's delay slot may run on both edges
 // although only one of them would: one instruction that neither
 // touches memory, other than a load that cannot fault, nor raises an
@@ -1793,13 +1870,17 @@ bool FunctionPlanner::nonfaulting_load(const machine::Instruction& load) const {
 // arithmetic.
 bool FunctionPlanner::speculative_delay_instruction(
     const machine::Function& function,
-    const machine::Instruction& candidate) const {
+    const machine::Instruction& candidate, const machine::Block* source) const {
     if (!single_delay_slot_instruction(function, candidate) ||
         candidate.has_side_effects || candidate.may_store ||
         candidate.defs.size() != 1) {
         return false;
     }
-    if (candidate.may_load) return nonfaulting_load(candidate);
+    if (candidate.may_load) {
+        return nonfaulting_load(candidate) ||
+               (source && options_.optimize_for == OptimizationGoal::Speed &&
+                previous_element_load(function, *source, candidate));
+    }
     if (candidate.kind == machine::InstructionKind::Copy) return true;
     switch (decode_opcode(candidate.opcode)) {
     case Opcode::MoveGpr:
@@ -1936,7 +2017,7 @@ void FunctionPlanner::plan_fallthrough_delays(const machine::Function& function,
         for (auto index = first; index + 1 < instructions.size();
              ++index) {
             const auto& candidate = instructions[index];
-            if (!speculative_delay_instruction(function, candidate) ||
+            if (!speculative_delay_instruction(function, candidate, &block) ||
                 (split_hilo_start(decode_opcode(candidate.opcode)) &&
                  !hilo_writer_fits_slot(function, block.id)) ||
                 (physical_registers(function, candidate.defs.front()) & live_taken).any()) {
@@ -2439,7 +2520,7 @@ void FunctionPlanner::plan_successor_delay_slots(const machine::Function& functi
             // edge does not read.
             if (speculative_against) {
                 if (candidate.kind == machine::InstructionKind::Target &&
-                    speculative_delay_instruction(function, candidate) &&
+                    speculative_delay_instruction(function, candidate, &source) &&
                     (!split_hilo_start(decode_opcode(candidate.opcode)) ||
                      hilo_delay_safe(source.id)) &&
                     !(physical_registers(function,
@@ -2703,6 +2784,131 @@ ExitSlot FunctionPlanner::plan_exit_slot(
     return slot;
 }
 
+// Both successors execute the same head load. Its address is evaluated
+// before any branch-specific effect, so the common read can run in an
+// ordinary slot without speculating an access.
+std::optional<std::pair<InstructionPosition, InstructionPosition>>
+FunctionPlanner::common_successor_loads(const machine::Function& function,
+                                        const machine::Block& source) const {
+    using Kind = machine::InstructionKind;
+    if (source.successors.size() != 2 || source.successors[0] == source.successors[1])
+        return std::nullopt;
+    const auto head = [&](machine::BlockId id) -> std::optional<InstructionPosition> {
+        if (id == source.id || id == function.entry || labeled_block(function, id) ||
+            id == function.frame.prologue_block ||
+            edge_has_phi_copies(function, source.id, id) ||
+            plan_.framed[id.value] != plan_.framed[source.id.value]) return std::nullopt;
+        const auto& arm = function.blocks[id.value];
+        if (arm.predecessors != std::vector{source.id} || arm.cold != source.cold)
+            return std::nullopt;
+        const auto first = std::ranges::find_if_not(arm.instructions,
+            [&](const auto& op) { return no_output_prefix(function, op); });
+        if (std::any_of(arm.instructions.begin(), first, [](const auto& op) {
+                return op.has_side_effects || op.may_load || op.may_store || op.frame_effect ||
+                    op.opcode == Opcode::LifetimeStart || op.opcode == Opcode::LifetimeEnd;
+            })) return std::nullopt;
+        if (first == arm.instructions.end() || first->kind != Kind::Target ||
+            !first->may_load || first->may_store || !first->memory || first->may_trap ||
+            first->has_side_effects || first->frame_effect || !first->clobbers.empty() ||
+            first->defs.size() != 1 || !single_delay_slot_instruction(function, *first))
+            return std::nullopt;
+        return InstructionPosition{id, static_cast<std::size_t>(first - arm.instructions.begin())};
+    };
+    const auto x = head(source.successors[0]);
+    const auto y = head(source.successors[1]);
+    if (!x || !y) return std::nullopt;
+    const auto& left = function.blocks[x->block.value].instructions[x->index];
+    const auto& right = function.blocks[y->block.value].instructions[y->index];
+    if (left.opcode != right.opcode || left.memory->address != right.memory->address ||
+        left.memory->size != right.memory->size ||
+        left.defs.front().mode != right.defs.front().mode ||
+        !same_physical_assignment(function, left.defs.front(), right.defs.front()) ||
+        left.operands.size() != right.operands.size()) return std::nullopt;
+    for (std::size_t index = 0; index < left.operands.size(); ++index) {
+        const auto& a = left.operands[index];
+        const auto& b = right.operands[index];
+        if (a == b) continue;
+        const auto* ar = std::get_if<machine::RegisterOperand>(&a);
+        const auto* br = std::get_if<machine::RegisterOperand>(&b);
+        if (!ar || !br || !same_physical_assignment(function, ar->value, br->value))
+            return std::nullopt;
+    }
+    return std::pair{*x, *y};
+}
+
+
+// Keep both result identities after allocation. The second path's copy
+// is silent: both results already have the same physical assignment.
+bool FunctionPlanner::fill_common_successor_load(machine::Function& function,
+                                                 machine::Block& source,
+                                                 const SlotPlanning& slots) {
+    const auto heads = common_successor_loads(function, source);
+    if (!heads || trapping_branch(source.instructions.back())) return false;
+    const auto [x, y] = *heads;
+    for (const auto at : {x, y}) {
+        const auto& arm = function.blocks[at.block.value];
+        if (slots.preceding.contains(at.block.value) ||
+            given_delay_instruction(slots, at.block) == at.index ||
+            !profitable_edge_fill(function, source, at.block, arm, at.index)) return false;
+        if (const auto local = scan_local_slot(function, arm);
+            local && local->candidate == at.index) return false;
+        for (auto index = at.index + 1; index < arm.instructions.size(); ++index) {
+            if (arm.instructions[index].kind != machine::InstructionKind::Call) continue;
+            if (scan_call_slot(function, arm, index) == at.index) return false;
+            break;
+        }
+    }
+    auto& left = function.blocks[x.block.value].instructions;
+    auto& right = function.blocks[y.block.value].instructions;
+    auto load = left[x.index];
+    auto copy = [&](const machine::Instruction& previous) {
+        machine::Instruction alias;
+        alias.kind = machine::InstructionKind::Copy;
+        alias.location = previous.location;
+        alias.inline_site = previous.inline_site;
+        alias.defs = previous.defs;
+        alias.uses = load.defs;
+        return alias;
+    };
+    auto trial = source;
+    trial.instructions.insert(trial.instructions.end() - 1, load);
+    // Price the slot with the original head instructions gone. Use
+    // silent copies for this trial so other instruction addresses stay.
+    auto other = right[y.index];
+    left[x.index] = copy(load);
+    right[y.index] = copy(other);
+    const auto local = scan_local_slot(function, trial);
+    if (!local || local->candidate != trial.instructions.size() - 2) {
+        left[x.index] = std::move(load);
+        right[y.index] = std::move(other);
+        return false;
+    }
+    left.erase(left.begin() + static_cast<std::ptrdiff_t>(x.index));
+    if (load.defs == other.defs)
+        right.erase(right.begin() + static_cast<std::ptrdiff_t>(y.index));
+    source.instructions.insert(source.instructions.end() - 1, std::move(load));
+    return true;
+}
+
+bool FunctionPlanner::fill_common_successor_loads(machine::Function& function,
+                                                  const SlotPlanning& slots) {
+    if (!options_.delayed_branch || release6(subtarget_) ||
+        options_.optimize_for != OptimizationGoal::Speed || plan_.live_in.empty()) return false;
+    for (const auto id : function.layout) {
+        auto& source = function.blocks[id.value];
+        if (source.successors.size() != 2 || source.instructions.empty() ||
+            plan_.unfilled_slots.contains(id.value) || slots.preceding.contains(id.value) ||
+            slots.fallthrough.contains(id.value) || scan_local_slot(function, source)) continue;
+        const auto& branch = source.instructions.back();
+        if (branch.kind != machine::InstructionKind::ConditionalBranch || branch.delay_slot ||
+            branch.condition_predicate == Opcode::Machine) continue;
+        // Removing the two heads changes the donor positions. Replan
+        // before inspecting any more edges.
+        if (fill_common_successor_load(function, source, slots)) return true;
+    }
+    return false;
+}
+
 // A rare arm and the direct edge both execute the head of their join.
 // Put that word in the ordinary slot when its operands survive the arm.
 bool FunctionPlanner::fill_common_branch_slots(machine::Function& function,
@@ -2720,7 +2926,6 @@ bool FunctionPlanner::fill_common_branch_slots(machine::Function& function,
         const auto& branch = code.back();
         if (branch.kind != Kind::ConditionalBranch || branch.delay_slot ||
             branch.condition_predicate == Opcode::Machine) continue;
-
         const auto yes = source.successors[0];
         const auto no = source.successors[1];
         const auto rare = edge_probability(plan_.profile_edges, source, yes) <= 0.25 ? yes : no;
@@ -2911,7 +3116,8 @@ BlockTransfers FunctionPlanner::plan_function(
     plan_elided_returns(function, slots);
     settle_fallthrough_delays(function, slots);
     if (speculate && (fill_common_branch_slots(function, slots) ||
-                      fill_branch_load_gaps(function, slots))) {
+                      fill_branch_load_gaps(function, slots) ||
+                      fill_common_successor_loads(function, slots))) {
         plan_.frame_active = active;
         return plan_function(function, false);
     }
