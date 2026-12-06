@@ -1375,7 +1375,7 @@ private:
         }
     }
 
-    // The comparisons of an or (`any`) or an and in their order.
+    // The comparisons of an or (`any`) or an and in emission order.
     struct Chain {
         bool any{};
         std::vector<mir::ValueId> comparisons;
@@ -1398,6 +1398,7 @@ private:
                 return std::nullopt;
             }
             Chain chain{top.binary == mir::BinaryOperation::BitOr, {}};
+            std::optional<std::size_t> first;
             std::vector<mir::ValueId> inner;
             const auto alone = [&](mir::ValueId id) {
                 return uses_[id.value] == 1 && block_of(id) == block && !fused_.contains(id.value) &&
@@ -1420,14 +1421,18 @@ private:
                     item.operands.size() != 2 || !compared_type(value(item.operands[0]).type) ||
                     !alone(id) || !held(item.operands[0]) || !held(item.operands[1]) ||
                     mir::traps_where_speculated(item, *source_, hir_, options_.floating_environment) ||
-                    (!chain.comparisons.empty() &&
-                     (folded_.contains(item.operands[0].value) || folded_.contains(item.operands[1].value))) ||
                     chain.comparisons.size() == 4) {
                     return std::nullopt;
+                }
+                // Only the unconditional compare can absorb a mask, sum or cast.
+                if (folded_.contains(item.operands[0].value) || folded_.contains(item.operands[1].value)) {
+                    if (first) return std::nullopt;
+                    first = chain.comparisons.size();
                 }
                 chain.comparisons.push_back(id);
             }
             if (chain.comparisons.size() < 2) return std::nullopt;
+            if (first) std::swap(chain.comparisons.front(), chain.comparisons[*first]);
             for (const auto id : inner) chained_.insert(id.value);
             for (const auto id : chain.comparisons) chained_.insert(id.value);
             return chain;
