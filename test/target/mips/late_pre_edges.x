@@ -8,6 +8,20 @@ global i32 enabled;
 global void (*revise)(i32 *, u32);
 global volatile i32 visits;
 
+u32 device_flag [[address(0x40400000)]];
+[[weakref("unprovided_flag")]] u32 optional_flag;
+
+[[noinline, runtime_only]]
+global u32 guarded_storage(in const u8 *tags, in const u32 *pointer, in u32 n) {
+    u32 sum = 5;
+    for (u32 i = 0; i < n; ++i) {
+        if (tags[i] == 1) sum += device_flag;
+        if (tags[i] == 2) sum ^= optional_flag;
+        if (tags[i] == 3) sum += *pointer;
+    }
+    return sum;
+}
+
 [[noinline]]
 static void shorten(in i32 *bound, in u32 value) {
     ++visits;
@@ -55,5 +69,10 @@ global i32 test_entry() {
     enabled = 1;
     if (flag_alias(&bound, change, (u8 *)&enabled + low) != 3u32 ||
         bound != 3 || enabled != 0 || visits != 2) return 4;
+    const u8 none[3] = {0, 0, 0};
+    const u8 ordinary[3] = {3, 0, 3};
+    u32 value = 17;
+    if (guarded_storage(none, (const u32 *)1uptr, 3) != 5 ||
+        guarded_storage(ordinary, &value, 3) != 39) return 5;
     return 0;
 }
