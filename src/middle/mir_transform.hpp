@@ -498,9 +498,10 @@ enum class LoadPlacement : std::uint8_t {
 // no slot whose address is not taken), placed by loop_load_placement.
 [[nodiscard]] std::unordered_map<std::uint32_t, LoadPlacement> invariant_loop_loads(
     const ManagedFunction& function, const hir::Module& hir_module,
-    const TargetInfo& target, const floating::Environment& environment,
+    const TargetInfo& target, const CompilerOptions& options,
     const CanonicalLoop& loop, const DominatorTree& dominators,
-    const AccessAnalysis& analysis);
+    const AccessAnalysis& analysis,
+    std::span<const std::optional<BlockId>> definitions);
 
 // Whether `access` reads bytes at a constant place within a slot or an
 // object that the compilation group defines, which cannot fault.

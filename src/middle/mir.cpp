@@ -21629,8 +21629,8 @@ bool move_loop_invariants(ManagedFunction& function,
     for (auto& loop : loops) {
         if (!dominators) dominators.emplace(function);
         if (!analysis) analysis.emplace(function, hir_module, target, group_effects);
-        const auto loads = invariant_loop_loads(function, hir_module, target, environment,
-                                                loop, *dominators, *analysis);
+        const auto loads = invariant_loop_loads(function, hir_module, target, options,
+                                                loop, *dominators, *analysis, definition_block);
         const auto& terminator = function.blocks[loop.header.value].terminator;
         const bool tested = terminator.kind == TerminatorKind::ConditionalBranch &&
             terminator.value && terminator.successors.size() == 2 &&

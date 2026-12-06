@@ -2159,11 +2159,52 @@ bool sink_loop_stores(ManagedFunction& function, const hir::Module& hir_module,
     return changed;
 }
 
+namespace {
+
+// Disjoint displacements from the same loop-invariant base cannot meet,
+// even on different iterations. Bound a nonnegative subscript using its
+// leading zero bits. Keep both extents in one signed address-width interval
+// so scaling and adding the displacement cannot wrap them onto each other.
+bool disjoint_loop_displacements(
+    const ManagedFunction& function, const hir::Module& module, const TargetInfo& target,
+    const CanonicalLoop& loop, std::span<const std::optional<BlockId>> definitions,
+    const MemoryAccess& left, const MemoryAccess& right) {
+    const auto& x = left.address;
+    const auto& y = right.address;
+    if (x.base != y.base || x.id != y.id || (!x.index && !y.index)) return false;
+    if (x.base == Address::Base::Value &&
+        (!definitions[x.id] || loop.blocks.contains(definitions[x.id]->value))) {
+        return false;
+    }
+
+    const auto limit = static_cast<__int128>(1) << (module.address_bits - 1U);
+    const auto end = [&](const MemoryAccess& access) -> std::optional<__int128> {
+        const auto& at = access.address;
+        const auto begin = static_cast<__int128>(at.offset);
+        const auto first_end = begin + access.size;
+        if (begin < -limit || first_end > limit) return std::nullopt;
+        if (!at.index) return first_end;
+        const auto size = hir::natural_size(module, function.values[at.index->value].type, target);
+        if (!size || *size * 8 != module.address_bits) return std::nullopt;
+        const auto zeros = known_leading_zeros(function, module, *at.index);
+        if (zeros == 0) return std::nullopt;
+        const auto index_max = (static_cast<__int128>(1) << (module.address_bits - zeros)) - 1;
+        if (at.scale != 0 && index_max > (limit - first_end) / at.scale) return std::nullopt;
+        return first_end + index_max * at.scale;
+    };
+    const auto x_end = end(left);
+    const auto y_end = end(right);
+    return x_end && y_end && (*x_end <= y.offset || *y_end <= x.offset);
+}
+
+} // namespace
+
 std::unordered_map<std::uint32_t, LoadPlacement> invariant_loop_loads(
     const ManagedFunction& function, const hir::Module& hir_module,
-    const TargetInfo& target, const floating::Environment& environment,
+    const TargetInfo& target, const CompilerOptions& options,
     const CanonicalLoop& loop, const DominatorTree& dominators,
-    const AccessAnalysis& analysis) {
+    const AccessAnalysis& analysis,
+    std::span<const std::optional<BlockId>> definitions) {
     std::unordered_map<std::uint32_t, LoadPlacement> result;
     std::vector<std::uint32_t> members(loop.blocks.begin(), loop.blocks.end());
     std::sort(members.begin(), members.end());
@@ -2219,16 +2260,19 @@ std::unordered_map<std::uint32_t, LoadPlacement> invariant_loop_loads(
                 return analysis.may_touch(SlotId{slot}, access);
             }) ||
             std::any_of(written.begin(), written.end(), [&](const Access& store) {
-                return analysis.may_read_written(store, access);
+                return analysis.may_read_written(store, access) &&
+                    (options.optimize_for != OptimizationGoal::Speed ||
+                     !disjoint_loop_displacements(function, hir_module, target, loop, definitions,
+                                                  store, access));
             }) ||
             std::any_of(calls.begin(), calls.end(), [&](ValueId call) {
                 return analysis.may_read_call_written(function.values[call.value], access);
             })) {
             continue;
         }
-        if (const auto placement = loop_load_placement(function, hir_module, target, environment,
-                                                       loop, dominators, analysis, load.block,
-                                                       load.position, access)) {
+        if (const auto placement = loop_load_placement(
+                function, hir_module, target, options.floating_environment,
+                loop, dominators, analysis, load.block, load.position, access)) {
             result.emplace(load.value.value, *placement);
         }
     }
