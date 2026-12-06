@@ -1790,17 +1790,18 @@ bool FunctionPlanner::nonfaulting_load(const machine::Instruction& load) const {
 // member access also names its containing record under the effective-type
 // rules. Use that extent only with a matching base, index and record
 // placement, and get alignment from the machine load that actually ran.
-bool FunctionPlanner::previous_element_load(const machine::Function& function,
-                                             const machine::Block& source,
-                                             const machine::Instruction& load) const {
-    if (!load.memory || !displacement_access(load, subtarget_)) return false;
+// Return the displacement between the two reads for the slot price.
+std::optional<std::uint64_t> FunctionPlanner::previous_element_load(
+    const machine::Function& function, const machine::Block& source,
+    const machine::Instruction& load) const {
+    if (!load.memory || !displacement_access(load, subtarget_)) return std::nullopt;
     const auto base = load.uses.front();
     const auto assigned = assigned_gpr(function, base);
-    if (!assigned || *assigned == "at") return false;
+    if (!assigned || *assigned == "at") return std::nullopt;
     const auto read_base = physical_registers(function, base);
-    if (read_base.none()) return false;
+    if (read_base.none()) return std::nullopt;
     const auto& wanted = *load.memory;
-    if (!wanted.size || wanted.size * 8 != load.defs.front().mode.bits) return false;
+    if (!wanted.size || wanted.size * 8 != load.defs.front().mode.bits) return std::nullopt;
     const auto displacement = [](const machine::Instruction& op) {
         if (op.operands.size() == 2) {
             if (const auto* imm = std::get_if<machine::ImmediateOperand>(&op.operands.back()))
@@ -1845,10 +1846,13 @@ bool FunctionPlanner::previous_element_load(const machine::Function& function,
         const auto& slot = at->instructions.back().delay_slot;
         if (slot && slot->opcode != Opcode::Nop) break;
         for (auto next = at->instructions.rbegin() + 1; next != at->instructions.rend(); ++next) {
-            if (barrier(*next)) return false;
-            if (covers(*next)) return true;
+            if (barrier(*next)) return std::nullopt;
+            if (covers(*next)) {
+                const auto delta = static_cast<__int128>(displacement(load)) - displacement(*next);
+                return static_cast<std::uint64_t>(delta < 0 ? -delta : delta);
+            }
             if (!no_output_prefix(function, *next) &&
-                !single_delay_slot_instruction(function, *next)) return false;
+                !single_delay_slot_instruction(function, *next)) return std::nullopt;
         }
         if (at->predecessors.size() != 1 || at->id == function.entry ||
             labeled_block(function, at->id)) break;
@@ -1857,7 +1861,7 @@ bool FunctionPlanner::previous_element_load(const machine::Function& function,
         at = find_block(function, before);
         if (!at) break;
     }
-    return false;
+    return std::nullopt;
 }
 
 
@@ -1880,14 +1884,23 @@ bool FunctionPlanner::speculative_delay_instruction(
         if (!source || !donor || options_.optimize_for != OptimizationGoal::Speed) return false;
         const bool indexed = candidate.memory && candidate.memory->indexed_faultless &&
             candidate.memory->size == (candidate.defs.front().mode.bits + 7U) / 8U;
-        if (!indexed && !previous_element_load(function, *source, candidate)) return false;
+        const auto previous = indexed ? std::nullopt : previous_element_load(function, *source, candidate);
+        if (!indexed && !previous) return false;
         if (!source->sampled_executions().value_or(0)) return true;
         // The donor path saves an issue cycle. The bypass path instead
         // issues an extra memory request: budget its issue and load gap
         // before the usual edge interlock checks price the fill.
         const auto probability = edge_probability(plan_.profile_edges, *source, *donor);
         const auto traffic = 1 + load_gap(subtarget_, candidate, &function);
-        return probability > (1 - probability) * traffic;
+        if (probability <= (1 - probability) * traffic) return false;
+        // A witness in a definitely different line does not cover the
+        // new request's cache cost on a path that did not read it.
+        if (!previous || probability == 1) return true;
+        const auto caches = subtarget_.caches();
+        const auto data = std::ranges::find_if(caches, [](const auto& cache) {
+            return cache.kind == CacheKind::Data || cache.kind == CacheKind::Unified;
+        });
+        return data == caches.end() || !data->line || *previous < data->line;
     }
     if (candidate.kind == machine::InstructionKind::Copy) return true;
     switch (decode_opcode(candidate.opcode)) {

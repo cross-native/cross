@@ -2236,6 +2236,7 @@ if(BUILD_TESTING)
                     COMMAND "${CMAKE_COMMAND}" -DCC=$<TARGET_FILE:cross_cc>
                         -DSOURCE=${slot_proof_source} -DCPU=${cpu} -DTARGET=${target}
                         -DBRANCH_FLAG=${branch_flag} -DMODE=${mode}
+                        -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/${name}-codegen
                         -P "${CMAKE_SOURCE_DIR}/test/target/mips/slot_address_proofs.cmake")
                 set_tests_properties(${name}_codegen PROPERTIES
                     LABELS "check.codegen;arch.mips;backend.native;feature.delay_slots;feature.memory;profile.o32;isa.${cpu};endian.${order};opt.O2")

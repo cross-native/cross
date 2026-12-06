@@ -1199,9 +1199,9 @@ private:
                              machine::BlockId successor) const;
     void compute_physical_liveness(const machine::Function& function);
     bool nonfaulting_load(const machine::Instruction& load) const;
-    bool previous_element_load(const machine::Function& function,
-                               const machine::Block& source,
-                               const machine::Instruction& load) const;
+    std::optional<std::uint64_t> previous_element_load(const machine::Function& function,
+                                                       const machine::Block& source,
+                                                       const machine::Instruction& load) const;
     bool speculative_delay_instruction(
         const machine::Function& function,
         const machine::Instruction& candidate,

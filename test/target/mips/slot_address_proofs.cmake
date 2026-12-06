@@ -57,4 +57,38 @@ if(MODE STREQUAL "ordinary" AND NOT CPU STREQUAL "r3000")
     if(NOT cold MATCHES "\tlw\t[^\n]*,4\\(" OR cold MATCHES "${ordinary}[^\n]*,4\\(")
         message(FATAL_ERROR "the rare field read should keep its place\n${cold}")
     endif()
+
+    if(CPU STREQUAL "vr4300")
+        # A likely read can still miss on the bypass if the only
+        # earlier witness is in a different data cache line.
+        file(WRITE "${OUTPUT}.far.x" [=[
+struct FarPair { u32 first; u32 pad[16]; u32 last; };
+global u32 far_read(in const struct FarPair *p, in u32 other) {
+    u32 tag = p->first;
+    if (tag == 0) return other;
+    return tag + p->last;
+}
+]=])
+        file(WRITE "${OUTPUT}.far.prof" [=[
+far_read:10000:1000
+ 0: 1000
+ 1: 1000
+ 2: 5
+ 3: 995
+]=])
+        execute_process(COMMAND "${CC}" ${flags} -S "${OUTPUT}.far.x" -o -
+            OUTPUT_VARIABLE assembly COMMAND_ERROR_IS_FATAL ANY)
+        body(far_read far)
+        if(NOT far MATCHES "${ordinary}[^\n]*,68\\(")
+            message(FATAL_ERROR "the earlier read should prove the distant field safe\n${far}")
+        endif()
+        execute_process(COMMAND "${CC}" ${flags} -fno-reorder-blocks-and-partition
+            "-fprofile-sample-use=${OUTPUT}.far.prof" -S "${OUTPUT}.far.x" -o -
+            OUTPUT_VARIABLE assembly COMMAND_ERROR_IS_FATAL ANY)
+        body(far_read far_profiled)
+        if(NOT far_profiled MATCHES "\tlw\t[^\n]*,68\\(" OR
+           far_profiled MATCHES "${ordinary}[^\n]*,68\\(")
+            message(FATAL_ERROR "a sampled bypass should not fetch the distant field\n${far_profiled}")
+        endif()
+    endif()
 endif()
