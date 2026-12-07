@@ -168,7 +168,7 @@ void seed_private_call_ranges(ManagedModule& module, const hir::Module& hir_modu
 
 enum class RangeOperations { Scalar, WideDivisions, ConstantDivisions };
 bool simplify_relational_ranges(ManagedFunction& function, const hir::Module& module,
-                                const DominatorTree& dom, const Subtarget& subtarget,
+                                FunctionAnalysisManager& analyses, const Subtarget& subtarget,
                                 const CompilerOptions& options, RangeOperations operations = RangeOperations::Scalar);
 
 // Inclusive unsigned bounds under the branch conditions on entry to a block.

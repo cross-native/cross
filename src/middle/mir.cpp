@@ -37463,14 +37463,9 @@ void optimize_after_inlining(ManagedModule& module, hir::Module& hir_context,
     // Integers wider than the target selects become pairs of halves at
     // every level, before the passes that optimize the halves.
     for (auto& function : module.functions) {
-        if (options.tree_ccp && subtarget.selected_integer_bits() < 64 &&
-            std::ranges::any_of(function.values, [&](const ManagedValue& v) {
-                return v.kind == ValueKind::Binary && v.binary >= BinaryOperation::SignedDivide &&
-                    v.binary <= BinaryOperation::UnsignedRemainder &&
-                    type_bits(hir_context, v.type) == 64;
-            })) {
-            const DominatorTree dom(function);
-            (void)simplify_relational_ranges(function, hir_context, dom, subtarget, options,
+        if (options.tree_ccp && subtarget.selected_integer_bits() < 64) {
+            FunctionAnalysisManager analyses(function);
+            (void)simplify_relational_ranges(function, hir_context, analyses, subtarget, options,
                                              RangeOperations::WideDivisions);
         }
         // Preserve reciprocal multiplication before word expansion hides
@@ -37731,7 +37726,7 @@ void optimize_after_inlining(ManagedModule& module, hir::Module& hir_context,
     if (options.tree_ccp) {
         pipeline.add(PassId::IntegerSimplification,
             [&](ManagedFunction& function, FunctionAnalysisManager& analyses) {
-                if (!simplify_relational_ranges(function, hir_module, analyses.dominators(),
+                if (!simplify_relational_ranges(function, hir_module, analyses,
                                                 subtarget, options)) return PassResult::unchanged();
                 if (!fold_constant_branches(function)) return PassResult::changed_values();
                 if (options.tree_copy_prop) propagate_trivial_copies(function);
@@ -38057,7 +38052,7 @@ void optimize_after_inlining(ManagedModule& module, hir::Module& hir_context,
                 // Unrolled digits and other constant divisors can acquire a
                 // small dividend only after the loop has been expanded.
                 const bool ranged = options.tree_ccp && simplify_relational_ranges(
-                    function, hir_module, analyses.dominators(), subtarget, options,
+                    function, hir_module, analyses, subtarget, options,
                     RangeOperations::ConstantDivisions);
                 const bool floating =
                     reduce_floating_divisions(function, hir_module);

@@ -331,6 +331,11 @@ std::optional<bool> compare(BinaryOperation operation, const Bounds& left,
     }
 }
 
+bool add_or_subtract(const ManagedValue& value) {
+    return value.kind == ValueKind::Binary &&
+           (value.binary == BinaryOperation::Add || value.binary == BinaryOperation::Subtract);
+}
+
 unsigned range_integer_bits(const hir::Module& module, hir::TypeId id) {
     const auto& type = module.type(id);
     if (type.kind != hir::Type::Kind::Builtin) return 0;
@@ -394,6 +399,21 @@ public:
           returns_(returns), incoming_edges_(incoming_edges) {}
 
     std::optional<Bounds> bounds(ValueId id) { return evaluate(id, 0); }
+
+    // Independent paths through the same function share storage for the
+    // names they revisit. Drop all assumptions and cached answers, including
+    // the PHI backedge context, before seeding the next path.
+    void reset_path() {
+        known_.clear();
+        chosen_.clear();
+        relations_.clear();
+        offset_facts_.clear();
+        arithmetic_guard_.reset();
+        short_circuit_budget_ = 0;
+        plain_.reset();
+        infeasible_ = false;
+        invalidate_bounds();
+    }
 
     // Recover operands of modular guards for relational arithmetic and array
     // checks. Feeding the extra intervals to ordinary scalar threading can
@@ -485,6 +505,7 @@ public:
         // Retain the nearest sixteen even in a block full of assumptions.
         if (relations_.size() == 16) relations_.erase(relations_.begin());
         relations_.push_back({left, op, right});
+        arithmetic_guard_.reset();
     }
 
     void assume_marker(const ManagedValue& fact) {
@@ -625,20 +646,20 @@ public:
 
     // CONDITION is TRUTH from here on.
     void assume(ValueId condition, bool truth) {
-        memo_.clear();
+        invalidate_bounds();
         short_circuit_budget_ = 8;
         assume_at(condition, truth, 0);
     }
 
     // ID holds a value within NARROWED from here on.
     void bound(ValueId id, const Bounds& narrowed) {
-        memo_.clear();
+        invalidate_bounds();
         restrict(id, narrowed, 0);
     }
 
     // The path enters PHI's block from the predecessor that passes INCOMING.
     void choose(ValueId phi, ValueId incoming) {
-        memo_.clear();
+        invalidate_bounds();
         chosen_[phi.value] = incoming;
     }
 
@@ -680,6 +701,12 @@ private:
                                                  : full_bounds(bits);
     }
 
+    // A path can refine several guards in sequence. Invalidate earlier
+    // answers while retaining the storage for the SSA names it revisits.
+    void invalidate_bounds() {
+        if (++generation_ == 0) memo_.clear();
+    }
+
     std::optional<Bounds> evaluate(ValueId id, unsigned depth) {
         if (const auto found = chosen_.find(id.value); found != chosen_.end()) {
             if (depth >= depth_limit) return std::nullopt;
@@ -697,8 +724,9 @@ private:
         const auto& value = function_.values[id.value];
         const auto bits = integer_bits(value.type);
         if (bits == 0) return std::nullopt;
-        if (const auto found = memo_.find(id.value); found != memo_.end()) {
-            return found->second;
+        if (const auto found = memo_.find(id.value);
+            found != memo_.end() && found->second.generation == generation_) {
+            return found->second.bounds;
         }
         auto result = depth < depth_limit ? compute(id, bits, depth)
                                           : type_bounds(value.type, bits);
@@ -713,7 +741,7 @@ private:
                 result = known->second;
             }
         }
-        memo_[id.value] = result;
+        memo_.insert_or_assign(id.value, Memo{generation_, result});
         return result;
     }
 
@@ -1002,9 +1030,7 @@ private:
     }
 
     bool arithmetic(ValueId id) const {
-        const auto& v = function_.values[id.value];
-        return v.kind == ValueKind::Binary &&
-               (v.binary == BinaryOperation::Add || v.binary == BinaryOperation::Subtract);
+        return add_or_subtract(function_.values[id.value]);
     }
 
     bool no_wrap(const ManagedValue& v, bool sign) {
@@ -1040,10 +1066,16 @@ private:
     // both the number of names (two per dominating test plus operands)
     // and transitive rounds: threading asks again on each candidate path.
     std::optional<std::int64_t> offset_bound(ValueId left, ValueId right, bool sign) {
-        if (offset_facts_.empty() && !arithmetic(left) && !arithmetic(right) &&
-            std::ranges::none_of(relations_, [&](const Relation& f) {
-                return arithmetic(f.left) || arithmetic(f.right);
-            })) return std::nullopt;
+        if (offset_facts_.empty() && !arithmetic(left) && !arithmetic(right)) {
+            // Equality tests query both directions and signs. All use the
+            // same retained guards until another comparison is assumed.
+            if (!arithmetic_guard_.has_value()) {
+                arithmetic_guard_ = std::ranges::any_of(relations_, [&](const Relation& fact) {
+                    return arithmetic(fact.left) || arithmetic(fact.right);
+                });
+            }
+            if (!*arithmetic_guard_) return std::nullopt;
+        }
         const auto bits = integer_bits(function_.values[left.value].type);
         if (!bits || bits != integer_bits(function_.values[right.value].type)) return std::nullopt;
         constexpr unsigned limit = 24;
@@ -1251,7 +1283,7 @@ private:
                 return;
             }
             known_[id.value] = *met;
-            memo_.clear();
+            invalidate_bounds();
             if (depth < 4) restrict(found->second, *met, depth + 1);
             return;
         }
@@ -1265,7 +1297,7 @@ private:
         const auto& value = function_.values[id.value];
         if (value.kind == ValueKind::ConstantInteger) return;
         known_[id.value] = *met;
-        memo_.clear();
+        invalidate_bounds();
         if (depth >= 4 || value.operands.empty()) return;
         const auto source = value.operands[0];
         const auto source_bits =
@@ -1552,11 +1584,14 @@ private:
     std::unordered_map<std::uint32_t, Bounds> known_;
     std::unordered_map<std::uint32_t, ValueId> chosen_;
     std::vector<Relation> relations_;
+    std::optional<bool> arithmetic_guard_;
     struct OffsetFact { ValueId left; BinaryOperation op; ValueId base; std::uint64_t offset; };
     std::vector<OffsetFact> offset_facts_;
     // One shared bound across both recursive arms of a boolean expression.
     unsigned short_circuit_budget_{};
-    std::unordered_map<std::uint32_t, Bounds> memo_;
+    struct Memo { std::uint64_t generation; Bounds bounds; };
+    std::uint64_t generation_{};
+    std::unordered_map<std::uint32_t, Memo> memo_;
     std::unordered_set<std::uint32_t> active_;
     bool infeasible_{};
     std::unique_ptr<RangeContext> plain_;
@@ -1588,15 +1623,16 @@ void assume_dominating_edges(RangeContext& context,
                              const ManagedFunction& function,
                              const DominatorTree& dominators, BlockId block,
                              DominatingEdgeIndex* edges) {
-    std::vector<std::pair<ValueId, bool>> facts;
+    std::array<std::pair<ValueId, bool>, 8> facts;
+    std::size_t count = 0;
     std::vector<BlockId> skipped;
     std::optional<BlockId> at = block;
-    while (at && facts.size() < 8) {
+    while (at && count < facts.size()) {
         const auto& predecessors = function.blocks[at->value].predecessors;
         const auto fact = predecessors.size() == 1
             ? edge_fact(function, predecessors.front(), *at) : std::nullopt;
         if (fact) {
-            facts.push_back(*fact);
+            facts[count++] = *fact;
             for (const auto id : skipped) (*edges)[id.value] = at;
             skipped.clear();
         } else if (edges) {
@@ -1609,8 +1645,9 @@ void assume_dominating_edges(RangeContext& context,
         at = dominators.immediate_dominator(*at);
     }
     for (const auto id : skipped) (*edges)[id.value] = std::nullopt;
-    for (auto fact = facts.rbegin(); fact != facts.rend(); ++fact) {
-        context.assume(fact->first, fact->second);
+    while (count) {
+        const auto& [condition, truth] = facts[--count];
+        context.assume(condition, truth);
     }
 }
 
@@ -2278,6 +2315,27 @@ struct ThreadPath {
 };
 
 class JumpThreader {
+    // This index and its storage describe one CFG. Seeding a path discards
+    // the last path's predicates. A successful thread constructs a new CFG
+    // and starts the next iteration with a new index.
+    class EntryRanges {
+    public:
+        EntryRanges(const ManagedFunction& function, const hir::Module& module,
+                    const DominatorTree& dominators)
+            : function_(function), dominators_(dominators), context_(function, module, dominators) {}
+
+        RangeContext& at(BlockId block) {
+            context_.reset_path();
+            assume_dominating_edges(context_, function_, dominators_, block, &edges_);
+            return context_;
+        }
+    private:
+        const ManagedFunction& function_;
+        const DominatorTree& dominators_;
+        RangeContext context_;
+        DominatingEdgeIndex edges_;
+    };
+
 public:
     JumpThreader(ManagedFunction& function, const hir::Module& module,
                  unsigned limit)
@@ -2296,14 +2354,15 @@ public:
         // keeps a function from growing without end.
         for (unsigned threads = 0; threads <= 32; ++threads) {
             const DominatorTree dominators(function_);
-            if (fold_decided_branches(dominators)) changed = true;
+            EntryRanges ranges(function_, module_, dominators);
+            if (fold_decided_branches(dominators, ranges)) changed = true;
             if (threads == 32 || !reducible_control_flow(function_, dominators)) break;
             const LoopForest loops(function_, dominators);
             const UseLists uses(function_);
             costs.frequency.clear();
-            const auto path = find(dominators, loops, uses, costs);
+            const auto path = find(dominators, loops, uses, costs, ranges);
             if (!path) {
-                changed |= specialize_returns(dominators, uses, costs);
+                changed |= specialize_returns(dominators, uses, costs, ranges);
                 break;
             }
             apply(*path, Copy::Path, kept_values(*path, uses).values);
@@ -2494,7 +2553,7 @@ private:
 
     // Replaces a condition that the facts of the edges dominating its
     // branch decide with a constant, which branch folding then removes.
-    bool fold_decided_branches(const DominatorTree& dominators) {
+    bool fold_decided_branches(const DominatorTree& dominators, EntryRanges& ranges) {
         bool changed = false;
         const auto bool_type = module_.builtin(BuiltinType::Bool);
         if (!bool_type) return false;
@@ -2509,9 +2568,7 @@ private:
                     ValueKind::ConstantInteger) {
                 continue;
             }
-            RangeContext context(function_, module_, dominators);
-            assume_dominating_edges(context, function_, dominators, block);
-            const auto truth = context.decide(*terminator.value);
+            const auto truth = ranges.at(block).decide(*terminator.value);
             if (!truth) continue;
             bind_truth(block, *terminator.value, *truth,
                        terminator.successors[*truth ? 0 : 1], true);
@@ -2532,7 +2589,10 @@ private:
     // instruction, or other value with an identity of its own, and no
     // effect from another block.
     bool duplicable(const ManagedBlock& block) const {
-        std::unordered_set<std::uint32_t> effects{block.effect.value};
+        std::unordered_set<std::uint32_t> effects;
+        const auto has_effect = [&](EffectId id) {
+            return id == block.effect || effects.contains(id.value);
+        };
         for (const auto id : block.values) {
             const auto& value = function_.values[id.value];
             if (value.is_volatile_access || value.patch_sink ||
@@ -2573,12 +2633,12 @@ private:
                 return false;
             default: return false;
             }
-            if (value.effect_input && !effects.contains(value.effect_input->value)) {
+            if (value.effect_input && !has_effect(*value.effect_input)) {
                 return false;
             }
             if (value.effect_output) effects.insert(value.effect_output->value);
         }
-        return effects.contains(block.terminator.effect.value);
+        return has_effect(block.terminator.effect);
     }
 
     // Whether BLOCK heads a natural loop that contains MEMBER.
@@ -2798,7 +2858,8 @@ private:
     // A return has no branch to bypass. If every incoming path knows the
     // returned comparison, merge the constants instead of carrying the
     // predicate out of the loop. Effects in the return block remain shared.
-    bool specialize_returns(const DominatorTree& dom, const UseLists& uses, Costs& costs) {
+    bool specialize_returns(const DominatorTree& dom, const UseLists& uses, Costs& costs,
+                            EntryRanges& ranges) {
         if (!limit_) return false;
         bool changed = false;
         for (auto& block : function_.blocks) {
@@ -2817,8 +2878,7 @@ private:
             if (!owner || *owner == block.id || !dom.dominates(*owner, block.id)) continue;
             std::vector<std::pair<BlockId, bool>> outcomes;
             for (const auto from : block.predecessors) {
-                RangeContext context(function_, module_, dom);
-                assume_dominating_edges(context, function_, dom, from);
+                auto& context = ranges.at(from);
                 if (const auto fact = edge_fact(function_, from, block.id))
                     context.assume(fact->first, fact->second);
                 const auto truth = context.decide(tested);
@@ -2890,24 +2950,22 @@ private:
     std::optional<ThreadPath> explore(BlockId source, std::size_t successor,
                                       const DominatorTree& dominators,
                                       const LoopForest& loops,
-                                      const UseLists& uses, Costs& costs) const {
-        RangeContext context(function_, module_, dominators);
-        assume_dominating_edges(context, function_, dominators, source);
-        const auto first = function_.blocks[source.value]
-                               .terminator.successors[successor];
-        if (const auto fact = edge_fact(function_, source, first)) {
-            context.assume(fact->first, fact->second);
-        }
-        if (context.infeasible()) return std::nullopt;
+                                      const UseLists& uses, Costs& costs,
+                                      EntryRanges& ranges) const {
+        const auto first = function_.blocks[source.value].terminator.successors[successor];
+        RangeContext* context = nullptr;
+        std::vector<std::pair<ValueId, ValueId>> choices;
         std::optional<ThreadPath> best;
         ThreadPath path{source, successor, {}, first};
-        std::unordered_set<std::uint32_t> visited;
+        const auto visited = [&](BlockId id) {
+            return std::ranges::find(path.blocks, id) != path.blocks.end();
+        };
         auto previous = source;
         auto current = first;
         for (unsigned steps = 0; steps < 8; ++steps) {
             const auto& block = function_.blocks[current.value];
             if (current == function_.entry || current == source ||
-                !visited.insert(current.value).second || labeled(current) ||
+                visited(current) || labeled(current) ||
                 dominators.dominates(current, previous) || !duplicable(block)) {
                 break;
             }
@@ -2924,7 +2982,8 @@ private:
                     entered = false;
                     break;
                 }
-                context.choose(id, incoming->value);
+                if (context) context->choose(id, incoming->value);
+                else choices.emplace_back(id, incoming->value);
             }
             if (!entered) break;
             path.blocks.push_back(current);
@@ -2937,8 +2996,17 @@ private:
             } else if (terminator.kind == TerminatorKind::ConditionalBranch &&
                        terminator.value && terminator.successors.size() == 2 &&
                        terminator.successors[0] != terminator.successors[1]) {
-                const auto truth = context.decide(*terminator.value);
-                if (!truth || context.infeasible()) break;
+                // Paths ending in a return, a backedge or an uncopyable
+                // block cannot bypass a test. Seed the range context only
+                // once a conditional survives the path checks.
+                if (!context) {
+                    context = &ranges.at(source);
+                    if (const auto fact = edge_fact(function_, source, first))
+                        context->assume(fact->first, fact->second);
+                    for (const auto& [phi, input] : choices) context->choose(phi, input);
+                }
+                const auto truth = context->decide(*terminator.value);
+                if (!truth || context->infeasible()) break;
                 next = terminator.successors[*truth ? 0U : 1U];
                 decided = true;
             } else {
@@ -2949,7 +3017,7 @@ private:
             if (header(loops, current) && loop_contains(loops, current, *next)) {
                 break;
             }
-            if (decided && *next != source && !visited.contains(next->value) &&
+            if (decided && *next != source && !visited(*next) &&
                 !header(loops, *next) && !enters_loop(loops, source, *next)) {
                 path.target = *next;
                 const bool exit = loops.innermost_loop(source) != loops.innermost_loop(*next);
@@ -2963,7 +3031,7 @@ private:
 
     std::optional<ThreadPath> find(const DominatorTree& dominators,
                                    const LoopForest& loops,
-                                   const UseLists& uses, Costs& costs) const {
+                                   const UseLists& uses, Costs& costs, EntryRanges& ranges) const {
         for (std::size_t index = 0; index < function_.blocks.size(); ++index) {
             const BlockId source{static_cast<std::uint32_t>(index)};
             const auto& terminator = function_.blocks[index].terminator;
@@ -2982,7 +3050,7 @@ private:
                     continue;
                 }
                 if (auto path =
-                        explore(source, successor, dominators, loops, uses, costs)) {
+                        explore(source, successor, dominators, loops, uses, costs, ranges)) {
                     return path;
                 }
             }
@@ -3548,24 +3616,65 @@ bool profitable_small_quotient(const Subtarget& target, const CompilerOptions& o
 }
 
 bool simplify_relational_ranges(ManagedFunction& function, const hir::Module& module,
-                                const DominatorTree& dom, const Subtarget& subtarget,
+                                FunctionAnalysisManager& analyses, const Subtarget& subtarget,
                                 const CompilerOptions& options, RangeOperations operations) {
     using B = BinaryOperation;
-    const auto constant_divide = [&](const ManagedValue& v) {
+    const auto division = [](const ManagedValue& v) {
         return v.kind == ValueKind::Binary && v.binary >= B::SignedDivide &&
-            v.binary <= B::UnsignedRemainder && v.operands.size() == 2 &&
-            function.values[v.operands[1].value].kind == ValueKind::ConstantInteger;
+               v.binary <= B::UnsignedRemainder && v.operands.size() == 2;
     };
-    if (operations == RangeOperations::ConstantDivisions &&
-        std::ranges::none_of(function.values, constant_divide)) return false;
+    const auto selected_division = [&](const ManagedValue& v) {
+        if (operations == RangeOperations::WideDivisions) return range_integer_bits(module, v.type) == 64;
+        return operations != RangeOperations::ConstantDivisions ||
+               function.values[v.operands[1].value].kind == ValueKind::ConstantInteger;
+    };
+    if (operations != RangeOperations::Scalar &&
+        std::ranges::none_of(function.values, [&](const ManagedValue& v) {
+            return division(v) && selected_division(v);
+        })) return false;
+    const auto arithmetic = [&](ValueId id) {
+        return add_or_subtract(function.values[id.value]);
+    };
+    struct Query { ValueId id; std::uint32_t markers; unsigned bits; };
+    struct BlockQueries { BlockId block; std::size_t first, last; };
+    std::vector<BlockQueries> blocks;
+    std::vector<Query> queries;
     std::unordered_map<std::uint32_t, std::vector<ValueId>> assumptions;
+    bool arithmetic_test = false;
+    bool division_or_phi = false;
     for (const auto& block : function.blocks) {
+        const auto first = queries.size();
+        std::uint32_t markers = 0;
         for (const auto id : block.values) {
             const auto& v = function.values[id.value];
             if (v.kind == ValueKind::Intrinsic && v.intrinsic == IntrinsicOperation::Assume &&
-                !v.operands.empty()) assumptions[block.id.value].push_back(id);
+                !v.operands.empty()) {
+                assumptions[block.id.value].push_back(id);
+                ++markers;
+                continue;
+            }
+            if (v.kind != ValueKind::Binary || v.operands.size() != 2) continue;
+            const bool div = division(v);
+            if (div) {
+                if (!selected_division(v)) continue;
+            } else if (operations != RangeOperations::Scalar || !comparison(v.binary)) {
+                continue;
+            }
+            const auto l = v.operands[0], r = v.operands[1];
+            const auto bits = range_integer_bits(module, function.values[l.value].type);
+            if (!bits || bits != range_integer_bits(module, function.values[r.value].type)) continue;
+            division_or_phi |= div || function.values[l.value].kind == ValueKind::Phi ||
+                               function.values[r.value].kind == ValueKind::Phi;
+            arithmetic_test |= !div && (arithmetic(l) || arithmetic(r));
+            queries.push_back({id, markers, bits});
         }
+        if (first != queries.size()) blocks.push_back({block.id, first, queries.size()});
     }
+    // Plain orders already go through branch threading. An offset proof
+    // needs arithmetic in the query or a guard, an assumption, or an
+    // induction fact. Avoid constructing CFG analyses for other functions.
+    if (blocks.empty() || (!arithmetic_test && !division_or_phi && assumptions.empty())) return false;
+    const auto& dom = analyses.dominators();
     // Index the nearest strict dominator with an assumption once. Facts in
     // the query block itself are consumed in instruction order.
     std::vector<std::optional<BlockId>> enclosing;
@@ -3586,15 +3695,18 @@ bool simplify_relational_ranges(ManagedFunction& function, const hir::Module& mo
     std::vector<Rewrite> divisions;
     std::vector<std::pair<ValueId, bool>> tests;
     DominatingEdgeIndex edges;
-    std::optional<LoopForest> loops;
-    for (const auto& block : function.blocks) {
-        if (!dom.reachable(block.id)) continue;
-        std::optional<RangeContext> context;
+    RangeContext context(function, module, dom);
+    context.use_modular_preimages();
+    for (const auto& [bid, first, last] : blocks) {
+        if (!dom.reachable(bid)) continue;
+        const auto& block = function.blocks[bid.value];
+        bool seeded = false;
         bool local_fact = false;
-        const auto where = [&]() -> RangeContext& {
-            if (!context) {
-                context.emplace(function, module, dom);
-                context->use_modular_preimages();
+        std::uint32_t applied = 0;
+        const auto assume_entry = [&](std::uint32_t seen) {
+            if (!seeded) {
+                context.reset_path();
+                seeded = true;
                 std::vector<ValueId> facts;
                 auto outer = enclosing.empty() ? std::nullopt : enclosing[block.id.value];
                 while (outer && facts.size() < 16) {
@@ -3604,61 +3716,53 @@ bool simplify_relational_ranges(ManagedFunction& function, const hir::Module& mo
                     outer = enclosing[outer->value];
                 }
                 for (auto it = facts.rbegin(); it != facts.rend(); ++it)
-                    context->assume_marker(function.values[it->value]);
+                    context.assume_marker(function.values[it->value]);
                 local_fact = !facts.empty();
-                assume_dominating_edges(*context, function, dom, block.id, &edges);
+                assume_dominating_edges(context, function, dom, block.id, &edges);
             }
-            return *context;
+            // A marker applies in program order. Building the facts when a
+            // consumer first needs them also skips trailing assumptions.
+            if (applied < seen) {
+                const auto& markers = assumptions.at(bid.value);
+                while (applied < seen) {
+                    context.assume_marker(function.values[markers[applied].value]);
+                    ++applied;
+                }
+                local_fact = true;
+            }
         };
         bool checked_loop = false;
-        for (const auto id : block.values) {
+        for (const auto& [id, markers, bits] : std::span(queries).subspan(first, last - first)) {
             const auto& v = function.values[id.value];
-            if (v.kind == ValueKind::Intrinsic && v.intrinsic == IntrinsicOperation::Assume &&
-                !v.operands.empty()) {
-                where().assume_marker(v);
-                local_fact = true;
-                continue;
-            }
-            if (v.kind != ValueKind::Binary || v.operands.size() != 2) continue;
-            const bool div = v.binary >= B::SignedDivide && v.binary <= B::UnsignedRemainder;
-            if (!div && !comparison(v.binary)) continue;
+            const bool div = division(v);
             const auto l = v.operands[0], r = v.operands[1];
-            const auto bits = range_integer_bits(module, function.values[l.value].type);
-            if (!bits || bits != range_integer_bits(module, function.values[r.value].type)) continue;
-            if (operations == RangeOperations::WideDivisions && (!div || bits < 64)) continue;
-            if (operations == RangeOperations::ConstantDivisions && !constant_divide(v)) continue;
             if (!div && assumptions.empty()) {
-                const auto arithmetic = [&](ValueId x) {
-                    const auto& operand = function.values[x.value];
-                    return operand.kind == ValueKind::Binary &&
-                        (operand.binary == B::Add || operand.binary == B::Subtract);
-                };
                 const auto lk = function.values[l.value].kind, rk = function.values[r.value].kind;
                 if (!arithmetic(l) && !arithmetic(r) && lk != ValueKind::Phi && rk != ValueKind::Phi &&
-                    (block.predecessors.empty() || lk == ValueKind::ConstantInteger ||
-                     rk == ValueKind::ConstantInteger)) continue;
+                    ((!arithmetic_test && !local_fact) || block.predecessors.empty() ||
+                     lk == ValueKind::ConstantInteger || rk == ValueKind::ConstantInteger)) continue;
             }
-            auto& ctx = where();
+            assume_entry(markers);
             if (!checked_loop && function.blocks.size() > 1 &&
                 (div || function.values[l.value].kind == ValueKind::Phi ||
                  function.values[r.value].kind == ValueKind::Phi)) {
                 checked_loop = true;
-                if (!loops) loops.emplace(function, dom);
-                for (auto nest = loops->innermost_loop(block.id); nest;) {
-                    const auto& natural = loops->loops()[*nest];
+                const auto& loops = analyses.loops();
+                for (auto nest = loops.innermost_loop(block.id); nest;) {
+                    const auto& natural = loops.loops()[*nest];
                     nest = natural.parent;
-                    local_fact |= assume_induction_order(ctx, function, module, dom, natural, block.id, edges);
+                    local_fact |= assume_induction_order(context, function, module, dom, natural, block.id, edges);
                 }
             }
             if (!div) {
-                const auto answer = local_fact ? ctx.decide(id) : ctx.offset_comparison(id);
-                if (answer && !ctx.infeasible()) tests.emplace_back(id, *answer);
+                const auto answer = local_fact ? context.decide(id) : context.offset_comparison(id);
+                if (answer && !context.infeasible()) tests.emplace_back(id, *answer);
                 continue;
             }
             const bool sign = v.binary == B::SignedDivide || v.binary == B::SignedRemainder;
             const bool quotient = v.binary == B::SignedDivide || v.binary == B::UnsignedDivide;
-            const auto maximum = ctx.small_quotient(l, r, sign);
-            if (!maximum || ctx.infeasible()) continue;
+            const auto maximum = context.small_quotient(l, r, sign);
+            if (!maximum || context.infeasible()) continue;
             const auto& divisor = function.values[r.value];
             if (*maximum && divisor.kind == ValueKind::ConstantInteger &&
                 std::has_single_bit(divisor.integer)) continue;
