@@ -211,7 +211,7 @@ private:
                    mnemonic == "ldp" || mnemonic == "ldpsw") {
             if (auto unit = reg_at(end + 1)) actual.insert(*unit);
             if (mnemonic.starts_with("ldp")) if (auto unit = reg_at(text.find(',') + 1)) actual.insert(*unit);
-        } else if (mnemonic == "adds" || mnemonic == "subs") {
+        } else if (mnemonic == "adds" || mnemonic == "subs" || mnemonic == "adcs" || mnemonic == "sbcs") {
             if (auto unit = reg_at(end + 1)) actual.insert(*unit);
             actual.insert(flags);
         } else if (mnemonic == "cmp" || mnemonic == "cmn" || mnemonic == "tst" || mnemonic == "fcmp" ||
