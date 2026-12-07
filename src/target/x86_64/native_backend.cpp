@@ -16299,14 +16299,21 @@ private:
     void narrow_comparisons() {
         if (!options_.machine_combine) return;
         std::unordered_map<std::uint32_t, machine::Instruction*> definitions;
+        std::vector<unsigned> comparisons(current_.virtual_registers.size());
+        const bool speed = options_.optimize_for == OptimizationGoal::Speed;
         for (auto& block : current_.blocks) {
             for (auto& instruction : block.instructions) {
                 if (instruction.defs.size() == 1 &&
                     instruction.defs[0].kind == machine::RegisterKind::Virtual) {
                     definitions[instruction.defs.front().id] = &instruction;
                 }
+                if (speed && has_property(instruction.opcode, OpcodeProperty::Comparison)) {
+                    for (const auto use : instruction.uses)
+                        if (use.kind == machine::RegisterKind::Virtual) ++comparisons[use.id];
+                }
             }
         }
+        std::optional<std::vector<unsigned>> reads;
         const auto narrow_predicate = [](machine::TargetOpcodeId opcode, bool zero) {
             if (zero) {
                 switch (decode_opcode(opcode)) {
@@ -16318,6 +16325,44 @@ private:
                 }
             }
             return opcode;
+        };
+        const auto test_extended_load = [&](machine::Instruction& compare,
+                                            const machine::Instruction& extension,
+                                            machine::TargetOpcodeId predicate,
+                                            std::uint64_t threshold, std::uint64_t maximum) {
+            const auto wide = extension.defs.front();
+            const auto source = extension.uses.front();
+            if (!speed || (wide.mode.bits != 32 && wide.mode.bits != 64) ||
+                source.kind != machine::RegisterKind::Virtual ||
+                comparisons[wide.id] != 1 || extension.patch) return false;
+
+            const bool upper = predicate == Opcode::CmpUge || predicate == Opcode::CmpUgt;
+            const bool lower = predicate == Opcode::CmpUlt || predicate == Opcode::CmpUle;
+            const auto bound = threshold + (predicate == Opcode::CmpUgt || predicate == Opcode::CmpUle);
+            if ((!upper && !lower) || !std::has_single_bit(bound) || bound > maximum) return false;
+
+            const auto load = definitions.find(source.id);
+            if (load == definitions.end() || load->second->patch) return false;
+            const auto opcode = load->second->opcode;
+            if (opcode != Opcode::Load && opcode != Opcode::GlobalLoad &&
+                opcode != Opcode::PointerLoad && opcode != Opcode::IndexedLoad) return false;
+            if (!reads) reads = allocated_value_reads(current_);
+            if ((*reads)[source.id] != 1 || (*reads)[wide.id] <= 1) return false;
+
+            const auto issue = [&](std::string_view mnemonic) {
+                const auto id = find_instruction_cost(subtarget_.target(), mnemonic);
+                return id ? subtarget_.instruction_cost(*id).issue : 1U;
+            };
+            const bool byte = source.mode.bits == 8;
+            if (issue(byte ? "testb" : "testw") > issue(byte ? "cmpb" : "cmpw")) return false;
+
+            // Keep the load's only raw use in the extension so selection can fold it.
+            // TEST only reads the memory value's bits at or above the bound.
+            compare.opcode = upper ? Opcode::TestNeImm : Opcode::TestEqImm;
+            compare.uses = {wide};
+            compare.operands = {machine::RegisterOperand{wide},
+                machine::ImmediateOperand{maximum & ~(bound - 1), 0, wide.mode, false}};
+            return true;
         };
         // Equal extensions preserve equality and the corresponding order.
         for (auto& block : current_.blocks) {
@@ -16343,8 +16388,11 @@ private:
                     const auto bits = a.uses[0].mode.bits;
                     const auto maximum = (std::uint64_t{1} << (bits - !zero)) - 1;
                     if (constant && constant->high == 0 && constant->value <= maximum) {
-                        instruction.opcode = immediate_opcode(
-                            narrow_predicate(instruction.opcode, zero));
+                        const auto predicate = narrow_predicate(instruction.opcode, zero);
+                        if (zero && test_extended_load(instruction, a, predicate,
+                                                       constant->value, maximum))
+                            continue;
+                        instruction.opcode = immediate_opcode(predicate);
                         instruction.uses = a.uses;
                         instruction.operands = {machine::RegisterOperand{a.uses[0]},
                             machine::ImmediateOperand{constant->value, 0,
@@ -17740,6 +17788,30 @@ private:
         // iteration instead of once.
         const auto depths = native::loop_depths(current_);
         native::LiveSet speculated;
+        std::optional<EdgeCounts> probabilities;
+        const auto issue = [&](std::string_view mnemonic) {
+            const auto id = find_instruction_cost(subtarget_.target(), mnemonic);
+            return id ? subtarget_.instruction_cost(*id).issue : 1U;
+        };
+        const auto comparison_fits = [&](const machine::Instruction& compare,
+                                         machine::BlockId from, machine::BlockId to) {
+            const auto opcode = compare.opcode;
+            const bool test = has_property(opcode, OpcodeProperty::Test);
+            if ((!test && !has_property(opcode, OpcodeProperty::Comparison)) ||
+                has_property(opcode, OpcodeProperty::Floating) ||
+                has_property(opcode, OpcodeProperty::Vector) ||
+                compare.uses.empty()) return true;
+            if (!probabilities) probabilities = native::estimated_edge_probabilities(current_);
+            const auto chance = native::edge_probability(*probabilities, from.value, to.value);
+            const auto bits = compare.uses.front().mode.bits;
+            const auto compare_issue = test
+                ? issue(bits == 8 ? "testb" : bits == 16 ? "testw" : bits == 32 ? "testl" : "testq")
+                : issue(bits == 8 ? "cmpb" : bits == 16 ? "cmpw" : bits == 32 ? "cmpl" : "cmpq");
+            // The preceding branch offers one issue slot of overlap.
+            // A materialized predicate also pays for SETcc on the bypass.
+            return (branch_certain - chance) * (compare_issue + issue("setne")) <
+                chance * issue("jne");
+        };
         // Walk traces backward so a pure prefix pulled across a linear edge
         // can immediately become the candidate prefix for its predecessor.
         for (std::size_t tail = current_.layout.size(); tail-- > 1;) {
@@ -17785,6 +17857,7 @@ private:
                 if (scheduling_barrier(candidate) ||
                     (speculate &&
                      (!safely_speculatable_across_branch(candidate) ||
+                      !comparison_fits(candidate, predecessor.id, successor.id) ||
                       std::ranges::any_of(candidate.defs, [&](auto reg) {
                           return reg.kind == machine::RegisterKind::Virtual && speculated.contains(reg.id);
                       })))) {
