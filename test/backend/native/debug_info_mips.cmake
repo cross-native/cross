@@ -154,7 +154,7 @@ endforeach()
 # Every frame is described at every instruction: a frame program's epilogue
 # moves the CFA from $fp to $sp before $fp is reloaded, a block a
 # shrink-wrapped frame does not cover has the entry state and the epilogue
-# the body state, a sibling call's epilogue is bracketed, a variable-length
+# the body state, a sibling call restores the caller's rules, a variable-length
 # array keeps the CFA on $fp, and an over-aligned local, which takes a
 # rounded address of its own, leaves it on $sp.
 file(READ "${OUTPUT}/o32-be-O0-g.s" assembly)
@@ -174,7 +174,16 @@ else()
     reject("shrink-wrapped early" "${early}" "[.]cfi_def_cfa_offset 0\n")
 endif()
 string(REGEX MATCH "\nrelay:\n.*\n[.]end relay\n" relay "${assembly}")
+# Debug-only CFI restates the saved rule after the tail transfer. Unwind
+# tables can bracket the epilogue with remember/restore at fixed PCs.
 expect("sibling call" "${relay}"
+    "\n\tsw\t[$]ra,16[(][$]sp[)]\n[.]cfi_offset 31, -8\n"
+    "\n\tlw\t[$]ra,16[(][$]sp[)]\n[.]cfi_restore 31\n([.]Lcross[.]debug[^\n]*\n)*\tj\tsink\n\taddiu\t[$]sp,[$]sp,24\n[.]cfi_offset 31, -8\n")
+run("cc sibling unwind" "${CC}" -S -O2 -g -funwind-tables -target mips-unknown-elf -mabi=o32
+    "${FRAMES}" -o "${OUTPUT}/sibling-unwind.s")
+file(READ "${OUTPUT}/sibling-unwind.s" unwind_assembly)
+string(REGEX MATCH "\nrelay:\n.*\n[.]end relay\n" unwind_relay "${unwind_assembly}")
+expect("sibling unwind" "${unwind_relay}"
     "\n[.]cfi_remember_state\n([.]Lcross[.]debug[^\n]*\n)*(.loc[^\n]*\n)?\tlw\t[$]ra,[0-9]+[(][$]sp[)]\n[.]cfi_restore 31\n([.]Lcross[.]debug[^\n]*\n)*\tj\tsink\n\taddiu\t[$]sp,[$]sp,[0-9]+\n[.]cfi_restore_state\n")
 string(REGEX MATCH "\ndynamic:\n.*\n[.]end dynamic\n" dynamic "${assembly}")
 expect("dynamic frame" "${dynamic}"
