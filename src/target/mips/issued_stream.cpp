@@ -71,6 +71,78 @@ const IntegerLiteral& FunctionPlanner::integer_literal(
     return plan_.integer_literals.back();
 }
 
+// Materialize debug deltas in accepted issue order. In particular, two
+// source rows can inherit the same .loc or variable state before a fill
+// and need distinct transitions afterwards.
+void IssuedDebug::finish(std::ostringstream& directives, std::span<PlannedCode> code) {
+    std::vector<const IssuedInstruction*> order;
+    for (const auto& item : code) {
+        if (const auto* word = std::get_if<IssuedInstruction>(&item)) {
+            entries_[word->debug_mark].present = true;
+            if (word->padding == HazardGap::None) order.push_back(word);
+        }
+    }
+
+    // Each inversion crosses a physical write that the source-order
+    // location state either assumes has run, or assumes is still pending.
+    const auto cross = [&](const IssuedInstruction& word, const WordEffects& effects) {
+        auto& row = entries_[word.debug_mark].row;
+        if (!row || !row->locations) return;
+        using Kind = native::DebugLocation::Kind;
+        const auto stale = [&](auto&& self, const native::DebugLocation& place) -> bool {
+            if (place.kind == Kind::Composite)
+                return std::ranges::any_of(place.pieces, [&](const auto& piece) { return self(self, piece); });
+            if (effects.may_store && (place.kind == Kind::Memory || place.kind == Kind::LocalSlot)) return true;
+            return (place.kind == Kind::Register || place.kind == Kind::Memory) && effects.writes.test(place.reg);
+        };
+        auto valid = std::make_shared<State>(*row->locations);
+        std::erase_if(*valid, [&](const auto& binding) { return stale(stale, binding.second); });
+        row->locations = std::move(valid);
+    };
+    auto slots = order;
+    for (std::size_t i = 1; i < slots.size(); ++i) {
+        for (auto j = i; j && slots[j]->debug_mark < slots[j - 1]->debug_mark; --j) {
+            cross(*slots[j], slots[j - 1]->effects);
+            cross(*slots[j - 1], slots[j]->effects);
+            std::swap(slots[j], slots[j - 1]);
+        }
+    }
+
+    const auto ordinary = std::move(directives).str();
+    directives.str({});
+    std::size_t slot = 0;
+    std::size_t printed = 0;
+    std::shared_ptr<const State> shown;
+    for (std::size_t i = 0; i < entries_.size(); ++i) {
+        const auto offset = static_cast<std::size_t>(entries_[i].offset);
+        directives << std::string_view(ordinary).substr(printed, offset - printed);
+        printed = offset;
+        const auto source = slot < slots.size() && slots[slot]->debug_mark == i ? order[slot++]->debug_mark : i;
+        auto& entry = entries_[source];
+        if (entry.fixed) entry.fixed(directives);
+        if (entry.row && entry.present) {
+            const auto& row = *entry.row;
+            if (shown != row.locations) {
+                if (row.locations) info_->variable_locations(directives, *row.locations);
+                else info_->variable_locations(directives, {});
+                shown = row.locations;
+            }
+            info_->row(directives, row.location, row.site);
+        }
+        entry.materialized = directives.tellp();
+        if (entry.row && entry.present) info_->instruction_end(directives);
+        for (const auto& [first, last] : entry.frame)
+            directives << frames_.view().substr(first, last - first);
+    }
+    directives << std::string_view(ordinary).substr(printed);
+    for (auto& item : code) {
+        if (auto* word = std::get_if<IssuedInstruction>(&item))
+            word->directive_offset = entries_[word->debug_mark].materialized;
+        else if (auto* label = std::get_if<PlannedLabel>(&item))
+            label->directive_offset = entries_[label->debug_mark].materialized;
+    }
+}
+
 // Save the instruction's position among directives and source rows.
 void FunctionPlanner::append_word(IssuedInstruction word) {
     word.block = {plan_.emitting_block};
@@ -85,9 +157,17 @@ void FunctionPlanner::append_word(IssuedInstruction word) {
                                           call->inline_site, call->probe_callee);
             }
         }
-        if (debug_) debug_->row(plan_.directives, plan_.pending_location, plan_.pending_site);
-        std::get<IssuedInstruction>(record).directive_offset = plan_.directives.tellp();
-        if (debug_) debug_->instruction_end(plan_.directives);
+        auto& placed = std::get<IssuedInstruction>(record);
+        if (plan_.issued_debug) {
+            const std::streamoff offset = plan_.directives.tellp();
+            placed.directive_offset = offset;
+            placed.debug_mark = plan_.issued_debug->word(offset, plan_.pending_location, plan_.pending_site,
+                                                         placed.padding != HazardGap::None);
+        } else {
+            if (debug_) debug_->row(plan_.directives, plan_.pending_location, plan_.pending_site);
+            placed.directive_offset = plan_.directives.tellp();
+            if (debug_) debug_->instruction_end(plan_.directives);
+        }
     }
 }
 
@@ -472,7 +552,9 @@ bool FunctionPlanner::control_transfer(std::string_view opcode) {
 // Defines a label that code may reach other than from the instruction
 // before it.
 void FunctionPlanner::code_label(std::string_view name, bool external_entry) {
-    plan_.hazards.place_label(std::string(name), external_entry, plan_.directives.tellp());
+    const std::streamoff offset = plan_.directives.tellp();
+    const auto mark = plan_.issued_debug ? plan_.issued_debug->mark(offset) : 0;
+    plan_.hazards.place_label(std::string(name), external_entry, offset, mark);
 }
 
 bool FunctionPlanner::issued_field_boundaries(IssuedInstruction& word) {
@@ -849,10 +931,12 @@ native::FrameCfi FunctionPlanner::frame_cfi() {
 
 void FunctionPlanner::emit_frame_unwind(const machine::Instruction& word) {
     if (!plan_.cfi) return;
-    for (const auto& record : word.frame_unwind) {
-        frame_cfi().emit(plan_.directives, record);
-        frame_cfi().apply(plan_.cfi_state, record);
-    }
+    frame_directives(true, [&](std::ostream& out) {
+        for (const auto& record : word.frame_unwind) {
+            frame_cfi().emit(out, record);
+            frame_cfi().apply(plan_.cfi_state, record);
+        }
+    });
 }
 
 std::string FunctionPlanner::control_operands(const machine::Instruction& word) {
@@ -908,8 +992,9 @@ void FunctionPlanner::emit_frame_instruction(const machine::Function& function, 
     }
     if (plan_.cfi && describe) {
         if (plan_.pinned_frame) emit_frame_unwind(value);
-        else frame_cfi().transition(plan_.directives, plan_.cfi_state,
-                                    frame_cfi().after(plan_.cfi_state, *value.frame_effect));
+        else frame_directives(true, [&](std::ostream& out) {
+            frame_cfi().transition(out, plan_.cfi_state, frame_cfi().after(plan_.cfi_state, *value.frame_effect));
+        });
     }
 }
 
@@ -938,7 +1023,9 @@ void FunctionPlanner::cfi_enter_block(const machine::Function& function, machine
     // Entry setup and the ordinary entry block share a CFA state.
     if (!function.frame.prologue_block && id == function.entry) return;
     if (!plan_.framed[id.value] || function.frame.prologue_block == id) {
-        frame_cfi().transition(plan_.directives, plan_.cfi_state, frame_cfi().entry());
+        frame_directives(false, [&](std::ostream& out) {
+            frame_cfi().transition(out, plan_.cfi_state, frame_cfi().entry());
+        });
         return;
     }
     // The body's state with the separately wrapped registers saved on
@@ -949,7 +1036,7 @@ void FunctionPlanner::cfi_enter_block(const machine::Function& function, machine
             state = frame_cfi().after(state, save);
         }
     }
-    frame_cfi().transition(plan_.directives, plan_.cfi_state, state);
+    frame_directives(false, [&](std::ostream& out) { frame_cfi().transition(out, plan_.cfi_state, state); });
 }
 
 std::string_view FunctionPlanner::control_mnemonic(Opcode opcode) {
@@ -1107,7 +1194,16 @@ void FunctionPlanner::show_locations(const machine::Function& function, native::
                     std::optional<native::VariableLocations::State> writing) {
     defer_locations(function, state, block, index);
     if (writing) defer_locations(function, *writing, block, index);
-    debug_->variable_locations(plan_.directives, state, writing ? &*writing : nullptr);
+    variable_locations(std::move(state), std::move(writing));
+}
+
+void FunctionPlanner::variable_locations(IssuedDebug::State state,
+                                         std::optional<IssuedDebug::State> writing) {
+    if (!plan_.issued_debug) {
+        debug_->variable_locations(plan_.directives, state, writing ? &*writing : nullptr);
+        return;
+    }
+    plan_.issued_debug->locations(std::move(state), std::move(writing));
 }
 
 void FunctionPlanner::defer_locations(const machine::Function& function, native::VariableLocations::State& state,
@@ -1187,11 +1283,13 @@ void FunctionPlanner::emit_selected_call(const machine::Function& function, cons
         const auto opcode = decode_opcode(word.opcode);
         const bool transfer = selected_call_transfer(opcode);
         if (call.tail_transfer && !remembers && (word.frame_effect || transfer)) {
-            if (plan_.cfi) plan_.directives << ".cfi_remember_state\n";
-            if (plan_.locations) debug_->variable_locations(plan_.directives, {});
+            if (plan_.cfi && !scheduled_debug_cfi()) plan_.directives << ".cfi_remember_state\n";
+            if (plan_.locations) variable_locations({});
             remembers = true;
         }
-        if (debug_ && transfer && call.tail_transfer) debug_->call_site(plan_.directives, call.debug_call, true);
+        if (debug_ && transfer && call.tail_transfer) debug_boundary([this, id = call.debug_call](std::ostream& out) {
+            debug_->call_site(out, id, true);
+        });
         if (transfer && plan_.probe_map) plan_.probe_call = &call;
         issue_target(function, word);
         plan_.probe_call = nullptr;
@@ -1215,12 +1313,20 @@ void FunctionPlanner::emit_selected_call(const machine::Function& function, cons
                     return std::ranges::find(writes, item.second) != writes.end();
                 });
             }
-            debug_->call_site(plan_.directives, call.debug_call, false, surviving);
+            debug_boundary([this, id = call.debug_call, surviving = std::move(surviving)](std::ostream& out) {
+                debug_->call_site(out, id, false, surviving);
+            });
         }
     }
     if (remembers && plan_.cfi) {
-        plan_.directives << ".cfi_restore_state\n";
-        plan_.cfi_state = remembered;
+        // A fill can advance a frame effect across the original remember
+        // point. Restore the known incoming rules at the continuation.
+        if (scheduled_debug_cfi()) {
+            frame_directives(false, [&](std::ostream& out) { frame_cfi().transition(out, plan_.cfi_state, remembered); });
+        } else {
+            plan_.directives << ".cfi_restore_state\n";
+            plan_.cfi_state = remembered;
+        }
     }
 }
 
@@ -1668,6 +1774,7 @@ void FunctionPlanner::select_compact_transfers() {
         compact.effects = std::move(word->effects);
         compact.block = word->block;
         compact.directive_offset = word->directive_offset;
+        compact.debug_mark = word->debug_mark;
         if (remove_compare) {
             compact.effects.reads = std::get<IssuedInstruction>(selected.back()).effects.reads;
             selected.pop_back();
@@ -1964,13 +2071,13 @@ void FunctionPlanner::build_issued_stream(const machine::Function& function,
     plan_.pending_site.reset();
     plan_.epilogue_location = function.location;
     plan_.epilogue_site.reset();
-    if (cfi) {
-        plan_.directives << ".cfi_startproc\n";
+    if (cfi) frame_directives(false, [&](std::ostream& out) {
+        out << ".cfi_startproc\n";
         if (function.frame.program) {
             for (const auto& record : function.frame.program->entry_unwind)
-                frame_cfi().emit(plan_.directives, record);
+                frame_cfi().emit(out, record);
         }
-    }
+    });
     if (function.frame.program) {
         for (const auto& word : function.frame.program->before_prologue) issue_target(function, word);
     }
@@ -1987,7 +2094,7 @@ void FunctionPlanner::build_issued_stream(const machine::Function& function,
     if (!entity.naked) {
 
     }
-    if (debug_) debug_->end_prologue();
+    if (debug_) debug_boundary([this](std::ostream&) { debug_->end_prologue(); });
     plan_.epilogue_label = label_prefix(function) + ".return";
     prepare_variable_locations(function);
 
@@ -1998,7 +2105,7 @@ void FunctionPlanner::build_issued_stream(const machine::Function& function,
         // The epilogue keeps what the return leaves in registers it does
         // not restore.
         if (plan_.locations) {
-            debug_->variable_locations(plan_.directives, plan_.locations->at_exit([&](unsigned reg) {
+            variable_locations(plan_.locations->at_exit([&](unsigned reg) {
                 return reg != 29 && reg != 30 && reg != 31 &&
                        std::none_of(function.callee_saved_registers.begin(),
                                     function.callee_saved_registers.end(),
@@ -2010,7 +2117,9 @@ void FunctionPlanner::build_issued_stream(const machine::Function& function,
         code_label(plan_.epilogue_label);
         plan_.pending_location = plan_.epilogue_location;
         plan_.pending_site = plan_.epilogue_site;
-        if (cfi) frame_cfi().transition(plan_.directives, plan_.cfi_state, plan_.cfi_body);
+        if (cfi) frame_directives(false, [&](std::ostream& out) {
+            frame_cfi().transition(out, plan_.cfi_state, plan_.cfi_body);
+        });
         emit_frame_exit(function, *shared_epilogue);
     };
     // The cold part (-freorder-blocks-and-partition) is a local function
@@ -2029,21 +2138,26 @@ void FunctionPlanner::build_issued_stream(const machine::Function& function,
             diagnostics_.error(function.location, section_error);
             return;
         }
-        if (cfi) plan_.directives << ".cfi_endproc\n";
-        if (debug_) debug_->split_function(plan_.directives, cold_symbol);
+        if (cfi) frame_directives(false, [](std::ostream& out) { out << ".cfi_endproc\n"; });
+        if (debug_) {
+            debug_boundary([this, cold_symbol](std::ostream& out) {
+                debug_->split_function(out, cold_symbol);
+            });
+            if (plan_.issued_debug) plan_.issued_debug->split();
+        }
         plan_.directives << ".end " << symbol << "\n.size " << symbol << ",.-" << symbol
                 << '\n' << *cold_section << "\n.p2align 2\n.type " << cold_symbol
                 << ",@function\n.ent " << cold_symbol << '\n' << cold_symbol
                 << ":\n" << frame_directive;
         block_profile.begin(plan_.directives, profile_label + ".cold");
         if (plan_.probe_map) plan_.probe_map->part(plan_.directives, true);
-        if (cfi) {
-            plan_.directives << ".cfi_startproc\n";
+        if (cfi) frame_directives(false, [&](std::ostream& out) {
+            out << ".cfi_startproc\n";
             for (const auto& record : function.frame.program->entry_unwind)
-                frame_cfi().emit(plan_.directives, record);
+                frame_cfi().emit(out, record);
             plan_.cfi_state = frame_cfi().entry();
-            if (plan_.pinned_frame) frame_cfi().transition(plan_.directives, plan_.cfi_state, plan_.cfi_body);
-        }
+            if (plan_.pinned_frame) frame_cfi().transition(out, plan_.cfi_state, plan_.cfi_body);
+        });
         plan_.hazards.layout_directive({1, 0, true});
         plan_.emitting_cold = true;
         plan_.epilogue_label += ".cold";
@@ -2200,10 +2314,12 @@ void FunctionPlanner::build_issued_stream(const machine::Function& function,
     });
     block_profile.end(plan_.directives);
     if (plan_.probe_map) plan_.probe_map->end_part(plan_.directives);
-    if (cfi) plan_.directives << ".cfi_endproc\n";
+    if (cfi) frame_directives(false, [](std::ostream& out) { out << ".cfi_endproc\n"; });
     if (debug_) {
         describe_homes(function);
-        plan_.directives << debug_->end_function(function.source, symbol, cfi) << ":\n";
+        debug_boundary([this, id = function.source, symbol, cfi](std::ostream& out) {
+            out << debug_->end_function(id, symbol, cfi) << ":\n";
+        });
     }
     const auto& part = plan_.emitting_cold ? cold_symbol : symbol;
     plan_.directives << ".end " << part << "\n.size " << part << ",.-"

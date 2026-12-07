@@ -499,9 +499,9 @@ std::optional<FunctionPlanner::LoopReadCost> FunctionPlanner::loop_load_pre_cost
 // Fill an issued load delay with an independent integer word. At this
 // point fallthroughs may adjoin blocks, and the transfer and its actual
 // slot are visible. Labels, directives and slots still bound motion.
-void FunctionPlanner::fill_issued_load_delays() {
+void fill_issued_load_delays(HazardPass& hazards, const Subtarget& subtarget) {
     using I = Instruction;
-    auto words = plan_.hazards.code();
+    auto words = hazards.code();
     const auto get = [&](std::size_t index) {
         return std::get_if<IssuedInstruction>(&words[index]);
     };
@@ -528,7 +528,7 @@ void FunctionPlanner::fill_issued_load_delays() {
             !effects.resources.empty() || effects.writes.test(1) ||
             effects.writes.test(28) || effects.writes.test(29) || effects.writes.test(31))
             return false;
-        const auto cost = subtarget_.instruction_cost(word.opcode);
+        const auto cost = subtarget.instruction_cost(word.opcode);
         if (cost.issue != 1 || cost.latency != 1) return false;
         switch (static_cast<I>(word.opcode.value)) {
         case I::Addu: case I::Addiu: case I::Subu:
@@ -582,11 +582,11 @@ void FunctionPlanner::fill_issued_load_delays() {
         const auto* word = std::get_if<IssuedInstruction>(&record);
         return word && word->padding == HazardGap::Load;
     });
-    auto trial = plan_.hazards;
+    auto trial = hazards;
     trial.rebuild(std::move(words));
     if (trial.code().size() < old_size &&
         trial.verify([](const IssuedInstruction&) { return true; }).empty())
-        plan_.hazards.rebuild(trial.take_code());
+        hazards.rebuild(trial.take_code());
 }
 
 bool FunctionPlanner::lower_function_plan(machine::Function& function, const BoundScheduler& scheduler,
@@ -605,15 +605,20 @@ bool FunctionPlanner::lower_function_plan(machine::Function& function, const Bou
     fold_likely_slot_constants(function, layout);
     select_local_labels(function, layout);
     select_data_words(function, layout);
+    const bool fill_loads = options_.schedule_insns2 && options_.register_allocation &&
+        options_.optimize_for == OptimizationGoal::Speed && !hir_.function(function.source).naked &&
+        !subtarget_.has_feature(Feature::LoadInterlocks);
+    if (fill_loads && (debug_ || debug_frames_)) plan_.issued_debug.emplace(debug_);
     build_issued_stream(function, layout);
     if (release6(subtarget_) && options_.delayed_branch &&
         !hir_.function(function.source).naked)
         select_compact_transfers();
     plan_.hazards.pad_edges();
-    if (options_.schedule_insns2 && options_.register_allocation &&
-        options_.optimize_for == OptimizationGoal::Speed &&
-        !hir_.function(function.source).naked && !subtarget_.has_feature(Feature::LoadInterlocks))
-        fill_issued_load_delays();
+    if (fill_loads) fill_issued_load_delays(plan_.hazards, subtarget_);
+    if (plan_.issued_debug) {
+        plan_.issued_debug->finish(plan_.directives, plan_.hazards.records());
+        plan_.issued_debug.reset();
+    }
     if (needs_branch_base) {
         if (!branch_overflows(plan_.hazards.code(), plan_.entry_alignment).empty())
             *needs_branch_base = true;

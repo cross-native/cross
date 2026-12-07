@@ -12,7 +12,7 @@
 #include "target/assembly_format.hpp"
 #include "target/mips/bit_operations.hpp"
 #include "target/mips/features.hpp"
-#include "target/mips/hazards.hpp"
+#include "target/mips/issued_debug.hpp"
 #include "target/mips/machine_description.hpp"
 #include "target/mips/native_backend.hpp"
 #include "target/mips/select_operations.hpp"
@@ -460,6 +460,7 @@ bool comparison_parts(Opcode predicate, const machine::ImmediateOperand* immedia
 using BoundScheduler = std::function<void(machine::Function&, const BoundSchedule&)>;
 
 std::string respell_registers(std::string_view operands, bool numeric_gprs);
+void fill_issued_load_delays(HazardPass& hazards, const Subtarget& subtarget);
 void print_function_code(std::ostream& output, std::string_view directives,
                          std::span<const PlannedCode> code, bool numeric_gprs);
 
@@ -722,6 +723,7 @@ struct FunctionPlan {
     bool gp_used{};
     // Directive offsets in the issued stream refer into this buffer.
     std::ostringstream directives;
+    std::optional<IssuedDebug> issued_debug;
     const machine::Function* issued_function{};
     HazardPass hazards;
     // Counts the instructions and the labels that code reaches, so that
@@ -840,7 +842,6 @@ private:
     bool branch_scratch_available(const machine::Function& function) const;
     bool prepare_function(machine::Function& function);
     bool may_end_short_loop(const machine::Function& function) const;
-    void fill_issued_load_delays();
     bool lower_function_plan(machine::Function& function, const BoundScheduler& scheduler,
                              bool measure, bool* needs_branch_base);
     bool plan_function_code(machine::Function& function, const BoundScheduler& scheduler,
@@ -1023,6 +1024,25 @@ private:
     const IntegerLiteral& integer_literal(
         const machine::Function& function,
         const machine::ImmediateOperand& immediate);
+    template<class Writer>
+    void debug_boundary(Writer write) {
+        if (plan_.issued_debug)
+            plan_.issued_debug->fixed(plan_.directives.tellp(), std::move(write));
+        else
+            write(plan_.directives);
+    }
+    bool scheduled_debug_cfi() const {
+        return plan_.issued_debug && !options_.unwind_tables && !options_.asynchronous_unwind_tables;
+    }
+    template<class Writer>
+    void frame_directives(bool after_word, Writer write) {
+        if (scheduled_debug_cfi())
+            plan_.issued_debug->frame(plan_.directives.tellp(), after_word, write);
+        else
+            write(plan_.directives);
+    }
+    void variable_locations(IssuedDebug::State state,
+                            std::optional<IssuedDebug::State> writing = {});
     void append_word(IssuedInstruction word);
     bool writes_hilo(std::string_view opcode) const;
     static bool memory_load(std::string_view opcode);

@@ -104,6 +104,7 @@ struct IssuedInstruction {
     std::optional<std::uint32_t> encoding;
     WordEffects effects;
     std::streamoff directive_offset{};
+    std::size_t debug_mark{};
     machine::BlockId block;
     unsigned width{1};
     WordFlow flow{WordFlow::Next};
@@ -121,6 +122,7 @@ struct PlannedLabel {
     std::string name;
     bool external_entry{};
     std::streamoff directive_offset{};
+    std::size_t debug_mark{};
 };
 
 struct LayoutDirective {
@@ -236,8 +238,9 @@ public:
 
     void layout_directive(LayoutDirective directive) { code_.emplace_back(directive); }
 
-    void place_label(std::string name, bool external_entry = false, std::streamoff offset = 0) {
-        code_.emplace_back(PlannedLabel{std::move(name), external_entry, offset});
+    void place_label(std::string name, bool external_entry = false, std::streamoff offset = 0,
+                     std::size_t debug_mark = 0) {
+        code_.emplace_back(PlannedLabel{std::move(name), external_entry, offset, debug_mark});
     }
 
     void add_indirect_target(std::string target) {
@@ -271,6 +274,7 @@ public:
     }
 
     unsigned hilo_spacing() const { return state_.hilo; }
+    std::span<PlannedCode> records() { return code_; }
     const std::vector<PlannedCode>& code() const { return code_; }
 
 private:
@@ -368,6 +372,7 @@ private:
         padding.mnemonic = barrier ? "ehb" : "nop";
         padding.padding = why;
         padding.directive_offset = before.directive_offset;
+        padding.debug_mark = before.debug_mark;
         padding.block = before.block;
         padding.effects.events.set(static_cast<unsigned>(HazardEvent::Instruction));
         return padding;

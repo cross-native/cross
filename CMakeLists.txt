@@ -14924,6 +14924,15 @@ if(BUILD_TESTING)
                 LABELS "check.${check};arch.${arch};endian.${endian};backend.native;feature.debug")
         endforeach()
     endforeach()
+    add_executable(cross_mips_debug_load_delays_test test/target/mips/debug_load_delays.cpp)
+    target_link_libraries(cross_mips_debug_load_delays_test PRIVATE cross_native_backend)
+    cross_component(cross_mips_debug_load_delays_test)
+    add_test(NAME cross_debug_invariance_mips_load_delays
+        COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/test/backend/native/debug_load_delays.py"
+                $<TARGET_FILE:cross_cc> $<TARGET_FILE:cross_mips_debug_load_delays_test>
+                "${CMAKE_CURRENT_BINARY_DIR}/debug-invariance-load-delays")
+    set_tests_properties(cross_debug_invariance_mips_load_delays PROPERTIES SKIP_RETURN_CODE 77
+        LABELS "check.compile;arch.mips;isa.r3000;abi.o32;backend.native;feature.debug;feature.optimization;opt.O2;opt.O3")
     foreach(arch x86_64 aarch64 mips)
         add_test(NAME cross_debug_invariance_${arch}
             COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/test/backend/native/debug_invariance.py"
