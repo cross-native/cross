@@ -30462,6 +30462,90 @@ bool profitable_exit_copies(const ManagedFunction& function, const ManagedFuncti
         static_cast<unsigned __int128>(expected - prediction_cost) * fetch > growth * branch_certain;
 }
 
+// Combine the constant parts of a specialized unsigned index within its
+// original width, before any conversion to the target's address size.
+bool fold_copy_index_offsets(ManagedFunction& function, const hir::Module& module,
+                             BlockId copy) {
+    bool changed = false;
+    const auto offset = [&](ValueId id) -> std::optional<std::pair<ValueId, UInt128>> {
+        const auto& op = function.values[id.value];
+        if (op.kind != ValueKind::Binary || !unsigned_integer_type(module, op.type) ||
+            (op.binary != BinaryOperation::Add && op.binary != BinaryOperation::Subtract))
+            return {};
+        auto variable = op.operands[0], literal = op.operands[1];
+        auto amount = folded_integer_constant(function, module, literal);
+        if (!amount && op.binary == BinaryOperation::Add) {
+            std::swap(variable, literal);
+            amount = folded_integer_constant(function, module, literal);
+        }
+        if (!amount) return {};
+        return std::pair{variable, op.binary == BinaryOperation::Add ? *amount : negate(*amount)};
+    };
+    auto& values = function.blocks[copy.value].values;
+    for (std::size_t i = 0; i < values.size(); ++i) {
+        const auto id = values[i];
+        const auto outer = offset(id);
+        if (!outer) continue;
+        const auto inner = offset(outer->first);
+        if (!inner) continue;
+        ManagedValue literal;
+        literal.id = {static_cast<std::uint32_t>(function.values.size())};
+        literal.type = function.values[id.value].type;
+        literal.location = function.values[id.value].location;
+        literal.inline_site = function.values[id.value].inline_site;
+        make_integer_constant(literal, mask_to(add(inner->second, outer->second), type_bits(module, literal.type)));
+        const auto constant = literal.id;
+        function.values.push_back(std::move(literal));
+        function.values[id.value].binary = BinaryOperation::Add;
+        function.values[id.value].operands = {inner->first, constant};
+        values.insert(values.begin() + static_cast<std::ptrdiff_t>(i), constant);
+        ++i;
+        changed = true;
+    }
+    return changed;
+}
+
+// Price the cleaned copies. When testing reassociated indices, require an
+// ordinary load in a copy to reach a read outside the copied region.
+std::pair<bool, bool> clean_early_peel_trial(
+    ManagedFunction& trial, const hir::Module& module, const Subtarget& subtarget,
+    const CompilerOptions& options, const BytePointers& byte_pointers,
+    unsigned first, unsigned count, bool check_floats, bool check_exit_loads) {
+    if (options.tree_copy_prop) propagate_trivial_copies(trial, module);
+    (void)fold_constants(trial, module, options.floating_environment, subtarget.nan_encoding());
+    const auto blocks = std::span(trial.blocks).subspan(first, count);
+    const auto float_ops = [&] {
+        unsigned operations = 0;
+        if (check_floats) {
+            for (const auto& block : blocks)
+                for (const auto id : block.values) {
+                    const auto& v = trial.values[id.value];
+                    if (v.kind == ValueKind::Binary && floating_type(module, v.type)) ++operations;
+                }
+        }
+        return operations;
+    };
+    const auto before = float_ops();
+    eliminate_fully_redundant_expressions(trial, module, subtarget, options, byte_pointers);
+
+    bool serves_exit = false;
+    std::unordered_set<std::uint32_t> loads;
+    std::function<void(BlockId, ValueId, ValueId)> forwarded;
+    if (check_exit_loads) {
+        for (const auto& block : blocks)
+            for (const auto id : block.values)
+                if (ordinary_load_kind(trial.values[id.value].kind)) loads.insert(id.value);
+        forwarded = [&](BlockId block, ValueId, ValueId reaching) {
+            if ((block.value < first || block.value - first >= count) && loads.contains(reaching.value))
+                serves_exit = true;
+        };
+    }
+    const auto room = call_register_room(trial, module, subtarget, options);
+    if (forward_memory_values(trial, module, subtarget.target(), nullptr, &room, forwarded))
+        eliminate_fully_redundant_expressions(trial, module, subtarget, options, byte_pointers);
+    return {check_floats && float_ops() < before, serves_exit};
+}
+
 // Try the copied CFG off to the side: exits can shorten the path through
 // it. Preserve the existing budget for shared floating expressions.
 bool try_early_peel(ManagedFunction& function, const hir::Module& module,
@@ -30476,27 +30560,26 @@ bool try_early_peel(ManagedFunction& function, const hir::Module& module,
         return false;
     std::vector<BlockId> origins;
     const auto [first, count] = peel_completely(candidate, module, peel, nullptr, nullptr, false, &origins);
-    // Cost the post-peel cleanup without moving it ahead of other loop
-    // decisions or changing the optimization options for the function.
-    auto trial = candidate;
-    if (options.tree_copy_prop) propagate_trivial_copies(trial, module);
-    (void)fold_constants(trial, module, options.floating_environment, subtarget.nan_encoding());
-    const auto blocks = std::span(trial.blocks).subspan(first, count);
-    const auto float_ops = [&] {
-        unsigned operations = 0;
-        for (const auto& block : blocks)
-            for (const auto id : block.values) {
-                const auto& v = trial.values[id.value];
-                if (v.kind == ValueKind::Binary && floating_type(module, v.type)) ++operations;
-            }
-        return operations;
+    const auto normalize = [&](ManagedFunction& copy) {
+        bool changed = false;
+        for (const auto& block : std::span(copy.blocks).subspan(first, count))
+            changed |= fold_copy_index_offsets(copy, module, block.id);
+        return changed;
     };
-    const auto before = float_ops();
-    eliminate_fully_redundant_expressions(trial, module, subtarget, options, byte_pointers);
-    const auto room = call_register_room(trial, module, subtarget, options);
-    if (forward_memory_values(trial, module, subtarget.target(), nullptr, &room))
-        eliminate_fully_redundant_expressions(trial, module, subtarget, options, byte_pointers);
-    const bool shares_floating = peel.share_floating && !peel.bounded && float_ops() < before;
+    // Leave other loop decisions in their original pipeline order. Only
+    // the proven index rewrites are replayed on an accepted candidate.
+    auto trial = candidate;
+    const bool folded = options.optimize_for == OptimizationGoal::Speed &&
+                        options.tree_reassoc && normalize(trial);
+    const bool check_floats = peel.share_floating && !peel.bounded;
+    auto [shares_floating, serves_exit] = clean_early_peel_trial(
+        trial, module, subtarget, options, byte_pointers, first, count, check_floats, folded);
+    if (folded && !serves_exit) {
+        trial = candidate;
+        shares_floating = clean_early_peel_trial(
+            trial, module, subtarget, options, byte_pointers, first, count, check_floats, false).first;
+    }
+    const auto blocks = std::span(trial.blocks).subspan(first, count);
     std::unordered_set<std::uint32_t> folded_reads;
     if (!shares_floating) {
         if (options.optimize_for != OptimizationGoal::Speed) return false;
@@ -30518,6 +30601,7 @@ bool try_early_peel(ManagedFunction& function, const hir::Module& module,
                                        loop, blocks, origins, nested, folded_reads, growth_entry_threshold)) {
         return false;
     }
+    if (serves_exit) normalize(candidate);
     function = std::move(candidate);
     return true;
 }
@@ -37332,46 +37416,6 @@ void optimize_record_arguments(ManagedFunction& function, hir::Module& module,
     refresh_debug_bindings(function);
 }
 
-// Combine the constant parts of a specialized unsigned index within its
-// original width, before any conversion to the target's address size.
-static void fold_entry_index_offsets(ManagedFunction& function, const hir::Module& module,
-                                     BlockId copy) {
-    const auto offset = [&](ValueId id) -> std::optional<std::pair<ValueId, UInt128>> {
-        const auto& op = function.values[id.value];
-        if (op.kind != ValueKind::Binary || !unsigned_integer_type(module, op.type) ||
-            (op.binary != BinaryOperation::Add && op.binary != BinaryOperation::Subtract))
-            return {};
-        auto variable = op.operands[0], literal = op.operands[1];
-        auto amount = folded_integer_constant(function, module, literal);
-        if (!amount && op.binary == BinaryOperation::Add) {
-            std::swap(variable, literal);
-            amount = folded_integer_constant(function, module, literal);
-        }
-        if (!amount) return {};
-        return std::pair{variable, op.binary == BinaryOperation::Add ? *amount : negate(*amount)};
-    };
-    auto& values = function.blocks[copy.value].values;
-    for (std::size_t i = 0; i < values.size(); ++i) {
-        const auto id = values[i];
-        const auto outer = offset(id);
-        if (!outer) continue;
-        const auto inner = offset(outer->first);
-        if (!inner) continue;
-        ManagedValue literal;
-        literal.id = {static_cast<std::uint32_t>(function.values.size())};
-        literal.type = function.values[id.value].type;
-        literal.location = function.values[id.value].location;
-        literal.inline_site = function.values[id.value].inline_site;
-        make_integer_constant(literal, mask_to(add(inner->second, outer->second), type_bits(module, literal.type)));
-        const auto constant = literal.id;
-        function.values.push_back(std::move(literal));
-        function.values[id.value].binary = BinaryOperation::Add;
-        function.values[id.value].operands = {inner->first, constant};
-        values.insert(values.begin() + static_cast<std::ptrdiff_t>(i), constant);
-        ++i;
-    }
-}
-
 // Try a first-test copy only when an exit rereads the same storage as a
 // load feeding the condition. Memory forwarding proves the precise byte
 // address and the absence of an intervening write on every reaching path.
@@ -37463,7 +37507,7 @@ static bool copy_loaded_loop_test(ManagedFunction& function, const ManagedModule
         (void)fold_constants(trial, hir_module, options.floating_environment, subtarget.nan_encoding());
         simplify_integer_operations(trial, hir_module, target, false, options.tree_dce);
         if (options.tree_reassoc) {
-            fold_entry_index_offsets(trial, hir_module, *copy);
+            fold_copy_index_offsets(trial, hir_module, *copy);
             (void)split_constant_address_indices(trial, hir_module, options, *copy);
         }
         eliminate_fully_redundant_expressions(trial, hir_module, subtarget, options, byte_pointers);
