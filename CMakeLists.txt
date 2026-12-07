@@ -12350,7 +12350,7 @@ if(BUILD_TESTING)
                 -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/scratch-spill-results-${scratch_spill_name}
                 -DMIPS_CPUS=${scratch_spill_cpu} "-DMIPS_ENDIANS=b;l"
                 -DQEMU_CPU=24Kf -DEXPECTED=P
-                "-DCC_FLAGS=-fno-eval-calls;-mabi=${scratch_spill_abi};-DCALL_ABI="${scratch_spill_abi}""
+                "-DCC_FLAGS=-fno-eval-calls;-mabi=${scratch_spill_abi};-DCALL_ABI=\"${scratch_spill_abi}\""
                 -P "${CMAKE_SOURCE_DIR}/test/language/semantics/mips.cmake")
         set_tests_properties(${name} PROPERTIES
             LABELS "check.runtime;arch.mips;backend.native;feature.register_allocation;isa.${scratch_spill_cpu};profile.${scratch_spill_abi};endian.big;endian.little;opt.O2"
