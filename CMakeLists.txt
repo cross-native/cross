@@ -326,6 +326,7 @@ add_library(cross_native_backend
     src/target/x86_64/dynamic_abi_plan.cpp
     src/target/x86_64/machine_description.cpp
     src/target/x86_64/manual_abi_plan.cpp
+    src/target/x86_64/register_extensions.cpp
     src/target/x86_64/native_backend.cpp
 )
 target_link_libraries(cross_native_backend PUBLIC cross_middle cross_targets
@@ -2101,6 +2102,19 @@ if(BUILD_TESTING)
              COMMAND $<TARGET_FILE:cross_shrink_wrap_test>)
     set_tests_properties(cross_shrink_wrap_placement PROPERTIES
         LABELS "check.unit;arch.independent;feature.frame;feature.ir")
+
+    add_executable(cross_x86_register_extensions_test test/target/x86_64/register_extensions_test.cpp)
+    target_link_libraries(cross_x86_register_extensions_test PRIVATE cross_native_backend)
+    cross_component(cross_x86_register_extensions_test)
+    add_test(NAME cross_x86_register_extension_facts COMMAND $<TARGET_FILE:cross_x86_register_extensions_test>)
+    set_tests_properties(cross_x86_register_extension_facts PROPERTIES LABELS "arch.x86_64;check.unit;feature.optimization")
+    if(Python3_Interpreter_FOUND AND CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_SYSTEM_PROCESSOR MATCHES "x86_64|AMD64")
+        add_test(NAME cross_x86_register_extension_runtime
+            COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/test/target/x86_64/register_extensions.py"
+                    $<TARGET_FILE:cross_cc> "${CMAKE_CXX_COMPILER}" "${CMAKE_CURRENT_BINARY_DIR}/register-extensions")
+        set_tests_properties(cross_x86_register_extension_runtime PROPERTIES
+            LABELS "arch.x86_64;check.codegen;check.runtime;feature.optimization")
+    endif()
 
     add_executable(cross_machine_transform_test
         test/backend/native/machine_transform_test.cpp)

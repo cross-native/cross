@@ -28,6 +28,7 @@
 #include "target/x86_64/features.hpp"
 #include "target/x86_64/instructions.hpp"
 #include "target/x86_64/machine_description.hpp"
+#include "target/x86_64/register_extensions.hpp"
 #include "target/x86_64/select_operations.hpp"
 #include "target/x86_64/target.hpp"
 #include "target/x86_64/vector_operations.hpp"
@@ -24516,6 +24517,7 @@ public:
             }
             place_edge_stubs(function, stubs);
             select_empty_body_trap(function);
+            if (options_.peephole2) reuse_register_extensions(function);
         }
     }
 
@@ -27360,25 +27362,6 @@ private:
         if (opcode == Opcode::CmpUgt) return "a";
         if (opcode == Opcode::CmpUge) return "ae";
         return {};
-    }
-
-    static bool writes_selected_dword(const machine::Instruction& value) {
-        switch (decode_opcode(value.opcode)) {
-        case Opcode::SimdMovl: case Opcode::SimdAddl: case Opcode::SimdSubl:
-        case Opcode::SimdAndl: case Opcode::SimdOrl: case Opcode::SimdXorl:
-        case Opcode::ScalarImull: case Opcode::ScalarLeal: case Opcode::ScalarLealIndexed:
-        case Opcode::ScalarNegl: case Opcode::ScalarNotl: case Opcode::ScalarIncl: case Opcode::SimdDecl:
-        case Opcode::ScalarFoldedAdd: case Opcode::ScalarFoldedSub: case Opcode::ScalarFoldedMul:
-        case Opcode::ScalarFoldedAnd: case Opcode::ScalarFoldedOr: case Opcode::ScalarFoldedXor:
-            return true;
-        case Opcode::ScalarShll: case Opcode::ScalarSarl: case Opcode::SimdShrl:
-        case Opcode::ScalarRoll: case Opcode::ScalarRorl:
-            if (const auto* count = std::get_if<machine::ImmediateOperand>(&value.operands.front()))
-                return count->value % 32 != 0;
-            return false;
-        default:
-            return false;
-        }
     }
 
     bool emitted_instruction_preserves_flags(
