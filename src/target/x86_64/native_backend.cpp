@@ -17504,6 +17504,92 @@ private:
                         return label.block == block;
                     });
             }, false, {}, price_guarded_arms);
+        rotate_guarded_loop_paths();
+    }
+
+    // In a join/test/body chain, let the body's direct edge to the join fall
+    // through. Retain the loop test as the conditional back edge.
+    void rotate_guarded_loop_paths() {
+        if (options_.optimize_for != OptimizationGoal::Speed || !options_.schedule_insns2 ||
+            !options_.expensive_optimizations || !options_.cprop_registers ||
+            !current_.labels.empty() || current_.layout.size() < 5) return;
+
+        const auto issue = [&](std::string_view mnemonic) {
+            const auto id = find_instruction_cost(subtarget_.target(), mnemonic);
+            return id ? subtarget_.instruction_cost(*id).issue : 1U;
+        };
+        const auto jump_cost = issue("jmp");
+        const auto lea_cost = issue("leal");
+        auto& layout = current_.layout;
+        const auto& blocks = current_.blocks;
+        std::vector<unsigned> depths;
+        std::optional<Dominance> dominance;
+        EdgeCounts probabilities;
+        for (std::size_t index = 1; index + 3 < layout.size(); ++index) {
+            const auto& before = blocks[layout[index - 1].value];
+            const auto& join = blocks[layout[index].value];
+            const auto& test = blocks[layout[index + 1].value];
+            const auto& body = blocks[layout[index + 2].value];
+            const auto& detour = blocks[layout[index + 3].value];
+            using Kind = machine::InstructionKind;
+            const auto terminates = [](const auto& block, Kind kind) {
+                return !block.instructions.empty() && block.instructions.back().kind == kind;
+            };
+            if (!terminates(join, Kind::Branch) || join.successors.front() != test.id ||
+                !terminates(test, Kind::ConditionalBranch) || test.successors.size() != 2 ||
+                !terminates(body, Kind::ConditionalBranch) || body.successors.size() != 2 ||
+                body.predecessors.size() != 1 || body.predecessors.front() != test.id ||
+                std::ranges::find(body.successors, join.id) == body.successors.end() ||
+                std::ranges::find(body.successors, detour.id) == body.successors.end() ||
+                detour.predecessors.size() != 1 || detour.predecessors.front() != body.id ||
+                detour.instructions.empty() || join.predecessors.size() < 2 ||
+                !std::ranges::any_of(join.instructions, phi_instruction)) continue;
+            if (!before.reachable || before.cold || join.cold || test.cold || body.cold ||
+                detour.cold || join.id == current_.entry) continue;
+
+            // Count only a known nontrapping address adjustment that the
+            // cross-block scheduler can bring from the bypassed successor.
+            const auto& prefix = detour.instructions.front();
+            const auto op = prefix.opcode;
+            if ((op != Opcode::AddImm && op != Opcode::SubImm) || prefix.defs.size() != 1 ||
+                prefix.defs.front().mode != machine::i32 || scheduling_barrier(prefix) ||
+                !safely_speculatable_across_branch(prefix)) continue;
+
+            if (!dominance) {
+                depths = native::loop_depths(current_);
+                dominance.emplace(blocks.size(), current_.entry.value,
+                    [&](std::uint32_t id) -> const auto& { return blocks[id].successors; },
+                    [&](std::uint32_t id) -> const auto& { return blocks[id].predecessors; });
+                probabilities = native::estimated_edge_probabilities(current_);
+            }
+            const auto exit = test.successors[test.successors[0] == body.id ? 1 : 0];
+            if (depths[test.id.value] == 0 || depths[join.id.value] != depths[test.id.value] ||
+                depths[body.id.value] != depths[test.id.value] ||
+                depths[detour.id.value] != depths[test.id.value] ||
+                depths[exit.value] >= depths[test.id.value]) continue;
+
+            const auto odds = [&](const auto& from, machine::BlockId to) {
+                return native::edge_probability(probabilities, from.id.value, to.value);
+            };
+            const auto short_odds = odds(body, join.id);
+            if (short_odds < branch_certain / 2) continue;
+            const auto enters_body = odds(test, body.id);
+            const auto short_path = apply_branch_probability(enters_body, short_odds);
+            // Bound the lost fallthrough by the detour's entry flow.
+            // Following the old fallthrough requires taking the detour
+            // again after reaching the join, even if it nests a loop.
+            std::uint64_t lost_join = 0;
+            if (std::ranges::find(before.successors, join.id) != before.successors.end()) {
+                if (!terminates(before, Kind::Branch) || !dominance->dominates(detour.id.value, before.id.value))
+                    continue;
+                lost_join = apply_branch_probability(enters_body, odds(body, detour.id));
+            }
+            const auto lost_exit = odds(test, exit);
+            if (short_path * (jump_cost + lea_cost) <= (lost_join + lost_exit) * jump_cost) continue;
+            const auto first = layout.begin() + static_cast<std::ptrdiff_t>(index);
+            std::rotate(first, first + 2, first + 3);
+            index += 2;
+        }
     }
 
     static bool safely_speculatable_across_branch(
@@ -21832,6 +21918,15 @@ private:
         // endpoint. Its consumer still needs the literal in that register.
         const bool immediate_stores = options_.machine_combine &&
             options_.optimize_for == OptimizationGoal::Speed;
+        const bool narrow_stores = immediate_stores && options_.peephole2 &&
+            subtarget_.has_instruction(Instruction::Movl) && subtarget_.latency(Instruction::Movl) != 0;
+        native::LiveSet debug_values;
+        if (narrow_stores) {
+            for (const auto& state : current_.debug_states)
+                for (const auto& binding : state)
+                    if (binding.value && binding.value->kind == machine::RegisterKind::Virtual)
+                        debug_values.insert(binding.value->id);
+        }
         const auto live = immediate_stores
             ? native::unit_liveness(current_, flags_storage.value + 1, phi_instruction, true)
             : native::MachineLiveness{};
@@ -22604,7 +22699,8 @@ private:
                 } else {
                     // An immediate store saves the instruction that constructs
                     // its only data operand. Zeroing a register can be shorter.
-                    if (dead_store_source[static_cast<std::size_t>(&operation - block.instructions.data())] &&
+                    const auto store_index = static_cast<std::size_t>(&operation - block.instructions.data());
+                    if (dead_store_source[store_index] &&
                         !code.empty() && code.back().opcode == Opcode::Constant &&
                         target.kind == machine::RegisterKind::Virtual && reads[target.id] == 1 &&
                         code.back().defs.size() == 1 && code.back().defs.front() == target &&
@@ -22639,7 +22735,30 @@ private:
                         }
                     }
                     operation.opcode = indexed ? Opcode::ScalarIndexedStore : Opcode::ScalarPointerStore;
-                    if (!color) use(indexed ? 2 : 1,
+                    const auto value_at = indexed ? 2U : 1U;
+                    // A dword store can read the low view of an assigned qword.
+                    // Keep the cast when it also defines a live register or
+                    // when address preparation separates it from the store.
+                    if (narrow_stores && color && dead_store_source[store_index] && !operation.patch &&
+                        target.kind == machine::RegisterKind::Virtual && target.mode == machine::i32 &&
+                        reads[target.id] == 1 && !debug_values.contains(target.id) &&
+                        !code.empty() && code.back().opcode == Opcode::Trunc) {
+                        const auto& cast = code.back();
+                        if (!cast.patch && cast.defs.size() == 1 && cast.defs.front() == target &&
+                            cast.uses.size() == 1 && cast.uses.front().mode == machine::i64 &&
+                            std::holds_alternative<machine::RegisterOperand>(cast.operands.front())) {
+                            const auto source = assigned(cast.uses.front());
+                            const auto* view = source ? canonical_storage_view({source->id}) : nullptr;
+                            if (view && view->register_class == RegisterClass::integer && source->id != color->id &&
+                                std::ranges::none_of(operation.register_reservations, [&](const auto& reserved) {
+                                    return reserved.unit.value == source->id;
+                                })) {
+                                use(value_at, machine::Register::physical_register({source->id}, machine::i32));
+                                code.pop_back();
+                            }
+                        }
+                    }
+                    if (!color) use(value_at,
                         load_into(target, fixed_gpr(indexed ? "r10" : "rcx", target.mode)));
                 }
                 code.push_back(std::move(operation));

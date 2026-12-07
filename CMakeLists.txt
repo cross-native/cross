@@ -17094,6 +17094,13 @@ if(BUILD_TESTING)
                 "${CMAKE_CURRENT_BINARY_DIR}/${loop_scalar_test}" ${x86_fold_abi})
             set_tests_properties(${loop_scalar_test} PROPERTIES SKIP_RETURN_CODE 77
                 LABELS "arch.x86_64;backend.native;check.codegen;check.runtime;feature.optimization;opt.O2;opt.O3")
+            set(bypass_store_test cross_x86_64_loop_bypass_and_stores_${x86_fold_abi})
+            add_test(NAME ${bypass_store_test} COMMAND "${Python3_EXECUTABLE}"
+                "${CMAKE_SOURCE_DIR}/test/target/x86_64/loop_bypass_and_stores.py"
+                $<TARGET_FILE:cross_cc> "${CMAKE_CXX_COMPILER}"
+                "${CMAKE_CURRENT_BINARY_DIR}/${bypass_store_test}" ${x86_fold_abi})
+            set_tests_properties(${bypass_store_test} PROPERTIES SKIP_RETURN_CODE 77
+                LABELS "arch.x86_64;backend.native;check.codegen;check.runtime;feature.optimization;opt.O2;opt.O3")
             foreach(bit_cpu x86-64 x86-64-v3)
                 set(bit_test cross_x86_64_bit_branches_${x86_fold_abi}_${bit_cpu})
                 add_test(NAME ${bit_test} COMMAND "${Python3_EXECUTABLE}"
