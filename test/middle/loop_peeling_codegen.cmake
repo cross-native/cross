@@ -161,15 +161,16 @@ endforeach()
 
 # `padded_digits` leaves its digit loop into another loop's header: the exit
 # edge gets a block of its own. The ten passes that digits[10] allows
-# become copies at both speed presets.
+# become copies at both speed presets. Count the store in each copy and
+# the padding store. The last digit may already be below ten.
 set(function padded_digits)
-set(x86_divide "\timull\t[$]10, ")
-set(mips_divide "\tmultu\t")
-set(aarch64_divide "\tudiv ")
+set(x86_store "\tmovb\t%[a-z0-9]+, ")
+set(mips_store "\tsb\t")
+set(aarch64_store "\tstrb ")
 foreach(target x86 mips aarch64)
     foreach(mode O2 O3)
         compile(${target}-padded-${mode} -${mode} ${${target}})
-        expect_count(${target}-padded-${mode} "${${target}_divide}" 10)
+        expect_count(${target}-padded-${mode} "${${target}_store}" 11)
         if(target STREQUAL "mips")
             expect(${target}-padded-${mode} "\tbeql\t[^\n]*\n\tli\t[^\n]*,[2468]\n" TRUE)
         endif()
@@ -177,7 +178,7 @@ foreach(target x86 mips aarch64)
     foreach(mode "O3;-fno-peel-loops" "O2;-fpeel-limit=59")
         string(REPLACE ";" "" label "${target}-padded-${mode}")
         compile(${label} -${mode} ${${target}})
-        expect_count(${label} "${${target}_divide}" 1)
+        expect_count(${label} "${${target}_store}" 2)
     endforeach()
 endforeach()
 
@@ -237,9 +238,6 @@ endif()
 # Digit loops bounded by the values they divide: two copies of the minutes'
 # loop at -O2 and ten of a u32's at both speed presets when the extent also
 # bounds it. Each copy stores its digit.
-set(x86_store "\tmovb\t%[a-z0-9]+, ")
-set(mips_store "\tsb\t")
-set(aarch64_store "\tstrb ")
 foreach(target x86 mips aarch64)
     set(function minute_digits)
     compile(${target}-minutes -O2 ${${target}})
