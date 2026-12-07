@@ -1708,7 +1708,8 @@ bool forward_memory_values(ManagedFunction& function,
                            const hir::Module& hir_module,
                            const TargetInfo& target,
                            const GroupEffects* effects,
-                           const CallRegisterRoom* room) {
+                           const CallRegisterRoom* room,
+                           const std::function<void(BlockId, ValueId, ValueId)>& forwarded) {
     const AccessAnalysis analysis(function, hir_module, target, effects);
     std::vector<std::optional<Access>> accesses(function.values.size());
     std::unordered_set<std::uint32_t> zero_units;
@@ -1769,7 +1770,9 @@ bool forward_memory_values(ManagedFunction& function,
                     });
                 if (rewrite && found != state.end() &&
                     !shared_argument(id, replacements.resolve(found->value))) {
-                    replacements.add(id, replacements.resolve(found->value));
+                    const auto reaching = replacements.resolve(found->value);
+                    replacements.add(id, reaching);
+                    if (forwarded) forwarded(block.id, id, reaching);
                     removed.insert(id.value);
                 } else if (rewrite && found == state.end() && view != state.end()) {
                     const ValueId cast{static_cast<std::uint32_t>(

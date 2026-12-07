@@ -140,6 +140,11 @@ using RotationPrice = std::function<bool(const NaturalLoop&, std::span<const Val
     const ManagedFunction& function, const hir::Module& module, const Subtarget& subtarget,
     const CompilerOptions& options, std::span<const ValueId> sequence);
 
+// Copy the loaded test on the dedicated loop entry. If a separate
+// conditional header precedes it, the caller proves it continues there.
+[[nodiscard]] std::optional<BlockId> copy_loop_entry_test(
+    ManagedFunction& function, const hir::Module& module, const NaturalLoop& loop, BlockId test);
+
 // Thread invariant header predicates and specialize loop-carried truth tests.
 [[nodiscard]] bool thread_loop_latches(ManagedFunction& function, const ManagedModule& module,
                                        const hir::Module& hir_module, const Subtarget& subtarget,
@@ -453,11 +458,14 @@ struct CallRegisterRoom {
 // of the join reads before anything may change it, and that one branches
 // only to the join and closes no cycle, a load at its end makes the location
 // known on every edge: the join's load runs on that edge only.
+// FORWARDED receives the block, removed load and reaching value for each
+// direct load substitution, before compaction renumbers the values.
 [[nodiscard]] bool forward_memory_values(ManagedFunction& function,
                                          const hir::Module& hir_module,
                                          const TargetInfo& target,
                                          const GroupEffects* effects = nullptr,
-                                         const CallRegisterRoom* room = nullptr);
+                                         const CallRegisterRoom* room = nullptr,
+                                         const std::function<void(BlockId, ValueId, ValueId)>& forwarded = {});
 
 // Removes the non-volatile stores whose bytes later stores of their block
 // write before any operation may read them.

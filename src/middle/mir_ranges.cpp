@@ -1914,6 +1914,31 @@ public:
         return changed;
     }
 
+    // Keep the backedges and their effects in place. An entry copy gets
+    // exactly the PHI and effect inputs of the original incoming edge.
+    std::optional<BlockId> copy_entry_test(const NaturalLoop& loop, BlockId test) {
+        const auto can_copy = [&](BlockId id) {
+            const auto& block = function_.blocks[id.value];
+            return duplicable(block) && std::ranges::all_of(block.values, [&](ValueId v) {
+                const auto& op = function_.values[v.value];
+                if (!op.effect_input) return true;
+                return !op.partial_update_read && !op.copy_out_read &&
+                       (op.kind == ValueKind::Load || op.kind == ValueKind::GlobalLoad ||
+                        op.kind == ValueKind::PointerLoad || op.kind == ValueKind::IndexedLoad);
+            });
+        };
+        if (!can_copy(loop.header) || (test != loop.header && !can_copy(test))) return {};
+        auto entry = *loop.preheader;
+        if (test != loop.header) {
+            const BlockId guard{static_cast<std::uint32_t>(function_.blocks.size())};
+            apply({entry, 0, {loop.header}, test}, Copy::Decided);
+            entry = guard;
+        }
+        const BlockId copy{static_cast<std::uint32_t>(function_.blocks.size())};
+        apply({entry, 0, {test}, {}}, Copy::Branch);
+        return copy;
+    }
+
     // After rotation, the latch tests the trip bound and the header tests
     // an invariant. A predecessor of the latch may already know the latter.
     bool thread_latches(Costs costs) {
@@ -2923,6 +2948,11 @@ bool profitable_thread_growth(std::uint64_t instructions, std::uint64_t runs,
         ? std::max(1U, subtarget.instruction_cost(*branch).issue) : 1U;
     const auto budget = multiply(runs, std::uint64_t{options.thread_jumps_limit} * issue);
     return !(budget < multiply(entries, instructions));
+}
+
+std::optional<BlockId> copy_loop_entry_test(ManagedFunction& function, const hir::Module& module,
+                                            const NaturalLoop& loop, BlockId test) {
+    return JumpThreader(function, module, 0).copy_entry_test(loop, test);
 }
 
 bool thread_decided_branches(ManagedFunction& function,

@@ -16441,6 +16441,7 @@ if(BUILD_TESTING)
         endforeach()
     endforeach()
 
+    add_native_matrix_runtime(loaded_loop_tests loaded-loop-tests middle "middle;feature.optimization")
     add_native_matrix_runtime(priced_rotation priced-rotation middle "middle;feature.optimization")
     add_native_matrix_runtime(loop_test_reload loop-test-reload middle "middle;feature.optimization")
     add_native_matrix_runtime(loop_edge_facts loop-edge-facts middle "middle;feature.optimization")
@@ -16454,6 +16455,11 @@ if(BUILD_TESTING)
     add_native_matrix_runtime(qualified_array_members qualified-array-members frontend "frontend;feature.types")
     add_native_matrix_runtime(evaluated_string_addresses evaluated-string-addresses frontend "frontend;feature.initializer")
     add_native_matrix_runtime(string_address_integers string-address-integers frontend "frontend;feature.initializer")
+    add_test(NAME cross_loaded_loop_tests_codegen
+        COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/test/middle/loaded_loop_tests_codegen.py"
+                $<TARGET_FILE:cross_cc> "${CMAKE_SOURCE_DIR}/test/middle/loaded_loop_tests.x")
+    set_tests_properties(cross_loaded_loop_tests_codegen PROPERTIES
+        LABELS "check.codegen;middle;backend.native;arch.mips;arch.aarch64;arch.x86_64;feature.optimization")
     add_test(NAME cross_priced_rotation_codegen
         COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/test/middle/priced_rotation_codegen.py"
                 $<TARGET_FILE:cross_cc> "${CMAKE_SOURCE_DIR}/test/middle/priced_rotation.x")

@@ -29564,10 +29564,12 @@ bool reassociate_unit_recurrence_adds_impl(
 // addition, so the RISC/CISC balance decides.
 bool split_constant_address_indices(ManagedFunction& function,
                                     const hir::Module& hir_module,
-                                    const CompilerOptions& options) {
+                                    const CompilerOptions& options,
+                                    std::optional<BlockId> only = {}) {
     if (options.risc_cisc_balance > 50) return false;
     bool changed = false;
     for (auto& block : function.blocks) {
+        if (only && *only != block.id) continue;
         std::vector<ValueId> rewritten;
         rewritten.reserve(block.values.size());
         for (const auto id : block.values) {
@@ -35803,6 +35805,203 @@ void optimize_record_arguments(ManagedFunction& function, hir::Module& module,
     refresh_debug_bindings(function);
 }
 
+// Combine the constant parts of a specialized unsigned index within its
+// original width, before any conversion to the target's address size.
+static void fold_entry_index_offsets(ManagedFunction& function, const hir::Module& module,
+                                     BlockId copy) {
+    const auto offset = [&](ValueId id) -> std::optional<std::pair<ValueId, UInt128>> {
+        const auto& op = function.values[id.value];
+        if (op.kind != ValueKind::Binary || !unsigned_integer_type(module, op.type) ||
+            (op.binary != BinaryOperation::Add && op.binary != BinaryOperation::Subtract))
+            return {};
+        auto variable = op.operands[0], literal = op.operands[1];
+        auto amount = folded_integer_constant(function, module, literal);
+        if (!amount && op.binary == BinaryOperation::Add) {
+            std::swap(variable, literal);
+            amount = folded_integer_constant(function, module, literal);
+        }
+        if (!amount) return {};
+        return std::pair{variable, op.binary == BinaryOperation::Add ? *amount : negate(*amount)};
+    };
+    auto& values = function.blocks[copy.value].values;
+    for (std::size_t i = 0; i < values.size(); ++i) {
+        const auto id = values[i];
+        const auto outer = offset(id);
+        if (!outer) continue;
+        const auto inner = offset(outer->first);
+        if (!inner) continue;
+        ManagedValue literal;
+        literal.id = {static_cast<std::uint32_t>(function.values.size())};
+        literal.type = function.values[id.value].type;
+        literal.location = function.values[id.value].location;
+        literal.inline_site = function.values[id.value].inline_site;
+        make_integer_constant(literal, mask_to(add(inner->second, outer->second), type_bits(module, literal.type)));
+        const auto constant = literal.id;
+        function.values.push_back(std::move(literal));
+        function.values[id.value].binary = BinaryOperation::Add;
+        function.values[id.value].operands = {inner->first, constant};
+        values.insert(values.begin() + static_cast<std::ptrdiff_t>(i), constant);
+        ++i;
+    }
+}
+
+// Try a first-test copy only when an exit rereads the same storage as a
+// load feeding the condition. Memory forwarding proves the precise byte
+// address and the absence of an intervening write on every reaching path.
+static bool copy_loaded_loop_test(ManagedFunction& function, const ManagedModule& module,
+                                  const hir::Module& hir_module, const Subtarget& subtarget,
+                                  const CompilerOptions& options, const BytePointers& byte_pointers,
+                                  const GroupEffects* effects) {
+    if (options.optimize_for != OptimizationGoal::Speed || !options.tree_fre ||
+        !options.tree_ccp || !options.tree_copy_prop || !function.labels.empty()) return false;
+    const DominatorTree dom(function);
+    const LoopForest forest(function, dom);
+    const auto& target = subtarget.target();
+    std::optional<AccessAnalysis> memory;
+    for (const auto& loop : forest.loops()) {
+        if (!loop.children.empty() || !loop.preheader) continue;
+        const auto& header = function.blocks[loop.header.value];
+        const auto& term = header.terminator;
+        const bool guarded = term.kind == TerminatorKind::ConditionalBranch;
+        if (!guarded && (term.kind != TerminatorKind::Branch || term.effect != header.effect)) continue;
+        auto test = loop.header;
+        if (term.effect == header.effect) {
+            test = term.successors.front();
+            if (guarded) {
+                const bool exit_on_true = !loop.blocks.contains(test.value);
+                if (loop.blocks.contains(term.successors.back().value) != exit_on_true) continue;
+                if (exit_on_true) test = term.successors.back();
+            }
+            const auto& next = function.blocks[test.value];
+            if (test == loop.header || next.predecessors != std::vector<BlockId>{loop.header} ||
+                next.terminator.kind != TerminatorKind::ConditionalBranch ||
+                next.terminator.effect == next.effect) continue;
+        }
+        const auto& loaded = function.blocks[test.value];
+        const auto& edges = loaded.terminator.successors;
+        if (loop.blocks.contains(edges.front().value) == loop.blocks.contains(edges.back().value)) continue;
+        // The reload latency model is for scalar general-register loads.
+        if (std::ranges::any_of(loaded.values, [&](ValueId id) {
+                const auto& op = function.values[id.value];
+                return ordinary_load_kind(op.kind) &&
+                       ((!integer_type(hir_module, op.type) && !pointer_type(hir_module, op.type)) ||
+                        type_bits(hir_module, op.type) > subtarget.integer_register_bits());
+            })) continue;
+        std::unordered_set<std::uint32_t> needed{loaded.terminator.value->value};
+        std::vector<MemoryAccess> reads;
+        for (auto it = loaded.values.rbegin(); it != loaded.values.rend(); ++it) {
+            const auto id = *it;
+            if (!needed.contains(id.value)) continue;
+            const auto& op = function.values[id.value];
+            for (const auto operand : op.operands) needed.insert(operand.value);
+            if (!ordinary_load_kind(op.kind) || op.is_volatile_access) continue;
+            if (!memory) memory.emplace(function, hir_module, target, effects);
+            if (const auto access = memory->access(op)) reads.push_back(*access);
+        }
+        if (reads.empty()) continue;
+        auto exit = edges[loop.blocks.contains(edges.front().value) ? 1 : 0];
+        std::vector<BlockId> exits;
+        bool reread = false;
+        while (!loop.blocks.contains(exit.value) && std::ranges::find(exits, exit) == exits.end()) {
+            const auto& block = function.blocks[exit.value];
+            exits.push_back(exit);
+            for (const auto id : block.values) {
+                const auto& op = function.values[id.value];
+                if (!ordinary_load_kind(op.kind)) continue;
+                const auto access = memory->access(op);
+                reread |= access && std::ranges::any_of(reads, [&](const MemoryAccess& first) {
+                    return first.size == access->size && first.address.base == access->address.base &&
+                           first.address.id == access->address.id;
+                });
+            }
+            if (block.terminator.kind != TerminatorKind::Branch) break;
+            exit = block.terminator.successors.front();
+        }
+        if (!reread ||
+            (test != loop.header && guarded &&
+             !first_test_continues(function, hir_module, dom, *loop.preheader, loop.header,
+                                   *term.value, test != term.successors.front())) ||
+            !reducible_control_flow(function, dom) ||
+            std::ranges::any_of(loop.blocks, [&](unsigned b) {
+                return std::ranges::any_of(function.blocks[b].values, [&](ValueId v) {
+                    const auto& op = function.values[v.value];
+                    return op.kind == ValueKind::Call || op.kind == ValueKind::Atomic ||
+                           op.is_volatile_access || op.patch_sink;
+                });
+            })) continue;
+        auto trial = function;
+        const auto copy = copy_loop_entry_test(trial, hir_module, loop, test);
+        if (!copy) continue;
+        propagate_trivial_copies(trial);
+        (void)fold_constants(trial, hir_module, options.floating_environment, subtarget.nan_encoding());
+        simplify_integer_operations(trial, hir_module, target, false, options.tree_dce);
+        if (options.tree_reassoc) {
+            fold_entry_index_offsets(trial, hir_module, *copy);
+            (void)split_constant_address_indices(trial, hir_module, options, *copy);
+        }
+        eliminate_fully_redundant_expressions(trial, hir_module, subtarget, options, byte_pointers);
+        const auto delay = [&](const ManagedValue& op) {
+            const auto latency = subtarget.integer_reload_latency(type_bits(hir_module, op.type));
+            return std::max(1U, latency.value_or(1U)) - 1U;
+        };
+        std::vector<std::pair<BlockId, std::size_t>> served;
+        const auto forwarded = [&](BlockId b, ValueId load, ValueId reaching) {
+            const auto& values = trial.blocks[copy->value].values;
+            if (std::ranges::find(values, reaching) == values.end() ||
+                !ordinary_load_kind(trial.values[reaching.value].kind) ||
+                std::ranges::find(exits, b) == exits.end()) return;
+            const auto issue = estimated_sequence_instructions(trial, hir_module, subtarget,
+                                                               options, std::span(&load, 1));
+            served.emplace_back(b, issue + delay(trial.values[load.value]));
+        };
+        const auto room = call_register_room(trial, hir_module, subtarget, options);
+        (void)forward_memory_values(trial, hir_module, target, effects, &room, forwarded);
+        if (served.empty()) continue;
+        if (options.tree_dce) eliminate_dead_values(trial, hir_module, options.floating_environment);
+        const auto frequency = block_frequencies(module, function, hir_module, 1U << 20);
+        const auto entries = frequency[loop.preheader->value];
+        if (!entries) continue;
+        const auto branch = target.cost_model.conditional_branch;
+        const auto transfer = branch && subtarget.has_instruction(*branch)
+            ? std::max(1U, subtarget.instruction_cost(*branch).issue) : 1U;
+        const auto issue = [&](const ManagedFunction& f, const ManagedBlock& block) {
+            return estimated_sequence_instructions(f, hir_module, subtarget, options, block.values);
+        };
+        const auto price = [&](const ManagedFunction& f, const ManagedBlock& block) {
+            auto cycles = issue(f, block);
+            for (const auto id : block.values) {
+                const auto& op = f.values[id.value];
+                if (ordinary_load_kind(op.kind)) cycles += delay(op);
+            }
+            return cycles;
+        };
+        // The first evaluation substitutes for a visit to the original
+        // test. Count that visit and the specialized entry once each.
+        auto old_cost = price(function, loaded);
+        auto new_cost = price(trial, trial.blocks[copy->value]);
+        auto growth = issue(trial, trial.blocks[copy->value]) + transfer;
+        if (test != loop.header) {
+            old_cost += price(function, header) + (guarded ? transfer : 0U);
+            const auto& guard = trial.blocks[trial.blocks[copy->value].predecessors.front().value];
+            new_cost += price(trial, guard);
+            growth += issue(trial, guard);
+        }
+        // Charge the extra code once per function entry. Frequency also
+        // caps the benefit of a shared exit at the loop's entry count.
+        auto saved = multiply(UInt128{entries}, UInt128{old_cost});
+        for (const auto& [b, read_cost] : served) {
+            const auto visits = std::min(entries, frequency[b.value]);
+            saved = add(saved, multiply(UInt128{visits}, UInt128{read_cost}));
+        }
+        const auto cost = add(multiply(UInt128{entries}, UInt128{new_cost}),
+                              multiply(UInt128{frequency[function.entry.value]}, UInt128{growth}));
+        if (!(cost < saved)) continue;
+        function = std::move(trial);
+        return true;
+    }
+    return false;
+}
+
 static void simplify_rotated_loop(ManagedFunction& function,
                                  const hir::Module& hir_module,
                                  const Subtarget& subtarget,
@@ -37084,6 +37283,15 @@ void optimize_after_inlining(ManagedModule& module, hir::Module& hir_context,
         pipeline.add(
             PassId::LoopRotation,
             [&](ManagedFunction& function, FunctionAnalysisManager&) {
+                // Every accepted copy serves a surviving exit read. Rebuild
+                // loop information after each change, within the original
+                // block budget just as for guarded rotation.
+                bool copied = false;
+                for (auto left = function.blocks.size(); left > 0; --left) {
+                    if (!copy_loaded_loop_test(function, module, hir_module, subtarget, options,
+                                               byte_pointers, group_effects)) break;
+                    copied = true;
+                }
                 const auto price = [&](const NaturalLoop& loop, std::span<const ValueId> guard,
                                        unsigned live_outs, unsigned carried_copies) {
                     return profitable_loop_rotation(function, module, hir_module, subtarget, options,
@@ -37091,9 +37299,9 @@ void optimize_after_inlining(ManagedModule& module, hir::Module& hir_context,
                 };
                 const bool changed = rotate_guarded_loops(function, hir_module, size_goal, nullptr,
                                                           price);
-                if (changed)
+                if (copied || changed)
                     simplify_rotated_loop(function, hir_module, subtarget, options, size_goal);
-                return changed ? PassResult::changed_cfg()
+                return copied || changed ? PassResult::changed_cfg()
                                : PassResult::unchanged();
             });
     }
