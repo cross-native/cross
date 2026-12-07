@@ -5,11 +5,29 @@ import subprocess
 import sys
 
 
-def check(flags, copied):
+def emit(flags):
     ir = subprocess.check_output(
         [sys.argv[1], *flags, "-emit-llvm", sys.argv[2], "-o", "-"], text=True)
-    functions = dict(re.findall(r'^define .*?@"(\w+)"\([^\n]*\{\n(.*?)^\}',
-                                ir, re.M | re.S))
+    return dict(re.findall(r'^define .*?@"(\w+)"\([^\n]*\{\n(.*?)^\}',
+                           ir, re.M | re.S))
+
+
+def check_exit_loads(flags, functions):
+    tests = functions["end_byte"]
+    blocks = re.split(r'^\w[\w.]*:\n', tests, flags=re.M)
+    # Four comparisons read four bytes. All their exits use the first byte.
+    compared = sum("load i8," in block and "icmp eq" in block for block in blocks)
+    if tests.count("load i8,") != 4 or compared != 4:
+        raise AssertionError(f"{flags} end_byte did not reuse the first comparison's byte")
+    written = re.split(r'^\w[\w.]*:\n', functions["written_end"], flags=re.M)
+    if not any("load i8," in b and "load volatile i8," in b for b in written):
+        raise AssertionError(f"{flags} written_end lost an exit read after an aliasing store")
+
+
+def check(flags, copied):
+    functions = emit(flags)
+    if copied and "-O3" in flags:
+        check_exit_loads(flags, functions)
     blocks = lambda name: re.split(r'^\w[\w.]*:\n', functions[name], flags=re.M)[1:]
     # A miss after the first comparison uses its already loaded byte.
     # Count the tests that actually read bytes, independent of block order.
@@ -45,3 +63,8 @@ for target in targets:
         check([*target, level, "-fno-tree-loop-rotate"], False)
     for level in ("-Os", "-Oz"):
         check([*target, level], False)
+
+for arch in ("mips", "mipsel"):
+    for cpu in ("r3000", "mips32r2"):
+        flags = ["-target", arch + "-unknown-elf", "-march=" + cpu, "-mabi=o32", "-O3"]
+        check_exit_loads(flags, emit(flags))

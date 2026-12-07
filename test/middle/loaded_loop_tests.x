@@ -78,6 +78,34 @@ global u32 scan_windows(in const u8 *bytes, in const u8 *starts,
     return sum;
 }
 
+[[noinline, runtime_only]]
+global u32 end_byte(in const u8 *bytes, in const u32 *starts, in u32 n) {
+    u32 sum = 0u32;
+    for (u32 w = 0u32; w < n; ++w) {
+        u32 start = starts[w];
+        u32 left = 4u32;
+        while (left != 0u32 && bytes[start + left - 1u32] == 2u8) --left;
+        sum += left * 8u32 + bytes[start + 3u32];
+    }
+    return sum;
+}
+
+[[noinline, runtime_only]]
+global u32 written_end(in u8 *bytes, in u8 *write, in volatile u8 *observed,
+                       in const u32 *starts, in u32 n) {
+    u32 sum = 0u32;
+    for (u32 w = 0u32; w < n; ++w) {
+        u32 start = starts[w];
+        u32 left = 4u32;
+        while (left != 0u32 && bytes[start + left - 1u32] == 2u8) {
+            *write = (u8)left;
+            --left;
+        }
+        sum += left * 8u32 + bytes[start + 3u32] + observed[start + 3u32];
+    }
+    return sum;
+}
+
 global i32 test_entry() {
     u8 b[6] = {5u8, 2u8, 2u8, 2u8, 2u8, 3u8};
     if (trailing(0, 2u32, 2u32) != 0u32) return 1;
@@ -104,6 +132,25 @@ global i32 test_entry() {
     if (scan_windows(0, 0, 1u32, 0u32) != 0u32 || overwrite(0, 0, 0, 1u32, 0u32) != 0u32)
         return 16;
     if (scan_windows(windows, starts, 3u32, 1u32) != 15u32) return 17;
+    u8 window[4] = {2u8, 2u8, 2u8, 2u8};
+    u32 origin[1] = {0u32};
+    if (end_byte(0, 0, 0u32) != 0u32 || end_byte(window, origin, 1u32) != 2u32)
+        return 18;
+    for (u32 i = 0u32; i < 4u32; ++i) {
+        window[3u32 - i] = 5u8;
+        u32 expected = (4u32 - i) * 8u32 + (i == 0u32 ? 5u32 : 2u32);
+        if (end_byte(window, origin, 1u32) != expected) return 19;
+        window[3u32 - i] = 2u8;
+    }
+    // The index wraps at 32 bits before conversion to pointer width.
+    origin[0] = 0xfffffffdu32;
+    window[0] = 5u8;
+    if (end_byte(window, origin, 1u32) != 37u32) return 20;
+    origin[0] = 0u32;
+    window[0] = 2u8;
+    if (written_end(window, &window[3], window, origin, 1u32) != 2u32) return 21;
+    window[3] = 2u8;
+    if (written_end(window, &window[2], window, origin, 1u32) != 28u32) return 22;
     return 0;
 }
 global i32 test_main() { return test_entry(); }
