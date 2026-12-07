@@ -30,7 +30,7 @@ struct ComponentRules {
     std::function<bool(machine::PhysicalRegisterId)> separable;
     // The references that reach what the save of a register keeps
     // (FrameComponent::covers), the register itself included.
-    std::function<std::vector<machine::Register>(machine::PhysicalRegisterId)> covers;
+    std::function<std::vector<machine::FrameRegisterView>(machine::PhysicalRegisterId)> covers;
     // The low bits of a register that the function keeps for its callers
     // (FrameComponent::kept_bits); unset or zero, all that its save
     // transfers.

@@ -617,7 +617,7 @@ void shrink_wrap_frame(machine::Function& function, const hir::Function& entity,
                 function.callee_saved_registers.end();
     };
     rules.covers = [](machine::PhysicalRegisterId reg) {
-        return std::vector{Register::physical_register(reg, {1})};
+        return std::vector{machine::FrameRegisterView{Register::physical_register(reg, {1})}};
     };
     rules.kept_bits = [&](machine::PhysicalRegisterId reg) {
         return own.preserved_bits[reg.value];

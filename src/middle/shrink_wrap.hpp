@@ -52,8 +52,8 @@ using InstructionPredicate = std::function<bool(const Instruction&)>;
 
 // Register effects and liveness for the physical value protected by a save slot.
 struct ComponentTouch {
-    bool reads{};
-    bool writes{};
+    unsigned reads{};
+    unsigned writes{};
     bool changes{};
 };
 
@@ -63,9 +63,9 @@ struct ComponentTouch {
     const FrameComponent& component, FrameOperation operation);
 [[nodiscard]] bool own_component_transfer(const Instruction& instruction,
     const FrameComponent& component);
-[[nodiscard]] bool component_live_before(const Function& function, const Block& block,
-    const FrameComponent& component, bool live, std::size_t stop);
-[[nodiscard]] std::vector<bool> component_live_out(const Function& function,
+[[nodiscard]] unsigned component_live_before(const Function& function, const Block& block,
+    const FrameComponent& component, unsigned live, std::size_t stop);
+[[nodiscard]] std::vector<unsigned> component_live_out(const Function& function,
     const FrameComponent& component);
 
 // For each block, by ID, the indices in FrameInfo::components of the

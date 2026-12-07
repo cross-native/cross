@@ -880,17 +880,18 @@ void FunctionPlanner::wrap_components(machine::Function& function) {
         const auto any = [](std::uint32_t id) {
             return machine::Register::physical_register({id}, {1});
         };
-        std::vector<machine::Register> result{any(reg.value)};
+        std::vector<machine::FrameRegisterView> result{{any(reg.value)}};
         if (reg.value < fpr_physical_base) return result;
         const bool odd = (reg.value - fpr_physical_base) % 2U != 0;
         if (pairs && !odd) {
-            // One doubleword save keeps both halves of the pair.
-            result.push_back(any(reg.value + 1U));
+            // A narrow write kills only its own half. A doubleword
+            // reference to the even register reaches both halves.
+            result.push_back({any(reg.value + 1U), 2});
+            result.push_back({machine::Register::physical_register({reg.value}, {33}), 2});
         } else if (odd && !subtarget_.has_feature(Feature::Fp64) &&
                    !subtarget_.has_feature(Feature::SingleFloat)) {
             // A doubleword in the even register below reaches this one.
-            result.push_back(machine::Register::physical_register(
-                {reg.value - 1U}, {33}));
+            result.push_back({machine::Register::physical_register({reg.value - 1U}, {33})});
         }
         return result;
     };

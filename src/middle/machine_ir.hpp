@@ -577,6 +577,14 @@ struct FrameProgram {
     bool target_stack_effects{};
 };
 
+// A register view and the independently writable parts of the save it
+// reaches. A wider reference can overlap more than one part.
+struct FrameRegisterView {
+    Register reg;
+    unsigned parts{1};
+    friend bool operator==(const FrameRegisterView&, const FrameRegisterView&) = default;
+};
+
 // A preserved register that frame instructions inside blocks save and
 // restore instead of the frame program (separate shrink-wrapping): the
 // register as its save transfers it; the low bits of it that the
@@ -588,7 +596,7 @@ struct FrameProgram {
 struct FrameComponent {
     Register saved;
     std::uint16_t kept_bits{};
-    std::vector<Register> covers;
+    std::vector<FrameRegisterView> covers;
     friend bool operator==(const FrameComponent&, const FrameComponent&) = default;
 };
 

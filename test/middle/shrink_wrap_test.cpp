@@ -168,7 +168,7 @@ cross::native::ComponentRules rules() {
     cross::native::ComponentRules result;
     result.separable = [](PhysicalRegisterId reg) { return reg.value == preserved.id; };
     result.covers = [](PhysicalRegisterId reg) {
-        return std::vector{Register::physical_register(reg, {1})};
+        return std::vector{FrameRegisterView{Register::physical_register(reg, {1})}};
     };
     result.is_phi = is_phi;
     return result;

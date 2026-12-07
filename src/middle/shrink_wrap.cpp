@@ -247,15 +247,16 @@ std::optional<std::uint32_t> storage(const Function& function,
     return std::nullopt;
 }
 
-// Whether a reference of `bits` to `physical` reaches what the component
-// keeps.
-bool covers(const FrameComponent& component,
-            std::optional<std::uint32_t> physical, unsigned bits) {
-    return physical &&
-        std::any_of(component.covers.begin(), component.covers.end(),
-                    [&](const Register& cover) {
-                        return cover.id == *physical && bits >= cover.mode.bits;
-                    });
+// The independently writable parts reached by this register view.
+unsigned covered_parts(const FrameComponent& component,
+                       std::optional<std::uint32_t> physical, unsigned bits) {
+    unsigned parts = 0;
+    if (physical) {
+        for (const auto& view : component.covers) {
+            if (view.reg.id == *physical && bits >= view.reg.mode.bits) parts |= view.parts;
+        }
+    }
+    return parts;
 }
 
 // Whether this instruction saves or restores the component's register.
@@ -277,24 +278,24 @@ ComponentTouch component_touch(const Function& function, const Instruction& inst
             const FrameComponent& component) {
     ComponentTouch result;
     const auto names = [&](const Register& reg) {
-        return covers(component, storage(function, reg), reg.mode.bits);
+        return covered_parts(component, storage(function, reg), reg.mode.bits);
     };
-    for (const auto& use : instruction.uses) result.reads = result.reads || names(use);
+    for (const auto& use : instruction.uses) result.reads |= names(use);
     // A value that lives across a call stays in its register up to the call
     // and from it on, or is stored and reloaded around it.
     for (const auto& live : instruction.live_across_call) {
-        result.reads = result.reads || names(live);
+        result.reads |= names(live);
     }
     for (const auto& operand : instruction.operands) {
         if (const auto* reg = std::get_if<RegisterOperand>(&operand)) {
-            result.reads = result.reads || names(reg->value);
+            result.reads |= names(reg->value);
         }
     }
     for (const auto& definition : instruction.defs) {
-        result.writes = result.writes || names(definition);
+        result.writes |= names(definition);
     }
     for (const auto& clobber : instruction.clobbers) {
-        result.writes = result.writes || names(clobber);
+        result.writes |= names(clobber);
     }
     result.changes = result.writes;
     for (const auto& view : instruction.call_preserved_views) {
@@ -311,34 +312,33 @@ bool own_component_transfer(const Instruction& instruction,
         component_transfer(instruction, component, FrameOperation::Restore);
 }
 
-// Whether a value lives in the component's registers before instruction
-// `stop` of `block`, given whether one lives there after the block.
-bool component_live_before(const Function& function, const Block& block,
-                 const FrameComponent& component, bool live, std::size_t stop) {
+// The component parts live before instruction `stop`, given the parts
+// live after the block.
+unsigned component_live_before(const Function& function, const Block& block,
+                               const FrameComponent& component, unsigned live, std::size_t stop) {
     for (auto index = block.instructions.size(); index-- > stop;) {
         const auto& instruction = block.instructions[index];
         if (own_component_transfer(instruction, component)) continue;
         const auto effect = component_touch(function, instruction, component);
-        if (effect.writes) live = false;
-        if (effect.reads) live = true;
+        live = (live & ~effect.writes) | effect.reads;
     }
     return live;
 }
 
-// Whether a value lives in the component's registers at the end of each
-// block, by position. A PHI reads and writes at the head of its block.
-std::vector<bool> component_live_out(const Function& function,
-                           const FrameComponent& component) {
+// The live parts of the component at the end of each block, by position.
+// A PHI reads and writes at the head of its block.
+std::vector<unsigned> component_live_out(const Function& function,
+                                         const FrameComponent& component) {
     const auto count = function.blocks.size();
-    std::vector<bool> in(count), out(count);
+    std::vector<unsigned> in(count), out(count);
     for (bool changed = true; changed;) {
         changed = false;
         for (auto block = count; block-- > 0;) {
-            bool after = false;
+            unsigned after = 0;
             for (const auto successor : function.blocks[block].successors) {
-                after = after || (successor.value < count && in[successor.value]);
+                if (successor.value < count) after |= in[successor.value];
             }
-            const bool before =
+            const auto before =
                 component_live_before(function, function.blocks[block], component, after, 0);
             if (after != out[block] || before != in[block]) {
                 out[block] = after;
@@ -458,7 +458,7 @@ std::string invalid_components(const Function& function) {
             if (!instruction.frame_effect) continue;
             for (const auto& transfer : instruction.frame_effect->transfers) {
                 for (const auto& component : components) {
-                    if (covers(component, transfer.reg.id, transfer.reg.mode.bits)) {
+                    if (covered_parts(component, transfer.reg.id, transfer.reg.mode.bits)) {
                         return "the frame program transfers a separately wrapped register";
                     }
                 }

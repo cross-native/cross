@@ -5002,6 +5002,18 @@ if(BUILD_TESTING)
             LABELS "check.runtime;arch.mips;backend.native;feature.frame;feature.register_allocation;profile.n64;isa.mips64;endian.big;opt.${separate_label}"
             SKIP_REGULAR_EXPRESSION "skipping MIPS")
     endforeach()
+    add_test(NAME cross_mips_separate_pair_halves
+        COMMAND "${CMAKE_COMMAND}"
+            -DCC=$<TARGET_FILE:cross_cc>
+            -DSOURCE=${CMAKE_SOURCE_DIR}/test/target/mips/separate_pair_halves.x
+            -DSTARTUP=${CMAKE_SOURCE_DIR}/test/support/mips_entry_start.s
+            -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/mips-separate-pair-halves
+            -DMIPS_CPUS=mips32r2 -DQEMU_CPU=MIPS64R2-generic
+            -DEXPECTED=P "-DCC_FLAGS=-O3;-fno-eval-calls"
+            -P "${CMAKE_SOURCE_DIR}/test/language/semantics/mips.cmake")
+    set_tests_properties(cross_mips_separate_pair_halves PROPERTIES
+        LABELS "check.runtime;arch.mips;backend.native;feature.frame;isa.mips32r2;endian.big;endian.little;opt.O3"
+        SKIP_REGULAR_EXPRESSION "skipping MIPS")
     add_test(NAME cross_mips_separate_saves_codegen
         COMMAND "${CMAKE_COMMAND}"
                 -DCC=$<TARGET_FILE:cross_cc>
