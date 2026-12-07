@@ -477,6 +477,13 @@ NAME:TOTAL:HEAD
   reserves `!CrossProbeVersion` and `!CrossFunctionId` for probe records.
   Multiple line records for one function add up.
 
+Line records match functions and inlined callees by link name. When a model
+numbers repeated local names in a compilation group, adding a header to
+one source unit can shift the suffixes of later copies of its helpers.
+An old profile can then attribute a count to a different copy or miss the
+inlined callee. Collecting the profile with the new group restores the
+correspondence.
+
 A malformed line is an error at its line of `FILE`. Records of functions that
 a compilation does not define, and lines that match no code, are ignored, so
 a profile may cover a whole program and come from an older build. Blocks
