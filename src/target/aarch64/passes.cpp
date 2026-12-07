@@ -3239,6 +3239,49 @@ static void fold_compare_edges(machine::Function& fn, const Units& units, const 
     }
 }
 
+// A copied loop-entry comparison can read the counter's just-assigned
+// zero. Keep that assignment for the loop and test the other operand.
+static void fold_materialized_zero_branches(machine::Function& function) {
+    const Units units(function, true);
+    std::optional<native::MachineLiveness> live;
+    for (auto& block : function.blocks) {
+        auto& code = block.instructions;
+        if (code.size() < 3) continue;
+        const auto& init = code[code.size() - 3];
+        const auto& cmp = code[code.size() - 2];
+        auto& branch = code.back();
+        if (init.opcode != Opcode::MovImmediate || init.patch || init.defs.size() != 1 ||
+            init.operands.empty() ||
+            !std::holds_alternative<machine::ImmediateOperand>(init.operands.front()) ||
+            std::get<machine::ImmediateOperand>(init.operands.front()).value != 0 ||
+            cmp.opcode != Opcode::Cmp || cmp.patch || cmp.operands.size() != 2 ||
+            cmp.uses.size() != 2 || cmp.uses[0].mode.bits != cmp.uses[1].mode.bits ||
+            branch.kind != machine::InstructionKind::ConditionalBranch ||
+            branch.patch || !condition_operand(branch)) continue;
+        const auto condition = condition_at(branch, 0);
+        if (condition != Condition::Eq && condition != Condition::Ne) continue;
+        const auto zero = units(init.defs.front());
+        if (!zero || *zero >= stack_pointer) continue;
+        const auto side = std::ranges::find_if(cmp.uses, [&](Register reg) {
+            return units(reg) == zero;
+        });
+        if (side == cmp.uses.end()) continue;
+        const auto other = cmp.uses[side == cmp.uses.begin() ? 1 : 0];
+        const auto tested = units(other);
+        if (!tested || *tested >= stack_pointer || *tested == *zero ||
+            (other.mode.bits != 32 && other.mode.bits != 64)) continue;
+        if (!live) live = native::unit_liveness(function, zero_register + 1,
+            [](const Instruction&) { return false; }, true);
+        if (live->blocks[live->index(block.id)].out.contains(flags)) continue;
+        branch.condition_predicate = machine_opcode(Opcode::BranchZero);
+        branch.operands[0] = machine::RegisterOperand{other};
+        branch.operands.insert(branch.operands.begin() + 1,
+            machine::ImmediateOperand{static_cast<unsigned>(condition == Condition::Ne), 0, machine::i64});
+        branch.uses = {other};
+        code.erase(code.end() - 2);
+    }
+}
+
 void optimize_allocated(machine::Function& function, const CompilerOptions& options) {
     if (options.peephole2 && options.register_allocation) {
         select_lane_writeback(function);
@@ -3258,7 +3301,10 @@ void optimize_allocated(machine::Function& function, const CompilerOptions& opti
     });
     if (options.optimize_for == OptimizationGoal::Speed) (void)duplicate_tests(function, TestPlacement::Fallthrough);
     improve_fallthroughs(function, options.optimize_for == OptimizationGoal::Speed);
-    if (options.optimize_for == OptimizationGoal::Speed) (void)duplicate_tests(function, TestPlacement::NestedEntry);
+    if (options.optimize_for == OptimizationGoal::Speed) {
+        (void)duplicate_tests(function, TestPlacement::NestedEntry);
+        if (options.compare_branch_fusion) fold_materialized_zero_branches(function);
+    }
 }
 
 } // namespace cross::aarch64

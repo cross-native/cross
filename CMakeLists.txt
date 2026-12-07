@@ -8681,6 +8681,35 @@ if(BUILD_TESTING)
         set_tests_properties(cross_aarch64_codegen_pairs_${pair_variant} PROPERTIES
             LABELS "check.runtime;arch.aarch64;backend.native;feature.codegen;feature.optimization;feature.memory;feature.records;feature.alignment;endian.little;opt.${pair_level}")
     endforeach()
+    add_test(NAME cross_aarch64_codegen_loop_memory_forms
+        COMMAND "${CMAKE_COMMAND}"
+                -DCC=$<TARGET_FILE:cross_cc>
+                -DSOURCE=${aarch64_codegen}/loop_memory.x
+                -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/aarch64-codegen/loop-memory-forms
+                -P "${aarch64_codegen}/loop_memory.cmake")
+    set_tests_properties(cross_aarch64_codegen_loop_memory_forms PROPERTIES
+        LABELS "check.compile;arch.aarch64;backend.native;feature.codegen;feature.optimization;feature.memory;opt.O3")
+    foreach(loop_memory_variant O0 O2 O3 Oz O3-bounded O3-strict-align)
+        string(REGEX MATCH "^O[0-9z]" loop_memory_level "${loop_memory_variant}")
+        set(loop_memory_flags "-march=cortex-a57 -fcheck-machine-writes")
+        if(loop_memory_variant STREQUAL "O3-bounded")
+            string(APPEND loop_memory_flags " -fpeel-times=16 -fno-machine-combine -fno-compare-select-fusion")
+        elseif(loop_memory_variant STREQUAL "O3-strict-align")
+            string(APPEND loop_memory_flags " -mstrict-align")
+        endif()
+        add_test(NAME cross_aarch64_codegen_loop_memory_${loop_memory_variant}
+            COMMAND "${CMAKE_COMMAND}"
+                    -DCC=$<TARGET_FILE:cross_cc>
+                    -DAS=$<TARGET_FILE:cross_as>
+                    -DLD=$<TARGET_FILE:cross_ld>
+                    -DSOURCE=${aarch64_codegen}/loop_memory.x
+                    -DOPT_LEVEL=-${loop_memory_level}
+                    "-DFLAGS=${loop_memory_flags}"
+                    -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/aarch64-codegen/loop-memory-${loop_memory_variant}
+                    -P "${aarch64_codegen}/runtime.cmake")
+        set_tests_properties(cross_aarch64_codegen_loop_memory_${loop_memory_variant} PROPERTIES
+            LABELS "check.runtime;arch.aarch64;backend.native;feature.codegen;feature.optimization;feature.memory;endian.little;opt.${loop_memory_level}")
+    endforeach()
     # A value that a loop's calls would clobber: in its frame home there by
     # the frequencies of its uses for speed, in a register that the calls
     # save and restore by their instructions for size; the forms, and the

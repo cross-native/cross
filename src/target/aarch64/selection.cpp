@@ -284,6 +284,7 @@ public:
         find_compare_chains();
         find_vector_reductions();
         find_lane_accesses();
+        find_store_bases(entity.naked);
         native::DebugBindingSelection debug(source, function);
         debug_selection_ = debug.active() ? &debug : nullptr;
         for (const auto& block : source.blocks) lower_block(block);
@@ -1394,12 +1395,16 @@ private:
     void find_compare_chains() {
         chains_.clear();
         chained_.clear();
-        const auto chain_of = [&](mir::ValueId condition, std::uint32_t block) -> std::optional<Chain> {
+        materialized_chains_.clear();
+        const auto chain_of = [&](mir::ValueId condition, std::uint32_t block,
+                                  bool materialized = false) -> std::optional<Chain> {
             const auto& top = value(condition);
             if (carry_steps_.suppressed.contains(condition.value) || top.kind != mir::ValueKind::Binary ||
                 (top.binary != mir::BinaryOperation::BitOr && top.binary != mir::BinaryOperation::BitAnd) ||
-                bits_of(condition) > 8 || uses_[condition.value] != 1 || block_of(condition) != block ||
-                fused_.contains(condition.value) || folded_.contains(condition.value)) {
+                bits_of(condition) > 8 || block_of(condition) != block ||
+                (materialized ? uses_[condition.value] < 2 : uses_[condition.value] != 1) ||
+                fused_.contains(condition.value) || folded_.contains(condition.value) ||
+                chained_.contains(condition.value)) {
                 return std::nullopt;
             }
             Chain chain{top.binary == mir::BinaryOperation::BitOr, {}};
@@ -1409,26 +1414,31 @@ private:
                 return uses_[id.value] == 1 && block_of(id) == block && !fused_.contains(id.value) &&
                        !folded_.contains(id.value);
             };
-            std::vector<mir::ValueId> pending{condition};
+            const auto limit = materialized ? options_.if_conversion_limit : 4U;
+            std::vector<std::pair<mir::ValueId, unsigned>> pending{{condition, 0}};
+            unsigned depth = 0;
             while (!pending.empty()) {
-                const auto id = pending.back();
+                const auto [id, level] = pending.back();
                 pending.pop_back();
                 const auto& item = value(id);
                 if (item.kind == mir::ValueKind::Binary && item.binary == top.binary) {
                     if (id != condition && !alone(id)) return std::nullopt;
                     inner.push_back(id);
                     // Left operands come first.
-                    pending.push_back(item.operands[1]);
-                    pending.push_back(item.operands[0]);
+                    pending.emplace_back(item.operands[1], level + 1);
+                    pending.emplace_back(item.operands[0], level + 1);
                     continue;
                 }
                 if (item.kind != mir::ValueKind::Binary || !comparison_condition(item.binary) ||
                     item.operands.size() != 2 || !compared_type(value(item.operands[0]).type) ||
                     !alone(id) || !held(item.operands[0]) || !held(item.operands[1]) ||
                     mir::traps_where_speculated(item, *source_, hir_, options_.floating_environment) ||
-                    chain.comparisons.size() == 4) {
+                    chain.comparisons.size() == limit) {
                     return std::nullopt;
                 }
+                if (materialized && (floating_operands(item) || bits_of(item.operands[0]) < 32))
+                    return std::nullopt;
+                depth = std::max(depth, level);
                 // Only the unconditional compare can absorb a mask, sum or cast.
                 if (folded_.contains(item.operands[0].value) || folded_.contains(item.operands[1].value)) {
                     if (first) return std::nullopt;
@@ -1437,8 +1447,18 @@ private:
                 chain.comparisons.push_back(id);
             }
             if (chain.comparisons.size() < 2) return std::nullopt;
+            if (materialized) {
+                // Each conditional compare takes the place of one CSET
+                // and one logical operation. Keep the parallel form when
+                // the serialization would lengthen the result path.
+                using I = aarch64::Instruction;
+                const auto logic = chain.any ? I::Orr : I::And;
+                if ((chain.comparisons.size() - 1) * subtarget_.latency(I::Ccmp) >
+                    depth * subtarget_.latency(logic)) return std::nullopt;
+            }
             if (first) std::swap(chain.comparisons.front(), chain.comparisons[*first]);
-            for (const auto id : inner) chained_.insert(id.value);
+            for (const auto id : inner)
+                if (!materialized || id != condition) chained_.insert(id.value);
             for (const auto id : chain.comparisons) chained_.insert(id.value);
             return chain;
         };
@@ -1456,6 +1476,13 @@ private:
                 block.terminator.kind == mir::TerminatorKind::ConditionalBranch && block.terminator.value) {
                 if (auto chain = chain_of(*block.terminator.value, block.id.value)) {
                     chains_.emplace(block.terminator.value->value, std::move(*chain));
+                }
+            }
+            if (options_.machine_combine && options_.compare_select_fusion &&
+                options_.optimize_for == OptimizationGoal::Speed) {
+                for (auto at = block.values.rbegin(); at != block.values.rend(); ++at) {
+                    if (auto chain = chain_of(*at, block.id.value, true))
+                        materialized_chains_.emplace(at->value, std::move(*chain));
                 }
             }
         }
@@ -2505,7 +2532,16 @@ private:
         }
         case ValueKind::IndexedAddress: lower_indexed_address(item); return;
         case ValueKind::Unary: lower_unary(item); return;
-        case ValueKind::Binary: lower_binary(item); return;
+        case ValueKind::Binary:
+            if (const auto chain = materialized_chains_.find(item.id.value);
+                chain != materialized_chains_.end()) {
+                const auto condition = emit_chain(chain->second);
+                define(Opcode::Cset, reg(item.id), {}, {static_cast<std::uint64_t>(condition)})
+                    .uses.push_back(flags_register());
+            } else {
+                lower_binary(item);
+            }
+            return;
         case ValueKind::Cast: lower_cast(item); return;
         case ValueKind::Select: lower_select(item); return;
         case ValueKind::Phi: {
@@ -2561,7 +2597,7 @@ private:
         }
         case ValueKind::PointerStore: {
             const auto data = item.operands[1];
-            store_value(item, data, address_of(item.operands[0], (bits_of(data) + 7U) / 8U));
+            store_value(item, data, store_address(item, (bits_of(data) + 7U) / 8U));
             return;
         }
         case ValueKind::IndexedLoad: {
@@ -3471,6 +3507,99 @@ private:
             id = value(id).operands.front();
         }
         return id;
+    }
+
+    struct StoreBase {
+        mir::ValueId base;
+        mir::ValueId index;
+        unsigned shift;
+        std::optional<Register> address;
+    };
+
+    struct StoreOffset {
+        unsigned group;
+        std::uint64_t offset;
+    };
+
+    // Share one extended base across a run of stores with constant offsets.
+    void find_store_bases(bool naked) {
+        store_bases_.clear();
+        store_offsets_.clear();
+        if (naked || !options_.machine_combine || !options_.machine_dce ||
+            !options_.register_allocation || options_.optimize_for != OptimizationGoal::Speed) return;
+        for (const auto& block : source_->blocks) {
+            using Key = std::tuple<std::uint32_t, std::uint32_t, unsigned>;
+            std::map<Key, std::vector<std::pair<mir::ValueId, std::uint64_t>>> groups;
+            const auto finish = [&] {
+                for (const auto& [key, stores] : groups) {
+                    // Each nonzero lane replaces its own index add. One
+                    // ADD (extended register) supplies the shared address.
+                    if (std::ranges::count_if(stores, [](const auto& store) {
+                            return store.second != 0;
+                        }) < 2) continue;
+                    const auto [base, index, shift] = key;
+                    const auto group = static_cast<unsigned>(store_bases_.size());
+                    store_bases_.push_back({mir::ValueId{base}, mir::ValueId{index}, shift, {}});
+                    for (const auto& [id, offset] : stores)
+                        store_offsets_.emplace(id.value, StoreOffset{group, offset});
+                }
+                groups.clear();
+            };
+            for (const auto id : block.values) {
+                const auto& store = value(id);
+                if (store.kind == mir::ValueKind::Call || store.kind == mir::ValueKind::MachineInstruction)
+                    finish();
+                if (store.kind != mir::ValueKind::PointerStore || store.is_volatile_access ||
+                    !is_general_scalar(hir_, value(store.operands[1]).type)) continue;
+                const auto pointer = through_casts(store.operands[0]);
+                const auto& indexed = value(pointer);
+                if (indexed.kind != mir::ValueKind::IndexedAddress || phi_addresses_.contains(pointer.value)) continue;
+                const auto scale = element_size(indexed);
+                const auto bytes = (bits_of(store.operands[1]) + 7U) / 8U;
+                if (scale != bytes || !std::has_single_bit(scale) || scale > 8) continue;
+                const auto base = indexed.operands[0];
+                const auto& root = value(through_casts(base));
+                if (root.kind != mir::ValueKind::SlotAddress) continue;
+                const auto& slot = source_->slots[root.slot->value];
+                if (slot.physical_location || slot.result) continue;
+                const auto extent = result_.function.stack_slots[slot.id.value].size;
+                const auto index = indexed.operands[1];
+                bool is_signed = false;
+                const auto narrow = extension_source(index, is_signed);
+                if (!narrow || is_signed || bits_of(*narrow) != 32 || bits_of(index) != 64) continue;
+                const auto shift = static_cast<unsigned>(std::countr_zero(scale));
+                const auto& sum = value(*narrow);
+                if (sum.kind != mir::ValueKind::Binary || sum.binary != mir::BinaryOperation::Add)
+                    groups.try_emplace({base.value, narrow->value, shift}).first->second.emplace_back(id, 0);
+                else {
+                    const auto constant = constant_of(sum.operands[1]);
+                    if (!constant || !*constant || uses_[pointer.value] != 1 ||
+                        uses_[index.value] != 1 || uses_[narrow->value] != 1 ||
+                        *constant > std::numeric_limits<std::uint32_t>::max() - extent / scale ||
+                        !encodable_offset(static_cast<std::int64_t>(*constant * scale), bytes)) continue;
+                    const auto found = groups.find({base.value, sum.operands[0].value, shift});
+                    // The earlier zero-offset store requires a valid index
+                    // into this frame object. Its extent bounds the unsigned
+                    // index, so adding this lane's offset cannot wrap a W.
+                    if (found != groups.end()) found->second.emplace_back(id, *constant * scale);
+                }
+            }
+            finish();
+        }
+    }
+
+    Address store_address(const mir::ManagedValue& item, unsigned bytes) {
+        const auto found = store_offsets_.find(item.id.value);
+        if (found == store_offsets_.end()) return address_of(item.operands[0], bytes);
+        const auto [group, offset] = found->second;
+        auto& base = store_bases_[group];
+        if (!base.address) {
+            const auto root = reg(base.base);
+            const auto index = reg(base.index);
+            base.address = compute(Opcode::AddExtended, 64, {root, index},
+                                   {base.shift, static_cast<unsigned>(Extend::Uxtw)});
+        }
+        return Address::at(*base.address, static_cast<std::int64_t>(offset));
     }
 
     // The address an access of `bytes` through `pointer` uses, folding a
@@ -7541,6 +7670,8 @@ private:
     const mir::ManagedFunction* source_{};
     mir::CarrySelection carry_steps_;
     std::optional<mir::AccessAnalysis> accesses_;
+    std::vector<StoreBase> store_bases_;
+    std::unordered_map<std::uint32_t, StoreOffset> store_offsets_;
     mir::RecordResultCaptures record_captures_;
     const AbiEntry* abi_{};
     std::unordered_map<std::uint32_t, native::CallPreservation> call_preservations_;
@@ -7560,6 +7691,7 @@ private:
     // Conditions that compare a chain of comparisons, by value, and the
     // values that such chains emit.
     std::unordered_map<std::uint32_t, Chain> chains_;
+    std::unordered_map<std::uint32_t, Chain> materialized_chains_;
     std::unordered_set<std::uint32_t> chained_;
     // Operations that their user's instruction computes, and the calls
     // before each value in its block.
