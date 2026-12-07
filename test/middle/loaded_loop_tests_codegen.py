@@ -19,11 +19,13 @@ def check(flags, copied):
         raise AssertionError(f"{flags} scan_windows has {tested} loaded comparison blocks")
     if "load i8," in blocks("trailing")[0] or "load i8," in blocks("step")[0]:
         raise AssertionError(f"{flags} a byte load precedes its guard")
-    # A possibly aliasing store kills the tested byte. The later use
-    # must still load, whether or not the pre-store read was forwarded.
-    exit_block = next(b for b in blocks("overwrite") if "store i8" in b)
-    if "load i8," not in exit_block.split("store i8", 1)[1]:
-        raise AssertionError(f"{flags} overwrite lost the post-store read")
+    # The entry byte reaches the use before the store. The store may
+    # alias it, so the subsequent use needs its own ordinary read.
+    store_block = next(b for b in blocks("overwrite") if "store i8" in b)
+    before, after = store_block.split("store i8", 1)
+    reads = before.count("load i8,"), after.count("load i8,")
+    if reads != (int(not copied), 1):
+        raise AssertionError(f"{flags} overwrite has {reads} reads around its store")
     if not any("load i8," in b and "ret i32" in b for b in blocks("changed")):
         raise AssertionError(f"{flags} changed reused a byte across a loop write")
     if functions["observed"].count("load volatile i8,") != 2:
