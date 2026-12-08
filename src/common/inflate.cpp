@@ -1,11 +1,13 @@
 // Copyright (C) 2026 Cross contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
-#include "linker/inflate.hpp"
+#include "common/compression.hpp"
 
 #include <algorithm>
 #include <array>
+#include <fstream>
+#include <iterator>
 
-namespace cross::linker {
+namespace cross {
 namespace {
 
 // RFC 1951 packs fields low bit first. Huffman codes start with the high bit.
@@ -126,13 +128,9 @@ bool coded_block(Bits& bits, bool fixed, unsigned window, std::uint64_t size, st
     }
 }
 
-} // namespace
-
-bool inflate_zlib(std::span<const std::uint8_t> input, std::uint64_t size, std::vector<std::uint8_t>& out) {
-    if (input.size() < 6 || (input[0] & 15) != 8 || input[0] >> 4 > 7 ||
-        (input[0] * 256 + input[1]) % 31 || (input[1] & 32) || size > out.max_size()) return false;
-    const unsigned window = 256U << (input[0] >> 4);
-    Bits bits{input.subspan(2, input.size() - 6)};
+// Decodes the blocks of one deflate stream. `bits.bytes` then starts at the
+// first byte after it.
+bool blocks(Bits& bits, unsigned window, std::uint64_t size, std::vector<std::uint8_t>& out) {
     unsigned last;
     do {
         last = bits.read(1);
@@ -149,7 +147,36 @@ bool inflate_zlib(std::span<const std::uint8_t> input, std::uint64_t size, std::
             return false;
         }
     } while (bits.ok && !last);
-    if (!bits.ok || !bits.bytes.empty() || out.size() != size) return false;
+    return bits.ok;
+}
+
+std::uint32_t crc32(std::span<const std::uint8_t> bytes) {
+    static const auto table = [] {
+        std::array<std::uint32_t, 256> entries{};
+        for (std::uint32_t i = 0; i < 256; ++i) {
+            auto value = i;
+            for (int bit = 0; bit < 8; ++bit) value = (value >> 1) ^ (0xedb88320U & (0U - (value & 1U)));
+            entries[i] = value;
+        }
+        return entries;
+    }();
+    std::uint32_t crc = 0xffffffffU;
+    for (const auto byte : bytes) crc = (crc >> 8) ^ table[(crc ^ byte) & 255];
+    return ~crc;
+}
+
+std::uint32_t little32(std::span<const std::uint8_t> bytes) {
+    return bytes[0] | bytes[1] << 8 | bytes[2] << 16 | std::uint32_t{bytes[3]} << 24;
+}
+
+} // namespace
+
+bool inflate_zlib(std::span<const std::uint8_t> input, std::uint64_t size, std::vector<std::uint8_t>& out) {
+    if (input.size() < 6 || (input[0] & 15) != 8 || input[0] >> 4 > 7 ||
+        (input[0] * 256 + input[1]) % 31 || (input[1] & 32) || size > out.max_size()) return false;
+    const unsigned window = 256U << (input[0] >> 4);
+    Bits bits{input.subspan(2, input.size() - 6)};
+    if (!blocks(bits, window, size, out) || !bits.bytes.empty() || out.size() != size) return false;
     unsigned a = 1, b = 0;
     for (const auto byte : out) {
         a = (a + byte) % 65521;
@@ -160,4 +187,60 @@ bool inflate_zlib(std::span<const std::uint8_t> input, std::uint64_t size, std::
     return checksum == (b << 16 | a);
 }
 
-} // namespace cross::linker
+bool inflate_gzip(std::span<const std::uint8_t> input, std::vector<std::uint8_t>& out) {
+    out.clear();
+    if (input.empty()) return false;
+    // RFC 1952: members follow one another; each ends with its CRC-32 and size.
+    while (!input.empty()) {
+        if (input.size() < 18 || input[0] != 0x1f || input[1] != 0x8b || input[2] != 8 || (input[3] & 0xe0))
+            return false;
+        const unsigned flags = input[3];
+        std::size_t at = 10;
+        if (flags & 4) {
+            if (input.size() < at + 2) return false;
+            at += 2 + (input[at] | input[at + 1] << 8);
+        }
+        for (const unsigned text : {8U, 16U}) {
+            if (!(flags & text)) continue;
+            while (at < input.size() && input[at]) ++at;
+            ++at;
+        }
+        if (flags & 2) at += 2;
+        if (at >= input.size()) return false;
+        const auto start = out.size();
+        Bits bits{input.subspan(at)};
+        if (!blocks(bits, 32768, out.max_size(), out) || bits.bytes.size() < 8) return false;
+        const auto member = std::span(out).subspan(start);
+        if (little32(bits.bytes) != crc32(member) ||
+            little32(bits.bytes.subspan(4)) != static_cast<std::uint32_t>(member.size())) return false;
+        input = bits.bytes.subspan(8);
+    }
+    return true;
+}
+
+std::optional<std::string> read_input_file(const std::filesystem::path& path, std::string_view what,
+                                           Diagnostics& diagnostics) {
+    std::ifstream stream(path, std::ios::binary);
+    if (!stream) {
+        diagnostics.command_error("cannot read " + std::string(what) + " '" + path.string() + "'");
+        return std::nullopt;
+    }
+    std::string text(std::istreambuf_iterator<char>(stream), {});
+    const std::span bytes(reinterpret_cast<const std::uint8_t*>(text.data()), text.size());
+    const auto starts = [&](std::initializer_list<std::uint8_t> magic) {
+        return bytes.size() >= magic.size() && std::equal(magic.begin(), magic.end(), bytes.begin());
+    };
+    const bool zstd = starts({0x28, 0xb5, 0x2f, 0xfd}) ||
+                      (bytes.size() >= 4 && (bytes[0] & 0xf0) == 0x50 && starts({bytes[0], 0x2a, 0x4d, 0x18}));
+    const bool gzip = starts({0x1f, 0x8b});
+    if (!zstd && !gzip) return text;
+    std::vector<std::uint8_t> decoded;
+    if (zstd ? !inflate_zstd_frames(bytes, decoded) : !inflate_gzip(bytes, decoded)) {
+        diagnostics.command_error(std::string(what) + " '" + path.string() + "' is not valid " +
+                                  (zstd ? "zstd" : "gzip") + " data");
+        return std::nullopt;
+    }
+    return std::string(decoded.begin(), decoded.end());
+}
+
+} // namespace cross

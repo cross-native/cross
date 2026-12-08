@@ -1,13 +1,13 @@
 // Copyright (C) 2026 Cross contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
-#include "linker/inflate.hpp"
+#include "common/compression.hpp"
 
 #include <algorithm>
 #include <array>
 #include <bit>
 #include <cstddef>
 
-namespace cross::linker {
+namespace cross {
 namespace {
 
 using Bytes = std::span<const std::uint8_t>;
@@ -545,23 +545,31 @@ bool Frame::decode(Bytes& bytes) {
     return true;
 }
 
-} // namespace
-
-bool inflate_zstd(Bytes input, std::uint64_t size, std::vector<std::uint8_t>& output) {
+bool frames(Bytes input, std::size_t limit, std::vector<std::uint8_t>& output) {
     output.clear();
-    if (size > output.max_size() || input.empty()) return false;
+    if (input.empty()) return false;
     while (!input.empty()) {
         std::uint64_t magic, skip;
         if (!read(input, 4, magic)) return false;
         if ((magic & 0xfffffff0) == 0x184d2a50) {
             if (!read(input, 4, skip) || skip > input.size()) return false;
             input = input.subspan(static_cast<std::size_t>(skip));
-        } else if (magic != 0xfd2fb528 ||
-                   !Frame(output, static_cast<std::size_t>(size)).decode(input)) {
+        } else if (magic != 0xfd2fb528 || !Frame(output, limit).decode(input)) {
             return false;
         }
     }
-    return output.size() == size;
+    return true;
 }
 
-} // namespace cross::linker
+} // namespace
+
+bool inflate_zstd(Bytes input, std::uint64_t size, std::vector<std::uint8_t>& output) {
+    return size <= output.max_size() && frames(input, static_cast<std::size_t>(size), output) &&
+           output.size() == size;
+}
+
+bool inflate_zstd_frames(Bytes input, std::vector<std::uint8_t>& output) {
+    return frames(input, output.max_size(), output);
+}
+
+} // namespace cross

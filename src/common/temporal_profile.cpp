@@ -2,9 +2,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "common/temporal_profile.hpp"
 
+#include "common/compression.hpp"
+
 #include <algorithm>
 #include <charconv>
-#include <fstream>
 #include <iomanip>
 #include <sstream>
 #include <tuple>
@@ -24,11 +25,9 @@ bool number(std::istream& input, T& out) {
 } // namespace
 
 std::optional<TemporalProfile> read_temporal(const std::filesystem::path& path, Diagnostics& diagnostics) {
-    std::ifstream input(path);
-    if (!input) {
-        diagnostics.command_error("cannot open temporal profile '" + path.string() + "'");
-        return {};
-    }
+    auto contents = read_input_file(path, "temporal profile", diagnostics);
+    if (!contents) return {};
+    std::istringstream input(std::move(*contents));
     TemporalProfile profile;
     using SourceKey = std::tuple<std::string, std::uint32_t, std::uint32_t>;
     std::map<SourceKey, std::size_t> source_ids;

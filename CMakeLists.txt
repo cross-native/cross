@@ -91,11 +91,13 @@ add_library(cross_common
     src/common/floating_bits.cpp
     src/common/floating_semantics.cpp
     src/common/incremental_cache.cpp
+    src/common/inflate.cpp
     src/common/options.cpp
     src/common/sample_profile.cpp
     src/common/temporal_profile.cpp
     src/common/source.cpp
     src/common/workers.cpp
+    src/common/zstd.cpp
 )
 cross_component(cross_common)
 if(NOT WIN32)
@@ -117,8 +119,6 @@ cross_component(cross_assembler)
 add_library(cross_linker
     src/linker/aarch64_tls.cpp
     src/linker/properties.cpp
-    src/linker/inflate.cpp
-    src/linker/zstd.cpp
     src/linker/dynamic.cpp
     src/linker/shared.cpp
     src/linker/shared_dependencies.cpp

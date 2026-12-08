@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "assembler/elf_writer.hpp"
 #include "linker/input.hpp"
-#include "linker/inflate.hpp"
+#include "common/compression.hpp"
 
 #include <algorithm>
 #include <charconv>

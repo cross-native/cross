@@ -31,6 +31,28 @@ file(WRITE "${graph}" "${scaled}edge 1 2 4000\n")
 run_checked("relative temporal ranges" ${link} ${profile} ${temporal} -march=tiny-direct ${model}
             -o "${out}/relative.elf")
 expect_symbols("relative temporal ranges" "${out}/relative.elf" hot_a=80001080)
+# Profiles may be zstd or gzip compressed, recognized by their first bytes.
+# The comments make zstd code blocks; gzip members may follow one another.
+string(REPEAT "# a comment that repeats often enough to make the profile compressible\n" 300 comments)
+file(WRITE "${out}/head.prof" "${comments}${scaled}")
+file(WRITE "${out}/tail.prof" "edge 1 2 4000\n")
+foreach(part head tail)
+    file(ARCHIVE_CREATE OUTPUT "${out}/${part}.prof.gz" PATHS "${out}/${part}.prof" FORMAT raw COMPRESSION GZip)
+endforeach()
+execute_process(COMMAND "${CMAKE_COMMAND}" -E cat "${out}/head.prof.gz" "${out}/tail.prof.gz"
+                OUTPUT_FILE "${graph}.gz")
+file(WRITE "${graph}" "${comments}${scaled}edge 1 2 4000\n")
+file(ARCHIVE_CREATE OUTPUT "${graph}.zst" PATHS "${graph}" FORMAT raw COMPRESSION Zstd)
+string(REGEX REPLACE "^--sample-profile=" "" sample "${profile}")
+file(ARCHIVE_CREATE OUTPUT "${out}/sample.prof.gz" PATHS "${sample}" FORMAT raw COMPRESSION GZip)
+foreach(suffix gz zst)
+    run_checked("${suffix} temporal profile" ${link} --sample-profile=${out}/sample.prof.gz
+                --temporal-profile=${graph}.${suffix} -march=tiny-direct ${model} -o "${out}/${suffix}.elf")
+    expect_symbols("${suffix} temporal profile" "${out}/${suffix}.elf" hot_a=80001080)
+endforeach()
+execute_process(COMMAND "${CMAKE_COMMAND}" -E cat "${graph}.zst" "${graph}" OUTPUT_FILE "${out}/trailing.zst")
+run_failing("trailing data after zstd" ${link} --temporal-profile=${out}/trailing.zst -o "${out}/invalid.elf")
+expect("trailing data after zstd" "${run_stderr}" "temporal profile '[^']*trailing[.]zst' is not valid zstd data")
 foreach(invalid "temporal 2" "temporal 1\npiece 0 1 f\nrelative 0 3 0 1\nrange 0 3 1 1" "temporal 1\nlocation f 1 0 12 9 18" "temporal 1\npiece 0 3 f 1 0\npiece 1 4 f 1 0" "temporal 1\npiece 2 1 f" "temporal 1\npiece 0 -1 f"
         "temporal 1\npiece 0 1 f 4" "temporal 1\nedge 0 1 5" "temporal 1\npiece 0 1 f\nrange 0 8 6 4"
         "temporal 1\npiece 0 1 f\nrange 0 8 0 4\nrange 0 8 2 4" "temporal 1\npiece 0 2 f\nedge 0 0 1"

@@ -3,12 +3,12 @@
 
 #include "common/sample_profile.hpp"
 
+#include "common/compression.hpp"
 #include "common/uint128.hpp"
 
 #include <algorithm>
 #include <charconv>
 #include <deque>
-#include <fstream>
 #include <limits>
 #include <sstream>
 
@@ -562,14 +562,9 @@ std::optional<Profile> parse(std::string_view text, std::string_view path,
 }
 
 std::optional<Profile> read(const std::filesystem::path& path, Diagnostics& diagnostics) {
-    std::ifstream stream(path, std::ios::binary);
-    if (!stream) {
-        diagnostics.command_error("cannot read sample profile '" + path.string() + "'");
-        return std::nullopt;
-    }
-    std::ostringstream text;
-    text << stream.rdbuf();
-    return parse(text.str(), path.string(), diagnostics);
+    const auto text = read_input_file(path, "sample profile", diagnostics);
+    if (!text) return std::nullopt;
+    return parse(*text, path.string(), diagnostics);
 }
 
 } // namespace cross::sample

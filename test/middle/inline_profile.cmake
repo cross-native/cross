@@ -125,6 +125,16 @@ foreach(config "x86_64|call|jmp|-target;x86_64-unknown-linux-gnu"
           INLINED rare_loop:pick)
 endforeach()
 
+# A zstd-compressed profile reads the same.
+file(ARCHIVE_CREATE OUTPUT "${OUTPUT}.profile.zst" PATHS "${PROFILE}" FORMAT raw COMPRESSION Zstd)
+check(mips-hot-zstd "jal|j" FLAGS -O2 -mprofile=vr4300-o32 "-fprofile-sample-use=${OUTPUT}.profile.zst"
+      CALLS ${hot_kept} INLINED ${hot_inlined} WHOLE bits_once)
+file(READ "${OUTPUT}.mips-hot.s" plain)
+file(READ "${OUTPUT}.mips-hot-zstd.s" compressed)
+if(NOT plain STREQUAL compressed)
+    message(FATAL_ERROR "the zstd-compressed profile changed the code")
+endif()
+
 # Each caller can afford the copy by itself. The later caller ranks first
 # across the group with samples. Ties without samples follow source order.
 set(SOURCE "${CMAKE_CURRENT_LIST_DIR}/inline_group_growth.x")

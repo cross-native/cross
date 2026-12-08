@@ -449,7 +449,8 @@ register and spilling around calls have equal measured cost, a value can
 stay in its incoming or outgoing ABI register to save a copy. Any tool that knows how often code ran,
 such as a sampling profiler or an emulator that counts the instructions it
 executes, can write one from the line table of a `-g` build; `cc` only reads
-the file. A profile holds a record per function:
+the file. `cc` and `ld` also read a profile compressed with zstd or gzip,
+recognized by its first bytes. A profile holds a record per function:
 
 ```text
 NAME:TOTAL:HEAD
@@ -1374,8 +1375,9 @@ the temporal profile supplies function heat from piece visits. The
 `cpu` model selected by `-march` supplies the cache geometry. A link
 without cache facts can still order hot sections by density.
 
-The file contains whitespace-separated records, one per line. Blank lines
-and lines whose first nonblank character is `#` are ignored. Numbers are
+The file contains whitespace-separated records, one per line, and may be
+compressed like a sample profile. Blank lines and lines whose first
+nonblank character is `#` are ignored. Numbers are
 unsigned decimal. The first record gives the format version. For example,
 
 ```text
