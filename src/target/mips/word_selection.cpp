@@ -369,8 +369,9 @@ private:
     }
 
     void rotate(O op, const machine::ImmediateOperand* imm) {
-        const auto dst = def(), src = use(), tmp = reg(staging_gpr(function_, 3).value, src.mode);
-        const auto work = dst.id == src.id ? reg(staging_gpr(function_, 2).value, src.mode) : dst;
+        const auto dst = def(), src = use(), tmp = reg(staging(0, 3), src.mode);
+        // A rotation by a variable amount reads its source after it writes `work`.
+        const auto work = dst.id == src.id && !imm ? reg(staging(1, 2), src.mode) : dst;
         const bool d = wide(src), left = op == O::Rotl;
         const bool native = d ? selects_doubleword_rotate(subtarget_)
             : feature(Feature::Rotate) && subtarget_.has_instruction(Instruction::Rotrv);
@@ -570,6 +571,14 @@ private:
     }
 
     R address_reg(unsigned id) const { return reg(id, {static_cast<std::uint16_t>(hir_.address_bits)}); }
+    // The register through which the expansion stages `slot`: a naked
+    // function's scratch for it, otherwise the function's staging register
+    // `managed`.
+    unsigned staging(unsigned slot, unsigned managed) const {
+        const auto scratch = expansion_scratch(function_, *value_, machine::VirtualRegisterClass::Integer, slot);
+        return (scratch ? *scratch : staging_gpr(function_, managed)).value;
+    }
+    unsigned staging(unsigned slot) const { return staging(slot, slot); }
     R got_base() const { return address_reg(got_base_.value); }
     bool wide_address() const { return hir_.address_bits > 32; }
     O add_address() const { return wide_address() ? O::DataDaddu : O::DataAddu; }
@@ -656,7 +665,9 @@ private:
         memory_word(load ? O::DataLwc1 : O::DataSwc1, reg(data.id + little), address);
     }
 
-    void materialize_absolute(R result, const Reference& expression) {
+    // Forms all of the address of `expression` in `result` except its low
+    // part, which the returned address adds.
+    Address absolute(R result, const Reference& expression) {
         const auto field = [&](O op, MipsRelocation kind, bool first) {
             auto& w = first ? word(op, {result}) : word(op, {result, result});
             reference(w, with_relocation(expression, kind));
@@ -668,8 +679,10 @@ private:
             field(O::DataDaddiu, MipsRelocation::Hi, false);
             word(O::DataDsll, {result, result, 16});
         }
-        field(add_offset(), MipsRelocation::Lo, false);
+        return {result, 0, with_relocation(expression, MipsRelocation::Lo)};
     }
+
+    void materialize_absolute(R result, const Reference& expression) { add(result, absolute(result, expression)); }
 
     Address external_addend(R base, std::int64_t offset) {
         if (offset >= -32768 && offset <= 32767) return {base, offset, {}};
@@ -758,7 +771,10 @@ private:
         const auto& expr = value_->operands.front();
         const auto* symbol = std::get_if<machine::SymbolOperand>(&expr);
         const bool address_only = op == O::GlobalAddress || op == O::LabelAddress;
-        const auto result = address_only ? def() : address_reg(staging_gpr(function_, 0).value);
+        const bool load = op >= O::GlobalLoadSigned && op <= O::GlobalLoadZeroWord;
+        const auto data = address_only || load ? def() : use();
+        // A load into a general register stages the address in its result.
+        const auto result = address_only ? def() : address_reg(load && !fp(data) ? data.id : staging(0));
         const auto* data_base = symbol ? object_data_base(hir_, options_, *symbol) : nullptr;
         const auto* object = symbol ? thread_local_object(hir_, *symbol) : nullptr;
         Address address{result, 0, {}};
@@ -774,20 +790,28 @@ private:
             address = got(result, referenced_symbol(expr), !symbol || local_symbol(hir_, *symbol));
             // The entry load supplies the displacement from the GOT page.
             if (address_only && symbol && symbol->jump_table) return;
-        } else materialize_absolute(result, referenced_symbol(expr));
+        } else {
+            address = absolute(result, referenced_symbol(expr));
+            // The access adds the low part where addresses combine, as in
+            // naked code, outside the large model; a low part cannot always
+            // reach both words of a pair.
+            const bool combine = (options_.combine_addresses || hir_.function(function_.source).naked) &&
+                !large_model();
+            if (!address_only && (!combine || (fp(data) && data.mode.bits > 32 && split_fp_access(load)))) {
+                add(result, address);
+                address = {result, 0, {}};
+            }
+        }
 
         if (address_only) add(result, address, true);
-        else {
-            const bool load = op == O::GlobalLoadSigned || op == O::GlobalLoadUnsigned || op == O::FglobalLoad;
-            const auto data = load ? def() : use();
-            access(data, data.mode.bits, load, op == O::GlobalLoadSigned, address);
-        }
+        else access(data, data.mode.bits, load, op == O::GlobalLoadSigned, address);
     }
 
     void indexed(O op) {
         const bool address_only = op == O::IndexedAddress;
         const auto dst = def(), base = use(), index = use(1);
-        const auto address = address_only || !fp(dst) ? dst : address_reg(staging_gpr(function_, 0).value);
+        const bool staged = !address_only && fp(dst);
+        const auto address = staged ? address_reg(staging(0)) : dst;
         const auto scale = static_cast<unsigned>(std::get<machine::ImmediateOperand>(value_->operands.back()).value);
         if (!scale) word(O::DataMove, {address, base});
         else if (scale == 1) word(add_address(), {address, base, index});
@@ -797,12 +821,14 @@ private:
                  {address, index, base, std::countr_zero(scale)});
         }
         else {
+            // A naked function's address never shares its base's register
+            // (allocation_constraints) and takes the multiplier in a scratch.
             const bool naked = hir_.function(function_.source).naked;
-            const auto temp = address_reg(naked ? 11 : 1);
-            const auto scaled = address.id != base.id && base.id != index.id ? address : address_reg(naked ? 10 : 1);
+            const auto scaled = naked || (address.id != base.id && base.id != index.id) ? address : address_reg(1);
             if (std::has_single_bit(scale))
                 word(wide_address() ? O::DataDsll : O::DataSll, {scaled, index, std::countr_zero(scale)});
             else {
+                const auto temp = address_reg(naked ? staging(staged ? 1 : 0) : 1);
                 immediate(temp, scale);
                 if (release6(subtarget_))
                     word(wide_address() ? O::DataDmulu : O::DataMulu, {scaled, index, temp});
@@ -853,7 +879,7 @@ private:
             return;
         }
         const bool pair = value_->defs.size() == 2;
-        const auto base = address_reg(pair ? 1 : staging_gpr(function_, 0).value);
+        const auto base = address_reg(pair ? 1 : staging(0));
         machine::SymbolOperand field;
         field.name = ".Lcross.patch.value." + std::to_string(value_->patch->identity) + ".end";
         field.addend = -static_cast<std::int64_t>(std::max(1U, (value_->patch->field_bits + 7U) / 8U));
@@ -864,7 +890,7 @@ private:
             for (unsigned i = 0; i < 2; ++i)
                 access(def(i), 32, true, false, {base, (i == little) ? 4 : 0, {}});
         } else {
-            const auto loaded = reg(staging_gpr(function_, 1).value, def().mode);
+            const auto loaded = reg(staging(1), def().mode);
             access(loaded, loaded.mode.bits, true, false, {base, 0, {}});
             copy(def(), loaded);
         }
@@ -872,7 +898,8 @@ private:
 
     void constant() {
         const auto& imm = std::get<machine::ImmediateOperand>(value_->operands.front());
-        const auto dst = def(), temp = address_reg(staging_gpr(function_, 0).value);
+        // The literal's address is staged in the result.
+        const auto dst = def(), temp = address_reg(dst.id);
         if (!prefer_integer_literal(options_, hir_.address_bits, imm)) {
             immediate(dst, imm.value);
             return;
@@ -958,7 +985,8 @@ private:
         auto left = use();
         const auto pred = decode_opcode(value_->condition_predicate);
         const bool d = wide(left), r6 = release6(subtarget_);
-        auto right = reg(fpr_physical_base + 2, left.mode);
+        const auto scratch = expansion_scratch(function_, *value_, machine::VirtualRegisterClass::Floating, 0);
+        auto right = reg(scratch ? scratch->value : fpr_physical_base + 2, left.mode);
         if (op == O::FloatCondition && pred == O::Fiszero) zero_float(right);
         else right = use(1);
         if (pred == O::FcmpGt || pred == O::FcmpGe) std::swap(left, right);
@@ -996,7 +1024,7 @@ private:
             if (!fp(src)) {
                 auto input = src;
                 if (src.mode.bits < 32) {
-                    input = reg(staging_gpr(function_, 0).value);
+                    input = reg(staging(0));
                     normalize(input, src, src.mode.bits, op == O::Sitofp);
                 }
                 word(wide(src) ? O::DataDmtc1 : O::DataMtc1, {input, dst});
@@ -1031,7 +1059,7 @@ private:
             const auto [base, offset] = frame_address_(*value_, slot);
             frame_memory(data, slot.mode.bits, load, false, base, offset);
         };
-        const auto t0 = reg(staging_gpr(function_, 0).value, d ? machine::i64 : machine::i32), t1 = reg(staging_gpr(function_, 1).value, t0.mode);
+        const auto t0 = reg(staging(0), d ? machine::i64 : machine::i32), t1 = reg(staging(1), t0.mode);
         const auto read = [&](R out, R in) {
             if (memory) {
                 access_slot(in, carrier, false);

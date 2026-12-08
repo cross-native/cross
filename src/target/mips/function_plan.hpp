@@ -35,6 +35,37 @@ inline machine::PhysicalRegisterId staging_gpr(const machine::Function& function
                                         : machine::PhysicalRegisterId{8 + slot};
 }
 
+// The color of the slot-th early definition of `value` in the class: a
+// scratch that a naked function's expansion of `value` stages through.
+inline std::optional<machine::PhysicalRegisterId> expansion_scratch(
+    const machine::Function& function, const machine::Instruction& value,
+    machine::VirtualRegisterClass kind, unsigned slot) {
+    for (const auto& constraint : value.constraints) {
+        if (constraint.kind != machine::OperandConstraint::Kind::Early ||
+            constraint.role != machine::OperandConstraint::Role::Def) continue;
+        const auto reg = value.defs[constraint.index];
+        if (reg.kind != machine::RegisterKind::Virtual ||
+            function.virtual_register_classes[reg.id] != kind) continue;
+        if (slot-- == 0) return machine::storage_register(function, reg.id);
+    }
+    return std::nullopt;
+}
+
+// The definitions of `value` other than its expansion scratches.
+inline std::size_t result_definitions(const machine::Instruction& value) {
+    return value.defs.size() - static_cast<std::size_t>(std::ranges::count_if(value.constraints, [](const auto& constraint) {
+        return constraint.kind == machine::OperandConstraint::Kind::Early &&
+            constraint.role == machine::OperandConstraint::Role::Def;
+    }));
+}
+
+inline machine::PhysicalRegisterId staging_gpr(const machine::Function& function,
+                                               const machine::Instruction& value,
+                                               unsigned slot) {
+    const auto scratch = expansion_scratch(function, value, machine::VirtualRegisterClass::Integer, slot);
+    return scratch ? *scratch : staging_gpr(function, slot);
+}
+
 
 constexpr machine::PhysicalRegisterId fcc0{64};
 

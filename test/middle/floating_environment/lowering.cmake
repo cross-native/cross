@@ -167,17 +167,13 @@ expect(nan2008 negated "!\tneg[.]s\t")
 expect(nan2008 absolute64 "!\tabs[.]d\t")
 
 set(sign_source "${CMAKE_CURRENT_LIST_DIR}/sign_mips.x")
+# A naked sign operation takes its scratches from its clobber contract.
 foreach(operation NEGATE ABSOLUTE)
-    if(operation STREQUAL NEGATE)
-        set(scratch t1)
-    else()
-        set(scratch t0)
-    endif()
     execute_process(COMMAND "${CC}" -mprofile=n64 -O2 -DTRAPPING -DTEST_NAKED
         -DMISSING_${operation}_SCRATCH -S "${sign_source}" -o "${OUTPUT}/missing-${operation}.s"
         RESULT_VARIABLE status ERROR_VARIABLE errors)
-    if(status EQUAL 0 OR NOT errors MATCHES "writes '[$]${scratch}'.*outside its clobber contract")
-        message(FATAL_ERROR "expected a diagnostic for the missing ${scratch} clobber\n${errors}")
+    if(status EQUAL 0 OR NOT errors MATCHES "needs a register; declare more registers in its clobber contract")
+        message(FATAL_ERROR "expected a diagnostic for the missing ${operation} scratch\n${errors}")
     endif()
 endforeach()
 

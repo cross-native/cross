@@ -127,12 +127,25 @@ static f64 as_double(in u32 word "a0") -> "f0" {
     $::_jr(link);
 }
 
+global u32 interrupt_mask = 0x0000a500u32;
+
+// A global load stages its address in its own result while a temporary
+// holds the other half of the expression.
+[[naked, clobber("t0", "t1")]]
+global u32 limit_interrupts(in u32 status "a0") -> "v0" {
+    register u32 bits "v0";
+    register label link "ra";
+    bits = (status & ~0xff00u32) | (status & 0xff00u32 & interrupt_mask);
+    goto link;
+}
+
 global volatile u32 seed = 37u32;
 
 global u32 test_entry() {
     if (read_literal() != 0x31415926u32) return 18u32;
     if (jump_to_resume(alternate::resume) != 71u32 || jump_register(alternate::resume) != 71u32) return 14u32;
     if (as_double(0xffffffffu32) != 4294967295.0f64) return 21u32;
+    if (limit_interrupts(0x1234ff56u32) != 0x1234a556u32) return 22u32;
     const u32 kept = seed * 3u32;
     const f32 scale = (f32)seed;
     if (sign_class(-5i32) != 1u32) return 1u32;

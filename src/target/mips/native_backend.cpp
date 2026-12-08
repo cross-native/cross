@@ -7956,8 +7956,16 @@ private:
                         }
                         if (!first) return;
                         last = std::max(last, *first);
-                        for (std::size_t position = *first + 1; position <= last;
-                             ++position) {
+                        // A definition writes H even when nothing reads it,
+                        // and an early one before its instruction reads H.
+                        const auto& defining = code[*first];
+                        const bool early = std::ranges::any_of(defining.constraints, [&](const auto& constraint) {
+                            return constraint.kind == machine::OperandConstraint::Kind::Early &&
+                                constraint.role == machine::OperandConstraint::Role::Def &&
+                                defining.defs[constraint.index].id == id;
+                        });
+                        for (std::size_t position = *first + (early ? 0 : 1);
+                             position <= std::max(last, *first + 1); ++position) {
                             if (needed[position] && content[position] != id) {
                                 return;
                             }
@@ -8525,6 +8533,13 @@ private:
                     result.distinct.emplace_back(instruction.defs[tie.definition], input);
             }
         }
+        // A naked function scales an index in the result (indexed()).
+        if (naked_ && (instruction.opcode == Opcode::IndexedLoadSigned ||
+                       instruction.opcode == Opcode::IndexedLoadUnsigned ||
+                       instruction.opcode == Opcode::IndexedAddress) &&
+            std::get<machine::ImmediateOperand>(instruction.operands.back()).value > 1) {
+            result.distinct.emplace_back(instruction.defs.front(), instruction.uses.front());
+        }
         // INS copies its base into its result before it reads the field.
         if (instruction.opcode == Opcode::Insert && instruction.uses.size() == 2 &&
             instruction.defs.size() == 1) {
@@ -8582,6 +8597,104 @@ private:
         }
     }
 
+
+    // The general and floating scratches that the expansion of `value`
+    // stages through in a naked function (word selection and
+    // split_materialization).
+    std::pair<unsigned, unsigned> naked_scratches(const machine::Function& function,
+                                                  const machine::Instruction& value) const {
+        if (value.kind != machine::InstructionKind::Target) return {};
+        const auto opcode = decode_opcode(value.opcode);
+        switch (opcode) {
+        case Opcode::FglobalLoad:
+        case Opcode::GlobalStore:
+        case Opcode::FglobalStore: {
+            // A data base addresses an object that is not thread-local.
+            const auto* symbol = std::get_if<machine::SymbolOperand>(&value.operands.front());
+            return {symbol && object_data_base(hir_, options_, *symbol) &&
+                    !thread_local_object(hir_, *symbol) ? 0U : 1U, 0U};
+        }
+        case Opcode::IndexedLoadSigned:
+        case Opcode::IndexedLoadUnsigned:
+        case Opcode::IndexedAddress:
+        case Opcode::FindexedLoad: {
+            // A floating load's address, and a multiplier that is not a
+            // power of two.
+            const auto scale = std::get<machine::ImmediateOperand>(value.operands.back()).value;
+            return {(opcode == Opcode::FindexedLoad ? 1U : 0U) +
+                    (scale > 1 && !std::has_single_bit(scale) ? 1U : 0U), 0U};
+        }
+        case Opcode::Fconstant: {
+            const auto& immediate = std::get<machine::ImmediateOperand>(value.operands.front());
+            if (immediate.value == 0 && immediate.high == 0) return {};
+            const bool pair = value.defs.front().mode.bits == 64 && !subtarget_.has_feature(Feature::Mips3);
+            if (prefer_float_literal(options_, subtarget_, hir_.address_bits, immediate) ||
+                (pair && fpr_words_through_memory(subtarget_))) {
+                return {literal_data_base(options_) || options_.code_model == CodeModel::Tiny ? 0U : 1U, 0U};
+            }
+            return {pair ? 2U : 1U, 0U};
+        }
+        case Opcode::Fabs: return {1U, 0U};
+        case Opcode::FnegSign:
+        case Opcode::Fcopysign: return {2U, 0U};
+        case Opcode::Sitofp:
+        case Opcode::Uitofp: {
+            // A narrow general source is extended in a scratch.
+            const auto source = value.uses.front();
+            const bool general = source.kind == machine::RegisterKind::Physical
+                ? source.id < fpr_physical_base
+                : function.virtual_register_classes[source.id] == machine::VirtualRegisterClass::Integer;
+            return {general && source.mode.bits < 32 ? 1U : 0U, 0U};
+        }
+        // The truncated word of a signed or narrow conversion.
+        case Opcode::Fptosi: return {0U, 1U};
+        case Opcode::Fptoui: return {0U, value.defs.front().mode.bits < 32 ? 1U : 0U};
+        case Opcode::FloatCondition:
+            return {0U, decode_opcode(value.condition_predicate) == Opcode::Fiszero ? 1U : 0U};
+        case Opcode::Rotl:
+        case Opcode::Rotr: {
+            const bool wide = value.uses.front().mode.bits > 32;
+            const bool native = wide ? selects_doubleword_rotate(subtarget_)
+                : subtarget_.has_feature(Feature::Rotate) && subtarget_.has_instruction(Instruction::Rotrv);
+            const auto* amount = std::get_if<machine::ImmediateOperand>(&value.operands.at(1));
+            if (amount) return {native || amount->value % (wide ? 64U : 32U) == 0 ? 0U : 1U, 0U};
+            return {native ? (opcode == Opcode::Rotl ? 1U : 0U) : 2U, 0U};
+        }
+        case Opcode::Patch: return {value.defs.size() == 2 ? 0U : 2U, 0U};
+        default: return {};
+        }
+    }
+
+    // Gives each instruction of a naked function the scratches that its
+    // expansion stages through as early definitions, which allocation
+    // colors with registers that no operand or value live across it holds.
+    void add_expansion_scratches(machine::Function& function) {
+        for (auto& block : function.blocks) {
+            for (auto& value : block.instructions) {
+                if (result_definitions(value) != value.defs.size()) continue;
+                const auto [general, floating] = naked_scratches(function, value);
+                for (unsigned index = 0; index < general + floating; ++index) {
+                    const auto scratch = index < general
+                        ? create_integer_temporary(function, subtarget_.has_feature(Feature::Mips3) ? machine::i64 : machine::i32,
+                                                   value.location, "naked.scratch")
+                        : create_floating_temporary(function, value.location, "naked.scratch",
+                                                    scratch_fpr_mode(value));
+                    value.constraints.push_back({machine::OperandConstraint::Role::Def,
+                                                 static_cast<std::uint16_t>(value.defs.size()),
+                                                 machine::OperandConstraint::Kind::Early, 0, {}});
+                    value.defs.push_back(scratch);
+                }
+            }
+        }
+    }
+
+    // The width of the floating scratch of a comparison with zero or of a
+    // conversion's truncated word.
+    static machine::IntegerMode scratch_fpr_mode(const machine::Instruction& value) {
+        const auto bits = value.opcode == Opcode::FloatCondition ? value.uses.front().mode.bits
+                                                                 : value.defs.front().mode.bits;
+        return bits > 32 ? machine::i64 : machine::i32;
+    }
 
     // The instructions that form a definition's value again where it is
     // read, when that costs no more than reloading it from the frame (one
@@ -11567,6 +11680,7 @@ private:
     bool allocate_registers(machine::Function& function, bool separate_call_views = false) {
         const auto& entity = hir_.function(function.source);
         function.virtual_register_homes.clear();
+        if (naked_) add_expansion_scratches(function);
         if (!options_.register_allocation && !naked_) {
             const auto* abi = managed_abi_model(hir_, entity, subtarget_, options_);
             bool changed = false;
@@ -25698,7 +25812,7 @@ private:
         using R = machine::Register;
         using I = Instruction;
         if (value.kind != machine::InstructionKind::Target ||
-            value.defs.size() != 1 ||
+            result_definitions(value) != 1 ||
             (value.operands.empty() && value.opcode != Opcode::Freinterpret &&
              value.opcode != Opcode::Fptosi &&
              value.opcode != Opcode::Fptoui) || emits_nothing(function, value)) {
@@ -25711,7 +25825,8 @@ private:
             return R::physical_register({reg}, mode);
         };
         const auto zero = fixed(0, machine::i32);
-        const auto scratch = fixed(staging_gpr(function, 0).value, subtarget_.has_feature(Feature::Mips3)
+        const auto staging = [&](unsigned slot) { return staging_gpr(function, value, slot).value; };
+        const auto scratch = fixed(staging(0), subtarget_.has_feature(Feature::Mips3)
                                          ? machine::i64 : machine::i32);
         const auto first = words.size();
         const auto append = [&](Opcode opcode, R destination,
@@ -25770,7 +25885,8 @@ private:
                 : function.virtual_register_assignments[src.id];
             if (!storage || storage->value < fpr_physical_base) return false;
             const bool wide = target.mode.bits > 32;
-            const auto word = fixed(fpr_physical_base + 2, wide ? machine::i64 : machine::i32);
+            const auto floating = expansion_scratch(function, value, machine::VirtualRegisterClass::Floating, 0);
+            const auto word = fixed(floating ? floating->value : fpr_physical_base + 2, wide ? machine::i64 : machine::i32);
             append(Opcode::FtruncateInt, word, {src});
             words.back().has_side_effects = value.has_side_effects;
             append(wide ? Opcode::Dmfc1 : Opcode::Mfc1, target, {word});
@@ -25805,7 +25921,7 @@ private:
             };
             if (!fp_color(target) || !fp_color(value.uses.front())) return false;
             const bool wide = target.mode.bits == 64;
-            const auto bits = fixed(staging_gpr(function, 0).value, target.mode), mask = fixed(staging_gpr(function, 1).value, target.mode);
+            const auto bits = fixed(staging(0), target.mode), mask = fixed(staging(1), target.mode);
             append(wide ? Opcode::Dmfc1 : Opcode::Mfc1, bits, value.uses);
             append_immediate(Opcode::Lui, mask, {}, 0x8000);
             if (wide) append_immediate(Opcode::Dsll32, mask, {mask}, 0);
@@ -25870,7 +25986,7 @@ private:
                 const bool pool = prefer_float_literal(options_, subtarget_, hir_.address_bits, imm) ||
                     (pair && fpr_words_through_memory(subtarget_));
                 if (color->value >= fpr_physical_base && pool) {
-                    const auto address = fixed(staging_gpr(function, 0).value, {static_cast<std::uint16_t>(hir_.address_bits)});
+                    const auto address = fixed(staging(0), {static_cast<std::uint16_t>(hir_.address_bits)});
                     auto base = address;
                     auto load = Opcode::FloadPoolLo;
                     if (options_.code_model == CodeModel::Tiny && !literal_data_base(options_)) {
@@ -25915,7 +26031,7 @@ private:
                     }
                 } else if (pair) {
                     if (color->value < fpr_physical_base) return false;
-                    const auto low = fixed(staging_gpr(function, 0).value, machine::i32), high = fixed(staging_gpr(function, 1).value, machine::i32);
+                    const auto low = fixed(staging(0), machine::i32), high = fixed(staging(1), machine::i32);
                     integer(low, static_cast<std::uint32_t>(imm.value));
                     integer(high, static_cast<std::uint32_t>(imm.value >> 32));
                     const auto even = fixed(color->value, machine::i32);

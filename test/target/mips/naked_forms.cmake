@@ -91,7 +91,7 @@ foreach(case
         "3|vr4300|target instruction '[$]::_beq' transfers control and is only available in a naked function"
         "4|vr4300|must name one target register"
         "5|r3000|MIPS naked function has an interface outside registers that hold its values"
-        "6|vr4300|naked function writes '[$]t0'.*outside its clobber contract")
+        "6|vr4300|a naked function value needs a register; declare more registers")
     string(REGEX MATCH "^([0-9]+)[|]([a-z0-9]+)[|](.*)$" ignored "${case}")
     set(index "${CMAKE_MATCH_1}")
     set(cpu "${CMAKE_MATCH_2}")
