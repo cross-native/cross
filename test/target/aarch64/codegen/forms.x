@@ -64,6 +64,15 @@ global u32 tail_direct(in u32 x) {
     [[musttail]] return tail_target(x + 1u32);
 }
 
+// A naked body's musttail jumps to a callee that receives its argument and
+// returns its result where the naked function does.
+[[clobber()]] u64 naked_target(in u64 x "x0") -> "x0";
+
+[[naked, clobber()]]
+global u64 naked_hop(in u64 x "x0") -> "x0" {
+    [[musttail]] return naked_target(x);
+}
+
 global u32 large_frame(in u32 i) {
     u8 data[70000];
     data[i] = 1u8;

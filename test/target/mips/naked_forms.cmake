@@ -3,8 +3,8 @@
 
 # Checks the exception returns, coprocessor 0 selects, and exception
 # instructions of naked_forms.x, their encodings, the diagnostics of
-# naked_forms_errors.x, and the delay slots and unreachable statements of
-# naked code.
+# naked_forms_errors.x, the delay slots and unreachable statements of
+# naked code, and how managed code meets naked interfaces.
 cmake_minimum_required(VERSION 3.20)
 
 foreach(required CC SOURCE ERROR_SOURCE OUTPUT)
@@ -92,7 +92,21 @@ foreach(case
         "3|vr4300|target instruction '[$]::_beq' transfers control and is only available in a naked function"
         "4|vr4300|must name one target register"
         "5|r3000|MIPS naked function has an interface outside registers that hold its values"
-        "6|vr4300|a naked function value needs a register; declare more registers")
+        "6|vr4300|a naked function value needs a register; declare more registers"
+        "7|vr4300|incompatible redeclaration of function 'pick': it passes 'value' in 'a0', the naked interface in 't4'"
+        "8|vr4300|incompatible redeclaration of function 'spill': the naked definition may change 's0', which the declaration keeps"
+        "9|vr4300|musttail in a naked function requires argument 1 to name the register 'a0' that holds parameter 'a'"
+        "10|vr4300|musttail in a naked function requires a directly named callee"
+        "11|vr4300|musttail in a naked function cannot pass unnamed variadic arguments"
+        "12|r3000|naked parameter 'wide' is in no register of its type"
+        "13|vr4300|incompatible redeclaration of function 'plain_body'"
+        "14|vr4300|musttail in a naked function requires argument 1 to name the register 'a0' that holds parameter 'value'"
+        "15|vr4300|naked parameter 'value' is in no register of its type"
+        "16|vr4300|musttail in a naked function cannot pass argument 1 without the extension that its ABI gives parameter 'value'"
+        "17|vr4300|musttail in a naked function requires a callee whose parameters are all 'in'"
+        "20|vr4300|incompatible redeclaration of function 'low_half': it returns the result in 'v0' as its ABI places it, the naked interface as raw bits"
+        "21|vr4300|incompatible redeclaration of function 'widen': it passes 'value' in 'a0' as raw bits, the naked interface as its ABI places it"
+        "22|vr4300|naked parameter 'count' is in no register of its type")
     string(REGEX MATCH "^([0-9]+)[|]([a-z0-9]+)[|](.*)$" ignored "${case}")
     set(index "${CMAKE_MATCH_1}")
     set(cpu "${CMAKE_MATCH_2}")
@@ -104,6 +118,22 @@ foreach(case
     if(status EQUAL 0 OR NOT errors MATCHES "${pattern}" OR
        NOT errors MATCHES "naked_forms_errors[.]x:[0-9]+:[0-9]+: error:")
         message(FATAL_ERROR "error case ${index} (${cpu}) lacks '${pattern}'\n${errors}")
+    endif()
+endforeach()
+# Cases on vr4300 with another option: the NAKED_ERROR, the option, and the
+# diagnostic.
+foreach(case
+        "18|-mabi=o32|musttail in a naked function cannot reach 'take_word': the callee requires more incoming stack space than the caller provides"
+        "19|-mabicalls|a naked function cannot reach symbols through the GOT under -mabicalls")
+    string(REGEX MATCH "^([0-9]+)[|]([^|]+)[|](.*)$" ignored "${case}")
+    set(index "${CMAKE_MATCH_1}")
+    set(pattern "${CMAKE_MATCH_3}")
+    execute_process(COMMAND "${CC}" -S -O2 -target mips-unknown-elf -march=vr4300 ${CMAKE_MATCH_2}
+                            "-DNAKED_ERROR=${index}" "${ERROR_SOURCE}"
+                            -o "${OUTPUT}-error-${index}.s"
+        RESULT_VARIABLE status ERROR_VARIABLE errors)
+    if(status EQUAL 0 OR NOT errors MATCHES "naked_forms_errors[.]x:[0-9]+:[0-9]+: error: ${pattern}")
+        message(FATAL_ERROR "error case ${index} lacks '${pattern}'\n${errors}")
     endif()
 endforeach()
 
@@ -123,6 +153,36 @@ expect(input "${text}" "move[\t ]+[$]t4,[$]a0")
 if(text MATCHES "lw[\t ]+[$]t4,[^\n]*[$]sp")
     message(FATAL_ERROR "naked input reloaded from a temporary cell")
 endif()
+# The naked interface asks for no more stack alignment than its ABI gives.
+if(text MATCHES "li[\t ]+[$][a-z0-9]+,-16\n")
+    message(FATAL_ERROR "the caller of a naked routine realigned its stack\n${text}")
+endif()
+
+# In one group, a plain declaration reaches a naked definition whose
+# interface is the ABI's.
+file(WRITE "${OUTPUT}-group-a.x" "
+[[naked, clobber(\"v0\")]]
+global i32 status(in u32 *buffer \"a0\") -> \"v0\" {
+    register i32 result \"v0\";
+    register label link \"ra\";
+    result = 0i32;
+    goto link;
+}
+")
+file(WRITE "${OUTPUT}-group-b.x" "
+i32 status(u32 *buffer);
+global i32 user(u32 *buffer) { return status(buffer) + 1i32; }
+")
+file(WRITE "${OUTPUT}-group.exports" "user\n")
+execute_process(COMMAND "${CC}" -S -mprofile=vr4300-o32 -O2 -fwhole-program
+                        "-fwhole-program-exports=${OUTPUT}-group.exports"
+                        "${OUTPUT}-group-b.x" "${OUTPUT}-group-a.x" -o "${OUTPUT}-group.s"
+    RESULT_VARIABLE status ERROR_VARIABLE errors)
+if(NOT status EQUAL 0)
+    message(FATAL_ERROR "group compilation failed\n${errors}")
+endif()
+file(READ "${OUTPUT}-group.s" text)
+expect(group "${text}" "jal[\t ]+status")
 
 # Naked branches and jumps take the last independent instruction before
 # them into their delay slots; an explicit $::_nop() stays in place.

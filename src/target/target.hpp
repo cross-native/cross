@@ -1198,6 +1198,9 @@ struct TargetInfo {
     bool supports_manual_variadic_parameters{};
     // The target can deliver a manual output or pass its cell on at a tail transfer.
     bool supports_manual_tail_outputs{};
+    // The registered ABI places a naked function's automatic endpoints;
+    // otherwise they must be explicit.
+    bool places_naked_endpoints{};
 
     std::uint32_t record_transfer_limit_bytes{max_record_transfer_bytes};
     bool expand_wide_integer_vector_lanes{};

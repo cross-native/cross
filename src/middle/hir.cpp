@@ -1739,6 +1739,10 @@ private:
                 module_.without_alignment(intern_type(declaration.return_type)) ||
             canonical.parameters.size() != declaration.parameters.size() ||
             canonical.variadic != declaration.variadic) return false;
+        // A target that places naked endpoints compares the locations and
+        // clobbers of a naked function's declarations once they are placed.
+        const bool placed = target_.places_naked_endpoints && !canonical.declarations.empty() &&
+            (canonical.declarations.front()->attribute("naked") || declaration.attribute("naked"));
         const auto same_location = [](const std::optional<std::string>& left,
                                       const std::optional<std::string>& right) {
             const auto is_auto = [](const std::optional<std::string>& value) {
@@ -1746,7 +1750,8 @@ private:
             };
             return (is_auto(left) && is_auto(right)) || left == right;
         };
-        if (!same_location(canonical.result_location, declaration.result_location)) return false;
+        if (!placed && !same_location(canonical.result_location, declaration.result_location))
+            return false;
         if (!canonical.declarations.empty()) {
             const auto& previous = *canonical.declarations.front();
             const auto previous_naked = previous.attribute("naked") != nullptr;
@@ -1760,10 +1765,10 @@ private:
                 (previous_entry != module_.abi_names.end() &&
                  declaration_entry != module_.abi_names.end() &&
                  previous_entry->second == declaration_entry->second);
-            if (previous_naked != declaration_naked || !same_abi ||
+            if ((!placed && previous_naked != declaration_naked) || !same_abi ||
                 decode_attribute_string(previous.attribute("stack_cleanup")) !=
                     decode_attribute_string(declaration.attribute("stack_cleanup")) ||
-                decoded_clobbers(previous) != decoded_clobbers(declaration)) return false;
+                (!placed && decoded_clobbers(previous) != decoded_clobbers(declaration))) return false;
         }
         for (std::size_t index = 0; index < canonical.parameters.size(); ++index) {
             const auto& left = canonical.parameters[index];
@@ -1773,7 +1778,7 @@ private:
             if (left.mode != right.mode ||
                 !same_type(callable_parameter_type(previous_parameter.type, left.mode),
                            callable_parameter_type(right.type, right.mode)) ||
-                !same_location(left.physical_location, right.location_name)) return false;
+                (!placed && !same_location(left.physical_location, right.location_name))) return false;
         }
         return true;
     }
@@ -1946,7 +1951,12 @@ private:
                 }
             }
             const auto* representative = symbol_definition(function);
-            if (!representative) representative = function.declarations.back();
+            if (!representative) {
+                // A naked declaration states the contract that a plain one bounds.
+                representative = function.declarations.back();
+                for (const auto* declaration : function.declarations)
+                    if (declaration->attribute("naked")) representative = declaration;
+            }
             std::vector<const Attribute*> address_attributes;
             for (const auto* declaration : function.declarations)
                 if (const auto* attribute = declaration->attribute("address")) {
@@ -2465,6 +2475,9 @@ private:
     }
 
     void validate_naked_interface(const Function& function) {
+        // A target that places naked endpoints accepts automatic ones and a
+        // variadic interface.
+        if (target_.places_naked_endpoints) return;
         if (function.variadic) {
             diagnostics_.error(function.location,
                                "naked function cannot have a variadic interface");
@@ -3972,6 +3985,128 @@ void stabilize_function_address(Module& module, FunctionId id) {
     auto& function = module.function(id);
     function.address_taken = true;
     function.abi_contract = AbiContract::Registered;
+}
+
+void check_naked_declarations(const Module& module, const Subtarget& subtarget,
+                              const AbiEndpoints& endpoints, Diagnostics& diagnostics) {
+    const auto& target = subtarget.target();
+    if (!target.places_naked_endpoints || !endpoints) return;
+    const auto automatic = [](const std::optional<std::string>& location) {
+        return !location || *location == "auto";
+    };
+    const auto same = [&](std::string_view left, std::string_view right) {
+        const auto* entry = find_register(target, left);
+        return entry ? entry == find_register(target, right) : left == right;
+    };
+    const auto where = [](const std::optional<std::string>& location) {
+        return location ? "'" + *location + "'" : std::string("no single register");
+    };
+    // A register that holds a type only in a wider mode, or a record, carries
+    // it as its ABI places it when automatic, and its raw bits when named.
+    const auto widened = [&](TypeId id, std::string_view location) {
+        const auto& type = module.type(id);
+        const auto* view = find_register(target, location);
+        if (type.kind != Type::Kind::Builtin || !view) return type.kind == Type::Kind::Record;
+        const bool sized = type.builtin == BuiltinType::Iptr || type.builtin == BuiltinType::Uptr ||
+                           type.builtin == BuiltinType::Fptr || type.builtin == BuiltinType::Label;
+        const auto bits = sized ? module.address_bits : type_bits(builtin_type(type.builtin));
+        return std::ranges::none_of(view->instruction_scalar_modes,
+                                    [&](const auto& mode) { return mode.bits == bits; });
+    };
+    const auto form = [&](const std::optional<std::string>& location) {
+        return automatic(location) ? "as its ABI places it" : "as raw bits";
+    };
+    for (const auto& function : module.functions) {
+        if (!function.naked) {
+            // A plain definition keeps its ABI's whole contract.
+            for (const auto* declaration : function.declarations)
+                if (declaration->attribute("naked"))
+                    diagnostics.error(declaration->location, "incompatible redeclaration of function '" +
+                                                                 declaration->name + "'");
+            continue;
+        }
+        const auto count = function.parameters.size();
+        const auto placed = endpoints(function);
+        const auto resolve = [&](const std::optional<std::string>& location, std::size_t index) {
+            return automatic(location) ? placed[index] : location;
+        };
+        std::vector<std::optional<std::string>> actual(count + 1);
+        for (std::size_t index = 0; index < count; ++index)
+            actual[index] = resolve(function.parameters[index].physical_location, index);
+        const auto& result = module.type(function.result_type);
+        const bool has_result = result.kind != Type::Kind::Builtin || result.builtin != BuiltinType::Void;
+        if (has_result) actual[count] = resolve(function.result_location, count);
+        std::vector<std::string_view> registers;
+        for (const auto& location : actual)
+            if (location) registers.push_back(*location);
+        auto own_clobbers = function.clobbers;
+        std::ranges::sort(own_clobbers);
+        const auto* abi = find_abi(target, function.abi);
+        for (const auto* declaration : function.declarations) {
+            const auto fail = [&](const std::string& reason) {
+                diagnostics.error(declaration->location, "incompatible redeclaration of function '" +
+                                                             declaration->name + "': " + reason);
+            };
+            // How the declaration and the definition hold an endpoint, when
+            // they differ in its register, or when the receiving side assumes
+            // the extension of its ABI and the sending side gives raw bits.
+            const auto differs = [&](const std::optional<std::string>& declared, const std::optional<std::string>& own,
+                                     TypeId type, std::size_t index) -> std::string {
+                const auto location = resolve(declared, index);
+                if (location.has_value() != actual[index].has_value() || (location && !same(*location, *actual[index])))
+                    return where(location) + ", the naked interface in " + where(actual[index]);
+                const bool returned = index == count;
+                if (location && automatic(returned ? declared : own) && !automatic(returned ? own : declared) &&
+                    widened(type, *location))
+                    return where(location) + " " + form(declared) + ", the naked interface " + form(own);
+                return {};
+            };
+            std::string mismatch;
+            for (std::size_t index = 0; index < count && mismatch.empty(); ++index) {
+                const auto& declared = declaration->parameters[index];
+                const auto& own = function.parameters[index];
+                if (auto how = differs(declared.location_name, own.physical_location, own.type, index); !how.empty())
+                    mismatch = "it passes '" + declared.name + "' in " + how;
+            }
+            if (mismatch.empty() && has_result)
+                if (auto how = differs(declaration->result_location, function.result_location, function.result_type, count);
+                    !how.empty())
+                    mismatch = "it returns the result in " + how;
+            if (!mismatch.empty()) {
+                fail(mismatch);
+                continue;
+            }
+            std::vector<std::string> declared_clobbers;
+            for (const auto& attribute : declaration->attributes)
+                if (attribute.name == "clobber")
+                    for (const auto& argument : attribute.arguments)
+                        if (auto name = decode_string_literal(argument)) declared_clobbers.push_back(std::move(*name));
+            std::ranges::sort(declared_clobbers);
+            if (declaration->attribute("naked")) {
+                if (declared_clobbers != own_clobbers) fail("the naked clobber lists differ");
+                continue;
+            }
+            // A call through a plain declaration may change its endpoints, its
+            // clobbers, and unless its locations replace an ABI, the ABI's
+            // call-clobbered registers.
+            const auto manual = [&](const std::optional<std::string>& location) { return !automatic(location); };
+            const bool custom = !declaration->attribute("abi") && !function.variadic &&
+                (!has_result || manual(declaration->result_location)) &&
+                std::ranges::all_of(declaration->parameters, [&](const auto& p) { return manual(p.location_name); }) &&
+                (manual(declaration->result_location) ||
+                 std::ranges::any_of(declaration->parameters, [&](const auto& p) { return manual(p.location_name); }));
+            const auto listed = [&](std::string_view name, const auto& names) {
+                return std::ranges::any_of(names, [&](std::string_view other) { return same(name, other); });
+            };
+            for (const auto& name : function.clobbers) {
+                if (name == "memory" || listed(name, declared_clobbers) || listed(name, registers) ||
+                    (!custom && abi && listed(name, abi->call_clobbers) && !listed(name, abi->call_preserved_views)))
+                    continue;
+                fail("the naked definition may change '" + name + "', which the declaration keeps");
+                break;
+            }
+        }
+    }
 }
 
 bool stabilize_label_address(Module& module, LabelId id,

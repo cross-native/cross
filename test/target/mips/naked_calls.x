@@ -228,6 +228,100 @@ global void fill_label_slot(in u32 *cells "a0", in u32 x "a1") {
     goto link;
 }
 
+// Endpoints without locations take the ones the ABI assigns (a0, a1, v0
+// under o32 and n64), which the body reaches through register bindings.
+[[naked, clobber()]]
+global u32 add_placed(in u32 a, in u32 b) {
+    register u32 result "v0";
+    register u32 link "ra";
+    result = a + b;
+    $::_jr(link);
+}
+
+// A musttail call jumps to its callee once the arguments are in place.
+[[naked, clobber()]]
+global u32 add_forward(in u32 a, in u32 b) {
+    [[musttail]] return add_placed(a, b);
+}
+
+[[naked, clobber("a1")]]
+global u32 add_ten(in u32 a) {
+    register u32 ten "a1";
+    ten = 10u32;
+    [[musttail]] return add_placed(a, ten);
+}
+
+[[noinline]] static u32 multiply(u32 a, u32 b) { return a * b; }
+
+[[naked, clobber()]]
+global u32 multiply_forward(in u32 a, in u32 b) {
+    [[musttail]] return multiply(a, b);
+}
+
+// A plain declaration of a naked definition whose interface is its ABI's.
+u32 difference(u32 a, u32 b);
+
+[[naked, clobber()]]
+global u32 difference(in u32 a "a0", in u32 b "a1") -> "v0" {
+    register u32 result "v0";
+    register u32 link "ra";
+    result = a - b;
+    $::_jr(link);
+}
+
+// The unnamed arguments travel where the ABI places them: the first in a1.
+[[naked, clobber()]]
+global u32 first_two(in u32 count, ...) {
+    register u32 result "v0";
+    register u32 second "a1";
+    register u32 link "ra";
+    result = count + second;
+    $::_jr(link);
+}
+
+// Narrow endpoints stay in their ABI registers, which hold them extended.
+[[noinline]] global i32 widen_sum(i16 a, i16 b) { return (i32)a + (i32)b; }
+
+[[naked, clobber()]]
+global i32 widen_forward(i16 a, i16 b) {
+    [[musttail]] return widen_sum(a, b);
+}
+
+[[naked, clobber()]]
+global u16 low_half(u32 value) {
+    register u32 result "v0";
+    register u32 link "ra";
+    result = value & 0xffffu32;
+    $::_jr(link);
+}
+
+// A located narrow result is its value bits; the caller extends them.
+[[naked, clobber()]]
+global u16 low_raw(in u32 value "a0") -> "v0" {
+    register u32 result "v0";
+    register u32 link "ra";
+    result = value;
+    $::_jr(link);
+}
+
+// An inout parameter without a location travels as its channel's address.
+[[naked, clobber("t0")]]
+global void bump_cell(inout u32 count) {
+    register u32 *cell "a0";
+    register u32 value "t0";
+    register u32 link "ra";
+    value = *cell + 1u32;
+    *cell = value;
+    $::_jr(link);
+}
+
+// Temporaries leave a0, a clobber, to the argument that the jump passes on.
+[[naked, clobber("a0", "t0", "memory")]]
+global i32 note_widen(i16 a, i16 b, u32 *mark) {
+    *mark = 7u32;
+    [[musttail]] return widen_sum(a, b);
+}
+
 global volatile u32 seed = 37u32;
 
 global u32 test_entry() {
@@ -267,5 +361,17 @@ global u32 test_entry() {
     if (count != 46u32) return 17u32;
     if (exchange(3u32, count, output, seed != 0u32 ? scale : 0.0f32) != 46u32) return 19u32;
     if (count != 49u32 || output != 74.0f32) return 20u32;
+    if (add_placed(seed, 5u32) != 42u32 || add_forward(seed, 6u32) != 43u32) return 28u32;
+    if (add_ten(seed) != 47u32 || multiply_forward(seed, 2u32) != 74u32) return 29u32;
+    if (difference(seed, 7u32) != 30u32) return 30u32;
+    if (first_two(seed, 4u32, 9u32) != 41u32 || kept != 111u32) return 31u32;
+    if (widen_forward((i16)seed - 40i16, 7i16) != 4i32) return 32u32;
+    if (low_half(seed + 0x50000u32) != 37u16) return 33u32;
+    if (low_raw(seed + 0x50000u32) != 37u16 || (u32)low_raw(seed + 0xffff0000u32) != 37u32) return 34u32;
+    u32 mark = 0u32;
+    if (note_widen((i16)seed, -40i16, &mark) != -3i32 || mark != 7u32) return 35u32;
+    u32 counted = seed;
+    bump_cell(counted);
+    if (counted != 38u32) return 36u32;
     return 0u32;
 }

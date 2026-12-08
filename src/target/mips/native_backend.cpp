@@ -340,7 +340,7 @@ bool is_vector(const hir::Module& module, hir::TypeId id) {
 const DataBaseOptions* object_data_base(const hir::Module& module,
                                         const CompilerOptions& options,
                                         const machine::SymbolOperand& symbol) {
-    if (symbol.is_function || !symbol.object) return nullptr;
+    if (symbol.is_function || !symbol.object || symbol.without_data_base) return nullptr;
     const auto& entity = module.object(*symbol.object);
     return entity.data_base ? &options.data_bases[*entity.data_base]
                             : nullptr;
@@ -2172,13 +2172,25 @@ ManagedSignatureClassification classify_signature_layout(
     return classified;
 }
 
-// A naked function's interface: each parameter, which is `in`, and the
-// result in the register its manual location names. Nothing travels on the
-// stack, and the function keeps every register outside its interface and
-// clobber contract.
+// A naked function's interface. When every endpoint has a location, each
+// parameter, which is `in`, and the result travel in the register that it
+// names, and nothing travels on the stack; otherwise the ABI places the
+// automatic endpoints and the unnamed arguments. The function keeps every
+// register outside its interface and clobber contract.
 std::optional<SignatureLayout> naked_signature_layout(
     const hir::Module& module, const Subtarget& subtarget,
-    const AbiEntry& abi, const hir::FunctionSignature& signature) {
+    const AbiEntry& abi, const hir::FunctionSignature& signature,
+    std::span<const hir::TypeId> actual_types) {
+    const auto automatic = [](const std::optional<std::string>& location) {
+        return !location || *location == "auto";
+    };
+    if (signature.variadic ||
+        std::ranges::any_of(signature.parameters, [&](const auto& p) { return automatic(p.physical_location); }) ||
+        (!is_void(module, signature.result_type) && automatic(signature.result_location))) {
+        auto classified = classify_signature_layout(module, subtarget, signature, abi, actual_types);
+        if (!classified) return std::nullopt;
+        return SignatureLayout(std::move(classified.layout));
+    }
     const auto piece = [&](hir::TypeId type, std::string_view location)
         -> std::optional<ValuePiece> {
         const auto id = physical_register_id(location);
@@ -2202,6 +2214,8 @@ std::optional<SignatureLayout> naked_signature_layout(
         return result;
     };
     SignatureLayout layout;
+    // Its caller's stack is aligned as the ABI aligns it, no further.
+    layout.call.outgoing_area_alignment = abi.stack_alignment;
     for (std::size_t index = 0; index < signature.parameters.size(); ++index) {
         const auto& parameter = signature.parameters[index];
         if (!parameter.physical_location) {
@@ -2254,6 +2268,17 @@ bool compatible_result_pieces(const std::vector<ValuePiece>& caller, const std::
     return true;
 }
 
+std::optional<SignatureLayout> entry_layout(const hir::Module& module, const Subtarget& subtarget,
+                                            const CompilerOptions& options, const hir::Function& function) {
+    const auto* abi = managed_abi_model(module, function, subtarget, options);
+    const auto signature = hir::call_signature(module, function.id, std::nullopt);
+    if (!abi || !signature) return std::nullopt;
+    if (function.naked) return naked_signature_layout(module, subtarget, *abi, *signature);
+    auto layout = classify_managed_interface(module, function, subtarget, *abi);
+    if (!layout) return std::nullopt;
+    return SignatureLayout(std::move(*layout));
+}
+
 // The ABI and layout a call site uses: the callee's managed ABI for a direct
 // call, the registered ABI of the pointer type otherwise.
 std::optional<std::pair<const AbiEntry*, ManagedSignatureLayout>>
@@ -2267,8 +2292,8 @@ classify_call_site(const hir::Module& module, const Subtarget& subtarget,
         abi = managed_abi_model(module, entity, subtarget, options);
         signature = hir::call_signature(module, entity.id, std::nullopt);
         if (entity.naked && abi && signature) {
-            auto layout =
-                naked_signature_layout(module, subtarget, *abi, *signature);
+            auto layout = naked_signature_layout(module, subtarget, *abi, *signature,
+                                                 call.call_argument_types);
             if (!layout) return std::nullopt;
             return std::pair{abi, ManagedSignatureLayout{std::move(*layout), {}}};
         }
@@ -2290,9 +2315,9 @@ classify_call_site(const hir::Module& module, const Subtarget& subtarget,
 // Compiler-selected private transport can change where pieces travel without
 // changing the registered stack contract. Any actual stack pieces still
 // need the alignment assigned by the transport.
-static std::uint32_t interface_stack_alignment(const ManagedSignatureLayout& layout,
-                                               const AbiEntry& transport,
-                                               const AbiEntry* registered) {
+std::uint32_t interface_stack_alignment(const SignatureLayout& layout,
+                                        const AbiEntry& transport,
+                                        const AbiEntry* registered) {
     if (!registered || registered == &transport)
         return static_cast<std::uint32_t>(layout.call.outgoing_area_alignment);
     std::size_t alignment = registered->stack_alignment;
@@ -5930,9 +5955,7 @@ private:
                 result.operands.push_back(
                     stack_operand({value.slot->value}, machine::i8));
             } else if (value.object) {
-                result.operands.push_back(machine::SymbolOperand{
-                    hir_.object(*value.object).link_symbol, 0, false,
-                    value.object});
+                result.operands.push_back(object_symbol(*value.object));
                 thread_pointer_clobber(result, value.object);
             }
             for (const auto operand : value.operands) {
@@ -6083,9 +6106,7 @@ private:
         if (value.kind == ValueKind::GlobalAddress) {
             auto result = target_instruction(Opcode::GlobalAddress,
                                              value.location);
-            result.operands.push_back(machine::SymbolOperand{
-                hir_.object(*value.object).link_symbol, 0, false,
-                value.object});
+            result.operands.push_back(object_symbol(*value.object));
             thread_pointer_clobber(result, value.object);
             result.defs.push_back(reg(value.id));
             return result;
@@ -6307,9 +6328,7 @@ private:
                 value.type, Opcode::GlobalLoadSigned,
                 Opcode::GlobalLoadUnsigned, Opcode::FglobalLoad);
             auto result = target_instruction(opcode, value.location);
-            result.operands.push_back(machine::SymbolOperand{
-                hir_.object(*value.object).link_symbol, 0, false,
-                value.object});
+            result.operands.push_back(object_symbol(*value.object));
             thread_pointer_clobber(result, value.object);
             result.defs.push_back(reg(value.id));
             result.may_load = true;
@@ -6323,9 +6342,7 @@ private:
                 is_floating(hir_, source_type) ? Opcode::FglobalStore
                                                : Opcode::GlobalStore,
                 value.location);
-            result.operands.push_back(machine::SymbolOperand{
-                hir_.object(*value.object).link_symbol, 0, false,
-                value.object});
+            result.operands.push_back(object_symbol(*value.object));
             thread_pointer_clobber(result, value.object);
             result.operands.push_back(register_operand(source));
             result.uses.push_back(source);
@@ -6572,13 +6589,19 @@ private:
                 };
             if (entity && entity->naked) {
                 // A naked callee writes its clobbers and its interface.
-                for (const auto& parameter : callee.parameters) {
-                    if (parameter.physical_location) {
-                        append_clobbers({*parameter.physical_location});
-                    }
-                }
-                if (callee.result_location) {
-                    append_clobbers({*callee.result_location});
+                const auto* abi = managed_abi_model(hir_, *entity, subtarget_, options_);
+                if (const auto layout = abi ? naked_signature_layout(hir_, subtarget_, *abi, callee,
+                                                                     result.call_argument_types)
+                                            : std::nullopt) {
+                    for (const auto& argument : layout->call.arguments)
+                        for (const auto* pieces : {&argument.pieces, &argument.shadows})
+                            for (const auto& piece : *pieces)
+                                if (piece.location.kind == LocationKind::Register)
+                                    append_clobbers({piece.location.reg});
+                    for (const auto& assignment : layout->results)
+                        for (const auto& piece : assignment.pieces)
+                            if (piece.location.kind == LocationKind::Register)
+                                append_clobbers({piece.location.reg});
                 }
             } else if (const auto* abi =
                     entity ? managed_abi_model(hir_, *entity, subtarget_, options_)
@@ -7289,6 +7312,20 @@ private:
                 const auto& label = hir_.labels.at(address.label->value);
                 result.operands.emplace_back(machine::SymbolOperand{
                     label.link_symbol, 0, true, std::nullopt, label.owner, label.id});
+                break;
+            }
+            if (naked_ && terminator.successors.empty() &&
+                address.kind == mir::ValueKind::FunctionAddress && address.callee) {
+                const auto& callee = hir_.function(*address.callee);
+                result.operands.emplace_back(machine::SymbolOperand{
+                    callee.link_symbol, 0, true, std::nullopt, callee.id});
+                // The callee reads its arguments where the jump leaves them.
+                if (const auto layout = entry_layout(hir_, subtarget_, options_, callee))
+                    for (const auto& argument : layout->call.arguments)
+                        for (const auto& piece : argument.pieces)
+                            if (const auto id = piece.location.kind == LocationKind::Register
+                                                    ? physical_register_id(piece.location.reg) : std::nullopt)
+                                result.uses.push_back(machine::Register::physical_register(*id, {piece.value_bits}));
                 break;
             }
             const auto destination = reg(*terminator.value);
@@ -13814,6 +13851,12 @@ private:
             changed = true;
         }
         return changed;
+    }
+
+    machine::SymbolOperand object_symbol(hir::ObjectId id) const {
+        machine::SymbolOperand symbol{hir_.object(id).link_symbol, 0, false, id};
+        symbol.without_data_base = binds_data_base_;
+        return symbol;
     }
 
     // Whether a selected data base holds its base in `physical`.
@@ -27196,6 +27239,10 @@ private:
             current_.frame.stack_alignment;
         current_.frame.has_frame_pointer = !entity.naked;
         naked_ = entity.naked;
+        binds_data_base_ = naked_ && std::ranges::any_of(source.slots, [&](const mir::ManagedSlot& slot) {
+            const auto id = slot.physical_location ? physical_register_id(*slot.physical_location) : std::nullopt;
+            return id && data_base_register(*id);
+        });
         record_captures_ = mir::record_result_captures(source);
         hard_slots_.clear();
         hard_units_.reset();
@@ -27421,6 +27468,9 @@ private:
     // The function is naked: frameless, spill-free allocation over its
     // declared registers, and hard-bound objects live in their registers.
     bool naked_{};
+    // The naked body binds a data base's register, through which it then
+    // reaches no object.
+    bool binds_data_base_{};
     // The allocation may color t2 and t3, which the instructions whose
     // expansions use them as scratches clobber.
     mutable unsigned scratch_channels_{};
@@ -27804,6 +27854,48 @@ std::vector<CallLiveness> call_liveness(const mir::ManagedModule& managed,
 }
 
 } // namespace
+
+void adopt_tail_contracts(const mir::ManagedModule& managed, hir::Module& module,
+                          const Subtarget& subtarget, const CompilerOptions& options) {
+    const unsigned register_bits = subtarget.has_feature(Feature::Mips3) ? 64U : 32U;
+    for (bool changed = true; changed;) {
+        changed = false;
+        for (const auto& function : managed.functions) {
+            auto& entity = module.function(function.source);
+            const auto* own = managed_abi_model(module, entity, subtarget, options);
+            if (!own) continue;
+            for (const auto& value : function.values) {
+                if (value.kind != mir::ValueKind::Call || !value.must_tail || !value.callee) continue;
+                auto& callee = module.function(*value.callee);
+                const auto* theirs = managed_abi_model(module, callee, subtarget, options);
+                const bool fixed = own == abi_model(entity.abi);
+                if (callee.naked || !theirs || fixed == (theirs == abi_model(callee.abi))) continue;
+                const auto mine = classify_managed_interface(module, entity, subtarget, *own);
+                const auto other = classify_managed_interface(module, callee, subtarget, *theirs);
+                if (!mine || !other) continue;
+                if (fixed) {
+                    // The private callee returns where its fixed caller does.
+                    if (std::ranges::equal(mine->results, other->results, [](const auto& a, const auto& b) {
+                            return a.indirect == b.indirect && compatible_result_pieces(a.pieces, b.pieces);
+                        })) continue;
+                    callee.dynamic_registered_abi = true;
+                    changed = true;
+                    continue;
+                }
+                // The private caller keeps no more than its fixed callee and
+                // offers it the incoming stack that it needs.
+                if (preserved_integer_bits(*theirs, register_bits) >= preserved_integer_bits(*own, register_bits) &&
+                    std::ranges::none_of(theirs->call_clobbers, [&](const std::string& name) {
+                        return abi_clobbers(*theirs, name, false) && !abi_clobbers(*own, name, false);
+                    }) &&
+                    other->call.outgoing_area_size <= mine->call.outgoing_area_size) continue;
+                entity.dynamic_registered_abi = true;
+                changed = true;
+                break;
+            }
+        }
+    }
+}
 
 bool plan_dynamic_interfaces(const mir::ManagedModule& managed, hir::Module& module,
                              const Subtarget& subtarget, const CompilerOptions& options) {

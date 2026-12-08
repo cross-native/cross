@@ -668,8 +668,17 @@ private:
             }
         }
         for (const auto& block : source_->blocks) {
-            if (block.terminator.value) use(*block.terminator.value);
+            if (block.terminator.value && !naked_jump(block.terminator)) use(*block.terminator.value);
         }
+    }
+
+    // The callee of a naked body's musttail, which the body jumps to by name.
+    const hir::Function* naked_jump(const mir::ManagedTerminator& terminator) const {
+        if (terminator.kind != mir::TerminatorKind::IndirectBranch || !terminator.successors.empty() ||
+            !terminator.value || !hir_.function(source_->source).naked) return nullptr;
+        const auto& address = source_->values[terminator.value->value];
+        return address.kind == mir::ValueKind::FunctionAddress && address.callee
+                   ? &hir_.function(*address.callee) : nullptr;
     }
 
     bool has_result(const mir::ManagedValue& item) const {
@@ -2507,6 +2516,7 @@ private:
             return;
         case ValueKind::LabelAddress: lower_label_address(item); return;
         case ValueKind::FunctionAddress:
+            if (uses_[item.id.value] == 0 && hir_.function(source_->source).naked) return;
             symbol_address(reg(item.id),
                            {hir_.function(*item.callee).link_symbol, 0, true, std::nullopt,
                             item.callee},
@@ -7635,6 +7645,17 @@ private:
         }
         case mir::TerminatorKind::IndirectBranch: {
             result.kind = machine::InstructionKind::IndirectBranch;
+            // A naked body's musttail jumps to the callee's entry, which reads
+            // its arguments where the jump leaves them.
+            if (const auto* callee = naked_jump(terminator)) {
+                result.operands.emplace_back(
+                    machine::SymbolOperand{callee->link_symbol, 0, true, std::nullopt, callee->id});
+                for (const auto& parameter : callee->parameters)
+                    if (const auto location = manual_register(parameter.physical_location))
+                        if (const auto unit = physical_register(*location))
+                            result.uses.push_back(gpr(*unit, type_bits(hir_, parameter.type)));
+                break;
+            }
             const auto destination = reg(*terminator.value);
             result.operands.push_back(register_operand(destination));
             result.uses.push_back(destination);

@@ -611,7 +611,7 @@ std::optional<ActiveSignature> FunctionPlanner::classify_entity(
     // naked body reaches through its bound registers instead.
     if (entity.naked && abi && !definition) {
         auto layout =
-            naked_signature_layout(hir_, subtarget_, *abi, signature);
+            naked_signature_layout(hir_, subtarget_, *abi, signature, actual_types);
         if (!layout) {
             diagnostics_.error(location,
                                "MIPS naked function has an interface "
@@ -1163,8 +1163,16 @@ std::string_view FunctionPlanner::mandatory_tail_failure(
     const auto callee = hir::call_signature(hir_, call.direct_callee, call.call_signature);
     if (!signature || !callee) return "the callee ABI could not be classified";
     const auto& own = *plan_.active_signature;
-    if (const auto failure = tail_stack_failure(*own.abi, own.layout.call, 0,
-                                               *signature->abi, signature->layout.call, 0);
+    // The jump passes the caller's incoming stack, aligned as the caller
+    // assumes at entry, to a callee that assumes its own entry alignment.
+    auto incoming = own.layout.call;
+    incoming.outgoing_area_alignment = function.frame.stack_alignment;
+    auto outgoing = signature->layout.call;
+    outgoing.outgoing_area_alignment = interface_stack_alignment(
+        signature->layout, *signature->abi,
+        call.direct_callee ? abi_model(hir_.function(*call.direct_callee).abi) : signature->abi);
+    if (const auto failure = tail_stack_failure(*own.abi, incoming, 0,
+                                               *signature->abi, outgoing, 0);
         !failure.empty()) return failure;
 
     const auto same_register = [](std::string_view a, std::string_view b) {

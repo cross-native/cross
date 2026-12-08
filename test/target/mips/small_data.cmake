@@ -235,6 +235,7 @@ file(READ "${OUTPUT}/naked.s" text)
 expect(naked "${text}" "\tlw\t[$]v0,%gp_rel[(]flag[)][(][$]gp[)]\n")
 
 # The base register carries no ABI value and no manual location names it.
+# A naked body that binds it reaches objects without it.
 function(expect_error label expected text)
     file(WRITE "${OUTPUT}/${label}.x" "${text}")
     execute_process(COMMAND "${CC}" -S -O2 "--model=${OUTPUT}/abi.xm"
@@ -292,17 +293,32 @@ global void take(in u32 value \"gp\") {
     $::_jr(link);
 }
 ")
-expect_error(binding
-    "4:[0-9]+: error: the register binding names 'gp', the base register of data_base 'mips-gp'"
-    "[[naked, clobber(\"t0\")]]
-global u32 base() -> \"v0\" {
-    register u32 result \"v0\";
-    register u32 small \"gp\";
-    register void *link \"ra\";
-    result = small;
-    $::_jr(link);
+file(WRITE "${OUTPUT}/binding.x" "global u32 counter;
+u8 _gp[];
+[[naked, clobber(\"t0\", \"t1\", \"t2\")]]
+global void start() {
+    register void *gp \"gp\";
+    register u32 value \"t2\";
+    register label link \"ra\";
+    gp = (void *)_gp;
+    value = counter;
+    counter = value + 1u32;
+    goto link;
 }
+global u32 read_counter() { return counter; }
 ")
+execute_process(COMMAND "${CC}" -S -O2 -mprofile=vr4300-o32 -mdata-bases=mips-gp
+        "${OUTPUT}/binding.x" -o "${OUTPUT}/binding.s"
+    RESULT_VARIABLE status ERROR_VARIABLE stderr)
+if(NOT status EQUAL 0)
+    message(FATAL_ERROR "binding failed\n${stderr}")
+endif()
+file(READ "${OUTPUT}/binding.s" text)
+string(REGEX MATCH "\nstart:.*\n[.]end[\t ]+start\n" naked "${text}")
+string(REGEX MATCH "\nread_counter:.*\n[.]end[\t ]+read_counter\n" plain "${text}")
+expect(binding-naked "${naked}" "%hi[(]counter[)]")
+reject(binding-naked "${naked}" "gp_rel")
+expect(binding-plain "${plain}" "%gp_rel[(]counter[)][(][$]gp[)]")
 
 # The serializers place objects where native emission does.
 if(LLVM_TEXT)

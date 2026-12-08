@@ -881,6 +881,7 @@ TargetInfo make_target(ByteOrder order, std::vector<TriplePrefix> prefixes) {
     result.round_overaligned_locals = true;
     result.supports_manual_variadic_parameters = true;
     result.supports_manual_tail_outputs = true;
+    result.places_naked_endpoints = true;
     return result;
 }
 

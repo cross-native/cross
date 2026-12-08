@@ -261,8 +261,17 @@ ManagedSignatureClassification classify_signature_layout(
     Diagnostics* diagnostics = nullptr, SourceLocation location = {});
 std::optional<SignatureLayout> naked_signature_layout(
     const hir::Module& module, const Subtarget& subtarget,
-    const AbiEntry& abi, const hir::FunctionSignature& signature);
+    const AbiEntry& abi, const hir::FunctionSignature& signature,
+    std::span<const hir::TypeId> actual_types = {});
 bool compatible_result_pieces(const std::vector<ValuePiece>& caller, const std::vector<ValuePiece>& callee);
+// The interface through which `function` receives its arguments: its naked
+// interface or the one that selection gives it.
+std::optional<SignatureLayout> entry_layout(const hir::Module& module, const Subtarget& subtarget,
+                                            const CompilerOptions& options, const hir::Function& function);
+// The stack alignment a function with this interface assumes at entry.
+std::uint32_t interface_stack_alignment(const SignatureLayout& layout,
+                                        const AbiEntry& transport,
+                                        const AbiEntry* registered);
 std::optional<std::pair<const AbiEntry*, ManagedSignatureLayout>>
 classify_call_site(const hir::Module& module, const Subtarget& subtarget,
                    const CompilerOptions& options,

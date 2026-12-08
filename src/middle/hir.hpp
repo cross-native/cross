@@ -10,6 +10,7 @@
 
 #include <algorithm>
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -617,6 +618,13 @@ call_signature(const Module& module, std::optional<FunctionId> direct,
 // dynamically selected transport: unfixed parts of a manual interface take
 // the function's registered ABI.
 void stabilize_function_address(Module& module, FunctionId function);
+// The register that the registered ABI of a function gives each parameter
+// and then its result, none for an endpoint that it places otherwise.
+using AbiEndpoints = std::function<std::vector<std::optional<std::string>>(const Function&)>;
+// Checks the declarations of each naked function against its interface, on
+// a target that places its automatic endpoints where its ABI does.
+void check_naked_declarations(const Module& module, const Subtarget& subtarget,
+                              const AbiEndpoints& endpoints, Diagnostics& diagnostics);
 // A label is a code address, not a callable entry or an ABI adapter request.
 // Preserve the owner's canonical body and its explicit endpoint contract, and
 // mark the label as a computed-goto target.

@@ -70,6 +70,13 @@ bool lower_register_record_arguments(mir::ManagedFunction& function, hir::Module
 bool plan_dynamic_interfaces(const mir::ManagedModule& managed, hir::Module& module,
                              const Subtarget& subtarget, const CompilerOptions& options);
 
+// The private side of a mandatory tail call with a fixed interface takes its
+// registered interface where its own transport cannot meet the other side:
+// a private caller whose fixed callee keeps less or needs more incoming
+// stack, and a private callee that returns elsewhere than its fixed caller.
+void adopt_tail_contracts(const mir::ManagedModule& managed, hir::Module& module,
+                          const Subtarget& subtarget, const CompilerOptions& options);
+
 // The instructions that a call spends passing the arguments and result of
 // `callee` through the interface that selection gives it.
 [[nodiscard]] std::optional<unsigned> call_transport(const hir::Module& module,

@@ -2129,6 +2129,10 @@ int run_cc(int argc, char** argv, Diagnostics& diagnostics, CompilerOptions& opt
         if (options.verbose) {
             std::cerr << "cc: validating target HIR and ABI contracts\n";
         }
+        const hir::AbiEndpoints abi_endpoints = [&](const hir::Function& function) {
+            return backend->abi_endpoint_registers(hir_module, *subtarget, function);
+        };
+        hir::check_naked_declarations(hir_module, *subtarget, abi_endpoints, diagnostics);
         // Continue into body lowering after target-HIR diagnostics so independent
         // function-body errors can be reported in the same invocation.
         (void)backend->validate_hir(
@@ -2142,7 +2146,7 @@ int run_cc(int argc, char** argv, Diagnostics& diagnostics, CompilerOptions& opt
             hir_module, *subtarget, diagnostics);
         if (options.verbose) std::cerr << "cc: lowering managed SSA MIR\n";
         auto managed_mir = mir::lower_managed(
-            hir_module, *subtarget, group_options, diagnostics);
+            hir_module, *subtarget, group_options, diagnostics, abi_endpoints);
         if (diagnostics.errors() != 0) return false;
         if (!number_patch_sites(hir_module, managed_mir, raw_mir, unit_names.size(), named_groups,
                                 group_options.group_sections ? group_options.group_sections->unique : 0,

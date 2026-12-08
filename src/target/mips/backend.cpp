@@ -17,6 +17,7 @@
 #include "target/mips/machine_description.hpp"
 #include "target/mips/native_backend.hpp"
 #include "target/subtarget.hpp"
+#include "target/tail_transport.hpp"
 
 #include <algorithm>
 #include <bitset>
@@ -27,6 +28,41 @@
 
 namespace cross::mips {
 namespace {
+
+// A musttail in a naked body jumps to the callee without the GOT and hands
+// it the stack that the naked function's callers provide.
+void check_naked_tails(const mir::ManagedFunction& function, const hir::Module& module,
+                       const Subtarget& subtarget, const CompilerOptions& options,
+                       Diagnostics& diagnostics) {
+    const auto& entity = module.function(function.source);
+    const auto own = detail::entry_layout(module, subtarget, options, entity);
+    const auto* own_abi = detail::managed_abi_model(module, entity, subtarget, options);
+    if (!own) return;
+    for (const auto& block : function.blocks) {
+        const auto& terminator = block.terminator;
+        if (terminator.kind != mir::TerminatorKind::IndirectBranch || !terminator.value ||
+            !terminator.successors.empty()) continue;
+        const auto& value = function.values[terminator.value->value];
+        if (value.kind != mir::ValueKind::FunctionAddress || !value.callee) continue;
+        const auto& callee = module.function(*value.callee);
+        if (detail::got_symbol(pic_model(subtarget, options), module,
+                               machine::SymbolOperand{callee.link_symbol, 0, true, std::nullopt, callee.id})) {
+            diagnostics.error(terminator.location,
+                              "a naked function cannot reach symbols through the GOT under -mabicalls");
+            continue;
+        }
+        const auto theirs = detail::entry_layout(module, subtarget, options, callee);
+        if (!theirs) continue;
+        const auto* transport = detail::managed_abi_model(module, callee, subtarget, options);
+        auto outgoing = theirs->call;
+        outgoing.outgoing_area_alignment =
+            detail::interface_stack_alignment(*theirs, *transport, detail::abi_model(callee.abi));
+        const auto failure = tail_stack_failure(*own_abi, own->call, 0, *transport, outgoing, 0);
+        if (!failure.empty())
+            diagnostics.error(terminator.location, "musttail in a naked function cannot reach '" +
+                                                       callee.source_name + "': " + std::string(failure));
+    }
+}
 
 // Verify the selected jump still reads the original address. A PIC
 // transfer may first copy that address to the ABI call-target register.
@@ -385,7 +421,8 @@ public:
                         *abi, {}, &diagnostics, function.location);
                 }
             }
-            // A naked body writes its result register itself.
+            // A naked body writes its result register itself, which may
+            // hold the result in a wider mode.
             if (function.result_location && function.naked) {
                 const auto* view = find_register(subtarget.target(),
                                                  *function.result_location);
@@ -398,7 +435,7 @@ public:
                                  view->instruction_scalar_modes.begin(),
                                  view->instruction_scalar_modes.end(),
                                  [&](const RegisterEntry::ScalarMode& mode) {
-                                     return mode.bits == bits;
+                                     return mode.bits >= bits;
                                  })) {
                     diagnostics.error(
                         function.location,
@@ -436,6 +473,29 @@ public:
                                            const CompilerOptions& options,
                                            const hir::Function& callee) const override {
         return mips::call_transport(module, callee, subtarget, options);
+    }
+
+    std::vector<std::optional<std::string>> abi_endpoint_registers(
+        const hir::Module& module, const Subtarget& subtarget,
+        const hir::Function& function) const override {
+        std::vector<std::optional<std::string>> placed(function.parameters.size() + 1);
+        const auto* abi = detail::abi_model(function.abi);
+        const auto layout = abi ? detail::classify_managed_interface(module, function, subtarget, *abi)
+                                : std::nullopt;
+        if (!layout) return placed;
+        const auto single = [](const auto& assignment) -> std::optional<std::string> {
+            if (assignment.indirect || assignment.pieces.size() != 1 ||
+                assignment.pieces.front().location.kind != LocationKind::Register)
+                return std::nullopt;
+            return assignment.pieces.front().location.reg;
+        };
+        // An `out` or `inout` parameter travels as its channel's address.
+        for (const auto& argument : layout->call.arguments)
+            if (argument.argument_index < function.parameters.size() && argument.shadows.empty() &&
+                function.parameters[argument.argument_index].mode == ParameterMode::In)
+                placed[argument.argument_index] = single(argument);
+        if (!layout->results.empty()) placed.back() = single(layout->results.front());
+        return placed;
     }
 
     mir::AssemblyBundle emit_raw_assembly(
@@ -479,19 +539,8 @@ public:
                          const CompilerOptions& options,
                          Diagnostics& diagnostics) const override {
         for (const auto& function : managed_module.functions) {
-            for (const auto& slot : function.slots) {
-                for (const auto& base : options.data_bases) {
-                    if (slot.physical_location &&
-                        names_register(subtarget.target(),
-                                       *slot.physical_location, base.base)) {
-                        diagnostics.error(
-                            slot.location,
-                            "the register binding names '" + base.base +
-                                "', the base register of data_base '" +
-                                base.name + "'");
-                    }
-                }
-            }
+            if (hir_module.function(function.source).naked)
+                check_naked_tails(function, hir_module, subtarget, options, diagnostics);
             for (const auto& value : function.values) {
                 if (value.kind != mir::ValueKind::Call || value.callee ||
                     !value.call_signature) {
@@ -596,6 +645,7 @@ public:
                 boundaries = lower_record_parameter_storage(function, hir_module, subtarget,
                                                              options) || boundaries;
             }
+            adopt_tail_contracts(managed_module, hir_module, subtarget, options);
             (void)plan_dynamic_interfaces(managed_module, hir_module, subtarget, options);
         }
         if (boundaries && !mir::verify(managed_module, hir_module, diagnostics, options.jobs)) return false;

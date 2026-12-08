@@ -8,6 +8,7 @@
 #include "middle/raw_mir.hpp"
 
 #include <optional>
+#include <string>
 #include <string_view>
 #include <vector>
 
@@ -64,6 +65,12 @@ public:
         const hir::Module&, const Subtarget&, const CompilerOptions&,
         const hir::Function&) const {
         return std::nullopt;
+    }
+
+    // hir::AbiEndpoints for a target that places naked endpoints.
+    [[nodiscard]] virtual std::vector<std::optional<std::string>> abi_endpoint_registers(
+        const hir::Module&, const Subtarget&, const hir::Function& function) const {
+        return std::vector<std::optional<std::string>>(function.parameters.size() + 1);
     }
 
     [[nodiscard]] virtual mir::AssemblyBundle emit_raw_assembly(

@@ -540,10 +540,12 @@ struct ManagedModule {
     bool has_constant_store_packs{};
 };
 
+// `abi_endpoints` places the parameters that a naked musttail passes.
 ManagedModule lower_managed(hir::Module& hir_module,
                             const Subtarget& subtarget,
                             const CompilerOptions& options,
-                            Diagnostics& diagnostics);
+                            Diagnostics& diagnostics,
+                            const hir::AbiEndpoints& abi_endpoints = {});
 bool verify(const ManagedModule& module, const hir::Module& hir_module,
             Diagnostics& diagnostics, unsigned jobs = 1);
 // Lists the variables of a lowered function for -g and binds the `in`

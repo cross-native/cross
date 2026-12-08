@@ -682,7 +682,10 @@ private:
                 instruction.opcode = Opcode::B;
             return;
         case InstructionKind::ConditionalBranch: select_condition(instruction, block, next); return;
-        case InstructionKind::IndirectBranch: instruction.opcode = Opcode::Br; return;
+        case InstructionKind::IndirectBranch:
+            instruction.opcode = std::holds_alternative<machine::SymbolOperand>(instruction.operands.front())
+                ? Opcode::B : Opcode::Br;
+            return;
         case InstructionKind::Call: {
             const bool direct = std::holds_alternative<machine::SymbolOperand>(instruction.operands.front());
             if (instruction.must_tail || instruction.tail_transfer) {

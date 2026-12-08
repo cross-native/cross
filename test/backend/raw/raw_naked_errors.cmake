@@ -45,6 +45,18 @@ foreach(pattern
     math(EXPR error_case "${error_case} + 1")
 endforeach()
 
+# x86-64 has no naked musttail jump.
+file(WRITE "${OUTPUT}-musttail.x" "[[noinline]] global u64 target_fn(u64 a) { return a + 1u64; }
+[[naked, clobber()]]
+global u64 hop(in u64 a \"rdi\") -> \"rax\" {
+    [[musttail]] return target_fn(a);
+}
+")
+expect_failure("${OUTPUT}-musttail.x" "${OUTPUT}-musttail.ll")
+if(NOT LAST_STDERR MATCHES "musttail[.]x:4:18: error: musttail in a naked function is not supported on x86-64")
+    message(FATAL_ERROR "missing naked musttail diagnostic\n${LAST_STDERR}")
+endif()
+
 expect_failure("${CONTEXT_SOURCE}" "${OUTPUT}-context.ll")
 if(NOT LAST_STDERR MATCHES "only available in a naked function")
     message(FATAL_ERROR "missing managed/raw ownership diagnostic\n${LAST_STDERR}")

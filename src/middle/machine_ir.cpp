@@ -305,9 +305,13 @@ bool verify_instruction(const Instruction& instruction, const Function& function
         expect_block_count(2, "machine conditional branch requires exactly two block targets");
         break;
     case InstructionKind::IndirectBranch:
-        if (instruction.operands.size() == 1 && instruction.uses.empty() && instruction.defs.empty()) {
+        if (instruction.operands.size() == 1 && instruction.defs.empty()) {
+            // A direct jump to a foreign label, or to a function entry that
+            // reads the registers that the jump uses.
             const auto* symbol = std::get_if<SymbolOperand>(&instruction.operands.front());
-            if (symbol && symbol->label) break;
+            const auto physical = [](Register value) { return value.kind == RegisterKind::Physical; };
+            if (symbol && ((symbol->label && instruction.uses.empty()) ||
+                           (symbol->function && std::ranges::all_of(instruction.uses, physical)))) break;
         }
         if (!instruction.defs.empty() || instruction.uses.size() != 1 ||
             instruction.operands.empty() ||

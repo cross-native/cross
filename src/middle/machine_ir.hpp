@@ -189,6 +189,8 @@ struct SymbolOperand {
     std::optional<std::uint32_t> jump_table{};
     TargetRelocationId relocation{};
     std::optional<std::uint32_t> patch_cell{};
+    // A data object addressed without the base register of its data base.
+    bool without_data_base{};
     friend bool operator==(const SymbolOperand&,
                            const SymbolOperand&) = default;
 };

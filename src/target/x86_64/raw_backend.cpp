@@ -931,6 +931,9 @@ private:
         case Statement::Kind::Return:
             if (!inline_frames_.empty()) {
                 lower_inline_return(statement);
+            } else if (std::ranges::any_of(statement.attributes,
+                                           [](const Attribute& attribute) { return attribute.name == "musttail"; })) {
+                diagnostics_.error(statement.location, "musttail in a naked function is not supported on x86-64");
             } else {
                 diagnostics_.error(statement.location,
                                    "ordinary return is not permitted in a naked function; use an explicit target control-transfer built-in");
