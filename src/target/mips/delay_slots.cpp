@@ -203,10 +203,13 @@ bool FunctionPlanner::fills_call_slot(const machine::Function& function,
         }
         return std::nullopt;
     };
+    // The jump reads its target register before the slot runs.
+    const auto* target = std::get_if<machine::RegisterOperand>(&call.operands.front());
     if (std::any_of(candidate.uses.begin(), candidate.uses.end(),
                     [&](machine::Register use) { return color(use) == 31U; }) ||
-        std::any_of(candidate.defs.begin(), candidate.defs.end(),
-                    [&](machine::Register def) { return color(def) == 31U; })) {
+        std::any_of(candidate.defs.begin(), candidate.defs.end(), [&](machine::Register def) {
+            return color(def) == 31U || (target && color(def) == color(target->value));
+        })) {
         return false;
     }
     // The placement stores each value the call splits from its register.
@@ -827,12 +830,16 @@ bool FunctionPlanner::single_delay_slot_instruction(
     }
     // An integer copy between two registers is one move.
     if (opcode == Opcode::Reinterpret) {
+        const auto integer = [&](machine::Register value) {
+            return value.kind == machine::RegisterKind::Physical
+                ? value.id < fpr_physical_base
+                : value.id < function.virtual_register_classes.size() &&
+                    function.virtual_register_classes[value.id] ==
+                        machine::VirtualRegisterClass::Integer;
+        };
         return candidate.uses.size() == 1 &&
             candidate.defs.front().mode == candidate.uses.front().mode &&
-            function.virtual_register_classes[candidate.defs.front().id] ==
-                machine::VirtualRegisterClass::Integer &&
-            function.virtual_register_classes[candidate.uses.front().id] ==
-                machine::VirtualRegisterClass::Integer &&
+            integer(candidate.defs.front()) && integer(candidate.uses.front()) &&
             !same_physical_assignment(function, candidate.defs.front(),
                                       candidate.uses.front());
     }
