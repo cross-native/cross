@@ -2,8 +2,9 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 
 # Checks the exception returns, coprocessor 0 selects, and exception
-# instructions of naked_forms.x, their encodings, and the diagnostics of
-# naked_forms_errors.x.
+# instructions of naked_forms.x, their encodings, the diagnostics of
+# naked_forms_errors.x, and the delay slots and unreachable statements of
+# naked code.
 cmake_minimum_required(VERSION 3.20)
 
 foreach(required CC SOURCE ERROR_SOURCE OUTPUT)
@@ -162,3 +163,37 @@ expect(slots "${text}" "\tbeq[^\n]*\n\tli\t[$]t2,5\n")
 expect(slots "${text}" "\tjr\t[$]ra\n\tsw\t[$]a1,12[(][$]a0[)]\n")
 expect(slots "${text}" "\tjr\t[$]ra\n\tsw\t[$]a1,8[(][$]a0[)]\n")
 expect(slots "${text}" "\tsw\t[$]a1,4[(][$]a0[)]\n\tnop\n\tjr\t[$]ra\n\tnop\n")
+
+# A statement after a raw return is unreachable; one after a conditional
+# branch is not.
+file(WRITE "${OUTPUT}-unreachable.x" "
+[[naked, clobber(\"t0\")]]
+global void after_return(in u32 *p \"a0\") {
+    register void *link \"ra\";
+    register u32 t0 \"t0\";
+    $::_jr(link);
+    t0 = 1u32;
+    p[0] = t0;
+}
+[[naked, clobber(\"t0\")]]
+global void after_branch(in u32 *p \"a0\", in u32 x \"a1\") {
+    register void *link \"ra\";
+    register u32 t0 \"t0\";
+    t0 = 0u32;
+    $::_beqz(x, done);
+    t0 = 1u32;
+done:
+    p[0] = t0;
+    $::_jr(link);
+}
+")
+execute_process(COMMAND "${CC}" -S -target mips-unknown-elf -march=vr4300 -mabi=o32 -O2
+                        "${OUTPUT}-unreachable.x" -o "${OUTPUT}-unreachable.s"
+    RESULT_VARIABLE status ERROR_VARIABLE errors)
+string(REGEX MATCHALL "warning:" reports "${errors}")
+list(LENGTH reports count)
+if(NOT status EQUAL 0 OR NOT count EQUAL 1 OR
+   NOT errors MATCHES "unreachable[.]x:7:5: warning: unreachable statement \\[-Wunreachable-code\\]" OR
+   NOT errors MATCHES "unreachable[.]x:6:5: note: control does not continue past this statement")
+    message(FATAL_ERROR "expected one unreachable statement after the raw return\n${errors}")
+endif()

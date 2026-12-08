@@ -142,6 +142,16 @@ void install_evaluation_layout_queries(Program& current, const TargetInfo* targe
         std::span<const EvaluationInstructionOperand> operands) {
         return instruction_source_error(*target, subtarget, name, operands);
     };
+    current.instruction_ends_control = [target, &subtarget](std::string_view name, std::size_t count) {
+        bool found = false;
+        for (const auto* form : find_instruction_forms(*target, name)) {
+            if (form->operands.size() != count || subtarget.form_conflict(*form)) continue;
+            if (form->control == InstructionControlEffect::None ||
+                form->control == InstructionControlEffect::ConditionalBranch) return false;
+            found = true;
+        }
+        return found;
+    };
     current.evaluation_member_layout = [layout_for](
         const TypePtr& owner, const MemberName& name)
         -> ContinuationTask<std::optional<EvaluationMemberLayout>> {

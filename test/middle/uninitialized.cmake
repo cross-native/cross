@@ -378,7 +378,9 @@ global i32 untaken(in label to) {
     return z;
 }
 ]=])
-expect(targets "${targets}" "targets.x:10:12: warning: 'x' ${definite};targets.x:18:12: warning: 'y' ${definite}" -Wall)
+# untaken's return is unreachable.
+expect(targets "${targets}" "targets.x:10:12: warning: 'x' ${definite};targets.x:18:12: warning: 'y' ${definite}" -Wall
+    -Wno-unreachable-code)
 expect_note(targets "targets.x:3:5: note: this computed goto reaches label 'elsewhere' with 'x' unassigned")
 expect_note(targets "targets.x:16:5: note: this computed goto reaches label 'resume_here' with 'y' unassigned")
 

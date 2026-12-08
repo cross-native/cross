@@ -278,6 +278,87 @@ expect_error(maybe_unused_record [=[
 struct point [[maybe_unused]] { u32 x; };
 ]=] "attribute 'maybe_unused' is valid only on a function, object, or parameter")
 
+# --- -Wunreachable-code ---
+
+# The first statement of each run that follows a statement unable to complete
+# normally, with a note at that statement.
+set(unreachable [=[
+[[noreturn]] void stop();
+global u32 f(in u32 x) {
+    if (x == 0) {
+        return 1;
+        x = 2;
+    }
+    switch (x) {
+    case 1:
+        stop();
+        break;
+    case 2:
+        return 3;
+    case 3:
+        goto done;
+        x = 4;
+        x = 5;
+    default:
+        break;
+    }
+    while (x < 10) {
+        x = x + 1;
+        continue;
+        x = 0;
+    }
+    if (x == 11) return 1; else return 2;
+    x = 6;
+done:
+    return x;
+}
+]=])
+expect(unreachable "${unreachable}" "unreachable.x:5:9: warning: unreachable statement \\[-Wunreachable-code\\]")
+foreach(report "5:9: warning" "4:9: note" "10:9: warning" "9:9: note" "15:9: warning" "14:9: note"
+               "23:9: warning" "22:9: note" "26:5: warning" "25:5: note")
+    if(NOT err MATCHES "unreachable.x:${report}")
+        message(FATAL_ERROR "unreachable: no ${report}\n${err}")
+    endif()
+endforeach()
+expect_count(unreachable 5)
+expect_clean(unreachable_off "${unreachable}" -Wno-unreachable-code)
+# A label enters a statement, and a declaration without an initializer or an
+# empty statement does nothing.
+expect_clean(unreachable_entered [=[
+global u32 f(in u32 x) {
+    u32 y;
+    goto skip;
+    [[maybe_unused]] u32 spare;
+    ;
+skip:
+    y = x;
+    if (x == 0) {
+        goto inside;
+    } else {
+        return y;
+    }
+    {
+    inside:
+        y = y + 1;
+    }
+    return y;
+}
+]=])
+# A target instruction that returns; the x86-64 raw lowering of a naked
+# function also rejects the statement.
+expect_error(unreachable_instruction [=[
+[[naked, clobber("flags")]]
+global u64 answer() -> "rax" {
+    register u64 result "rax";
+    result = 42;
+    $::_ret();
+    result = 43;
+}
+]=] "unreachable_instruction.x:6:5: warning: unreachable statement \\[-Wunreachable-code\\]")
+if(NOT err MATCHES "unreachable_instruction.x:5:5: note: control does not continue past this statement")
+    message(FATAL_ERROR "unreachable_instruction: missing note\n${err}")
+endif()
+
 # --- -Wsign-compare ---
 
 set(sign_compare [=[
@@ -665,18 +746,20 @@ global u32 skips() { goto done; unused: ; done: return 1; }
 global u32 jumps() { goto tail; return 1; tail: ; }
 global void procedure() {}
 ]=])
+# loops, dead, and jumps also hold unreachable statements.
 expect(returns "${returns}"
-    "returns.x:5:1: warning: control reaches end of non-void function \\[-Wreturn-type\\]" -Wreturn-type)
+    "returns.x:5:1: warning: control reaches end of non-void function \\[-Wreturn-type\\]" -Wreturn-type
+    -Wno-unreachable-code)
 foreach(at "8:1" "11:1" "21:51")
     if(NOT err MATCHES "returns.x:${at}: warning: control reaches end")
         message(FATAL_ERROR "returns: missing warning at ${at}\n${err}")
     endif()
 endforeach()
 expect_count(returns 4)
-expect(returns_all "${returns}" "control reaches end" -Wall)
+expect(returns_all "${returns}" "control reaches end" -Wall -Wno-unreachable-code)
 expect_count(returns_all 4)
-expect_clean(returns_extra "${returns}" -Wextra)
-expect_clean(returns_off "${returns}" -Wno-return-type -Wall)
+expect_clean(returns_extra "${returns}" -Wextra -Wno-unreachable-code)
+expect_clean(returns_off "${returns}" -Wno-return-type -Wall -Wno-unreachable-code)
 expect_error(returns_promoted "${returns}"
     "returns_promoted.x:5:1: error: control reaches end of non-void function \\[-Werror=return-type\\]" -Werror=return-type)
 

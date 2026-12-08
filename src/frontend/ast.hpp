@@ -1036,6 +1036,10 @@ struct Program {
         evaluation_patch_operand_capabilities;
     std::function<std::optional<std::string>(std::string_view,
         std::span<const EvaluationInstructionOperand>)> evaluation_instruction_source;
+    // Whether a call of the named target instruction with this many operands
+    // never continues with the next statement: each available form jumps,
+    // returns, or traps.
+    std::function<bool(std::string_view, std::size_t)> instruction_ends_control;
     ContinuationQuery<std::optional<EvaluationMemberLayout>(
         const TypePtr&, const MemberName&)> evaluation_member_layout;
     // `$::meta::type`: the type that tokens name, each token looked up in its

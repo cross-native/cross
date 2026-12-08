@@ -20385,6 +20385,9 @@ bool noreturn_call(const Expr& expression, Program& program, const FunctionDecl*
         (name->name_context && name->name_context->kind == NameLookupContext::Kind::Local))
         return false;
     if (name->text == "$::unreachable" || name->text == "$::trap") return true;
+    if (name->text.starts_with("$::_"))
+        return program.instruction_ends_control &&
+            program.instruction_ends_control(name->text, call->arguments.size());
     const auto* callee = resolve_function(program, function, *name,
         [](const FunctionDecl&) { return true; });
     return callee && function_entity_attribute(program, *callee, "noreturn");
@@ -20641,7 +20644,8 @@ private:
 
 // The source checks that read the written program before generic
 // instantiation: [[fallthrough]] placement, which is a constraint, and the
-// warnings about unused names, namespace shadowing, and implicit fall-through.
+// warnings about unused names, namespace shadowing, implicit fall-through, and
+// unreachable statements.
 class SourceWarnings {
 public:
     SourceWarnings(Program& program, Diagnostics& diagnostics)
@@ -20720,15 +20724,15 @@ private:
     }
 
     // How control leaves the last statement before a case label. The
-    // fallthrough statements it ends in are valid.
-    Completion completion(const Statement& statement) {
+    // fallthrough statements it ends in are valid when `mark` is set.
+    Completion completion(const Statement& statement, bool mark = true) {
         switch (statement.kind) {
         case Statement::Kind::Break: case Statement::Kind::Continue:
         case Statement::Kind::Return: case Statement::Kind::Goto:
             return {Exit::Jumps, &statement};
         case Statement::Kind::Empty:
             if (fallthrough_statement(statement)) {
-                valid_fallthroughs_.insert(&statement);
+                if (mark) valid_fallthroughs_.insert(&statement);
                 return {Exit::Intentional, &statement};
             }
             return {Exit::Falls, &statement};
@@ -20738,18 +20742,18 @@ private:
             return {Exit::Falls, &statement};
         case Statement::Kind::Compound:
             if (statement.statements.empty()) return {Exit::Falls, &statement};
-            return completion(*statement.statements.back());
+            return completion(*statement.statements.back(), mark);
         case Statement::Kind::Label: case Statement::Kind::Case: case Statement::Kind::Default:
             if (!statement.first) return {Exit::Falls, &statement};
-            return completion(*statement.first);
+            return completion(*statement.first, mark);
         case Statement::Kind::If: {
             if (!statement.first) return {Exit::Falls, &statement};
             if (!statement.second) {
-                completion(*statement.first);
+                completion(*statement.first, mark);
                 return {Exit::Falls, &statement};
             }
-            const auto yes = completion(*statement.first);
-            const auto no = completion(*statement.second);
+            const auto yes = completion(*statement.first, mark);
+            const auto no = completion(*statement.second, mark);
             if (yes.exit == Exit::Falls) return yes;
             if (no.exit == Exit::Falls) return no;
             return {yes.exit == Exit::Intentional || no.exit == Exit::Intentional
@@ -20770,7 +20774,59 @@ private:
         }
     }
 
+    // --- Unreachable statements ---
+
+    // Whether a label inside `statement` lets control enter it other than
+    // from the statement before it.
+    static bool entered(const Statement& statement) {
+        if (statement.kind == Statement::Kind::Label || statement.kind == Statement::Kind::Case ||
+            statement.kind == Statement::Kind::Default) return true;
+        for (const auto& child : statement.statements)
+            if (entered(*child)) return true;
+        return (statement.first && entered(*statement.first)) ||
+            (statement.second && entered(*statement.second));
+    }
+
+    // Whether `statement` does anything at run time; a declaration does when
+    // it initializes an automatic object.
+    static bool runs(const Statement& statement) {
+        switch (statement.kind) {
+        case Statement::Kind::Empty: case Statement::Kind::StaticAssert: return false;
+        case Statement::Kind::Declaration: {
+            const auto& object = *statement.declaration;
+            return !object.storage_static && (object.initializer || object.dynamic_array_bound);
+        }
+        case Statement::Kind::Compound: case Statement::Kind::DeclarationList:
+            return std::any_of(statement.statements.begin(), statement.statements.end(),
+                               [](const auto& child) { return runs(*child); });
+        default: return true;
+        }
+    }
+
+    // Reports the first statement after one that cannot complete normally
+    // in each run of a block that no label enters.
+    void unreachable(const Statement& block) {
+        const Statement* transfer = nullptr;
+        bool reported = false;
+        for (const auto& child : block.statements) {
+            if (transfer && entered(*child)) {
+                transfer = nullptr;
+                reported = false;
+            } else if (transfer) {
+                if (!reported && runs(*child)) {
+                    warn(child->location, Warning::UnreachableCode, "unreachable statement",
+                         std::pair(transfer->location, std::string("control does not continue past this statement")));
+                    reported = true;
+                }
+                continue;
+            }
+            if (const auto exit = completion(*child, false); exit.exit == Exit::Jumps) transfer = exit.falls;
+        }
+    }
+
     void switches(const Statement& statement) {
+        if (statement.kind == Statement::Kind::Compound && diagnostics_.enabled(Warning::UnreachableCode))
+            unreachable(statement);
         for (const auto& child : statement.statements) switches(*child);
         if (statement.first) switches(*statement.first);
         if (statement.second) switches(*statement.second);

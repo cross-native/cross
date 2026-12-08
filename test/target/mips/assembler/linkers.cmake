@@ -51,8 +51,9 @@ foreach(profile IN LISTS profiles)
     foreach(source IN LISTS SOURCES)
         get_filename_component(stem "${source}" NAME_WE)
         set(base "${OUTPUT}.${profile}.${stem}")
-        run_checked("${profile} ${stem}" "${CC}" -c -O2 -g -mprofile=${profile} "${source}"
-                    -o "${base}.o")
+        # vla.x keeps statements after a goto that must not run.
+        run_checked("${profile} ${stem}" "${CC}" -c -O2 -g -mprofile=${profile} -Wno-unreachable-code
+                    "${source}" -o "${base}.o")
         execute_process(COMMAND "${LLVM_READOBJ}" --file-headers "${base}.o" OUTPUT_VARIABLE header)
         set(class 32)
         if(header MATCHES "Class: 64-bit")
