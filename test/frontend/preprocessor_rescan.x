@@ -52,3 +52,6 @@ separate_tokens: PLUS+
 forwarded_paste: V_FWD(Q) V_FWD2(Q, R) V_ARGS(R, Q)
 #define V_SPELL(first, ...) #first #__VA_ARGS__
 stringify_variadic: V_SPELL(x , y,  z)
+#ifdef $::source::layout
+#error only ld defines $::source::layout
+#endif

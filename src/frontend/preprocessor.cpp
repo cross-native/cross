@@ -272,6 +272,8 @@ void Preprocessor::install_predefined_macros() {
     macros_["$::language::version_minor"].replacement = "9";
     macros_["$::source::file"].replacement = "\"\"";
     macros_["$::source::line"].replacement = "0";
+    // Tells a layout from source, so that a header can serve both.
+    if (dialect_ == Dialect::LinkerScript) macros_["$::source::layout"].replacement = "1";
     macros_["$::target::triple"].replacement = '"' + options_.target + '"';
     macros_["$::target::abi"].replacement = '"' + options_.abi + '"';
     macros_["$::target::mangling"].replacement =

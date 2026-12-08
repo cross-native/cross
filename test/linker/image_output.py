@@ -532,6 +532,33 @@ for include in (('-I', 'script-include'), ('-Iscript-include',), ('--include-pat
         '-o', '$header=preprocessed.bin')
     assert data('preprocessed.bin') == b'\0\0\x40\x10\x11\x22\x33\x44'
 
+# ld predefines $::source::layout, which cc does not, so a header shared with
+# source can keep its declarations from layouts. -U removes a definition. A
+# layout that a link names has the command line's macros, not its parent's.
+layout('script-include/shared.h', '''#pragma once
+#define SHARED_SLOT 0x4000
+#ifndef $::source::layout
+$::static_assert(SHARED_SLOT != 0, "source only");
+#endif
+''')
+layout('macro-child.ld', '''
+#include "script-include/shared.h"
+#if $::source::layout != 1 || defined(GONE) || defined(PARENT_ONLY) || !defined(COMMAND_LINE)
+#error layout macros
+#endif
+image first (.v = SHARED_SLOT) { contents { *(.piece) }; }
+''')
+layout('macro-parent.ld', '''
+#define PARENT_ONLY 1
+link child ("macro-child.ld");
+output macros { sections(child, "first.contents"); }
+''')
+run(linker, '-DGONE', '-UGONE', '-DCOMMAND_LINE', '-T', 'macro-parent.ld', 'child=part.o',
+    '-o', 'macros=macros.bin')
+assert data('macros.bin') == bytes.fromhex('11223344')
+run(linker, '-DGONE', '-DCOMMAND_LINE', '-T', 'macro-parent.ld', 'child=part.o',
+    '-o', 'macros=macros.bin', fail='layout macros')
+
 layout('forward-data.ld', '''
 image slots (.v = 0x3ffc, .p = 0x200) {
     current = 1;
