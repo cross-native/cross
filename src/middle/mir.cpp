@@ -30708,6 +30708,159 @@ bool split_constant_address_indices(ManagedFunction& function,
     return changed;
 }
 
+// The bits that may be set in integer value ID, looking through masks,
+// constant shifts, and same-width or widening casts up to DEPTH levels.
+UInt128 possible_ones(const ManagedFunction& function, const hir::Module& hir_module,
+                      ValueId id, unsigned depth) {
+    const auto& value = function.values[id.value];
+    const auto bits = std::min(type_bits(hir_module, value.type), 128U);
+    const auto all = mask_to(bit_not(UInt128{}), bits);
+    if (const auto constant = folded_integer_constant(function, hir_module, id)) {
+        return mask_to(*constant, bits);
+    }
+    if (depth == 0 || value.operands.empty()) return all;
+    const auto operand = [&](std::size_t index) {
+        return possible_ones(function, hir_module, value.operands[index], depth - 1U);
+    };
+    if (value.kind == ValueKind::Cast &&
+        (value.cast == CastOperation::ZeroExtend || value.cast == CastOperation::Truncate ||
+         value.cast == CastOperation::Reinterpret) &&
+        integer_type(hir_module, function.values[value.operands[0].value].type)) {
+        return bit_and(operand(0), all);
+    }
+    if (value.kind != ValueKind::Binary || value.operands.size() != 2) return all;
+    const auto amount = [&]() -> std::optional<unsigned> {
+        const auto count = folded_integer_constant(function, hir_module, value.operands[1]);
+        if (!count || count->high != 0 || count->low >= bits) return std::nullopt;
+        return static_cast<unsigned>(count->low);
+    };
+    switch (value.binary) {
+    case BinaryOperation::BitAnd: return bit_and(operand(0), operand(1));
+    case BinaryOperation::BitOr:
+    case BinaryOperation::BitXor: return bit_or(operand(0), operand(1));
+    case BinaryOperation::ShiftRightLogical:
+        if (const auto count = amount()) return shift_right(operand(0), *count);
+        return all;
+    case BinaryOperation::ShiftLeft:
+        if (const auto count = amount()) return mask_to(shift_left(operand(0), *count), bits);
+        return all;
+    default: return all;
+    }
+}
+
+// An element index `x >> s`, where the element size is 2^k with k <= s,
+// is the byte offset `x >> (s - k)` when the k bits below bit s of x are
+// clear: `tab16[(m & 0x3f0000) >> 16]` reads byte `(m & 0x3f0000) >> 15`.
+// It applies where the target pays for scaling an index and the shift, or
+// its zero extension to the index width, has no other use, so the scale's
+// shift goes and nothing is added.
+bool fold_shifted_index_scales(ManagedFunction& function, const hir::Module& hir_module,
+                               const Subtarget& subtarget, const CompilerOptions& options,
+                               const BytePointers& byte_pointers) {
+    const auto& costs = subtarget.target().cost_model;
+    const auto risc_weight = 100U - std::min(options.risc_cisc_balance, 100U);
+    const auto scaling = [&](std::uint64_t scale, unsigned bytes) {
+        return costs.indexed_address ? costs.indexed_address(subtarget, scale, bytes)
+                                     : ((scale != 1 ? 2U : 1U) * risc_weight + 99U) / 100U;
+    };
+    const UseLists uses(function);
+    bool changed = false;
+    for (auto& block : function.blocks) {
+        std::vector<ValueId> rewritten;
+        rewritten.reserve(block.values.size());
+        for (const auto id : block.values) {
+            const auto& source = function.values[id.value];
+            const auto* pointer = source.kind == ValueKind::IndexedAddress &&
+                                          source.operands.size() == 2
+                ? &hir_module.type(source.type)
+                : nullptr;
+            const auto size = pointer && pointer->kind == hir::Type::Kind::Pointer &&
+                                      pointer->pointee
+                ? storage_size(hir_module, *pointer->pointee, subtarget.target())
+                : 0U;
+            if (size <= 1 || !std::has_single_bit(size) ||
+                scaling(size, static_cast<unsigned>(size)) <=
+                    scaling(1, static_cast<unsigned>(size))) {
+                rewritten.push_back(id);
+                continue;
+            }
+            const auto index_id = source.operands[1];
+            const auto& index = function.values[index_id.value];
+            const bool widened = index.kind == ValueKind::Cast &&
+                index.cast == CastOperation::ZeroExtend && index.operands.size() == 1;
+            const auto shift_id = widened ? index.operands[0] : index_id;
+            const auto& shift = function.values[shift_id.value];
+            const auto bits = type_bits(hir_module, shift.type);
+            const auto amount = shift.kind == ValueKind::Binary &&
+                    shift.binary == BinaryOperation::ShiftRightLogical &&
+                    shift.operands.size() == 2 && bits != 0 && bits <= 128 &&
+                    uses.uses(index_id).size() == 1 && uses.uses(shift_id).size() == 1
+                ? folded_integer_constant(function, hir_module, shift.operands[1])
+                : std::nullopt;
+            const auto power = static_cast<unsigned>(std::countr_zero(size));
+            // When the shift equals the scale, the offset is x itself; the
+            // address extends it like the index only if the index is unsigned
+            // or zero-extended to a wider type.
+            const bool nonnegative = unsigned_integer_type(hir_module, index.type) ||
+                (widened && type_bits(hir_module, index.type) > bits);
+            if (!amount || amount->high != 0 || amount->low < power || amount->low >= bits ||
+                (amount->low == power && !nonnegative) ||
+                bit_and(possible_ones(function, hir_module, shift.operands[0], 6U),
+                        shift_left(mask_to(bit_not(UInt128{}), power),
+                                   static_cast<unsigned>(amount->low) - power)) != UInt128{}) {
+                rewritten.push_back(id);
+                continue;
+            }
+            const auto location = source.location;
+            const auto inline_site = source.inline_site;
+            const auto bytes_type = byte_pointers.at(pointer->address_space);
+            const auto element_base = source.operands[0];
+            auto shorter = shift;
+            auto extension = index;
+            const auto append = [&](ManagedValue value) {
+                value.id = ValueId{static_cast<std::uint32_t>(function.values.size())};
+                value.location = location;
+                value.inline_site = inline_site;
+                const auto appended = value.id;
+                function.values.push_back(std::move(value));
+                rewritten.push_back(appended);
+                return appended;
+            };
+            auto offset = shorter.operands[0];
+            if (amount->low != power) {
+                ManagedValue count;
+                count.kind = ValueKind::ConstantInteger;
+                count.type = function.values[shorter.operands[1].value].type;
+                count.integer = amount->low - power;
+                shorter.operands = {offset, append(std::move(count))};
+                offset = append(std::move(shorter));
+            }
+            if (widened) {
+                extension.operands = {offset};
+                offset = append(std::move(extension));
+            }
+            ManagedValue base;
+            base.kind = ValueKind::Cast;
+            base.cast = CastOperation::Reinterpret;
+            base.type = bytes_type;
+            base.operands = {element_base};
+            ManagedValue address;
+            address.kind = ValueKind::IndexedAddress;
+            address.type = bytes_type;
+            address.operands = {append(std::move(base)), offset};
+            const auto byte_address = append(std::move(address));
+            auto& replacement = function.values[id.value];
+            replacement.kind = ValueKind::Cast;
+            replacement.cast = CastOperation::Reinterpret;
+            replacement.operands = {byte_address};
+            rewritten.push_back(id);
+            changed = true;
+        }
+        block.values = std::move(rewritten);
+    }
+    return changed;
+}
+
 // An address of an element whose size is no power of two multiplies its
 // index by that size. Where the target's costs expand an ordinary
 // multiplication by the size into shifts and additions, the address becomes
@@ -38340,10 +38493,11 @@ void optimize_after_inlining(ManagedModule& module, hir::Module& hir_context,
         pipeline.add(
             PassId::StraightLineStrengthReduction,
             [&](ManagedFunction& function, FunctionAnalysisManager&) {
-                if (!expand_address_scales(function, hir_module, subtarget,
-                                           options, byte_pointers)) {
-                    return PassResult::unchanged();
-                }
+                const bool folded = fold_shifted_index_scales(
+                    function, hir_module, subtarget, options, byte_pointers);
+                const bool expanded = expand_address_scales(
+                    function, hir_module, subtarget, options, byte_pointers);
+                if (!folded && !expanded) return PassResult::unchanged();
                 if (options.tree_fre) {
                     eliminate_fully_redundant_expressions(
                         function, hir_module, subtarget,

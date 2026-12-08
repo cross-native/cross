@@ -2699,6 +2699,30 @@ if(BUILD_TESTING)
     set_tests_properties(cross_mips_direct_call_delay_slot_runtime PROPERTIES
         LABELS "check.runtime;arch.mips;backend.native;feature.abi;feature.delay_slots;profile.o32;isa.vr4300;endian.big;opt.O2"
         SKIP_REGULAR_EXPRESSION "skipping MIPS")
+    add_test(NAME cross_mips_shifted_index_codegen
+        COMMAND "${CMAKE_COMMAND}" -DCC=$<TARGET_FILE:cross_cc>
+            -DSOURCE=${CMAKE_SOURCE_DIR}/test/target/mips/shifted_index.x
+            -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/mips-shifted-index
+            -P "${CMAKE_SOURCE_DIR}/test/target/mips/shifted_index.cmake")
+    set_tests_properties(cross_mips_shifted_index_codegen PROPERTIES
+        LABELS "check.codegen;arch.mips;backend.native;feature.optimization;profile.o32;profile.n64;isa.vr4300;endian.big;opt.O2")
+    foreach(config vr4300 n64abi)
+        set(shifted_profile "profile.o32;isa.vr4300")
+        if(config STREQUAL "n64abi")
+            set(shifted_profile "profile.n64")
+        endif()
+        foreach(mode tree-slsr no-tree-slsr)
+            add_test(NAME cross_mips_shifted_index_${config}_${mode}
+                COMMAND "${CMAKE_COMMAND}" -DCC=$<TARGET_FILE:cross_cc>
+                    -DSOURCE=${CMAKE_SOURCE_DIR}/test/target/mips/shifted_index.x
+                    -DCONFIG=${config} -DMODE=${mode}
+                    -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/mips-shifted-index-${config}-${mode}
+                    -P "${CMAKE_SOURCE_DIR}/test/target/mips/private_tail_runtime.cmake")
+            set_tests_properties(cross_mips_shifted_index_${config}_${mode} PROPERTIES
+                LABELS "check.runtime;arch.mips;backend.native;feature.optimization;${shifted_profile};endian.big;opt.O2"
+                SKIP_REGULAR_EXPRESSION "skipping MIPS")
+        endforeach()
+    endforeach()
     add_test(NAME cross_mips_allocated_load_schedule_runtime
         COMMAND "${CMAKE_COMMAND}" -DCC=$<TARGET_FILE:cross_cc>
             -DSOURCE=${CMAKE_SOURCE_DIR}/test/target/mips/allocated_load_schedule.x
