@@ -2062,8 +2062,6 @@ private:
                 if (variadic_attributes != 0 && selected_abi &&
                     variadic_attribute) {
                     const auto* attribute = variadic_attribute;
-                    NameSet names;
-                    std::unordered_set<std::string> states;
                     for (const auto& declaration : attribute->variadic_bindings) {
                         const auto state = std::find_if(
                             selected_abi->variadic_states.begin(),
@@ -2106,13 +2104,6 @@ private:
                         }
                         binding.record_bytes = state->record_bytes;
                         binding.record_alignment = state->record_alignment;
-                        if (!names.insert(name_key(binding)).second ||
-                            !states.insert(declaration.state).second) {
-                            diagnostics_.error(
-                                declaration.location,
-                                "duplicate variadic state binding");
-                            continue;
-                        }
                         function.variadic_bindings.push_back(std::move(binding));
                     }
                 }

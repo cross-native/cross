@@ -21,6 +21,13 @@ struct pair { u64 a; u64 b; };
         return c_vcheck(3u32, arguments);
     }
 
+    // Two va_list bindings are two records, both at the first unnamed argument.
+    [[noinline, variadic(void *first "va_list", void *second "va_list")]]
+    global u32 cross_twice(in u32 count, ...) {
+        const u32 status = c_vcheck(count, first);
+        return status != 0u32 ? status : c_vcheck(count, second);
+    }
+
     [[noinline, variadic(void *overflow "__stack", void *top "__gr_top", i32 offset "__gr_offs")]]
     global u64 cross_first(in u32 named, ...) {
         if (named != 71u32 || offset != -56i32) return 0u64;
@@ -45,5 +52,6 @@ global u32 test_main() {
     if (selector != 0u32) target = c_check;
     if (target(10u32, 1u64, 2u64, 3u64, 4u64, 5u64, 6u64, 7u64, 8u64, 9u64, 10u64) != 0u32) return 6u32;
     if (cross_first(71u32, 0x87654321abcdef01u64) != 0x87654321abcdef01u64) return 7u32;
+    if (cross_twice(10u32, 1u64, 2u64, 3u64, 4u64, 5u64, 6u64, 7u64, 8u64, 9u64, 10u64) != 0u32) return 8u32;
     return 0u32;
 }

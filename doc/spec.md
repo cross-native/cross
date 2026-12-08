@@ -3378,6 +3378,25 @@ arguments from the first one on, until the definition returns. A callee that
 reads arguments through it may change what it designates, as `va_arg` does
 in C, so after such a call it designates unspecified arguments.
 
+Each binding is a separate cell initialized when the definition is entered,
+and a state may be bound more than once. A state built from other states,
+such as `va_list`, is built for each of its bindings, so two `va_list`
+bindings designate the unnamed arguments independently, like two `va_start`
+calls in C:
+
+```x
+[[abi("sysv_abi")]] i32 vsnprintf(in u8 *buffer, in uptr size, in const u8 *format,
+                                  in void *arguments);
+
+// Writes the text only when all of it fits.
+[[abi("sysv_abi"), variadic(void *measure "va_list", void *write "va_list")]]
+global i32 format_whole(in u8 *buffer, in uptr size, in const u8 *format, ...) {
+    const i32 length = vsnprintf((u8 *)0, 0, format, measure);
+    if (length < 0 || (uptr)length >= size) return -1;
+    return vsnprintf(buffer, size, format, write);
+}
+```
+
 Manual locations on a variadic interface overlay the automatic classification
 of the complete call as at any mixed boundary: unnamed arguments, the count
 register, and the `variadic` state follow the automatic classification, and a

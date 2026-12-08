@@ -31,6 +31,28 @@ global u32 cross_sysv_after(in f64 first, in i64 a, in i64 b, in i64 c,
     return sysv_vcheck(format, arguments);
 }
 
+// Each binding is built at entry, so two va_list bindings read the unnamed
+// arguments independently, like two va_start calls in C.
+[[abi("sysv_abi"), variadic(void *first "va_list", void *second "va_list")]]
+global u32 cross_sysv_twice(in const u8 *format, ...) {
+    const u32 status = sysv_vcheck(format, first);
+    return status != 0u32 ? status : sysv_vcheck(format, second);
+}
+
+// Measures, then writes only when the whole text fits.
+[[abi("sysv_abi"), variadic(void *measure "va_list", void *write "va_list")]]
+global i32 cross_whole_format(in u8 *buffer, in uptr size, in const u8 *format, ...) {
+    const i32 length = vsnprintf((u8 *)0, 0, format, measure);
+    if (length < 0i32 || (uptr)length >= size) return -1i32;
+    return vsnprintf(buffer, size, format, write);
+}
+
+[[abi("ms_abi"), variadic(void *first "va_list", void *second "va_list")]]
+global u32 cross_ms_twice(in const u8 *format, ...) {
+    const u32 status = ms_vcheck(format, first);
+    return status != 0u32 ? status : ms_vcheck(format, second);
+}
+
 [[abi("ms_abi"), variadic(void *arguments "va_list")]]
 global u32 cross_ms_forward(in const u8 *format, ...) {
     return ms_vcheck(format, arguments);
@@ -71,5 +93,7 @@ global u32 cross_calls() {
     EXPECT(5u32, cross_sysv_after(2.25, 1i64, 2i64, 3i64, 4i64, 5i64, "ldidld", long_value(1u32), double_value(2u32), int_value(3u32), double_value(4u32), long_value(5u32), double_value(6u32)));
     EXPECT(6u32, cross_ms_forward("ildi", int_value(1u32), long_value(2u32), double_value(3u32), int_value(4u32)));
     EXPECT(7u32, cross_ms_after(2.25, 7i64, "dlid", double_value(1u32), long_value(2u32), int_value(3u32), double_value(4u32)));
+    EXPECT(8u32, cross_sysv_twice("ildidlii", int_value(1u32), long_value(2u32), double_value(3u32), int_value(4u32), double_value(5u32), long_value(6u32), int_value(7u32), int_value(8u32)));
+    EXPECT(9u32, cross_ms_twice("ildil", int_value(1u32), long_value(2u32), double_value(3u32), int_value(4u32), long_value(5u32)));
     return 0u32;
 }

@@ -56,6 +56,9 @@ unsigned cross_sysv_forward(const char *format, ...);
 unsigned cross_sysv_after(double first, long long a, long long b, long long c,
                           long long d, long long e, const char *format, ...);
 __attribute__((ms_abi)) unsigned cross_ms_forward(const char *format, ...);
+unsigned cross_sysv_twice(const char *format, ...);
+__attribute__((ms_abi)) unsigned cross_ms_twice(const char *format, ...);
+int cross_whole_format(char *buffer, size_t size, const char *format, ...);
 __attribute__((ms_abi)) unsigned cross_ms_after(double first, long long a,
                                                 const char *format, ...);
 unsigned cross_calls(void);
@@ -115,6 +118,27 @@ int main(void) {
     check(8, cross_ms_after(2.25, 7, "dlid", double_value(1), long_value(2),
                             int_value(3), double_value(4)));
     check(9, cross_calls());
+    check(10, cross_sysv_twice("ildidlidlidl", int_value(1), long_value(2),
+                               double_value(3), int_value(4), double_value(5),
+                               long_value(6), int_value(7), double_value(8),
+                               long_value(9), int_value(10), double_value(11),
+                               long_value(12)));
+    check(11, cross_ms_twice("ildildil", int_value(1), long_value(2),
+                             double_value(3), int_value(4), long_value(5),
+                             double_value(6), int_value(7), long_value(8)));
+    {
+        char text[16] = "unchanged";
+        int fits = cross_whole_format(text, sizeof text, "%d-%s-%g", 42, "ok", 0.5);
+        if (fits != 9 || strcmp(text, "42-ok-0.5") != 0) {
+            printf("whole format gave %d '%s'\n", fits, text);
+            ++failures;
+        }
+        fits = cross_whole_format(text, 9, "%d-%s-%g", 42, "ok", 0.5);
+        if (fits != -1 || strcmp(text, "42-ok-0.5") != 0) {
+            printf("too long format gave %d '%s'\n", fits, text);
+            ++failures;
+        }
+    }
     if (failures == 0) printf("passed\n");
     return failures;
 }

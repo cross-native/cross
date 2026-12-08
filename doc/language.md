@@ -463,7 +463,8 @@ Other rules:
   chains do not count toward the recursion limit.
 - Variadic functions take `...` after a named parameter, but there is no
   `va_list` type; a definition reads its arguments through
-  `[[variadic(...)]]` bindings of the target ABI's state. The C ABIs'
+  `[[variadic(...)]]` bindings of the target ABI's state, each of which
+  starts at the first unnamed argument like a separate `va_start`. The C ABIs'
   `va_list` state is the value C passes for a `va_list`, so a definition can
   forward its unnamed arguments to a C `v*` function:
 
