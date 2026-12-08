@@ -387,9 +387,9 @@ public:
             } else if ((value = take(argument, "--include-path", "-I", true))) {
                 include_paths_.emplace_back(*value);
             } else if ((value = take(argument, {}, "-D", true))) {
-                macros_.push_back(*value);
+                macros_.push_back({*value, false});
             } else if ((value = take(argument, {}, "-U", true))) {
-                undefined_macros_.push_back(*value);
+                macros_.push_back({*value, true});
             } else if ((value = take(argument, "--script", "-T", true))) {
                 options.script = *value;
                 options.definitions_before_script = options.definitions.size();
@@ -445,13 +445,11 @@ public:
                 return instruction_cache(machine, cpu, cache, diagnostics);
             };
         }
-        options.process_script = [macros = macros_, undefined = undefined_macros_,
-                                  includes = include_paths_](
+        options.process_script = [macros = macros_, includes = include_paths_](
                                      const std::filesystem::path& path, SourceManager& sources,
                                      Diagnostics& diagnostics) {
             CompilerOptions preprocessing;
-            preprocessing.macro_definitions = macros;
-            preprocessing.macro_undefinitions = undefined;
+            preprocessing.macro_options = macros;
             preprocessing.include_paths = includes;
             Preprocessor cpp(sources, diagnostics, preprocessing, Preprocessor::Dialect::LinkerScript);
             auto text = cpp.process(path);
@@ -524,8 +522,7 @@ private:
     bool static_libraries_{};
     bool as_needed_{};
     bool copy_needed_{};
-    std::vector<std::string> macros_;
-    std::vector<std::string> undefined_macros_;
+    std::vector<CompilerOptions::MacroOption> macros_;
     std::vector<std::filesystem::path> include_paths_;
     std::string cpu_;
     std::vector<std::filesystem::path> models_;

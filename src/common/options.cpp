@@ -299,12 +299,12 @@ bool common_option(int argc, char** argv, int& index, CompilerOptions& options,
     }
     if (argument == "-D" || argument.starts_with("-D")) {
         if (!take_value(argc, argv, index, "-D", value, diagnostics)) return true;
-        options.macro_definitions.push_back(value);
+        options.macro_options.push_back({value, false});
         return true;
     }
     if (argument == "-U" || argument.starts_with("-U")) {
         if (!take_value(argc, argv, index, "-U", value, diagnostics)) return true;
-        options.macro_undefinitions.push_back(value);
+        options.macro_options.push_back({value, true});
         return true;
     }
     return false;

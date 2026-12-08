@@ -7,7 +7,9 @@ foreach(required CPP CC SOURCE OUTPUT)
         message(FATAL_ERROR "${required} must be set")
     endif()
 endforeach()
-set(flags -DCOMMAND_PRESENT=23 -DCOMMAND_DISABLED -UCOMMAND_DISABLED)
+# -D and -U apply in command-line order.
+set(flags -DCOMMAND_PRESENT=23 -DCOMMAND_DISABLED -UCOMMAND_DISABLED
+    -UCOMMAND_RESTORED -DCOMMAND_RESTORED=5)
 foreach(tool CPP CC)
     execute_process(COMMAND "${${tool}}" -E ${flags} "${SOURCE}" -o "${OUTPUT}.${tool}.x"
         RESULT_VARIABLE status OUTPUT_VARIABLE out ERROR_VARIABLE err)

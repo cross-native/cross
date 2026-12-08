@@ -558,6 +558,9 @@ run(linker, '-DGONE', '-UGONE', '-DCOMMAND_LINE', '-T', 'macro-parent.ld', 'chil
 assert data('macros.bin') == bytes.fromhex('11223344')
 run(linker, '-DGONE', '-DCOMMAND_LINE', '-T', 'macro-parent.ld', 'child=part.o',
     '-o', 'macros=macros.bin', fail='layout macros')
+# -D and -U apply in command-line order.
+run(linker, '-UCOMMAND_LINE', '-DCOMMAND_LINE', '-T', 'macro-parent.ld', 'child=part.o',
+    '-o', 'macros=macros.bin')
 
 layout('forward-data.ld', '''
 image slots (.v = 0x3ffc, .p = 0x200) {

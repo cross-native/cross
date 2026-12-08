@@ -175,8 +175,12 @@ struct CompilerOptions {
     std::vector<std::filesystem::path> model_files;
     // The loaded model files' contents in load order, for cache keys.
     std::string model_text;
-    std::vector<std::string> macro_definitions;
-    std::vector<std::string> macro_undefinitions;
+    // -DNAME[=VALUE] and -UNAME (undefine), in command-line order.
+    struct MacroOption {
+        std::string text;
+        bool undefine{};
+    };
+    std::vector<MacroOption> macro_options;
     // -Werror=NAME (true) and -Wno-error=NAME (false), in command-line order.
     struct WarningSeverity {
         std::string name;

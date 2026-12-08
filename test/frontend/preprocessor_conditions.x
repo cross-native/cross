@@ -41,6 +41,9 @@ global i32 selected_elif = 1;
 #if !defined(COMMAND_PRESENT) || COMMAND_PRESENT != 23
 #error command-line macro was not visible
 #endif
+#if !defined(COMMAND_RESTORED) || COMMAND_RESTORED != 5
+#error a -D after -U was removed
+#endif
 
 # if /* comment */ (0 || 1) && \
     (1 || (1 / 0)) && !(0 && (1 << 64)) // short circuit

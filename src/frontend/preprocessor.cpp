@@ -311,20 +311,17 @@ void Preprocessor::install_predefined_macros() {
 }
 
 void Preprocessor::define_command_line_macros() {
-    for (const auto& definition : options_.macro_definitions) {
-        const auto equals = definition.find('=');
-        const auto name = definition.substr(0, equals);
+    for (const auto& [text, undefine] : options_.macro_options) {
+        const auto equals = undefine ? std::string::npos : text.find('=');
+        const auto name = text.substr(0, equals);
         if (!valid_macro_name(name, dialect_) || name.starts_with("$::")) {
-            diagnostics_.command_error("-D requires a non-builtin macro name");
-            continue;
+            diagnostics_.command_error(undefine ? "-U requires a non-builtin macro name"
+                                                : "-D requires a non-builtin macro name");
+        } else if (undefine) {
+            macros_.erase(name);
+        } else {
+            macros_[name].replacement = equals == std::string::npos ? "1" : text.substr(equals + 1);
         }
-        macros_[name].replacement =
-            equals == std::string::npos ? "1" : definition.substr(equals + 1);
-    }
-    for (const auto& name : options_.macro_undefinitions) {
-        if (!valid_macro_name(name, dialect_) || name.starts_with("$::"))
-            diagnostics_.command_error("-U requires a non-builtin macro name");
-        else macros_.erase(name);
     }
 }
 
