@@ -1793,7 +1793,13 @@ where it uses the argument's original preprocessing tokens. Stringification
 trims surrounding whitespace and replaces each internal whitespace run with
 one space. Empty paste operands are placemarkers; pasting one with a token
 produces that token, and pasting two produces no token. A pasted token is
-rescanned for macro expansion.
+rescanned for macro expansion. In a replacement list, each identifier
+component of a qualified name is a token of its own for parameter
+replacement: after `#define HOOK(fn) dbg::hook::fn`, `HOOK(dprintf)` produces
+`dbg::hook::dprintf`. A paste that spells identifiers and `::` in
+alternation, such as `dbg::hook::` pasted with `fn`, produces that qualified
+name, which is rescanned like written text; any other paste must form one
+preprocessing token.
 
 The invoked macro remains enabled during argument expansion and is suppressed
 during rescanning of its substituted replacement list. A name suppressed by

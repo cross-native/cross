@@ -692,6 +692,9 @@ The preprocessor is C99's with these changes:
   `namespace net` defines `net::RATE`. Macro uses, conditional checks and
   `#undef` search the enclosing namespaces, active `using` imports, and the
   global namespace. Macro definitions persist across reopened namespaces.
+- A parameter can be a component of a qualified name in a replacement list,
+  as in `#define HOOK(fn) dbg::hook::fn`, and `##` can join identifiers and
+  `::` into one qualified name, as in `dbg::hook:: ## fn`.
 - Includes search only the including file's directory and explicit `-I` and
   `-isystem` directories. `#pragma once` is supported.
 - `#require condition, "reason"` fails translation when the condition is
