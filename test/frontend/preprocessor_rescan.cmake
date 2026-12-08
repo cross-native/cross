@@ -21,6 +21,21 @@ string(FIND "${actual}" "stringify_variadic: \"x\" \"y, z\"" position)
 if(position EQUAL -1)
     message(FATAL_ERROR "variadic stringification lost its spacing:\n${actual}")
 endif()
+# A parameter that ends a qualified name is replaced, and `::` pastes to a
+# name; both stringify without spaces.
+foreach(text "qualified_parameter: \"dbg::hook::dprintf\"" "qualified_paste: \"dbg::hook::dprintf\"")
+    string(FIND "${actual}" "${text}" position)
+    if(position EQUAL -1)
+        message(FATAL_ERROR "missing '${text}':\n${actual}")
+    endif()
+endforeach()
+# Other pastes must still form one preprocessing token.
+file(WRITE "${OUTPUT}.paste.x" "#define JOIN(a, b) a##b\nJOIN(::, ::)\n")
+execute_process(COMMAND "${CPP}" "${OUTPUT}.paste.x" -o "${OUTPUT}.paste.i"
+    RESULT_VARIABLE status ERROR_VARIABLE stderr)
+if(status EQUAL 0 OR NOT stderr MATCHES "## does not form one preprocessing token")
+    message(FATAL_ERROR "pasting :: to :: was accepted: ${stderr}")
+endif()
 foreach(name actual expected)
     string(REGEX REPLACE "[ \t\r\n]+" "" ${name} "${${name}}")
 endforeach()

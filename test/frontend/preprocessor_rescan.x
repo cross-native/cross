@@ -55,3 +55,14 @@ stringify_variadic: V_SPELL(x , y,  z)
 #ifdef $::source::layout
 #error only ld defines $::source::layout
 #endif
+#define Q_SPELL(v) #v
+#define Q_STR(v) Q_SPELL(v)
+#define Q_HOOK(fn) Q_STR(dbg::hook::fn)
+qualified_parameter: Q_HOOK(dprintf)
+#define Q_JOIN(a, b) a##b
+#define Q_PASTE(fn) Q_STR(Q_JOIN(dbg::hook::, fn))
+qualified_paste: Q_PASTE(dprintf)
+#define q::RATE 7
+#define Q_RATE(ns) ns::RATE
+#define Q_FIXED(RATE) q::RATE
+qualified_rescan: Q_RATE(q) Q_JOIN(q::, RATE) Q_JOIN(q, ::RATE) Q_FIXED(LIMIT)

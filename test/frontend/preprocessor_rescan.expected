@@ -22,3 +22,6 @@ literal_parameter: "v TOKEN"
 separate_tokens: + +
 forwarded_paste: 7 (7 + 8) (8 + 7)
 stringify_variadic: "x" "y, z"
+qualified_parameter: "dbg::hook::dprintf"
+qualified_paste: "dbg::hook::dprintf"
+qualified_rescan: 7 7 7 q::LIMIT

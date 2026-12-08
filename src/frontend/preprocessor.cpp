@@ -550,7 +550,30 @@ std::vector<Preprocessor::Token> Preprocessor::substitute(
         raw["__VA_ARGS__"] = raw["$::macro::args"];
     }
     std::unordered_map<std::string, std::vector<Token>> expanded;
-    const auto replacement = tokenize(macro.replacement);
+    // `::` separates the components of a qualified name as it separates any
+    // two tokens, so a component that names a parameter is replaced.
+    std::vector<Token> replacement;
+    for (auto& token : tokenize(macro.replacement)) {
+        std::vector<Token> parts;
+        if (token.identifier && !token.text.starts_with("$::")) {
+            std::string_view rest = token.text;
+            for (;;) {
+                const auto separator = rest.find("::");
+                parts.push_back(token);
+                parts.back().text = rest.substr(0, separator);
+                if (separator == std::string_view::npos) break;
+                parts.push_back(token);
+                parts.back().text = "::";
+                parts.back().identifier = false;
+                rest.remove_prefix(separator + 2);
+            }
+        }
+        if (parts.size() > 1 && std::ranges::any_of(parts, [&](const Token& part) {
+                return part.identifier && raw.contains(part.text);
+            }))
+            replacement.insert(replacement.end(), parts.begin(), parts.end());
+        else replacement.push_back(std::move(token));
+    }
     const auto next = [&](std::size_t i) {
         while (i < replacement.size() && replacement[i].space) ++i;
         return i;
@@ -613,11 +636,20 @@ std::vector<Preprocessor::Token> Preprocessor::substitute(
         }
         --left;
         Token pasted = output[left];
+        std::vector<Token> joined;
         if (pasted.text.empty()) pasted = output[right];
         else if (!output[right].text.empty()) {
             const auto spelling = pasted.text + output[right].text;
-            auto joined = tokenize(spelling);
-            if (joined.size() != 1) {
+            joined = tokenize(spelling);
+            // Identifiers and `::` in turn are part of a qualified name, as
+            // `dbg::hook::` and `fn` form `dbg::hook::fn`.
+            bool qualified = joined.size() > 1;
+            for (std::size_t at = 0; qualified && at < joined.size(); ++at) {
+                const bool separator = joined[at].text == "::";
+                qualified = (separator || joined[at].identifier) &&
+                            (at == 0 || separator != (joined[at - 1].text == "::"));
+            }
+            if (joined.size() != 1 && !qualified) {
                 if (origin) diagnostics_.error(*origin, "## does not form one preprocessing token");
             }
             pasted.text = spelling;
@@ -626,11 +658,19 @@ std::vector<Preprocessor::Token> Preprocessor::substitute(
                 return std::find(output[right].hidden.begin(), output[right].hidden.end(), name) ==
                        output[right].hidden.end();
             });
+            if (!qualified) joined.clear();
         }
-        output[left] = std::move(pasted);
-        output.erase(output.begin() + static_cast<std::ptrdiff_t>(left + 1),
+        std::vector<Token> parts;
+        for (auto& part : joined) {
+            parts.push_back(pasted);
+            parts.back().text = std::move(part.text);
+            parts.back().identifier = part.identifier;
+        }
+        if (parts.empty()) parts.push_back(std::move(pasted));
+        output.erase(output.begin() + static_cast<std::ptrdiff_t>(left),
                      output.begin() + static_cast<std::ptrdiff_t>(right + 1));
-        i = left + 1;
+        output.insert(output.begin() + static_cast<std::ptrdiff_t>(left), parts.begin(), parts.end());
+        i = left + parts.size();
     }
     std::erase_if(output, [](const auto& token) { return token.text.empty(); });
     return output;
