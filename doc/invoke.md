@@ -1212,6 +1212,7 @@ symbol with non-default visibility.
 | `-o NAME=FILE` | Write image NAME as raw bytes. Repeat to write several images; combine with plain `-o FILE` to write the ELF executable too. |
 | `NAME=FILE` | Read FILE in compilation group NAME when it has no `.cross.groups` table. |
 | `-D NAME[=VALUE]`, `-DNAME[=VALUE]` | Define a script preprocessor macro, with value 1 when omitted. |
+| `-U NAME`, `-UNAME` | Remove a script preprocessor macro. `-D` and `-U` apply in command-line order. |
 | `-I DIR`, `-IDIR`, `--include-path=DIR` | Search DIR for script preprocessor `#include` files. |
 | `-T FILE`, `--script=FILE` | The linker script. Files its `INPUT` and `GROUP` commands name are linked where `-T` stands among the inputs. |
 | `-e SYMBOL`, `--entry=SYMBOL` | The entry point, a symbol or an address. Without it, `ENTRY` in the script, then `_start`, then the start of `.text` (with a warning). |
@@ -1637,7 +1638,13 @@ even when an object also defines it.
 
 **Image scripts.** Scripts pass through the in-process Cross preprocessor,
 which supports `#include`, `#define`, and `#if`, with command-line definitions
-from `-D`. Use `-I DIR`, `-IDIR`, or `--include-path=DIR` to add include
+from `-D` and removals from `-U`. The linker predefines `$::source::layout` as
+1 in every script it preprocesses, and `cpp` and `cc` never define it, so a
+header shared with source can keep source-only declarations out of layouts
+with `#ifndef $::source::layout`. Each script, including one that a `link`
+declaration names, is preprocessed on its own: it sees the command-line macros
+but not the macros that the naming script defines. Use `-I DIR`, `-IDIR`,
+or `--include-path=DIR` to add include
 search directories in command-line order. A quoted `#include` also
 searches the including file's directory first. Script identifiers and
 preprocessor macro names can contain `$`. After preprocessing, a script

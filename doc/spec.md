@@ -4534,7 +4534,9 @@ $::target::data_cache_line    /* first data or unified cache's line bytes, or 0 
 
 These immutable object-like macros may be tested with `defined`; source cannot
 define or undefine them. `$::source::file` and `$::source::line` are also
-predefined. Targets may add structured `target::arch`, `os`, `feature`, and
+predefined. `$::source::layout` is never defined for source; a linker defines
+it as `1` while it preprocesses a layout script. Targets may add structured
+`target::arch`, `os`, `feature`, and
 `object_format` names; unselected facts are absent, not zero. No hosted or
 other-compiler compatibility aliases exist. `cpp` accepts model, profile,
 target, ABI, mangling, and feature options so its environment matches `cc`.
