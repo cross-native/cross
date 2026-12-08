@@ -99,6 +99,16 @@ body("${text}" after_reset code)
 if(code MATCHES "[$]zero,[0-9]+[(][$]sp[)]|[$]at,[0-9]+[(][$]sp[)]")
     message(FATAL_ERROR "after_reset preserves a register calls never preserve\n${code}")
 endif()
+# A callee of only coprocessor, cache, or nop instructions is not removable.
+body("${text}" kept_calls code)
+foreach(callee restore_status write_back pause_once)
+    expect(kept_calls "${code}" "\tjal\t[^\n]*_${callee}\n")
+endforeach()
+string(REGEX MATCHALL "\tsw\t[^\n]*%lo[(]call_marker[)]" marker_stores "${code}")
+list(LENGTH marker_stores marker_store_count)
+if(NOT marker_store_count EQUAL 2)
+    message(FATAL_ERROR "kept_calls lost a store around the calls\n${code}")
+endif()
 
 # Release 2 clears the Status hazard with one EHB.
 foreach(release2 mips32r2 mips64r2)

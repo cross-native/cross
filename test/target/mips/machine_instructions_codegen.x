@@ -81,3 +81,26 @@ global void exception_vector() {
     register void (*handler)() "k0" = &exception_handler;
     $::_jr(handler);
 }
+
+// Calls of functions whose bodies are only effectful machine instructions
+// stay, with the stores around them.
+global u32 call_marker;
+
+[[noinline]] static void restore_status(in u32 mask) {
+    u32 status;
+    $::_mfc0(status, 12);
+    status = status | mask;
+    $::_mtc0(status, 12);
+}
+
+[[noinline]] static void write_back(in u8 *line) { $::_cache(0x19, *line); }
+
+[[noinline]] static void pause_once() { $::_nop(); }
+
+global void kept_calls(in u32 mask, in u8 *line) {
+    call_marker = 1u32;
+    restore_status(mask);
+    write_back(line);
+    pause_once();
+    call_marker = 2u32;
+}

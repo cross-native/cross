@@ -13689,11 +13689,20 @@ bool locally_removable_function(const ManagedFunction& function,
         }
         for (const auto id : block.values) {
             const auto& value = function.values[id.value];
+            // A machine instruction with effects, such as a coprocessor
+            // write or a cache operation, and a machine nop are kept like
+            // stores; so are the memory intrinsics.
             if (value.is_volatile_access ||
                 value.kind == ValueKind::PointerStore ||
                 value.kind == ValueKind::GlobalStore ||
                 value.kind == ValueKind::Atomic ||
                 value.kind == ValueKind::PatchValue ||
+                (value.kind == ValueKind::MachineInstruction && is_effectful_value(value)) ||
+                (value.kind == ValueKind::Intrinsic &&
+                 (value.intrinsic == IntrinsicOperation::MachineNop ||
+                  value.intrinsic == IntrinsicOperation::Memcpy ||
+                  value.intrinsic == IntrinsicOperation::Memmove ||
+                  value.intrinsic == IntrinsicOperation::Memset)) ||
                 traps_in_place(value, function, hir_module, environment)) {
                 return false;
             }
