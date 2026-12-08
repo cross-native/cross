@@ -133,7 +133,9 @@ nonzero numeric address space requires a corresponding target entry.
 On x86-64 and MIPS, a naked function can jump to a global label of another
 naked function with matching parameter and result endpoints and stack cleanup. The target's
 clobbers must fit the source contract. A register-held label can also name
-an alternate entry. The jump preserves the return address.
+an alternate entry. The jump preserves the return address. A global label is
+an entry of its function: code after it does not reuse a value computed before
+it.
 
 A `label` is a code address with the size and alignment of a pointer.
 `(uptr)` converts it to that address; in a static initializer the conversion is
@@ -570,9 +572,10 @@ On legacy FPUs, the operations change the sign bit in general registers.
 Under `-ffinite-math-only` the compiler may use the legacy arithmetic
 instructions on a CPU whose model declares `legacy-sign-denormals`, when the
 profile keeps denormals. The general-register forms preserve the payload of
-a NaN and the magnitude of a denormal. A naked function using these forms
-needs their scratch registers in its clobber contract. A double sign
-operation requiring a carrier cell is diagnosed in a naked function.
+a NaN and the magnitude of a denormal. In a naked function these forms take
+one (`$::fabs`) or two (negation and `$::copysign`) free general registers of
+its clobber contract. A double sign operation requiring a carrier cell is
+diagnosed in a naked function.
 
 ABIs:
 
@@ -1046,7 +1049,10 @@ comparisons, including the likely forms and Release 6's compact branches)
 branch to a label of a naked function; the compiler chooses the branch
 instruction and fills its delay slot. In managed code they and the exits
 (`$::_jr`, `$::_eret`, `$::_rfe`, and Release 6's `$::_jrc` and `$::_jic`)
-are errors.
+are errors. `$::_jr` and a `goto` through a `label` register take the last
+instruction before them that they do not depend on into their delay slot; a
+`$::_nop()` written before them stays, and `-fno-delayed-branch` leaves the
+slots empty.
 
 An instruction that the CPU has only through an extension that the function's
 ISA level lacks, such as Allegrex's `max`, `min`, `bitrev`, `wsbw`, `clz`,
@@ -1115,9 +1121,15 @@ global void timer_vector() {
 
 Any general or floating register can hold a bound object, including `k0`,
 `k1`, `sp`, and `ra`, and `gp` unless a `data_base` entry uses it.
-Temporaries use the registers of the `clobber` list other than `zero` and `at`,
-and a bound register that the function writes anyway while its object's value
-is not needed. A naked function has
+Temporaries, and the scratch registers that an operation's expansion needs
+(such as the address of a global that it stores to, the bits of a floating
+literal, or a sign mask), use the registers of the `clobber` list other than
+`zero` and `at` that hold no value needed there, and a bound register that the
+function writes anyway while its object's value is not needed. A load of a
+global into a general register forms the address in that register. A constant,
+an address, or the result of an instruction without other effects is formed
+where the source writes it, again before each use. An atomic read-modify-write
+uses `t0` to `t3`, which the clobber list must name. A naked function has
 no frame: a value that needs another register, stack storage, a call, a
 `return`, or an instruction that writes a register outside its clobbers,
 interface, and bound registers (such as `hi` and `lo` for a multiply, which
