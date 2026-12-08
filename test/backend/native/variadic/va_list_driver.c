@@ -59,6 +59,11 @@ __attribute__((ms_abi)) unsigned cross_ms_forward(const char *format, ...);
 unsigned cross_sysv_twice(const char *format, ...);
 __attribute__((ms_abi)) unsigned cross_ms_twice(const char *format, ...);
 int cross_whole_format(char *buffer, size_t size, const char *format, ...);
+int cross_grow_format(char *buffer, const char *format, ...);
+unsigned cross_sysv_passes(unsigned passes, const char *format, ...);
+__attribute__((ms_abi)) unsigned cross_ms_passes(unsigned passes,
+                                                 const char *format, ...);
+unsigned cross_gp_restart(const char *format, ...);
 __attribute__((ms_abi)) unsigned cross_ms_after(double first, long long a,
                                                 const char *format, ...);
 unsigned cross_calls(void);
@@ -139,6 +144,24 @@ int main(void) {
             ++failures;
         }
     }
+    {
+        // Sizes 1, 2, 4, 8, and 16: five passes.
+        char text[16];
+        int grown = cross_grow_format(text, "%d-%s-%g", 42, "ok", 0.5);
+        if (grown != 5009 || strcmp(text, "42-ok-0.5") != 0) {
+            printf("grown format gave %d '%s'\n", grown, text);
+            ++failures;
+        }
+    }
+    check(12, cross_sysv_passes(4, "ildidlidlidl", int_value(1), long_value(2),
+                                double_value(3), int_value(4), double_value(5),
+                                long_value(6), int_value(7), double_value(8),
+                                long_value(9), int_value(10), double_value(11),
+                                long_value(12)));
+    check(13, cross_ms_passes(4, "ildildil", int_value(1), long_value(2),
+                              double_value(3), int_value(4), long_value(5),
+                              double_value(6), int_value(7), long_value(8)));
+    check(14, cross_gp_restart("x"));
     if (failures == 0) printf("passed\n");
     return failures;
 }

@@ -1018,4 +1018,88 @@ void check_automatic_assignment(const ManagedFunction& function,
     }
 }
 
+void check_variadic_reuse(const ManagedFunction& function, const hir::Module& module,
+                          Diagnostics& diagnostics) {
+    if (!diagnostics.enabled(Warning::Varargs)) return;
+    // The cells of the bindings whose frame record a callee may advance.
+    const auto& bindings = module.function(function.source).variadic_bindings;
+    std::vector<std::optional<std::size_t>> bit(function.slots.size());
+    std::vector<std::uint32_t> binding_of;
+    for (const auto& slot : function.slots)
+        if (slot.variadic_binding && !bindings[*slot.variadic_binding].fields.empty()) {
+            bit[slot.id.value] = binding_of.size();
+            binding_of.push_back(*slot.variadic_binding);
+        }
+    if (binding_of.empty()) return;
+    // The binding cell whose value a call operand loads.
+    const auto passed = [&](ValueId id) -> std::optional<std::size_t> {
+        for (;;) {
+            const auto& value = function.values[id.value];
+            if (value.kind == ValueKind::Cast && value.operands.size() == 1) id = value.operands[0];
+            else if (value.kind == ValueKind::Load && value.slot) return bit[value.slot->value];
+            else return std::nullopt;
+        }
+    };
+    const auto for_each_passed = [&](const ManagedValue& call, const auto& visit) {
+        for (const auto operand : call.operands)
+            if (const auto cell = passed(operand)) visit(*cell, operand);
+        for (const auto& argument : call.call_arguments)
+            if (argument.value)
+                if (const auto cell = passed(*argument.value)) visit(*cell, *argument.value);
+    };
+    const auto mark = [](std::vector<std::uint64_t>& bits, std::size_t index, bool on) {
+        const auto mask = std::uint64_t{1} << (index % 64);
+        if (on) bits[index / 64] |= mask;
+        else bits[index / 64] &= ~mask;
+    };
+    // `must` holds the cells that every path has stored and passed to no
+    // call since.
+    const auto apply = [&](const ManagedValue& value, ScalarState& state) {
+        if (value.kind == ValueKind::Store && value.slot && bit[value.slot->value])
+            mark(state.must, *bit[value.slot->value], true);
+        else if (value.kind == ValueKind::Call)
+            for_each_passed(value, [&](std::size_t cell, ValueId) { mark(state.must, cell, false); });
+    };
+    const auto words = (binding_of.size() + 63) / 64;
+    const std::vector<std::uint64_t> zero(words);
+    const FlowShape shape(function);
+    AssignmentFlow<ScalarState> flow(function, module, shape, {zero, zero, zero},
+        {std::vector<std::uint64_t>(words, ~std::uint64_t{}), zero, zero},
+        [&](const ManagedBlock& block, ScalarState state) {
+            for (const auto id : block.values) apply(function.values[id.value], state);
+            return state;
+        });
+    std::vector<std::pair<SourceLocation, std::size_t>> reports;
+    std::vector<bool> reported(binding_of.size());
+    for (const auto& block : function.blocks) {
+        if (!shape.reachable[block.id.value]) continue;
+        auto state = flow.entry(block.id);
+        for (const auto id : block.values) {
+            const auto& value = function.values[id.value];
+            if (value.kind == ValueKind::Call)
+                for_each_passed(value, [&](std::size_t cell, ValueId operand) {
+                    if (has(state.must, cell) || reported[cell]) return;
+                    reported[cell] = true;
+                    reports.emplace_back(function.values[operand.value].location, cell);
+                });
+            apply(value, state);
+        }
+    }
+    std::stable_sort(reports.begin(), reports.end(), [](const auto& left, const auto& right) {
+        const auto key = [](const SourceLocation& location) {
+            return std::tuple(location.file ? location.file->path.generic_string() : std::string(),
+                              location.line, location.column);
+        };
+        return key(left.first) < key(right.first);
+    });
+    for (const auto& [location, cell] : reports) {
+        const auto& binding = bindings[binding_of[cell]];
+        const auto name = spelling(binding.name, binding.location);
+        diagnostics.warning(Warning::Varargs, location,
+            "variadic binding '" + name + "' may have been advanced by an earlier call; "
+            "restart it with $::variadic_start");
+        diagnostics.note(source_position(binding.location), "'" + name + "' was bound here");
+    }
+}
+
 } // namespace cross::mir

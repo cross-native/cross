@@ -681,6 +681,7 @@ keeps that setting whatever groups it also enables, wherever they appear, so
 | `-Waddress-of-packed-member` | default | Taking the address of a packed member that may be under-aligned. |
 | `-Waligned-typedef-size` | default | A typedef's requested alignment increases its size beyond its record's size; put `[[aligned(...)]]` after the record's tag to align the record itself. |
 | `-Wcpp` | default | `#warning` directives. |
+| `-Wvarargs` | default | A call that passes a variadic binding of a record state, such as `sysv_abi`'s `va_list`, after an earlier call may have advanced the record, with no `$::variadic_start` or assignment of the binding in between. |
 | `-Wformat` | `-Wall` | Calls whose arguments do not match their format string, as checked by `$::format::printf` and `$::format::scanf` ([language.md](language.md#abis-and-interoperability)) or by any call checker declared for this warning ([metaprogramming.md](metaprogramming.md#call-checkers)). |
 | `-Wreturn-type` | `-Wall` | Control may reach the closing brace of a non-`void` function. A switch without a default can leave the switch even when every named enumerator has a case. |
 | `-Wmissing-field-initializers` | `-Wextra` | The first trailing member omitted by a positional structure initializer, at each brace level. An empty list, a single scalar zero, a base, or a designator suppresses the warning for that level. |

@@ -28,6 +28,17 @@ struct pair { u64 a; u64 b; };
         return status != 0u32 ? status : c_vcheck(count, second);
     }
 
+    // $::variadic_start rebuilds the record on each pass.
+    [[noinline, variadic(void *arguments "va_list")]]
+    global u32 cross_passes(in u32 passes, in u32 count, ...) {
+        for (u32 pass = 0u32; pass < passes; pass++) {
+            $::variadic_start(arguments);
+            const u32 status = c_vcheck(count, arguments);
+            if (status != 0u32) return status;
+        }
+        return 0u32;
+    }
+
     [[noinline, variadic(void *overflow "__stack", void *top "__gr_top", i32 offset "__gr_offs")]]
     global u64 cross_first(in u32 named, ...) {
         if (named != 71u32 || offset != -56i32) return 0u64;
@@ -53,5 +64,6 @@ global u32 test_main() {
     if (target(10u32, 1u64, 2u64, 3u64, 4u64, 5u64, 6u64, 7u64, 8u64, 9u64, 10u64) != 0u32) return 6u32;
     if (cross_first(71u32, 0x87654321abcdef01u64) != 0x87654321abcdef01u64) return 7u32;
     if (cross_twice(10u32, 1u64, 2u64, 3u64, 4u64, 5u64, 6u64, 7u64, 8u64, 9u64, 10u64) != 0u32) return 8u32;
+    if (cross_passes(3u32, 10u32, 1u64, 2u64, 3u64, 4u64, 5u64, 6u64, 7u64, 8u64, 9u64, 10u64) != 0u32) return 9u32;
     return 0u32;
 }

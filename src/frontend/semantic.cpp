@@ -1733,6 +1733,7 @@ TypePtr translation_intrinsic_type(const Expr& expression, bool procedural, Type
     case ControlIntrinsic::Expect:
         return expression.arguments.empty() ? TypePtr{} : type_of(*expression.arguments.front());
     case ControlIntrinsic::Assume: case ControlIntrinsic::Unreachable: case ControlIntrinsic::Trap:
+    case ControlIntrinsic::VariadicStart:
         return builtin_type(BuiltinType::Void);
     case ControlIntrinsic::ReturnAddress: case ControlIntrinsic::StackAddress:
         return builtin_type(BuiltinType::Uptr);
@@ -16954,7 +16955,8 @@ private:
         // intrinsic frame. The token overload of is_kind has its own handler.
         const auto& name = expression.left->text;
         if (control_intrinsic(expression) == ControlIntrinsic::ReturnAddress ||
-            control_intrinsic(expression) == ControlIntrinsic::StackAddress) {
+            control_intrinsic(expression) == ControlIntrinsic::StackAddress ||
+            control_intrinsic(expression) == ControlIntrinsic::VariadicStart) {
             if (!(co_await validate_control_intrinsic_async(expression))) co_return std::nullopt;
             fail(expression.location, name + " is not permitted during translation-time evaluation");
             co_return std::nullopt;

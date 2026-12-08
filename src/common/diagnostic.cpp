@@ -40,6 +40,7 @@ std::span<const WarningInfo, warning_count> warning_table() {
         {"unused-function", false, "static functions that nothing uses"},
         {"unused-parameter", false, "parameters that the function body does not use"},
         {"unused-variable", false, "local variables that nothing uses"},
+        {"varargs", true, "variadic bindings passed again after a call may have advanced them"},
     };
     static_assert(std::size(table) == warning_count);
     return std::span<const WarningInfo, warning_count>(table);

@@ -3397,6 +3397,43 @@ global i32 format_whole(in u8 *buffer, in uptr size, in const u8 *format, ...) {
 }
 ```
 
+`$::variadic_start(binding)` initializes a binding of the enclosing
+definition again as on entry, like `va_start` in C: a state built from other
+states is built again, so a `va_list` binding again designates the unnamed
+arguments from the first one. Its operand is the binding's name, its result
+is `void`, and it cannot execute during translation-time evaluation. A loop
+that formats until its buffer fits starts its binding on each pass:
+
+```x
+[[abi("sysv_abi")]] {
+    i32 vsnprintf(in u8 *buffer, in uptr size, in const u8 *format, in void *arguments);
+    void *realloc(in void *block, in uptr size);
+}
+
+struct text { u8 *bytes; uptr used; uptr capacity; };
+
+// Appends formatted text, growing the buffer until the text fits; returns
+// its length, or -1.
+[[abi("sysv_abi"), variadic(void *arguments "va_list")]]
+global i32 append(in struct text *text, in const u8 *format, ...) {
+    for (;;) {
+        $::variadic_start(arguments);
+        const uptr room = text->capacity - text->used;
+        const i32 length = vsnprintf(text->bytes + text->used, room, format, arguments);
+        if (length < 0) return -1;
+        if ((uptr)length < room) {
+            text->used += (uptr)length;
+            return length;
+        }
+        const uptr capacity = text->used + (uptr)length + 1;
+        u8 *const grown = (u8 *)realloc(text->bytes, capacity);
+        if (!grown) return -1;
+        text->bytes = grown;
+        text->capacity = capacity;
+    }
+}
+```
+
 Manual locations on a variadic interface overlay the automatic classification
 of the complete call as at any mixed boundary: unnamed arguments, the count
 register, and the `variadic` state follow the automatic classification, and a
@@ -4337,6 +4374,7 @@ Required intrinsics are:
 | --- | --- |
 | `$::return_address()` | Runtime-only `uptr` address to which the current machine frame returns; the frame is the containing function after inlining, including in leaves, with no frame or frame pointer required. Only level zero exists; there is no frame walk. |
 | `$::stack_address()` | Runtime-only `uptr` value of the stack pointer at this expression, sequenced with variable-length allocations and stack restoration; no frame or frame pointer is required. |
+| `$::variadic_start(binding)` | Runtime-only `void` operation that initializes the named variadic binding of the enclosing definition again, as on entry (see “Variadic calls and implementation”). |
 | `$::expect(value, constant)` | Evaluate `value` once; return its unchanged boolean/integer/enumeration type; use the converted integer constant only as a frequency hint. |
 | `$::assume(condition)` | Type-check but do not evaluate a side-effect-free, non-volatile scalar condition; reaching it false is undefined. |
 | `$::unreachable()` | Emit no required instruction; terminate the block; execution is undefined. |

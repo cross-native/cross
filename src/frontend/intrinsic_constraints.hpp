@@ -86,7 +86,7 @@ inline TypePtr atomic_value_type(const TypePtr& type) {
     return value;
 }
 
-enum class ControlIntrinsic { None, Expect, Assume, Unreachable, Trap, ReturnAddress, StackAddress };
+enum class ControlIntrinsic { None, Expect, Assume, Unreachable, Trap, ReturnAddress, StackAddress, VariadicStart };
 
 inline ControlIntrinsic control_intrinsic(const Expr& expression) {
     if (expression.kind != Expr::Kind::Call || !expression.left ||
@@ -98,6 +98,7 @@ inline ControlIntrinsic control_intrinsic(const Expr& expression) {
     if (name == "$::assume") return ControlIntrinsic::Assume;
     if (name == "$::unreachable") return ControlIntrinsic::Unreachable;
     if (name == "$::trap") return ControlIntrinsic::Trap;
+    if (name == "$::variadic_start") return ControlIntrinsic::VariadicStart;
     return ControlIntrinsic::None;
 }
 
@@ -115,6 +116,9 @@ inline const char* control_intrinsic_arity_error(const Expr& expression) {
         return expression.arguments.empty() ? nullptr : "$::return_address takes no arguments";
     case ControlIntrinsic::StackAddress:
         return expression.arguments.empty() ? nullptr : "$::stack_address takes no arguments";
+    case ControlIntrinsic::VariadicStart:
+        return expression.arguments.size() == 1 && expression.arguments.front()->kind == Expr::Kind::Name
+            ? nullptr : "$::variadic_start requires the name of a variadic binding";
     case ControlIntrinsic::None: return nullptr;
     }
     return nullptr;

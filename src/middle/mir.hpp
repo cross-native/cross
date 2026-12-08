@@ -433,6 +433,9 @@ struct ManagedSlot {
     // through, and its frame slot, aligned like the stack, holds the
     // difference more.
     unsigned rounded_alignment{};
+    // Present only for the cell of a variadic binding: its index in the
+    // source function's bindings.
+    std::optional<std::uint32_t> variadic_binding;
 };
 
 enum class EffectKind { Entry, Phi, Operation };

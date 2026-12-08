@@ -90,10 +90,10 @@ public:
     void put(const mir::ManagedSlot& node) {
         const auto& [id, location, type, name, physical_location, is_volatile, address_taken,
             live_on_return, minimum_alignment, source_parameter, declared, provides_storage,
-            distinct, result, rounded_alignment] = node;
+            distinct, result, rounded_alignment, variadic_binding] = node;
         fields(id, location, type, name, physical_location, is_volatile, address_taken,
             live_on_return, minimum_alignment, source_parameter, declared, provides_storage,
-            distinct, result, rounded_alignment);
+            distinct, result, rounded_alignment, variadic_binding);
     }
     void put(const mir::ManagedValue& node) {
         const auto& [id, location, inline_site, type, kind, unary, binary, cast, intrinsic,

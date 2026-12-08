@@ -556,7 +556,8 @@ bool eligible_expression(const Expr& expression) {
             return true;
         }
         if (expression.left->text == "$::unreachable" ||
-            expression.left->text == "$::trap") {
+            expression.left->text == "$::trap" ||
+            expression.left->text == "$::variadic_start") {
             return true;
         }
         if (floating_intrinsic(expression) != FloatingIntrinsic::None ||
@@ -1305,6 +1306,7 @@ private:
         scopes_.clear();
         loops_.clear();
         copy_outs_.clear();
+        variadic_records_.clear();
         current_ = {};
         current_.source = function.id;
         address_taken_names_.clear();
@@ -1420,9 +1422,11 @@ private:
                         state.state.value < abi->variadic_states.size()
                     ? &abi->variadic_states[state.state.value]
                     : nullptr;
-            const auto value = state.fields.empty()
-                ? variadic_state(state.state, state.type, state.location)
-                : variadic_record(state, state_model);
+            const auto record = state.fields.empty()
+                ? std::nullopt
+                : std::optional(variadic_record(state, state_model));
+            variadic_records_.push_back(record);
+            const auto value = variadic_value(state, record, state.location);
             const SlotId slot{
                 static_cast<std::uint32_t>(current_.slots.size())};
             current_.slots.push_back(
@@ -1433,6 +1437,7 @@ private:
                  std::nullopt, false,
                  address_taken_names_.contains(name_key(state)), false, 1,
                  std::nullopt});
+            current_.slots.back().variadic_binding = index;
             const LocalBinding binding{slot, state.type, std::nullopt,
                                        std::nullopt};
             if (!scopes_.back().bindings.emplace(
@@ -1827,10 +1832,9 @@ private:
         return value;
     }
 
-    // The address of a frame record that holds the entry values of the
-    // states of a record_address binding, each at its offset.
-    ValueId variadic_record(const hir::VariadicBinding& binding,
-                            const AbiVariadicState* state) {
+    // The frame record of a record_address binding.
+    SlotId variadic_record(const hir::VariadicBinding& binding,
+                           const AbiVariadicState* state) {
         const auto location = binding.location;
         const auto byte = *hir_.builtin(BuiltinType::U8);
         const SlotId slot{static_cast<std::uint32_t>(current_.slots.size())};
@@ -1840,10 +1844,20 @@ private:
              "$variadic.record." + (state ? state->canonical_name : binding.name),
              std::nullopt, false, true, false, binding.record_alignment,
              std::nullopt});
-        const LocalBinding record{slot, type, std::nullopt, std::nullopt};
         add_scope_slot(slot);
         (void)lifetime(ValueKind::LifetimeStart, slot, location);
-        const auto record_address = slot_address(record, location);
+        return slot;
+    }
+
+    // The entry value of a binding: its state, or the address of its record
+    // after storing the entry values of the record's states at their offsets.
+    ValueId variadic_value(const hir::VariadicBinding& binding,
+                           std::optional<SlotId> record, SourceLocation location) {
+        if (!record) return variadic_state(binding.state, binding.type, location);
+        const auto byte = *hir_.builtin(BuiltinType::U8);
+        const LocalBinding cell{*record, current_.slots[record->value].type,
+                                std::nullopt, std::nullopt};
+        const auto record_address = slot_address(cell, location);
         const auto bytes_type = hir_.pointer_to(byte);
         const auto base = cast(record_address, bytes_type, location);
         for (const auto& field : binding.fields) {
@@ -4487,7 +4501,8 @@ private:
             }
             if (expression.left->text == "$::assume" ||
                 expression.left->text == "$::unreachable" ||
-                expression.left->text == "$::trap") {
+                expression.left->text == "$::trap" ||
+                expression.left->text == "$::variadic_start") {
                 return hir_.builtin(BuiltinType::Void);
             }
             if (expression.left->text == "$::atomic_thread_fence" ||
@@ -7602,6 +7617,27 @@ private:
             }
             co_return record_assumption(condition, expression.location);
         }
+        if (expression.left->text == "$::variadic_start") {
+            if (const auto* reason = control_intrinsic_arity_error(expression)) {
+                diagnostics_.error(expression.location, reason);
+                co_return std::nullopt;
+            }
+            const auto& operand = *expression.arguments.front();
+            const auto* local = find_local(name_key(operand));
+            const auto index = local
+                ? current_.slots[local->slot.value].variadic_binding : std::nullopt;
+            if (!index) {
+                diagnostics_.error(operand.location,
+                    "$::variadic_start requires a variadic binding of the enclosing definition");
+                co_return std::nullopt;
+            }
+            const auto& binding = hir_.function(current_.source).variadic_bindings[*index];
+            (void)store_slot(*local,
+                             variadic_value(binding, variadic_records_[*index], expression.location),
+                             expression.location);
+            co_return add_value(ValueKind::VoidValue, *hir_.builtin(BuiltinType::Void),
+                                expression.location);
+        }
         if (expression.left->text == "$::unreachable" ||
             expression.left->text == "$::trap") {
             const bool trap = expression.left->text == "$::trap";
@@ -9179,6 +9215,8 @@ private:
     std::uint32_t next_patch_id_{};
     bool speculative_{};
     bool has_dynamic_arrays_{};
+    // The frame record of each variadic binding of a record_address state.
+    std::vector<std::optional<SlotId>> variadic_records_;
     // A naked body: hard-bound registers only, raw exits, no frame.
     bool naked_{};
     bool failed_{};
@@ -10616,6 +10654,7 @@ ManagedModule lower_managed(hir::Module& hir_module,
     const auto check_assignment = [&](const ManagedFunction& function, Diagnostics& messages) {
         check_out_assignment(function, hir_module, subtarget.target(), messages);
         check_automatic_assignment(function, hir_module, subtarget.target(), messages);
+        check_variadic_reuse(function, hir_module, messages);
     };
     const auto expand_for_assignment = [](const ManagedFunction& function) {
         return has_memory_intrinsics(function) &&

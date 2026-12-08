@@ -21,6 +21,17 @@ global u32 cross_twice(in const u8 *format, ...) {
     return status != 0u32 ? status : c_vcheck(format, second);
 }
 
+// $::variadic_start puts the cursor back at the first unnamed argument.
+[[variadic(void *arguments "va_list")]]
+global u32 cross_passes(in u32 passes, in const u8 *format, ...) {
+    for (u32 pass = 0u32; pass < passes; pass++) {
+        $::variadic_start(arguments);
+        const u32 status = c_vcheck(format, arguments);
+        if (status != 0u32) return status;
+    }
+    return 0u32;
+}
+
 // A named f64 and integer before the format: under o32 the unnamed
 // arguments start in the stack slots, under n64 in the fourth register.
 [[variadic(void *arguments "va_list")]]
@@ -57,5 +68,6 @@ global u32 variadic_entry() {
     EXPECT(5u32, cross_after(2.25, -5i32, "lidld", long_value(1u32), int_value(2u32), double_value(3u32), long_value(4u32), double_value(5u32)));
     EXPECT(6u32, c_calls_cross());
     EXPECT(7u32, cross_twice("ildidlil", int_value(1u32), long_value(2u32), double_value(3u32), int_value(4u32), double_value(5u32), long_value(6u32), int_value(7u32), long_value(8u32)));
+    EXPECT(8u32, cross_passes(3u32, "ildidlil", int_value(1u32), long_value(2u32), double_value(3u32), int_value(4u32), double_value(5u32), long_value(6u32), int_value(7u32), long_value(8u32)));
     return 0u32;
 }

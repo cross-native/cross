@@ -412,6 +412,46 @@ global u32 *member(in struct record *r) { return &r->value; }
 expect(packed_default "${packed}" "\\[-Waddress-of-packed-member\\]")
 expect_clean(packed_disabled "${packed}" -Wno-address-of-packed-member)
 
+# -Wvarargs: a va_list record that an earlier call may have advanced is passed
+# again. Restarting the binding, or exclusive paths, are quiet; ms_abi's
+# va_list is a cursor that a callee cannot advance.
+set(varargs [=[
+[[abi("sysv_abi")]] i32 vprintf(in const u8 *format, in void *arguments);
+[[abi("sysv_abi"), variadic(void *arguments "va_list")]]
+global i32 again(in i32 passes, in const u8 *format, ...) {
+    i32 total = 0;
+    for (i32 pass = 0; pass < passes; pass++)
+        total += vprintf(format, arguments);
+    return total;
+}
+[[abi("sysv_abi"), variadic(void *arguments "va_list")]]
+global i32 restarted(in i32 passes, in const u8 *format, ...) {
+    i32 total = 0;
+    for (i32 pass = 0; pass < passes; pass++) {
+        $::variadic_start(arguments);
+        total += vprintf(format, arguments);
+    }
+    return total;
+}
+[[abi("sysv_abi"), variadic(void *arguments "va_list")]]
+global i32 either(in i32 which, in const u8 *format, ...) {
+    if (which) return vprintf(format, arguments);
+    return vprintf("-", arguments);
+}
+[[abi("ms_abi")]] i32 ms_vprintf(in const u8 *format, in void *arguments);
+[[abi("ms_abi"), variadic(void *arguments "va_list")]]
+global i32 cursor(in const u8 *format, ...) {
+    return ms_vprintf(format, arguments) + ms_vprintf(format, arguments);
+}
+]=])
+expect(varargs_default "${varargs}"
+    "varargs_default.x:6:34: warning: variadic binding 'arguments' may have been advanced by an earlier call; restart it with \\$::variadic_start \\[-Wvarargs\\]")
+expect_count(varargs_default 1)
+if(NOT err MATCHES "varargs_default.x:2:35: note: 'arguments' was bound here")
+    message(FATAL_ERROR "varargs_default: no note at the binding\n${err}")
+endif()
+expect_clean(varargs_disabled "${varargs}" -Wno-varargs)
+
 # A profile sets warnings like other options.
 file(WRITE "${OUTPUT}/profile.y" [=[
 profile "strict" {

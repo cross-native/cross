@@ -383,6 +383,10 @@ void check_out_assignment(const ManagedFunction& function,
 void check_automatic_assignment(const ManagedFunction& function,
                                 const hir::Module& module, const TargetInfo& target,
                                 Diagnostics& diagnostics);
+// -Wvarargs: a call passes a variadic binding whose frame record an earlier
+// call may have advanced, with no store to the binding in between.
+void check_variadic_reuse(const ManagedFunction& function, const hir::Module& module,
+                          Diagnostics& diagnostics);
 
 enum class UseKind : std::uint8_t {
     Operand,

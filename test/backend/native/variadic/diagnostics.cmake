@@ -42,6 +42,22 @@ expect_variadic_error(declaration_binding
 expect_variadic_error(too_few_arguments
     "requires 1 or more arguments")
 
+set(restart_errors
+    "requires a variadic binding of the enclosing definition"
+    "requires a variadic binding of the enclosing definition"
+    "requires the name of a variadic binding"
+    "requires the name of a variadic binding"
+    "is not permitted during translation-time evaluation")
+foreach(case RANGE 0 4)
+    list(GET restart_errors ${case} expected)
+    execute_process(COMMAND "${CC}" -target x86_64-unknown-linux-gnu
+        -S "-DCASE=${case}" "${SOURCE_DIR}/restart_errors.x" -o "${OUTPUT}-restart-${case}.s"
+        RESULT_VARIABLE status ERROR_VARIABLE stderr)
+    if(status EQUAL 0 OR NOT stderr MATCHES "error: [$]::variadic_start ${expected}")
+        message(FATAL_ERROR "restart misuse ${case} did not report '${expected}'\n${stderr}")
+    endif()
+endforeach()
+
 foreach(case RANGE 0 4)
     execute_process(COMMAND "${CC}" -target x86_64-unknown-linux-gnu -O2
         -S "-DCASE=${case}" "${SOURCE_DIR}/manual_errors.x" -o "${OUTPUT}/manual-${case}.s"

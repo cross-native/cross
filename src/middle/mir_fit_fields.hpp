@@ -22,10 +22,10 @@ template<class Archive, class T> requires std::is_same_v<std::remove_cvref_t<T>,
 void mir_fields(Archive& archive, T&& node) {
     auto&& [id, location, type, name, physical_location, is_volatile, address_taken,
         live_on_return, minimum_alignment, source_parameter, declared, provides_storage,
-        distinct, result, rounded_alignment] = node;
+        distinct, result, rounded_alignment, variadic_binding] = node;
     archive(id, location, type, name, physical_location, is_volatile, address_taken,
         live_on_return, minimum_alignment, source_parameter, declared, provides_storage,
-        distinct, result, rounded_alignment);
+        distinct, result, rounded_alignment, variadic_binding);
 }
 template<class Archive, class T> requires std::is_same_v<std::remove_cvref_t<T>, mir::ManagedValue>
 void mir_fields(Archive& archive, T&& node) {
