@@ -802,8 +802,11 @@ void FunctionPlanner::select_local_labels(const machine::Function& function, Blo
                        machine_form(value).control != InstructionControlEffect::None) {
                 auto& words = plan.programs[i].selected;
                 words.push_back(value);
-                const auto label_id = std::get<ImmediateOperand>(value.operands.back()).value;
-                words.push_back(control_word(static_cast<Opcode>(label_id)));
+                // A filled slot carries the moved instruction.
+                if (!value.delay_slot) {
+                    const auto label_id = std::get<ImmediateOperand>(value.operands.back()).value;
+                    words.push_back(control_word(static_cast<Opcode>(label_id)));
+                }
             } else if (value.local_program && value.kind == InstructionKind::Target) {
                 auto& program = plan.programs[i].selected;
                 std::vector<SymbolOperand> labels;

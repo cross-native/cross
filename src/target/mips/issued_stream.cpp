@@ -1506,7 +1506,9 @@ void FunctionPlanner::emit_local_word(const machine::Function& function,
     } else {
         issue_target(function, word);
     }
-    if (word.delay_slot) issue_target(function, *word.delay_slot);
+    if (!word.delay_slot) return;
+    if (word.opcode == Opcode::Machine) emit_delay_slot(function, *word.delay_slot);
+    else issue_target(function, *word.delay_slot);
 }
 
 void FunctionPlanner::emit_edge_jump(

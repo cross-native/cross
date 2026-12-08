@@ -206,7 +206,9 @@ global u32 form_twice(in u32 value "a0") -> "v0" {
     goto link;
 }
 
-// The caller's array sees the stores through the pointer argument.
+// The caller's array sees the stores through the pointer argument. The
+// delay slots take the constant before the branch and the stores before
+// the jumps.
 [[naked, clobber("t2")]]
 global void fill_slots(in u32 *cells "a0", in u32 x "a1") {
     register u32 t2 "t2";

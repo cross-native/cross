@@ -122,3 +122,43 @@ expect(input "${text}" "move[\t ]+[$]t4,[$]a0")
 if(text MATCHES "lw[\t ]+[$]t4,[^\n]*[$]sp")
     message(FATAL_ERROR "naked input reloaded from a temporary cell")
 endif()
+
+# Naked branches and jumps take the last independent instruction before
+# them into their delay slots; an explicit $::_nop() stays in place.
+file(WRITE "${OUTPUT}-slots.x" "
+[[naked, clobber(\"t2\")]]
+global void branch_slot(in u32 *cells \"a0\", in u32 x \"a1\") {
+    register u32 t2 \"t2\";
+    register void *link \"ra\";
+    t2 = 5u32;
+    if (x == 0u32) goto done;
+    cells[1] = t2;
+done:
+    $::_jr(link);
+}
+[[naked, clobber()]]
+global void jump_slot(in u32 *cells \"a0\", in u32 x \"a1\") {
+    register void *link \"ra\";
+    cells[3] = x;
+    $::_jr(link);
+}
+[[naked, clobber()]]
+global void label_slot(in u32 *cells \"a0\", in u32 x \"a1\") {
+    register label link \"ra\";
+    cells[2] = x;
+    goto link;
+}
+[[naked, clobber()]]
+global void kept_nop(in u32 *cells \"a0\", in u32 x \"a1\") {
+    register void *link \"ra\";
+    cells[1] = x;
+    $::_nop();
+    $::_jr(link);
+}
+")
+set(SOURCE "${OUTPUT}-slots.x")
+compile(slots -target mips-unknown-elf -march=vr4300 -mabi=o32 -O2)
+expect(slots "${text}" "\tbeq[^\n]*\n\tli\t[$]t2,5\n")
+expect(slots "${text}" "\tjr\t[$]ra\n\tsw\t[$]a1,12[(][$]a0[)]\n")
+expect(slots "${text}" "\tjr\t[$]ra\n\tsw\t[$]a1,8[(][$]a0[)]\n")
+expect(slots "${text}" "\tsw\t[$]a1,4[(][$]a0[)]\n\tnop\n\tjr\t[$]ra\n\tnop\n")

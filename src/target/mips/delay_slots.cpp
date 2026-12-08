@@ -1008,6 +1008,26 @@ bool FunctionPlanner::can_fill_delay_slot(const machine::Function& function,
             fills_call_slot(function, candidate, terminator,
                             *plan_.call_slot_layout);
     }
+    const auto touches = [&](machine::Register value, const std::vector<machine::Register>& registers) {
+        return std::ranges::any_of(registers, [&](machine::Register other) {
+            return same_physical_assignment(function, value, other);
+        });
+    };
+    // The transfer reads its target before the slot runs.
+    if (terminator.kind == machine::InstructionKind::IndirectBranch) {
+        return std::ranges::none_of(candidate.defs, [&](auto definition) {
+            return touches(definition, terminator.uses);
+        });
+    }
+    // A registry transfer also writes its link before the slot runs.
+    if (terminator.opcode == Opcode::Machine) {
+        return std::ranges::none_of(candidate.defs, [&](auto definition) {
+            return touches(definition, terminator.uses) || touches(definition, terminator.defs) ||
+                touches(definition, terminator.clobbers);
+        }) && std::ranges::none_of(candidate.uses, [&](auto use) {
+            return touches(use, terminator.defs) || touches(use, terminator.clobbers);
+        });
+    }
     if (terminator.kind != machine::InstructionKind::Branch &&
         terminator.kind != machine::InstructionKind::ConditionalBranch) {
         return false;
@@ -1063,14 +1083,7 @@ bool FunctionPlanner::can_fill_delay_slot(const machine::Function& function,
             if (yes_copies == no_copies || copy_in_slot) return false;
         }
         for (const auto definition : candidate.defs) {
-            if (std::any_of(
-                    terminator.uses.begin(), terminator.uses.end(),
-                    [&](machine::Register use) {
-                        return same_physical_assignment(
-                            function, definition, use);
-                    })) {
-                return false;
-            }
+            if (touches(definition, terminator.uses)) return false;
         }
     }
     return true;
@@ -1106,8 +1119,8 @@ std::optional<DelayPlan> FunctionPlanner::scan_local_slot(
             return std::nullopt;
         }
     } else if (terminator.kind != machine::InstructionKind::Branch &&
-               terminator.kind !=
-                   machine::InstructionKind::ConditionalBranch) {
+               terminator.kind != machine::InstructionKind::ConditionalBranch &&
+               terminator.kind != machine::InstructionKind::IndirectBranch) {
         return std::nullopt;
     }
     std::vector<const machine::Instruction*> sequence;
@@ -1332,8 +1345,14 @@ std::optional<std::pair<std::size_t, std::int64_t>> FunctionPlanner::scan_delay_
         if (!amount) return std::nullopt;
         return static_cast<std::int64_t>(amount->value);
     };
+    // A copy within one register emits nothing: it neither moves nor
+    // stands in the way, even when it writes a bound register.
+    const auto silent = [&](const machine::Instruction& value) {
+        return value.kind == machine::InstructionKind::Copy && emits_nothing(function, value);
+    };
     for (std::size_t candidate_index = limit; candidate_index-- > 0;) {
         const auto& candidate = *sequence[candidate_index];
+        if (silent(candidate)) continue;
         // An operation that may trap is still the last one before the
         // slot unless the branch's own comparison may trap; nothing
         // earlier passes it. A store passes no memory access.
@@ -1359,6 +1378,7 @@ std::optional<std::pair<std::size_t, std::int64_t>> FunctionPlanner::scan_delay_
         for (std::size_t between = candidate_index + 1;
              between < sequence.size() && legal; ++between) {
             const auto& crossed = *sequence[between];
+            if (silent(crossed)) continue;
             // A load or store follows an increment of its base by
             // subtracting the increment from its displacement; a store
             // of the base itself would store the incremented value.
@@ -3242,6 +3262,23 @@ void FunctionPlanner::plan_block_slots(machine::Function& function,
         if (code.empty()) continue;
         auto& planned = layout.blocks[id.value];
         plan_.frame_active = plan_.framed[id.value];
+        // A registry jump such as `$::_jr` takes the last independent
+        // instruction before it in place of the NOP in its slot.
+        for (std::size_t index = 0; index < code.size() && options_.delayed_branch && !plan_.opaque_forms; ++index) {
+            const auto& transfer = code[index];
+            if (decode_opcode(transfer.opcode) != Opcode::Machine || transfer.delay_slot) continue;
+            const auto& form = machine_form(transfer);
+            const auto* slot = std::get_if<machine::ImmediateOperand>(&transfer.operands.back());
+            if (!form.delay_slot || !slot || slot->value != static_cast<std::uint64_t>(Opcode::LateNop) ||
+                (form.control != InstructionControlEffect::UnconditionalBranch &&
+                 form.control != InstructionControlEffect::RawReturn)) continue;
+            std::vector<const machine::Instruction*> before;
+            for (std::size_t i = 0; i < index; ++i) before.push_back(&code[i]);
+            const auto found = scan_delay_candidates(function, before, index, transfer, id);
+            if (!found || planned.moved.contains(found->first)) continue;
+            bindings.push_back({{id, index}, moved_delay_instruction(code[found->first], found->second)});
+            planned.moved.emplace(found->first, InstructionPosition{id, index});
+        }
 
         auto local = scan_local_slot(function, block);
         const auto preceding = slots.preceding.find(id.value);

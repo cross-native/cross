@@ -88,10 +88,19 @@ foreach(case
     list(GET fields 5 options)
     separate_arguments(options UNIX_COMMAND "${options}")
     set(base "${OUTPUT}/${name}")
+    # The jump's slot is planned with the other transfers', after the
+    # fixed bundles; without the filler it holds a NOP.
     execute_process(COMMAND "${CC}" -S -${level} ${options} --print-machine-after=bundle-fixed-delay-slots
                     "${SOURCE}" -o "${base}.s" RESULT_VARIABLE status ERROR_VARIABLE machine)
+    if(NOT status EQUAL 0 OR NOT machine MATCHES "indirect-branch [^\n]*\n" OR
+       machine MATCHES "indirect-branch [^\n]*\n    delay-slot ")
+        message(FATAL_ERROR "${name}: the indirect jump's slot is fixed before planning\n${machine}")
+    endif()
+    execute_process(COMMAND "${CC}" -S -${level} ${options} -fno-delayed-branch
+                    --print-machine-after=bundle-fixed-delay-slots "${SOURCE}" -o "${base}.unfilled.s"
+                    RESULT_VARIABLE status ERROR_VARIABLE machine)
     if(NOT status EQUAL 0 OR NOT machine MATCHES "indirect-branch [^\n]*\n    delay-slot mips[.]nop\n")
-        message(FATAL_ERROR "${name}: missing indirect jump bundle\n${machine}")
+        message(FATAL_ERROR "${name}: missing indirect jump bundle without the filler\n${machine}")
     endif()
     file(READ "${base}.s" assembly)
     function_body("${assembly}" ${function} body)

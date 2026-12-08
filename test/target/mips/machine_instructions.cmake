@@ -92,9 +92,9 @@ list(LENGTH roots root_count)
 if(NOT root_count EQUAL 1 OR code MATCHES "\tjal\t")
     message(FATAL_ERROR "inline_root did not inline one sqrt.s\n${code}")
 endif()
-# A naked leaf computes into v0 and returns through ra.
+# A naked leaf returns through ra and computes into v0 in the delay slot.
 body("${text}" naked_leaf code)
-expect(naked_leaf "${code}" "\taddiu\t[$]v0,[$]a0,42\n\tjr\t[$]ra\n\tnop$")
+expect(naked_leaf "${code}" "\tjr\t[$]ra\n\taddiu\t[$]v0,[$]a0,42$")
 body("${text}" after_reset code)
 if(code MATCHES "[$]zero,[0-9]+[(][$]sp[)]|[$]at,[0-9]+[(][$]sp[)]")
     message(FATAL_ERROR "after_reset preserves a register calls never preserve\n${code}")

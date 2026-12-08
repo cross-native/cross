@@ -25278,10 +25278,10 @@ private:
             for (std::size_t i = 0; i < code.size(); ++i) {
                 auto& transfer = code[i];
                 if (transfer.delay_slot) continue;
-                // A computed jump always carries a NOP. With the filler
-                // disabled, so do conditional branches and ordinary calls.
-                bool empty = transfer.kind == Kind::IndirectBranch ||
-                    (!options_.delayed_branch && transfer.kind == Kind::ConditionalBranch);
+                // With the filler disabled, computed jumps, conditional
+                // branches, and ordinary calls carry a NOP.
+                bool empty = !options_.delayed_branch &&
+                    (transfer.kind == Kind::IndirectBranch || transfer.kind == Kind::ConditionalBranch);
                 if (!options_.delayed_branch && transfer.kind == Kind::Call) {
                     const auto next = after_call(block, i);
                     empty = !transfer.direct_callee ||
