@@ -72,8 +72,8 @@ void mir_fields(Archive& archive, T&& node) {
 }
 template<class Archive, class T> requires std::is_same_v<std::remove_cvref_t<T>, mir::ManagedLabel>
 void mir_fields(Archive& archive, T&& node) {
-    auto&& [label, block] = node;
-    archive(label, block);
+    auto&& [label, block, external] = node;
+    archive(label, block, external);
 }
 template<class Archive, class T> requires std::is_same_v<std::remove_cvref_t<T>, mir::InlineSite>
 void mir_fields(Archive& archive, T&& node) {

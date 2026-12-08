@@ -640,18 +640,52 @@ std::optional<BlockId> UseLists::definition_block(ValueId value) const {
         : std::nullopt;
 }
 
+namespace {
+
+Dominance function_dominance(const ManagedFunction& function) {
+    std::vector<BlockId> roots{function.entry};
+    for (const auto& label : function.labels) {
+        if (label.external && std::ranges::find(roots, label.block) == roots.end())
+            roots.push_back(label.block);
+    }
+    const auto count = static_cast<std::uint32_t>(function.blocks.size());
+    const auto successors = [&](std::uint32_t block) -> const std::vector<BlockId>& {
+        return block == count ? roots : function.blocks[block].terminator.successors;
+    };
+    if (roots.size() == 1) {
+        return Dominance(count, function.entry.value, successors,
+                         [&](std::uint32_t block) -> const std::vector<BlockId>& {
+                             return function.blocks[block].predecessors;
+                         });
+    }
+    // A virtual root after the blocks enters each root.
+    std::vector<std::vector<BlockId>> entered(count + 1);
+    for (const auto root : roots) {
+        entered[root.value] = function.blocks[root.value].predecessors;
+        entered[root.value].push_back(BlockId{count});
+    }
+    return Dominance(count + 1, count, successors,
+                     [&](std::uint32_t block) -> const std::vector<BlockId>& {
+                         return block == count || !entered[block].empty()
+                             ? entered[block] : function.blocks[block].predecessors;
+                     });
+}
+
+} // namespace
+
 DominatorTree::DominatorTree(const ManagedFunction& function)
-    : dominance_(function.blocks.size(), function.entry.value,
-                 [&](std::uint32_t block) -> const std::vector<BlockId>& {
-                     return function.blocks[block].terminator.successors;
-                 },
-                 [&](std::uint32_t block) -> const std::vector<BlockId>& {
-                     return function.blocks[block].predecessors;
-                 }),
-      children_(function.blocks.size()) {
-    for (std::uint32_t block = 0; block < children_.size(); ++block)
+    : dominance_(function_dominance(function)),
+      children_(function.blocks.size()),
+      roots_{function.entry} {
+    const auto count = static_cast<std::uint32_t>(children_.size());
+    for (std::uint32_t block = 0; block < count; ++block)
         for (const auto child : dominance_.children(block))
             children_[block].push_back(BlockId{child});
+    // The virtual root that precedes the entry and the external entries.
+    if (dominance_.reachable(count)) {
+        for (const auto child : dominance_.children(count))
+            if (child != function.entry.value) roots_.push_back(BlockId{child});
+    }
 }
 
 bool DominatorTree::reachable(BlockId block) const {
@@ -665,7 +699,12 @@ bool DominatorTree::dominates(BlockId dominator, BlockId block) const {
 std::optional<BlockId> DominatorTree::immediate_dominator(
     BlockId block) const {
     const auto dominator = dominance_.immediate_dominator(block.value);
-    return dominator ? std::optional<BlockId>(BlockId{*dominator}) : std::nullopt;
+    return dominator && *dominator < children_.size()
+        ? std::optional<BlockId>(BlockId{*dominator}) : std::nullopt;
+}
+
+bool DominatorTree::root(BlockId block) const {
+    return std::ranges::find(roots_, block) != roots_.end();
 }
 
 const std::vector<BlockId>& DominatorTree::children(BlockId block) const {
@@ -678,21 +717,24 @@ bool reducible_control_flow(const ManagedFunction& function,
     // A depth-first walk enters each cycle at a block it is still visiting,
     // which must dominate the block that closes the cycle.
     std::vector<std::uint8_t> state(function.blocks.size());
-    std::vector<std::pair<BlockId, std::size_t>> stack{{function.entry, 0}};
-    state[function.entry.value] = 1;
-    while (!stack.empty()) {
-        const auto block = stack.back().first;
-        const auto& successors = function.blocks[block.value].terminator.successors;
-        if (stack.back().second == successors.size()) {
-            state[block.value] = 2;
-            stack.pop_back();
-            continue;
-        }
-        const auto successor = successors[stack.back().second++];
-        if (state[successor.value] == 1 && !dominators.dominates(successor, block)) return false;
-        if (state[successor.value] == 0) {
-            state[successor.value] = 1;
-            stack.push_back({successor, 0});
+    for (const auto root : dominators.roots()) {
+        if (state[root.value]) continue;
+        std::vector<std::pair<BlockId, std::size_t>> stack{{root, 0}};
+        state[root.value] = 1;
+        while (!stack.empty()) {
+            const auto block = stack.back().first;
+            const auto& successors = function.blocks[block.value].terminator.successors;
+            if (stack.back().second == successors.size()) {
+                state[block.value] = 2;
+                stack.pop_back();
+                continue;
+            }
+            const auto successor = successors[stack.back().second++];
+            if (state[successor.value] == 1 && !dominators.dominates(successor, block)) return false;
+            if (state[successor.value] == 0) {
+                state[successor.value] = 1;
+                stack.push_back({successor, 0});
+            }
         }
     }
     return true;
@@ -753,7 +795,8 @@ LoopForest::LoopForest(const ManagedFunction& function,
                 }
             }
         }
-        if (outside.size() == 1 &&
+        // Code outside the function also enters an external entry.
+        if (outside.size() == 1 && !dominators.root(loop.header) &&
             outside.front().value < function.blocks.size()) {
             const auto candidate = outside.front();
             const auto& terminator =

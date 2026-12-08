@@ -486,6 +486,9 @@ struct ManagedBlock {
 struct ManagedLabel {
     hir::LabelId label;
     BlockId block;
+    // Code outside the function can enter the block: a naked function's
+    // global label.
+    bool external{};
 };
 
 struct PrivateCallRanges;

@@ -137,8 +137,8 @@ public:
             memory_alignment);
     }
     void put(const mir::ManagedLabel& node) {
-        const auto& [label, block] = node;
-        fields(label, block);
+        const auto& [label, block, external] = node;
+        fields(label, block, external);
     }
     void put(const mir::InlineSite& node) {
         const auto& [callee, location, parent, call_probe] = node;

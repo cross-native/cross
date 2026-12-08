@@ -1338,7 +1338,7 @@ private:
             const auto& label = hir_.labels.at(label_id.value);
             const auto target = new_block(label.location);
             label_blocks_.emplace(label_id.value, target);
-            current_.labels.push_back({label_id, target});
+            current_.labels.push_back({label_id, target, naked_ && label.is_global});
         }
         enter(current_.entry);
         scopes_.emplace_back();

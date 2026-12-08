@@ -419,6 +419,8 @@ private:
     std::vector<std::optional<BlockId>> definition_blocks_;
 };
 
+// Dominance from the entry and from each block that code outside the
+// function enters (ManagedLabel::external), which no other block dominates.
 class DominatorTree {
 public:
     explicit DominatorTree(const ManagedFunction& function);
@@ -429,10 +431,15 @@ public:
         BlockId block) const;
     [[nodiscard]] const std::vector<BlockId>& children(BlockId block) const;
     [[nodiscard]] std::size_t block_count() const { return children_.size(); }
+    // The blocks that no other block dominates: the entry, then those that
+    // an external entry reaches without passing through the entry.
+    [[nodiscard]] const std::vector<BlockId>& roots() const { return roots_; }
+    [[nodiscard]] bool root(BlockId block) const;
 
 private:
     Dominance dominance_;
     std::vector<std::vector<BlockId>> children_;
+    std::vector<BlockId> roots_;
 };
 
 // Whether every cycle of the function has a header that dominates it, so
