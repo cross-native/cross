@@ -529,11 +529,12 @@ GroupEffects infer_group_effects(const ManagedModule& module,
             !interposable(object.linkage, object.visibility, options));
     for (const auto& function : module.functions) {
         const auto& entity = hir_module.function(function.source);
-        // A definition that the link or loader can replace is unknown.
+        // A definition that the link or loader can replace is unknown, and
+        // so is a naked one, whose parameters are registers, not arguments.
         const bool preemptible = interposable(entity.linkage, entity.visibility, options);
         auto& effects = group.functions[function.source.value];
         effects.known = !entity.weak && !entity.alias_target && !entity.weakref_target &&
-                        !preemptible;
+                        !preemptible && !entity.naked;
         // An argument beyond the named parameters stays unknown.
         std::size_t arity = entity.parameters.size();
         for (const auto parameter : function.parameters) {

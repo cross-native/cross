@@ -206,6 +206,26 @@ global u32 form_twice(in u32 value "a0") -> "v0" {
     goto link;
 }
 
+// The caller's array sees the stores through the pointer argument.
+[[naked, clobber("t2")]]
+global void fill_slots(in u32 *cells "a0", in u32 x "a1") {
+    register u32 t2 "t2";
+    register void *link "ra";
+    t2 = 5u32;
+    if (x == 0u32) goto done;
+    cells[1] = t2;
+done:
+    cells[0] = x;
+    $::_jr(link);
+}
+
+[[naked, clobber()]]
+global void fill_label_slot(in u32 *cells "a0", in u32 x "a1") {
+    register label link "ra";
+    cells[1] = x;
+    goto link;
+}
+
 global volatile u32 seed = 37u32;
 
 global u32 test_entry() {
@@ -215,6 +235,13 @@ global u32 test_entry() {
     if (limit_interrupts(0x1234ff56u32) != 0x1234a556u32) return 22u32;
     if (load_entry(2u32) != 7u32 || enter_load(3u32) != 8u32) return 23u32;
     if (form_twice(5u32) != 0xacf93584u32) return 24u32;
+    u32 cells[2] = {11u32, 12u32};
+    fill_slots(&cells[0], 0u32);
+    if (cells[0] != 0u32 || cells[1] != 12u32) return 25u32;
+    fill_slots(&cells[0], 3u32);
+    if (cells[0] != 3u32 || cells[1] != 5u32) return 26u32;
+    fill_label_slot(&cells[0], 9u32);
+    if (cells[0] != 3u32 || cells[1] != 9u32) return 27u32;
     const u32 kept = seed * 3u32;
     const f32 scale = (f32)seed;
     if (sign_class(-5i32) != 1u32) return 1u32;
