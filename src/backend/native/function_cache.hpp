@@ -67,8 +67,13 @@ struct FunctionResult {
     AllocatedInterface interface;
 };
 
-bool cacheable_functions(const TargetBackend&, const mir::ManagedModule&, const Subtarget&,
-                         const CompilerOptions&, const DebugInfo&);
+// Why no job of a compilation may use the function caches, or empty.
+std::string_view uncached_job(const CompilerOptions&, const Subtarget&, bool shared_output);
+// With -fincremental-cache, notes that it has no effect and why.
+void note_uncached(const CompilerOptions&, Diagnostics&, std::string_view reason);
+// Whether the group may use the function caches; notes a reason of its own.
+bool cacheable_functions(const TargetBackend&, const mir::ManagedModule&, const hir::Module&,
+                         const Subtarget&, const CompilerOptions&, Diagnostics&);
 
 // Each trial opens its exact native context before launching workers. Records
 // stay immutable and their addresses stay stable through the last trial.

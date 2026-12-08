@@ -1821,6 +1821,9 @@ int run_cc(int argc, char** argv, Diagnostics& diagnostics, CompilerOptions& opt
         diagnostics.command_error("compilation groups in one output require an ELF target");
         return 1;
     }
+    if (const auto reason = native::uncached_job(options, *subtarget, named_groups != 0);
+        !reason.empty() && !script && !serializer(options.emit))
+        native::note_uncached(options, diagnostics, reason);
     // When warnings can fail the command, stage stdout alongside named output
     // until the last warning check. Still validate every write during evaluation.
     std::string pending_stdout;

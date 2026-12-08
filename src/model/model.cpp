@@ -5210,6 +5210,7 @@ bool configure_models(CompilerOptions& options, Diagnostics& diagnostics) {
         }
     }
     std::unordered_set<std::string> files;
+    options.model_text.clear();
     for (const auto& file : options.model_files) {
         std::error_code error;
         std::optional<std::filesystem::path> resolved;
@@ -5231,7 +5232,7 @@ bool configure_models(CompilerOptions& options, Diagnostics& diagnostics) {
             return false;
         }
         const auto identity = normalized(*resolved);
-        if (!files.insert(identity).second || registry.loaded_files_.contains(identity)) continue;
+        if (!files.insert(identity).second) continue;
         std::ifstream input(*resolved, std::ios::binary);
         if (!input) {
             diagnostics.command_error("cannot read Cross model file '" + resolved->string() + "'");
@@ -5239,7 +5240,10 @@ bool configure_models(CompilerOptions& options, Diagnostics& diagnostics) {
         }
         std::ostringstream contents;
         contents << input.rdbuf();
-        IndexedModel source{contents.str(), identity, {}};
+        auto text = std::move(contents).str();
+        options.model_text += std::to_string(text.size()) + ':' + text;
+        if (registry.loaded_files_.contains(identity)) continue;
+        IndexedModel source{std::move(text), identity, {}};
         index_model(source, true);
         sources.push_back(std::move(source));
     }

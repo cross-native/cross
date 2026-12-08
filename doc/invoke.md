@@ -200,8 +200,11 @@ With `-fwhole-program -ffunction-sections`, `-fincremental-cache=DIR`
 lets the native compiler reuse eligible function results across builds.
 Use a directory owned by the build user. The default is off. On Linux,
 the MIPS, x86-64 and AArch64 ELF back ends can reuse independently
-emitted managed functions with shipped models. User models, debug
-information, sample probe maps and named groups use ordinary compilation.
+emitted managed functions. Results are keyed by the contents of the
+model files the build loads, so editing a model invalidates them. Debug
+information, sample probe maps and named groups use ordinary
+compilation; when the option has no effect, the compiler notes the
+reason once.
 Functions that use a shared unit literal pool emit in the current
 compilation. MIPS PIC groups that require a new GOT base during branch
 relaxation run the ordinary group-wide retry. The compiler checks each function's
@@ -211,8 +214,8 @@ stack usage and the allocated registers in call-interface reports. A
 missing, incompatible or unreadable entry triggers normal compilation.
 The inlining-budget fit reuses eligible per-function MIR pass groups
 within one compilation. With the cache enabled, whole-program MIPS,
-x86-64 and AArch64 ELF builds with shipped models can also reuse these
-MIR results across builds.
+x86-64 and AArch64 ELF builds can also reuse these MIR results across
+builds.
 The compiler checks the current MIR, type layout, profile, and group facts
 for each result. Group analyses run on the current bodies.
 Set `CROSS_VERIFY_INCREMENTAL_CACHE=1` to recompute hits and report a

@@ -28620,7 +28620,7 @@ std::optional<mir::ManagedAssembly> incremental_managed_assembly(
     const TargetBackend& backend, mir::ManagedModule& managed, hir::Module& hir,
     const Subtarget& subtarget, const CompilerOptions& options, native::DebugInfo& debug,
     Diagnostics& diagnostics) {
-    if (!native::cacheable_functions(backend, managed, subtarget, options, debug)) return {};
+    if (!native::cacheable_functions(backend, managed, hir, subtarget, options, diagnostics)) return {};
     FunctionCache cache(hir, subtarget, options);
     if (!cache.active()) return {};
     const auto count = managed.functions.size();

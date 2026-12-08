@@ -173,6 +173,8 @@ struct CompilerOptions {
     std::vector<DependencyTarget> dependency_targets;
     std::vector<std::filesystem::path> model_paths;
     std::vector<std::filesystem::path> model_files;
+    // The loaded model files' contents in load order, for cache keys.
+    std::string model_text;
     std::vector<std::string> macro_definitions;
     std::vector<std::string> macro_undefinitions;
     // -Werror=NAME (true) and -Wno-error=NAME (false), in command-line order.

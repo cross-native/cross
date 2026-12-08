@@ -377,7 +377,7 @@ public:
     std::optional<mir::ManagedAssembly> incremental_assembly(
         mir::ManagedModule& managed, hir::Module& hir_module, const Subtarget& subtarget,
         const CompilerOptions& options, native::DebugInfo& debug, Diagnostics& diagnostics) const override {
-        if (!native::cacheable_functions(*this, managed, subtarget, options, debug)) return {};
+        if (!native::cacheable_functions(*this, managed, hir_module, subtarget, options, diagnostics)) return {};
         native::FunctionCache cache(hir_module, subtarget, options);
         if (!cache.active()) return {};
         DiagnosticBuffer messages;

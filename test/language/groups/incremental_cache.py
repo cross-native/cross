@@ -56,10 +56,23 @@ with tempfile.TemporaryDirectory(dir=work) as tmp:
     clean, _ = build(8, False)
     edited, counts = build(8, True)
     assert edited == clean and counts == [(2, 1)], counts
-    for extra in (["-finline-group-growth=120"], ["-fno-delayed-branch"], ["-g"]):
+    for extra in (["-finline-group-growth=120"], ["-fno-delayed-branch"]):
         clean, _ = build(1, False, extra=extra)
         actual, _ = build(8, True, extra=extra)
         assert actual == clean, extra
+
+    def noted(actual, clean, reason):
+        # Without an effect, the option says so once, with the reason.
+        line = f"cc: note: -fincremental-cache has no effect: {reason}\n"
+        return (actual[:3] == clean[:3] and actual[3].count(line) == 1 and
+                actual[3].replace(line, "") == clean[3])
+
+    for extra, reason in ((["-g"], "-g is given"),
+                          (["-fno-whole-program"], "the compilation is not -fwhole-program"),
+                          (["-fno-function-sections"], "-ffunction-sections is off")):
+        clean, _ = build(1, False, extra=extra)
+        actual, counts = build(8, True, extra=extra)
+        assert noted(actual, clean, reason) and not counts, (extra, actual[3], counts)
     # A warm entry from ordinary emission also supplies the allocator's part
     # of the interface listing. The middle end supplies the current constants.
     listed, _ = build(1, False, extra=["--print-call-interfaces", "--print-inlining"])
@@ -188,10 +201,11 @@ struct Packet [[byte_order("big")]]    { struct Header header; };
     flag = ["-fprofile-sample-capture"]
     clean, _ = build(1, False, extra=flag, assembly=True)
     actual, counts = build(8, True, extra=flag, assembly=True)
-    assert actual == clean and not counts and b".debug_cross_probes" in actual[0], counts
+    assert noted(actual, clean, "sample probes are inserted"), actual[3]
+    assert not counts and b".debug_cross_probes" in actual[0], counts
 
     # Replacing a model at the same path can change a space's base or width.
-    # User models take the ordinary path, including repeated builds.
+    # The caches key on the user models' contents.
     model = path / "spaces.xm"
     source.write_text(pointer.replace('"flat32"', '"test_space"'))
     extra = [f"--model={model}", "-mprofile=vr4300-x64"]
@@ -200,10 +214,14 @@ struct Packet [[byte_order("big")]]    { struct Header header; };
         model.write_text(f'address_space "test_space" {{ bits = {width}; base = {base}; }}\n')
         clean, _ = build(1, False, extra=extra)
         assert previous is None or clean[0] != previous[0], (base, width)
-        for _ in range(2):
+        for expected in ([(0, 1)], [(1, 0)]):
             actual, counts = build(8, True, extra=extra)
-            assert actual == clean and not counts, (base, width, counts)
+            assert actual == clean and counts == expected, (base, width, counts)
         previous = clean
+    # A comment is part of the contents.
+    model.write_text(model.read_text() + "# edited\n")
+    actual, counts = build(8, True, extra=extra)
+    assert actual == previous and counts == [(0, 1)], counts
 
     # Functions in a shared section are kept unless they use their unit's
     # literal pool, whose contents depend on the functions emitted before.

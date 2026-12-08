@@ -326,7 +326,7 @@ private:
 
 void disk_context(KeyWriter& out, const CompilerOptions& opt, const Subtarget& target,
                   const data::Module& data, const sample::Profile* profile) {
-    out(opt.target, target.target().architecture, target.object_format(), opt.profile, opt.cpu_facts, opt.fixed_registers, opt.reserved_registers,
+    out(opt.model_text, opt.target, target.target().architecture, target.object_format(), opt.profile, opt.cpu_facts, opt.fixed_registers, opt.reserved_registers,
         opt.file_prefix_maps, opt.data_bases, target.abi(), target.cpu(), target.tune(),
         target.enabled_features(), opt.floating_environment.traps, opt.floating_environment.behavior,
         opt.floating_environment.flush_denormal_results, opt.if_conversion_limit_explicit,
@@ -391,8 +391,7 @@ FitCache::FitCache(const CompilerOptions& options, const Subtarget& target,
     : state_(std::make_unique<State>()) {
     const auto directory = resolved_text(options, "f.incremental-cache");
     if (!directory.empty() && options.whole_program && !options.debug_info &&
-        !options.group_sections && options.model_files.empty() && options.model_paths.empty() &&
-        managed.probe_functions.empty() && (!profile || profile->probes.empty()) &&
+        !options.group_sections && managed.probe_functions.empty() && (!profile || profile->probes.empty()) &&
         target.object_format() == ObjectFormat::Elf &&
         target.target().reusable_native_fit_results) {
         KeyWriter context;

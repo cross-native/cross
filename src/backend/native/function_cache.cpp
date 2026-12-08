@@ -317,6 +317,7 @@ FunctionCache::FunctionCache(const hir::Module& hir, const Subtarget& target,
                              const CompilerOptions& options) : disk_(options), fit_(options.fit_function_cache) {
     Encoder out;
     out.put(std::string_view("cross-native-v6"));
+    out.put(options.model_text);
     out.fields(options.target, target.target().architecture, target.object_format(), target.abi(), target.cpu(), target.tune(), target.enabled_features(),
                options.cpu_facts, options.profile, options.fixed_registers, options.reserved_registers,
                options.file_prefix_maps, options.data_bases, options.floating_environment.traps,
@@ -518,17 +519,41 @@ FunctionKey::ReadScope::ReadScope(const FunctionKey& key)
 
 FunctionKey::ReadScope::~ReadScope() { hir::EntityReads::active = outer; }
 
+std::string_view uncached_job(const CompilerOptions& options, const Subtarget& target,
+                              bool shared_output) {
+    if (!options.whole_program) return "the compilation is not -fwhole-program";
+    if (!options.function_sections) return "-ffunction-sections is off";
+    if (target.object_format() != ObjectFormat::Elf) return "the object format is not ELF";
+    if (options.debug_info) return "-g is given";
+    if (shared_output) return "several compilation groups share one output";
+    if (!options.print_machine_after.empty()) return "--print-machine-after is given";
+    if (target.lacks_instructions()) return "the -march CPU lacks instructions that its features allow";
+    return {};
+}
+
+void note_uncached(const CompilerOptions& options, Diagnostics& diagnostics, std::string_view reason) {
+    if (!resolved_text(options, "f.incremental-cache").empty())
+        diagnostics.command_note("-fincremental-cache has no effect: " + std::string(reason));
+}
+
 bool cacheable_functions(const TargetBackend& backend, const mir::ManagedModule& managed,
-                         const Subtarget& target, const CompilerOptions& options,
-                         const DebugInfo& debug) {
-    return target.object_format() == ObjectFormat::Elf && !debug.active() &&
-           !options.group_sections && options.print_machine_after.empty() &&
-           options.model_files.empty() && options.model_paths.empty() &&
-           managed.probe_functions.empty() && !target.lacks_instructions() &&
-           std::ranges::none_of(managed.functions, [&](const auto& body) {
-               return (body.interface_registers && body.interface_registers != backend.interface_registers()) ||
-                   std::ranges::any_of(body.values, [](const auto& value) { return value.patch_sink.has_value(); });
-           });
+                         const hir::Module& hir, const Subtarget& target,
+                         const CompilerOptions& options, Diagnostics& diagnostics) {
+    // The driver notes the reasons that hold for every group.
+    if (!uncached_job(options, target, options.group_sections != nullptr).empty()) return false;
+    std::string reason;
+    if (!managed.probe_functions.empty()) reason = "sample probes are inserted";
+    for (const auto& body : managed.functions) {
+        if (!reason.empty()) break;
+        const auto& name = hir.functions[body.source.value].source_name;
+        if (body.interface_registers && body.interface_registers != backend.interface_registers())
+            reason = "function '" + name + "' has its own interface registers";
+        else if (std::ranges::any_of(body.values, [](const auto& value) { return value.patch_sink.has_value(); }))
+            reason = "function '" + name + "' contains a patch site";
+    }
+    if (reason.empty()) return true;
+    note_uncached(options, diagnostics, reason);
+    return false;
 }
 
 std::optional<FunctionResult> FunctionCache::evaluate(

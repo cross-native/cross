@@ -95,10 +95,13 @@ with tempfile.TemporaryDirectory(dir=work) as tmp:
             expected = (2, 2) if arch == "x86_64" else (4, 0)
             assert native == [expected], native
 
-    # Debug tables still require the ordinary native and invocation-local MIR paths.
+    # Debug tables still require the ordinary native and invocation-local MIR
+    # paths, and the option says so once.
     clean, _, _ = build(1, False, extra=[*fit, "-g"], assembly=True)
     actual, native, mir = build(4, True, True, [*fit, "-g"], assembly=True)
-    assert actual == clean and not native and mir == 0, (native, mir)
+    note = b"cc: note: -fincremental-cache has no effect: -g is given\n"
+    assert actual[:3] == clean[:3] and actual[3] == note + clean[3], actual[3]
+    assert not native and mir == 0, (native, mir)
 
     if arch == "aarch64":
         # The callee writes the same registers in both builds. Only the
