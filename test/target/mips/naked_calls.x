@@ -167,6 +167,45 @@ global u32 enter_load(in u32 index "a0") -> "v0" {
     goto load_entry::entry;
 }
 
+// The same constant and the same machine instruction written in two
+// places, with every register of the contract in use between them: each
+// is formed where it is written.
+[[naked, clobber("t0", "t1", "t2", "t3")]]
+global u32 form_twice(in u32 value "a0") -> "v0" {
+    register u32 result "v0";
+    register label link "ra";
+    {
+        register u32 t0 "t0";
+        register u32 t1 "t1";
+        $::_lui(t0, 0x1234u32);
+        t1 = 0x56789abcu32;
+        result = t0 ^ t1;
+    }
+    {
+        register u32 t0 "t0";
+        register u32 t1 "t1";
+        register u32 t2 "t2";
+        register u32 t3 "t3";
+        t0 = value;
+        t1 = t0 + 1u32;
+        t2 = t1 + 1u32;
+        t3 = t2 + 1u32;
+        t0 = t0 ^ t1;
+        t2 = t2 ^ t3;
+        t0 = t0 ^ t2;
+        result = result + t0;
+    }
+    {
+        register u32 t2 "t2";
+        register u32 t3 "t3";
+        $::_lui(t2, 0x1234u32);
+        t3 = 0x56789abcu32;
+        t2 = t2 + t3;
+        result = result + t2;
+    }
+    goto link;
+}
+
 global volatile u32 seed = 37u32;
 
 global u32 test_entry() {
@@ -175,6 +214,7 @@ global u32 test_entry() {
     if (as_double(0xffffffffu32) != 4294967295.0f64) return 21u32;
     if (limit_interrupts(0x1234ff56u32) != 0x1234a556u32) return 22u32;
     if (load_entry(2u32) != 7u32 || enter_load(3u32) != 8u32) return 23u32;
+    if (form_twice(5u32) != 0xacf93584u32) return 24u32;
     const u32 kept = seed * 3u32;
     const f32 scale = (f32)seed;
     if (sign_class(-5i32) != 1u32) return 1u32;

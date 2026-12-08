@@ -8665,6 +8665,98 @@ private:
         }
     }
 
+    // In a naked function, a value that one instruction forms without
+    // reading a register (a constant, an address, or a pure machine
+    // instruction's result) is formed again before each instruction that
+    // reads it, where the source writes it: no register holds it between.
+    void form_naked_values_at_uses(machine::Function& function) {
+        const auto formed = [](const machine::Instruction& value) {
+            switch (decode_opcode(value.opcode)) {
+            case Opcode::Constant:
+            case Opcode::Fconstant:
+            case Opcode::GlobalAddress:
+            case Opcode::LabelAddress:
+            case Opcode::GlobalHigh:
+            case Opcode::Machine: break;
+            default: return false;
+            }
+            return value.kind == machine::InstructionKind::Target && value.uses.empty() &&
+                value.defs.size() == 1 && value.defs.front().kind == machine::RegisterKind::Virtual &&
+                value.clobbers.empty() && !value.may_load && !value.may_store &&
+                !value.has_side_effects && !value.patch;
+        };
+        struct Definition {
+            machine::Instruction instruction;
+            std::size_t block{};
+            std::size_t index{};
+            unsigned readers{};
+        };
+        std::unordered_map<std::uint32_t, Definition> definitions;
+        for (std::size_t block = 0; block < function.blocks.size(); ++block) {
+            const auto& code = function.blocks[block].instructions;
+            for (std::size_t index = 0; index < code.size(); ++index)
+                if (formed(code[index])) definitions.emplace(code[index].defs.front().id, Definition{code[index], block, index});
+        }
+        if (definitions.empty()) return;
+        // The formed values that `value` reads, each once; a PHI reads
+        // them at the end of its predecessors and keeps the definitions.
+        const auto reads = [&](const machine::Instruction& value) {
+            std::vector<std::uint32_t> ids;
+            if (phi_instruction(value)) return ids;
+            for (const auto use : value.uses)
+                if (use.kind == machine::RegisterKind::Virtual && definitions.contains(use.id) &&
+                    std::ranges::find(ids, use.id) == ids.end()) ids.push_back(use.id);
+            return ids;
+        };
+        for (const auto& block : function.blocks)
+            for (const auto& value : block.instructions)
+                for (const auto id : reads(value)) ++definitions.at(id).readers;
+        const auto rename = [](machine::Instruction& value, std::uint32_t from, std::uint32_t to) {
+            for (auto& reg : value.uses)
+                if (reg.kind == machine::RegisterKind::Virtual && reg.id == from) reg.id = to;
+            for (auto& reg : value.defs)
+                if (reg.kind == machine::RegisterKind::Virtual && reg.id == from) reg.id = to;
+            for (auto& operand : value.operands)
+                if (auto* reg = std::get_if<machine::RegisterOperand>(&operand);
+                    reg && reg->value.kind == machine::RegisterKind::Virtual && reg->value.id == from) reg->value.id = to;
+        };
+        for (std::size_t block = 0; block < function.blocks.size(); ++block) {
+            auto& code = function.blocks[block].instructions;
+            std::vector<machine::Instruction> result;
+            result.reserve(code.size());
+            for (std::size_t index = 0; index < code.size(); ++index) {
+                for (const auto id : reads(code[index])) {
+                    const auto& definition = definitions.at(id);
+                    // A lone reader right after the definition reads it there.
+                    if (definition.readers == 1 && definition.block == block && definition.index + 1 == index) continue;
+                    auto clone = definition.instruction;
+                    const auto mode = clone.defs.front().mode;
+                    const auto fresh = function.virtual_register_classes[id] == machine::VirtualRegisterClass::Floating
+                        ? create_floating_temporary(function, clone.location, "naked.formed", mode)
+                        : create_integer_temporary(function, mode, clone.location, "naked.formed");
+                    function.rematerialized_immediates[fresh.id] = function.rematerialized_immediates[id];
+                    clone.location = code[index].location;
+                    rename(clone, id, fresh.id);
+                    rename(code[index], id, fresh.id);
+                    result.push_back(std::move(clone));
+                }
+                result.push_back(std::move(code[index]));
+            }
+            code = std::move(result);
+        }
+        // Definitions that each of their readers forms again.
+        std::unordered_set<std::uint32_t> read;
+        for (const auto& block : function.blocks)
+            for (const auto& value : block.instructions)
+                for (const auto use : value.uses)
+                    if (use.kind == machine::RegisterKind::Virtual) read.insert(use.id);
+        for (auto& block : function.blocks)
+            std::erase_if(block.instructions, [&](const machine::Instruction& value) {
+                return formed(value) && definitions.contains(value.defs.front().id) &&
+                    !read.contains(value.defs.front().id);
+            });
+    }
+
     // Gives each instruction of a naked function the scratches that its
     // expansion stages through as early definitions, which allocation
     // colors with registers that no operand or value live across it holds.
@@ -11680,7 +11772,10 @@ private:
     bool allocate_registers(machine::Function& function, bool separate_call_views = false) {
         const auto& entity = hir_.function(function.source);
         function.virtual_register_homes.clear();
-        if (naked_) add_expansion_scratches(function);
+        if (naked_) {
+            form_naked_values_at_uses(function);
+            add_expansion_scratches(function);
+        }
         if (!options_.register_allocation && !naked_) {
             const auto* abi = managed_abi_model(hir_, entity, subtarget_, options_);
             bool changed = false;
