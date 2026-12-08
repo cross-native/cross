@@ -4400,8 +4400,7 @@ private:
                 integer_type(hir_, *right)) {
                 return left;
             }
-            if (expression.text == "-" && left_pointer && right_pointer &&
-                representation_compatible(hir_, *left, *right)) {
+            if (expression.text == "-" && left_pointer && right_pointer) {
                 return hir_.builtin(BuiltinType::Iptr);
             }
             if (expression.text == "==" || expression.text == "!=" ||

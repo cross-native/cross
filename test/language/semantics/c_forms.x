@@ -92,12 +92,28 @@ global iptr qualified_difference(const u8 *end, u8 *begin) {
     return end - begin;
 }
 
+// Inside a larger expression, the difference stays an iptr.
+global iptr qualified_difference_plus(const u8 *end, u8 *begin, in iptr extra) {
+    return end - begin + extra;
+}
+
+global i32 qualified_difference_cast(u8 *end, const u8 *begin) {
+    return (i32)(1 + (end - begin)) * 2;
+}
+
 static iptr local_difference() {
     u8 buffer[8];
     const u8 *end = &buffer[6];
     return end - buffer;
 }
 $::static_assert(local_difference() == 6, "difference across qualification");
+
+static i32 local_difference_sum() {
+    u8 buffer[8];
+    const u8 *end = &buffer[6];
+    return (i32)(end - buffer + 1) + (i32)(2 * (buffer - end));
+}
+$::static_assert(local_difference_sum() == -5, "difference inside larger expressions");
 
 global f64 leading_dot(in f64 scale) {
     return .5 * scale + .25e1 + (f64).125f32;

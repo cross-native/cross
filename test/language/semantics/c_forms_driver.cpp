@@ -48,6 +48,9 @@ CROSS_ABI std::int32_t qualified_variadic(const Sample *s, const std::uint8_t *b
 CROSS_ABI std::int32_t check(const char *s, std::int64_t *v);
 CROSS_ABI std::int32_t discard_height(std::int32_t size);
 CROSS_ABI std::intptr_t qualified_difference(const std::uint8_t *end, std::uint8_t *begin);
+CROSS_ABI std::intptr_t qualified_difference_plus(const std::uint8_t *end, std::uint8_t *begin,
+                                                  std::intptr_t extra);
+CROSS_ABI std::int32_t qualified_difference_cast(std::uint8_t *end, const std::uint8_t *begin);
 CROSS_ABI double leading_dot(double scale);
 CROSS_ABI std::int32_t voided(std::int32_t x);
 }
@@ -133,6 +136,8 @@ int main() {
     std::uint8_t buffer[16] = {};
     expect(qualified_difference(&buffer[11], &buffer[2]) == 9, "pointer difference across qualification");
     expect(qualified_difference(&buffer[1], &buffer[5]) == -4, "negative pointer difference");
+    expect(qualified_difference_plus(&buffer[11], &buffer[2], 5) == 14, "pointer difference plus an integer");
+    expect(qualified_difference_cast(&buffer[1], &buffer[5]) == -6, "cast pointer difference");
     for (const double scale : {0.0, 3.0, -1.5})
         expect(leading_dot(scale) == .5 * scale + .25e1 + static_cast<double>(.125f), "leading-dot literals");
     for (const int x : {0, 5, -1})
