@@ -3332,8 +3332,9 @@ Such a function requires a stable standard or complete manual ABI.
 
 ### Variadic calls and implementation
 
-An ellipsis follows at least one named parameter. Variadic actuals are
-values, so they have unqualified types, and undergo array/function decay;
+An ellipsis follows the named parameters, of which a variadic function may
+have none, as in `f(...)`. Variadic actuals are values, so they have
+unqualified types, and undergo array/function decay;
 `bool`, 8/16-bit integers, and eligible enumerations promote to `i32`; `f32`
 promotes to `f64`. The selected ABI model defines all remaining
 classification, placement, register/overflow areas, hidden state, supported
