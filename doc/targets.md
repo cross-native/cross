@@ -446,9 +446,11 @@ overwritten. A function with register or stack locations can tail-call
 only another such function or function pointer, and neither may have `out`
 or `inout` parameters.
 
-`[[naked]]` functions can inline `[[raw_inline]]` functions whose locals,
-control flow, pointer accesses, and integer, `f32`, and `f64` operations fit
-in the naked function's bound registers and declared clobbers. Scalar casts
+A `[[naked]]` function names a register for each parameter and its result
+and cannot end in a `[[musttail]]` return. Naked functions can inline
+`[[raw_inline]]` functions whose locals, control flow, pointer accesses, and
+integer, `f32`, and `f64` operations fit in the naked function's bound
+registers and declared clobbers. Scalar casts
 between these integer and floating types use the same register budget. Both can read,
 write, and take the address of a static-duration object: one at a fixed
 address through its sign-extended 32-bit absolute address, any other relative
@@ -1104,9 +1106,10 @@ On CPUs with paired FPRs, a bound double occupies both words. The
 compiler keeps a live local across call setup, clobbers and result
 capture, and saves registers the function owes its caller.
 
-A `[[naked]]` function names a register for each parameter and its result,
-binds every local object to a register, and leaves through `$::_jr`,
-`$::_eret`, or `$::_rfe`:
+A `[[naked]]` function binds every local object to a register and leaves
+through `$::_jr`, `$::_eret`, `$::_rfe`, or a `[[musttail]]` return. Its
+parameters and result travel in the registers they name or where its ABI
+places them, and it can be variadic:
 
 ```text
 [[naked, clobber("k0", "k1")]]
@@ -1120,7 +1123,7 @@ global void timer_vector() {
 ```
 
 Any general or floating register can hold a bound object, including `k0`,
-`k1`, `sp`, and `ra`, and `gp` unless a `data_base` entry uses it.
+`k1`, `sp`, `ra`, and `gp`.
 Temporaries, and the scratch registers that an operation's expansion needs
 (such as the address of a global that it stores to, the bits of a floating
 literal, or a sign mask), use the registers of the `clobber` list other than
@@ -1138,8 +1141,17 @@ interface, and bound registers (such as `hi` and `lo` for a multiply, which
 functions are inlined into it. Other functions call a naked function with
 the initial values of `in` and `inout` parameters in their named registers.
 After the call the caller takes the result and the final values of `out`
-and `inout` parameters from their named registers. A call keeps every
-register outside the function's clobbers and interface.
+and `inout` parameters from their named registers. The ABI places the other
+endpoints, an `out` or `inout` parameter as its channel's address. A call
+keeps every register outside the function's clobbers and interface, and
+aligns the stack only as the function's ABI requires.
+
+`[[musttail]] return f(a);` in a naked function is `j f`: each argument must
+already be in the register where `f` receives it, and `f` must return in the
+naked function's result register. A naked function whose endpoints are all
+registers reserves no `o32` home area, so it cannot jump to an `o32`
+function; under `-mabicalls` the jump would need the GOT. Both are
+diagnosed.
 
 A variadic definition reads its unnamed arguments through the states of its
 ABI. Under `o32` and `n64`, `va_list` is the same state as `arg_area`, the
@@ -1212,9 +1224,11 @@ window: GCC places its small objects in `.sdata` and `.sbss`, and by default
 it reaches an external object of at most 8 bytes through `$gp`, so a Cross
 object that such code uses must lie in small data.
 
-While an entry is selected, Cross code reads `$gp` and never writes it: the
-register is not allocated, calls do not save it, and no register location of
-a naked function may name it. The program sets `$gp` to the address the
+While an entry is selected, managed Cross code reads `$gp` and never writes
+it: the register is not allocated, calls do not save it, and no register
+location of a naked function may name it. A naked function may bind `$gp`,
+for example to set it at startup, and then reaches small data at full
+addresses. The program sets `$gp` to the address the
 linker gives `_gp` before such code runs, and its linker script keeps
 `.sdata` and `.sbss` within 32 KiB on either side of `_gp`:
 
@@ -1426,9 +1440,10 @@ and `cc -c` assembles it with `as`. Code generation covers:
 - thread-local objects in ELF executables, through `tpidr_el0`: local exec
   for internal definitions and initial exec for others, which `ld` relaxes
   to local exec;
-- `[[naked]]` functions with direct register endpoints, managed manual
-  interfaces, and the machine instruction built-ins (`$::_name`) of the
-  instruction table;
+- `[[naked]]` functions with direct register endpoints, which can end in a
+  `[[musttail]]` `b` to a callee whose parameters have register locations
+  already holding the arguments, managed manual interfaces, and the machine
+  instruction built-ins (`$::_name`) of the instruction table;
 - `$::patch` values, each in one naturally aligned writable cell.
 
 Manual locations overlay the complete ABI placement on definitions, direct

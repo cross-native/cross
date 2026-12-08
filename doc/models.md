@@ -2269,9 +2269,10 @@ registers it can address data from (on MIPS `gp`); a target without
 base-relative data addressing, such as x86-64 or AArch64, rejects every
 entry, and two selected entries cannot name the same section. No ABI that the compilation
 uses may carry arguments or results in the base register, and no manual
-location or register binding may name it. A profile's `data_bases` sets
-`-mdata-bases` (`[]` selects none); a profile cannot also set
-`m.data-bases`. The program sets
+location may name it. Only a naked function may bind it to a register object;
+that function reaches every object at its full address. A profile's
+`data_bases` sets `-mdata-bases` (`[]` selects none); a profile cannot also
+set `m.data-bases`. The program sets
 the base register before such code runs, and the linker keeps the sections
 within the base's reach; on MIPS, `$gp` holds the address the linker gives
 `_gp` and reaches 32 KiB on either side of it.

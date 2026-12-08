@@ -3591,7 +3591,7 @@ are diagnosed and runtime violations are undefined. Direct goto retains
 managed VLA cleanup.
 
 Cross-function goto requires `naked` at both ends, a `global label`, and
-compatible complete manual ABI/stack/machine-state contracts. For a known
+compatible interface, stack, and machine-state contracts. For a known
 target the parameters, result, endpoints, ABI and cleanup must match, and
 the target's declared clobbers must be permitted by the source. The transfer
 enters a global label with its required stack state. All computed goto lowering is inline; unavailable code-address or
@@ -3624,7 +3624,9 @@ separately compiled, unresolved, or indirect caller.
 `always_inline` remains mandatory. A clone made by the compiler is private and
 has its own dynamic interface; the original function keeps the interface its
 other callers use. Disabling an optimization may make a local call use the
-selected registered ABI, but never changes a stable external contract.
+selected registered ABI, but never changes a stable external contract. A
+dynamic interface never invalidates a `[[musttail]]` return that the
+registered ABIs of its caller and callee allow.
 
 ### ABI models and selection
 
@@ -4043,14 +4045,56 @@ static void context_restore(in uptr frame "rsp") {
 }
 ```
 
-An attributed naked function must have a complete manual ABI. It may use
-constants, hard-bound register objects, labels, structured `if`/loop control
+A naked function's parameter or result with a register location travels in
+that register as raw bits. One without a location, or with `"auto"`, travels
+where the function's registered ABI places it, in the ABI's representation
+such as the extension of a narrow integer: an `out` or `inout` parameter then
+travels as its channel's address. The unnamed arguments of a variadic naked
+function also travel where the ABI places them. Callers follow this interface
+and the ABI's stack contract, and a call keeps every register outside the
+interface and the `clobber` contract. In the body, a parameter that one
+register holds in a mode of its type's width names that register like a
+hard-bound register object. Any other parameter, such as a record, a channel
+address, a value on the stack or in several registers, or a value that its
+register holds only in a wider mode, has no name in the body.
+
+A naked function may use constants, hard-bound register objects, labels, structured `if`/loop control
 over values that can be legalized without a spill, and machine built-ins.
 `break` and `continue` retain their ordinary nearest-loop meaning; the compiler
 checks every resulting join and back edge. It may not use ordinary automatic or
 `stack` objects, dynamic stack allocation, variable length arrays, an ordinary
 `return`, or an ordinary call that survives raw-compatible inlining. Every
-reachable exit must be an explicit target control-transfer built-in.
+reachable exit must be an explicit target control-transfer built-in or a
+`[[musttail]]` return.
+
+In a naked function, `[[musttail]] return callee(arguments);` jumps to
+`callee`'s entry and moves no value. `callee` is named directly, its
+parameters are all `in`, and the call passes no unnamed arguments. Each
+argument names a hard-bound register object, or a parameter without a name in
+the body, that already holds the corresponding parameter in the register where
+`callee` receives it, with a type of the same size, class, and signedness; a
+parameter without a name passes to an automatic parameter only when both
+functions have the same ABI. A result is returned in the naked function's
+result register with an agreeing type; where that register holds the type
+only in a wider mode, the naked function's result has a register location, or
+`callee`'s result is automatic under the same ABI. `callee` receives the stack
+that the naked function's callers provide: a `callee` that needs more incoming
+stack space or a stronger entry alignment, or that the jump reaches only
+through a table such as a GOT, is a required diagnostic. The argument
+registers keep their values up to the jump.
+
+A naked function and each of its declarations describe one interface. A
+declaration places each endpoint in the register in which the definition
+receives or returns it, an automatic endpoint taking the declaration's ABI
+placement. For an endpoint whose register holds its type only in a wider mode,
+or that is a record, a parameter with a register location in a declaration has
+one in the definition, and a result with a register location in the
+definition has one in each declaration. A `naked` declaration repeats the
+definition's `clobber` list and requires a naked definition. A call through a
+declaration without `naked` may change the definition's interface registers,
+the declaration's clobbers, and, unless the declaration is a complete manual
+interface, the registers that its ABI lets calls change; a naked definition
+that may change another register is a required diagnostic.
 
 Because `[[naked]]` functions have no Cross epilogue, parameter copy-out occurs
 only through their declared physical output locations. The programmer is
@@ -4730,7 +4774,7 @@ The following function and statement attributes are normative:
 | `returns_twice` | One invocation can resume its caller more than once. |
 | `abi("name")` | Selects or asserts a registered ABI. |
 | `clobber("resource", ...)` | Declares additional machine-state effects. |
-| `naked` | Suppresses the managed frame and requires a complete manual ABI. |
+| `naked` | Suppresses the managed frame; endpoints without locations take the registered ABI's placement. |
 | `raw_inline` | Permits mandatory inline-and-verify use from naked code. |
 | `eval_only` | Requires every direct call to evaluate and gives the function no runtime symbol/address. |
 | `runtime_only` | Prevents translation-time entry into the function. |

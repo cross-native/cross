@@ -457,6 +457,8 @@ Other rules:
   runtime the transfer releases the caller's frame and reuses its incoming
   argument area. Argument placement, results, and register preservation must
   satisfy the physical ABI of both functions, including any explicit locations.
+  In a `[[naked]]` function the transfer is a jump that passes each argument
+  in the register that already holds it.
   An `out` or `inout` caller parameter passed directly as an output argument
   can be delivered by the tail callee through a compatible channel. During
   compile-time evaluation the transfer replaces the caller's frame, so tail-call
@@ -1107,7 +1109,9 @@ global u64 load_constant() {
 ```
 
 `cc --print-instructions` lists a target's instructions. `[[naked]]`
-functions have no prologue or epilogue and must use instructions to return;
+functions have no prologue or epilogue and leave through an instruction or a
+`[[musttail]]` jump; on MIPS, their endpoints without a location are where
+the ABI places them;
 `[[raw_inline]]` functions can be inlined into them. `$::patch(value, site)`
 creates a value that a loader can rewrite after linking.
 
