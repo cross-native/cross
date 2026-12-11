@@ -2111,6 +2111,12 @@ not part of its contents. It appends the bytes, unchanged, to the output
 command declares (see “`cc`: Cross compiler driver”); writing to an
 undeclared name is an error.
 
+An evaluation item reports diagnostics with `$::meta::error`,
+`$::meta::warning`, and `$::meta::note`, at spans such as
+`$::meta::span(path, line, column)` for a row of a file it reads. An error
+fails the item, so later items do not run and the command writes none of
+its declared outputs; warnings and notes do not.
+
 An effectful built-in may be called only in the expression of an evaluation
 item and in the body of an eval-only function, including an implicitly
 eval-only translation-only helper; an ordinary function whose body calls one
@@ -2437,10 +2443,11 @@ table is required; `concat` and `parse` are the minimum constructors, and
 | `$::meta::children(one)` | `$::meta::tokens` containing a balanced group's contents without its delimiters. Nongroups are errors; children retain identities, spans, contexts, and structured splices. |
 | `$::meta::delimiter(one)` | A translation-time string: `"()"`, `"[]"`, `"{}"`, or `"[[]]"`. Nongroups are errors. |
 | `$::meta::span(one)` | An opaque `$::meta::span`, including a group's delimiters or a structured splice's retained node span. |
+| `$::meta::span(path, line, column)` | A `$::meta::span` at a position of any file, such as a row of data read with `$::embed`. `path` is a translation-time string or `$::meta::bytes`, reported as given; `line` counts from 1, and `column` counts from 1 or is 0 for none. |
 | `$::meta::token(kind, text[, span])` | One lexical leaf, validated against `kind`. `text` is a translation-time string or immutable bytes value. Group delimiters and structured splices cannot be forged. |
 | `$::meta::group(delimiters, contents[, span])` | One balanced group around `$::meta::tokens` contents, using one of the four delimiter strings above. Contents retain their provenance and grouping. |
 | `$::meta::parse(text)` | Tokens lexed from a translation-time string or a complete immutable bytes value read as UTF-8 source. |
-| `$::meta::error(span, message)`, `warning(span, message)`, `note(span, message)` | Translation diagnostics returning `void`; `span` is a `$::meta::span` and `message` a translation-time string or `$::meta::bytes`. An error stops the expansion, while warnings and notes do not. |
+| `$::meta::error(span, message)`, `warning(span, message)`, `note(span, message)` | Translation diagnostics returning `void`; `span` is a `$::meta::span` and `message` a translation-time string or `$::meta::bytes`. An error stops the expansion, while warnings and notes do not. Outside expansions and checkers they report only while an evaluation item is evaluated (“Evaluation items and output”). |
 
 `kind` is one of `"identifier"`, `"builtin"`, `"integer"`, `"floating"`,
 `"character"`, `"string"`, `"punctuation"`, `"group"`, and `"splice"`; an
