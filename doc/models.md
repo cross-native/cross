@@ -19,6 +19,7 @@ A model file contains entries of these kinds:
 - `profile`: a named set of target, ABI, mangling, preset, and option
   defaults;
 - `debug`: the contents of debugging information;
+- `unwind`: the format of unwind tables;
 - `instruction`: a form of a machine instruction;
 - `cpu`: a processor's instruction set, instruction costs, caches, and local memory;
 - `data_base`: data reached through a base register;
@@ -150,9 +151,9 @@ kind "name" {
 }
 ```
 
-The kinds are `abi`, `mangling`, `optimization`, `profile`, `debug`,
+The kinds are `abi`, `mangling`, `optimization`, `profile`, `debug`, `unwind`,
 `instruction`, `cpu`, `data_base`, `init_table`, and `address_space`. Only `abi` entries (`bank`, `rule`, `variadic_state`, and
-`variadic_shadow`) and `cpu` entries (`instruction`, `cache`, and `memory`) contain blocks, and a
+`variadic_shadow`), `cpu` entries (`instruction`, `cache`, and `memory`), and `unwind` entries (`field`) contain blocks, and a
 block has no `;` after its closing brace. Every
 property and every mangling rule ends in `;`. `#` and `//` start comments
 that end at the end of the line.
@@ -195,7 +196,8 @@ default 16 bytes.
 Profiles may set `f.unwind-model = "platform"` and `f.unwind-tables = true`
 for platforms whose unwinder must walk Cross frames; the defaults are
 `"none"` and `false`. Presets cannot set these two options but may set
-`f.elide-noreturn-saves`. Models cannot describe unwind record formats.
+`f.elide-noreturn-saves`. A profile's `unwind` property selects the format
+of the tables ([Unwind entries](#unwind-entries)).
 
 ### Inheritance
 
@@ -1321,6 +1323,7 @@ profile "x86_64-kernel" {
 | `optimization` | text | none | no |
 | `f.*`, `m.*` | option value | | no |
 | `debug` | text | `dwarf` | no |
+| `unwind` | text | `cfi`, or `seh` on COFF | no |
 | `data_bases` | list | `[]` | no |
 | `constructors` | text | none | no |
 | `destructors` | text | none | no |
@@ -1350,7 +1353,8 @@ With `-mprofile=NAME`, the profile's `target` applies only when the command
 line has no `-target`. A profile chosen by `default_for` never changes the
 target. The target is fixed before the profile's `m.*` options are checked.
 
-`debug` names the entry `-g` selects, and `data_bases` the `data_base`
+`debug` names the entry `-g` selects, `unwind` the entry of unwind tables,
+and `data_bases` the `data_base`
 entries in use ([Data-base entries](#data-base-entries)). `constructors`
 and `destructors` name the `init_table` entries that `[[constructor]]` and
 `[[destructor]]` use ([Initializer-table entries](#initializer-table-entries));
@@ -1399,6 +1403,105 @@ debug "dwarf" {
 shipped `dwarf` when the profile names none; `-g0` emits nothing. The shipped
 `dwarf-lines` entry enables only `lines` and `frames`. A `debug` entry contains
 no block.
+
+## Unwind entries
+
+An `unwind` entry describes the unwind tables that `-funwind-tables` and
+`-fasynchronous-unwind-tables` emit. `format` names `cfi` or `seh`, emitters
+the compiler implements, or `records`, a table whose rows the entry lays out.
+A profile's `unwind` property or `-funwind-format=NAME` selects the entry. The
+shipped entries are `cfi`, DWARF call-frame information and the default on
+ELF and Mach-O, and `seh`, Win64 unwind data and the default on COFF. The
+frames of `debug` entries do not depend on this choice. This table serves a
+stack walker on MIPS:
+
+```text
+unwind "crash-frames" {
+    format = "records";
+    section = "crash_frames";
+    granularity = "function";
+    registers = ["s0", "s1", "s2", "s3", "s4", "s5", "s6", "s7", "fp", "ra"];
+    save_order = "descending";
+    save_stride = 4;
+    field "start" { value = "start"; width = 4; }
+    field "length" { value = "length"; width = 4; }
+    field "frame" { value = "cfa_offset"; width = 2; }
+    field "ra" { value = "ra_offset"; width = 2; signed = true; absent = 0; }
+    field "mask" { value = "saved_mask"; width = 2; }
+    field "base" { value = "save_base"; width = 2; signed = true; absent = 0; }
+}
+```
+
+| Property | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `format` | text | none | Required: `cfi`, `seh`, or `records`. The other properties and the `field` blocks apply to `records`. |
+| `section` | text | none | Required with `records`: the section of the rows, in the object format's spelling, as for `init_table` entries. |
+| `granularity` | text | `function` | `function`: one row per function part. `range`: one row per range. |
+| `cfa_registers` | list | the stack pointer | The registers a canonical frame address may be based on. |
+| `frame_registers` | list | `[]` | The registers a function may use as its frame register. |
+| `registers` | list | `[]` | The preserved registers whose homes the rows record, in `saved_mask` bit order. |
+| `all_saves` | bool | `true` | A described function saves only the listed preserved registers. |
+| `save_order` | text | none | `ascending` or `descending`: the listed saves of a function are contiguous in list order at ascending or descending addresses. |
+| `save_stride` | integer | none | Required with `save_order`: the bytes between consecutive listed saves. |
+
+A function's *state* at an instruction is the frame description that `cfi`
+gives there: the canonical frame address (CFA) as a register plus an offset,
+the frame register and its distance from the CFA, and the CFA-relative home
+of each preserved register whose incoming value is not in that register,
+including the return address while it is saved. A *range* is a maximal run
+of a function part's instructions with one state.
+
+With `records`, the rows of a described function part follow it in `section`,
+in address order: one row with `granularity = "function"`, describing the
+state at the part's calls, or after its prologue when it makes none, and one
+row per range with `"range"`. Under `-funwind-tables` a range without a call
+may share the row of an adjacent range. A row is its fields in block order,
+in the target's byte order, without padding. The section is allocated,
+read-only, and aligned to the largest field width. Naked functions have no
+rows. Each `field` block writes one value:
+
+| Property | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `value` | text | none | Required: one of the facts below. |
+| `width` | integer | none | Required: 1, 2, 4, or 8 bytes. |
+| `signed` | bool | `false` | Write a two's-complement value. |
+| `scale` | integer | 1 | Write the fact divided by this; the fact must be a multiple of it. |
+| `absent` | integer | none | The value written when the fact does not exist; may start with `-`. Without it, an absent fact is an error. |
+| `address` | text | `absolute` | For `start` and `end`: `absolute`, or `pc_relative`, the address minus the field's own address. |
+
+- `start` and `end` are the address of the row's first instruction and the
+  address after its last, and `length` is their difference.
+- `cfa_register` is the index in `cfa_registers` of the register the CFA is
+  based on, and `cfa_offset` the CFA minus that register's value.
+- `frame_register` is the index in `frame_registers` of the frame register,
+  and `frame_offset` the CFA minus its value; both are absent without one.
+- `ra_offset` is the CFA-relative home of the return address, absent while
+  the return address is in its register.
+- `saved_mask` has bit `i` set when `registers[i]` is saved, and `save_base`
+  is the home of the first saved register in list order, absent when none
+  is saved.
+- `save:REG` is the CFA-relative home of `REG`, absent while it is not saved.
+
+A described function stays within what its entry can express, or its
+compilation reports an error at the function:
+
+- With `granularity = "function"`, every call in a function part has the
+  same state, so such parts are not shrink-wrapped across calls, and
+  `-fasynchronous-unwind-tables` is an error.
+- The CFA is based on a register in `cfa_registers`, and a frame register is
+  one in `frame_registers`. A frame whose CFA would have to be loaded from
+  memory, such as a dynamically realigned frame without a listed frame
+  register, is an error.
+- With `all_saves`, a described function saves only listed preserved
+  registers. With `save_order`, its frame places the listed saves
+  `save_stride` bytes apart in that order.
+- Every value fits its field after `scale`.
+
+On ELF, a function's rows are in a section linked to the function's section
+(SHF_LINK_ORDER); on COFF, in an associative COMDAT section; on Mach-O, in a
+section with the live-support attribute. A linker that removes a function
+removes its rows. Rows follow link order. An `unwind` entry contains only
+`field` blocks.
 
 ## Instruction entries
 

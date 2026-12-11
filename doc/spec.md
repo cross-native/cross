@@ -4831,8 +4831,10 @@ declarations for inspection and discard; surviving declarations receive the
 ordinary checks.
 
 Managed stack allocation, alignment, saves, and restores are compiler-generated
-instructions. CFI/SEH describe those instructions; they neither allocate the
-frame nor supply an unwind runtime. Unwind tables are emitted only with
+instructions. Unwind tables (CFI, SEH, or the records of an `unwind` model
+entry, see [models.md](models.md#unwind-entries)) describe those
+instructions; they neither allocate the frame nor supply an unwind
+runtime. Unwind tables are emitted only with
 `-funwind-tables` or `-fasynchronous-unwind-tables`. Under the default
 `-funwind-model=none`, `-felide-noreturn-saves` lets a function from which no
 execution returns skip saving incoming callee-saved values; local storage, call
