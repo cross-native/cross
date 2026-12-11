@@ -326,8 +326,7 @@ constant propagation, value numbering, dead-code removal, block layout, and
 jump tables apply. `-Og` leaves out what moves code away from its lines or
 removes what a debugger reads: it inlines only `[[always_inline]]`
 functions, and does not move loop invariants, remove dead stores, turn calls
-into jumps, or fill delay slots. `-O1` adds those, except delay-slot filling,
-which starts at `-O2` with instruction scheduling.
+into jumps, or fill delay slots. `-O1` adds those.
 
 `--print-options` lists every option with its value, its origin (default,
 preset, profile, or command line), and whether it is `implemented` or only
