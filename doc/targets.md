@@ -311,10 +311,14 @@ finalizer, TLS and import tables. The format adds 64-bit base relocations
 unless `--disable-dynamicbase` is given. See [Linking](invoke.md#linking)
 for the Windows options, layout and format parameters.
 
-A Cross object defining static TLS supplies its own TLS directory and
-index. Link it with your own entry point. Combining those definitions
-with the MinGW-w64 CRT's TLS support object gives duplicate definitions
-of `_tls_used`, `_tls_index`, `_tls_start` and `_tls_end`.
+On Windows, `[[thread_local]]` uses static TLS. Code reads `_tls_index`
+and addresses each object by its offset in the thread's copy of `.tls`.
+Each object file defining thread-local data supplies weak defaults for
+the directory (`_tls_used`), index and template bounds (`_tls_start`
+and `_tls_end`). With your own entry point, Cross `ld` keeps one copy of
+each default. An ordinary definition of any of these names takes precedence
+in either link order. You can link the same objects with the MinGW-w64
+startup or another runtime that supplies its own directory and callbacks.
 
 The linker has no auto-import or runtime pseudo-relocations, exports, DLL
 output, delay imports, PE checksum, debug directories, long PE section

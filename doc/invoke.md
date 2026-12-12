@@ -1304,6 +1304,17 @@ ld -m i386pep --gc-sections -o app.exe crt2.o crtbegin.o main.o \
     libmsvcrt.a libkernel32.a --end-group crtend.o
 ```
 
+For static TLS, ordinary definitions of `_tls_used`, `_tls_index`,
+`_tls_start` and `_tls_end` override the compiler's weak defaults.
+Cross `ld` also accepts the defaults alone. When using GNU MinGW `ld`
+without a runtime that defines `_tls_used`, add
+`-u __cross_tls_used --defsym _tls_used=__cross_tls_used` to retain the
+default directory and give the PE header writer an ordinary definition.
+Omit those options when linking with the MinGW-w64 startup.
+If your own startup leaves its directory unreferenced, use
+`-u _tls_used` with GNU `ld --gc-sections` to keep it. For a standalone
+link with LLVM `lld-link`, use `/include:_tls_used` to keep the directory.
+
 The following options define script macros like `-D`, in command-line order.
 Use a space or `=` before a value. Numbers are decimal or hexadecimal with
 a `0x` prefix. The defaults in the last column belong to the embedded
@@ -1348,8 +1359,10 @@ empty sections from the file.
   and `__pe_imports_end` bound the directory including the terminator.
   `__pe_iat` and `__pe_iat_end` bound the import address table.
 - `.CRT` keeps sorted initialization, termination and TLS callback arrays.
-  `.tls` keeps the TLS template with `.tls$AAA` first. The TLS directory
-  comes from the 40-byte `_tls_used` object when defined.
+  `.tls` starts with the input defining `_tls_start`, followed by remaining
+  `.tls$AAA`, `.tls` and `.tls$` inputs, then the other `.tls$*` inputs in
+  name order with `.tls$ZZZ` last. The PE TLS directory entry names the
+  40-byte `_tls_used` object when defined.
 - The format appends `.reloc` for absolute 64-bit address fixups, grouped
   by 4 KiB page, with a zero padding entry for an odd count.
 
