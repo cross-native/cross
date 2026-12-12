@@ -7,6 +7,7 @@
 #include <cctype>
 #include <charconv>
 #include <map>
+#include <set>
 #include <utility>
 
 namespace cross::linker::script {
@@ -1064,13 +1065,13 @@ private:
             if (consume(";")) continue;
             skip();
             const auto start = pos_;
-            if (input_keyword("assert")) {
+            if (section.kind == OutputSection::Kind::NoLoad && input_keyword("assert")) {
                 auto check = assertion(start);
                 if (!check) return false;
                 items.emplace_back(std::move(*check));
                 continue;
             }
-            constexpr std::array statements{"records", "sections", "contents", "text", "decimal", "hex",
+            constexpr std::array statements{"assert", "records", "sections", "contents", "text", "decimal", "hex",
                                             "mark", "fill", "pad", "suffix", "u16le", "u16be",
                                             "u32le", "u32be", "u64le", "u64be"};
             if (std::ranges::any_of(statements, [&](auto name) { return input_keyword(name); })) {
@@ -1756,8 +1757,9 @@ private:
         return true;
     }
 
-    bool format_definition(std::size_t start) {
+    bool format_definition(std::size_t start, bool replace = false) {
         auto& format = script_.formats.emplace_back();
+        format.replaces = replace;
         format.location = location(start);
         format.name = image_identifier();
         const auto replaces = [&] {
@@ -1833,6 +1835,11 @@ private:
             }
             if (image.empty() && declaration("link")) {
                 if (!link_scope(start)) return false;
+                continue;
+            }
+            if (image.empty() && consume("[[")) {
+                if (!expect("replaces") || !expect("]]") || !expect("format") ||
+                    !format_definition(start, true)) return false;
                 continue;
             }
             if (image.empty() && declaration("format")) {
@@ -2314,6 +2321,7 @@ bool resolve_formats(Script& script, std::string_view shipped, SourceManager& ma
         if (!formats.emplace(format.name, &format).second)
             diagnostics.error(format.location, "duplicate shipped format '" + format.name + "'");
     }
+    std::set<std::string_view> declared;
     for (std::size_t i = 0; i < local; ++i) {
         const auto& format = script.formats[i];
         const auto& name = format.name;
@@ -2322,7 +2330,7 @@ bool resolve_formats(Script& script, std::string_view shipped, SourceManager& ma
             return false;
         }
         auto& previous = formats[name];
-        if (previous && previous < script.formats.data() + local) {
+        if (!declared.insert(name).second) {
             diagnostics.error(format.location, "duplicate format '" + name + "'");
             return false;
         }
@@ -2332,6 +2340,15 @@ bool resolve_formats(Script& script, std::string_view shipped, SourceManager& ma
             return false;
         }
         previous = &format;
+    }
+    for (const auto& format : script.formats) {
+        std::set<std::string_view> names;
+        for (const auto& table : format.tables) {
+            if (!names.insert(table.name).second) {
+                diagnostics.error(table.location, "duplicate format table '" + table.name + "'");
+                return false;
+            }
+        }
     }
     std::vector<Command> expanded;
     const FormatDefinition* applied = nullptr;

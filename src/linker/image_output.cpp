@@ -102,10 +102,10 @@ struct Link::OutputState {
     std::set<std::string> building;
     std::set<Placement*> previewed;
     OutputState* outer{};
-    Placement* section{};
+    Placement* container{};
     bool sizing{};
     std::size_t position{};
-    std::uint64_t base() const { return section ? section->output->address : 0; }
+    std::uint64_t base() const { return container ? container->output->address : 0; }
     std::map<std::string, std::uint64_t> labels;
     std::map<std::string, std::map<std::size_t, std::uint64_t>> indexed_labels;
     Bytes bytes;
@@ -242,12 +242,12 @@ struct Link::OutputState {
             return bad(expr, "unknown indexed output label '" + name + "'");
         }
         if (expr.kind == Expr::Kind::Dot) {
-            if (!section) return bad(expr, "'.' requires a section body");
+            if (!container) return bad(expr, "'.' requires a section body");
             return Value{base() + cursor.offset};
         }
         if (expr.kind != Expr::Kind::Symbol) return bad(expr, "expected an integer expression");
-        if (name == ".p") return Value{(section ? section->output->load_address : 0) + cursor.offset};
-        if (name == ".v" && section) return Value{base() + cursor.offset};
+        if (name == ".p") return Value{(container ? container->output->load_address : 0) + cursor.offset};
+        if (name == ".v" && container) return Value{base() + cursor.offset};
         if (name == "group.count" && cursor.group_count) return Value{cursor.group_count};
         if (const auto* row = cursor.row()) {
             if (name == "address") return Value{row->address};
@@ -289,7 +289,7 @@ struct Link::OutputState {
         }
         if (name == "abs32") return Value{32};
         if (name == "abs64") return Value{64};
-        if (section || link.image_values_.contains(name) || link.find(name)) {
+        if (container || link.image_values_.contains(name) || link.find(name)) {
             if (const auto value = link.image_symbol(expr)) return Value{value->value};
             return {};
         }
@@ -302,15 +302,51 @@ struct Link::OutputState {
                matches_any(table.from, source);
     }
 
+    // A generated section may need a prior link before file output starts.
+    // Build its prerequisites in script order and reuse the link at output.
+    bool prepare_scope(std::string_view name) {
+        if (!link.layout_scopes_) link.layout_scopes_ = std::make_shared<OutputState>(link);
+        auto& state = *link.layout_scopes_;
+        if (state.scopes.contains(std::string(name))) return true;
+        for (const auto& command : link.script_.commands) {
+            if (const auto* image = std::get_if<script::Image>(&command); image && image->end)
+                state.images.insert(image->name);
+            const auto* scope = std::get_if<script::LinkScope>(&command);
+            if (!scope || state.scopes.contains(scope->name)) continue;
+            for (const auto& root : scope->roots) {
+                if (state.tables.contains(root)) continue;
+                const auto* rows = lookup(root, scope->location);
+                if (!rows) return false;
+                state.tables.emplace(root, *rows);
+            }
+            if (!state.make_scope(*scope)) return false;
+            if (scope->name == name) break;
+        }
+        return true;
+    }
+
+    const auto& visible_scopes() const {
+        if (container && link.layout_scopes_) return link.layout_scopes_->scopes;
+        return outer ? outer->scopes : scopes;
+    }
+
     bool make_image_table(const script::SymbolTable& table) {
         Rows rows;
         const bool fixups = table.kind == script::SymbolTable::Kind::Fixups;
-        const auto collect = [&](Link& source, bool scope) {
-            bool later = false;
+        const auto collect = [&](const auto& self, Link& source, bool scope, bool later) -> bool {
             for (const auto& step : source.steps_) {
+                if (!scope && step.command) {
+                    if (const auto* child = std::get_if<script::LinkScope>(step.command);
+                        child && from(table, child->name, true)) {
+                        if (container && !prepare_scope(child->name)) return false;
+                        const auto& links = visible_scopes();
+                        const auto found = links.find(child->name);
+                        if (found != links.end() && !self(self, *found->second, true, later)) return false;
+                    }
+                }
                 auto* placement = step.placement;
                 if (!placement || !placement->output) continue;
-                if (placement == section) {
+                if (placement == container) {
                     if (sizing) break;
                     later = true;
                     continue;
@@ -323,9 +359,21 @@ struct Link::OutputState {
                     // Layout needs the field positions before all targets have
                     // addresses. Only the final relocation reports errors.
                     if (sizing && !scope && previewed.insert(placement).second) {
+                        if (std::ranges::none_of(output.sections, [](const auto* input) {
+                                return !input->relocations.empty();
+                            })) continue;
                         source.copy_contents(*placement);
                         source.relocate_contents(*placement, true);
-                        if (placement->statement->sort_key && !source.sort_entries(*placement)) return false;
+                        if (placement->statement->sort_key && !output.fixups.empty()) {
+                            auto* state = source.output_state_;
+                            auto* format = source.active_format_;
+                            source.output_state_ = nullptr;
+                            source.active_format_ = placement->format;
+                            const bool sorted = source.sort_entries(*placement);
+                            source.active_format_ = format;
+                            source.output_state_ = state;
+                            if (!sorted) return false;
+                        }
                     }
                     for (const auto& fixup : output.fixups) {
                         auto& row = rows.emplace_back();
@@ -336,7 +384,8 @@ struct Link::OutputState {
                     }
                 } else {
                     auto& row = rows.emplace_back();
-                    row.name = placement->statement ? output.format_name : output.name;
+                    row.name = output.format_name ? *output.format_name : output.image.empty()
+                        ? output.name : output.name.substr(output.image.size() + 1);
                     row.address = output.address;
                     row.size = output.size;
                     row.section = &output;
@@ -345,10 +394,7 @@ struct Link::OutputState {
             }
             return true;
         };
-        if (!collect(link, false)) return false;
-        for (const auto& [name, source] : scopes) {
-            if (from(table, name, true) && !collect(*source, true)) return false;
-        }
+        if (!collect(collect, link, false, false)) return false;
         if (fixups) std::stable_sort(rows.begin(), rows.end(), [](const Row& a, const Row& b) {
             return a.address < b.address;
         });
@@ -382,9 +428,9 @@ struct Link::OutputState {
             const auto found = outer->tables.find(name);
             if (found != outer->tables.end()) return &found->second;
         }
-        if (!declaration && section) {
+        if (!declaration && container) {
             for (const auto& command : link.script_.commands) {
-                if (std::get_if<script::OutputSection>(&command) == section->statement) break;
+                if (std::get_if<script::OutputSection>(&command) == container->statement) break;
                 if (const auto* table = std::get_if<script::SymbolTable>(&command); table && table->name == name)
                     declaration = table;
             }
@@ -436,6 +482,23 @@ struct Link::OutputState {
                     section ? std::string_view(section->name) : std::string_view{}, section ? section->flags : 0);
             })) return false;
         } else {
+            std::set<const OutputSection*> later;
+            if (container) {
+                bool following = false;
+                for (const auto& step : link.steps_) {
+                    if (step.placement == container) following = true;
+                    else if (following && step.placement) later.insert(step.placement->output);
+                    if (!step.command) continue;
+                    if (const auto* child = std::get_if<script::LinkScope>(step.command);
+                        child && from(table, child->name, true) && (!following || !sizing)) {
+                        if (!prepare_scope(child->name)) return false;
+                        if (following) {
+                            for (const auto& output : visible_scopes().at(child->name)->outputs_)
+                                later.insert(output.get());
+                        }
+                    }
+                }
+            }
             const auto linked = [&](Link& source, bool select_image) {
                 const auto sections = source.emitted_sections();
                 std::uint32_t first_global = 0;
@@ -444,12 +507,18 @@ struct Link::OutputState {
                                           sections[entry.section - 1] : nullptr;
                     if (select_image && !from(table, section ? std::string_view(section->image) :
                                                                         std::string_view{})) continue;
+                    if (container && container->output == section) continue;
+                    const auto before = rows.size();
                     add(entry.name, entry.value, entry.size, entry.binding, entry.type, entry.section == 0,
                         section ? std::string_view(section->name) : std::string_view{}, section ? section->flags : 0);
+                    if (section && rows.size() != before && later.contains(section)) {
+                        fail(table.location, "table '" + table.name + "' includes later section '" + section->name + "'");
+                        return;
+                    }
                 }
             };
             if (link.target_) linked(link, true);
-            for (const auto& [name, source] : scopes) {
+            for (const auto& [name, source] : visible_scopes()) {
                 if (from(table, name, true)) linked(*source, false);
             }
         }
@@ -600,10 +669,10 @@ struct Link::OutputState {
         const auto begin = position;
         position += count;
         if (sizing) return true;
-        if (section && position > bytes.size()) return fail(at, "section output grew after placement");
+        if (container && position > bytes.size()) return fail(at, "section output grew after placement");
         try {
-            if (section) std::fill_n(bytes.data() + begin, count, byte);
-            else bytes.resize(position, byte);
+            if (container && count) std::fill_n(bytes.data() + begin, count, byte);
+            else if (!container) bytes.resize(position, byte);
         } catch (const std::bad_alloc&) {
             return fail(at, "cannot allocate output contents");
         }
@@ -627,7 +696,8 @@ struct Link::OutputState {
 
     bool append_sections(const script::Emit& emit) {
         const auto& name = link.active_format_ && emit.name == "image" ? link.active_format_->name : emit.name;
-        const auto& links = outer ? outer->scopes : scopes;
+        if (container && !link.image_values_.contains(name + ".start_p") && !prepare_scope(name)) return false;
+        const auto& links = visible_scopes();
         const auto scope = links.find(name);
         const auto image = scope == links.end() ? std::optional<std::string_view>{name} : std::nullopt;
         if (image && !link.image_values_.contains(name + ".start_p"))
@@ -636,7 +706,7 @@ struct Link::OutputState {
         auto sections = source.emitted_sections(image);
         std::erase_if(sections, [&](auto* section) {
             return section->nobits() || !section->alloc() || section->size == 0 ||
-                   (this->section && section == this->section->output) || !selected(emit.patterns, section->name);
+                   (container && section == container->output) || !selected(emit.patterns, section->name);
         });
         std::stable_sort(sections.begin(), sections.end(), [](auto* a, auto* b) {
             return a->load_address < b->load_address;
@@ -665,7 +735,7 @@ struct Link::OutputState {
             if (!rows) return false;
             if (emit.grouped) {
                 cursor.rows = rows;
-                // Evaluate each key once, at the start of its run.
+                // Evaluate each key once before emitting the groups.
                 std::vector<std::uint64_t> keys;
                 for (cursor.index = 0; cursor.index < rows->size(); ++cursor.index) {
                     const auto key = eval(*emit.args[0]);
@@ -817,7 +887,7 @@ struct Link::OutputState {
 bool Link::size_statement(Placement::Item& item, const script::Emit& emit) {
     if (!sizing_) {
         sizing_ = std::make_shared<OutputState>(*this);
-        sizing_->section = current_;
+        sizing_->container = current_;
         sizing_->sizing = true;
     }
     sizing_->position = item.offset;
@@ -831,7 +901,7 @@ bool Link::size_statement(Placement::Item& item, const script::Emit& emit) {
 
 bool Link::generate_section(Placement& placement) {
     OutputState state(*this);
-    state.section = &placement;
+    state.container = &placement;
     auto& output = *placement.output;
     state.bytes.swap(output.data);
     for (auto& item : placement.items) {
@@ -903,6 +973,10 @@ std::optional<Link::Value> Link::evaluate_output(const script::Expression& expre
 }
 
 bool Link::run_output_script(bool linked) {
+    // Scope-only scripts have no placement pass to put links in order.
+    if (!linked) {
+        for (const auto& command : script_.commands) steps_.push_back({&command, nullptr});
+    }
     OutputState state(*this);
     std::map<std::string, std::vector<const std::filesystem::path*>> requested;
     std::set<FileIdentity> inputs;
@@ -1001,7 +1075,9 @@ bool Link::run_output_script(bool linked) {
     }
     for (const auto& command : script_.commands) {
         if (const auto* scope = std::get_if<script::LinkScope>(&command)) {
-            if (!state.make_scope(*scope)) return false;
+            if (layout_scopes_ && layout_scopes_->scopes.contains(scope->name))
+                state.scopes.insert(layout_scopes_->scopes.extract(scope->name));
+            else if (!state.make_scope(*scope)) return false;
             auto& child = *state.scopes.at(scope->name);
             std::set<FileIdentity> scope_inputs;
             for (const auto& file : child.files_) {

@@ -192,7 +192,7 @@ struct Fixup {
 struct OutputSection {
     std::string name;
     std::string image;
-    std::string format_name;
+    std::optional<std::string> format_name;
     std::vector<Fixup> fixups;
     std::uint32_t type{elf::sht_progbits};
     std::uint64_t flags{};

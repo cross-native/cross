@@ -408,6 +408,7 @@ private:
     struct OutputState;
     OutputState* output_state_{};
     std::shared_ptr<OutputState> sizing_;
+    std::shared_ptr<OutputState> layout_scopes_;
     bool size_statement(Placement::Item& item, const script::Emit& emit);
     bool generate_section(Placement& placement);
     bool sort_entries(Placement& placement);

@@ -273,8 +273,7 @@ bool Link::place_sections() {
             auto output = std::make_unique<OutputSection>();
             output->name = statement->name;
             output->image = statement->image;
-            output->format_name = statement->format_name.value_or(
-                statement->image.empty() ? statement->name : statement->name.substr(statement->image.size() + 1));
+            output->format_name = statement->format_name;
             placement->output = output.get();
             outputs_.push_back(std::move(output));
         }
@@ -734,8 +733,11 @@ std::optional<Link::Value> Link::format_field(const script::Image& image, const 
     if (expr.name == "image.entry") {
         if (!image.entry) return Value{entry_address()};
         auto* saved = active_format_;
+        auto* state = output_state_;
         active_format_ = nullptr;
+        output_state_ = nullptr;
         const auto value = evaluate(*image.entry);
+        output_state_ = state;
         active_format_ = saved;
         if (!value) return {};
         return Value{mask(value->value)};
@@ -777,8 +779,8 @@ std::optional<Link::Value> Link::evaluate(const script::Expression& expression) 
     using Kind = script::Expression::Kind;
     using V = Value::Kind;
     if (!sort_entry_.empty() && expression.kind == Kind::Dot) return Value{sort_address_};
-    if (output_state_ && (expression.kind == Kind::Symbol || expression.kind == Kind::Dot || expression.kind == Kind::String ||
-                          expression.kind == Kind::Index ||
+    if (output_state_ && (expression.kind == Kind::Symbol || expression.kind == Kind::Dot ||
+                          expression.kind == Kind::String || expression.kind == Kind::Index ||
                           (expression.kind == Kind::Function && expression.name != "align" &&
                            expression.name != "DEFINED" && expression.name != "size"))) {
         return evaluate_output(expression);
@@ -1358,7 +1360,10 @@ void Link::lay_out_body(Placement& placement, std::uint64_t start, std::optional
     const auto* statement = placement.statement;
     const bool image = statement && !statement->image.empty();
     output->address = start;
-    if (image) image_values_[output->name + ".v"] = Value{start, Value::Kind::Relative, output};
+    if (image) {
+        output->load_address = physical_;
+        image_values_[output->name + ".v"] = Value{start, Value::Kind::Relative, output};
+    }
     dot_ = start;
     section_base_ = start;
     current_ = &placement;
@@ -1886,8 +1891,16 @@ bool Link::layout_images(bool final) {
     parameters_.clear();
     active_format_ = nullptr;
     const script::Image* enclosing = nullptr;
-    for (auto& placement : placements_) placement->emitted = false;
+    const auto publish = [&] {
+        image_values_[enclosing->name + ".v"] = image_run_section_
+            ? Value{dot_, Value::Kind::Relative, image_run_section_} : Value{dot_};
+        image_values_[enclosing->name + ".p"] = Value{physical_};
+        image_values_[enclosing->name + ".size"] =
+            Value{mask(physical_ - image_values_.at(enclosing->name + ".start_p").value)};
+    };
+    layout_scopes_.reset();
     for (const auto& placement : placements_) {
+        placement->emitted = false;
         for (const auto& item : placement->items) {
             for (auto* input : item.sections) input->output = nullptr;
         }
@@ -1904,16 +1917,12 @@ bool Link::layout_images(bool final) {
             if (!step.placement->statement) {
                 dot_ = run;
                 physical_ = load;
-            }
+            } else if (active_format_) publish();
         } else if (step.command) {
             if (const auto* image = std::get_if<script::Image>(step.command)) {
                 if (image->end) {
                     active_format_ = nullptr;
-                    image_values_[image->name + ".v"] = image_run_section_
-                        ? Value{dot_, Value::Kind::Relative, image_run_section_} : Value{dot_};
-                    image_values_[image->name + ".p"] = Value{physical_};
-                    image_values_[image->name + ".size"] =
-                        Value{mask(physical_ - image_values_.at(image->name + ".start_p").value)};
+                    publish();
                 } else {
                     enclosing = image;
                     const auto address = evaluate(*image->address);
@@ -1931,10 +1940,7 @@ bool Link::layout_images(bool final) {
                     image_values_[image->name + ".start_p"] = Value{physical_};
                 }
             } else if (std::holds_alternative<script::ApplyFormat>(*step.command)) {
-                image_values_[enclosing->name + ".v"] = Value{dot_};
-                image_values_[enclosing->name + ".p"] = Value{physical_};
-                image_values_[enclosing->name + ".size"] =
-                    Value{mask(physical_ - image_values_.at(enclosing->name + ".start_p").value)};
+                publish();
                 auto& parameters = parameters_[enclosing];
                 for (const auto& [name, expr] : enclosing->arguments) {
                     const auto value = evaluate(*expr);

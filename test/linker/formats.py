@@ -304,3 +304,31 @@ format address() {
 image app [[format(address)]] (.v = 0x80000000) { part { *(.part) }; }
 ''', inputs=('o32.o',))
     assert data() == struct.pack('<IBB', 0x80000007, 1, 4)
+
+# Copy previously linked sections into a generated one in declaration order.
+link('''
+link z ("child.ld");
+link a ("child.ld");
+sections previous [[from("a", "z"), section("inner.code")]];
+format joined() {
+    sections previous [[from(image)]];
+    records(previous) { contents(); }
+}
+image out [[format(joined)]] (.v = 0x1000) {
+    local { *(.start) };
+    combined {
+        mark(begin);
+        records(previous) { contents(); }
+        assert(. - begin == 8, "unexpected size");
+    };
+}
+''', inputs=('start.o', 'z=start.o', 'z=forward.o', 'a=start.o', 'a=forward.o'))
+assert data() == start * 3
+
+link('''
+image app [[format(elf), entry(launch)]] (.v = 0x8000) {
+    [[name(".code")]] code { *(.start) };
+}
+''', '-o', 'app=single.elf', '-o', 'combined.elf')
+assert b'.code\0' in data('single.elf') and b'app.code\0' not in data('single.elf')
+assert b'app.code\0' in data('combined.elf')

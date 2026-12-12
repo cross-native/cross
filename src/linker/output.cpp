@@ -128,7 +128,7 @@ void Link::copy_contents(const Placement& placement) {
             std::copy(section->data.begin(), section->data.end(),
                       output.data.begin() + static_cast<std::ptrdiff_t>(section->offset));
         }
-        if (item.item) {
+        if (item.item && !placement.generates) {
             if (const auto* data = std::get_if<script::Data>(item.item)) {
                 for (unsigned index = 0; index < data->size; ++index) {
                     const unsigned shift = object_.big_endian ? (data->size - 1 - index) * 8 : index * 8;
@@ -379,7 +379,7 @@ bool Link::write_executable(const std::filesystem::path& path, const script::Ima
     const auto emitted = emitted_sections(selection);
     for (auto* output : emitted) {
         ElfSection section;
-        section.name = names.add(output->name);
+        section.name = names.add(image && output->format_name ? *output->format_name : output->name);
         section.type = output->type;
         section.flags = output->flags;
         section.alignment = output->elf_alignment();
