@@ -12,6 +12,15 @@
 
 namespace cross {
 
+// A naked jump has no call sequence to fill a hidden register such as
+// the System V vector count or the integer copy of a Win64 FP argument.
+inline std::string_view naked_tail_hidden_input(const CallLayout& call) {
+    if (!call.implicit_register_values.empty()) return call.implicit_register_values.front().reg;
+    for (const auto& arg : call.arguments)
+        if (!arg.shadows.empty()) return arg.shadows.front().location.reg;
+    return {};
+}
+
 // Stack offsets in a classified interface are measured from the same
 // caller-owned area only if the return-address layout also agrees.
 inline std::string_view tail_stack_failure(

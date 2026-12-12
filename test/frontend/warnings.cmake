@@ -344,9 +344,9 @@ skip:
     return y;
 }
 ]=])
-# A target instruction that returns; the x86-64 raw lowering of a naked
-# function also rejects the statement.
-expect_error(unreachable_instruction [=[
+# A target return terminates the naked body. The discarded statement
+# gets the same warning and note as after a source-level return.
+expect(unreachable_instruction [=[
 [[naked, clobber("flags")]]
 global u64 answer() -> "rax" {
     register u64 result "rax";

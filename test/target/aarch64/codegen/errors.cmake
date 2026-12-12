@@ -165,6 +165,12 @@ endforeach()
 # The linker may introduce an IP0/IP1 scratch on a branch to another
 # image, another independently placed section, or a preemptible symbol.
 set(FLAGS "")
+unsupported(naked_fixed 3 25 "musttail in a naked function requires a symbolic entry for a direct jump" [=[
+[[clobber(), address(0x1000)]] global void fixed(u64 x "x16");
+[[naked]] global void jump(u64 x "x16") {
+    [[musttail]] return fixed(x);
+}
+]=])
 unsupported(naked_external 3 18 "naked musttail argument in x16 may be overwritten by a linker veneer or PLT entry" [=[
 [[clobber()]] void remote(u64 a "x16");
 [[naked]] global void jump(u64 a "x16") {

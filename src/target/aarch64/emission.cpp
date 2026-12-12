@@ -1230,11 +1230,6 @@ private:
 
     // --- Functions ---
 
-    bool own_section(const hir::Function& entity) const {
-        return options_.function_sections || entity.retain || entity.mergeable ||
-               entity.temperature != hir::FunctionTemperature::Normal;
-    }
-
     bool emit_function(const machine::Function& function) {
         emitted_instructions_ = 0;
         function_ = &function;
@@ -1249,7 +1244,7 @@ private:
         const auto symbol_name = assembly_symbol(format_, function.symbol);
         const auto section =
             entity.section ? *entity.section
-            : own_section(entity)
+            : own_section(entity, options_)
                 ? std::string(entity.temperature == hir::FunctionTemperature::Hot    ? ".text.hot."
                               : entity.temperature == hir::FunctionTemperature::Cold ? ".text.unlikely."
                                                                                      : ".text.") +
@@ -1395,7 +1390,7 @@ private:
             if (found == function.blocks.end()) continue;
             if (found->cold && !cold_part) {
                 const auto cold_section = assembly_section_directive(
-                    format_, {own_section(entity) ? ".text.unlikely." + function.symbol
+                    format_, {own_section(entity, options_) ? ".text.unlikely." + function.symbol
                                                   : std::string(".text.unlikely"),
                               AssemblySectionKind::Code, false, false, {}},
                     error, options_.group_sections.get());
@@ -1532,7 +1527,7 @@ private:
         if (function.jump_tables.empty() && literals_.empty()) return;
         const auto& entity = hir_.function(function.source);
         native::LiteralPoolSections sections(out_, format_, options_, diagnostics_, function, entity,
-                                             !entity.section && own_section(entity));
+                                             !entity.section && own_section(entity, options_));
         for (const unsigned bytes : {16U, 8U, 4U}) {
             for (std::size_t index = 0; index < literals_.size(); ++index) {
                 const auto& entry = literals_[index];

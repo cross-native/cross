@@ -680,6 +680,11 @@ private:
             diagnostics_.error(location, "cannot classify the naked tail callee's interface");
             return;
         }
+        if (const auto hidden = naked_tail_hidden_input(layout->call); !hidden.empty()) {
+            diagnostics_.error(location, "musttail in a naked function cannot supply the implicit ABI "
+                                         "value in '" + std::string(hidden) + "'");
+            return;
+        }
         const auto popped = hir::manual_interface(*signature) && signature->stack_cleanup == "callee"
             ? layout->call.outgoing_area_size : 0;
         if (const auto failure = tail_stack_failure(*abi_, layout_->call, popped_bytes_, *abi, layout->call, popped);
@@ -690,8 +695,7 @@ private:
         }
         const auto& caller = hir_.function(source_->source);
         const auto separate = [&](const hir::Function& f) {
-            return f.mergeable || (!f.section && (options_.function_sections || f.retain ||
-                                                   f.temperature != hir::FunctionTemperature::Normal));
+            return f.mergeable || (!f.section && own_section(f, options_));
         };
         // A branch to a replaceable symbol or across independently placed
         // sections can go through a PLT entry or a range-extension veneer.

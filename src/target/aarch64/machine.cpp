@@ -54,6 +54,11 @@ native::RegisterFile allocation_register_file(const Subtarget& subtarget,
     return file;
 }
 
+bool own_section(const hir::Function& entity, const CompilerOptions& options) {
+    return options.function_sections || entity.retain || entity.mergeable ||
+           entity.temperature != hir::FunctionTemperature::Normal;
+}
+
 void constrain_naked_registers(native::RegisterFile& file, const hir::Function& entity,
                                std::span<const std::uint32_t> results) {
     if (!entity.naked) return;

@@ -1603,8 +1603,10 @@ RawInterface raw_interface(const hir::Module& module, const Subtarget& subtarget
     // This also selects the low register view of the value's width.
     auto automatic = automatic_layout(module, {function.location, function.parameters, function.result_type,
         function.result_location, function.naked, function.variadic}, *abi, subtarget.enabled_features());
-    if (!automatic.call) return result;
-    result.stack = std::move(*automatic.call);
+    if (automatic.call) result.stack = std::move(*automatic.call);
+    else if (diagnostics && !hir::manual_interface(function))
+        diagnostics->error(function.location, "cannot classify the naked jump interface of '" +
+                                              function.source_name + "'");
     const auto single = [](const ManualBoundary& boundary) -> std::optional<std::string> {
         if (boundary.kind == ManualBoundaryKind::DirectRegister)
             return std::string(boundary.register_view->name);
@@ -1612,12 +1614,20 @@ RawInterface raw_interface(const hir::Module& module, const Subtarget& subtarget
             return std::string(boundary.register_pieces.front().register_view->name);
         return std::nullopt;
     };
-    for (std::size_t i = 0; i < function.parameters.size(); ++i)
+    for (std::size_t i = 0; i < result.stack.arguments.size(); ++i)
         if (result.stack.arguments[i].shadows.empty())
             result.registers[i] = single(automatic.parameters[i].value);
     result.registers.back() = single(automatic.result);
     if (diagnostics && hir::manual_interface(function)) {
         const auto plan = Planner(module, subtarget.target(), subtarget, *diagnostics).plan_function(function);
+        for (const auto& parameter : plan.parameters) {
+            const auto i = parameter.parameter_index;
+            if (!plan.valid || i >= result.stack.arguments.size()) continue;
+            const auto& location = function.parameters[i].physical_location;
+            auto& arg = result.stack.arguments[i];
+            if (location && *location != "auto" && !retains_variadic_shadows(parameter.input, arg))
+                arg.shadows.clear();
+        }
         result.stack.outgoing_area_size = plan.stack.outgoing_area_size;
         result.stack.outgoing_area_alignment = plan.stack.outgoing_area_alignment;
         if (plan.callee_cleanup) result.popped = plan.stack.outgoing_area_size;

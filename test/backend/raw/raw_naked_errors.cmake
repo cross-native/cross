@@ -39,7 +39,10 @@ foreach(pattern
         "requires argument 1 to name the register 'rdi'"
         "more incoming stack space"
         "incompatible redeclaration of function 'shifted'"
-        "requires argument 1 to name the register 'rdi'")
+        "requires argument 1 to name the register 'rdi'"
+        "cannot supply the implicit ABI value in 'al'"
+        "cannot pass stack parameter 'fifth'"
+        "cannot supply the implicit ABI value in 'rcx'")
     expect_failure("${INTERFACE_SOURCE}" "${OUTPUT}-interface-${error_case}.ll"
         "-DRAW_INTERFACE_ERROR=${error_case}")
     if(NOT LAST_STDERR MATCHES "${pattern}" OR
@@ -47,6 +50,28 @@ foreach(pattern
         message(FATAL_ERROR "missing raw HIR diagnostic: ${pattern}\n${LAST_STDERR}")
     endif()
     math(EXPR error_case "${error_case} + 1")
+endforeach()
+
+# A registered callee may change the ABI's volatile registers. The
+# caller's own parameter and result cover rdi and rax but not rcx.
+file(WRITE "${OUTPUT}-tail.x" [=[
+[[abi("sysv_abi")]] u64 plain(u64 x);
+[[naked, abi("sysv_abi")]] global u64 relay(u64 x) {
+    [[musttail]] return plain(x);
+}
+]=])
+foreach(flag -Wnaked-tail-clobbers -Wno-naked-tail-clobbers)
+    execute_process(COMMAND "${CC}" -target x86_64-unknown-linux-gnu -O2 -S ${flag}
+                    "${OUTPUT}-tail.x" -o "${OUTPUT}-tail.s"
+                    RESULT_VARIABLE status ERROR_VARIABLE errors)
+    if(status OR (flag STREQUAL "-Wnaked-tail-clobbers" AND NOT errors MATCHES "warning: musttail callee 'plain' may change 'rcx'")
+              OR (flag STREQUAL "-Wno-naked-tail-clobbers" AND errors MATCHES "warning:"))
+        message(FATAL_ERROR "unexpected diagnostics for ${flag}\n${errors}")
+    endif()
+    file(READ "${OUTPUT}-tail.s" text)
+    if(text MATCHES "call" OR NOT text MATCHES "jmp[ \t]+plain")
+        message(FATAL_ERROR "expected a naked jump to plain\n${text}")
+    endif()
 endforeach()
 
 expect_failure("${CONTEXT_SOURCE}" "${OUTPUT}-context.ll")

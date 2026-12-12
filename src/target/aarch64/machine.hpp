@@ -20,6 +20,7 @@ namespace cross { class Subtarget; }
 
 namespace cross::aarch64 {
 
+bool own_section(const hir::Function& entity, const CompilerOptions& options);
 [[nodiscard]] native::RegisterFile allocation_register_file(const Subtarget& subtarget,
     const CompilerOptions& options, const AbiEntry& abi);
 void constrain_naked_registers(native::RegisterFile& file, const hir::Function& entity,

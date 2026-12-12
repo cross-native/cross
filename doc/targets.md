@@ -497,7 +497,9 @@ names `edi` under System V and `ecx` under Win64. A naked `[[musttail]]`
 emits a direct `jmp`. The arguments must already occupy the callee's
 registers, the result must use the caller's result register, and the
 incoming stack must meet the callee's requirements, including Win64's
-32-byte home area.
+32-byte home area. A jump cannot supply extra register values for
+variadic calls, such as the System V vector argument count in `al`
+or the Win64 integer register copy of a floating-point argument.
 
 Naked functions can inline
 `[[raw_inline]]` functions whose locals, control flow, pointer accesses, and

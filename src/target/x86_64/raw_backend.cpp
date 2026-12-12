@@ -958,6 +958,12 @@ private:
             } else if (std::ranges::any_of(statement.attributes,
                                            [](const Attribute& attribute) { return attribute.name == "musttail"; })) {
                 lower_musttail(statement);
+                // Even an invalid return ends this path. Don't also report
+                // that the function falls off its end.
+                if (current_block_) {
+                    block(*current_block_).exit = mir::BlockExitKind::Unreachable;
+                    current_block_.reset();
+                }
             } else {
                 diagnostics_.error(statement.location,
                                    "ordinary return is not permitted in a naked function; use an explicit target control-transfer built-in");
@@ -1033,7 +1039,7 @@ private:
         const hir::Function* callee{};
         if (call && call->left && call->left->kind == Expr::Kind::Name &&
             !bindings_.contains(name_key(*call->left))) resolve_object(*call->left, &callee);
-        if (!callee || callee->fixed_address) {
+        if (!callee) {
             diagnostics_.error(statement.location, "musttail in a naked function requires a directly named callee");
             return;
         }
@@ -1041,11 +1047,28 @@ private:
             const auto binding = bindings_.find(name);
             const auto type = binding_types_.find(name);
             if (binding == bindings_.end() || type == binding_types_.end()) return std::nullopt;
-            return mir::NakedBinding{std::string(binding->second->name), type_bits(type->second),
-                                      is_floating(type->second), signed_integer_type(type->second)};
+            return mir::NakedBinding{std::string(binding->second->name),
+                                      {type_bits(type->second), is_floating(type->second),
+                                       signed_integer_type(type->second)}};
         };
         auto outgoing = place_(*callee);
         outgoing.registers = mir::naked_endpoints(*callee, std::move(outgoing.registers));
+        if (const auto hidden = naked_tail_hidden_input(outgoing.stack); !hidden.empty()) {
+            diagnostics_.error(call->location, "musttail in a naked function cannot supply the implicit ABI "
+                                               "value in '" + std::string(hidden) + "'");
+            return;
+        }
+        for (const auto& arg : outgoing.stack.arguments) {
+            const auto i = arg.argument_index;
+            if (i >= call->arguments.size() || outgoing.registers[i]) continue;
+            if (std::ranges::any_of(arg.pieces, [](const auto& piece) {
+                    return piece.location.kind == LocationKind::Stack;
+                })) {
+                diagnostics_.error(call->arguments[i]->location, "musttail in a naked function cannot pass "
+                                   "stack parameter '" + callee->parameters[i].name + "'");
+                return;
+            }
+        }
         if (!mir::check_naked_tail(hir_, target_, diagnostics_, *current_function_, incoming_.registers,
                                    *callee, outgoing.registers, *call, lookup)) return;
         const auto* own = find_abi(target_, current_function_->abi);

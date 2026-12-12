@@ -237,6 +237,7 @@ add_library(cross_middle
     src/middle/hir.cpp
     src/middle/initializer.cpp
     src/middle/initialization.cpp
+    src/middle/naked.cpp
     src/middle/patch_sink.cpp
     src/middle/machine_ir.cpp
     src/middle/frame_ir.cpp

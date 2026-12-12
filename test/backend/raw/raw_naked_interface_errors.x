@@ -43,4 +43,22 @@ global void shifted(u64 a "rsi") {
 global void arithmetic(u64 a) {
     [[musttail]] return take_word(a + 1u64);
 }
+#elif RAW_INTERFACE_ERROR == 7
+[[abi("sysv_abi")]] u64 variadic(u64 a, ...);
+[[naked, abi("sysv_abi")]]
+global u64 no_count(u64 a) {
+    [[musttail]] return variadic(a);
+}
+#elif RAW_INTERFACE_ERROR == 8
+[[abi("ms_abi")]] u64 stack_arg(u64 a, u64 b, u64 c, u64 d, u64 fifth);
+[[naked, abi("ms_abi")]]
+global u64 forward(u64 a, u64 b, u64 c, u64 d, u64 e) {
+    [[musttail]] return stack_arg(a, b, c, d, e);
+}
+#elif RAW_INTERFACE_ERROR == 9
+[[abi("ms_abi")]] u64 duplicated(f64 a "xmm0", ...);
+[[naked, abi("ms_abi")]]
+global u64 no_copy(f64 a) {
+    [[musttail]] return duplicated(a);
+}
 #endif
