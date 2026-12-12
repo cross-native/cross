@@ -145,6 +145,7 @@ void IssuedDebug::finish(std::ostringstream& directives, std::span<PlannedCode> 
 
 // Save the instruction's position among directives and source rows.
 void FunctionPlanner::append_word(IssuedInstruction word) {
+    if (plan_.records) plan_.records->instruction(plan_.directives, plan_.cfi_state);
     word.block = {plan_.emitting_block};
     auto issued = plan_.hazards.append(std::move(word));
     for (auto& record : issued) {
@@ -924,9 +925,9 @@ std::string_view FunctionPlanner::gpr_operand(const machine::Function& function,
 
 // Frame programs are described in DWARF register numbers, which are the
 // physical register numbers.
-native::FrameCfi FunctionPlanner::frame_cfi() {
+native::FrameCfi FunctionPlanner::frame_cfi() const {
     return {29, 0, [](machine::Register reg) { return reg.id; },
-            [](unsigned reg) { return std::to_string(reg); }};
+            [](unsigned reg) { return std::to_string(reg); }, !options_.unwind_records || debug_frames_};
 }
 
 void FunctionPlanner::emit_frame_unwind(const machine::Instruction& word) {
@@ -934,7 +935,7 @@ void FunctionPlanner::emit_frame_unwind(const machine::Instruction& word) {
     frame_directives(true, [&](std::ostream& out) {
         for (const auto& record : word.frame_unwind) {
             frame_cfi().emit(out, record);
-            frame_cfi().apply(plan_.cfi_state, record);
+            frame_cfi().replay(plan_.cfi_state, record);
         }
     });
 }
@@ -1283,7 +1284,8 @@ void FunctionPlanner::emit_selected_call(const machine::Function& function, cons
         const auto opcode = decode_opcode(word.opcode);
         const bool transfer = selected_call_transfer(opcode);
         if (call.tail_transfer && !remembers && (word.frame_effect || transfer)) {
-            if (plan_.cfi && !scheduled_debug_cfi()) plan_.directives << ".cfi_remember_state\n";
+            if (plan_.cfi && (!plan_.records || debug_frames_) && !scheduled_debug_cfi())
+                plan_.directives << ".cfi_remember_state\n";
             if (plan_.locations) variable_locations({});
             remembers = true;
         }
@@ -1324,7 +1326,7 @@ void FunctionPlanner::emit_selected_call(const machine::Function& function, cons
         if (scheduled_debug_cfi()) {
             frame_directives(false, [&](std::ostream& out) { frame_cfi().transition(out, plan_.cfi_state, remembered); });
         } else {
-            plan_.directives << ".cfi_restore_state\n";
+            if (!plan_.records || debug_frames_) plan_.directives << ".cfi_restore_state\n";
             plan_.cfi_state = remembered;
         }
     }
@@ -2045,13 +2047,13 @@ void FunctionPlanner::build_issued_stream(const machine::Function& function,
     plan_.cfi = (options_.unwind_tables || options_.asynchronous_unwind_tables ||
             debug_frames_) &&
            assembly_uses_dwarf_cfi(format_) && !entity.naked;
-    const bool cfi = plan_.cfi;
+    const bool cfi = plan_.cfi && (!options_.unwind_records || debug_frames_);
     plan_.cfi_state = frame_cfi().entry();
     plan_.cfi_body = plan_.cfi_state;
     if (function.frame.program) {
         for (const auto& word : function.frame.program->prologue) {
             if (plan_.pinned_frame) {
-                for (const auto& record : word.frame_unwind) frame_cfi().apply(plan_.cfi_body, record);
+                for (const auto& record : word.frame_unwind) frame_cfi().replay(plan_.cfi_body, record);
             } else {
                 plan_.cfi_body = frame_cfi().after(plan_.cfi_body, *word.frame_effect);
             }
@@ -2073,6 +2075,16 @@ void FunctionPlanner::build_issued_stream(const machine::Function& function,
     plan_.pending_site.reset();
     plan_.epilogue_location = function.location;
     plan_.epilogue_site.reset();
+    plan_.records.reset();
+    if (options_.unwind_records && !entity.naked) {
+        plan_.records.emplace(*options_.unwind_records, format_, diagnostics_, function.location,
+            29, 31, [](std::string_view name) -> std::optional<unsigned> {
+                if (const auto reg = physical_register_id(name)) return reg->value;
+                return {};
+            });
+        plan_.records->begin(plan_.directives, native::unwind_label_prefix(format_, entity), plan_.cfi_body,
+                             options_.asynchronous_unwind_tables);
+    }
     if (cfi) frame_directives(false, [&](std::ostream& out) {
         out << ".cfi_startproc\n";
         if (function.frame.program) {
@@ -2119,7 +2131,7 @@ void FunctionPlanner::build_issued_stream(const machine::Function& function,
         code_label(plan_.epilogue_label);
         plan_.pending_location = plan_.epilogue_location;
         plan_.pending_site = plan_.epilogue_site;
-        if (cfi) frame_directives(false, [&](std::ostream& out) {
+        if (plan_.cfi) frame_directives(false, [&](std::ostream& out) {
             frame_cfi().transition(out, plan_.cfi_state, plan_.cfi_body);
         });
         emit_frame_exit(function, *shared_epilogue);
@@ -2141,6 +2153,7 @@ void FunctionPlanner::build_issued_stream(const machine::Function& function,
             return;
         }
         if (cfi) frame_directives(false, [](std::ostream& out) { out << ".cfi_endproc\n"; });
+        if (plan_.records) plan_.records->end(plan_.directives, symbol, true);
         if (debug_) {
             debug_boundary([this, cold_symbol](std::ostream& out) {
                 debug_->split_function(out, cold_symbol);
@@ -2151,6 +2164,11 @@ void FunctionPlanner::build_issued_stream(const machine::Function& function,
                 << '\n' << *cold_section << "\n.p2align 2\n.type " << cold_symbol
                 << ",@function\n.ent " << cold_symbol << '\n' << cold_symbol
                 << ":\n" << frame_directive;
+        if (plan_.records) {
+            plan_.records->begin(plan_.directives, native::unwind_label_prefix(format_, entity) + ".cold", plan_.cfi_body,
+                                 options_.asynchronous_unwind_tables);
+            plan_.cfi_state = plan_.cfi_body;
+        }
         block_profile.begin(plan_.directives, profile_label + ".cold");
         if (plan_.probe_map) plan_.probe_map->part(plan_.directives, true);
         if (cfi) frame_directives(false, [&](std::ostream& out) {
@@ -2324,6 +2342,7 @@ void FunctionPlanner::build_issued_stream(const machine::Function& function,
         });
     }
     const auto& part = plan_.emitting_cold ? cold_symbol : symbol;
+    if (plan_.records) plan_.records->end(plan_.directives, part, true);
     plan_.directives << ".end " << part << "\n.size " << part << ",.-"
             << part << "\n.set reorder\n.set pop\n";
     block_profile.emit(plan_.directives);

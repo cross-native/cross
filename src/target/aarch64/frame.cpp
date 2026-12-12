@@ -3,6 +3,7 @@
 #include "target/aarch64/frame.hpp"
 
 #include "backend/native/shrink_wrap.hpp"
+#include "backend/native/unwind_records.hpp"
 
 #include "target/aarch64/final_words.hpp"
 
@@ -87,6 +88,13 @@ public:
             saves.insert(std::find_if(saves.begin(), saves.end(), [](auto reg) { return reg.id > link_register; }),
                          gpr(link_register, 64));
         }
+        const bool ordered = options_.unwind_records && options_.unwind_records->stride;
+        if (ordered) {
+            const native::SaveOrder order(*options_.unwind_records, physical_register);
+            std::stable_sort(saves.begin(), saves.end(), [&](auto a, auto b) {
+                return order.rank(a.id) < order.rank(b.id);
+            });
+        }
         const auto locals = place_slots();
         std::uint32_t save_bytes = 0;
         for (auto reg : saves) {
@@ -140,7 +148,8 @@ public:
                                                      {{fp, 0, fp_slot}, {lr, 8, lr_slot}}));
             }
             program.prologue.push_back(copy(fp, sp));
-            for (const auto& group : pairs(pieces)) {
+            auto groups = pairs(pieces);
+            for (const auto& group : groups) {
                 program.prologue.push_back(transfer(FrameOperation::Save, 0, FrameUpdate::None, group));
             }
             if (realign) {
@@ -168,7 +177,9 @@ public:
             else allocate_locals(program, locals, save_area != 0, extends_stack);
             if (realign || function_.frame.dynamic_stack) program.epilogue.push_back(copy(sp, fp));
             else adjust(program.epilogue, locals);
-            for (const auto& group : pairs(pieces)) {
+            // Keep the remaining saves contiguous at every range boundary.
+            if (ordered && options_.unwind_records->ranges) std::ranges::reverse(groups);
+            for (const auto& group : groups) {
                 program.epilogue.push_back(
                     transfer(FrameOperation::Restore, 0, FrameUpdate::None, group));
             }
@@ -191,7 +202,7 @@ public:
                 pieces.emplace_back(reg, save_slot(reg, save_offset));
                 save_offset += (reg.mode.bits + 7U) / 8U;
             }
-            const auto groups = pairs(pieces);
+            auto groups = pairs(pieces);
             const bool indexed = groups.front().front().offset == 0 &&
                                  save_area <= (groups.front().size() == 2 ? 504U : 255U);
             if (indexed) {
@@ -205,6 +216,8 @@ public:
             }
             allocate_locals(program, locals, save_area != 0, extends_stack);
             adjust(program.epilogue, locals);
+            if (indexed && ordered && options_.unwind_records->ranges)
+                std::reverse(groups.begin() + 1, groups.end());
             for (std::size_t index = indexed ? 1U : 0U; index < groups.size(); ++index) {
                 program.epilogue.push_back(transfer(FrameOperation::Restore, 0, FrameUpdate::None, groups[index]));
             }

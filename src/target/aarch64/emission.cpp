@@ -6,7 +6,7 @@
 #include "backend/native/block_profile.hpp"
 
 #include "backend/native/debug_info.hpp"
-#include "backend/native/frame_cfi.hpp"
+#include "backend/native/unwind_records.hpp"
 #include "middle/shrink_wrap.hpp"
 #include "backend/native/literal_pool.hpp"
 #include "backend/native/variable_locations.hpp"
@@ -81,7 +81,8 @@ public:
           debug_(debug && debug->active() ? debug : nullptr), format_(subtarget.object_format()),
           cfi_frame_(dwarf_register(stack_pointer), 0,
                      [](Register reg) { return dwarf_register(reg.id); },
-                     [](unsigned reg) { return std::to_string(reg); }) {}
+                     [](unsigned reg) { return std::to_string(reg); },
+                     !options.unwind_records || (debug_ && debug_->frames())) {}
 
     mir::ManagedAssembly run(const machine::Module& module) {
         mir::ManagedAssembly result;
@@ -239,6 +240,7 @@ private:
     }
 
     void line(const std::string& text, bool check = true) {
+        if (records_) records_->instruction(out_, cfi_state_);
         ++emitted_instructions_;
         if (audit_writes_ && check) check_writes(text);
         out_ << '\t' << text << '\n';
@@ -1314,7 +1316,17 @@ private:
                 return {};
             });
         }
-        if (cfi_) out_ << ".cfi_startproc\n";
+        records_.reset();
+        if (options_.unwind_records && !entity.naked) {
+            records_.emplace(*options_.unwind_records, format_, diagnostics_, function.location,
+                stack_pointer, link_register, [](std::string_view name) -> std::optional<unsigned> {
+                    if (const auto reg = physical_register(name)) return dwarf_register(*reg);
+                    return {};
+                });
+            records_->begin(out_, native::unwind_label_prefix(format_, entity), cfi_body_, options_.asynchronous_unwind_tables);
+        }
+        const bool print_cfi = cfi_ && (!records_ || (debug_ && debug_->frames()));
+        if (print_cfi) out_ << ".cfi_startproc\n";
         if (function.frame.program && !function.frame.prologue_block) {
             for (const auto& instruction : function.frame.program->prologue) {
                 if (debug_) debug_->row(out_, function.location);
@@ -1392,11 +1404,14 @@ private:
                     return false;
                 }
                 block_profile.end(out_);
-                if (cfi_) out_ << ".cfi_endproc\n";
+                if (print_cfi) out_ << ".cfi_endproc\n";
+                if (records_) records_->end(out_, symbol_name);
                 if (debug_) debug_->split_function(out_, cold_symbol);
                 out_ << ".size " << symbol_name << ", .-" << symbol_name << '\n' << *cold_section
                      << "\n.p2align 2\n.type " << cold_symbol << ",@function\n" << cold_symbol << ":\n";
-                if (cfi_) {
+                if (records_) records_->begin(out_, native::unwind_label_prefix(format_, entity) + ".cold", cfi_body_,
+                                              options_.asynchronous_unwind_tables);
+                if (print_cfi) {
                     out_ << ".cfi_startproc\n";
                     cfi_state_ = cfi_frame_.entry();
                 }
@@ -1452,10 +1467,11 @@ private:
             }
         }
         locations_.reset();
-        if (cfi_) out_ << ".cfi_endproc\n";
+        if (print_cfi) out_ << ".cfi_endproc\n";
+        if (records_) records_->end(out_, cold_part ? cold_symbol : symbol_name);
         if (debug_) {
             describe_homes(function);
-            out_ << debug_->end_function(function.source, symbol_name, cfi_) << ":\n";
+            out_ << debug_->end_function(function.source, symbol_name, print_cfi) << ":\n";
         }
         block_profile.end(out_);
         const auto& part = cold_part ? cold_symbol : symbol_name;
@@ -1575,6 +1591,7 @@ private:
     native::FrameCfi cfi_frame_;
     native::CfiState cfi_state_;
     native::CfiState cfi_body_;
+    std::optional<native::UnwindRecords> records_;
     bool cfi_{};
     // -g: where the variables of the function being emitted are, and the
     // instruction being emitted.

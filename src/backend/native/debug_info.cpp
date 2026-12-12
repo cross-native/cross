@@ -2136,7 +2136,7 @@ std::string DebugInfo::finish(std::string assembly) {
     if (frames() && !entry.eh_frame) {
         const bool unwind_tables =
             (options_.unwind_tables || options_.asynchronous_unwind_tables) &&
-            assembly_uses_dwarf_cfi(format_);
+            !options_.unwind_records && assembly_uses_dwarf_cfi(format_);
         header += unwind_tables ? ".cfi_sections .eh_frame, .debug_frame\n"
                                 : ".cfi_sections .debug_frame\n";
     }

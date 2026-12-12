@@ -36,9 +36,9 @@ class FrameCfi {
 public:
     FrameCfi(unsigned stack_pointer, std::int64_t entry_offset,
              std::function<unsigned(machine::Register)> number,
-             std::function<std::string(unsigned)> spelling)
+             std::function<std::string(unsigned)> spelling, bool directives = true)
         : stack_pointer_(stack_pointer), entry_offset_(entry_offset),
-          number_(std::move(number)), spelling_(std::move(spelling)) {}
+          number_(std::move(number)), spelling_(std::move(spelling)), directives_(directives) {}
 
     [[nodiscard]] CfiState entry() const;
     // The state after a frame-program instruction with `effect`.
@@ -48,6 +48,9 @@ public:
     changes(const CfiState& current, const CfiState& target);
     void emit(std::ostream& output, const machine::FrameUnwindRecord& record) const;
     static void apply(CfiState& state, const machine::FrameUnwindRecord& record);
+    // Replay a serialized frame program, including the frame register
+    // established by a change of base and retired by a restore.
+    void replay(CfiState& state, const machine::FrameUnwindRecord& record) const;
     // Prints the directives that change `current` into `target`.
     void transition(std::ostream& output, CfiState& current,
                     const CfiState& target) const;
@@ -60,6 +63,7 @@ private:
     std::int64_t entry_offset_;
     std::function<unsigned(machine::Register)> number_;
     std::function<std::string(unsigned)> spelling_;
+    bool directives_;
 };
 
 } // namespace cross::native

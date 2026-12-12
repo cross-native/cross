@@ -537,6 +537,13 @@ struct SymbolExtent {
     std::uint64_t bytes{};
 };
 
+// Byte lengths between consecutive labels PREFIX.0, PREFIX.1, ...,
+// after instruction relaxation and alignment.
+struct LabelIntervals {
+    std::string prefix;
+    std::vector<std::uint64_t> bytes;
+};
+
 struct CodeAndReadOnlySize {
     std::uint64_t bytes{};
     // Within a section, alignment is already in bytes. An independently
@@ -546,6 +553,7 @@ struct CodeAndReadOnlySize {
 
 struct Options {
     std::span<SymbolExtent> symbol_extents;
+    std::span<LabelIntervals> intervals;
     CodeAndReadOnlySize* code_and_read_only_size{};
     std::optional<unsigned> small_data_limit;
     std::vector<std::filesystem::path> include_paths;

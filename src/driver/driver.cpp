@@ -16,6 +16,7 @@
 #include "backend/native/machine_pipeline.hpp"
 #include "backend/native/debug_info.hpp"
 #include "backend/native/stack_usage.hpp"
+#include "backend/native/unwind_records.hpp"
 #include "common/code_address.hpp"
 #include "common/options.hpp"
 #include "common/relocation_addend.hpp"
@@ -2183,6 +2184,14 @@ int run_cc(int argc, char** argv, Diagnostics& diagnostics, CompilerOptions& opt
     };
     std::vector<InlineBody> inline_bodies;
     std::vector<assembler::SymbolExtent> extents;
+    // Lengths depend on the assembler's final instruction sizes. Ask for
+    // them even with -S when a model needs an exact division or a bound.
+    const bool measure_rows = options.unwind_records &&
+        std::ranges::any_of(options.unwind_records->fields, [](const auto& field) {
+            return field.fact == UnwindFact::Length && (field.scale != 1 || field.width < 8);
+        });
+    std::vector<assembler::LabelIntervals> intervals;
+    std::vector<SourceLocation> interval_locations;
     const auto defines_label = [&](const mir::FunctionAssembly& body, std::string_view name) {
         const auto label = assembly_symbol(subtarget->object_format(), name) + ":\n";
         return body.text.starts_with(label) || body.text.find('\n' + label) != std::string::npos;
@@ -2208,6 +2217,7 @@ int run_cc(int argc, char** argv, Diagnostics& diagnostics, CompilerOptions& opt
         std::string body;
         std::string stack_usage;
         std::vector<SourceNameRecord> source_names;
+        std::vector<std::pair<std::string, SourceLocation>> row_prefixes;
         bool constant_store_packs{};
     };
     const auto generate_unpriced = [&](CompilationGroup& group, const Program& program, GroupAssembly& output,
@@ -2346,6 +2356,16 @@ int run_cc(int argc, char** argv, Diagnostics& diagnostics, CompilerOptions& opt
             }
         } else if (group_options.measure_inline_sizes) {
             for (const auto& f : functions) append_extent(hir_module.function(f.function), f, sizes);
+        }
+        if (measure_rows) {
+            for (const auto& body : functions) {
+                const auto& entity = hir_module.function(body.function);
+                if (entity.naked) continue;
+                const auto stem = native::unwind_label_prefix(subtarget->object_format(), entity);
+                output.row_prefixes.emplace_back(stem, entity.location);
+                if (defines_label(body, entity.link_symbol + ".cold"))
+                    output.row_prefixes.emplace_back(stem + ".cold", entity.location);
+            }
         }
         if (group_options.stack_usage && messages.errors() == 0)
             output.stack_usage = native::stack_usage_report(hir_module, group_options, functions);
@@ -2868,6 +2888,10 @@ int run_cc(int argc, char** argv, Diagnostics& diagnostics, CompilerOptions& opt
         groups[index]->hir.reset();
         groups[index]->program = {};
         stack_usage += output.stack_usage;
+        for (auto& [stem, location] : output.row_prefixes) {
+            intervals.push_back({std::move(stem), {}});
+            interval_locations.push_back(location);
+        }
         if (serializer(options.emit)) {
             module_text.push_back(std::move(output.body));
             continue;
@@ -2907,7 +2931,7 @@ int run_cc(int argc, char** argv, Diagnostics& diagnostics, CompilerOptions& opt
     }
     assembly += source_name_table(source_names, subtarget->abi_info().address_bits / 8);
     if (diagnostics.errors() != 0) return 1;
-    if (options.emit == EmitKind::Assembly) {
+    if (options.emit == EmitKind::Assembly && intervals.empty()) {
         std::string error;
         if (!write_output(output, assembly, error)) {
             diagnostics.command_error(error);
@@ -2934,8 +2958,25 @@ int run_cc(int argc, char** argv, Diagnostics& diagnostics, CompilerOptions& opt
         assembler::Options assembler_options;
         assembler_options.compiler_output = true;
         assembler_options.symbol_extents = extents;
+        assembler_options.intervals = intervals;
         const auto object = target->integrated_assembler(
             {source}, *subtarget, assembler_options, sources, diagnostics);
+        for (std::size_t i = 0; i < intervals.size(); ++i) {
+            for (const auto& field : options.unwind_records->fields) {
+                if (field.fact != UnwindFact::Length) continue;
+                const auto bits = field.width * 8 - unsigned(field.is_signed);
+                for (const auto bytes : intervals[i].bytes) {
+                    if (bytes % field.scale == 0 && (bits == 64 || (bytes / field.scale) >> bits == 0)) continue;
+                    diagnostics.error(interval_locations[i], "unwind field '" + field.name +
+                        (bytes % field.scale ? "' is not a multiple of scale" : "' does not fit its width after scale"));
+                    return 1;
+                }
+            }
+        }
+        if (object && options.emit == EmitKind::Assembly && !intervals.empty()) {
+            std::string error;
+            if (!write_output(output, source->text, error)) diagnostics.command_error(error);
+        }
         if (object) {
             for (const auto& body : inline_bodies) {
                 std::uint64_t bytes = 0;

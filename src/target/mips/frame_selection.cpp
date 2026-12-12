@@ -821,8 +821,27 @@ void FunctionPlanner::select_frame_program(machine::Function& function, bool pin
         entry.push_back(adjustment(-static_cast<std::int32_t>(plan_.frame_size)));
         if (pinned) entry.back().frame_unwind.push_back({FrameUnwindKind::CfaOffset, 0, plan_.frame_size});
     }
-    if (plan_.saves_ra) entry.push_back(transfer(ra, sp, false));
-    if (plan_.saves_fp) entry.push_back(transfer(saved_fp, sp, false));
+    // With range records a partial save mask must still describe a
+    // contiguous run. Grow the run from its lowest address, before FP
+    // takes over, and unwind it in reverse after SP has been restored.
+    const bool ordered = options_.unwind_records && options_.unwind_records->ranges &&
+                         options_.unwind_records->stride;
+    std::vector<Register> sequence;
+    for (const auto reg : function.callee_saved_registers) {
+        const auto slot = saved(reg);
+        if (slot != function.stack_slots.end()) sequence.push_back(*slot->saved_register);
+        else if (pinned)
+            diagnostics_.error(function.location, "MIPS allocated callee-save register has no frame home");
+    }
+    if (ordered) {
+        if (plan_.saves_ra) sequence.push_back(ra);
+        if (plan_.saves_fp) sequence.push_back(saved_fp);
+        std::ranges::sort(sequence, {}, [&](Register reg) { return saved({reg.id})->frame_offset; });
+        for (const auto reg : sequence) entry.push_back(transfer(reg, sp, false));
+    } else {
+        if (plan_.saves_ra) entry.push_back(transfer(ra, sp, false));
+        if (plan_.saves_fp) entry.push_back(transfer(saved_fp, sp, false));
+    }
     if (!plan_.anchor.empty()) {
         entry.push_back(transfer(saved_anchor, sp, false));
         entry.push_back(copy(fixed, sp));
@@ -841,35 +860,30 @@ void FunctionPlanner::select_frame_program(machine::Function& function, bool pin
         entry.push_back(copy(fp, sp));
         if (pinned) entry.back().frame_unwind.push_back({FrameUnwindKind::CfaRegister, fp.id});
     }
-    for (const auto reg : function.callee_saved_registers) {
-        const auto slot = saved(reg);
-        if (slot != function.stack_slots.end()) {
-            entry.push_back(transfer(*slot->saved_register, fixed, false));
-        } else if (pinned) {
-            diagnostics_.error(function.location,
-                               "MIPS allocated callee-save register has no frame home");
-        }
+    if (!ordered) {
+        for (const auto reg : sequence) entry.push_back(transfer(reg, fixed, false));
     }
     if (!function.frame.elide_incoming_saves) {
         auto& exit = program.epilogue;
         const bool moves_sp = !plan_.anchor.empty() ||
             (function.frame.has_frame_pointer && !plan_.realignment);
         // Reload RA early when it already has an SP-relative address.
-        const bool early_ra = plan_.saves_ra && !moves_sp;
+        const bool early_ra = !ordered && plan_.saves_ra && !moves_sp;
         if (early_ra) exit.push_back(transfer(ra, sp, true));
-        for (auto reg = function.callee_saved_registers.rbegin();
-             reg != function.callee_saved_registers.rend(); ++reg) {
-            const auto slot = saved(*reg);
-            if (slot != function.stack_slots.end()) {
-                exit.push_back(transfer(*slot->saved_register, fixed, true));
-            }
-        }
+        const auto restore = [&](Register origin) {
+            for (auto it = sequence.rbegin(); it != sequence.rend(); ++it)
+                exit.push_back(transfer(*it, origin, true));
+        };
+        if (!ordered) restore(fixed);
         if (moves_sp) {
             exit.push_back(copy(sp, fixed));
             if (pinned) exit.back().frame_unwind.push_back({FrameUnwindKind::CfaRegister, sp.id});
         }
-        if (plan_.saves_ra && !early_ra) exit.push_back(transfer(ra, sp, true));
-        if (plan_.saves_fp) exit.push_back(transfer(saved_fp, sp, true));
+        if (ordered) restore(sp);
+        else {
+            if (plan_.saves_ra && !early_ra) exit.push_back(transfer(ra, sp, true));
+            if (plan_.saves_fp) exit.push_back(transfer(saved_fp, sp, true));
+        }
         if (!plan_.anchor.empty()) exit.push_back(transfer(saved_anchor, sp, true));
         if (plan_.frame_size != 0) {
             exit.push_back(adjustment(static_cast<std::int32_t>(plan_.frame_size)));
@@ -1056,6 +1070,10 @@ bool FunctionPlanner::finalize_frame(machine::Function& function) {
     plan_.anchor = {};
     if (plan_.realignment && (has_dynamic_stack(function) ||
                               function.frame.realign_outgoing_arguments)) {
+        if (options_.unwind_records) {
+            diagnostics_.error(function.location, "unwind records cannot describe the anchored CFA of a realigned MIPS frame");
+            return false;
+        }
         if (!function.frame.cfa_anchor_register) {
             diagnostics_.error(function.location,
                                "MIPS realigned dynamic frame has no anchor");
@@ -1080,18 +1098,29 @@ bool FunctionPlanner::finalize_frame(machine::Function& function) {
     }
     analyze_gp(function);
     prepare_gp_frame(function);
+    std::optional<native::SaveOrder> save_order;
+    if (options_.unwind_records && options_.unwind_records->stride) {
+        save_order.emplace(*options_.unwind_records, [](std::string_view name) -> std::optional<unsigned> {
+            if (const auto reg = physical_register_id(name)) return reg->value;
+            return {};
+        });
+    }
+    const auto ordered = [&](unsigned reg) { return save_order && save_order->listed(reg); };
+    const auto ordered_slot = [&](const machine::StackSlot& slot) {
+        return slot.saved_register && ordered(slot.saved_register->id);
+    };
     const auto realigned_save = [&](const machine::StackSlot& slot) {
         return plan_.realignment && slot.name.starts_with("$callee.save.");
     };
     std::vector<machine::StackSlotId> order;
     for (const auto& slot : function.stack_slots) {
-        if (!slot.elided && !realigned_save(slot)) order.push_back(slot.id);
+        if (!slot.elided && !realigned_save(slot) && !ordered_slot(slot)) order.push_back(slot.id);
     }
     offset = machine::place_frame_slots(function, order, offset);
     if (plan_.realignment) {
         offset += plan_.realignment - function.frame.stack_alignment;
         for (auto& slot : function.stack_slots) {
-            if (slot.elided || !realigned_save(slot)) continue;
+            if (slot.elided || !realigned_save(slot) || ordered_slot(slot)) continue;
             offset = align_up(offset, slot.alignment);
             slot.frame_offset = static_cast<std::int32_t>(offset);
             offset += slot.size;
@@ -1139,7 +1168,7 @@ bool FunctionPlanner::finalize_frame(machine::Function& function) {
     offset = align_up(offset, pointer_bytes);
     plan_.saves_fp = function.frame.has_frame_pointer && !anchor_is_fp &&
                 !function.frame.elide_incoming_saves;
-    if (plan_.saves_fp) {
+    if (plan_.saves_fp && !ordered(30)) {
         offset = align_up(offset, plan_.saved_fp_bytes);
         plan_.saved_fp_offset = offset;
         offset += plan_.saved_fp_bytes;
@@ -1147,19 +1176,55 @@ bool FunctionPlanner::finalize_frame(machine::Function& function) {
         plan_.saved_fp_offset = 0;
     }
     plan_.saves_ra = has_call && !function.frame.elide_incoming_saves;
-    if (plan_.saves_ra) {
+    if (plan_.saves_ra && !ordered(31)) {
         plan_.saved_ra_offset = offset;
         offset += pointer_bytes;
     } else {
         plan_.saved_ra_offset = 0;
     }
     // The anchor is preserved like a callee-saved register.
+    const auto anchor_bytes = subtarget_.has_feature(Feature::Mips3) ? 8U : 4U;
     if (!plan_.anchor.empty()) {
-        const auto bytes =
-            subtarget_.has_feature(Feature::Mips3) ? 8U : 4U;
-        offset = align_up(offset, bytes);
+        offset = align_up(offset, anchor_bytes);
         plan_.saved_anchor_offset = offset;
-        offset += bytes;
+        offset += anchor_bytes;
+    }
+    // The model can interleave the dedicated FP and RA slots with
+    // allocator saves. Keep the group outside the local slot packer.
+    if (save_order) {
+        struct Home {
+            unsigned reg, bytes;
+            machine::StackSlot* slot{};
+            std::uint32_t* fixed{};
+        };
+        std::vector<Home> homes;
+        for (auto& slot : function.stack_slots) {
+            if (!slot.elided && ordered_slot(slot))
+                homes.push_back({slot.saved_register->id, slot.size, &slot});
+        }
+        if (plan_.saves_fp && ordered(30)) homes.push_back({30, plan_.saved_fp_bytes, {}, &plan_.saved_fp_offset});
+        if (plan_.saves_ra && ordered(31)) homes.push_back({31, pointer_bytes, {}, &plan_.saved_ra_offset});
+        std::ranges::sort(homes, {}, [&](const Home& item) { return save_order->rank(item.reg); });
+        const auto stride = static_cast<std::uint64_t>(std::abs(options_.unwind_records->stride));
+        std::uint64_t next = offset;
+        // Align the widest transfer first. The first slot may be a
+        // word, followed by a doubleword at a larger alignment.
+        if (!homes.empty()) {
+            const auto widest = std::ranges::max_element(homes, {}, &Home::bytes);
+            const auto distance = static_cast<std::uint64_t>(widest - homes.begin()) * stride;
+            const auto mask = std::uint64_t{widest->bytes - 1};
+            next = ((next + distance + mask) & ~mask) - distance;
+        }
+        for (const auto& item : homes) {
+            if (next < offset || next % item.bytes || next + item.bytes > INT32_MAX) {
+                diagnostics_.error(function.location, "MIPS saves cannot satisfy unwind save_stride");
+                return false;
+            }
+            if (item.slot) item.slot->frame_offset = static_cast<std::int32_t>(next);
+            else *item.fixed = static_cast<std::uint32_t>(next);
+            offset = static_cast<std::uint32_t>(next + item.bytes);
+            next += stride;
+        }
     }
     // A callee variadic home area ends at the incoming arguments.
     const auto alignment = function.frame.stack_alignment;

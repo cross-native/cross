@@ -4,7 +4,7 @@
 #pragma once
 
 #include "backend/native/debug_info.hpp"
-#include "backend/native/frame_cfi.hpp"
+#include "backend/native/unwind_records.hpp"
 #include "backend/native/probe_map.hpp"
 #include "backend/native/variable_locations.hpp"
 #include "common/control_flow.hpp"
@@ -748,6 +748,7 @@ struct FunctionPlan {
     bool cfi{};
     native::CfiState cfi_state;
     native::CfiState cfi_body;
+    std::optional<native::UnwindRecords> records;
     // Complex and explicitly unwindable entry/exit sequences stay pinned.
     bool pinned_frame{};
     bool emitting_cold{};
@@ -1135,7 +1136,7 @@ private:
         const machine::Function& function,
         machine::Register value) const;
     std::string_view gpr_operand(const machine::Function& function, machine::Register reg) const;
-    static native::FrameCfi frame_cfi();
+    native::FrameCfi frame_cfi() const;
     void emit_frame_unwind(const machine::Instruction& word);
     std::string control_operands(const machine::Instruction& word);
     void emit_control_word(const machine::Instruction& word, std::string_view mnemonic);

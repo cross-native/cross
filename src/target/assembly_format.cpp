@@ -202,7 +202,7 @@ std::optional<std::string> assembly_section_directive(
         return ".section " + quoted(request.name) + ",\"" +
                coff_flags(request.kind) + '"' +
                (grouped ? std::string(request.associated ? ",associative,"
-                                                         : ",discard,") +
+                                     : request.no_duplicates ? ",one_only," : ",discard,") +
                               std::string(request.group)
                         : std::string{});
     case ObjectFormat::MachO:

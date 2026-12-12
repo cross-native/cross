@@ -107,6 +107,7 @@ FrameCfi::changes(const CfiState& current, const CfiState& target) {
 
 void FrameCfi::emit(std::ostream& output,
                     const machine::FrameUnwindRecord& record) const {
+    if (!directives_) return;
     using enum machine::FrameUnwindKind;
     switch (record.kind) {
     case Cfa:
@@ -178,6 +179,15 @@ void FrameCfi::apply(CfiState& state, const machine::FrameUnwindRecord& record) 
     default:
         break;
     }
+}
+
+void FrameCfi::replay(CfiState& state, const machine::FrameUnwindRecord& record) const {
+    using enum machine::FrameUnwindKind;
+    apply(state, record);
+    if (record.kind == CfaRegister && record.reg != stack_pointer_)
+        state.frame_register = std::pair{record.reg, state.cfa_offset};
+    if (record.kind == Restore && state.frame_register && state.frame_register->first == record.reg)
+        state.frame_register.reset();
 }
 
 void FrameCfi::transition(std::ostream& output, CfiState& current,

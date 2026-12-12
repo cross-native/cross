@@ -37,6 +37,9 @@ struct AssemblySectionRequest {
     bool associated{};
     unsigned string_entry_size{};
     unsigned constant_entry_size{};
+    // A COFF group may be needed for associated data even when duplicate
+    // definitions of the key must still be diagnosed.
+    bool no_duplicates{};
 };
 
 enum class AssemblySymbolVisibility { Default, Hidden, Protected, Internal };

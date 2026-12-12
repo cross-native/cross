@@ -11,7 +11,7 @@
 #include "backend/native/function_jobs.hpp"
 #include "backend/native/block_profile.hpp"
 #include "backend/native/debug_info.hpp"
-#include "backend/native/frame_cfi.hpp"
+#include "backend/native/unwind_records.hpp"
 #include "backend/native/jump_tables.hpp"
 #include "backend/native/literal_pool.hpp"
 #include "backend/native/machine_liveness.hpp"
@@ -25098,8 +25098,8 @@ private:
         const auto prefix = fixed_cfa_save_size(function);
         const auto home_space = variadic_home_reservation(entity);
         const bool biased_saves = realigned || prefix != 0;
-        const bool seh = format_ == ObjectFormat::Coff && unwind_enabled();
-        const bool cfi = describe_frame_with_cfi();
+        const bool seh = format_ == ObjectFormat::Coff && unwind_enabled() && !options_.unwind_records;
+        const bool cfi = describe_frame_with_cfi() || options_.unwind_records;
         if (home_space != 0 && seh) {
             diagnostics_.error(entity.location,
                 "Win64 unwind cannot describe a return address relocated for a callee variadic home");
@@ -25112,6 +25112,10 @@ private:
             return;
         }
         const auto home = static_cast<std::int32_t>(home_space);
+        if (anchored && options_.unwind_records) {
+            diagnostics_.error(function.location, "unwind records cannot describe the anchored CFA of a realigned VLA frame");
+            return;
+        }
         if (anchored && !frame.cfa_anchor_register) {
             diagnostics_.error(function.location,
                 "over-aligned VLA frame has no selected x86-64 CFA anchor register");
@@ -25138,6 +25142,13 @@ private:
                 continue;
             }
             (slot->frame_offset ? move_saves : pushed_saves).push_back(slot->id);
+        }
+        if (options_.unwind_records && options_.unwind_records->stride) {
+            const native::SaveOrder order(*options_.unwind_records, unwind_register, true);
+            std::stable_sort(pushed_saves.begin(), pushed_saves.end(), [&](auto a, auto b) {
+                return order.rank(frame_dwarf_reg(*function.stack_slots[a.value].saved_register)) <
+                       order.rank(frame_dwarf_reg(*function.stack_slots[b.value].saved_register));
+            });
         }
         const auto pushed = static_cast<std::uint32_t>(pushed_saves.size() * 8U);
         const auto fp_bytes = fp_save ? 8U : 0U;
@@ -25665,7 +25676,7 @@ private:
     }
 
     bool describe_frame_with_cfi() const {
-        return (unwind_enabled() && assembly_uses_dwarf_cfi(format_)) ||
+        return (unwind_enabled() && !options_.unwind_records && assembly_uses_dwarf_cfi(format_)) ||
                (options_.debug_info && options_.debug_info->frames);
     }
 
@@ -25741,8 +25752,8 @@ private:
     void emit_frame_unwind(std::span<const machine::FrameUnwindRecord> records) {
         const auto unwind = frame_cfi();
         for (const auto& record : records) {
-            unwind.emit(output_, record);
-            native::FrameCfi::apply(cfi_state_, record);
+            if (!records_ || cfi_) unwind.emit(output_, record);
+            unwind.replay(cfi_state_, record);
         }
     }
 
@@ -25816,6 +25827,12 @@ private:
         return std::nullopt;
     }
 
+    static std::optional<unsigned> unwind_register(std::string_view name) {
+        const auto* view = find_register_view(name);
+        if (!view) return {};
+        return dwarf_register(view->register_class == RegisterClass::simd ? view->name : view->storage_name);
+    }
+
     static unsigned frame_dwarf_reg(machine::Register reg) {
         const auto* view = canonical_storage_view({reg.id});
         return *dwarf_register(view->register_class == RegisterClass::simd
@@ -25870,10 +25887,11 @@ private:
     // A frame-program function describes each block with the entry state
     // or, once its prologue has run, the body state.
     void cfi_enter_block(const machine::Function& function, machine::BlockId id) {
-        if (!cfi_) return;
-        frame_cfi().transition(output_, cfi_state_,
-                               framed_[id.value] && function.frame.prologue_block != id
-                                   ? cfi_body_ : frame_cfi().entry());
+        if (!cfi_ && !records_) return;
+        const auto state = framed_[id.value] && function.frame.prologue_block != id
+            ? cfi_body_ : frame_cfi().entry();
+        if (cfi_) frame_cfi().transition(output_, cfi_state_, state);
+        else cfi_state_ = state;
     }
 
     struct DeferredEdgeStub {
@@ -27182,6 +27200,7 @@ private:
 
     void instruction(std::string_view opcode,
                      std::string_view operands = {}) {
+        if (records_) records_->instruction(output_, cfi_state_);
         if (unavailable_.contains(opcode) &&
             reported_unavailable_.insert(std::string(opcode)).second) {
             diagnostics_.error(pending_location_,
@@ -29514,14 +29533,14 @@ private:
             : split_function
                 ? section_prefix() + function.symbol
                 : std::string(".text");
-        const auto group = entity.mergeable ? std::string_view(symbol)
-                                            : std::string_view{};
+        const bool record_comdat = options_.unwind_records && !entity.naked && format_ == ObjectFormat::Coff;
+        const auto group = entity.mergeable || record_comdat ? std::string_view(symbol) : std::string_view{};
         std::string section_error;
         const auto directive = assembly_section_directive(
             format_, {section, AssemblySectionKind::Code,
                       entity.section.has_value(),
                       entity.retain || hir_.retained_code_sections.contains(section),
-                      group},
+                      group, false, 0, 0, record_comdat && !entity.mergeable},
             section_error, options_.group_sections.get());
         if (!directive) {
             diagnostics_.error(function.location, section_error);
@@ -29580,7 +29599,13 @@ private:
         cfi_state_ = cfi_body_ = frame_cfi().entry();
         for (const auto& inst : program.prologue)
             for (const auto& record : inst.frame_unwind)
-                native::FrameCfi::apply(cfi_body_, record);
+                frame_cfi().replay(cfi_body_, record);
+        records_.reset();
+        if (options_.unwind_records && !entity.naked) {
+            records_.emplace(*options_.unwind_records, format_, diagnostics_, function.location,
+                             7, 16, unwind_register, -8);
+            records_->begin(output_, native::unwind_label_prefix(format_, entity), cfi_body_, options_.asynchronous_unwind_tables);
+        }
 
         if (debug_) {
             debug_->begin_function(function.source, function.debug_fragments);
@@ -29598,7 +29623,7 @@ private:
         pending_location_ = function.location;
         pending_site_.reset();
         if (cfi_) output_ << ".cfi_startproc\n";
-        const bool seh = format_ == ObjectFormat::Coff && unwind_enabled();
+        const bool seh = format_ == ObjectFormat::Coff && unwind_enabled() && !options_.unwind_records;
         if (seh) output_ << ".seh_proc " << symbol << "\n";
         emit_frame_unwind(program.entry_unwind);
 
@@ -29631,6 +29656,7 @@ private:
                     return;
                 }
                 if (cfi_) output_ << ".cfi_endproc\n";
+                if (records_) records_->end(output_, symbol);
                 if (debug_) debug_->split_function(output_, cold_symbol);
                 output_ << ".size " << symbol << ", .-" << symbol << '\n' << *cold_section
                         << "\n.type " << cold_symbol << ",@function\n" << cold_symbol << ":\n";
@@ -29639,6 +29665,8 @@ private:
                     cfi_state_ = frame_cfi().entry();
                     emit_frame_unwind(program.entry_unwind);
                 }
+                if (records_) records_->begin(output_, native::unwind_label_prefix(format_, entity) + ".cold", cfi_body_,
+                                              options_.asynchronous_unwind_tables);
                 block_profile.begin(output_, profile_label + ".cold");
                 cold_part = true;
             }
@@ -29649,6 +29677,7 @@ private:
         locations_.reset();
         if (cfi_) output_ << ".cfi_endproc\n";
         if (seh) output_ << ".seh_endproc\n";
+        if (records_) records_->end(output_, cold_part ? cold_symbol : symbol);
         // Slot homes hold their variables in every block of a frame that is
         // set up at entry; those of a shrink-wrapped frame are given from
         // the CFA, which the call-frame information follows.
@@ -29749,6 +29778,7 @@ private:
     // The state the printed directives describe, and that of the body.
     native::CfiState cfi_state_;
     native::CfiState cfi_body_;
+    std::optional<native::UnwindRecords> records_;
     std::ostringstream output_;
     std::unordered_set<std::uint32_t> selected_patch_cells_;
     native::LiteralPool literal_pool_;

@@ -5640,6 +5640,17 @@ std::optional<std::vector<std::uint8_t>> Assembler::run(
             entry.variable.reset();
         }
     }
+    for (auto& intervals : options_.intervals) {
+        intervals.bytes.clear();
+        std::uint64_t previous = 0;
+        for (unsigned i = 0;; ++i) {
+            const auto label = impl_->symbol_map.find(intervals.prefix + "." + std::to_string(i));
+            if (label == impl_->symbol_map.end()) break;
+            const auto offset = impl_->address(symbols_[label->second.value]);
+            if (i) intervals.bytes.push_back(offset - previous);
+            previous = offset;
+        }
+    }
     if (!impl_->resolve_fixups() || diagnostics_.errors() != errors) return std::nullopt;
     for (auto& extent : options_.symbol_extents) {
         const auto start = impl_->symbol_map.find(extent.symbol);
