@@ -2705,7 +2705,7 @@ if(BUILD_TESTING)
             -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/mips-loop-exits
             -P "${CMAKE_SOURCE_DIR}/test/target/mips/loop_exits.cmake")
     set_tests_properties(cross_mips_loop_exits_codegen PROPERTIES
-        LABELS "check.codegen;arch.mips;backend.native;feature.optimization;feature.delay_slots;profile.o32;profile.n64;isa.vr4300;endian.big;opt.O2")
+        LABELS "check.codegen;arch.mips;backend.native;feature.optimization;feature.delay_slots;profile.o32;profile.n64;isa.vr4300;isa.r3000;isa.mips32r6;isa.mips64r6;endian.big;opt.O2;opt.Os")
     foreach(config vr4300 n64abi host aarch64)
         if(config STREQUAL "vr4300")
             set(exit_labels "arch.mips;profile.o32;isa.vr4300;endian.big")

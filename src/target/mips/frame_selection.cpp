@@ -81,15 +81,22 @@ bool FunctionPlanner::lower_frame(machine::Function& function) {
     prepare_frame(function);
     partition_function(function);
     if (!function.frame.program) return false;
-    if (options_.reorder_blocks && options_.delayed_branch && short_epilogue(function) &&
-        function.frame.components.empty()) {
+    if (options_.delayed_branch && short_epilogue(function) && function.frame.components.empty()) {
         const auto framed = machine::framed_blocks(function);
         const auto& epilogue = function.frame.program->epilogue;
-        (void)native::duplicate_layout_returns(function, 2,
+        const auto jump_words = release6(subtarget_) ? 1U : 2U;
+        const bool likely = selects_branch_likely();
+        (void)native::duplicate_layout_returns(function, jump_words,
             [&](const machine::Block& head, const machine::Block& tail) -> std::optional<unsigned> {
                 if (head.instructions.back().condition_predicate == Opcode::Machine ||
                     framed[head.id.value] != framed[tail.id.value]) return {};
-                if (!framed[tail.id.value] || epilogue.empty()) return 2;
+                // Without an annulled slot, an edge copy on the other
+                // arm needs its own fallthrough block. Its jump stays.
+                const auto other = head.successors.front() == tail.id
+                    ? head.successors.back() : head.successors.front();
+                if (!likely && edge_has_phi_copies(function, head.id, other)) return {};
+                // Compact BC and JRC each occupy one word on Release 6.
+                if (!framed[tail.id.value] || epilogue.empty()) return jump_words;
                 // Only speed layouts inline a repeated framed exit. A
                 // single adjustment fits in the return's delay slot.
                 if (options_.optimize_for != OptimizationGoal::Speed) return {};

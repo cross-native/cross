@@ -28,3 +28,20 @@ foreach(abi o32 n64)
     check_count(route "\tbeql\t" 2)
     check_count(shift_right "\tlbu\t[^\n]*\n\td?addiu\t[^\n]*\n\tsb\t[^\n]*\n\tbne\t[^\n]*\n\td?addiu\t[^\n]*,-1\n" 1)
 endforeach()
+
+# The other edge must copy a PHI input. Without a branch-likely slot,
+# a local return would leave the jump in place and add a third exit.
+foreach(abi r3000 mips32r6 mips64r6)
+    if(abi STREQUAL "r3000")
+        set(target -mprofile=r3000-o32)
+    elseif(abi STREQUAL "mips32r6")
+        set(target -target mips-unknown-elf -mabi=o32 -march=mips32r6)
+    else()
+        set(target -target mips64-unknown-elf -mabi=n64 -march=mips64r6)
+    endif()
+    execute_process(COMMAND "${CC}" -S -Os ${target}
+        "${CMAKE_CURRENT_LIST_DIR}/../../middle/carried_loop_loads.x"
+        -o "${OUTPUT}.${abi}.s" COMMAND_ERROR_IS_FATAL ANY)
+    file(READ "${OUTPUT}.${abi}.s" assembly)
+    check_count(carried_backedge "\tjr[c]?\t" 2)
+endforeach()
