@@ -1218,7 +1218,7 @@ private:
     bool trapping_branch(const machine::Instruction& terminator) const;
     bool single_delay_slot_instruction(
         const machine::Function& function,
-        const machine::Instruction& candidate) const;
+        const machine::Instruction& candidate, bool adjacent = false) const;
     bool successor_zero_transfer(const machine::Function& function,
                                  const machine::Instruction& value) const;
     bool slot_store(const machine::Function& function,
@@ -1228,7 +1228,7 @@ private:
                              const machine::Instruction& candidate,
                              const machine::Instruction& terminator,
                              machine::BlockId predecessor,
-                             bool materializations = false) const;
+                             bool materializations, bool adjacent) const;
     bool single_fused_compare_instruction(const machine::Function& function,
                                           const machine::Instruction& candidate) const;
     std::optional<DelayPlan> scan_local_slot(

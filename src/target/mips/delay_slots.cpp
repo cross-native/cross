@@ -616,11 +616,12 @@ bool FunctionPlanner::trapping_branch(const machine::Instruction& terminator) co
 
 bool FunctionPlanner::single_delay_slot_instruction(
     const machine::Function& function,
-    const machine::Instruction& candidate) const {
+    const machine::Instruction& candidate, bool adjacent) const {
     if (!options_.delayed_branch ||
         (candidate.kind != machine::InstructionKind::Target &&
          candidate.kind != machine::InstructionKind::Copy) ||
-        (candidate.has_side_effects && !trap_only(candidate)) ||
+        (candidate.has_side_effects && !trap_only(candidate) &&
+         !(adjacent && candidate.kind == machine::InstructionKind::Copy)) ||
         candidate.patch) {
         return false;
     }
@@ -642,7 +643,7 @@ bool FunctionPlanner::single_delay_slot_instruction(
         // A fixed input can also be an expansion scratch, such as
         // $f0 in an unsigned conversion. Capture it before scanning
         // past operations whose implicit writes are invisible here.
-        if (!candidate.uses.empty() &&
+        if (!adjacent && !candidate.uses.empty() &&
             candidate.uses.front().kind == machine::RegisterKind::Physical &&
             candidate.uses.front().id != 0) return false;
         // A move between two different assigned registers; MOV.D moves
@@ -973,7 +974,7 @@ bool FunctionPlanner::can_fill_delay_slot(const machine::Function& function,
                          const machine::Instruction& candidate,
                          const machine::Instruction& terminator,
                          machine::BlockId predecessor,
-                         bool materializations) const {
+                         bool materializations, bool adjacent) const {
     if (terminator.condition_predicate == Opcode::Machine) return false;
     const bool frame_save = movable_frame_save(candidate) &&
         (terminator.kind == machine::InstructionKind::Branch ||
@@ -993,7 +994,7 @@ bool FunctionPlanner::can_fill_delay_slot(const machine::Function& function,
          candidate.opcode == Opcode::AddGotOfst) &&
         candidate.defs.front().kind == machine::RegisterKind::Virtual &&
         assigned_gpr(function, candidate.defs.front()).value_or("ra") != "ra";
-    if (!materialization && !floating_zero && !single_delay_slot_instruction(function, candidate) &&
+    if (!materialization && !floating_zero && !single_delay_slot_instruction(function, candidate, adjacent) &&
         (!slot_store(function, candidate) ||
          trapping_branch(terminator)) &&
         (!frame_save || trapping_branch(terminator))) {
@@ -1349,9 +1350,15 @@ std::optional<std::pair<std::size_t, std::int64_t>> FunctionPlanner::scan_delay_
     const auto silent = [&](const machine::Instruction& value) {
         return value.kind == machine::InstructionKind::Copy && emits_nothing(function, value);
     };
+    bool adjacent = limit == sequence.size() && hir_.function(function.source).naked &&
+        terminator.kind == machine::InstructionKind::IndirectBranch;
     for (std::size_t candidate_index = limit; candidate_index-- > 0;) {
         const auto& candidate = *sequence[candidate_index];
         if (silent(candidate)) continue;
+        // A bound destination makes the copy observable. Only move it
+        // over the jump itself, after checking the target register.
+        const bool last = std::exchange(adjacent, false) &&
+            candidate.kind == machine::InstructionKind::Copy;
         // An operation that may trap is still the last one before the
         // slot unless the branch's own comparison may trap; nothing
         // earlier passes it. A store passes no memory access.
@@ -1359,7 +1366,7 @@ std::optional<std::pair<std::size_t, std::int64_t>> FunctionPlanner::scan_delay_
         const bool frame_save = movable_frame_save(candidate);
         if (prologue_save(candidate) && !(frame_save && allow_saves)) continue;
         const bool store = frame_save || slot_store(function, candidate);
-        if ((barrier(candidate) && !trapping && !store) ||
+        if ((barrier(candidate) && !trapping && !store && !last) ||
             (trapping && trapping_branch(terminator))) {
             break;
         }
@@ -1367,9 +1374,9 @@ std::optional<std::pair<std::size_t, std::int64_t>> FunctionPlanner::scan_delay_
         if (candidate_index == reserved || candidate_index >= kept_from ||
             (frame_save && candidate_index >= frame_kept_from) ||
             !can_fill_delay_slot(function, candidate, terminator,
-                                 block, materializations) ||
+                                 block, materializations, last) ||
             (candidate.may_load && trapping_branch(terminator))) {
-            if (trapping || store) break;
+            if (trapping || store || (last && candidate.has_side_effects)) break;
             continue;
         }
         bool legal = true;
