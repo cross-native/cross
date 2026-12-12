@@ -25900,6 +25900,117 @@ bool reduce_affine_address_inductions(
             break;
         }
     }
+    // If the direct path to the latch needs base - i and only a side
+    // path needs i, count down from base - start to base - end. Rebuild
+    // i on that side path. Equality at an exactly reachable endpoint
+    // remains valid even when the unsigned difference crosses zero.
+    const auto carry_unsigned_difference = [&](const CanonicalLoop& loop, ValueId index) {
+        const auto induction = index_induction(loop, index);
+        if (!induction || induction->step != 1) return false;
+        const auto type = function.values[index.value].type;
+        if (!unsigned_integer_type(hir_module, type) || type_bits(hir_module, type) != 32) return false;
+        const auto bound = bounded_index(loop, index, induction->initial, 1);
+        if (!bound) return false;
+        const auto start = integer_constant(induction->initial);
+        const auto end = integer_constant(bound->bound);
+        const auto indexed = target.cost_model.indexed_displacement;
+        if (!start || !end || *end <= *start || !indexed(1, -*start) || !indexed(1, -*end)) return false;
+        auto& header = function.blocks[loop.header.value];
+        const auto test = *header.terminator.value;
+        const auto body = header.terminator.successors.front();
+        auto& first = function.blocks[body.value];
+        const auto& edges = first.terminator.successors;
+        if (first.terminator.kind != TerminatorKind::ConditionalBranch ||
+            std::ranges::find(edges, induction->latch) == edges.end() ||
+            function.values[test.value].operands.front() != index) return false;
+        const auto& step = function.values[induction->update.value];
+        if (step.kind != ValueKind::Binary || step.binary != BinaryOperation::Add ||
+            step.operands.front() != index || step.type != type) return false;
+        for (const auto difference : first.values) {
+            const auto& sub = function.values[difference.value];
+            if (sub.kind != ValueKind::Binary || sub.binary != BinaryOperation::Subtract ||
+                sub.type != type || sub.operands.back() != index) continue;
+            const auto base = sub.operands.front();
+            if (!definition_blocks[base.value] ||
+                !dominators.dominates(*definition_blocks[base.value], loop.preheader)) continue;
+            const UseLists users(function);
+            if (users.uses(induction->update).size() != 1 || users.uses(test).size() != 1 ||
+                std::ranges::none_of(users.uses(difference), [&](const ValueUse& use) {
+                    return use.block == body && use.kind == UseKind::Operand;
+                })) continue;
+            // A PHI use belongs to its incoming edge. Put the reconstruction
+            // at the nearest common dominator of those edges and ordinary reads.
+            std::optional<BlockId> recover;
+            for (const auto& use : users.uses(index)) {
+                if (use.user == difference || use.user == induction->update || use.user == test) continue;
+                if (!recover) recover = use.block;
+                while (recover && !dominators.dominates(*recover, use.block))
+                    recover = dominators.immediate_dominator(*recover);
+                if (!recover) break;
+            }
+            if (!recover || !loop.blocks.contains(recover->value) ||
+                !dominators.dominates(body, *recover) || dominators.dominates(*recover, induction->latch) ||
+                forest.innermost_loop(*recover) != forest.innermost_loop(loop.header)) continue;
+            // Two LEAs set up the endpoints. Each direct latch traversal
+            // avoids the destructive subtract and its input copy.
+            const auto prediction = predict_branches(function)[body.value];
+            const auto direct = !prediction ? branch_certain / 2 :
+                prediction->truth == induction->latch.value ? prediction->taken
+                                                             : branch_certain - prediction->taken;
+            const auto trips = std::min<std::uint64_t>(
+                static_cast<std::uint64_t>(*end - *start), static_loop_iterations);
+            if (direct * trips <= branch_certain) continue;
+
+            auto initial = sub;
+            auto limit = sub;
+            auto restore = sub;
+            initial.operands.back() = induction->initial;
+            restore.operands.back() = difference;
+            ManagedValue endpoint;
+            endpoint.type = type;
+            endpoint.location = sub.location;
+            endpoint.inline_site = sub.inline_site;
+            make_integer_constant(endpoint, UInt128{static_cast<std::uint64_t>(*end)});
+            const auto last = append(std::move(endpoint));
+            limit.operands.back() = last;
+            const auto begin = append(std::move(initial));
+            const auto stop = append(std::move(limit));
+            auto& setup = function.blocks[loop.preheader.value].values;
+            setup.insert(setup.end(), {last, begin, stop});
+            auto& phi = function.values[difference.value];
+            phi = function.values[index.value];
+            phi.id = difference;
+            for (auto& incoming : phi.incoming)
+                if (incoming.predecessor == loop.preheader) incoming.value = begin;
+            restore.id = index;
+            function.values[index.value] = std::move(restore);
+            auto& next = function.values[induction->update.value];
+            next.binary = BinaryOperation::Subtract;
+            next.operands.front() = difference;
+            auto& comparison = function.values[test.value];
+            comparison.binary = BinaryOperation::NotEqual;
+            comparison.operands = {difference, stop};
+            std::ranges::replace(header.values, index, difference);
+            std::erase(first.values, difference);
+            auto& values = function.blocks[recover->value].values;
+            values.insert(std::ranges::find_if(values, [&](ValueId id) {
+                return function.values[id.value].kind != ValueKind::Phi;
+            }), index);
+            definition_blocks = value_definition_blocks(function);
+            return true;
+        }
+        return false;
+    };
+    if (target.cost_model.indexed_displacement && options.combine_addresses &&
+        options.optimize_for == OptimizationGoal::Speed && options.machine_combine) {
+        for (const auto& loop : forest.canonical_loops()) {
+            for (const auto index : function.blocks[loop.header.value].values) {
+                if (!carry_unsigned_difference(loop, index)) continue;
+                changed = true;
+                break;
+            }
+        }
+    }
     struct ExitIndex {
         ValueId index;
         ValueId bound;
