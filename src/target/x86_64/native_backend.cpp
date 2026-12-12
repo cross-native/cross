@@ -13593,6 +13593,128 @@ private:
         }
     }
 
+    // For four successive integer prefixes ending in S, their sum is
+    // 4*S - (x1 + 2*(x2+x3) + x3). Share the last pair with S. Two
+    // scaled addresses leave only one add on the running sum's cycle.
+    void balance_prefix_sums(machine::Block& block, std::span<const unsigned> reads) {
+        using Reg = machine::Register;
+        using Op = machine::Instruction;
+        if (!options_.tree_reassoc ||
+            std::ranges::find(block.successors, block.id) == block.successors.end())
+            return;
+        std::vector<std::pair<Reg, Reg>> carried;
+        std::unordered_map<std::uint32_t, const Op*> additions;
+        for (const auto& op : block.instructions) {
+            if (op.defs.size() != 1 || op.defs[0].kind != machine::RegisterKind::Virtual) continue;
+            const auto dst = op.defs[0];
+            if (dst.mode.bits != 32 && dst.mode.bits != 64) continue;
+            if (op.opcode == Opcode::Phi) {
+                for (std::size_t i = 0; i + 1 < op.operands.size(); i += 2) {
+                    if (std::get<machine::BlockOperand>(op.operands[i]).target == block.id)
+                        carried.emplace_back(dst, std::get<machine::RegisterOperand>(op.operands[i + 1]).value);
+                }
+            } else if (op.opcode == Opcode::Add && op.uses.size() == 2 &&
+                       speculatable_guard_instruction(op) && op.ties.empty() &&
+                       std::ranges::all_of(op.uses, [&](Reg r) {
+                           return r.kind == machine::RegisterKind::Virtual && r.mode == dst.mode;
+                       })) {
+                additions.emplace(dst.id, &op);
+            }
+        }
+        if (carried.size() < 2 || additions.size() < 8) return;
+        const auto add = [&](Reg r) -> const Op* {
+            const auto it = additions.find(r.id);
+            return it != additions.end() && it->second->defs[0] == r ? it->second : nullptr;
+        };
+        for (const auto& [initial, sum] : carried) {
+            std::array<Reg, 4> prefix, term;
+            auto cursor = sum;
+            auto remaining = prefix.size();
+            while (remaining) {
+                const auto* op = add(cursor);
+                if (!op || (remaining != prefix.size() && reads[cursor.id] != 2)) break;
+                const auto lane = --remaining;
+                const auto left = op->uses.front();
+                const bool first = lane ? add(left) && reads[left.id] == 2 : left == initial;
+                prefix[lane] = cursor;
+                term[lane] = op->uses[first ? 1 : 0];
+                cursor = op->uses[first ? 0 : 1];
+            }
+            if (remaining || cursor != initial) continue;
+            const bool wide = sum.mode.bits == 64;
+            const auto plus = wide ? Instruction::Addq : Instruction::Addl;
+            const auto lea = wide ? Instruction::Leaq : Instruction::Leal;
+            const auto issue = [&](Instruction op) {
+                return subtarget_.instruction_cost(InstructionCostId{op}).issue;
+            };
+            if (2 * issue(lea) + issue(wide ? Instruction::Subq : Instruction::Subl) > 3 * issue(plus) ||
+                subtarget_.latency(lea) >= 3 * subtarget_.latency(plus)) continue;
+
+            for (const auto& [prior, total] : carried) {
+                const auto* root = add(total);
+                if (!root || total == sum || total.mode != sum.mode) continue;
+                // Match any addition tree of the prefixes and the second
+                // accumulator. Only the two final sums may escape.
+                std::vector<Reg> leaves(prefix.begin(), prefix.end());
+                leaves.push_back(prior);
+                std::vector<const Op*> tree;
+                const auto match = [&](auto&& self, Reg r) -> bool {
+                    const auto found = std::ranges::find(leaves, r);
+                    if (found != leaves.end()) {
+                        leaves.erase(found);
+                        return true;
+                    }
+                    const auto* op = add(r);
+                    if (!op || tree.size() == 4 || (r != total && reads[r.id] != 1)) return false;
+                    tree.push_back(op);
+                    return self(self, op->uses[0]) && self(self, op->uses[1]);
+                };
+                if (!match(match, total) || !leaves.empty()) continue;
+                for (const auto reg : prefix) tree.push_back(add(reg));
+                const auto replaced = [&](const Op& op) { return std::ranges::find(tree, &op) != tree.end(); };
+                const std::span<const Op> before(block.instructions.data(), root);
+                if (std::ranges::any_of(before, [&](const Op& op) {
+                        return !phi_instruction(op) && !replaced(op) &&
+                            (op.kind == machine::InstructionKind::Call ||
+                             std::ranges::find(op.uses, sum) != op.uses.end());
+                    })) continue;
+
+                std::vector<Op> code;
+                const auto emit = [&](Reg a, Reg b, Reg dst, unsigned scale = 1, bool subtract = false) {
+                    const auto kind = scale != 1 ? Opcode::IndexedAddress : subtract ? Opcode::Sub : Opcode::Add;
+                    auto op = target_instruction(kind, root->location);
+                    op.inline_site = root->inline_site;
+                    op.defs = {dst};
+                    op.uses = {a, b};
+                    op.operands = {register_operand(a), register_operand(b)};
+                    if (scale != 1) {
+                        op.operands.push_back(immediate_operand(scale, 0, machine::i64));
+                        if (!wide) op.operands.push_back(immediate_operand(0, 0, machine::i64));
+                    }
+                    code.push_back(std::move(op));
+                    return dst;
+                };
+                const auto temp = [&] { return integer_temporary(sum.mode, root->location); };
+                for (auto& op : block.instructions) {
+                    if (&op == root) {
+                        const auto hi = emit(term[2], term[3], temp());
+                        const auto lo = emit(term[0], term[1], temp());
+                        const auto weighted = emit(term[3], hi, temp(), 2);
+                        const auto group = emit(lo, hi, temp());
+                        const auto bias = emit(weighted, term[1], temp());
+                        emit(initial, group, sum);
+                        const auto adjusted = emit(prior, bias, temp(), 1, true);
+                        emit(adjusted, sum, total, 4);
+                    } else if (!replaced(op)) {
+                        code.push_back(std::move(op));
+                    }
+                }
+                block.instructions = std::move(code);
+                return;
+            }
+        }
+    }
+
     void combine_machine_immediates() {
         if (!options_.machine_combine) return;
         // Count executable uses. The location tracker checks which virtual
@@ -13651,6 +13773,7 @@ private:
                     }
                 }
             }
+            for (auto& block : current_.blocks) balance_prefix_sums(block, reads);
         }
         bool changed = true;
         while (changed) {
