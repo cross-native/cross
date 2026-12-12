@@ -253,32 +253,31 @@ private:
     }
 
     void emit_coff_tls_support() {
-        // PE static TLS needs an image-local index and IMAGE_TLS_DIRECTORY.
-        // Emit them as discardable COMDATs so separately compiled Cross
-        // objects coalesce and a user-supplied platform definition can win.
-        // This is data-only loader metadata: accessing TLS never inserts a
-        // compiler-owned function call or runtime-library dependency.
-        out_ << ".section .tls,\"dw\",discard,_tls_start\n"
-                ".globl _tls_start\n"
-                "_tls_start:\n"
-                ".section .tls$ZZZ,\"dw\",discard,_tls_end\n"
-                ".globl _tls_end\n"
-                "_tls_end:\n"
-                ".section .bss$_tls_index,\"bw\",discard,_tls_index\n"
-                ".globl _tls_index\n"
-                ".p2align 2\n"
-                "_tls_index:\n"
-                "\t.long 0\n"
-                ".section .rdata$_tls_used,\"dr\",discard,_tls_used\n"
-                ".globl _tls_used\n"
-                ".p2align 3\n"
-                "_tls_used:\n"
-                "\t.quad _tls_start\n"
-                "\t.quad _tls_end\n"
-                "\t.quad _tls_index\n"
-                "\t.quad 0\n"
-                "\t.long 0\n"
-                "\t.long 0\n";
+        // Coalesce the defaults by COMDAT key. Both code and the directory
+        // use the public weak names so a runtime can supply any of them.
+        const auto fallback = [&](std::string_view name, std::string_view section,
+                                  unsigned alignment = 0, std::string_view contents = {}) {
+            if (std::ranges::any_of(module_.hir().objects, [&](const hir::Object& object) {
+                    return (object.definition || object.alias_target) && object.link_symbol == name;
+                })) return;
+            out_ << ".section " << section << ",discard,__cross" << name << '\n'
+                 << ".globl __cross" << name << '\n';
+            if (alignment) out_ << ".p2align " << alignment << '\n';
+            out_ << "__cross" << name << ":\n"
+                 << ".weak " << name << '\n'
+                 << ".set " << name << ",__cross" << name << '\n'
+                 << contents;
+        };
+        fallback("_tls_start", ".tls,\"dw\"");
+        fallback("_tls_end", ".tls$ZZZ,\"dw\"");
+        fallback("_tls_index", ".bss$_tls_index,\"bw\"", 2, "\t.long 0\n");
+        fallback("_tls_used", ".rdata$_tls_used,\"dr\"", 3,
+                 "\t.quad _tls_start\n"
+                 "\t.quad _tls_end\n"
+                 "\t.quad _tls_index\n"
+                 "\t.quad 0\n"
+                 "\t.long 0\n"
+                 "\t.long 0\n");
     }
 
     bool select_section(const hir::Object& entity,
@@ -319,8 +318,8 @@ private:
             : entry_size ? string_section
             : object.is_thread_local
                   ? format_ == ObjectFormat::Coff
-                        ? std::string(".tls$") +
-                              (split_section ? entity.link_symbol : "")
+                        // Keep every split name before the .tls$ZZZ end marker.
+                        ? (split_section ? ".tls$M." + entity.link_symbol : ".tls$")
                         : std::string(zero || uninitialized ? ".tbss" :
                                                                   ".tdata") +
                               (split_section ? "." + entity.link_symbol : "")

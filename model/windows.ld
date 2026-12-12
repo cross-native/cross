@@ -128,7 +128,12 @@ image app [[format(pe, subsystem = PE_SUBSYSTEM, dynamic_base = PE_DYNAMIC_BASE,
     };
     [[name(".tls"), align(0x1000), keep]] tls {
         global ___tls_start__ = .;
-        *:*(.tls$AAA) *:*(.tls) *:*(SORT(.tls$*))
+        // SECREL offsets count from the start of the output section.
+        *:*(optional(source("_tls_start")))
+        *:*(.tls$AAA) *:*(.tls) *:*(.tls$)
+        // Sort all remaining suffixes except the exact end marker ZZZ.
+        *:*(SORT(.tls$? .tls$?? .tls$[!Z]* .tls$Z[!Z]* .tls$ZZ[!Z]* .tls$????*))
+        *:*(.tls$ZZZ)
         global ___tls_end__ = .;
     };
 }

@@ -401,6 +401,9 @@ void Link::finish_coff_symbols() {
         }
         symbol.kind = Symbol::Kind::Defined;
         symbol.weak = true;
+        // A source selector (including KEEP) sees the resolved alias on
+        // its default's section just as it would an ordinary definition.
+        if (symbol.section) symbol.section->source_names.push_back(symbol.name);
     }
 }
 

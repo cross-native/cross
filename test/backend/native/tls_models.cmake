@@ -79,7 +79,8 @@ if(NOT status EQUAL 0)
 endif()
 file(READ "${OUTPUT}-coff.s" coff)
 foreach(pattern ".section \".tls$\",\"dw\"" "%gs:88" "@SECREL32"
-                "_tls_index" "_tls_used" "discard,_tls_used")
+                ".weak _tls_index" ".weak _tls_used" ".weak _tls_start" ".weak _tls_end"
+                ".quad _tls_index")
     string(FIND "${coff}" "${pattern}" position)
     if(position EQUAL -1)
         message(FATAL_ERROR "COFF static TLS assembly lacks '${pattern}'\n${coff}")
@@ -100,13 +101,19 @@ endif()
 find_program(llvm_readobj NAMES llvm-readobj llvm-readobj-21)
 if(llvm_readobj)
     execute_process(
-        COMMAND "${llvm_readobj}" --relocations "${OUTPUT}-coff.o"
-        OUTPUT_VARIABLE coff_relocations
+        COMMAND "${llvm_readobj}" --relocations --symbols "${OUTPUT}-coff.o"
+        OUTPUT_VARIABLE coff_object
         COMMAND_ERROR_IS_FATAL ANY
     )
-    if(NOT coff_relocations MATCHES "IMAGE_REL_AMD64_SECREL +local_tls")
-        message(FATAL_ERROR "COFF TLS address requires a section-relative displacement")
+    if(NOT coff_object MATCHES "IMAGE_REL_AMD64_SECREL +local_tls" OR
+       NOT coff_object MATCHES "IMAGE_REL_AMD64_REL32 +_tls_index")
+        message(FATAL_ERROR "COFF TLS requires the public index and a section-relative displacement")
     endif()
+    foreach(name _tls_start _tls_end _tls_index _tls_used)
+        if(NOT coff_object MATCHES "Name: ${name}[^}]*Linked: __cross${name} [^}]*Search: Alias")
+            message(FATAL_ERROR "COFF TLS lacks the weak default for ${name}")
+        endif()
+    endforeach()
 endif()
 
 execute_process(

@@ -16,18 +16,18 @@ root.mkdir(exist_ok=True, parents=True)
 target = 'x86_64-w64-windows-gnu'
 
 
-def run(*args, fail=None, env=None):
+def run(*args, fail=None, env=None, status=0):
     result = subprocess.run(args, cwd=root, text=True, capture_output=True, env=env, timeout=90)
     if fail:
         assert result.returncode and fail in result.stderr, (args, result.stderr)
     else:
-        assert not result.returncode, (args, result.stdout, result.stderr)
+        assert result.returncode == status, (args, result.returncode, result.stdout, result.stderr)
     return result.stdout
 
 
-def assemble(name, source):
+def assemble(name, source, triple=target):
     (root / (name + '.s')).write_text(source)
-    run(assembler, '-target', target, name + '.s', '-o', name + '.o')
+    run(assembler, '-target', triple, name + '.s', '-o', name + '.o')
 
 
 def image(name):
@@ -244,9 +244,122 @@ def runtime():
             assert run(wine, name, env=env).splitlines() == ['first', 'second', 'main', 'last']
 
 
+def tls():
+    wine = find('wine')
+    kernel = run(find('x86_64-w64-mingw32-gcc'), '-print-file-name=libkernel32.a').strip()
+    if not Path(kernel).is_file():
+        sys.exit(77)
+    (root / 'first.x').write_text('''
+[[thread_local]] global u32 first = 17u32;
+global u32 exchange(in u32 next) {
+    u32 old = first;
+    first = next;
+    return old;
+}
+''')
+    (root / 'second.x').write_text('''
+[[thread_local]] global u32 second = 29u32;
+global u32 exchange(in u32 next);
+typedef u32 (*Worker)(in uptr) [[abi("ms_abi")]];
+[[abi("ms_abi")]] global uptr CreateThread(in uptr security, in uptr size,
+    in Worker start, in uptr arg, in u32 flags, in uptr id);
+[[abi("ms_abi")]] global u32 WaitForSingleObject(in uptr handle, in u32 timeout);
+[[abi("ms_abi")]] global u32 GetExitCodeThread(in uptr handle, in u32 *code);
+[[abi("ms_abi")]] global void ExitProcess(in u32 status);
+
+static volatile u32 attached = 0u32;
+[[abi("ms_abi")]] global void notify(in uptr module, in u32 reason, in uptr reserved) {
+    if (reason == 1u32 || reason == 2u32) attached |= reason;
+}
+[[abi("ms_abi")]] static u32 worker(in uptr arg) {
+    if (exchange(31u32) != 17u32 || second != 29u32) return 1u32;
+    second = 41u32;
+    return exchange(0u32) == 31u32 && second == 41u32 ? 0u32 : 2u32;
+}
+[[abi("ms_abi")]] global i32 main() {
+    if (exchange(53u32) != 17u32 || second != 29u32) return 10;
+    second = 67u32;
+    uptr thread = CreateThread(0uptr, 0uptr, &worker, 0uptr, 0u32, 0uptr);
+    if (!thread || WaitForSingleObject(thread, 10000u32)) return 11;
+    u32 code = 0u32;
+    if (!GetExitCodeThread(thread, &code) || code) return 12;
+    if (exchange(0u32) != 53u32 || second != 67u32) return 13;
+    return (i32)attached;
+}
+[[abi("ms_abi")]] global void boot() { ExitProcess((u32)main()); }
+''')
+    # One translation unit may supply just the index alongside its TLS data.
+    (root / 'index.x').write_text((root / 'first.x').read_text() + 'global u32 _tls_index = 99u32;\n')
+    for unit, flags in [('first', []), ('index', []), ('second', ['-fdata-sections'])]:
+        run(cc, '-target', target, '-O2', '-ffunction-sections', *flags, '-c', unit + '.x', '-o', unit + '.o')
+
+    # Give the runtime directory and index nonzero offsets. The callback
+    # array starts just past the leading null and ends at the trailing null.
+    assemble('provider', '''
+.section .tls,"dw"
+.globl _tls_start
+_tls_start: .long 1
+.section .tls$ZZZ,"dw"
+.globl _tls_end
+_tls_end: .long 2
+.section .tls$late,"dw"
+.long 3
+.data
+.long 0
+.globl _tls_index
+_tls_index: .long -1
+.section .rdata,"dr"
+.quad 0
+.globl _tls_used
+_tls_used:
+.quad _tls_start, _tls_end, _tls_index, callbacks+8
+.long 0, 0
+.section .CRT$XLZ,"dr"
+.quad 0
+.section .CRT$XLA,"dr"
+callbacks: .quad 0
+''', 'x86_64-w64-mingw32')
+    assemble('callback', '.section .CRT$XLB,"dr"\n.quad notify\n', 'x86_64-w64-mingw32')
+
+    objects = ['first.o', 'second.o']
+    with tempfile.TemporaryDirectory(dir=root) as prefix:
+        env = dict(os.environ, WINEDEBUG='-all')
+        env.setdefault('WINEPREFIX', prefix)
+        for name, inputs in [('default', objects), ('index', ['second.o', 'index.o']),
+                             ('runtime', [*objects, 'provider.o']),
+                             ('callback', ['provider.o', 'callback.o', *objects])]:
+            exe = name + '.exe'
+            run(ld, '-e', 'boot', '--gc-sections', *inputs, kernel, '-Map', name + '.map', '-o', exe)
+            symbols = {key: int(value, 16) for value, key in re.findall(
+                r'^\s+(0x[0-9a-f]+)\s+(_tls_\w+)$', (root / (name + '.map')).read_text(), re.M)}
+            _, opt, parts = image(exe)
+            base, = struct.unpack_from('<Q', opt, 24)
+            rdata, data, _ = parts['.rdata']
+            template, raw, _ = parts['.tls']
+            offset = 8 if 'provider.o' in inputs else 0
+            assert struct.unpack_from('<II', opt, 184) == (rdata + offset, 40)
+            begin, end, index, callbacks = struct.unpack_from('<4Q', data, offset)
+            assert symbols == {'_tls_used': base + rdata + offset, '_tls_start': begin,
+                               '_tls_end': end, '_tls_index': index}
+            assert begin == base + template
+            if 'provider.o' not in inputs:
+                assert raw == struct.pack('<II', 17, 29) and end == begin + 8
+                assert callbacks == 0
+                if name == 'index':
+                    assert index == base + parts['.data'][0]
+            else:
+                assert raw == struct.pack('<5I', 1, 17, 29, 3, 2) and end == begin + 16
+                assert index == base + parts['.data'][0] + 4
+                assert callbacks == base + parts['.CRT'][0] + 8
+            # Successful runs return the observed process/thread attach bits.
+            run(wine, exe, env=env, status=3 if name == 'callback' else 0)
+
+
 if family == 'format':
     check_format()
 elif family == 'imports':
     mixed_imports()
+elif family == 'tls':
+    tls()
 else:
     runtime()

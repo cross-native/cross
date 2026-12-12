@@ -133,6 +133,7 @@ std::vector<std::uint8_t> write_coff(Assembler& as,
         }
     }
     std::vector<std::size_t> weak_defaults;
+    std::vector<std::pair<std::size_t, SymbolId>> weak_aliases;
     for (std::uint32_t index = 0; index < symbols.size(); ++index) {
         const auto& symbol = symbols[index];
         if (symbol.type == elf::stt_section || by_symbol.contains(index)) continue;
@@ -147,15 +148,27 @@ std::vector<std::uint8_t> write_coff(Assembler& as,
         CoffSymbol entry;
         entry.name = symbol.name;
         if (symbol.binding == Symbol::Binding::Weak) {
-            // A weak external names a default definition: the symbol's own
-            // definition, or absolute zero.
             entry.storage_class = coff::sym_class_weak_external;
+            entry.aux.emplace_back();
+            by_symbol[index] = table.size();
+            // A weak alias of an external label can use it directly,
+            // so a COMDAT default follows the selected copy of its key.
+            if (symbol.variable) {
+                const auto& expr = as.expression(*symbol.variable);
+                if (expr.kind == Expression::Kind::Symbol && !expr.specifier) {
+                    const auto& target = as.symbol(expr.symbol);
+                    if (target.section && target.binding == Symbol::Binding::Global && !target.temporary) {
+                        weak_aliases.emplace_back(table.size(), expr.symbol);
+                        table.push_back(std::move(entry));
+                        continue;
+                    }
+                }
+            }
+            // Otherwise synthesize a default for the definition or absolute zero.
             CoffSymbol fallback;
             fallback.name = ".weak." + symbol.name + ".default";
             fill(fallback, symbol);
             if (fallback.section == 0) fallback.section = section_absolute;
-            entry.aux.emplace_back();
-            by_symbol[index] = table.size();
             entry.weak_default = table.size() + 1;
             table.push_back(std::move(entry));
             weak_defaults.push_back(table.size());
@@ -166,6 +179,8 @@ std::vector<std::uint8_t> write_coff(Assembler& as,
         by_symbol[index] = table.size();
         table.push_back(std::move(entry));
     }
+    for (const auto& [index, target] : weak_aliases)
+        table[index].weak_default = by_symbol.at(target.value);
     if (!weak_defaults.empty()) {
         // Default names stay unique across objects through the first
         // defined external symbol, preferring one outside a COMDAT.
