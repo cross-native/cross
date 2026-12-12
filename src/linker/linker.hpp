@@ -20,10 +20,9 @@
 
 namespace cross::linker {
 
-// A static ELF linker: relocatable objects, archives, raw binary files, and
-// symbol files in; an executable or a relocatable object out, laid out by a
-// GNU ld linker script. Relocation semantics, header flags, and special
-// sections belong to a Target.
+// The link engine reads objects, archives, binary data and symbol files.
+// A script lays out the result. Relocation semantics, header flags and
+// special sections belong to a Target.
 
 namespace elf = assembler::elf;
 
@@ -61,6 +60,8 @@ struct InputSection {
     // A COMDAT duplicate, a /DISCARD/ match, or a section a target merged
     // into another.
     bool discarded{};
+    // Local references to the selected copy of a COFF COMDAT.
+    InputSection* replacement{};
     bool keep{};
     std::optional<std::uint32_t> group;
     // A merged SHF_MERGE section: the group's first section, which holds
@@ -90,6 +91,7 @@ struct FileSymbol {
     // The global symbol of a non-local file symbol.
     Symbol* global{};
     std::string source_name{};
+    std::uint32_t weak_default{}; // COFF weak external's fallback symbol index.
     [[nodiscard]] std::string_view source() const { return source_name.empty() ? name : source_name; }
     [[nodiscard]] bool named_definition() const {
         return shndx && !name.empty() && type != elf::stt_section && type != elf::stt_file;
@@ -102,6 +104,8 @@ struct Group {
     std::uint32_t symbol{};
     bool comdat{};
     std::vector<std::uint32_t> members;
+    // For COFF the first member leads the associative sections.
+    std::uint8_t selection{};
 };
 
 struct InputFile {
@@ -111,6 +115,8 @@ struct InputFile {
     assembler::ObjectInfo object;
     std::uint32_t input_id{}; // Opening order, including archives and their members.
     std::uint32_t flags{};
+    std::uint32_t timestamp{};
+    std::vector<std::pair<std::string, std::uint32_t>> common_alignments;
     // Indexed like the file's section headers; null where no section is
     // linked (string tables, relocations, groups).
     std::vector<std::unique_ptr<InputSection>> sections;
@@ -213,6 +219,7 @@ struct SymbolValue {
     // A section symbol of a merged section, whose addend RelocationContext::
     // merged maps.
     const InputSection* merge{};
+    const OutputSection* output{};
     std::uint8_t other{};
 };
 
@@ -222,6 +229,7 @@ public:
     [[nodiscard]] virtual SymbolValue symbol(std::uint32_t index) const = 0;
     // The address of an offset within the section being relocated.
     [[nodiscard]] virtual std::uint64_t place(std::uint64_t offset) const = 0;
+    [[nodiscard]] virtual std::optional<std::uint64_t> image_base() const = 0;
     // _gp, or nullopt when nothing defines it.
     [[nodiscard]] virtual std::optional<std::uint64_t> gp() const = 0;
     // The start of the TLS segment, or nullopt without one, and its
@@ -254,6 +262,13 @@ using Insert = std::function<void(InputSection& after, std::unique_ptr<InputSect
 // What a link writes.
 enum class OutputKind : std::uint8_t { Executable, PositionIndependent, Relocatable };
 
+// A COFF field decoded into the target's ordinary relocation vocabulary.
+struct CoffRelocation {
+    std::uint32_t type;
+    unsigned width;
+    int bias{};
+};
+
 class Target {
 public:
     virtual void set_gnu_features(std::uint32_t) {}
@@ -269,6 +284,8 @@ public:
     [[nodiscard]] virtual std::uint64_t entry_address(std::uint64_t address, std::uint8_t) const {
         return address;
     }
+    [[nodiscard]] virtual std::optional<CoffRelocation> coff_relocation(std::uint16_t) const { return {}; }
+    virtual void import_thunk(InputSection&, assembler::SymbolId) const {}
     // An address-sized absolute data relocation for group metadata.
     [[nodiscard]] virtual std::uint32_t absolute_relocation() const = 0;
     [[nodiscard]] virtual std::uint64_t page_size() const = 0;

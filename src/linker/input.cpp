@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "assembler/elf_writer.hpp"
 #include "linker/input.hpp"
+#include "linker/reader.hpp"
 #include "common/compression.hpp"
 
 #include <algorithm>
@@ -27,31 +28,6 @@ constexpr std::uint64_t probe_pc = 24;
 bool probe_section(std::string_view name) {
     return name == sample::probe_map_section || name == sample::probe_identity_section;
 }
-
-class Reader {
-public:
-    Reader(std::span<const std::uint8_t> bytes, bool big_endian) : bytes_(bytes), big_(big_endian) {}
-
-    [[nodiscard]] bool contains(std::uint64_t offset, std::uint64_t size) const {
-        return offset <= bytes_.size() && size <= bytes_.size() - offset;
-    }
-    [[nodiscard]] std::uint64_t integer(std::uint64_t offset, unsigned size) const {
-        std::uint64_t value = 0;
-        for (unsigned index = 0; index < size; ++index) {
-            const unsigned shift = big_ ? (size - 1 - index) * 8 : index * 8;
-            value |= std::uint64_t{bytes_[offset + index]} << shift;
-        }
-        return value;
-    }
-    [[nodiscard]] std::uint8_t u8(std::uint64_t offset) const { return bytes_[offset]; }
-    [[nodiscard]] std::uint64_t u16(std::uint64_t offset) const { return integer(offset, 2); }
-    [[nodiscard]] std::uint64_t u32(std::uint64_t offset) const { return integer(offset, 4); }
-    [[nodiscard]] std::uint64_t u64(std::uint64_t offset) const { return integer(offset, 8); }
-
-private:
-    std::span<const std::uint8_t> bytes_;
-    bool big_;
-};
 
 bool read_source_names(InputFile& file, const InputSection& section, std::uint32_t absolute_relocation) {
     if (section.type != elf::sht_progbits || section.flags != elf::shf_exclude) return false;
@@ -1099,14 +1075,30 @@ std::optional<Archive> read_archive(std::vector<std::uint8_t> bytes, std::string
         if (size > data.size() - body) return fail("truncated archive member");
         const Reader big_endian(data, true);
         if (raw_name.starts_with("/               ") || raw_name.starts_with("/SYM64/")) {
+            // Microsoft's second linker member uses little-endian member
+            // offsets and one-based 16-bit indices into that array.
+            const bool second = has_index && !raw_name.starts_with("/SYM64/");
             const bool wide = raw_name.starts_with("/SYM64/");
             const unsigned word = wide ? 8 : 4;
             if (size < word) return fail("invalid archive symbol index");
-            const auto symbols = big_endian.integer(body, word);
-            if (symbols > (size - word) / word) return fail("invalid archive symbol index");
-            auto names = body + word + symbols * word;
+            const Reader little(data, false);
+            std::uint64_t entries = body + word;
+            auto symbols = big_endian.integer(body, word);
+            const auto count = little.u32(body);
+            if (second) {
+                if (size < 8 || count > (size - 8) / 4) return fail("invalid archive member index");
+                symbols = little.u32(entries + 4 * count);
+                entries += 4 * count + 4;
+                index.clear();
+            }
+            const auto width = second ? 2 : word;
+            if (symbols > (body + size - entries) / width) return fail("invalid archive symbol index");
+            auto names = entries + symbols * width;
             for (std::uint64_t symbol = 0; symbol < symbols; ++symbol) {
-                const auto offset = big_endian.integer(body + word + symbol * word, word);
+                const auto at_index = entries + symbol * width;
+                const auto slot = second ? little.u16(at_index) : 0;
+                if (second && (!slot || slot > count)) return fail("invalid archive member index");
+                const auto offset = second ? little.u32(body + 4 * slot) : big_endian.integer(at_index, word);
                 const auto* begin = reinterpret_cast<const char*>(data.data() + names);
                 const auto limit = body + size - names;
                 const auto length = strnlen(begin, static_cast<std::size_t>(limit));
@@ -1123,7 +1115,7 @@ std::optional<Archive> read_archive(std::vector<std::uint8_t> bytes, std::string
                 std::isdigit(static_cast<unsigned char>(raw_name[1]))) {
                 const auto offset = parse_decimal(raw_name.substr(1));
                 if (offset >= long_names.size()) return fail("invalid archive member name");
-                const auto end = long_names.find_first_of("/\n", offset);
+                const auto end = long_names.find_first_of("/\n\0", offset, 3);
                 name = long_names.substr(offset, end == std::string::npos ? end : end - offset);
             } else {
                 name = trim(raw_name);

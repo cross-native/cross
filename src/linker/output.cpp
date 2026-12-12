@@ -28,6 +28,9 @@ public:
     [[nodiscard]] std::uint64_t place(std::uint64_t offset) const override {
         return link_.mask(link_.address(section_) + offset);
     }
+    [[nodiscard]] std::optional<std::uint64_t> image_base() const override {
+        return link_.symbol_address("__ImageBase");
+    }
     [[nodiscard]] std::optional<std::uint64_t> gp() const override { return link_.gp(); }
     [[nodiscard]] std::optional<std::uint64_t> tls_base() const override { return link_.tls_base(); }
     [[nodiscard]] std::uint64_t tls_alignment() const override { return link_.tls_alignment(); }
@@ -119,6 +122,8 @@ void Link::copy_contents(const Placement& placement) {
 }
 
 bool Link::write_contents() {
+    // COFF SECTION fields need the final one-based output section indices.
+    if (input_machine_ == coff_amd64) emitted_sections();
     relatives_.clear();
     target_->fill_sections(included_sections(),
                            [this](const InputSection& section) { return context(section); });

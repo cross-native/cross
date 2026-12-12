@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "target/x86_64/linker.hpp"
 
-#include "linker/linker.hpp"
+#include "linker/input.hpp"
 #include "target/x86_64/elf.hpp"
 
 #include <algorithm>
@@ -17,6 +17,9 @@ using linker::InputSection;
 using linker::OutputSection;
 using linker::RelocationContext;
 namespace elf = assembler::elf;
+
+constexpr std::uint32_t section_index16 = 0x10001;
+constexpr std::uint32_t section_relative32 = 0x10002;
 
 void store(std::span<std::uint8_t> bytes, std::uint64_t at, std::uint64_t value, unsigned size) {
     for (unsigned i = 0; i < size; ++i) bytes[at + i] = static_cast<std::uint8_t>(value >> (8 * i));
@@ -98,6 +101,24 @@ public:
             }
         }
         return true;
+    }
+    std::optional<linker::CoffRelocation> coff_relocation(std::uint16_t type) const override {
+        using linker::CoffRelocation;
+        // REL32 through REL32_5 count from the end of the instruction.
+        if (type >= 4 && type <= 9) return CoffRelocation{r_x86_64_pc32, 4, -type};
+        switch (type) {
+        case 1: return CoffRelocation{r_x86_64_64, 8};
+        case 2: return CoffRelocation{r_x86_64_32, 4};
+        case 3: return CoffRelocation{linker::image_relative32, 4};
+        case 10: return CoffRelocation{section_index16, 2};
+        case 11: return CoffRelocation{section_relative32, 4};
+        default: return {};
+        }
+    }
+    void import_thunk(InputSection& section, assembler::SymbolId cell) const override {
+        section.data = {0xff, 0x25, 0, 0, 0, 0}; // jmp *cell(%rip)
+        section.size = section.data.size();
+        section.relocations.push_back({2, r_x86_64_pc32, cell, -4});
     }
     std::uint32_t output_flags() const override { return 0; }
     std::uint32_t absolute_relocation() const override { return r_x86_64_64; }
@@ -378,6 +399,10 @@ void X86Linker::relocate(const RelocationContext& view, std::span<std::uint8_t> 
     for (const auto& rel : section.relocations) {
         if (rel.type == r_x86_64_none) continue;
         const auto at = rel.offset;
+        if (rel.type >= linker::image_relative32 && section.file->object.format != assembler::Format::Coff) {
+            view.error(at, "unsupported x86-64 relocation " + std::to_string(rel.type));
+            continue;
+        }
         const auto symbol = callable_symbol(view, rel.symbol.value);
         const auto addend = static_cast<std::uint64_t>(rel.addend);
         const auto place = view.place(at);
@@ -396,6 +421,25 @@ void X86Linker::relocate(const RelocationContext& view, std::span<std::uint8_t> 
         }
         const bool pie = section.alloc() && view.position_independent();
         switch (rel.type) {
+        case linker::image_relative32: {
+            const auto base = view.image_base();
+            if (!base) {
+                view.error(at, "ADDR32NB relocation requires a definition of __ImageBase");
+                continue;
+            }
+            value -= *base;
+            break;
+        }
+        case section_index16:
+        case section_relative32:
+            if (rel.type == section_index16) size = 2;
+            if (symbol.removed) value = 0;
+            else if (!symbol.output) {
+                view.error(at, "section relocation requires a symbol in an output section");
+                continue;
+            } else if (rel.type == section_index16) value = symbol.output->index + addend;
+            else value -= symbol.output->address;
+            break;
         case r_x86_64_64:
             size = 8;
             if (pie && moves(symbol)) view.relative(at, value, "R_X86_64_64");

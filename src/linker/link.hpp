@@ -158,7 +158,8 @@ public:
     // The address of an offset within an input section, merged or not.
     [[nodiscard]] std::uint64_t section_address(const InputSection& section,
                                                 std::uint64_t offset) const;
-    [[nodiscard]] std::optional<std::uint64_t> gp() const;
+    [[nodiscard]] std::optional<std::uint64_t> symbol_address(const std::string& name) const;
+    [[nodiscard]] std::optional<std::uint64_t> gp() const { return symbol_address("_gp"); }
     [[nodiscard]] std::optional<std::uint64_t> tls_base() const;
     [[nodiscard]] std::uint64_t tls_alignment() const;
     [[nodiscard]] std::uint64_t tls_end() const;
@@ -191,7 +192,13 @@ private:
 
     bool check_cross_references();
     bool add_file(std::unique_ptr<InputFile> file);
-    void add_symbols(InputFile& file);
+    bool load_object(std::span<const std::uint8_t> bytes, const std::string& path,
+                     const std::string& member, const std::string& group);
+    bool add_import(std::span<const std::uint8_t> bytes, const std::string& path,
+                    const std::string& member, const std::string& group);
+    void select_coff_groups(InputFile& file);
+    void finish_coff_symbols();
+    void add_symbols(InputFile& file, std::size_t first = 1);
     void resolve_definition(Symbol& target, InputFile& file, const FileSymbol& entry, InputSection* section);
     Symbol& symbol(const std::string& name);
     [[nodiscard]] Symbol* find(const std::string& name) const;
@@ -203,6 +210,12 @@ private:
     bool write_export_list(const std::set<std::string>& names);
     void allocate_commons();
     void collect_garbage();
+    struct Pdata {
+        std::unordered_map<InputSection*, std::vector<InputSection*>> owners;
+        std::unordered_map<InputSection*, std::vector<InputSection*>> edges;
+    };
+    void index_pdata(Pdata& tables);
+    void prune_pdata(const Pdata& tables);
     [[nodiscard]] bool gc_root_defined() const;
     void merge_properties();
     InputSection* property_{};
@@ -420,6 +433,9 @@ private:
     std::deque<Symbol> symbols_;
     std::unordered_map<std::string, Symbol*> symbol_index_;
     std::unordered_set<std::string> comdat_signatures_;
+    std::optional<std::uint16_t> input_machine_;
+    std::unordered_map<std::string, InputSection*> coff_groups_;
+    std::map<std::pair<std::string, std::string>, InputFile*> import_files_;
     // Script references take part in symbol resolution independently of GC.
     std::set<std::string> script_references_;
     std::set<std::string> unconditional_references_;

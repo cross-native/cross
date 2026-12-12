@@ -224,20 +224,7 @@ void Link::fetch_pending() {
         if (member.loaded) continue;
         member.loaded = true;
         const std::span<const std::uint8_t> bytes(archive.bytes.data() + member.offset, member.size);
-        if (!is_elf(bytes)) {
-            diagnostics_.command_error(archive.path + "(" + member.name +
-                                       "): archive member is not an ELF object");
-            continue;
-        }
-        auto file = read_object(bytes, archive.path, member.name, ElfRead::Relocatable, block_profiles(options_),
-                                target_->absolute_relocation(), diagnostics_);
-        if (file) {
-            if (!file->has_image_groups) {
-                file->fallback_group = archive.group;
-                for (auto& section : file->sections) if (section) section->image_group = archive.group;
-            }
-            add_file(std::move(file));
-        }
+        load_object(bytes, archive.path, member.name, archive.group);
     }
     fetching_ = false;
 }
@@ -288,8 +275,8 @@ void Link::resolve_definition(Symbol& target, InputFile& file, const FileSymbol&
     target.file = &file;
 }
 
-void Link::add_symbols(InputFile& file) {
-    for (std::size_t index = 1; index < file.symbols.size(); ++index) {
+void Link::add_symbols(InputFile& file, std::size_t first) {
+    for (std::size_t index = first; index < file.symbols.size(); ++index) {
         auto& entry = file.symbols[index];
         if (entry.binding == elf::stb_local || entry.type == elf::stt_section ||
             entry.type == elf::stt_file || entry.name.empty()) {
@@ -379,9 +366,18 @@ bool Link::add_file(std::unique_ptr<InputFile> file) {
     for (const auto& section : file->sections) {
         if (section && !section->image_group.empty()) image_groups_.insert(section->image_group);
     }
+    const bool coff = file->object.format == assembler::Format::Coff;
+    if (!file->raw) {
+        if (input_machine_ && (coff != (*input_machine_ == coff_amd64))) {
+            diagnostics_.command_error(file->name() + ": input machine is incompatible with earlier inputs");
+            return false;
+        }
+        input_machine_ = file->object.machine;
+    }
     if (file->object.elf64 != object_.elf64 || file->object.big_endian != object_.big_endian ||
-        file->object.machine != object_.machine) {
+        (coff ? em_x86_64 : file->object.machine) != object_.machine) {
         const auto describe = [](const assembler::ObjectInfo& info) {
+            if (info.format == assembler::Format::Coff) return std::string("COFF AMD64");
             return std::string(info.elf64 ? "ELF64" : "ELF32") +
                    (info.big_endian ? " big-endian" : " little-endian") + " machine " +
                    std::to_string(info.machine);
@@ -392,7 +388,18 @@ bool Link::add_file(std::unique_ptr<InputFile> file) {
     }
     file->input_id = next_input_id_++;
     if (!target_->add_object(*file, diagnostics_)) return false;
-    for (const auto& group : file->groups) {
+    if (coff) {
+        select_coff_groups(*file);
+        // An implicit reference enables a script PROVIDE without requiring
+        // a definition until a surviving field actually uses it.
+        for (const auto& section : file->sections) {
+            if (section && !section->discarded && std::ranges::any_of(section->relocations,
+                    [](const auto& rel) { return rel.type == image_relative32; })) {
+                reference(symbol("__ImageBase"), true, file.get());
+                break;
+            }
+        }
+    } else for (const auto& group : file->groups) {
         if (!group.comdat || comdat_signatures_.insert(group.signature).second) continue;
         for (const auto member : group.members) {
             if (member < file->sections.size() && file->sections[member]) {
@@ -448,7 +455,8 @@ bool Link::read_input_symbols(const script::SymbolTable& table,
             }))) continue;
         auto bytes = read_file(input.name, diagnostics_);
         if (!bytes) return false;
-        auto file = read_object(*bytes, input.name, {}, ElfRead::Symbols, BlockProfiles::Ignore, 0, diagnostics_);
+        auto file = is_coff(*bytes) ? read_coff(*bytes, input.name, {}, nullptr, diagnostics_)
+            : read_object(*bytes, input.name, {}, ElfRead::Symbols, BlockProfiles::Ignore, 0, diagnostics_);
         if (!file) return false;
         for (const auto& entry : file->symbols) {
             const auto* section = entry.shndx < file->sections.size() ? file->sections[entry.shndx].get() : nullptr;
@@ -466,9 +474,10 @@ bool Link::require_archive_sources(const Archive& archive) {
     for (const auto& member : archive.members) {
         if (member.loaded) continue;
         const auto bytes = std::span(archive.bytes).subspan(member.offset, member.size);
-        if (!is_elf(bytes)) continue;
-        auto file = read_object(bytes, archive.path, member.name, ElfRead::Relocatable, BlockProfiles::Ignore,
-                                target_->absolute_relocation(), diagnostics_);
+        if (!is_elf(bytes) && (!is_coff(bytes) || is_short_import(bytes))) continue;
+        auto file = is_coff(bytes) ? read_coff(bytes, archive.path, member.name, target_.get(), diagnostics_)
+            : read_object(bytes, archive.path, member.name, ElfRead::Relocatable, BlockProfiles::Ignore,
+                          target_->absolute_relocation(), diagnostics_);
         if (!file) return false;
         for (const auto& entry : file->symbols) {
             if (!entry.named_definition() || entry.binding == elf::stb_local) continue;
@@ -551,16 +560,26 @@ bool Link::open_input(const Input& input, std::vector<std::uint8_t> bytes, const
         fetch_pending();
         return true;
     }
-    if (!is_elf(bytes)) {
-        diagnostics_.command_error(path + ": file format not recognized");
+    if (is_shared_object(bytes)) return add_shared_object(input, bytes, path);
+    return load_object(bytes, path, {}, input.group);
+}
+
+bool Link::load_object(std::span<const std::uint8_t> bytes, const std::string& path,
+                       const std::string& member, const std::string& group) {
+    std::unique_ptr<InputFile> file;
+    if (is_elf(bytes)) {
+        file = read_object(bytes, path, member, ElfRead::Relocatable, block_profiles(options_),
+                           target_->absolute_relocation(), diagnostics_);
+    } else if (is_coff(bytes)) {
+        if (is_short_import(bytes)) return add_import(bytes, path, member, group);
+        file = read_coff(bytes, path, member, target_.get(), diagnostics_);
+    } else {
+        diagnostics_.command_error(path + "(" + member + "): archive member is not an ELF or COFF object");
         return false;
     }
-    if (is_shared_object(bytes)) return add_shared_object(input, bytes, path);
-    auto file = read_object(bytes, path, {}, ElfRead::Relocatable, block_profiles(options_),
-                            target_->absolute_relocation(), diagnostics_);
     if (file && !file->has_image_groups) {
-        file->fallback_group = input.group;
-        for (auto& section : file->sections) if (section) section->image_group = input.group;
+        file->fallback_group = group;
+        for (auto& section : file->sections) if (section) section->image_group = group;
     }
     return file && add_file(std::move(file));
 }
@@ -700,7 +719,7 @@ bool Link::read_inputs(const std::set<std::string_view>& scopes) {
             continue;
         }
         if ((request.input.kind == Input::Kind::File || request.input.kind == Input::Kind::Library) &&
-            !is_elf(*bytes) && !is_archive(*bytes)) {
+            !is_elf(*bytes) && !is_archive(*bytes) && !is_coff(*bytes)) {
             // A file that is neither an object nor an archive is an
             // implicit linker script, which augments the main one.
             std::string text(bytes->begin(), bytes->end());
@@ -720,8 +739,10 @@ bool Link::read_inputs(const std::set<std::string_view>& scopes) {
                           request.input.as_needed, request.input.copy_needed);
             continue;
         }
-        if (!input_machine && request.input.kind != Input::Kind::Binary && bytes->size() >= 20 && is_elf(*bytes))
-            input_machine = elf_object_info(*bytes).machine;
+        if (!input_machine && request.input.kind != Input::Kind::Binary && bytes->size() >= 20) {
+            if (is_elf(*bytes)) input_machine = elf_object_info(*bytes).machine;
+            else if (is_coff(*bytes)) input_machine = coff_amd64;
+        }
         Loaded file{request.input, std::move(path), std::move(*bytes)};
         if (startup) loaded.insert(loaded.begin(), std::move(file));
         else loaded.push_back(std::move(file));
@@ -738,27 +759,26 @@ bool Link::read_inputs(const std::set<std::string_view>& scopes) {
         }
     }
 
-    // The first ELF object, possibly an archive member, decides what the
+    // The first object, possibly an archive member, decides what the
     // command line leaves open.
     std::optional<assembler::ObjectInfo> first;
     for (const auto& item : loaded) {
         if (item.input.kind == Input::Kind::Binary) continue;
-        std::span<const std::uint8_t> bytes = item.bytes;
-        if (is_archive(bytes)) {
+        const auto identify = [&](std::span<const std::uint8_t> bytes) {
+            if (is_elf(bytes) && bytes.size() >= 20) first = elf_object_info(bytes);
+            // The ELF writer and target registry use EM_X86_64. Input
+            // objects retain their original COFF Machine for image formats.
+            else if (is_coff(bytes)) first = assembler::ObjectInfo{true, false, em_x86_64, true};
+        };
+        if (is_archive(item.bytes)) {
             auto archive = read_archive(item.bytes, item.path, diagnostics_);
             if (!archive) return false;
             for (const auto& member : archive->members) {
-                const std::span<const std::uint8_t> body(archive->bytes.data() + member.offset,
-                                                         member.size);
-                if (is_elf(body)) {
-                    bytes = body;
-                    break;
-                }
+                identify(std::span(archive->bytes).subspan(member.offset, member.size));
+                if (first) break;
             }
-        }
-        if (!is_elf(bytes) || bytes.size() < 20) continue;
-        first = elf_object_info(bytes);
-        break;
+        } else identify(item.bytes);
+        if (first) break;
     }
     // TARGET supplies the default output target unless an output format
     // was specified. Binary input is supported with an ELF output format.
@@ -943,7 +963,9 @@ InputSection* Link::defining_section(const InputFile& file, std::uint32_t index)
     const auto& entry = file.symbols[index];
     if (entry.global) return entry.global->defined() ? entry.global->section : nullptr;
     if (entry.shndx == 0 || entry.shndx >= file.sections.size()) return nullptr;
-    return file.sections[entry.shndx].get();
+    auto* section = file.sections[entry.shndx].get();
+    while (section && section->replacement) section = section->replacement;
+    return section;
 }
 
 std::vector<InputSection*> Link::included_sections() const {
@@ -957,6 +979,8 @@ std::vector<InputSection*> Link::included_sections() const {
 }
 
 void Link::collect_garbage() {
+    Pdata pdata;
+    if (input_machine_ == coff_amd64) index_pdata(pdata);
     std::vector<InputSection*> work;
     const auto mark = [&](InputSection* section) {
         if (!section || section->live || section->discarded) return;
@@ -971,10 +995,17 @@ void Link::collect_garbage() {
     for (const auto& file : files_) {
         for (const auto& section : file->sections) {
             if (!section || section->discarded) continue;
+            // An associative section follows its leader, even under KEEP.
+            if (file->object.format == assembler::Format::Coff && section->group) {
+                const auto& group = file->groups[*section->group];
+                if (group.comdat && file->sections[group.members.front()] != section) continue;
+            }
             if (section->keep || (script_.images ? (section->flags & elf::shf_gnu_retain) != 0
                                                  : reserved_section(*section))) mark(section.get());
         }
     }
+    if (auto it = pdata.edges.find(nullptr); it != pdata.edges.end())
+        for (auto* root : it->second) mark(root);
     const auto mark_symbol = [&](const std::string& name) {
         if (const auto* target = find(name); target && target->defined()) mark(target->section);
     };
@@ -1008,6 +1039,13 @@ void Link::collect_garbage() {
                 }
             }
         }
+        if (input_machine_ == coff_amd64) {
+            if (auto it = pdata.edges.find(section); it != pdata.edges.end())
+                for (auto* target : it->second) mark(target);
+            if (std::ranges::any_of(section->relocations,
+                    [](const auto& rel) { return rel.type == image_relative32; })) mark_symbol("__ImageBase");
+            if (pdata.owners.contains(section)) continue;
+        }
         // Unwind tables do not keep the code they describe; the FDEs of
         // live code keep their LSDAs and personality routines.
         if (!section->alloc() || section->name == ".eh_frame") continue;
@@ -1016,6 +1054,7 @@ void Link::collect_garbage() {
         }
         mark_frames(*section, mark);
     }
+    if (!pdata.owners.empty()) prune_pdata(pdata);
     // Non-allocated sections stay with a file that keeps an allocated
     // section: its debugging sections and those without relocations (so
     // MIPS .pdr goes), as in GNU ld.
@@ -1106,8 +1145,13 @@ bool Link::check_undefined() {
     for (const auto* target : order) {
         const auto& list = references[target];
         const auto indirect = dependency_definitions_.find(target->name);
-        const auto suffix = indirect == dependency_definitions_.end() ? std::string{} :
+        auto suffix = indirect == dependency_definitions_.end() ? std::string{} :
             " (" + indirect->second.file->name + ": DSO missing from command line)";
+        if (input_machine_ == coff_amd64) {
+            const auto* cell = find("__imp_" + target->name);
+            if (cell && (cell->defined() || cell->kind == Symbol::Kind::Lazy))
+                suffix = " (DLL data auto-import is unsupported, use '" + cell->name + "')";
+        }
         for (std::size_t index = 0; index < list.size() && index < 3; ++index) {
             diagnostics_.command_error(list[index] + ": undefined reference to '" + target->name + "'" + suffix);
         }
@@ -1140,10 +1184,12 @@ SymbolValue Link::symbol_value(const InputFile& file, std::uint32_t index) const
                 result.removed = true;
                 return result;
             }
+            result.output = target.section->output;
             result.value = section_address(*target.section, target.value);
         } else {
             // A script symbol of an output section moves with it.
             result.value = target.value;
+            result.output = target.output;
             result.absolute = !target.output;
         }
         return result;
@@ -1160,8 +1206,7 @@ SymbolValue Link::symbol_value(const InputFile& file, std::uint32_t index) const
         result.undefined = true;
         return result;
     }
-    const auto* section = entry.shndx < file.sections.size() ? file.sections[entry.shndx].get()
-                                                             : nullptr;
+    const auto* section = defining_section(file, index);
     if (!section || !section->included()) {
         result.removed = true;
         return result;
@@ -1170,6 +1215,7 @@ SymbolValue Link::symbol_value(const InputFile& file, std::uint32_t index) const
         result.merge = section;
         return result;
     }
+    result.output = section->output;
     result.value = section_address(*section, entry.value);
     return result;
 }
@@ -1197,8 +1243,8 @@ bool Link::foreign(const InputFile& file, std::uint32_t index) const {
     return section && !section->included();
 }
 
-std::optional<std::uint64_t> Link::gp() const {
-    const auto* target = find("_gp");
+std::optional<std::uint64_t> Link::symbol_address(const std::string& name) const {
+    const auto* target = find(name);
     if (!target || !target->defined()) return std::nullopt;
     if (target->section) return section_address(*target->section, target->value);
     return target->value;
@@ -1417,6 +1463,10 @@ bool Link::run(std::span<const std::string> scope_definitions) {
     if (options_.entry || script_.entry) require(options_.entry.value_or(script_.entry.value_or("")));
     for (const auto& name : script_references_) require(name);
     if (!read_inputs(scopes)) return false;
+    if (input_machine_ == coff_amd64 && (options_.relocatable || options_.pie || runtime_linkage())) {
+        diagnostics_.command_error("COFF objects require a static final link");
+        return false;
+    }
     if (runtime_linkage()) {
         if (refine || options_.print_icache_map) {
             diagnostics_.command_error("instruction cache traces require a static final link");
@@ -1469,6 +1519,7 @@ bool Link::run(std::span<const std::string> scope_definitions) {
         for (const auto& name : script_references_) require(name);
         if (previous == state()) break;
     }
+    if (input_machine_ == coff_amd64) finish_coff_symbols();
     resolve_externs();
     if (!check_shared_undefined()) return false;
     const auto exports = options_.export_list ? collect_exports() : std::set<std::string>{};
@@ -1508,7 +1559,7 @@ bool Link::run(std::span<const std::string> scope_definitions) {
         edit_frames(true);
         return write_relocatable() && write_export_list(exports);
     }
-    allocate_commons();
+    if (input_machine_ != coff_amd64) allocate_commons();
     parse_frames();
     if (options_.eh_frame_header) create_frame_header();
     if (runtime_linkage()) create_runtime_sections();
@@ -1530,6 +1581,14 @@ bool Link::run(std::span<const std::string> scope_definitions) {
         defined.file = section->file;
     }
     if (!place_sections()) return false;
+    if (input_machine_ == coff_amd64) {
+        for (const auto& file : files_) {
+            for (const auto& group : file->groups) {
+                if (!group.selection || !file->sections[group.members.front()]->discarded) continue;
+                for (auto member : group.members) file->sections[member]->discarded = true;
+            }
+        }
+    }
     if (options_.gc_sections) collect_garbage();
     if (script_.images && !check_unplaced()) return false;
     for (auto& placement : placements_) {

@@ -64,6 +64,17 @@ enum class BlockProfiles { Ignore, Read, Preserve };
                                                      std::uint32_t absolute_relocation,
                                                      Diagnostics& diagnostics);
 
+inline constexpr std::uint16_t coff_amd64 = 0x8664;
+inline constexpr std::uint16_t em_x86_64 = 62;
+inline constexpr std::uint32_t image_relative32 = 0x10000;
+
+[[nodiscard]] bool is_coff(std::span<const std::uint8_t> bytes);
+[[nodiscard]] bool is_short_import(std::span<const std::uint8_t> bytes);
+// A null target requests symbols only.
+[[nodiscard]] std::unique_ptr<InputFile> read_coff(std::span<const std::uint8_t> bytes,
+                                                  std::string path, std::string member,
+                                                  const Target* target, Diagnostics& diagnostics);
+
 struct Archive {
     struct Member {
         std::string name;
@@ -79,7 +90,7 @@ struct Archive {
     std::vector<std::pair<std::string, std::size_t>> symbols;
 };
 
-// Reads a GNU-format archive and its symbol index; nullopt after a
+// Reads a GNU or Microsoft archive and its symbol index; nullopt after a
 // diagnostic.
 [[nodiscard]] std::optional<Archive> read_archive(std::vector<std::uint8_t> bytes,
                                                   std::string path, Diagnostics& diagnostics);

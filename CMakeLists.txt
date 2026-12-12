@@ -118,6 +118,7 @@ cross_component(cross_assembler)
 
 add_library(cross_linker
     src/linker/aarch64_tls.cpp
+    src/linker/coff.cpp
     src/linker/properties.cpp
     src/linker/dynamic.cpp
     src/linker/shared.cpp
@@ -15091,6 +15092,14 @@ if(BUILD_TESTING)
                 "${CMAKE_CURRENT_BINARY_DIR}/aarch64-dynamic")
     set_tests_properties(cross_aarch64_linker_dynamic PROPERTIES SKIP_RETURN_CODE 77
         LABELS "check.compile;arch.aarch64;feature.linker;feature.pic;feature.tls;feature.interop")
+    foreach(family cross objects short long mingw)
+        add_test(NAME cross_x86_64_linker_coff_${family}
+            COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/test/linker/coff.py"
+                    $<TARGET_FILE:cross_cc> $<TARGET_FILE:cross_ld> "${CROSS_LLVM_MC}"
+                    ${family} "${CMAKE_CURRENT_BINARY_DIR}/x86-64-linker-coff-${family}")
+        set_tests_properties(cross_x86_64_linker_coff_${family} PROPERTIES SKIP_RETURN_CODE 77
+            LABELS "check.compile;arch.x86_64;feature.linker;feature.object;feature.interop")
+    endforeach()
     add_test(NAME cross_x86_64_linker_dependencies
         COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/test/linker/dependencies.py"
                 $<TARGET_FILE:cross_ld> "${CMAKE_CURRENT_BINARY_DIR}/x86_64-dependencies")
