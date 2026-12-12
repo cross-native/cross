@@ -1225,10 +1225,11 @@ AArch64 assembler output uses little-endian ELF64 with LP64.
 ## Linking
 
 `ld` links ELF and AMD64 COFF objects, indexed archives, raw binary files,
-and the symbol addresses of other images into an ELF executable, laid out by
-a GNU ld script or an image script. An image script can also define the
-output file format. On x86-64 and AArch64, `ld` also produces shared libraries and links
-executables against explicitly supplied shared libraries. It links MIPS objects of either class and byte order
+and the symbol addresses of other images into an ELF or PE32+ executable,
+laid out by a GNU ld script or an image script. An image script can also
+define the output file format. On x86-64 and AArch64, `ld` also produces
+ELF shared libraries and links ELF executables against explicitly supplied
+shared libraries. It links MIPS objects of either class and byte order
 (o32, n64, and EABI32, from `cc -c`, `as`, GNU as, GCC, and Clang) and
 little-endian ELF64 x86-64 and AArch64 objects. AArch64 and x86-64 also support
 static position-independent executables. x86-64 supports static address, PC-relative,
@@ -1241,10 +1242,10 @@ and runs no other program.
 **AMD64 COFF input.** A static final link accepts ordinary AMD64 COFF
 objects and short import objects, directly or in `ar` archives with GNU
 or Microsoft linker members. Use one object format per link. COFF input
-works with ELF and binary output and with image scripts. `ld` has no PE
-writer or Windows default layout. It does not read bigobj files, DLLs,
-delay imports or COFF for other machines. The `-r`, `-pie` and `-shared`
-options require ELF input.
+also works with ELF and binary output and with image scripts. Use
+`-m elf_x86_64` to select the default ELF layout explicitly.
+`ld` does not read bigobj files, DLLs, delay imports or COFF for other
+machines. The `-r`, `-pie` and `-shared` options require ELF input.
 
 Section names retain their `$` suffixes. For example, `*(.text)` followed
 by `*(SORT(.text$*))` puts the plain text section first and sorts the
@@ -1274,7 +1275,9 @@ offset from `__ImageBase`, which the link must define for any such
 field it writes. For example, use `global __ImageBase = 0x140000000;`
 in an image script. `REL32` through `REL32_5` measure from the end of the
 field plus zero through five bytes. `SECTION` writes the one-based output
-section number and `SECREL` the offset within that section.
+section number and `SECREL` the offset within that section. In an image
+using a format definition, section numbers count nonempty sections of
+that image in placement order.
 
 For import libraries, reference DLL data through `__imp_NAME`. A direct
 reference requiring auto-import is an error. A short code import also
@@ -1285,6 +1288,90 @@ as ordinary dlltool members. Keep these inputs under `--gc-sections`
 and sort each set by file, for example with `KEEP(SORT(*)(.idata$5))`.
 The layout supplies a 20-byte zero directory terminator after the
 directory entries.
+
+**Windows executables.** AMD64 COFF input selects the `i386pep` emulation
+and PE32+ output by default. Use `-m i386pep` to select it explicitly.
+The default entry is `mainCRTStartup`. Use `-e NAME` for another entry,
+including a program with its own startup code. The subsystem option changes
+the header and leaves the entry alone. Supply every startup object, library
+and search directory. For example, with `main.o` defining an `ms_abi` main
+and the MinGW-w64 inputs in the current directory, run
+
+```sh
+ld -m i386pep --gc-sections -o app.exe crt2.o crtbegin.o main.o \
+    --start-group libmingw32.a libgcc.a libmoldname.a libmingwex.a \
+    libmsvcrt.a libkernel32.a --end-group crtend.o
+```
+
+The following options define script macros like `-D`, in command-line order.
+Use a space or `=` before a value. Numbers are decimal or hexadecimal with
+a `0x` prefix. The defaults in the last column belong to the embedded
+`model/windows.ld` layout. A `-T` script replaces that layout and can read
+the same command-line definitions.
+
+| Option | Macro | Default |
+| --- | --- | --- |
+| `--image-base ADDRESS` | `PE_IMAGE_BASE` | `0x140000000` |
+| `--subsystem NAME[:MAJOR[.MINOR]]` | `PE_SUBSYSTEM` and the supplied subsystem version fields | `3` (console) |
+| `--major-subsystem-version N`, `--minor-subsystem-version N` | `PE_MAJOR_SUBSYSTEM_VERSION`, `PE_MINOR_SUBSYSTEM_VERSION` | `5`, `2` |
+| `--major-os-version N`, `--minor-os-version N` | `PE_MAJOR_OS_VERSION`, `PE_MINOR_OS_VERSION` | `4`, `0` |
+| `--dynamicbase`, `--disable-dynamicbase` | `PE_DYNAMIC_BASE` | `1` |
+| `--high-entropy-va`, `--disable-high-entropy-va` | `PE_HIGH_ENTROPY_VA` | `1` |
+| `--nxcompat`, `--disable-nxcompat` | `PE_NX_COMPAT` | `1` |
+| `--stack RESERVE[,COMMIT]` | `PE_STACK_RESERVE`, `PE_STACK_COMMIT` | `0x200000`, `0x1000` |
+| `--heap RESERVE[,COMMIT]` | `PE_HEAP_RESERVE`, `PE_HEAP_COMMIT` | `0x100000`, `0x1000` |
+| `--no-insert-timestamp` | `PE_TIMESTAMP` | `0` |
+
+Subsystems are `native`, `windows`, `console`, `posix`, or a numeric ID.
+For example, `--subsystem windows:6.1` sets the GUI subsystem and both
+version fields. Stack and heap sizes are bytes. An omitted commit leaves
+its macro unchanged. Disabling dynamic base clears the high-entropy flag,
+marks relocations stripped and omits the base relocation directory.
+A moving 32-bit absolute address is an error with dynamic base enabled.
+
+The layout defines `__ImageBase` and applies the shipped `pe` format to one
+image named `app`. It places the following sections in order, omitting
+empty sections from the file.
+
+- `.text`, `.data` and `.rdata` collect plain inputs before name-sorted
+  `$` groups, with the section defining `_tls_used` kept first in
+  `.rdata`. Read-only data contains the empty
+  `__RUNTIME_PSEUDO_RELOC_LIST__` to `__RUNTIME_PSEUDO_RELOC_LIST_END__`
+  range and MinGW's `__CTOR_LIST__` and `__DTOR_LIST__` arrays, each with
+  a leading -1, retained entries and a final null pointer.
+- `.pdata` sorts relocated 12-byte entries by the first RVA, the start of
+  the function. `.xdata` holds unwind information. `.bss` includes common
+  symbols and has no file bytes.
+- `.idata` keeps each `.idata$2` through `.idata$7` set in file and archive
+  member name order. The directory ends with 20 zero bytes. `__pe_imports`
+  and `__pe_imports_end` bound the directory including the terminator.
+  `__pe_iat` and `__pe_iat_end` bound the import address table.
+- `.CRT` keeps sorted initialization, termination and TLS callback arrays.
+  `.tls` keeps the TLS template with `.tls$AAA` first. The TLS directory
+  comes from the 40-byte `_tls_used` object when defined.
+- The format appends `.reloc` for absolute 64-bit address fixups, grouped
+  by 4 KiB page, with a zero padding entry for an odd count.
+
+For a custom layout, use `[[format(pe)]]` with AMD64 COFF inputs, define
+`global __ImageBase` and supply the directory bounds above when applicable.
+The format uses the section named `.pdata` for the exception directory.
+Its `base` defaults to `__ImageBase` and must be 64 KiB aligned. To make a
+pointer to the base rebase with the image, define the symbol relative to
+a section, for example `global __ImageBase = . - 0x1000;` at the start of
+the first section at RVA 0x1000. The file and section alignments
+(`file_align`, `section_align`) default to 512 and 4096 bytes. Both are
+powers of two. File alignment ranges from 512 to 65536 and section
+alignment is at least 4096 and at least the file alignment. Up to 96
+nonempty sections must follow the headers in placement order with only
+alignment gaps. Other parameters have the defaults above and the macro
+names in lowercase without `PE_`, for example `dynamic_base` and
+`stack_reserve`. The definition is in `model/formats.ld`.
+
+For PE, the linker writes only AMD64 executables. It does not produce DLLs,
+exports, delay imports or runtime pseudo-relocations. Auto-import is an
+error. The checksum is zero. The file has no debug directory, debugging
+sections or COFF symbol table. Section names are limited to eight bytes.
+There is no AArch64 PE support or COFF relocatable writer for `ld -r`.
 
 **ELF thread-local storage.** With `-fPIC`, thread-local objects use
 initial-exec, which needs no call: a shared library then needs static TLS
@@ -1308,7 +1395,7 @@ symbol with non-default visibility.
 | `-U NAME`, `-UNAME` | Remove a script preprocessor macro. `-D` and `-U` apply in command-line order. |
 | `-I DIR`, `-IDIR`, `--include-path=DIR` | Search DIR for script preprocessor `#include` files. |
 | `-T FILE`, `--script=FILE` | The linker script. Files its `INPUT` and `GROUP` commands name are linked where `-T` stands among the inputs. |
-| `-e SYMBOL`, `--entry=SYMBOL` | The entry point, a symbol or an address. Without it, `ENTRY` in the script, then `_start`, then the start of `.text` (with a warning). |
+| `-e SYMBOL`, `--entry=SYMBOL` | The entry point, a symbol or an address. The Windows layout defaults to `mainCRTStartup`. Otherwise use `ENTRY` in the script, then `_start`, then the start of `.text` (with a warning). |
 | `-L DIR`, `-l NAME` | Search each `-L` and `SEARCH_DIR` directory for `libNAME.so` on x86-64 and AArch64, then `libNAME.a`. `-l:NAME` searches for the exact file name. |
 | `-Bstatic`, `-static`, `-Bdynamic` | Select archive-only linking or allow shared inputs for the following files and libraries. |
 | `--as-needed`, `--no-as-needed` | Record a following shared input when it satisfies a strong undefined reference from an object seen so far or from a retained shared library that needs the dependency. By default record each shared input in `DT_NEEDED`. |
@@ -1335,7 +1422,7 @@ symbol with non-default visibility.
 | `--eh-frame-hdr`, `--no-eh-frame-hdr` | Write, or do not write (the default), an `.eh_frame_hdr` search table and its `PT_GNU_EH_FRAME` header. |
 | `-Map FILE`, `-M`, `-Map NAME=FILE` | Write a link map to FILE, to standard output, or to FILE for link scope NAME. It lists input patterns and script assignment expressions with the final symbol values. |
 | `--print-export-list=FILE` | Write the whole-program export list to FILE. |
-| `-m EMULATION`, `--oformat=FORMAT`, `-EB`, `-EL` | The output class and byte order instead of the first object's: the emulations `elf32btsmip`, `elf32ltsmip`, `elf32ebmip`, `elf32elmip`, `elf64btsmip`, `elf64ltsmip`, `aarch64linux`, `aarch64elf`, and `elf_x86_64`, or the formats `elf32-bigmips`, `elf32-littlemips`, `elf32-tradbigmips`, `elf32-tradlittlemips`, their `elf64-` counterparts, `elf64-littleaarch64`, and `elf64-x86-64`. |
+| `-m EMULATION`, `--oformat=FORMAT`, `-EB`, `-EL` | Select the output explicitly. Windows uses `i386pep`. ELF uses the emulations `elf32btsmip`, `elf32ltsmip`, `elf32ebmip`, `elf32elmip`, `elf64btsmip`, `elf64ltsmip`, `aarch64linux`, `aarch64elf`, and `elf_x86_64`, or the formats `elf32-bigmips`, `elf32-littlemips`, `elf32-tradbigmips`, `elf32-tradlittlemips`, their `elf64-` counterparts, `elf64-littleaarch64`, and `elf64-x86-64`. |
 | `--oformat=binary`, `--oformat binary` | Write the final link as a raw image to the ordinary output file. The first byte is at the lowest load address of a nonempty, allocated section with loadable contents. Gaps read as zero. `NOLOAD`, `NOBITS`, and nonallocated sections contribute no bytes. |
 | `-z relro`, `-z norelro` | Emit or disable the GNU RELRO segment for protected data. Dynamic links enable it by default. The last option wins. |
 | `-z max-page-size=SIZE` | The alignment of loadable segments in the file: by default 4 KiB on x86-64, 64 KiB on AArch64, and on MIPS 64 KiB for ELF64, the `ts` emulations and `trad` formats, otherwise 4 KiB. |
@@ -1742,9 +1829,9 @@ search directories in command-line order. A quoted `#include` also
 searches the including file's directory first. Script identifiers and
 preprocessor macro names can contain `$`. After preprocessing, a script
 containing an `image`, `format`, `output`, `symbols`, `sections`, `fixups` or
-`link` declaration uses the image language. Other scripts and the default
-layouts use the GNU language below. Diagnostics retain the source locations of included and expanded
-text.
+`link` declaration uses the image language, as does the default Windows
+layout. Other scripts and the default ELF layouts use the GNU language
+below. Diagnostics retain the source locations of included and expanded text.
 
 An image layout accepts `INCLUDE FILE` at top level, inside an image,
 and in a section body. The linker reads the fragment as commands of the
@@ -1785,8 +1872,9 @@ Inside an image, `NAME { DESCRIPTIONS };` places an output section named
 creates a NOBITS section and advances `.v` only. `[[align(N)]]` aligns both
 counters first and raises the section alignment to N bytes; N must be a
 nonzero power of two. `[[keep]]` keeps the section's inputs with
-`--gc-sections`. Attributes may be combined in one `[[...]]` list or written in successive
-lists.
+`--gc-sections`. `[[readonly]]` clears the output section's writable flag
+even when an input is writable. Attributes may be combined in one
+`[[...]]` list or written in successive lists.
 
 Use `[[end_at(TOP)]]` to place a section below an exclusive run-address
 limit. With `align(A)`, its start is `(TOP - body_size) & ~(A - 1)`;
@@ -1964,8 +2052,10 @@ output cartridge {
 - `fill(COUNT[, BYTE])` repeats a byte. `pad(OFFSET[, BYTE])` fills up to
   an absolute file offset. The fill byte defaults to zero. Use
   `pad(align(.p, N))` to align the file position.
-- `mark(NAME)` saves the current file offset. An
-  `assert(EXPR, "message")` checks an expression at its position.
+- `mark(NAME)` saves the current file offset. `mark(NAME, EXPR)` saves
+  the value of EXPR evaluated at that point instead. Inside `records`,
+  `mark(end, address + size);` lets the next row read `end[index - 1]`.
+- `assert(EXPR, "message")` checks an expression at its position.
 - `sections(IMAGE[, "SECTION-GLOB", ...])` places the selected loaded
   sections of an already linked image or link scope at the current file
   offset. It starts with the lowest selected load address and preserves
@@ -2077,8 +2167,9 @@ In a format, `image` denotes the image being written. Use `image.start_v`,
 `image.start_p`, `image.v`, `image.p`, `image.size` and
 `image.SECTION.FIELD` as for a named image. `image.entry` is the link
 entry address unless the image specifies `entry(EXPR)`. `image.machine`
-is the machine number recorded by the inputs (ELF `e_machine`). The inputs
-must agree. The format's file statements work like an `output` block,
+is the machine number recorded by the inputs (ELF `e_machine` or COFF
+`Machine`). The inputs must agree. The format's file statements work like
+an `output` block,
 including `.p` for the file offset and `sections(image)` for the loaded
 image. Parameters, table names and marks are local to the application and
 shadow layout names.

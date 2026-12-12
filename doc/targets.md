@@ -301,11 +301,24 @@ and `x86_64-darwin` profiles select the three triples.
 
 For [static final links](invoke.md#linking), `ld` reads AMD64 COFF objects
 from the Windows target, indexed GNU and Microsoft archives, dlltool
-members and short imports. It preserves `$` section groups and handles
-SEH `.pdata` records during section collection. Image-relative fields
-require a definition of `__ImageBase`. Use `__imp_NAME` for imported data.
-The linker has no PE output, auto-import, delay imports or support for
-other COFF machines.
+members and short imports. AMD64 COFF selects `-m i386pep` and the shipped
+PE32+ executable layout. Supply the startup objects and libraries
+explicitly. Use `ms_abi` for the C runtime and Windows API, and
+`__imp_NAME` for imported data. The default entry is `mainCRTStartup`.
+The layout defines `__ImageBase`, groups `$` sections, sorts live SEH
+`.pdata` records by function address and retains the MinGW-w64 initializer,
+finalizer, TLS and import tables. The format adds 64-bit base relocations
+unless `--disable-dynamicbase` is given. See [Linking](invoke.md#linking)
+for the Windows options, layout and format parameters.
+
+A Cross object defining static TLS supplies its own TLS directory and
+index. Link it with your own entry point. Combining those definitions
+with the MinGW-w64 CRT's TLS support object gives duplicate definitions
+of `_tls_used`, `_tls_index`, `_tls_start` and `_tls_end`.
+
+The linker has no auto-import or runtime pseudo-relocations, exports, DLL
+output, delay imports, PE checksum, debug directories, long PE section
+names, COFF symbol table output, AArch64 PE or COFF output for `-r`.
 
 ABIs:
 
