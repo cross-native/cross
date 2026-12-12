@@ -7944,15 +7944,75 @@ private:
             (void)slot;
             hard_registers.insert(hard.value);
         }
+        // Only a return through the incoming link has the caller's known
+        // outputs. Other raw transfers can pass arbitrary machine state.
+        const auto link = *gpr_id("ra");
+        const auto layout = entry_layout(hir_, subtarget_, options_, entity);
+        const bool keeps_link = layout && !physical_writes(function).test(link.value);
+        const auto returns_to_caller = [&](const machine::Block& block) {
+            if (!keeps_link || !block.successors.empty()) return false;
+            const auto& code = block.instructions;
+            for (auto it = code.rbegin(); it != code.rend(); ++it) {
+                if (it->kind == machine::InstructionKind::Unreachable) continue;
+                if (it->uses.size() != 1) return false;
+                if (it->kind != machine::InstructionKind::IndirectBranch) {
+                    if (it->opcode != Opcode::Machine) return false;
+                    const auto& form = subtarget_.target().instructions.at(
+                        std::get<machine::ImmediateOperand>(it->operands.front()).value);
+                    if (form.control != InstructionControlEffect::RawReturn) return false;
+                } else if (!std::holds_alternative<machine::RegisterOperand>(it->operands.front())) {
+                    return false;
+                }
+                const auto target = it->uses.front();
+                return physical(target, link.value) || std::any_of(code.begin(), code.end(), [&](const auto& op) {
+                    return is_copy(op) && op.defs.front() == target && physical(op.uses.front(), link.value);
+                });
+            }
+            return false;
+        };
+        // Follow local edges through joins and loops. An arbitrary
+        // transfer can observe every bound register, even when it also
+        // has local successors. A return can discard consumed clobbers.
+        struct BoundFlow {
+            PhysicalSet reads, written, consumed, in, out;
+        };
+        std::vector<BoundFlow> flow(function.blocks.size());
+        for (const auto& block : function.blocks) {
+            auto& state = flow[block.id.value];
+            for (const auto& op : block.instructions) {
+                if (op.kind == machine::InstructionKind::IndirectBranch || block.successors.empty())
+                    state.out.set();
+                const auto reads = register_units(subtarget_, function, op.uses);
+                const auto writes = register_units(subtarget_, function, op.defs);
+                state.reads |= reads & ~state.written;
+                state.written |= writes;
+                state.consumed = (state.consumed | reads) & ~writes;
+            }
+            if (returns_to_caller(block)) {
+                for (const auto& name : entity.clobbers) {
+                    const auto id = physical_register_id(name);
+                    if (id && id->value < state.out.size() && !layout_uses_register(*layout, name))
+                        state.out.reset(id->value);
+                }
+            }
+        }
+        bool changed;
+        do {
+            changed = false;
+            for (const auto& block : std::views::reverse(function.blocks)) {
+                auto& state = flow[block.id.value];
+                for (auto successor : block.successors) state.out |= flow[successor.value].in;
+                const auto in = state.reads | (state.out & ~state.written);
+                changed |= in != std::exchange(state.in, in);
+            }
+        } while (changed);
         for (const bool connected : {true, false}) {
             for (const auto hard_id : hard_registers) {
                 const machine::PhysicalRegisterId hard{hard_id};
                 const bool floating = hard_id >= fpr_physical_base;
                 const auto name = floating ? fpr_name(hard) : gpr_name(hard);
                 // Writable without a program store: declared or an interface.
-                bool writable =
-                    std::find(entity.clobbers.begin(), entity.clobbers.end(),
-                              name) != entity.clobbers.end() ||
+                bool writable = std::ranges::find(entity.clobbers, name) != entity.clobbers.end() ||
                     entity.result_location == name ||
                     std::any_of(entity.parameters.begin(), entity.parameters.end(),
                                 [&](const hir::Parameter& parameter) {
@@ -7975,10 +8035,11 @@ private:
                                 return physical(value, hard_id);
                             });
                     };
-                    // The object's value is needed at a position when a later
-                    // instruction reads H before redefining it; it is assumed
-                    // needed after the block.
-                    std::vector<bool> needed(size + 1, true);
+                    // A final write without a reader can be the state
+                    // handed on by the exit. Only release a consumed value.
+                    const auto& state = flow[block.id.value];
+                    std::vector<bool> needed(size + 1);
+                    needed.back() = state.out.test(hard_id) || !state.consumed.test(hard_id);
                     for (std::size_t index = size; index-- > 0;) {
                         needed[index] = needed[index + 1];
                         if (defines(index)) needed[index] = false;

@@ -356,6 +356,23 @@ static uptr raw_frame() -> "v0" {
     return cursor == before && empty == 0uptr;
 }
 
+// With all clobbers bound, the reduction must reuse a consumed input.
+// The return register stays live throughout.
+[[naked, clobber("t0", "t1", "t2")]]
+global u32 reduce(in u32 x "a0") -> "v0" {
+    register u32 sum "v0";
+    register u32 first "t0";
+    register u32 second "t1";
+    register u32 third "t2";
+    register label exit "ra";
+    sum = x;
+    first = x + 3u32;
+    second = x + 5u32;
+    third = x + 7u32;
+    if (x != 0u32) sum += first ^ second ^ third;
+    goto exit;
+}
+
 global volatile u32 seed = 37u32;
 
 global u32 test_entry() {
@@ -410,5 +427,6 @@ global u32 test_entry() {
     if (forward_entry(seed) != 47u32) return 37u32;
     if (forward_label(alternate::resume) != 71u32) return 38u32;
     if (!check_registers((uptr)seed)) return 39u32;
+    if (reduce(seed) != 37u32 + (40u32 ^ 42u32 ^ 44u32)) return 40u32;
     return 0u32;
 }
