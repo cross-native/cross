@@ -2699,6 +2699,38 @@ if(BUILD_TESTING)
     set_tests_properties(cross_mips_direct_call_delay_slot_runtime PROPERTIES
         LABELS "check.runtime;arch.mips;backend.native;feature.abi;feature.delay_slots;profile.o32;isa.vr4300;endian.big;opt.O2"
         SKIP_REGULAR_EXPRESSION "skipping MIPS")
+    add_test(NAME cross_mips_loop_exits_codegen
+        COMMAND "${CMAKE_COMMAND}" -DCC=$<TARGET_FILE:cross_cc>
+            -DSOURCE=${CMAKE_SOURCE_DIR}/test/target/mips/loop_exits.x
+            -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/mips-loop-exits
+            -P "${CMAKE_SOURCE_DIR}/test/target/mips/loop_exits.cmake")
+    set_tests_properties(cross_mips_loop_exits_codegen PROPERTIES
+        LABELS "check.codegen;arch.mips;backend.native;feature.optimization;feature.delay_slots;profile.o32;profile.n64;isa.vr4300;endian.big;opt.O2")
+    foreach(config vr4300 n64abi host aarch64)
+        if(config STREQUAL "vr4300")
+            set(exit_labels "arch.mips;profile.o32;isa.vr4300;endian.big")
+        elseif(config STREQUAL "n64abi")
+            set(exit_labels "arch.mips;profile.n64;endian.big")
+        elseif(config STREQUAL "host")
+            set(exit_labels "arch.x86_64;endian.little")
+        else()
+            set(exit_labels "arch.aarch64;endian.little")
+        endif()
+        foreach(mode reorder-blocks no-reorder-blocks)
+            set(name cross_mips_loop_exits_${config}_${mode})
+            add_test(NAME ${name}
+                COMMAND "${CMAKE_COMMAND}" -DCC=$<TARGET_FILE:cross_cc>
+                    -DAS=$<TARGET_FILE:cross_as> -DLD=$<TARGET_FILE:cross_ld>
+                    -DHOST_CXX=${CMAKE_CXX_COMPILER}
+                    -DSOURCE=${CMAKE_SOURCE_DIR}/test/target/mips/loop_exits.x
+                    -DCONFIG=${config} -DMODE=${mode}
+                    -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/${name}
+                    -P "${CMAKE_SOURCE_DIR}/test/target/mips/private_tail_runtime.cmake")
+            set_tests_properties(${name} PROPERTIES
+                LABELS "check.runtime;${exit_labels};backend.native;feature.optimization;opt.O2"
+                SKIP_REGULAR_EXPRESSION "skipping")
+        endforeach()
+    endforeach()
     add_test(NAME cross_mips_shifted_index_codegen
         COMMAND "${CMAKE_COMMAND}" -DCC=$<TARGET_FILE:cross_cc>
             -DSOURCE=${CMAKE_SOURCE_DIR}/test/target/mips/shifted_index.x

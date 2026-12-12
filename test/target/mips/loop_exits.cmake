@@ -1,0 +1,30 @@
+# Copyright (C) 2026 Cross contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
+cmake_minimum_required(VERSION 3.20)
+
+function(check_count symbol pattern expected)
+    string(REGEX MATCH "\n${symbol}:\n[^@]*[.]end[\t ]+${symbol}\n" body "${assembly}")
+    string(REGEX MATCHALL "${pattern}" matches "${body}")
+    list(LENGTH matches count)
+    if(body STREQUAL "" OR NOT count EQUAL expected)
+        message(FATAL_ERROR "${abi} ${symbol} expected ${expected} matches of ${pattern}, got ${count}\n${body}")
+    endif()
+endfunction()
+
+foreach(abi o32 n64)
+    if(abi STREQUAL "o32")
+        set(target -mprofile=vr4300-o32)
+    else()
+        set(target -target mips64-unknown-elf -mabi=n64 -march=vr4300)
+    endif()
+    execute_process(COMMAND "${CC}" -S -O2 ${target} -DTEST_CACHE
+        "${SOURCE}" -o "${OUTPUT}.${abi}.s" COMMAND_ERROR_IS_FATAL ANY)
+    file(READ "${OUTPUT}.${abi}.s" assembly)
+    check_count(stripe "\tcache\t[^\n]*\n\tbnel\t[^\n]*\n\td?addiu\t" 2)
+    check_count(mark "\tjr\t" 2)
+    check_count(mark "\tb\t" 0)
+    check_count(route "\tsltiu\t[^\n]*,23\n" 1)
+    check_count(route "\txori\t" 0)
+    check_count(route "\tbeql\t" 2)
+    check_count(shift_right "\tlbu\t[^\n]*\n\td?addiu\t[^\n]*\n\tsb\t[^\n]*\n\tbne\t[^\n]*\n\td?addiu\t[^\n]*,-1\n" 1)
+endforeach()
