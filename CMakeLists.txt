@@ -15149,6 +15149,11 @@ if(BUILD_TESTING)
             LABELS "check.compile;arch.${arch};backend.native;feature.debug;opt.O3")
     endforeach()
     foreach(arch x86_64 aarch64 mips)
+        add_test(NAME cross_debug_info_inline_ranges_${arch}
+            COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/test/backend/native/debug_info_inline_ranges.py"
+                    $<TARGET_FILE:cross_cc> ${arch} "${CMAKE_CURRENT_BINARY_DIR}/debug-info-inline-ranges-${arch}")
+        set_tests_properties(cross_debug_info_inline_ranges_${arch} PROPERTIES SKIP_RETURN_CODE 77
+            LABELS "check.compile;arch.${arch};backend.native;feature.debug;feature.inline;opt.O2")
         add_test(NAME cross_debug_info_inline_values_${arch}
             COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/test/backend/native/debug_info_inline_values.py"
                     $<TARGET_FILE:cross_cc> ${arch} "${CMAKE_CURRENT_BINARY_DIR}/debug-info-inline-values-${arch}")

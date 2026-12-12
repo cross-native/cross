@@ -35,6 +35,9 @@ struct SourceLocation {
     // Tells code of one block from that of other blocks that share its
     // written line (DWARF's path discriminator); zero in the first.
     unsigned discriminator{};
+    // In MIR, one plus the inline site of the source text. A synthesized
+    // instruction may have a different scope from the position it copies.
+    std::uint32_t inline_origin{};
 
     [[nodiscard]] bool valid() const { return file != nullptr; }
 };

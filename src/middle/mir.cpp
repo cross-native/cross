@@ -11690,10 +11690,16 @@ std::vector<BlockId> inline_call(ManagedFunction& caller, BlockId site,
     const auto inlined_site = [&](std::optional<InlineSiteId> origin) {
         return origin ? InlineSiteId{inlined.value + 1 + origin->value} : inlined;
     };
+    // Keep provenance on the position itself. For example, a new phi
+    // takes a join block's position without belonging to its inline site.
+    const auto inlined_location = [&](SourceLocation location) {
+        location.inline_origin += inlined.value + 1;
+        return location;
+    };
     caller.inline_sites.push_back({callee.source, call.location, call.inline_site, call.call_probe});
     for (const auto& nested : callee.inline_sites)
         caller.inline_sites.push_back(
-            {nested.callee, nested.location, inlined_site(nested.parent), nested.call_probe});
+            {nested.callee, inlined_location(nested.location), inlined_site(nested.parent), nested.call_probe});
     const auto copy_probes = [&](const ManagedBlock& source, ManagedBlock& block) {
         for (auto probe : source.probes) {
             probe.site = inlined_site(probe.site);
@@ -11823,6 +11829,7 @@ std::vector<BlockId> inline_call(ManagedFunction& caller, BlockId site,
         const auto& source = callee.values[id.value];
         auto clone = source;
         clone.id = *value_map[id.value];
+        clone.location = inlined_location(source.location);
         clone.inline_site = inlined_site(source.inline_site);
         if (const auto cell = cell_access(source)) {
             clone.kind = source.kind == ValueKind::PointerLoad
@@ -11854,6 +11861,7 @@ std::vector<BlockId> inline_call(ManagedFunction& caller, BlockId site,
         if (index == entry.effect.value) continue;
         auto effect = callee.effects[index];
         effect.id = *effect_map[index];
+        effect.location = inlined_location(effect.location);
         if (effect.input) effect.input = effect_map[effect.input->value];
         if (effect.operation) effect.operation = value_map[effect.operation->value];
         for (auto& incoming : effect.incoming) {
@@ -11865,6 +11873,7 @@ std::vector<BlockId> inline_call(ManagedFunction& caller, BlockId site,
     for (const auto& source : callee.slots) {
         auto slot = source;
         slot.id = SlotId{slot_base + source.id.value};
+        slot.location = inlined_location(source.location);
         slot.name = "$inline." + std::to_string(callee.source.value) + "." +
                     std::to_string(call_id.value) + "." + source.name;
         slot.source_parameter.reset();
@@ -11872,6 +11881,7 @@ std::vector<BlockId> inline_call(ManagedFunction& caller, BlockId site,
     }
 
     const auto remap = [&](ManagedTerminator terminator) {
+        terminator.location = inlined_location(terminator.location);
         terminator.inline_site = inlined_site(terminator.inline_site);
         if (terminator.value) terminator.value = value_map[terminator.value->value];
         for (auto& successor : terminator.successors)
@@ -11902,6 +11912,7 @@ std::vector<BlockId> inline_call(ManagedFunction& caller, BlockId site,
         auto variable = callee.debug_variables[index];
         variable.argument = inline_debug_argument(caller, call, variable);
         if (!variable.inline_site) variable.origin = index;
+        variable.location = inlined_location(variable.location);
         variable.inline_site = inlined_site(variable.inline_site);
         if (variable.slot) variable.slot = SlotId{slot_base + variable.slot->value};
         if (variable.fragment) variable.fragment->variable.value += variable_base;
@@ -11947,7 +11958,7 @@ std::vector<BlockId> inline_call(ManagedFunction& caller, BlockId site,
         if (source.id == callee.entry) continue;
         ManagedBlock block;
         block.id = block_map[source.id.value];
-        block.location = source.location;
+        block.location = inlined_location(source.location);
         copy_probes(source, block);
         for (const auto id : source.values) block.values.push_back(*value_map[id.value]);
         for (const auto predecessor : source.predecessors)

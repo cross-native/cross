@@ -47,7 +47,7 @@ public:
             auto [it, inserted] = files.try_emplace(p.file, files.size());
             number(it->second);
             if (inserted) put(p.file->filename());
-            fields(p.offset, p.line, p.column, p.discriminator);
+            fields(p.offset, p.line, p.column, p.discriminator, p.inline_origin);
         };
         position(loc);
         if (loc.valid()) {
@@ -316,7 +316,7 @@ void FitFunctionCache::store(Records& records, std::string_view key, std::string
 FunctionCache::FunctionCache(const hir::Module& hir, const Subtarget& target,
                              const CompilerOptions& options) : disk_(options), fit_(options.fit_function_cache) {
     Encoder out;
-    out.put(std::string_view("cross-native-v6"));
+    out.put(std::string_view("cross-native-v7"));
     out.put(options.model_text);
     out.fields(options.target, target.target().architecture, target.object_format(), target.abi(), target.cpu(), target.tune(), target.enabled_features(),
                options.cpu_facts, options.profile, options.fixed_registers, options.reserved_registers,

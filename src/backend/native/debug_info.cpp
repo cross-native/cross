@@ -828,6 +828,7 @@ std::vector<std::uint8_t> indirect_cfa_expression(unsigned reg, std::int64_t dis
 
 void DebugInfo::begin_function(hir::FunctionId function, std::span<const mir::DebugFragment> fragments) {
     last_row_.reset();
+    last_site_.reset();
     prologue_end_ = false;
     homes_.clear();
     parameter_homes_.clear();
@@ -1103,6 +1104,24 @@ void DebugInfo::row(std::ostream& output, SourceLocation location,
     }
     instruction_since_label_ = true;
     std::vector<std::size_t> scopes;
+    // A moved or merged operation can keep a position from a different
+    // inline instance. Keep only their common callers and end the old row.
+    const bool merged = location.valid() && location.inline_origin != (site ? site->value + 1 : 0);
+    if (merged) {
+        auto origin = location.inline_origin;
+        if (site && (!body_ || site->value >= body_->inline_sites.size() ||
+                     origin > body_->inline_sites.size())) site.reset();
+        while (site && origin && origin != site->value + 1) {
+            // Parents precede children in the inline site table.
+            if (site->value + 1 > origin) site = body_->inline_sites[site->value].parent;
+            else {
+                const auto parent = body_->inline_sites[origin - 1].parent;
+                origin = parent ? parent->value + 1 : 0;
+            }
+        }
+        if (!origin) site.reset();
+        location = {};
+    }
     const auto instance = site && site->value < scopes_.sites.size() ? scopes_.sites[site->value] : 0;
     for (auto node = scopes_.at(instance, location); node; node = scopes_.nodes[node].parent)
         scopes.push_back(node);
@@ -1120,7 +1139,10 @@ void DebugInfo::row(std::ostream& output, SourceLocation location,
     }
     ++instruction_;
     if (!lines()) return;
-    const auto current = position(location);
+    auto current = position(location);
+    if (!current && (merged || last_site_ != site))
+        current = Position{last_row_ ? last_row_->file : 0, 0, 0, 0};
+    last_site_ = site;
     if (!current || current == last_row_) return;
     // Copies of parameters into their homes stay in the prologue.
     const bool parameter = std::any_of(parameters_.begin(), parameters_.end(),
@@ -1128,7 +1150,7 @@ void DebugInfo::row(std::ostream& output, SourceLocation location,
             return place.file == current->file && place.line == current->line &&
                    place.column == current->column;
         });
-    const bool end_prologue = prologue_end_ && !parameter;
+    const bool end_prologue = prologue_end_ && current->line && !parameter;
     if (files_.separate_program()) {
         line_rows_.push_back({place_label(output).label, *current, end_prologue});
     } else {
@@ -1138,7 +1160,7 @@ void DebugInfo::row(std::ostream& output, SourceLocation location,
         output << '\n';
     }
     last_row_ = current;
-    prologue_end_ = prologue_end_ && parameter;
+    if (end_prologue) prologue_end_ = false;
     rows_ = true;
 }
 
@@ -1271,6 +1293,7 @@ void DebugInfo::split_function(std::ostream& output, std::string cold_symbol) {
     instruction_since_label_ = true;
     writing_.reset();
     last_row_.reset();
+    last_site_.reset();
     cold_symbol_ = std::move(cold_symbol);
 }
 

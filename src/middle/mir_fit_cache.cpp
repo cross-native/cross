@@ -97,7 +97,7 @@ struct KeyWriter {
         } else {
             put(loc.file);
         }
-        (*this)(loc.offset, loc.line, loc.column, loc.discriminator);
+        (*this)(loc.offset, loc.line, loc.column, loc.discriminator, loc.inline_origin);
     }
     void put(const SourceLocation& loc) {
         position(loc);
@@ -314,7 +314,7 @@ private:
         const auto ordinal = number();
         if (ordinal > anchors_.size()) valid_ = false;
         else if (ordinal) loc.file = anchors_[ordinal - 1];
-        (*this)(loc.offset, loc.line, loc.column, loc.discriminator);
+        (*this)(loc.offset, loc.line, loc.column, loc.discriminator, loc.inline_origin);
     }
     void get(InterfaceRegisters&) {}
 
@@ -395,7 +395,7 @@ FitCache::FitCache(const CompilerOptions& options, const Subtarget& target,
         target.object_format() == ObjectFormat::Elf &&
         target.target().reusable_native_fit_results) {
         KeyWriter context;
-        context(std::string_view("cross-mir-v4"));
+        context(std::string_view("cross-mir-v5"));
         disk_context(context, options, target, data, profile.get());
         state_->disk = incremental::DiskCache(options);
         state_->directory = state_->disk.open(context.key.bytes);
