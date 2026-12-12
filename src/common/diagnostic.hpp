@@ -149,7 +149,7 @@ private:
     DiagnosticBuffer* buffer_{};
     std::string tool_;
     WarningPolicy policy_;
-    std::set<std::tuple<const SourceFile*, std::size_t, std::string>> reported_;
+    std::set<std::tuple<const SourceFile*, std::size_t, unsigned, unsigned, std::string>> reported_;
     unsigned errors_{};
     unsigned warnings_{};
     unsigned warning_errors_{};

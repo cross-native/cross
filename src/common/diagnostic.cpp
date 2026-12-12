@@ -100,13 +100,14 @@ bool Diagnostics::probe(const std::function<bool()>& operation) {
 }
 
 void DiagnosticBuffer::replay(Diagnostics& diagnostics, Errors errors) const {
-    std::set<std::tuple<const SourceFile*, std::size_t, std::string_view>> seen;
+    std::set<std::tuple<const SourceFile*, std::size_t, unsigned, unsigned, std::string_view>> seen;
     bool suppress_notes = false;
     for (const auto& report : reports_) {
         if (report.level != DiagnosticLevel::Note) {
             suppress_notes = errors == Errors::OncePerLocation &&
                 report.level == DiagnosticLevel::Error && report.location.valid() &&
-                !seen.emplace(report.location.file, report.location.offset, report.message).second;
+                !seen.emplace(report.location.file, report.location.offset, report.location.line,
+                              report.location.column, report.message).second;
         }
         if (suppress_notes) continue;
         if (report.warning) diagnostics.warning(*report.warning, report.location, report.message);
@@ -118,7 +119,8 @@ void DiagnosticBuffer::replay(Diagnostics& diagnostics, Errors errors) const {
 
 bool Diagnostics::first_report(SourceLocation location, std::string_view message) {
     if (!location.valid()) return true;
-    return reported_.emplace(location.file, location.offset, std::string(message)).second;
+    // Explicit file positions have no byte offset.
+    return reported_.emplace(location.file, location.offset, location.line, location.column, message).second;
 }
 
 void Diagnostics::report(DiagnosticLevel level, SourceLocation location,
@@ -189,9 +191,10 @@ void Diagnostics::emit(DiagnosticLevel level, SourceLocation location,
         }
         item = item.file->logical_location(item);
         const auto presumed = presumed_location(item);
-        stream_ << presumed.file->path.string() << ':' << presumed.line << ':'
-                << item.column << ": " << item_label << ": "
-                << item_message << '\n';
+        stream_ << (presumed.file->presumed_filename ? *presumed.file->presumed_filename : presumed.file->path.string())
+                << ':' << presumed.line << ':';
+        if (item.column) stream_ << item.column << ':';
+        stream_ << ' ' << item_label << ": " << item_message << '\n';
         const auto source_line = item.file->line(item.line);
         if (!source_line.empty()) {
             stream_ << source_line << '\n';

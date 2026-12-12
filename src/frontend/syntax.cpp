@@ -475,6 +475,7 @@ SyntaxExecution::SyntaxExecution(SourceManager& sources, Diagnostics& diagnostic
     : sources_(sources), diagnostics_(diagnostics), address_bits_(address_bits),
       size_of_(std::move(size_of)), align_of_(std::move(align_of)), limits_(limits), layout_(layout) {
     declarations_.address_bits = address_bits_;
+    declarations_.evaluation_sources = &sources_;
     declarations_.evaluation_limits = limits_;
     declarations_.evaluation_layout = layout_;
     if (install_evaluation) install_evaluation(declarations_);

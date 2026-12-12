@@ -961,6 +961,8 @@ struct Program {
     };
     unsigned address_bits{64};
     EvaluationLimits evaluation_limits;
+    // Owns file names retained by spans, including spans on generated tokens.
+    SourceManager* evaluation_sources{};
     EvaluationLayout evaluation_layout;
     // Dynamically scoped required-value bridge. Layout may reenter evaluation;
     // the active evaluator retains invocation capabilities and shared budgets,

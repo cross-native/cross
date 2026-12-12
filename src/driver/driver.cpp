@@ -1880,6 +1880,7 @@ int run_cc(int argc, char** argv, Diagnostics& diagnostics, CompilerOptions& opt
             return std::nullopt;
         };
         program.evaluation_write = write_named;
+        program.evaluation_sources = &sources;
         program.address_bits = subtarget->abi_info().address_bits;
         if (options.constructor_table) program.constructor_abi = options.constructor_table->abi;
         if (options.destructor_table) program.destructor_abi = options.destructor_table->abi;

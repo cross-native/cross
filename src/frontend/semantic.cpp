@@ -7325,6 +7325,8 @@ public:
         else if (name == "$::meta::child") arguments(call, {A::Node, A::Integer});
         else if (name == "$::meta::replace_child") arguments(call, {A::Node, A::Integer, A::Node});
         else if (name == "$::meta::is_kind") arguments(call, {A::TokensOrNode, A::String});
+        else if (name == "$::meta::span" && call.arguments.size() == 3)
+            arguments(call, {A::StringOrBytes, A::Integer, A::Integer});
         else if (name == "$::meta::spelling" || name == "$::meta::children" ||
                  name == "$::meta::delimiter" || name == "$::meta::span") arguments(call, {A::Tokens});
         else if (name == "$::meta::is_production" || name == "$::meta::is_extension")
@@ -11839,8 +11841,9 @@ private:
                 const bool valid_first = first && (context
                     ? first->kind == Type::Kind::SyntaxMatch || first->kind == Type::Kind::Syntax
                     : first->kind == (diagnostic ? Type::Kind::Span : Type::Kind::SyntaxMatch));
+                const bool bytes = diagnostic && field && field->kind == Type::Kind::Bytes;
                 if (!valid_first ||
-                    (count > 1 && (!field || field->kind != Type::Kind::Pointer || !field->pointee ||
+                    (count > 1 && !bytes && (!field || field->kind != Type::Kind::Pointer || !field->pointee ||
                                   field->pointee->builtin != BuiltinType::U8)) ||
                     (count > 2 && !is_integer(expression_type(*node.arguments[2])))) {
                     fail(node.location, context ? "$::syntax::context requires a syntax match or node"
@@ -11916,7 +11919,7 @@ private:
                 co_return true;
             }
             if (name == "$::meta::spelling" || name == "$::meta::children" ||
-                name == "$::meta::delimiter" || name == "$::meta::span") {
+                name == "$::meta::delimiter" || (name == "$::meta::span" && node.arguments.size() != 3)) {
                 if (node.arguments.size() != 1) {
                     fail(node.location, name + " requires one token value");
                     co_return false;
@@ -12057,7 +12060,7 @@ private:
                 }
                 co_return true;
             }
-            if (reflection_result_type(name)) {
+            if (name == "$::meta::span" || reflection_result_type(name)) {
                 for (const auto& argument : node.arguments)
                     if (!(co_await validate_required_tree_async(*argument))) co_return false;
                 bool valid = true;
@@ -13205,7 +13208,7 @@ private:
             co_return value;
         }
         if (value.extra().syntax_span || type->kind == Type::Kind::Span) {
-            if (!procedural_ || !value.extra().syntax_span || type->kind != Type::Kind::Span) {
+            if (!value.extra().syntax_span || type->kind != Type::Kind::Span) {
                 fail(location, "syntax spans cannot convert to runtime or other meta values");
                 co_return std::nullopt;
             }
@@ -16902,6 +16905,46 @@ private:
         co_return PreparedCall{function, std::move(arguments), expression.location};
     }
 
+    static std::optional<std::string_view> meta_text(const EvalValue& value) {
+        const auto& data = value.extra();
+        if (data.bytes)
+            return std::string_view(*data.bytes).substr(data.byte_offset, data.byte_length);
+        if (data.string && data.offset < data.string->size())
+            return std::string_view(*data.string).substr(data.offset, data.string->size() - data.offset - 1);
+        return std::nullopt;
+    }
+
+    EvaluationTask<std::optional<EvalValue>> file_span_async(const Expr& expression) {
+        const auto path = co_await expression_async(*expression.arguments[0]);
+        if (!path) co_return std::nullopt;
+        const auto text = meta_text(*path);
+        if (!text) {
+            fail(expression.arguments[0]->location, "$::meta::span requires a string or bytes path");
+            co_return std::nullopt;
+        }
+        SourceLocation position;
+        for (std::size_t index = 1; index <= 2; ++index) {
+            const auto& argument = *expression.arguments[index];
+            const auto value = co_await expression_async(argument);
+            if (!value) co_return std::nullopt;
+            if (!is_integer(value->type) || integer_negative(value->integer, integer_type(value->type)) ||
+                !fits_unsigned(value->integer, std::numeric_limits<unsigned>::digits) ||
+                (index == 1 && value->integer == UInt128{})) {
+                fail(argument.location, index == 1 ? "$::meta::span line must be a positive source line number"
+                                                  : "$::meta::span column must be a source column number or zero");
+                co_return std::nullopt;
+            }
+            (index == 1 ? position.line : position.column) = static_cast<unsigned>(value->integer.low);
+        }
+        if (!program_.evaluation_sources) {
+            fail(expression.location, "source file names are unavailable in this evaluation");
+            co_return std::nullopt;
+        }
+        if (!charge_meta_bytes(text->size(), expression.location)) co_return std::nullopt;
+        position.file = program_.evaluation_sources->line_filename(std::string(*text));
+        co_return span_value({position, position}, expression.location);
+    }
+
     // An effect runs only while a file-scope $::eval item is evaluated, never
     // in folding or another required evaluation.
     EvaluationTask<std::optional<EvalValue>> io_write_async(const Expr& expression) {
@@ -16917,15 +16960,13 @@ private:
         for (std::size_t at = 0; at < 2; ++at) {
             const auto value = co_await this->expression_async(*expression.arguments[at]);
             if (!value) co_return std::nullopt;
-            if (value->extra().bytes) {
-                parts[at] = value->extra().bytes->substr(value->extra().byte_offset, value->extra().byte_length);
-            } else if (value->extra().string && value->extra().offset < value->extra().string->size()) {
-                parts[at] = value->extra().string->substr(value->extra().offset, value->extra().string->size() - value->extra().offset - 1);
-            } else {
+            const auto text = meta_text(*value);
+            if (!text) {
                 fail(expression.arguments[at]->location,
                      "$::io::write requires a translation-time string or $::meta::bytes");
                 co_return std::nullopt;
             }
+            parts[at] = *text;
         }
         if (!charge_meta_bytes(parts[1].size(), expression.location)) co_return std::nullopt;
         std::string error = "translation-time output is unavailable";
@@ -17049,6 +17090,8 @@ private:
             co_return std::nullopt;
         }
         if (name == "$::io::write") co_return co_await io_write_async(expression);
+        if (name == "$::meta::span" && expression.arguments.size() == 3)
+            co_return co_await file_span_async(expression);
         if (!procedural_ && (name.starts_with("$::syntax::") ||
             name == "$::meta::parse" || name == "$::meta::call_site" || name == "$::meta::gensym" ||
             name == "$::meta::token" || name == "$::meta::group" || name == "$::meta::span" ||
@@ -17056,8 +17099,8 @@ private:
             name == "$::meta::tokens" || name == "$::meta::node_span" || name == "$::meta::child_count" ||
             name == "$::meta::child" || name == "$::meta::is_kind" || name == "$::meta::is_production" ||
             name == "$::meta::is_extension" || name == "$::meta::replace_child" ||
-            name == "$::meta::extension_match" || name == "$::meta::error" ||
-            name == "$::meta::warning" || name == "$::meta::note" ||
+            name == "$::meta::extension_match" ||
+            (!effects_ && (name == "$::meta::error" || name == "$::meta::warning" || name == "$::meta::note")) ||
             name == "$::meta::type" || name == "$::meta::type_tokens")) {
             fail_context(expression.location);
             co_return std::nullopt;
@@ -17555,30 +17598,27 @@ private:
             expression.left->text == "$::meta::error" || expression.left->text == "$::meta::warning" ||
             expression.left->text == "$::meta::note") {
             const auto& name = expression.left->text;
-            if (!procedural_ || expression.arguments.size() != 2) {
+            if (expression.arguments.size() != 2) {
                 fail(expression.location, "syntax diagnostic requires a span and string message");
                 co_return std::nullopt;
             }
             auto span = (co_await this->expression_async(*expression.arguments[0]));
             if (!span) co_return std::nullopt;
             auto message = (co_await this->expression_async(*expression.arguments[1]));
-            const bool bytes = message && message->extra().bytes;
-            if (!span->extra().syntax_span || !message || (!bytes && (!message->extra().string ||
-                message->extra().offset >= message->extra().string->size()))) {
+            if (!message) co_return std::nullopt;
+            const auto contents = meta_text(*message);
+            if (!span->extra().syntax_span || !contents) {
                 fail(expression.location, "syntax diagnostic requires a span and string message");
                 co_return std::nullopt;
             }
-            const auto text = bytes
-                ? std::string_view(*message->extra().bytes).substr(message->extra().byte_offset, message->extra().byte_length)
-                : std::string_view(*message->extra().string).substr(message->extra().offset,
-                      message->extra().string->size() - message->extra().offset - 1);
+            const auto text = *contents;
             if (!charge_meta_bytes(32 + text.size(), expression.location)) co_return std::nullopt;
             if (name == "$::syntax::error" || name == "$::meta::error") {
                 fail(span->extra().syntax_span->first, std::string(text));
                 co_return std::nullopt;
             }
-            if (checking_) {
-                // A call checker reports at the call, under its own warning.
+            if (checking_ || effects_) {
+                // Only call checkers can select a warning category.
                 if (name == "$::syntax::note" || name == "$::meta::note")
                     diagnostics_.note(span->extra().syntax_span->first, text);
                 else if (checker_warning_)

@@ -110,3 +110,65 @@ expect_error(failing "failing\\.x:8:44: error: division by zero")
 if(EXISTS "${OUTPUT}/failing.bin")
     message(FATAL_ERROR "failing: a declared output was written")
 endif()
+
+file(WRITE "${OUTPUT}/kept.bin" "original")
+run(row_error 1 "" "${SOURCE_DIR}/diagnostic_error.x" -o data=${OUTPUT}/error.bin -o kept=${OUTPUT}/kept.bin)
+expect_error(row_error "t\\.tsv:67:1: error: bad row")
+file(READ "${OUTPUT}/kept.bin" original)
+if(EXISTS "${OUTPUT}/error.bin" OR NOT original STREQUAL "original")
+    message(FATAL_ERROR "row_error: wrote a partial table")
+endif()
+
+# Equal warnings at two distinct positions survive diagnostic deduplication.
+foreach(mode warning promoted)
+    if(mode STREQUAL promoted)
+        run(promoted 1 "" -Werror "${SOURCE_DIR}/diagnostic_positions.x" -o data=${OUTPUT}/promoted.bin)
+        set(level error)
+        if(EXISTS "${OUTPUT}/promoted.bin")
+            message(FATAL_ERROR "promoted: wrote a table under -Werror")
+        endif()
+    else()
+        run(warning 0 "" "${SOURCE_DIR}/diagnostic_positions.x" -o data=${OUTPUT}/warning.bin)
+        set(level warning)
+        file(READ "${OUTPUT}/warning.bin" written)
+        if(NOT written STREQUAL "complete")
+            message(FATAL_ERROR "warning: missing table")
+        endif()
+    endif()
+    foreach(line 9 10)
+        expect_error(${mode} "in//\\./data\\.tsv:${line}: ${level}: missing value")
+    endforeach()
+    expect_error(${mode} "generated//reader\\.x:44:8: note: reading table")
+    if(err MATCHES "executing this expansion|expansion function is defined here")
+        message(FATAL_ERROR "script diagnostic has expansion notes\n${err}")
+    endif()
+endforeach()
+
+# Direct item arguments may be computed byte sequences, including slices.
+file(WRITE "${OUTPUT}/script/text" "xt.tsvbad row!")
+file(WRITE "${OUTPUT}/script/bytes.x" [=[
+$::eval($::meta::error($::meta::span($::meta::slice($::embed("text"), 1, 5), 67, 1),
+                       $::meta::slice($::embed("text"), 6, 7)));
+]=])
+run(bytes 1 "" bytes.x)
+expect_error(bytes "t\\.tsv:67:1: error: bad row\n")
+
+foreach(position "0, 1" "-1, 1" "1, -1" "4294967296u64, 0" "1, 4294967296u64")
+    file(WRITE "${OUTPUT}/script/range.x" "$::eval($::meta::span(\"row\", ${position}));\n")
+    run(range 1 "" range.x)
+    expect_error(range "error: [$]::meta::span (line|column)")
+endforeach()
+
+# A non-item evaluation still cannot emit a diagnostic.
+file(WRITE "${OUTPUT}/script/initializer.x" [=[
+[[eval_only]] static i32 value() {
+    $::meta::note($::meta::span("input", 1, 1), "unexpected");
+    return 1;
+}
+global i32 result = value();
+]=])
+run(non_item 1 "" initializer.x)
+expect_error(non_item "requires an active expansion context")
+if(err MATCHES "note: unexpected")
+    message(FATAL_ERROR "initializer ran a diagnostic\n${err}")
+endif()

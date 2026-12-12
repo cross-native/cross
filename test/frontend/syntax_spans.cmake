@@ -134,3 +134,19 @@ endif()
 
 # Span extraction and diagnostic text both participate in evaluator budgets.
 reject(span_storage "byte|memory.*budget|storage.*limit" "for (uptr at = 0uptr; at < 100uptr; ++at) { $::meta::span current = $::syntax::span(input); }" -feval-memory-limit=4096)
+
+# A file span survives the macro that attached it to a token.
+compile(file_span [=[
+[[macro]] static $::meta::tokens inspect_value($::meta::tokens input) {
+    $::meta::note($::meta::span(input), "supplied position");
+    return input;
+}
+[[macro]] static $::meta::tokens make_value($::meta::tokens input) {
+    $::meta::tokens value = $::meta::token("integer", "5", $::meta::span("rows.tsv", 7, 3));
+    return $::quote { inspect_value!($::unquote(value)) };
+}
+global u32 result = make_value!();
+]=])
+if(NOT result EQUAL 0 OR NOT err MATCHES "rows\\.tsv:7:3: note: supplied position")
+    message(FATAL_ERROR "constructed span lost its position\n${err}")
+endif()

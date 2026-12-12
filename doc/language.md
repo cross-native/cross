@@ -817,6 +817,28 @@ embed or load:
 $::eval(table());
 ```
 
+Use `$::meta::error`, `$::meta::warning`, or `$::meta::note` to report a
+problem on standard error. Each takes a span and a message. For example, a
+table reader can point to a row of its input file.
+
+```x
+[[eval_only]] static void check_row(uptr row, uptr fields) {
+    if (fields != 3) {
+        $::meta::error($::meta::span("table.tsv", row, 1), "expected three fields");
+    }
+}
+
+$::eval(check_row(67, 3));
+```
+
+`$::meta::span(path, line, column)` uses the path as supplied, without
+opening the file. Lines and columns start at 1. Use column 0 to omit it.
+Both the path and the message can be strings or `$::meta::bytes`. To refer
+to the script itself, use `$::meta::span($::source::file, $::source::line, 0)`.
+An error stops the item, skips later items and leaves all declared outputs
+untouched. Warnings and notes let evaluation continue. With `-Werror`, a
+warning fails the command and prevents publication of the outputs.
+
 ## Generics
 
 Type and value parameters follow the function name. Type arguments are
