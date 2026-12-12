@@ -339,6 +339,13 @@ struct BranchTailPolicy {
 [[nodiscard]] bool merge_branch_tails(machine::Function& function,
                                       const BranchTailPolicy& policy);
 
+// When neither arm falls through, a local copy of a shared return can
+// replace the second jump. The target prices the complete exit sequence.
+[[nodiscard]] bool duplicate_layout_returns(
+    machine::Function& function, unsigned jump_cost,
+    const std::function<std::optional<unsigned>(const machine::Block&,
+                                                const machine::Block&)>& return_cost);
+
 // Remove a tail-call edge and its PHI inputs after selecting the transfer.
 void detach_return_edge(machine::Block& head, machine::Block& tail,
                         const MachineInstructionPredicate& is_phi);

@@ -3021,6 +3021,56 @@ bool elide_unused_virtual_spill_slots(machine::Function& function) {
     return changed;
 }
 
+bool duplicate_layout_returns(
+    machine::Function& function, unsigned jump_cost,
+    const std::function<std::optional<unsigned>(const machine::Block&,
+                                                const machine::Block&)>& return_cost) {
+    using Kind = machine::InstructionKind;
+    std::vector<machine::BlockId> layout;
+    layout.reserve(function.layout.size());
+    for (std::size_t i = 0; i < function.layout.size(); ++i) {
+        const auto id = function.layout[i];
+        auto& head = function.blocks[id.value];
+        layout.push_back(id);
+        if (!head.reachable || head.successors.size() != 2 || !head.edge_programs.empty() ||
+            head.instructions.empty() || head.instructions.back().kind != Kind::ConditionalBranch ||
+            head.instructions.back().delay_slot) continue;
+        auto next = i + 1;
+        while (next < function.layout.size() && !function.blocks[function.layout[next].value].reachable)
+            ++next;
+        if (next < function.layout.size() &&
+            std::ranges::find(head.successors, function.layout[next]) != head.successors.end()) continue;
+
+        for (const auto target : head.successors) {
+            auto& tail = function.blocks[target.value];
+            if (target == function.entry || target == function.frame.prologue_block ||
+                tail.cold != head.cold || tail.predecessors.size() < 2 ||
+                tail.instructions.size() != 1 || tail.instructions.back().kind != Kind::Return ||
+                std::ranges::any_of(function.labels, [&](const auto& label) { return label.block == target; }))
+                continue;
+            const auto cost = return_cost(head, tail);
+            if (!cost || *cost > jump_cost) continue;
+            auto copy = tail;
+            copy.id = {static_cast<std::uint32_t>(function.blocks.size())};
+            copy.predecessors = {id};
+            copy.count.reset();
+            tail.count.reset();
+            std::erase(tail.predecessors, id);
+            head.redirect_successor(target, copy.id);
+            for (auto& operand : head.instructions.back().operands) {
+                auto* edge = std::get_if<machine::BlockOperand>(&operand);
+                if (edge && edge->target == target) edge->target = copy.id;
+            }
+            layout.push_back(copy.id);
+            function.blocks.push_back(std::move(copy));
+            break;
+        }
+    }
+    if (layout.size() == function.layout.size()) return false;
+    function.layout = std::move(layout);
+    return true;
+}
+
 void detach_return_edge(machine::Block& head, machine::Block& tail,
                         const MachineInstructionPredicate& is_phi) {
     head.successors.clear();

@@ -1011,6 +1011,31 @@ bool allocated_crossjump_test() {
     return ok;
 }
 
+bool layout_return_test() {
+    auto function = partition_fixture({{1, 2}, {}, {2, 1}}, {{100, true}, {100, true}, {400, true}});
+    auto& tail = function.blocks[1].instructions;
+    tail.erase(tail.begin(), tail.end() - 1);
+    function.blocks[2].prediction = BranchPrediction{2, 1, branch_certain / 2};
+    const auto price = [](const auto&, const auto&) { return 2U; };
+    bool ok = expect(!native::duplicate_layout_returns(function, 1, price),
+                     "a return must fit the jump it would replace");
+    function.frame.prologue_block = machine::BlockId{1};
+    ok &= expect(!native::duplicate_layout_returns(function, 2, price),
+                 "a copy must not bypass the prologue");
+    function.frame.prologue_block.reset();
+    ok &= expect(native::duplicate_layout_returns(function, 2, price) &&
+                 function.layout == std::vector<machine::BlockId>{{0}, {1}, {2}, {3}} &&
+                 function.blocks[1].predecessors == std::vector<machine::BlockId>{{0}} &&
+                 function.blocks[2].successors == std::vector<machine::BlockId>{{2}, {3}} &&
+                 function.blocks[2].prediction->falsity == 3 &&
+                 std::get<machine::BlockOperand>(function.blocks[2].instructions.back().operands.back())
+                     .target.value == 3 &&
+                 function.blocks[3].predecessors == std::vector<machine::BlockId>{{2}} &&
+                 function.blocks[3].instructions.back().kind == machine::InstructionKind::Return,
+                 "only the out-of-line exit should get a local return");
+    return ok;
+}
+
 bool tail_return_test() {
     const auto is_phi = [](const auto& instruction) { return instruction.opcode == 2; };
     const auto same_register = [](auto left, auto right) {
@@ -1104,6 +1129,7 @@ int main() {
     ok &= call_sinking_test();
     ok &= linear_merge_test();
     ok &= allocated_crossjump_test();
+    ok &= layout_return_test();
     ok &= tail_return_test();
     return ok ? 0 : 1;
 }

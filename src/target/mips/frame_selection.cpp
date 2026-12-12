@@ -81,6 +81,21 @@ bool FunctionPlanner::lower_frame(machine::Function& function) {
     prepare_frame(function);
     partition_function(function);
     if (!function.frame.program) return false;
+    if (options_.reorder_blocks && options_.delayed_branch && short_epilogue(function) &&
+        function.frame.components.empty()) {
+        const auto framed = machine::framed_blocks(function);
+        const auto& epilogue = function.frame.program->epilogue;
+        (void)native::duplicate_layout_returns(function, 2,
+            [&](const machine::Block& head, const machine::Block& tail) -> std::optional<unsigned> {
+                if (head.instructions.back().condition_predicate == Opcode::Machine ||
+                    framed[head.id.value] != framed[tail.id.value]) return {};
+                if (!framed[tail.id.value] || epilogue.empty()) return 2;
+                // Only speed layouts inline a repeated framed exit. A
+                // single adjustment fits in the return's delay slot.
+                if (options_.optimize_for != OptimizationGoal::Speed) return {};
+                return 2 + epilogue.size() - (epilogue.back().opcode == Opcode::FrameAdjust);
+            });
+    }
     materialize_frame(function);
     plan_.active_signature.reset();
     return true;
