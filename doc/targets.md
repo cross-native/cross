@@ -279,7 +279,17 @@ stack slot, including stores through program pointers.
 | `x86_64-apple-darwin` | Mach-O | `x` |
 
 `amd64-*` is accepted for `x86_64-*`. The `x86_64-windows`, `x86_64-elf`,
-and `x86_64-darwin` profiles select the three triples. ABIs:
+and `x86_64-darwin` profiles select the three triples.
+
+For [static final links](invoke.md#linking), `ld` reads AMD64 COFF objects
+from the Windows target, indexed GNU and Microsoft archives, dlltool
+members and short imports. It preserves `$` section groups and handles
+SEH `.pdata` records during section collection. Image-relative fields
+require a definition of `__ImageBase`. Use `__imp_NAME` for imported data.
+The linker has no PE output, auto-import, delay imports or support for
+other COFF machines.
+
+ABIs:
 
 | ABI | Aliases | Use |
 | --- | --- | --- |

@@ -1194,8 +1194,8 @@ AArch64 assembler output uses little-endian ELF64 with LP64.
 
 ## Linking
 
-`ld` links ELF relocatable objects, archives, raw binary files, and the
-symbol addresses of other images into an ELF executable, laid out by
+`ld` links ELF and AMD64 COFF objects, indexed archives, raw binary files,
+and the symbol addresses of other images into an ELF executable, laid out by
 a GNU ld script or an image script. On x86-64 and AArch64 it also produces shared libraries and links
 executables against explicitly supplied shared libraries. It links MIPS objects of either class and byte order
 (o32, n64, and EABI32, from `cc -c`, `as`, GNU as, GCC, and Clang) and
@@ -1206,6 +1206,54 @@ the executable relax to direct instructions. Static TLS uses the aligned end of
 the TLS block as the thread pointer. Initial-exec loads and the psABI general-
 and local-dynamic resolver sequences relax to local-exec addressing. It accepts GNU ld's spelling of the options below,
 and runs no other program.
+
+**AMD64 COFF input.** A static final link accepts ordinary AMD64 COFF
+objects and short import objects, directly or in `ar` archives with GNU
+or Microsoft linker members. Use one object format per link. COFF input
+works with ELF and binary output and with image scripts. `ld` has no PE
+writer or Windows default layout. It does not read bigobj files, DLLs,
+delay imports or COFF for other machines. The `-r`, `-pie` and `-shared`
+options require ELF input.
+
+Section names retain their `$` suffixes. For example, `*(.text)` followed
+by `*(SORT(.text$*))` puts the plain text section first and sorts the
+others by name. COFF section alignment, writable and executable flags,
+and uninitialized storage carry over to layout. Link information and
+remove-on-link sections contribute no bytes.
+
+External symbols use link names and static symbols stay local. A weak
+external uses the default symbol in its auxiliary record if the link
+finds no definition. Only `SEARCH_LIBRARY` makes that weak reference
+pull a definition from an archive. A common symbol's alignment is its
+size rounded up to a power of two and capped at four bytes. A `.drectve`
+option `-aligncomm:"NAME",N` raises the alignment to at least 2^N bytes.
+Other directives are ignored.
+
+For a repeated COMDAT key, `ANY` selects the first, `NODUPLICATES`
+diagnoses duplicates, and `SAME_SIZE` checks that the sizes agree.
+`EXACT_MATCH` also checks the contents and relocation targets.
+`LARGEST` selects by section size and `NEWEST` by object timestamp,
+with the first winning ties. Associative sections follow their leader. With
+`--gc-sections`, a live function keeps its `.pdata` record and the
+unwind information it references. Records for collected functions
+leave the table individually.
+
+`ADDR64` and `ADDR32` write absolute addresses. `ADDR32NB` writes an
+offset from `__ImageBase`, which the link must define for any such
+field it writes. For example, use `global __ImageBase = 0x140000000;`
+in an image script. `REL32` through `REL32_5` measure from the end of the
+field plus zero through five bytes. `SECTION` writes the one-based output
+section number and `SECREL` the offset within that section.
+
+For import libraries, reference DLL data through `__imp_NAME`. A direct
+reference requiring auto-import is an error. A short code import also
+defines a jump thunk named `NAME`. Short imports supply the same
+`.idata$2` directory entries, `.idata$4` lookup tables, `.idata$5`
+address tables, `.idata$6` hint/name records and `.idata$7` DLL names
+as ordinary dlltool members. Keep these inputs under `--gc-sections`
+and sort each set by file, for example with `KEEP(SORT(*)(.idata$5))`.
+The layout supplies a 20-byte zero directory terminator after the
+directory entries.
 
 **ELF thread-local storage.** With `-fPIC`, thread-local objects use
 initial-exec, which needs no call: a shared library then needs static TLS
@@ -1642,11 +1690,11 @@ including when either or both definitions come from `--just-symbols`.
 A common symbol takes precedence over weak definitions and yields to strong
 ones. Common symbols of one name merge to the largest size and alignment
 and are allocated in an input section named `COMMON` (MIPS small commons
-in `.scommon`) of the file that defines them. An undefined weak symbol is zero.
-Of several COMDAT groups with one signature, the first is linked. An archive
+in `.scommon`) of the file that defines them. An undefined ELF weak symbol is zero.
+Of several ELF COMDAT groups with one signature, the first is linked. An archive
 member is linked when it defines a symbol that a strong reference needs,
 wherever the archive and the reference appear on the command line; the first
-archive on the command line that defines the symbol provides it, and weak
+archive on the command line that defines the symbol provides it. ELF weak
 references link no member. A linker-script assignment defines its symbol
 even when an object also defines it.
 
@@ -1919,8 +1967,9 @@ output index {
 - `defined` is the default. `undefined` selects undefined symbols.
   By default the source is the linked symbol table, including local
   symbols and excluding file and section records. `[[inputs]]` reads
-  the regular symbol tables of command-line ELF objects and executables,
-  using the address or section offset recorded in each file. A stripped
+  the regular symbol tables of ELF objects, ELF executables and ordinary
+  AMD64 COFF objects on the command line. It uses the address or section
+  offset recorded in each file. A stripped
   executable without a regular symbol table contributes no records.
   Inputs are read without resolving one input against another, so an
   undefined symbol in an object remains visible when another defines it.
