@@ -18646,6 +18646,20 @@ private:
         return true;
     }
 
+    // A store's register operands list its uses in order.
+    static void replace_store_use(machine::Instruction& value, std::size_t index,
+                                  machine::Register replacement) {
+        value.uses[index] = replacement;
+        std::size_t ordinal = 0;
+        for (auto& operand : value.operands) {
+            auto* reg = std::get_if<machine::RegisterOperand>(&operand);
+            if (reg && ordinal++ == index) {
+                reg->value = replacement;
+                break;
+            }
+        }
+    }
+
     // Values that are only moved take the register bank of what moves
     // them. A floating constant that only stores read is stored from a
     // general register, which needs no FPU transfer; a load whose only
@@ -18655,10 +18669,8 @@ private:
     // reads merge as their bits in a general register, transferred once
     // after the merge: each edge loads its constant's bits, where a delay
     // slot can take it, instead of every constant needing a transfer and a
-    // register and every edge a copy. An integer store of zero stores
-    // $zero.
-    bool select_value_banks(machine::Function& function) {
-        if (!options_.machine_combine || naked_) return false;
+    // register and every edge a copy.
+    bool select_floating_banks(machine::Function& function) {
         const auto virtual_id = [&](const machine::Register& value)
             -> std::optional<std::uint32_t> {
             if (value.kind != machine::RegisterKind::Virtual ||
@@ -18688,21 +18700,6 @@ private:
             return (value.mode.bits == 32 || value.mode.bits == 64) &&
                 !pair(value) && colorable_floating(subtarget_, value.mode.bits);
         };
-        // A store's register operands list its uses in order.
-        const auto replace_use = [](machine::Instruction& value,
-                                    std::size_t index,
-                                    const machine::Register& replacement) {
-            value.uses[index] = replacement;
-            std::size_t ordinal = 0;
-            for (auto& operand : value.operands) {
-                auto* reg = std::get_if<machine::RegisterOperand>(&operand);
-                if (reg && ordinal++ == index) {
-                    reg->value = replacement;
-                    break;
-                }
-            }
-        };
-
         struct Site {
             std::size_t block{};
             std::size_t index{};
@@ -18825,7 +18822,7 @@ private:
                         for (const auto& piece : split[*id]) {
                             auto store = value;
                             store.opcode = *other_bank(decode_opcode(value.opcode));
-                            replace_use(store, *index, piece.value);
+                            replace_store_use(store, *index, piece.value);
                             if (auto* slot = std::get_if<machine::StackSlotOperand>(&store.operands.front())) {
                                 slot->offset += static_cast<std::int32_t>(piece.offset);
                                 slot->mode = machine::i32;
@@ -18850,7 +18847,7 @@ private:
                     }
                     if (id && *id < retyped.size() && retyped[*id]) {
                         value.opcode = *other_bank(decode_opcode(value.opcode));
-                        replace_use(value, *index, *retyped[*id]);
+                        replace_store_use(value, *index, *retyped[*id]);
                     }
                     rewritten.push_back(std::move(value));
                 }
@@ -18915,7 +18912,7 @@ private:
                     continue;
                 }
                 store.opcode = *other_bank(decode_opcode(store.opcode));
-                replace_use(store, *stored_index, source);
+                replace_store_use(store, *stored_index, source);
                 erased[block][index] = true;
                 changed = true;
             }
@@ -19014,38 +19011,32 @@ private:
             }
         }
 
-        // Integer stores of zero.
-        survey();
-        for (auto& block : function.blocks) {
-            for (auto& value : block.instructions) {
-                const auto index = stored_value(value);
-                const auto opcode = decode_opcode(value.opcode);
-                if (!index || (opcode != Opcode::Store &&
-                               opcode != Opcode::PointerStore &&
-                               opcode != Opcode::GlobalStore)) {
-                    continue;
-                }
-                const auto source = value.uses[*index];
-                const auto id = virtual_id(source);
-                if (!id || !definition[*id] || pair(source)) {
-                    continue;
-                }
-                const auto& constant = at(*definition[*id]);
-                const auto* immediate = constant.operands.empty()
-                    ? nullptr
-                    : std::get_if<machine::ImmediateOperand>(
-                          &constant.operands.front());
-                if (constant.kind != machine::InstructionKind::Target ||
-                    decode_opcode(constant.opcode) != Opcode::Constant ||
-                    !immediate || immediate->value != 0 ||
-                    immediate->high != 0) {
-                    continue;
-                }
-                replace_use(value, *index,
-                            machine::Register::physical_register(
-                                {0}, source.mode));
-                changed = true;
-            }
+        return changed;
+    }
+
+    bool select_value_banks(machine::Function& function) {
+        if (!options_.machine_combine) return false;
+        bool changed = !naked_ && select_floating_banks(function);
+
+        // An integer store of zero reads $zero, even with a constrained
+        // register palette. A multi-register value still needs its pieces.
+        std::vector<bool> zero(function.virtual_registers.size());
+        for (const auto& block : function.blocks) for (const auto& value : block.instructions) {
+            if (value.kind != machine::InstructionKind::Target || value.opcode != Opcode::Constant ||
+                value.patch || value.defs.size() != 1 || value.operands.empty()) continue;
+            const auto reg = value.defs.front();
+            const auto* bits = std::get_if<machine::ImmediateOperand>(&value.operands.front());
+            if (reg.kind == machine::RegisterKind::Virtual && reg.mode.bits <= subtarget_.integer_register_bits() &&
+                bits && bits->value == 0 && bits->high == 0) zero[reg.id] = true;
+        }
+        for (auto& block : function.blocks) for (auto& value : block.instructions) {
+            const auto index = stored_value(value);
+            if (!index || (value.opcode != Opcode::Store && value.opcode != Opcode::PointerStore &&
+                           value.opcode != Opcode::GlobalStore)) continue;
+            const auto source = value.uses[*index];
+            if (source.kind != machine::RegisterKind::Virtual || !zero[source.id]) continue;
+            replace_store_use(value, *index, machine::Register::physical_register({0}, source.mode));
+            changed = true;
         }
         return changed;
     }

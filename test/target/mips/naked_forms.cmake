@@ -376,3 +376,20 @@ foreach(flag -Wnaked-tail-clobbers -Wno-naked-tail-clobbers -Werror=naked-tail-c
         message(FATAL_ERROR "expected one naked tail diagnostic under ${flag}\n${errors}")
     endif()
 endforeach()
+
+set(SOURCE "${OUTPUT}-zero.x")
+file(WRITE "${SOURCE}" [=[
+// No temporary is available to hold either zero.
+[[naked, clobber()]]
+global void clear_fields(in u32 *base "a0") {
+    register label link "ra";
+    base[3] = 0u32;
+    *(u8 *)base = 0u8;
+    goto link;
+}
+]=])
+foreach(cpu r3000 vr4300 mips32r2)
+    compile(clear-${cpu} -target mips-unknown-elf -march=${cpu} -mabi=o32 -O2)
+    expect(${cpu} "${text}" "\tsw\t[$]zero,12[(][$]a0[)]")
+    expect(${cpu} "${text}" "\tsb\t[$]zero,0[(][$]a0[)]")
+endforeach()
