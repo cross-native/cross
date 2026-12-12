@@ -170,12 +170,13 @@ for level in ("-O2", "-O3"):
         assert not re.search(r"\tvmovdqu\s+[^\n]*\(%rsp\)", limit), limit
         gather = body("fixture_gather_pair")
         assert re.search(r"\tandq\s+\$-4,", gather), gather
-        if level == "-O3":
-            group = re.search(r"\tmovq\s+24\(%\w+,%\w+,8\).*?\tjne\s", gather, re.S)
-            assert group and not re.search(r"\tleaq\s+\(%\w+,%\w+,4\)", group[0]), gather
+        # Short inputs bypass the four-way group. The scaled contribution
+        # fits one LEA in the loop and needs no reload from the stack.
+        group = re.search(r"\tcmpq\s+\$4, %\w+\n\tjb\s.*?\tjne\s", gather, re.S)
+        assert group and re.search(r"\tmovq\s+24\(%\w+,%\w+,8\)", group[0]), gather
+        assert len(re.findall(r"\tleaq\s+\(%\w+,%\w+,4\)", group[0])) == 1, gather
+        assert "%rsp" not in group[0], gather
         if level == "-O2":
-            assert re.search(r"\tcmpq\s+\$4,", gather), gather
-            assert re.search(r"\tleaq\s+\(%\w+,%\w+,4\)", gather), gather
             for tune, option in (("explicit", "-funroll-factor=2"), ("narrow", "-mtune=narrow")):
                 model = out / "load-budget.xm"
                 model.write_text('cpu "narrow" { architecture = "x86-64"; inherits = "x86-64-v3"; issue_width = 2; }')
