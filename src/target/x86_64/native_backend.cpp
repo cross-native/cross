@@ -13678,6 +13678,45 @@ private:
                         return opcode == Opcode::AddImm ||
                                opcode == Opcode::SubImm;
                     };
+                    // C - (x & M) borrows no bits if C contains M. Consume
+                    // the masked register with XOR instead of loading C.
+                    if (instruction.opcode == Opcode::Sub && instruction.uses.size() == 2 &&
+                        instruction.defs.size() == 1 && !instruction.patch && !instruction.has_side_effects &&
+                        options_.optimize_for == OptimizationGoal::Speed) {
+                        const auto local = [&](machine::Register reg) -> const machine::Instruction* {
+                            if (reg.kind != machine::RegisterKind::Virtual || uses[reg.id] != 1) return nullptr;
+                            const auto it = definitions.find(reg.id);
+                            if (it == definitions.end() || removed.contains(it->second)) return nullptr;
+                            return &block.instructions[it->second];
+                        };
+                        const auto* constant = local(instruction.uses[0]);
+                        const auto* mask = local(instruction.uses[1]);
+                        const auto bits = instruction.defs.front().mode.bits;
+                        if (constant && constant->opcode == Opcode::Constant && !constant->patch &&
+                            constant->operands.size() == 1 && !constant->has_side_effects &&
+                            std::holds_alternative<machine::ImmediateOperand>(constant->operands.front()) &&
+                            mask && mask->opcode == Opcode::AndImm && !mask->patch &&
+                            (bits == 32 || bits == 64) &&
+                            instruction.uses[0].mode == instruction.uses[1].mode &&
+                            instruction.uses[0].mode == instruction.defs.front().mode) {
+                            const auto literal = std::get<machine::ImmediateOperand>(constant->operands.front());
+                            const auto field = std::get<machine::ImmediateOperand>(mask->operands[1]);
+                            const auto issue = [&](Instruction op) {
+                                return subtarget_.instruction_cost(InstructionCostId{op}).issue;
+                            };
+                            if (!(field.value & ~literal.value) &&
+                                encodable_binary_immediate(Opcode::Xor, literal, bits) &&
+                                issue(bits == 32 ? Instruction::Xorl : Instruction::Xorq) <
+                                    issue(bits == 32 ? Instruction::Subl : Instruction::Subq) +
+                                    issue(bits == 32 ? Instruction::Movl : Instruction::Movq)) {
+                                removed.insert(definitions.at(instruction.uses[0].id));
+                                instruction.opcode = Opcode::XorImm;
+                                instruction.uses = {instruction.uses[1]};
+                                instruction.operands = {register_operand(instruction.uses.front()), literal};
+                                changed = true;
+                            }
+                        }
+                    }
                     // LEA can absorb a single-use offset on either summand.
                     if (!optimizing_for_size(options_) && options_.combine_addresses &&
                         instruction.opcode == Opcode::Add &&
@@ -13905,9 +13944,11 @@ private:
         };
         // Both compares are still available. Pay for another Jcc and allow
         // one explicit transfer if placement cannot make both tests adjacent.
-        const auto extra = issue("jae") + issue("jmp");
-        const auto removed = 2 * issue("setb") + issue("andl") + issue("testb");
-        if (extra >= removed) return;
+        const bool bounds = issue("jae") + issue("jmp") <
+                            2 * issue("setb") + issue("andl") + issue("testb");
+        const bool exclusions = issue("je") + issue("jmp") <
+                                2 * issue("setne") + issue("andb") + issue("testb");
+        if (!bounds && !exclusions) return;
 
         std::vector<unsigned> depths;
         EdgeCounts odds;
@@ -13933,11 +13974,11 @@ private:
             if (!combined || combined->opcode != Opcode::And || combined->uses.size() != 2 ||
                 !speculatable_guard_instruction(*combined)) continue;
 
-            // Only unsigned bounds with ordinary, ordered integer operands
-            // can become these two direct tests.
+            // Split paired unsigned bounds or two exclusions of one value.
             const auto comparison = [&](machine::Register value) -> const machine::Instruction* {
                 const auto* op = definition(value);
-                if (!op || binary_base_opcode(op->opcode) != Opcode::CmpUlt ||
+                if (!op || (binary_base_opcode(op->opcode) != Opcode::CmpUlt &&
+                            binary_base_opcode(op->opcode) != Opcode::CmpNe) ||
                     !speculatable_guard_instruction(*op) ||
                     op->uses.empty() || op->uses.front().mode.bits > 64 ||
                     op->operands.size() != 2 ||
@@ -13949,6 +13990,10 @@ private:
             const auto* first = comparison(combined->uses.front());
             const auto* second = comparison(combined->uses.back());
             if (!first || !second) continue;
+            const auto kind = binary_base_opcode(first->opcode);
+            if (kind != binary_base_opcode(second->opcode)) continue;
+            if (kind == Opcode::CmpUlt && !bounds) continue;
+            if (kind == Opcode::CmpNe && (!exclusions || first->uses.front() != second->uses.front())) continue;
 
             const auto stay = owner.successors[0];
             const auto leave = owner.successors[1];
@@ -24794,13 +24839,27 @@ public:
         for (auto& block : function.blocks) {
             if (block.id == function.entry || block.predecessors.size() != 1) continue;
             const auto& pred = function.blocks[block.predecessors[0].value];
-            if (pred.edge_programs.empty() || pred.instructions.empty() ||
+            if (pred.instructions.empty() ||
                 flags_condition(pred.instructions.back().condition_predicate).empty() ||
                 edge_program(function, pred.id, block.id)) continue;
             const auto* prefix = edge_program(function, pred.id, std::nullopt);
-            if (!prefix) continue;
+            std::span<const machine::Instruction> moves;
+            if (prefix) {
+                moves = prefix->instructions;
+            } else if (options_.optimize_for == OptimizationGoal::Speed &&
+                       pred.instructions.size() >= 3) {
+                // Predicate selection can put the hoisted move in the
+                // predecessor itself, immediately before a flag-only TEST.
+                const auto& test = pred.instructions[pred.instructions.size() - 2];
+                if ((test.opcode != Opcode::SimdTestb && test.opcode != Opcode::SimdTestw &&
+                     test.opcode != Opcode::SimdTestl && test.opcode != Opcode::SimdTestq) ||
+                    test.patch || test.has_side_effects || !test.clobbers.empty() ||
+                    test.defs.size() != 1 ||
+                    test.defs.front() != machine::Register::physical_register(flags_storage, machine::i64)) continue;
+                moves = std::span(pred.instructions).subspan(pred.instructions.size() - 3, 1);
+            } else continue;
             std::vector<Copy> known;
-            for (const auto& op : prefix->instructions) {
+            for (const auto& op : moves) {
                 const auto move = copy(op);
                 if (op.opcode != Opcode::PhiMove || !move) { known.clear(); continue; }
                 invalidate(known, move->second);
@@ -24808,7 +24867,11 @@ public:
             }
             std::erase_if(block.instructions, [&](const auto& op) {
                 if (known.empty()) return false;
-                if (op.patch || !explicit_simd_form(op.opcode)) { known.clear(); return false; }
+                const bool address = options_.optimize_for == OptimizationGoal::Speed && lea_form(op.opcode);
+                if (op.patch || (!explicit_simd_form(op.opcode) && !address)) {
+                    known.clear();
+                    return false;
+                }
                 if (op.opcode == Opcode::SimdMovl || op.opcode == Opcode::SimdMovq) {
                     if (const auto move = copy(op); move && std::ranges::find(known, *move) != known.end())
                         return true;
