@@ -21158,6 +21158,16 @@ private:
             (statement.second && breaks(*statement.second));
     }
 
+    // Whether `statement` holds a default label of the switch that owns it.
+    static bool own_default(const Statement& statement) {
+        if (statement.kind == Statement::Kind::Default) return true;
+        if (statement.kind == Statement::Kind::Switch) return false;
+        for (const auto& child : statement.statements)
+            if (own_default(*child)) return true;
+        return (statement.first && own_default(*statement.first)) ||
+            (statement.second && own_default(*statement.second));
+    }
+
     // How control leaves the last statement before a case label. The
     // fallthrough statements it ends in are valid when `mark` is set.
     Completion completion(const Statement& statement, bool mark = true) {
@@ -21202,6 +21212,12 @@ private:
         case Statement::Kind::For:
             if ((!statement.condition || literal_truth(*statement.condition, program_.address_bits) == true) &&
                 !(statement.second && breaks(*statement.second)))
+                return {Exit::Jumps, &statement};
+            return {Exit::Falls, &statement};
+        case Statement::Kind::Switch:
+            // Its own fallthrough statements belong to its labels.
+            if (statement.first && own_default(*statement.first) && !breaks(*statement.first) &&
+                completion(*statement.first, false).exit == Exit::Jumps)
                 return {Exit::Jumps, &statement};
             return {Exit::Falls, &statement};
         default:

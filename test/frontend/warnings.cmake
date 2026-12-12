@@ -219,6 +219,47 @@ global u32 f(in u32 x) {
 expect(fallthrough_if "${fallthrough_if}" "fallthrough_if.x:5:9: warning: this statement may fall through" -Wextra)
 expect_count(fallthrough_if 1)
 expect_clean(fallthrough_if_default "${fallthrough_if}")
+# A switch with its own default label, whose last statement cannot complete
+# normally and that no break leaves, cannot complete normally either.
+set(fallthrough_switch [=[
+u32 g(in u32 v);
+global u32 f(in u32 op, in u32 sub) {
+    switch (op) {
+    case 0:
+        switch (sub) {
+        case 1:
+            return g(1);
+        default:
+            return 0;
+        }
+    case 1:
+        switch (sub) {
+        case 1:
+            return g(2);
+        }
+    case 2:
+        switch (sub) {
+        default:
+            if (sub == 3) break;
+            return g(3);
+        }
+    case 3:
+        switch (sub) {
+        default:
+            for (;;) { if (sub == 4) break; }
+            return g(4);
+        }
+    default:
+        return 1;
+    }
+}
+]=])
+expect(fallthrough_switch "${fallthrough_switch}"
+    "fallthrough_switch.x:12:9: warning: this statement may fall through" -Wextra)
+if(NOT err MATCHES "fallthrough_switch.x:17:9: warning: this statement may fall through")
+    message(FATAL_ERROR "fallthrough_switch: no report for the switch that a break leaves\n${err}")
+endif()
+expect_count(fallthrough_switch 2)
 expect_error(fallthrough_outside [=[
 global void f() {
     [[fallthrough]];
@@ -357,6 +398,22 @@ global u64 answer() -> "rax" {
 ]=] "unreachable_instruction.x:6:5: warning: unreachable statement \\[-Wunreachable-code\\]")
 if(NOT err MATCHES "unreachable_instruction.x:5:5: note: control does not continue past this statement")
     message(FATAL_ERROR "unreachable_instruction: missing note\n${err}")
+endif()
+# A switch that cannot complete normally ends control like an if whose
+# branches all do.
+expect(unreachable_switch [=[
+global u32 f(in u32 x) {
+    switch (x) {
+    case 0:
+        return 1;
+    default:
+        return 2;
+    }
+    return 3;
+}
+]=] "unreachable_switch.x:8:5: warning: unreachable statement \\[-Wunreachable-code\\]")
+if(NOT err MATCHES "unreachable_switch.x:2:5: note: control does not continue past this statement")
+    message(FATAL_ERROR "unreachable_switch: missing note\n${err}")
 endif()
 
 # --- -Wsign-compare ---
