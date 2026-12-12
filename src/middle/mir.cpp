@@ -19829,6 +19829,20 @@ bool if_convert_one_diamond(ManagedFunction& function,
     auto speculative_cost = selections_cost;
     for (const auto* arm : arms) speculative_cost += arm_cost(*arm);
     if (!profitable(speculative_cost)) return false;
+    // A merged or compound predicate cannot feed the selects directly
+    // from a comparison. On targets with expensive boolean materialization,
+    // keep a branch when the selects alone cost more than both transfers.
+    const auto& test = function.values[condition.value];
+    const bool compound = test.kind == ValueKind::Phi ||
+        (test.kind == ValueKind::Binary &&
+         (test.binary == BinaryOperation::BitOr || test.binary == BinaryOperation::BitAnd));
+    if (compound && !steps_only && selections_cost > 2 * cost_scale &&
+        options.optimize_for == OptimizationGoal::Speed &&
+        !options.if_conversion_limit_explicit && !options.if_conversion_memory_limit_explicit &&
+        subtarget.integer_operation_instructions(
+            CostedIntegerOperation::CompareGreaterEqualResult, {32, false}).value_or(0) > 2) {
+        return false;
+    }
     // A zero branch on the reused counter needs no flags-producing test.
     // Compare its transfer and weighted arm work with the test, select
     // and speculative work paid on both paths.
@@ -26141,11 +26155,73 @@ bool reduce_affine_address_inductions(
 
             struct IndexOffset {
                 ValueId extension;
+                ValueId source;
                 BlockId block;
                 std::int64_t offset;
             };
             std::vector<IndexOffset> index_offsets;
             const auto indexed_displacement = target.cost_model.indexed_displacement;
+            // A secondary cursor can advance by different constants on
+            // different paths. Bound even the final header visit by the
+            // largest step times the controlling induction's trip count.
+            std::unordered_map<std::uint32_t, std::int64_t> cursor_room;
+            if (indexed_displacement && options.combine_addresses && options.tree_slsr &&
+                options.optimize_for == OptimizationGoal::Speed && bounds && original &&
+                end && *end > 0 && *end % step_elements == 0 && narrow && !tests_update &&
+                unsigned_integer_type(hir_module, index_type)) {
+                const auto trips = *end / step_elements;
+                for (const auto cursor : header_values) {
+                    const auto& phi = function.values[cursor.value];
+                    if (phi.kind != ValueKind::Phi || phi.incoming.size() != 2 ||
+                        !unsigned_integer_type(hir_module, phi.type)) continue;
+                    const auto bits = type_bits(hir_module, phi.type);
+                    if (!bits || bits > 32 || bits >= hir_module.address_bits) continue;
+                    const auto initial = phi_value_from(phi, loop.preheader);
+                    const auto carried = phi_value_from(phi, latch);
+                    if (!initial || !carried) continue;
+                    const auto start_cursor = integer_constant(*initial);
+                    const auto& update = function.values[carried->value];
+                    const auto join = definition_blocks[carried->value];
+                    if (!start_cursor || update.kind != ValueKind::Phi || update.incoming.empty() ||
+                        !join || *join == loop.header || !loop.blocks.contains(join->value)) continue;
+                    std::int64_t largest = 0;
+                    for (const auto& incoming : update.incoming) {
+                        if (incoming.value == cursor) continue;
+                        const auto& sum = function.values[incoming.value.value];
+                        if (sum.kind != ValueKind::Binary || sum.binary != BinaryOperation::Add ||
+                            sum.type != phi.type || sum.operands[0] != cursor) {
+                            largest = -1;
+                            break;
+                        }
+                        const auto step = integer_constant(sum.operands[1]);
+                        if (!step || *step < 0) {
+                            largest = -1;
+                            break;
+                        }
+                        largest = std::max(largest, *step);
+                    }
+                    const auto room = (std::int64_t{1} << bits) - 1 - *start_cursor;
+                    if (largest > 0 && trips <= room / largest)
+                        cursor_room.emplace(cursor.value, room - largest * trips);
+                }
+            }
+            const auto fold_cursor = [&](ValueId index, hir::TypeId element) {
+                const auto& extend = function.values[index.value];
+                const auto definition = definition_blocks[index.value];
+                if (extend.kind != ValueKind::Cast || extend.cast != CastOperation::ZeroExtend ||
+                    type_bits(hir_module, extend.type) != hir_module.address_bits ||
+                    !definition || !loop.blocks.contains(definition->value)) return;
+                const auto& sum = function.values[extend.operands.front().value];
+                if (sum.kind != ValueKind::Binary || sum.binary != BinaryOperation::Add) return;
+                const auto source = sum.operands.front();
+                const auto room = cursor_room.find(source.value);
+                if (room == cursor_room.end() || sum.type != function.values[source.value].type) return;
+                const auto delta = integer_constant(sum.operands.back());
+                if (!delta || *delta <= 0 || *delta > room->second) return;
+                const auto scale = storage_size(hir_module, element, target);
+                if (scale && scale <= 8 && indexed_displacement(scale, *delta * static_cast<std::int64_t>(scale)))
+                    index_offsets.push_back({index, source, *definition, *delta});
+            };
             std::vector<Group> groups;
             for (const auto raw_block : loop.blocks) {
                 if (raw_block >= function.blocks.size()) continue;
@@ -26208,6 +26284,8 @@ bool reduce_affine_address_inductions(
                         }
                     }
                     if (!base || !index) continue;
+                    if (!cursor_room.empty() && !member)
+                        fold_cursor(*index, store ? function.values[load.operands[1].value].type : load.type);
                     const auto affine = affine_offset(*index);
                     if (!affine) continue;
                     const auto* offset = &affine->offset;
@@ -26259,7 +26337,7 @@ bool reduce_affine_address_inductions(
                             definition && (*definition != loop.header ||
                                 (tests_update && options.optimize_for == OptimizationGoal::Speed)) &&
                             loop.blocks.contains(definition->value)) {
-                            index_offsets.push_back({*index, *definition, *offset});
+                            index_offsets.push_back({*index, index_phi_id, *definition, *offset});
                         }
                     }
                     auto group = std::find_if(
@@ -26288,7 +26366,7 @@ bool reduce_affine_address_inductions(
                 const auto& value = function.values[offset.extension.value];
                 if (value.kind != ValueKind::Cast) continue;
                 ManagedValue extended = value;
-                extended.operands = {index_phi_id};
+                extended.operands = {offset.source};
                 ManagedValue constant;
                 constant.type = value.type;
                 constant.location = value.location;
@@ -28635,13 +28713,16 @@ struct UnrollPrice {
     unsigned paired_loads;
     std::optional<std::pair<unsigned, unsigned>> short_trips;
 
-    bool guard_group(unsigned factor) const {
+    bool guard_group(unsigned factor, bool folded_scale) const {
         if (exact || factor <= 2 || factor > issue || indirect < test) return false;
         // The early test avoids entering the group on a short call. Putting
         // the update in the latch can leave a scaled contribution there
         // instead of hoisting it. Charge one issue slot per group and keep
         // the ordinary entry when the recurring issue cost wins.
-        return guard_trips / factor <= test + std::min(indirect, issue - 1U);
+        // When an indexed add absorbs the scale, there is no separate
+        // shift to protect. Use the ordinary estimate for nested loops.
+        const auto count = folded_scale ? trips : guard_trips;
+        return count / factor <= test + std::min(indirect, issue - 1U);
     }
 
     unsigned deferred_loads(unsigned factor) const {
@@ -28914,7 +28995,10 @@ void unroll_loops(ManagedFunction& function,
         const auto ceiling = factor / groups;
         factor = std::bit_floor(ceiling);
         const auto guard_group = [&](unsigned lanes) {
-            return options.peel_loops && price.guard_group(lanes);
+            const auto indexed = subtarget.target().cost_model.indexed_displacement;
+            const bool folded_scale = options.machine_combine && options.combine_addresses &&
+                options.optimize_for == OptimizationGoal::Speed && indexed && indexed(lanes, 0);
+            return options.peel_loops && price.guard_group(lanes, folded_scale);
         };
         const auto pays = [&](unsigned lanes) {
             return price.pays(lanes, guard_group(lanes));
