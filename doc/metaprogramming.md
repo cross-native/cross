@@ -107,6 +107,10 @@ token or one balanced group.
 | `span(path, line, column)` | A position in any file. The path is a string or bytes, preserved as supplied. Lines and columns start at 1. Column 0 omits the column. |
 | `error(span, message)`, `warning(...)`, `note(...)` | Report a string or bytes message during expansion, in a [call checker](#call-checkers) or while evaluating a [file-scope item](language.md#scripts-and-generated-files). An error stops the current evaluation. |
 
+An evaluation item can use `parse(string)` and inspect the resulting tokens
+to obtain a diagnostic's span and message. In an item the tokens take the
+position of the `parse` expression.
+
 ### Type reflection
 
 A `$::meta::type` value stands for a type during compilation. Like

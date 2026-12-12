@@ -2460,6 +2460,8 @@ surrounding whitespace or comments; delimiters are constructed only through
 `group`, whose contents must already be a balanced sequence. `parse` rejects
 zero bytes, invalid UTF-8, invalid lexical input, and unbalanced groups; empty
 input yields an empty sequence, and no implicit bytes/string conversion exists.
+When an evaluation item calls `$::meta::parse(text)`, the resulting tokens
+have the span of the call.
 Spelling is public lexical text and never carries private identity; formatting
 a literal value is ordinary helper code or quotation, not a conversion by
 `token`. To inspect a splice's leaves, project its node with

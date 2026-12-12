@@ -10855,7 +10855,7 @@ private:
     EvaluationTask<std::optional<EvalValue>> inspect_token_async(const Expr& expression) {
         const auto& name = expression.left->text;
         const auto count = name == "$::meta::is_kind" ? 2U : 1U;
-        if (!procedural_ || expression.arguments.size() != count) {
+        if (expression.arguments.size() != count) {
             fail(expression.location, name + " has an invalid argument count");
             co_return std::nullopt;
         }
@@ -11115,14 +11115,16 @@ private:
             return std::nullopt;
         }
         TokenSequence result;
-        const auto context = literal_context(construction);
-        if (!context) return std::nullopt;
+        // An item can inspect lexical tokens without expanding them. In
+        // the absence of an invocation their source is the parse expression.
+        const auto origin = token_origin(procedural_ ? macro_context_->invocation : construction.location);
+        const auto context = procedural_ ? literal_context(construction) : construction.translation_context;
+        if (procedural_ && !context) return std::nullopt;
         for (const auto& token : tokens) {
             if (token.kind == TokenKind::End) break;
             MetaToken value(token);
-            value.origin = {token_origin(macro_context_->invocation).span,
-                            {}, context, {}, 0, {}};
-            value.origin.span_end = token_origin(macro_context_->invocation).last_span();
+            value.origin = {origin.span, {}, context, {}, 0, {}};
+            value.origin.span_end = origin.last_span();
             // The construction site's block-scope typedefs and tags bind names
             // as they do in a quote there.
             if (value.kind == TokenKind::Identifier && !construction.quote_fragments.empty()) {
@@ -13225,7 +13227,7 @@ private:
             co_return value;
         }
         if (value.extra().tokens || type->kind == Type::Kind::Tokens) {
-            if (!procedural_ || !value.extra().tokens || type->kind != Type::Kind::Tokens) {
+            if ((!procedural_ && !effects_) || !value.extra().tokens || type->kind != Type::Kind::Tokens) {
                 fail(location, "token values cannot be converted to or from runtime types");
                 co_return std::nullopt;
             }
@@ -17092,25 +17094,28 @@ private:
         if (name == "$::io::write") co_return co_await io_write_async(expression);
         if (name == "$::meta::span" && expression.arguments.size() == 3)
             co_return co_await file_span_async(expression);
+        const bool token_kind = name == "$::meta::is_kind" &&
+            !expression.arguments.empty() && expression_type(*expression.arguments[0]) &&
+            expression_type(*expression.arguments[0])->kind == Type::Kind::Tokens;
+        const bool inspect = token_kind || name == "$::meta::spelling" || name == "$::meta::children" ||
+                             name == "$::meta::delimiter" || name == "$::meta::span";
         if (!procedural_ && (name.starts_with("$::syntax::") ||
-            name == "$::meta::parse" || name == "$::meta::call_site" || name == "$::meta::gensym" ||
-            name == "$::meta::token" || name == "$::meta::group" || name == "$::meta::span" ||
-            name == "$::meta::spelling" || name == "$::meta::children" || name == "$::meta::delimiter" ||
+            (name == "$::meta::parse" && (!effects_ || expression.arguments.size() != 1)) ||
+            name == "$::meta::call_site" || name == "$::meta::gensym" ||
+            name == "$::meta::token" || name == "$::meta::group" ||
             name == "$::meta::tokens" || name == "$::meta::node_span" || name == "$::meta::child_count" ||
-            name == "$::meta::child" || name == "$::meta::is_kind" || name == "$::meta::is_production" ||
+            name == "$::meta::child" || (name == "$::meta::is_kind" && !token_kind) || name == "$::meta::is_production" ||
             name == "$::meta::is_extension" || name == "$::meta::replace_child" ||
             name == "$::meta::extension_match" ||
-            (!effects_ && (name == "$::meta::error" || name == "$::meta::warning" || name == "$::meta::note")) ||
+            (!effects_ && (inspect || name == "$::meta::error" || name == "$::meta::warning" || name == "$::meta::note")) ||
             name == "$::meta::type" || name == "$::meta::type_tokens")) {
             fail_context(expression.location);
             co_return std::nullopt;
         }
+        if (inspect) co_return co_await inspect_token_async(expression);
         if (reflection_result_type(name)) co_return (co_await reflection_call_async(expression));
         if (call_reflection_result_type(name)) co_return (co_await call_reflection_async(expression));
-        const bool token_kind = name == "$::meta::is_kind" &&
-            !expression.arguments.empty() && expression_type(*expression.arguments[0]) &&
-            expression_type(*expression.arguments[0])->kind == Type::Kind::Tokens;
-        if (procedural_ && !token_kind && (name == "$::meta::tokens" ||
+        if (procedural_ && (name == "$::meta::tokens" ||
             name == "$::meta::node_span" || name == "$::meta::child_count" ||
             name == "$::meta::child" || name == "$::meta::is_kind" ||
             name == "$::meta::is_production" || name == "$::meta::is_extension" ||
@@ -17637,12 +17642,6 @@ private:
         }
         if (expression.left->text == "$::meta::token" || expression.left->text == "$::meta::group")
             co_return (co_await construct_tokens_async(expression));
-        const bool token_kind = expression.left->text == "$::meta::is_kind" &&
-            !expression.arguments.empty() && expression_type(*expression.arguments[0]) &&
-            expression_type(*expression.arguments[0])->kind == Type::Kind::Tokens;
-        if (token_kind || expression.left->text == "$::meta::spelling" ||
-            expression.left->text == "$::meta::children" || expression.left->text == "$::meta::delimiter" ||
-            expression.left->text == "$::meta::span") co_return (co_await inspect_token_async(expression));
         if (expression.left->text.starts_with("$::syntax::")) {
             const auto& name = expression.left->text;
             const bool context = name == "$::syntax::context";
@@ -17821,7 +17820,7 @@ private:
             if (!append_tokens(result, {token}, expression.location)) co_return std::nullopt;
             co_return token_value(std::move(result), expression.location);
         }
-        if (procedural_ && expression.left->text == "$::meta::parse") {
+        if (expression.left->text == "$::meta::parse") {
             if (expression.arguments.size() == 3U) {
                 auto category = (co_await this->expression_async(*expression.arguments[0]));
                 auto input = (co_await this->expression_async(*expression.arguments[1]));

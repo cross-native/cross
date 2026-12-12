@@ -159,6 +159,18 @@ foreach(position "0, 1" "-1, 1" "1, -1" "4294967296u64, 0" "1, 4294967296u64")
     expect_error(range "error: [$]::meta::span (line|column)")
 endforeach()
 
+# An item can also use the single-token overload without an invocation.
+file(WRITE "${OUTPUT}/script/tokens.x" [=[
+[[eval_only]] static void report() {
+    $::meta::tokens words = $::meta::parse("key bad");
+    $::meta::tokens value = $::meta::at(words, 1);
+    $::meta::error($::meta::span(value), $::meta::spelling(value));
+}
+$::eval(report());
+]=])
+run(tokens 1 "" tokens.x)
+expect_error(tokens "tokens\\.x:2:[0-9]+: error: bad\n")
+
 # A non-item evaluation still cannot emit a diagnostic.
 file(WRITE "${OUTPUT}/script/initializer.x" [=[
 [[eval_only]] static i32 value() {
