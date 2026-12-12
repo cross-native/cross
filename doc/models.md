@@ -1645,8 +1645,9 @@ does, does not count that as a read.
 unconditionally, calls included, and `branch` conditionally; `exit` leaves
 the function, as a return or a jump through a register does; and `trap` has
 no next instruction. The built-in of a control transfer is usable only in a
-naked function: a `jump` to a label and a `branch` with a `condition` branch
-within it, and an `exit` or `trap` form leaves it.
+naked function. A `branch` with a `condition` branches within it. A `jump`
+can also leave it when its operand admits external targets. An `exit` or
+`trap` form leaves it.
 
 `hazard_uses` and `hazard_writes` list facts `RESOURCE@STAGE`. A form that
 writes a resource makes it available at its stage, and a form that uses it
@@ -1694,11 +1695,15 @@ spells under its own mnemonic. The built-in's operands are the form's
 operands in the order defined by the architecture, omitting literal registers: a
 register operand that the form writes is an output, one that it also reads
 or keeps, or whose value an omitted operand takes as its default, is both,
-and the others are inputs; an immediate operand is a constant in the range
-of its type that satisfies the form's constraints; a memory operand is an
-lvalue, which must be writable where the form writes `memory`; and a label
-operand is a label of the function. A form of the built-in exists for each
-feature in `features`, for each register width that its operand types
+and the others are inputs. An input accepts an expression of a type the
+register class can carry at the selected width. A zero constant can use a
+view that the register model marks as reading zero. An output requires a
+writable object. An immediate operand is a constant in the range of its
+type that satisfies the form's constraints. A memory operand is an lvalue,
+which must be writable where the form writes `memory`. A label operand is
+a label of the function unless its type also accepts external entries.
+A form of the built-in exists for each feature in `features`, for each
+register width that its operand types
 take, one width for all of them, with the features those types need, and
 for each number of its optional operands. The forms of one built-in may
 differ in their operand types and immediate ranges; two that take the same
@@ -1718,7 +1723,8 @@ repeats that register.
 
 No built-in is given by a macro or an expansion; by a form whose operand
 types cannot be built-in operands; by a fixed-width `jump` or `branch` without a label
-operand, with effects other than reading the registers it compares, or, for
+operand, with effects other than reading the registers it compares or
+writing a link register on a direct jump to an entry, or, for
 a `branch`, without a `condition`; by a form for a target whose allocator cannot accept its register-number
 constraints; or by a form with
 `builtin = false`. Built-in lookup omits the names of those forms.
@@ -1973,7 +1979,8 @@ Standard MIPS instructions have 32 bits. The operand types:
 | `mem_simmK`, `memN_simmK` | As `mem` and `memN`, with a signed offset of `K` bits, from 1 to 16, that takes no relocation operator. | Parts `.base` and `.offset`. | As `mem` and `memN`. |
 | `mem_base`, `memN_base` | A base register in parentheses. | Part `.base`. | An lvalue at the base address. |
 | `mem_index`, `memN_index` | An indexed address `$index($base)`. | The register numbers in parts `.base` and `.offset`. | None. |
-| `branch`, `jump` | A label, reached PC-relative in 16 bits, or in the current 256 MB region in 26. | The relocated value. | A label of the function. |
+| `branch` | A label reached PC-relative in 16 bits. | The relocated value. | A label of the function. |
+| `jump` | A target in the current 256 MB region in 26 bits. | The relocated value. | A function designator, a global label, or a label of the function. |
 | `branch21`, `branch26` | A label, reached PC-relative in 21 or 26 bits, as a `branch` counting words from the next instruction. | The relocated value. | A label of the function. |
 | `pcrel19s2`, `pcrel18s3` | A label, or a byte offset that is a multiple of 4 or 8, reached from the instruction in 19 bits of words or 18 bits of doublewords; the doubleword's counts from the instruction's doubleword. | The relocated value, or the offset in words or doublewords. | A label of the enclosing function. |
 
@@ -2120,7 +2127,7 @@ with or without `#`. The operand types:
 | `cond`, `cond_inverted` | A condition: `eq`, `ne`, `cs` or `hs`, `cc` or `lo`, `mi`, `pl`, `vs`, `vc`, `hi`, `ls`, `ge`, `lt`, `gt`, `le`, `al`, or `nv`; not `al` or `nv` for `cond_inverted`. | Its number, or for `cond_inverted` that of the opposite condition. | None. |
 | `sys_cr` | `c0` through `c15` in `sys` or `sysl`. | The number. | None. |
 | `kw_NAME` | The keyword `NAME`, matched without regard to case. | An implied operand with no encoding field. | None. |
-| `sysreg` | A system register by name, such as `tpidr_el0`, or as `sOP0_OP1_cN_cM_OP2`. | op0:op1:CRn:CRm:op2 in 16 bits. | None. |
+| `sysreg` | A system register by name, such as `tpidr_el0`, or as `sOP0_OP1_cN_cM_OP2`. | op0:op1:CRn:CRm:op2 in 16 bits. | A constant from 0x8000 through 0xffff. |
 | `pstate` | A PSTATE field of `msr`: `spsel`, `daifset`, `daifclr`, `uao`, `pan`, `dit`, `ssbs`, or `tco`. | op1:op2 in 6 bits. | None. |
 | `barrier` | `sy`, `st`, `ld`, `ish`, `ishst`, `ishld`, `nsh`, `nshst`, `nshld`, `osh`, `oshst`, `oshld`, or an integer from 0 to 15. | CRm. | None. |
 | `prfop` | A prefetch operation from `pldl1keep` to `pstslcstrm`, or an integer from 0 to 31. | type:target:policy. | None. |

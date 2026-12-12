@@ -130,6 +130,10 @@ The current targets register numeric address space 0. They also support
 named address spaces from the loaded models, including `flat32`. A
 nonzero numeric address space requires a corresponding target entry.
 
+In a naked function, `goto F;` jumps to a named function's entry with the
+current machine state. The direct branch is `jmp` on x86-64, `j` on MIPS,
+and `b` on AArch64.
+
 On x86-64 and MIPS, a naked function can jump to a global label of another
 naked function with matching parameter and result endpoints and stack cleanup. The target's
 clobbers must fit the source contract. A register-held label can also name
@@ -991,10 +995,11 @@ for each `.`, whose operands are the instruction's in assembler order:
 `lw rt, 4(base)`, and `$::_c_eq_s(a, b)` is `c.eq.s`. A model can add others
 ([models.md](models.md#instruction-entries)). `cc --print-instructions` lists
 each form with its feature gates and whether it is privileged or volatile, and
-names each table entry's built-in or why it has none. Register operands are
-objects of the instruction's width: `u32` or `i32`, `u64` or `i64` from
+names each table entry's built-in or why it has none. Register inputs are
+expressions of the instruction's width: `u32` or `i32`, `u64` or `i64` from
 MIPS III for an instruction on 64-bit registers, and `f32` or `f64` for an
-FPR. Immediates, coprocessor register numbers, selects, codes, and cache
+FPR. For example, `$::_mtc0(0u32, 11);` uses `mtc0 $zero,$11`. An output
+names a writable object. Immediates, coprocessor register numbers, selects, codes, and cache
 operations are constants of the instruction's range, and bit fields satisfy
 its constraints (`$::_ext(d, s, 30, 4)` is an error). Memory operands are
 lvalues `*pointer` or `pointer[index]`, whose offset the instruction takes,
@@ -1046,10 +1051,15 @@ straight-line code without those between, or reads what the function
 received, as an exception handler that saves them does; otherwise it is an
 error.
 
-Branch and jump built-ins (`$::_b`, `$::_j`, `$::_beq`, and the other
-comparisons, including the likely forms and Release 6's compact branches)
-branch to a label of a naked function; the compiler chooses the branch
-instruction and fills its delay slot. In managed code they and the exits
+Branch built-ins (`$::_b`, `$::_beq`, and the other comparisons, including
+the likely forms and Release 6's compact branches) branch to a label in the
+same naked function. The compiler chooses the branch instruction and fills
+its delay slot. A naked `goto F;` or `$::_j(F);` jumps to the function
+entry with `j F`. The linker checks that the target is in the same 256 MB
+region as the instruction after the jump. `$::_jal(F);` also writes the
+link to `$ra`, which the clobber contract must allow. Both built-ins are
+raw transfers and can also target a compatible global label. Neither sets
+up a call. In managed code they and the exits
 (`$::_jr`, `$::_eret`, `$::_rfe`, and Release 6's `$::_jrc` and `$::_jic`)
 are errors. `$::_jr` and a `goto` through a `label` register take the last
 instruction before them that they do not depend on into their delay slot; a
@@ -1113,11 +1123,13 @@ A managed local declared `register u32 word "t4"` uses that physical
 register. Bound locals can use compatible allocatable GPRs and FPRs.
 On CPUs with paired FPRs, a bound double occupies both words. The
 compiler keeps a live local across call setup, clobbers and result
-capture, and saves registers the function owes its caller.
+capture, and saves registers the function owes its caller. Bindings of
+`zero`, `sp`, `fp`, and `gp` are read-only in managed code. A read of `fp`
+observes the register even when the function omits its frame pointer.
 
 A `[[naked]]` function binds every local object to a register and leaves
-through `$::_jr`, `$::_eret`, `$::_rfe`, or a `[[musttail]]` return. Its
-parameters and result travel in the registers they name or where its ABI
+through a direct jump, `$::_jr`, `$::_eret`, `$::_rfe`, or a `[[musttail]]`
+return. Its parameters and result travel in the registers they name or where its ABI
 places them, and it can be variadic:
 
 ```text
@@ -1454,6 +1466,14 @@ and `cc -c` assembles it with `as`. Code generation covers:
   already holding the arguments, managed manual interfaces, and the machine
   instruction built-ins (`$::_name`) of the instruction table;
 - `$::patch` values, each in one naturally aligned writable cell.
+
+AArch64 register inputs of type `x` or `w` use `xzr` or `wzr` for a zero
+constant. Register fields that encode the stack pointer at number 31 do
+not have that choice. Managed code can observe `sp`, `x29`, and the zero
+register through read-only bindings, including their 32-bit views.
+`$::_mrs(value, reg)` and `$::_msr(reg, expression)` take the 16-bit system
+register encoding as a constant. For example, `$::_msr(0xda21, 0u64);`
+writes zero to FPSR (`s3_3_c4_c4_1`).
 
 Manual locations overlay the complete ABI placement on definitions, direct
 calls, and function pointer calls. A fixed-size value can travel on the

@@ -400,7 +400,13 @@ Local storage can be constrained: `register T x;` has no address and never
 spills, `stack T x;` always gets an addressable frame slot of its own, which
 objects with disjoint lifetimes otherwise may share (`-fstack-reuse`), and
 `register T x "rax";` binds a register by name; the function still restores a
-bound register that its ABI preserves. Arrays with runtime bounds are
+bound register that its ABI preserves. In managed code you can also read
+the target's stack pointer, frame pointer, zero register, and data-base
+registers. For example, on MIPS, `register uptr cursor "sp";` lets you read
+the current stack pointer as `cursor`. Leave the declaration uninitialized
+and use the binding only as an input.
+
+Arrays with runtime bounds are
 allocated in the frame and released when their block exits; there is no
 `alloca`.
 
@@ -1137,11 +1143,19 @@ global u64 load_constant() {
 }
 ```
 
-`cc --print-instructions` lists a target's instructions. `[[naked]]`
-functions have no prologue or epilogue and leave through an instruction or a
-`[[musttail]]` jump; on MIPS, their endpoints without a location are where
-the ABI places them;
-`[[raw_inline]]` functions can be inlined into them. `$::patch(value, site)`
+`cc --print-instructions` lists a target's instructions. You can pass an
+expression directly to a register input, for example
+`$::_mtc0(bits & mask, 12);` with two `u32` values on MIPS. The compiler
+chooses a register. An instruction that changes an operand needs a writable
+destination.
+
+`[[naked]]` functions have no prologue or epilogue. They can leave through a
+target instruction, a `[[musttail]]` return, or a direct jump. In a naked
+body, `goto handler;` jumps to the named function with the registers and
+stack as they stand. Supply the entry state yourself. Use `[[musttail]]`
+when you want the compiler to check the arguments and result. On MIPS,
+endpoints without a location are where the ABI places them.
+`[[raw_inline]]` functions can be inlined into naked functions. `$::patch(value, site)`
 creates a value that a loader can rewrite after linking.
 
 ### Other attributes

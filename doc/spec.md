@@ -1197,6 +1197,13 @@ transfer can be synthesized.
 Intersecting hard bindings may not overlap. A hard binding affects storage, not
 the function ABI. Impossible register allocation is diagnosed.
 
+A managed local may bind a target's zero register, stack pointer, frame
+pointer, or data-base register for reading. Each read observes the value
+of that register at that point, including any adjustment of the stack.
+An initializer, assignment, update, copy-out, or instruction output that
+writes such a binding is an error. This permission does not make the
+register available for allocation, clobbers, or interface locations.
+
 ## Pointer and object-access model
 
 `&lvalue` produces a pointer to the designated object or function; `*pointer`
@@ -3606,8 +3613,17 @@ Computed goto does no copy-out or dynamic-stack cleanup; provable violations
 are diagnosed and runtime violations are undefined. Direct goto retains
 managed VLA cleanup.
 
-Cross-function goto requires `naked` at both ends, a `global label`, and
-compatible interface, stack, and machine-state contracts. For a known
+In a `naked` function, `goto F;` with a named function designator jumps
+directly to the entry of `F`. A local label of that name still takes
+precedence. The jump passes the current machine state without setting up
+arguments, saving a return address, or adapting the interface. The
+programmer must supply the state required on entry and honor the source
+function's contract. A managed function uses a `[[musttail]]` return for
+a required tail transfer.
+
+A goto to a label of another function requires `naked` at both ends, a
+`global label`, and compatible interface, stack, and machine-state
+contracts. For a known
 target the parameters, result, endpoints, ABI and cleanup must match, and
 the target's declared clobbers must be permitted by the source. The transfer
 enters a global label with its required stack state. All computed goto lowering is inline; unavailable code-address or
@@ -4080,8 +4096,8 @@ over values that can be legalized without a spill, and machine built-ins.
 checks every resulting join and back edge. It may not use ordinary automatic or
 `stack` objects, dynamic stack allocation, variable length arrays, an ordinary
 `return`, or an ordinary call that survives raw-compatible inlining. Every
-reachable exit must be an explicit target control-transfer built-in or a
-`[[musttail]]` return.
+reachable exit must be an explicit target control-transfer built-in, a
+`goto` to an external entry, or a `[[musttail]]` return.
 
 In a naked function, `[[musttail]] return callee(arguments);` jumps to
 `callee`'s entry and moves no value. `callee` is named directly, its
@@ -4193,8 +4209,13 @@ A mnemonic may have several forms. Selection uses:
 - current or manually fixed physical locations;
 - selected architecture features.
 
-An instruction form may require an exact physical register rather than only a
-register class.
+A register input accepts an expression of the operand's type. The compiler
+evaluates it into a register of the required class. A constant zero uses
+the target's zero register when that register satisfies the input field.
+An encodable immediate or memory operand takes precedence over forming a
+register temporary. Output and input-output operands still require writable
+destinations. An instruction form may require an exact physical register.
+The register and spill restrictions of a `naked` function still apply.
 
 No/ambiguous best form is an error. A form whose only effect is its register
 result is pure; a form without a result is preserved. A selected form denotes
@@ -4404,7 +4425,10 @@ constraints; its result is discarded.
 
 Memory effects state exact width, alignment, ordering, and atomicity; a pointer
 operand grants nothing broader. Branches accept `label` and distinguish direct,
-register, and memory classes. Raw branches perform no cleanup, ABI adaptation,
+register, and memory classes. A direct jump field that accepts external
+entries can also name a function or a visible global label. A jump to a
+label in another function has the same contract checks as a `goto`.
+Raw branches perform no cleanup, ABI adaptation,
 or copy-out. Terminators end the block; raw returns require `naked`.
 Privileged/trapping/system instructions remain exposed but unavailable uses are
 diagnosed.
