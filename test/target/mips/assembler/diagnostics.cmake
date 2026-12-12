@@ -83,6 +83,8 @@ expect(li error "        li $2, 0x100000000"
        "li.s:1:16: error: li needs a 32-bit immediate; use dli for 64-bit values" ${o32})
 expect(dli error ".set mips2|        dli $2, 5" "dli.s:2:9: error: instruction 'dli' is not available in mips2" ${o32})
 expect(numeric error "        .word 1b" "numeric.s:1:15: error: no previous definition of local label '1'" ${o32})
+expect(zero-label ok ".set noreorder|0:      b 0b|        nop" "^$" ${o32})
+expect_text(zero-label 1000ffff 00000000)
 expect(div ok "        div $2, $3, $4" "^$" ${o32})
 # GNU's zero and overflow checks, with padding to the VR4300 text alignment.
 expect_text(div 14800002 0064001a 0007000d 2401ffff 14810004 3c018000

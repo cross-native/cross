@@ -1050,9 +1050,7 @@ std::optional<ExpressionId> Assembler::parse_expression(Cursor& cursor) {
             if (token.size() >= 2 &&
                 (token.back() == 'b' || token.back() == 'f' ||
                  token.back() == 'B' || token.back() == 'F') &&
-                std::all_of(token.begin(), token.end() - 1, digit) &&
-                !(token.size() == 2 && token[0] == '0' &&
-                  (token[1] == 'b' || token[1] == 'B'))) {
+                std::all_of(token.begin(), token.end() - 1, digit)) {
                 std::uint64_t number = 0;
                 std::from_chars(token.data(), token.data() + token.size() - 1,
                                 number);
