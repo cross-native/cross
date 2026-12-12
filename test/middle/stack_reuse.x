@@ -274,6 +274,71 @@ inside:
     goto again;
 }
 
+// A transfer can skip execution of a declaration without hiding the
+// object from a later label. Even the initializer must stay skipped.
+[[noinline]] static u32 bypass(in u32 v) {
+    {
+        stack volatile u8 bytes[v];
+        bytes[0] = 1u8;
+        goto assign;
+    }
+    {
+        u32 a, b = ++seed;
+    assign:
+        a = v;
+        b = a + 1u32;
+        return a + b;
+    }
+}
+
+[[noinline]] static u32 dispatch(in u32 v) {
+    label destination = dispatch::assign;
+    goto destination;
+    {
+        u32 words[2];
+    assign:
+        words[0] = v;
+        words[1] = words[0] + 2u32;
+        return words[1];
+    }
+}
+
+[[noinline]] static u32 leave_loop(in u32 v) {
+    u32 total = 0u32;
+    for (u32 i = 0u32; i < 3u32; ++i) {
+        switch (i) {
+        case 0u32:
+            continue;
+            u32 a;
+        case 1u32:
+            a = v;
+            total = a;
+            break;
+            u32 b;
+        default:
+            b = v + 3u32;
+            total += b;
+        }
+    }
+    return total;
+}
+
+// Reenter the same block before its second dynamic allocation.
+[[noinline]] static u32 revisit(in u32 n) {
+    stack volatile u8 outer[n];
+    outer[0] = 5u8;
+    uptr previous = 0uptr;
+    u32 visits = 0u32;
+again:
+    stack volatile u8 inner[n];
+    if (visits && previous != (uptr)inner) return 0u32;
+    previous = (uptr)inner;
+    inner[0] = outer[0];
+    visits += 1u32;
+    if (visits < n) goto again;
+    return inner[0];
+}
+
 global u32 test_entry() {
     const u32 v = seed;
     if (inlined_copies(v, v + 1u32) !=
@@ -296,6 +361,10 @@ global u32 test_entry() {
     if (reenter_literal(v - 2u32) != 78u32) return 12u32;
     if (reenter_case(v - 2u32) != 78u32) return 13u32;
     if (reenter_computed(v - 2u32) != 78u32) return 14u32;
+    if (bypass(v) != 7u32 || seed != v) return 15u32;
+    if (dispatch(v) != 5u32) return 16u32;
+    if (leave_loop(v) != 9u32) return 17u32;
+    if (revisit(v) != 5u32) return 18u32;
     return 0u32;
 }
 

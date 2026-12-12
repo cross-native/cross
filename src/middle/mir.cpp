@@ -1096,6 +1096,7 @@ private:
     struct ControlPoint {
         std::size_t scope_depth{};
         std::vector<ActiveDynamicArray> dynamic_arrays;
+        std::size_t scope{};
         // The node (scope_nodes_) of the statement that runs last before the
         // point in its scopes.
         std::size_t top{};
@@ -1108,6 +1109,7 @@ private:
     struct ScopeNode {
         std::size_t parent{};
         const Statement* statement{};
+        std::size_t scope{};
         // The source of the last bypass that marked the node.
         std::size_t marked_from{std::numeric_limits<std::size_t>::max()};
     };
@@ -1116,26 +1118,26 @@ private:
         const Statement& statement, hir::FunctionId function,
         std::size_t scope_depth,
         std::vector<ActiveDynamicArray>& dynamic_arrays,
-        std::size_t& top) {
+        std::size_t& top, std::size_t scope = 0) {
         if (statement.kind == Statement::Kind::Label) {
             if (const auto* label =
                     hir_.label(function, statement)) {
                 label_control_points_.emplace(
                     label->id.value,
-                    ControlPoint{scope_depth, dynamic_arrays, top});
+                    ControlPoint{scope_depth, dynamic_arrays, scope, top});
             }
         } else if (statement.kind == Statement::Kind::Goto ||
                    statement.kind == Statement::Kind::Switch ||
                    statement.kind == Statement::Kind::Case ||
                    statement.kind == Statement::Kind::Default) {
             statement_control_points_.emplace(
-                &statement, ControlPoint{scope_depth, dynamic_arrays, top});
+                &statement, ControlPoint{scope_depth, dynamic_arrays, scope, top});
             if (statement.kind == Statement::Kind::Goto) {
                 const auto* label = statement.expression &&
                         statement.expression->kind == Expr::Kind::Name &&
                         statement.expression->text.find("::") == std::string::npos
                     ? hir_.label(function, *statement.expression) : nullptr;
-                gotos_.push_back({label ? std::optional{label->id} : std::nullopt, top});
+                gotos_.push_back({label ? std::optional{label->id} : std::nullopt, &statement});
             } else if (statement.kind != Statement::Kind::Switch && !switches_.empty()) {
                 // A case label enters its switch's body past what precedes it there.
                 const auto owner = switches_.back();
@@ -1143,28 +1145,28 @@ private:
             }
         }
         const auto node = scope_nodes_.size();
-        scope_nodes_.push_back({top, &statement});
+        scope_nodes_.push_back({top, &statement, scope});
         top = node;
         if (statement.kind == Statement::Kind::Switch) switches_.push_back(node);
         if (statement.kind == Statement::Kind::DeclarationList) {
             for (const auto& child : statement.statements)
-                collect_control_points(*child, function, scope_depth, dynamic_arrays, top);
+                collect_control_points(*child, function, scope_depth, dynamic_arrays, top, scope);
         } else if (statement.kind == Statement::Kind::Compound) {
             const auto retained = dynamic_arrays.size();
             for (const auto& child : statement.statements) {
                 collect_control_points(*child, function, scope_depth + 1,
-                                       dynamic_arrays, top);
+                                       dynamic_arrays, top, node);
             }
             dynamic_arrays.resize(retained);
         } else if (statement.kind == Statement::Kind::For) {
             const auto retained = dynamic_arrays.size();
             if (statement.first) {
                 collect_control_points(*statement.first, function,
-                                       scope_depth + 1, dynamic_arrays, top);
+                                       scope_depth + 1, dynamic_arrays, top, node);
             }
             if (statement.second) {
                 collect_control_points(*statement.second, function,
-                                       scope_depth + 1, dynamic_arrays, top);
+                                       scope_depth + 1, dynamic_arrays, top, node);
             }
             dynamic_arrays.resize(retained);
         } else {
@@ -1174,11 +1176,11 @@ private:
             }
             if (statement.first) {
                 collect_control_points(*statement.first, function, scope_depth,
-                                       dynamic_arrays, top);
+                                       dynamic_arrays, top, scope);
             }
             if (statement.second) {
                 collect_control_points(*statement.second, function, scope_depth,
-                                       dynamic_arrays, top);
+                                       dynamic_arrays, top, scope);
             }
         }
         if (statement.kind == Statement::Kind::Switch) switches_.pop_back();
@@ -1211,11 +1213,18 @@ private:
     // The statements that direct and computed gotos bypass, which the case
     // labels of switches added during collection.
     void bypass_gotos(const hir::Function& function) {
-        for (const auto& [target, source] : gotos_) {
+        for (const auto& [target, statement] : gotos_) {
+            const auto& source = statement_control_points_.at(statement);
             if (target) {
                 if (const auto point = label_control_points_.find(target->value);
                     point != label_control_points_.end()) {
-                    bypass(point->second.top, source);
+                    const auto& to = point->second;
+                    bypass(to.top, source.top);
+                    if (source.dynamic_arrays.size() > to.dynamic_arrays.size()) {
+                        const auto& first = source.dynamic_arrays[to.dynamic_arrays.size()];
+                        if (first.scope_depth <= retained_scopes(source, to))
+                            dynamic_marks_.try_emplace(first.declaration);
+                    }
                 }
                 continue;
             }
@@ -1223,7 +1232,7 @@ private:
                 const auto point = label_control_points_.find(id.value);
                 if (computed_goto_target(hir_.labels[id.value]) &&
                     point != label_control_points_.end()) {
-                    bypass(point->second.top, source);
+                    bypass(point->second.top, source.top);
                 }
             }
         }
@@ -1238,22 +1247,20 @@ private:
             current_.slots[slot.value].distinct = true;
     }
 
-    bool supports_direct_vla_transition(const Statement& statement,
-                                        hir::LabelId target) const {
-        const auto source = statement_control_points_.find(&statement);
-        const auto destination = label_control_points_.find(target.value);
-        if (source == statement_control_points_.end() ||
-            destination == label_control_points_.end() ||
-            destination->second.scope_depth > source->second.scope_depth) {
-            return false;
-        }
-        std::vector<ActiveDynamicArray> retained;
-        for (const auto& array : source->second.dynamic_arrays) {
-            if (array.scope_depth <= destination->second.scope_depth) {
-                retained.push_back(array);
+    // Scopes shared by both ends of an edge. Siblings at the same
+    // nesting depth do not share their objects or dynamic stack marks.
+    std::size_t retained_scopes(const ControlPoint& from, const ControlPoint& to) const {
+        auto left = from.scope, right = to.scope;
+        auto depth = from.scope_depth;
+        while (left != right) {
+            if (left > right) {
+                left = scope_nodes_[left].scope;
+                --depth;
+            } else {
+                right = scope_nodes_[right].scope;
             }
         }
-        return retained == destination->second.dynamic_arrays;
+        return depth;
     }
 
     // `[[musttail]] return callee(arguments);` in a naked body jumps to a
@@ -1411,6 +1418,7 @@ private:
             std::find(function.no_sanitize.begin(), function.no_sanitize.end(),
                       "bounds") == function.no_sanitize.end();
         dynamic_counts_.clear();
+        dynamic_marks_.clear();
         current_patch_sinks_.clear();
         current_patch_origins_.clear();
         parameter_values_.clear();
@@ -8573,14 +8581,14 @@ private:
         }
         switch (statement.kind) {
         case Statement::Kind::DeclarationList:
-            for (const auto& child : statement.statements) {
-                if (current_block_) lower_statement(*child);
-            }
+            for (const auto& child : statement.statements) lower_statement(*child);
             return;
         case Statement::Kind::Compound: {
             scopes_.emplace_back();
             for (const auto& child : statement.statements) {
                 if (!current_block_ &&
+                    child->kind != Statement::Kind::Declaration &&
+                    child->kind != Statement::Kind::DeclarationList &&
                     child->kind != Statement::Kind::Label &&
                     child->kind != Statement::Kind::Case &&
                     child->kind != Statement::Kind::Default &&
@@ -8618,8 +8626,12 @@ private:
             lower_switch(statement);
             return;
         case Statement::Kind::Declaration: {
-            if (!current_block_ || scopes_.empty()) { failed_ = true; return; }
+            if (scopes_.empty()) { failed_ = true; return; }
             const auto& declaration = *statement.declaration;
+            // Labels can reenter the block in the scope of a fixed object.
+            // A VLA, in contrast, requires execution of its declaration.
+            if (!current_block_ && (declaration.dynamic_array_bound ||
+                (current_.labels.empty() && case_blocks_.empty()))) return;
             std::optional<std::string> physical_location;
             bool observe_register = false;
             if (declaration.location_name) {
@@ -8794,9 +8806,13 @@ private:
                     failed_ = true;
                     return;
                 }
-                if (!scopes_.back().dynamic_stack_mark) {
-                    scopes_.back().dynamic_stack_mark =
-                        dynamic_stack_save(declaration.location);
+                // A backward goto can leave just the last VLA of a scope.
+                auto& mark = scopes_.back().dynamic_stack_mark;
+                const auto partial = dynamic_marks_.find(&statement);
+                if (!mark || partial != dynamic_marks_.end()) {
+                    const auto saved = dynamic_stack_save(declaration.location);
+                    if (!mark) mark = saved;
+                    if (partial != dynamic_marks_.end()) partial->second = saved;
                 }
                 const auto dynamic_count = cast(
                     *bound, *hir_.builtin(BuiltinType::Uptr),
@@ -8856,6 +8872,7 @@ private:
             scopes_.back().bindings.emplace(name_key(declaration), binding);
             forget_types();
             add_scope_slot(slot);
+            if (!current_block_) return;
             (void)lifetime(ValueKind::LifetimeStart, slot, declaration.location);
             if (initializer_source) {
                 if (string_array_initializer) {
@@ -9024,21 +9041,24 @@ private:
                         failed_ = true;
                         return;
                     }
-                    if (has_dynamic_arrays_ &&
-                        !supports_direct_vla_transition(statement,
-                                                        label->id)) {
-                        diagnostics_.error(
-                            statement.location,
+                    const auto& from = statement_control_points_.at(&statement);
+                    const auto& to = label_control_points_.at(label->id.value);
+                    if (to.dynamic_arrays.size() > from.dynamic_arrays.size() ||
+                        !std::equal(to.dynamic_arrays.begin(), to.dynamic_arrays.end(),
+                                    from.dynamic_arrays.begin())) {
+                        diagnostics_.error(statement.location,
                             "direct goto would enter or change variable-length array storage state");
                         failed_ = true;
                         return;
                     }
-                    const auto point =
-                        label_control_points_.find(label->id.value);
-                    if (point != label_control_points_.end() &&
-                        point->second.scope_depth < scopes_.size()) {
-                        end_lifetimes_from(point->second.scope_depth,
-                                           statement.location);
+                    const auto retained = retained_scopes(from, to);
+                    end_lifetimes_from(retained, statement.location);
+                    if (from.dynamic_arrays.size() > to.dynamic_arrays.size()) {
+                        const auto& first = from.dynamic_arrays[to.dynamic_arrays.size()];
+                        // A declaration in unreachable code has no allocation.
+                        if (first.scope_depth <= retained)
+                            if (const auto mark = dynamic_marks_.at(first.declaration))
+                                (void)dynamic_stack_restore(*mark, statement.location);
                     }
                     terminate(TerminatorKind::Branch, statement.location,
                               std::nullopt, {found->second});
@@ -9073,12 +9093,29 @@ private:
                     terminate(TerminatorKind::IndirectBranch, statement.location, *destination, {});
                 return;
             }
-            // Every label for now; narrow_indirect_branches keeps those whose
-            // address the group takes once all of it is lowered.
+            // Only labels at the same dynamic stack state. After group
+            // lowering narrow_indirect_branches filters by address use.
             std::vector<BlockId> targets;
             targets.reserve(current_.labels.size());
+            bool incompatible = false, compatible = false;
             for (const auto& label : current_.labels) {
+                if (has_dynamic_arrays_) {
+                    const bool possible = destination_value.label ? *destination_value.label == label.label
+                        : computed_goto_target(hir_.label(label.label));
+                    if (statement_control_points_.at(&statement).dynamic_arrays !=
+                        label_control_points_.at(label.label.value).dynamic_arrays) {
+                        incompatible |= possible;
+                        continue;
+                    }
+                    compatible |= possible;
+                }
                 targets.push_back(label.block);
+            }
+            if (incompatible && !compatible) {
+                diagnostics_.error(statement.location,
+                    "computed goto would change variable-length array storage state");
+                failed_ = true;
+                return;
             }
             terminate(TerminatorKind::IndirectBranch, statement.location,
                       *destination, std::move(targets));
@@ -9417,15 +9454,17 @@ private:
     NameSet local_names_;
     std::unordered_map<std::uint32_t, BlockId> label_blocks_;
     std::unordered_map<std::uint32_t, ControlPoint> label_control_points_;
+    // First VLA released by an edge that stays inside its block.
+    std::unordered_map<const Statement*, std::optional<ValueId>> dynamic_marks_;
     std::unordered_map<const Statement*, ControlPoint> statement_control_points_;
     // Statements that a goto or case label jumps past into their scopes
     // (Clang's VarBypassDetector); the statements visited during collection,
     // the nodes of the switches open, and each goto's label, none for a
-    // computed goto, with its top node.
+    // computed goto, with its source statement.
     std::unordered_set<const Statement*> bypassed_statements_;
     std::vector<ScopeNode> scope_nodes_;
     std::vector<std::size_t> switches_;
-    std::vector<std::pair<std::optional<hir::LabelId>, std::size_t>> gotos_;
+    std::vector<std::pair<std::optional<hir::LabelId>, const Statement*>> gotos_;
     // While a bypassed statement lowers, the innermost scope whose new
     // objects keep their own storage.
     std::optional<std::size_t> bypass_scope_;

@@ -3609,6 +3609,10 @@ right:
 Null/invalid/unavailable targets are undefined. A bare identifier matching both
 a local label and object is direct; parentheses select the object expression.
 
+A jump past the declaration of a fixed-size automatic object leaves the
+name in scope at the destination. It skips the initializer. The ordinary
+assignment rules apply to reads after the jump.
+
 Without `naked`, source and target must share the canonical function,
 managed-frame state, raw-stack depth, and active VLA scopes: a computed `goto`
 can reach only the labels of its function whose address the compilation group

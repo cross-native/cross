@@ -39,6 +39,8 @@ expect_array_error(vla_wide_bound
     "variable-length array bound cannot exceed pointer width")
 expect_array_error(vla_goto
     "direct goto would enter or change variable-length array storage state")
+expect_array_error(vla_computed_goto
+    "computed goto would change variable-length array storage state")
 expect_array_error(restrict_nonpointer
     "restrict qualifier requires a pointer type")
 expect_array_error(aligned_local_invalid

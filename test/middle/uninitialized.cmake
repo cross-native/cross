@@ -62,6 +62,16 @@ endfunction()
 set(definite "is used uninitialized \\[-Wuninitialized\\]")
 set(maybe "may be used uninitialized \\[-Wmaybe-uninitialized\\]")
 
+# A skipped initializer does not assign the object.
+expect(bypass [=[
+global i32 skip() {
+    goto use;
+    i32 value = 1;
+use:
+    return value;
+}
+]=] "'value' ${definite}" -Wuninitialized -Wno-unreachable-code)
+
 # --- Paths ---
 
 set(paths [=[
@@ -463,3 +473,14 @@ foreach(level O0 O1 O2 O3 Os Oz Og)
         endif()
     endforeach()
 endforeach()
+
+# There is no saved stack mark when the entire VLA region is unreachable.
+expect_clean(unreachable_array [=[
+global u32 leave(in u32 n) {
+top:
+    return n;
+    u32 scratch[n];
+unused:
+    goto top;
+}
+]=] -Wno-unreachable-code)
