@@ -117,7 +117,7 @@ mangling "itanium" {
             concat(
                 select(
                     equal(parameter_count, 0),
-                    "v",
+                    select(variadic, "", "v"),
                     parameters("", parameter_type(text))
                 ),
                 select(variadic, "z", "")
@@ -153,7 +153,7 @@ mangling "itanium" {
         ),
         select(
             equal(parameter_count, 0),
-            "v",
+            select(variadic, "z", "v"),
             parameters("", parameter_type(text))
         )
     );
@@ -224,7 +224,7 @@ mangling "msvc" {
             type_code(result),
             select(
                 equal(parameter_count, 0),
-                "X",
+                select(variadic, "Z", "X"),
                 parameters("", parameter_type(text))
             ),
             select(variadic, "Z", "@Z")
@@ -243,10 +243,9 @@ mangling "msvc" {
         type_code(result),
         select(
             equal(parameter_count, 0),
-            "X",
-            parameters("", parameter_type(text))
-        ),
-        "@Z"
+            select(variadic, "ZZ", "X@Z"),
+            concat(parameters("", parameter_type(text)), "@Z")
+        )
     );
 }
 

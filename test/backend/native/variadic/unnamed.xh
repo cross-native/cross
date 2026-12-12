@@ -1,0 +1,11 @@
+// Copyright (C) 2026 Cross contributors
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+struct pair { i32 left; i32 right; };
+struct large { i64 a; i64 b; i64 c; i64 d; i64 e; };
+
+global i32 count(...);
+global i32 sum(...);
+global struct large pack(...);
+global i32 ignore(...);
+typedef i32 (*reader)(...);

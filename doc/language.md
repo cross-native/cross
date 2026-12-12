@@ -463,10 +463,12 @@ Other rules:
   can be delivered by the tail callee through a compatible channel. During
   compile-time evaluation the transfer replaces the caller's frame, so tail-call
   chains do not count toward the recursion limit.
-- Variadic functions take `...` after a named parameter, but there is no
-  `va_list` type; a definition reads its arguments through
-  `[[variadic(...)]]` bindings of the target ABI's state, each of which
-  starts at the first unnamed argument like a separate `va_start`;
+- A variadic parameter list ends in `...`. It can consist of `...` alone,
+  as in `i32 count(...)`. In that case the default argument promotions
+  apply from the first argument, and a call may pass no arguments.
+  Cross has no `va_list` type. A definition reads its unnamed arguments
+  through `[[variadic(...)]]` bindings of the target ABI's state. Each
+  starts at the first unnamed argument like a separate `va_start`.
   `$::variadic_start(binding)` starts one again, as `va_start` inside a
   loop does. The C ABIs'
   `va_list` state is the value C passes for a `va_list`, so a definition can

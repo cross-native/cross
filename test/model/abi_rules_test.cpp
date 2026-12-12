@@ -605,6 +605,30 @@ bool validate_shipped_abis() {
         return false;
     }
 
+    // The cursor at the ellipsis includes the result address even when
+    // no source parameter precedes it. Check both sides of the call.
+    const std::array indirect_result{cross_four_words};
+    const auto prefix = classify_variadic_signature(*sysv, {}, indirect_result, 0);
+    const auto call = classify_variadic_signature(
+        *sysv, std::array{i64}, indirect_result, 0);
+    if (!prefix || !call ||
+        abi_cursor_count(prefix.layout.call.named_cursors, "integer") != 1 ||
+        abi_cursor_count(call.layout.call.named_cursors, "integer") != 1 ||
+        !register_is(call.layout.call.arguments[0], 0, "rsi")) {
+        std::cerr << "SysV variadic hidden result mismatch\n";
+        return false;
+    }
+
+    // A final stack-only parameter leaves earlier register uses intact.
+    const auto stacked = classify_variadic_call_arguments(
+        *sysv, std::array{i64, f80, i64}, 2);
+    if (!stacked || stacked.layout.variadic_stack_offset != 16 ||
+        abi_cursor_count(stacked.layout.named_cursors, "integer") != 1 ||
+        !register_is(stacked.layout.arguments[2], 0, "rsi")) {
+        std::cerr << "SysV variadic stack prefix mismatch\n";
+        return false;
+    }
+
     const std::array sysv_variadic_extended{
         i64, i64, i64, i64, i64, i64, i64, f80};
     const auto sysv_extended = classify_variadic_call_arguments(

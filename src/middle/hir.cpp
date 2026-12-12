@@ -2041,11 +2041,6 @@ private:
                 }
             }
             if (function.variadic) {
-                if (function.parameters.empty()) {
-                    diagnostics_.error(
-                        representative->location,
-                        "a variadic function requires at least one named parameter");
-                }
                 for (const auto& parameter : function.parameters) {
                     if (parameter.mode != ParameterMode::In) {
                         diagnostics_.error(

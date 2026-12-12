@@ -865,10 +865,6 @@ SignatureClassificationResult classify_signature_values(
     // channel consume that bank; a dedicated cursor (for example AArch64 x8)
     // leaves ordinary arguments untouched.
     AllocationState argument_registers;
-    std::unordered_map<std::string, std::size_t> named_register_cursors;
-    if (fixed_argument_count && *fixed_argument_count == 0) {
-        named_register_cursors = argument_registers.cursors;
-    }
     for (std::size_t index = 0; index < results.size(); ++index) {
         auto& work = result_work[index];
         auto& assignment = layout.results[index];
@@ -910,9 +906,15 @@ SignatureClassificationResult classify_signature_values(
         record_rule_banks(work.lowered, argument_registers);
     }
 
+    // Snapshot after hidden channels and before the first unnamed value,
+    // even when there are no named parameters or the last one used no bank.
+    CursorMap named_register_cursors;
     const bool reserve_argument_spills =
         has_stack_region(abi, AbiStackRegion::ArgumentSpills);
     for (std::size_t index = 0; index < arguments.size(); ++index) {
+        if (fixed_argument_count == index) {
+            named_register_cursors = argument_registers.cursors;
+        }
         const auto& value = arguments[index];
         const auto use =
             !fixed_argument_count ? RuleUse::FixedArgument
@@ -998,9 +1000,6 @@ SignatureClassificationResult classify_signature_values(
         }
         record_rule_banks(work.lowered, argument_registers);
         layout.call.arguments.push_back(std::move(assignment));
-        if (fixed_argument_count && index + 1 == *fixed_argument_count) {
-            named_register_cursors = argument_registers.cursors;
-        }
     }
 
     std::unordered_map<std::string, std::size_t> result_cursors;
@@ -1258,10 +1257,11 @@ SignatureClassificationResult classify_signature_values(
                       });
             return result;
         };
-        layout.call.named_cursors =
-            ordered_cursors(named_register_cursors);
         layout.call.cursors =
             ordered_cursors(argument_registers.cursors);
+        layout.call.named_cursors = *fixed_argument_count == arguments.size()
+            ? layout.call.cursors
+            : ordered_cursors(named_register_cursors);
 
         // A model can request another register-bank view of the same argument
         // slot (for example Win64 floating arguments mirrored in GPRs).

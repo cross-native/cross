@@ -45,6 +45,22 @@ if(NOT msvc_assembly MATCHES
         "shipped MSVC DSL mangler result is wrong\n${msvc_assembly}")
 endif()
 
+# An ellipsis alone does not encode a void parameter list.
+set(SOURCE "${OUTPUT}.ellipsis.x")
+file(WRITE "${SOURCE}" [=[
+global i32 probe(...) { return 1; }
+global i32 size<T>(...) { return (i32)sizeof(T); }
+global i32 use() { return size<i32>(); }
+]=])
+compile_mangler(itanium)
+compile_mangler(msvc)
+if(NOT itanium_assembly MATCHES "_Z5probez" OR NOT itanium_assembly MATCHES "_Z4sizeIiEz")
+    message(FATAL_ERROR "Itanium ellipsis mangling\n${itanium_assembly}")
+endif()
+if(NOT msvc_assembly MATCHES "[?]probe@@YAHZZ" OR NOT msvc_assembly MATCHES "[?][$]size@H@@YAHZZ")
+    message(FATAL_ERROR "MSVC ellipsis mangling\n${msvc_assembly}")
+endif()
+
 # A generic instance's link name does not depend on the names of the type
 # parameters: the mangling sees the instance's own signature.
 foreach(parameter T Elem)

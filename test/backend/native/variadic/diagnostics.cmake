@@ -27,8 +27,8 @@ function(expect_variadic_error source needle)
     endif()
 endfunction()
 
-expect_variadic_error(no_named_parameter
-    "requires at least one named parameter")
+expect_variadic_error(after_ellipsis
+    "expected ')' after function parameters")
 expect_variadic_error(non_input_parameter
     "fixed parameter of a variadic function must use 'in'")
 expect_variadic_error(non_variadic_attribute

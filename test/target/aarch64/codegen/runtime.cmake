@@ -47,6 +47,12 @@ run_checked(compile "${CC}" -target ${TARGET} ${OPT_LEVEL} ${flags} -c "${SOURCE
 run_checked(startup "${AS}" -target aarch64-none-elf "${CMAKE_CURRENT_LIST_DIR}/start.s"
             -o "${OUTPUT}/start.o")
 set(objects "${OUTPUT}/start.o" "${OUTPUT}/program.o")
+# An optional second Cross unit with a separate compilation boundary.
+if(CALLEE_SOURCE)
+    run_checked(callee "${CC}" -target ${TARGET} ${OPT_LEVEL} ${flags} -c "${CALLEE_SOURCE}"
+                -o "${OUTPUT}/callee.o")
+    list(APPEND objects "${OUTPUT}/callee.o")
+endif()
 # C_SOURCE, freestanding C of the test's own, compiled by CLANG.
 if(DEFINED C_SOURCE AND NOT "${C_SOURCE}" STREQUAL "")
     if(NOT DEFINED CLANG OR NOT EXISTS "${CLANG}")

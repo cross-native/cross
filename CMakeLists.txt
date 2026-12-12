@@ -18374,6 +18374,105 @@ if(BUILD_TESTING)
                 -P "${CMAKE_SOURCE_DIR}/test/support/run_native.cmake")
     set_tests_properties(cross_runtime_native_variadics PROPERTIES
         LABELS "check.runtime;arch.x86_64;backend.native;feature.variadic;opt.O2")
+    set(variadic_dir ${CMAKE_SOURCE_DIR}/test/backend/native/variadic)
+    set(unnamed_caller ${variadic_dir}/unnamed_caller.x)
+    set(unnamed_callee ${variadic_dir}/unnamed.x)
+    foreach(level O0 O2)
+        set(unnamed_labels "check.runtime;backend.native;feature.variadic;feature.abi;feature.records;opt.${level}")
+        if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
+            foreach(abi sysv_abi ms_abi x)
+                set(runner ${CMAKE_SOURCE_DIR}/test/support/native_entry.cpp)
+                if(abi STREQUAL "sysv_abi")
+                    set(runner ${variadic_dir}/unnamed.cpp)
+                    set(flags -DSYSV -DGP_REGS=6 -DFP_REGS=8 -DFP_STEP=2)
+                elseif(abi STREQUAL "x")
+                    set(flags -DGP_REGS=7 -DFP_REGS=6 -DFP_STEP=2)
+                else()
+                    set(flags "")
+                endif()
+                if(WIN32 AND NOT abi STREQUAL "sysv_abi")
+                    list(APPEND flags -DWIN_HOST)
+                endif()
+                set(name cross_variadic_unnamed_x86_64_${abi}_${level})
+                add_test(NAME ${name} COMMAND "${CMAKE_COMMAND}"
+                    -DCC=$<TARGET_FILE:cross_cc> -DHOST_CXX=${CMAKE_CXX_COMPILER}
+                    -DSOURCE=${unnamed_caller} -DEXTRA_SOURCES=${unnamed_callee}
+                    -DRUNNER=${runner} -DENTRY=variadic_entry -DEXPECTED=0
+                    "-DCC_FLAGS=-${level};-mabi=${abi};-DX86_HOST;${flags}"
+                    -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/${name}
+                    -P "${CMAKE_SOURCE_DIR}/test/support/run_native.cmake")
+                set_tests_properties(${name} PROPERTIES
+                    LABELS "${unnamed_labels};arch.x86_64;profile.${abi}")
+            endforeach()
+        endif()
+        foreach(abi aapcs64 apple-varargs x)
+            if(abi STREQUAL "aapcs64")
+                set(flags "-DAAPCS -DGP_REGS=8 -DFP_REGS=8 -DFP_STEP=2")
+            elseif(abi STREQUAL "x")
+                set(flags "-DGP_REGS=26 -DFP_REGS=24 -DFP_STEP=2")
+            else()
+                set(flags "--model=${variadic_dir}/apple_arm64.xm")
+            endif()
+            set(name cross_variadic_unnamed_aarch64_${abi}_${level})
+            add_test(NAME ${name} COMMAND "${CMAKE_COMMAND}"
+                -DCC=$<TARGET_FILE:cross_cc> -DAS=$<TARGET_FILE:cross_as> -DLD=$<TARGET_FILE:cross_ld>
+                -DSOURCE=${unnamed_caller} -DCALLEE_SOURCE=${unnamed_callee}
+                -DTARGET=aarch64-unknown-linux-gnu -DOPT_LEVEL=-${level}
+                "-DFLAGS=-mabi=${abi} -DAARCH64 ${flags}"
+                -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/${name}
+                -P "${aarch64_codegen}/runtime.cmake")
+            set_tests_properties(${name} PROPERTIES
+                LABELS "${unnamed_labels};arch.aarch64;endian.little;profile.${abi}"
+                SKIP_REGULAR_EXPRESSION "skipping:")
+        endforeach()
+        foreach(endian big little)
+            string(SUBSTRING ${endian} 0 1 endian_letter)
+            foreach(abi o32 x32 eabi32)
+                set(cpu vr4300)
+                set(startup_flags "")
+                if(abi STREQUAL "o32")
+                    set(flags -DO32)
+                elseif(abi STREQUAL "x32")
+                    set(flags -DX32 -DGP_REGS=22 -DFP_REGS=8 -DFP_STEP=1)
+                else()
+                    set(cpu r6000)
+                    set(flags -DEABI -DGP_REGS=8 -DFP_REGS=4 -DFP_STEP=1)
+                    set(startup_flags -DSTARTUP_AS=$<TARGET_FILE:cross_as> -DSTARTUP_AS_FLAGS=-mabi=eabi32)
+                endif()
+                set(name cross_variadic_unnamed_mips_${abi}_${endian}_${level})
+                add_test(NAME ${name} COMMAND "${CMAKE_COMMAND}"
+                    -DCC=$<TARGET_FILE:cross_cc>
+                    -DSOURCE=${unnamed_caller} -DCALLEE_SOURCE=${unnamed_callee}
+                    -DSTARTUP=${CMAKE_SOURCE_DIR}/test/target/mips/variadic_start.s ${startup_flags}
+                    -DMIPS_CPUS=${cpu} -DMIPS_ENDIANS=${endian_letter} -DMIPS_SINGLE_CASE=ON
+                    -DEXPECTED=P "-DCC_FLAGS=-${level};-mabi=${abi};${flags}"
+                    -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/${name}
+                    -P "${CMAKE_SOURCE_DIR}/test/language/semantics/mips.cmake")
+                set_tests_properties(${name} PROPERTIES
+                    LABELS "${unnamed_labels};arch.mips;isa.${cpu};endian.${endian};profile.${abi}"
+                    SKIP_REGULAR_EXPRESSION "skipping MIPS")
+            endforeach()
+            foreach(abi n64 x64)
+                set(flags "")
+                if(abi STREQUAL "x64")
+                    set(flags "-DGP_REGS=22 -DFP_REGS=8 -DFP_STEP=1")
+                endif()
+                set(name cross_variadic_unnamed_mips_${abi}_${endian}_${level})
+                add_test(NAME ${name} COMMAND "${CMAKE_COMMAND}"
+                    -DCC=$<TARGET_FILE:cross_cc>
+                    -DSOURCE=${unnamed_caller} -DCALLEE_SOURCE=${unnamed_callee}
+                    -DSTARTUP=${CMAKE_SOURCE_DIR}/test/target/mips/variadic_n64_start.s
+                    -DLINKER=${CMAKE_SOURCE_DIR}/test/target/mips/bare-n64.ld
+                    -DN64_ENDIAN=${endian} -DMIPS64_ABI=${abi} "-DEXTRA_FLAGS=-${level} ${flags}"
+                    -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/${name}
+                    -P "${CMAKE_SOURCE_DIR}/test/target/mips/n64_runtime.cmake")
+                set_tests_properties(${name} PROPERTIES
+                    LABELS "${unnamed_labels};arch.mips;isa.mips64;endian.${endian};profile.${abi}"
+                    SKIP_REGULAR_EXPRESSION "skipping MIPS")
+            endforeach()
+        endforeach()
+    endforeach()
+
     add_test(NAME cross_variadic_diagnostics
         COMMAND "${CMAKE_COMMAND}"
                 -DCC=$<TARGET_FILE:cross_cc>

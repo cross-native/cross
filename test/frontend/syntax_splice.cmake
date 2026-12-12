@@ -382,9 +382,10 @@ static u32 second(in u32 a, parameters!() in u32 b) { return a + b; }
 global u32 entry() { return first(second(2u32, 3u32)); }")
     reject_splice(parameter_trailing_comma_${mode} "expected Cross type" "${parameter_prefix}
 global u32 function(in u32 value, parameters!());")
-    reject_splice(parameter_unnamed_variadic_${mode} "requires at least one named parameter"
-        "${parameter_prefix}
-global u32 function(parameters!(...));")
+    accept_splice(parameter_unnamed_variadic_${mode} "${parameter_prefix}
+global u32 function(parameters!(...));
+typedef u32 (*Callback)(nested_parameters!(...));
+global u32 call(in Callback callback) { return function() + callback(3u8); }")
     accept_splice(token_macro_statements_${mode} "${parameter_prefix}
 global u32 entry() {
     u32 value = 1u32;

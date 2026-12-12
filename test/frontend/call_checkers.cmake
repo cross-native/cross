@@ -54,15 +54,17 @@ static void report(in $::meta::call call) {
             text = $::meta::concat($::meta::concat(text, bytes(" string ")), digits($::meta::len(string)));
         $::meta::warning($::meta::argument_span(call, i), text);
     }
-    $::meta::note($::meta::call_span(call), $::meta::type_spelling($::meta::parameter_type(call, 0)));
+    if ($::meta::parameter_count(call) > 0)
+        $::meta::note($::meta::call_span(call), $::meta::type_spelling($::meta::parameter_type(call, 0)));
 }
-
+[[check(report)]] void all(...);
 [[abi("sysv_abi"), check(report)]] i32 log(in const u8 *format, ...);
 [[check(report)]] void plain(in u16 value);
-
 global void entry(in i64 big, in u8 small, in u8 *buffer) {
     log("%ld", big, small, buffer, (const u8 *)"xy");
     plain(small);
+    all();
+    all(small, big);
 }
 ]=])
 compile(reporter "${reporter}")
@@ -76,7 +78,10 @@ foreach(expected
         "reporter.x:37:5: note: const u8 \\*"
         "reporter.x:38:5: note: arguments 1 parameters 1 long void"
         "reporter.x:38:11: warning: type u8\n"
-        "reporter.x:38:5: note: u16")
+        "reporter.x:38:5: note: u16"
+        "reporter.x:39:5: note: arguments 0 parameters 0 variadic"
+        "reporter.x:40:5: note: arguments 2 parameters 0 variadic"
+        "reporter.x:40:9: warning: type u8\n")
     if(NOT err MATCHES "${expected}")
         message(FATAL_ERROR "reporter: missing '${expected}'\n${err}")
     endif()
@@ -92,6 +97,15 @@ compile(reporter_werror "${reporter}" -Werror)
 if(NOT status EQUAL 1 OR NOT err MATCHES "reporter_werror.x:37:16: error: type i64 \\[-Werror\\]")
     message(FATAL_ERROR "reporter_werror: -Werror makes checker warnings errors\n${err}")
 endif()
+
+# Even a literal first argument is not a named format parameter.
+foreach(checker printf scanf)
+    compile(unnamed_${checker} "[[check($::format::${checker})]] void f(...);
+global void entry() { f(\"%d\", 1); }" -Wformat)
+    if(NOT status EQUAL 1 OR NOT err MATCHES "a format checker needs a format parameter")
+        message(FATAL_ERROR "${checker}: missing format parameter\n${err}")
+    endif()
+endforeach()
 
 # A checker for a warning runs only while the warning is enabled.
 set(keys [=[
