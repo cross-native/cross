@@ -8449,7 +8449,7 @@ public:
             if (token.splice && !charge_input_node(*token.splice, location)) return false;
             if (size > byte_limit || token.text.size() > byte_limit - size ||
                 metadata_cost > byte_limit - size - token.text.size()) {
-                fail_resource(location, "translation-time token input budget exceeded " +
+                fail_resource(location, byte_limit_note, "translation-time token input budget exceeded " +
                     std::to_string(byte_limit) + " bytes");
                 return false;
             }
@@ -8463,7 +8463,7 @@ public:
             std::min(program_.evaluation_limits.bytes, program_.evaluation_limits.memory));
         if (size > program_.evaluation_limits.bytes ||
             size > std::numeric_limits<std::size_t>::max()) {
-            fail_resource(location, "public syntax tree exceeds translation-time storage capacity");
+            fail_resource(location, byte_limit_note, "public syntax tree exceeds translation-time storage capacity");
             return false;
         }
         return charge_meta_bytes(static_cast<std::size_t>(size), location);
@@ -10158,7 +10158,7 @@ public:
             if (evaluation_only(source)) work_->reads.repeatable = false;
         }
         if (++depth_ > program_.evaluation_limits.depth) {
-            fail_resource(location,
+            fail_resource(location, depth_limit_note,
                  "translation-time recursion depth exceeded " +
                      std::to_string(program_.evaluation_limits.depth));
             --depth_;
@@ -10755,7 +10755,7 @@ private:
             !charged_environments_.insert(context->parse_environment).second)
             size -= syntax_environment_storage(*context->parse_environment);
         if (size > program_.evaluation_limits.bytes) {
-            fail_resource(location, "translation-time syntax context byte budget exceeded");
+            fail_resource(location, byte_limit_note, "translation-time syntax context byte budget exceeded");
             return false;
         }
         return charge_meta_bytes(static_cast<std::size_t>(size), location);
@@ -10832,7 +10832,7 @@ private:
              [&] { return charge_meta_bytes(16, location); },
              [&](TokenTreeRange range) { return complete(range); }});
         if (error == TokenTreeScanError::DepthLimit)
-            fail_resource(location, "translation-time token-tree nesting depth exceeded");
+            fail_resource(location, depth_limit_note, "translation-time token-tree nesting depth exceeded");
         else if (error == TokenTreeScanError::UnmatchedDelimiter ||
                  error == TokenTreeScanError::UnterminatedGroup)
             fail(location, "token sequence requires balanced token groups");
@@ -10908,7 +10908,7 @@ private:
             }
             if (first.text.size() > program_.evaluation_limits.bytes ||
                 !fits_unsigned(UInt128{first.text.size()}, program_.address_bits)) {
-                fail_resource(expression.location, "token spelling exceeds target uptr or byte capacity");
+                fail_resource(expression.location, byte_limit_note, "token spelling exceeds target uptr or byte capacity");
                 co_return std::nullopt;
             }
             if (!step(expression.location, first.text.size()) ||
@@ -11035,14 +11035,14 @@ private:
             const auto metadata_cost = meta_token_storage_bytes + origin_binding_storage(token.origin);
             if (token.text.size() > budget - token_bytes_ ||
                 metadata_cost > budget - token_bytes_ - token.text.size()) {
-                fail_resource(location, "translation-time token construction budget exceeded " +
+                fail_resource(location, byte_limit_note, "translation-time token construction budget exceeded " +
                     std::to_string(budget) + " bytes");
                 return false;
             }
             const auto memory_budget = static_cast<std::size_t>(program_.evaluation_limits.memory);
             if (token.text.size() + metadata_cost >
                 memory_budget - meta_bytes_ - token_bytes_) {
-                fail_resource(location, "translation-time meta memory budget exceeded " +
+                fail_resource(location, memory_limit_note, "translation-time meta memory budget exceeded " +
                     std::to_string(memory_budget) + " bytes");
                 return false;
             }
@@ -11056,7 +11056,7 @@ private:
         const auto budget = static_cast<std::size_t>(program_.evaluation_limits.memory);
         if (meta_bytes_ > budget - token_bytes_ ||
             size > budget - token_bytes_ - meta_bytes_) {
-            fail_resource(location, "translation-time meta memory budget exceeded " +
+            fail_resource(location, memory_limit_note, "translation-time meta memory budget exceeded " +
                 std::to_string(budget) + " bytes");
             return false;
         }
@@ -11073,7 +11073,7 @@ private:
         // owns a copy. Charge both before invoking the lexer.
         if (text.size() > program_.evaluation_limits.bytes ||
             !fits_unsigned(UInt128{text.size()}, program_.address_bits)) {
-            fail_resource(location, std::string(operation) + " input exceeds target uptr or byte capacity");
+            fail_resource(location, byte_limit_note, std::string(operation) + " input exceeds target uptr or byte capacity");
             return std::nullopt;
         }
         if (!step(location, text.size()) || !charge_meta_bytes(text.size(), location))
@@ -12765,13 +12765,13 @@ private:
                                        bool initialized = false, bool provides_storage = false) {
         const auto size = co_await meta_object_size_async(type);
         if (!size || *size > program_.evaluation_limits.bytes ||
-            *size > std::numeric_limits<std::size_t>::max() / 3 ||
-            !charge_meta_bytes(*size * 3, location)) {
-            if (size && (*size > program_.evaluation_limits.bytes ||
-                         *size > std::numeric_limits<std::size_t>::max() / 3)) mark_resource_exhausted();
-            fail(location, "translation-time object exceeds target layout or byte budget");
+            *size > std::numeric_limits<std::size_t>::max() / 3) {
+            const auto reason = "translation-time object exceeds target layout or byte budget";
+            if (size) fail_resource(location, byte_limit_note, reason);
+            else fail(location, reason);
             co_return std::nullopt;
         }
+        if (!charge_meta_bytes(*size * 3, location)) co_return std::nullopt;
         EvalValue value{UInt128{}, clone_type(type)};
         value.edit().object = std::make_shared<EvalBuffer>();
         value.extra().object->data.resize(*size, '\0');
@@ -13653,9 +13653,9 @@ private:
             ++program_.evaluation_resource_errors;
     }
 
-    void fail_resource(SourceLocation location, std::string reason) {
+    void fail_resource(SourceLocation location, std::string_view note, std::string reason) {
         mark_resource_exhausted();
-        fail(location, std::move(reason));
+        fail(location, EvaluationError{std::move(reason), note});
     }
 
     void fail_context(SourceLocation location) {
@@ -13681,7 +13681,7 @@ private:
         }
         steps_ = limit;
         if (!budget_diagnosed_) {
-            fail_resource(location,
+            fail_resource(location, step_limit_note,
                  "translation-time instruction budget exceeded " + std::to_string(limit));
             budget_diagnosed_ = true;
         }
@@ -13978,7 +13978,7 @@ private:
         } active{*shared, &object};
         const auto entry_depth = depth_;
         if (++depth_ > program_.evaluation_limits.depth) {
-            fail_resource(location, "translation-time recursion depth exceeded " +
+            fail_resource(location, depth_limit_note, "translation-time recursion depth exceeded " +
                 std::to_string(program_.evaluation_limits.depth));
             --depth_;
             co_return nullptr;
@@ -17133,12 +17133,17 @@ private:
             auto limits = program_.evaluation_limits;
             limits.steps = step_limit() - std::min(steps_, step_limit());
             std::uint64_t validation_work{};
+            SyntaxTreeValidationError failure{};
             auto replaced = syntax_replace_child(node,
                 static_cast<std::size_t>(argument->integer.low),
-                replacement->extra().syntax_node, error, limits, &validation_work);
+                replacement->extra().syntax_node, error, limits, &validation_work, &failure);
             steps_ += validation_work;
             if (!replaced) {
-                fail(expression.location, std::move(error));
+                if (failure == SyntaxTreeValidationError::DepthLimit)
+                    fail_resource(expression.location, depth_limit_note, std::move(error));
+                else if (failure == SyntaxTreeValidationError::WorkLimit)
+                    fail_resource(expression.location, step_limit_note, std::move(error));
+                else fail(expression.location, std::move(error));
                 co_return std::nullopt;
             }
             const auto memory_remaining = program_.evaluation_limits.memory -
@@ -17150,7 +17155,7 @@ private:
                 !charge_meta_bytes(static_cast<std::size_t>(storage), expression.location)) {
                 if (storage > program_.evaluation_limits.bytes ||
                     storage > std::numeric_limits<std::size_t>::max())
-                    fail_resource(expression.location,
+                    fail_resource(expression.location, byte_limit_note,
                          "public syntax replacement exceeds translation-time storage budget");
                 co_return std::nullopt;
             }
@@ -17805,7 +17810,7 @@ private:
                 }
                 const auto storage = syntax_node_storage(*node, program_.evaluation_limits.memory);
                 if (storage > program_.evaluation_limits.bytes) {
-                    fail_resource(expression.location, "public syntax parse output byte budget exceeded");
+                    fail_resource(expression.location, byte_limit_note, "public syntax parse output byte budget exceeded");
                     co_return std::nullopt;
                 }
                 if (!charge_meta_bytes(static_cast<std::size_t>(storage), expression.location)) co_return std::nullopt;
@@ -17853,9 +17858,10 @@ private:
                 const auto end = input.tellg();
                 if (end < 0 || static_cast<std::uint64_t>(end) > byte_budget ||
                     !fits_unsigned(UInt128{static_cast<std::uint64_t>(end)}, program_.address_bits)) {
-                    if (end >= 0) mark_resource_exhausted();
-                    fail(expression.location, "embedded asset exceeds the target uptr or " +
-                        std::to_string(byte_budget) + "-byte limit");
+                    const auto reason = "embedded asset exceeds the target uptr or " +
+                        std::to_string(byte_budget) + "-byte limit";
+                    if (end >= 0) fail_resource(expression.location, byte_limit_note, reason);
+                    else fail(expression.location, reason);
                     co_return std::nullopt;
                 }
                 std::string data(static_cast<std::size_t>(end), '\0');
@@ -17958,7 +17964,7 @@ private:
                 if (second->extra().byte_length > byte_budget - source->extra().byte_length ||
                     !fits_unsigned(UInt128{source->extra().byte_length + second->extra().byte_length},
                                    program_.address_bits)) {
-                    fail_resource(expression.location, "concatenated bytes exceed the target uptr or " +
+                    fail_resource(expression.location, byte_limit_note, "concatenated bytes exceed the target uptr or " +
                         std::to_string(byte_budget) + "-byte limit");
                     co_return std::nullopt;
                 }
@@ -18017,13 +18023,14 @@ private:
                     !fits_unsigned(capacity->integer, program_.address_bits) ||
                     capacity->integer.high != 0 ||
                     capacity->integer.low > byte_budget) {
+                    const auto reason = "$::meta::alloc capacity exceeds target uptr or " +
+                        std::to_string(byte_budget) + " bytes";
+                    const auto location = expression.arguments[0]->location;
                     if (capacity && is_integer(capacity->type) &&
                         !integer_negative(capacity->integer, integer_type(capacity->type)) &&
                         (capacity->integer.high != 0 || capacity->integer.low > byte_budget))
-                        mark_resource_exhausted();
-                    fail(expression.arguments[0]->location,
-                        "$::meta::alloc capacity exceeds target uptr or " +
-                        std::to_string(byte_budget) + " bytes");
+                        fail_resource(location, byte_limit_note, reason);
+                    else fail(location, reason);
                     co_return std::nullopt;
                 }
                 if (!charge_meta_bytes(

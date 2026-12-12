@@ -989,7 +989,8 @@ bool syntax_validate_node(const SyntaxNode& node, std::string& error,
 std::shared_ptr<const SyntaxNode> syntax_replace_child(
     const SyntaxNode& parent, std::size_t index,
     std::shared_ptr<const SyntaxNode> replacement, std::string& error,
-    EvaluationLimits limits, std::uint64_t* work) {
+    EvaluationLimits limits, std::uint64_t* work, SyntaxTreeValidationError* failure) {
+    if (failure) *failure = SyntaxTreeValidationError::Shape;
     if (work) *work = 0;
     if (index >= parent.children.size()) {
         error = "syntax child index is out of range";
@@ -1019,7 +1020,7 @@ std::shared_ptr<const SyntaxNode> syntax_replace_child(
         result->splice_children.erase(edge);
     }
     result->children[index] = std::move(replacement);
-    if (!syntax_validate_node(*result, error, limits, work)) return {};
+    if (!syntax_validate_node(*result, error, limits, work, failure)) return {};
     return result;
 }
 

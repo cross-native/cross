@@ -134,7 +134,8 @@ bool syntax_validate_node(const SyntaxNode& node, std::string& error,
 std::shared_ptr<const SyntaxNode> syntax_replace_child(
     const SyntaxNode& parent, std::size_t index,
     std::shared_ptr<const SyntaxNode> replacement, std::string& error,
-    EvaluationLimits limits = {}, std::uint64_t* work = nullptr);
+    EvaluationLimits limits = {}, std::uint64_t* work = nullptr,
+    SyntaxTreeValidationError* failure = nullptr);
 
 // Public match records are translation-only, not runtime records or typed HIR.
 struct SyntaxMatchValue {
@@ -264,7 +265,7 @@ public:
     bool begin_fragment(SourceLocation location, std::size_t copied_tokens);
     void end_fragment();
     void tree_limit_error(SourceLocation location);
-    void resource_error(SourceLocation location, std::string_view message);
+    void resource_error(SourceLocation location, std::string_view message, std::string_view note = {});
     void resource_note(SourceLocation location, std::string_view message);
     std::uint64_t resource_errors() const { return declarations_.evaluation_resource_errors; }
     bool work(SourceLocation location, std::uint64_t amount = 1);

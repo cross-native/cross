@@ -45,6 +45,10 @@ function(compile_case source output expected)
         if(NOT status EQUAL 1 OR NOT count EQUAL 1 OR NOT err MATCHES "${expected}")
             message(FATAL_ERROR "${MODE}/${output}: missing single '${expected}' failure\n${out}\n${err}")
         endif()
+        string(REGEX MATCH "-feval-[a-z]+-limit=" option "${ARGN}")
+        if(NOT option OR NOT err MATCHES "note: [^\n]*${option}N")
+            message(FATAL_ERROR "${MODE}/${output}: missing limit option note\n${err}")
+        endif()
     endif()
 endfunction()
 
@@ -122,6 +126,8 @@ compile_case("${OUTPUT}/loop_steps.x" "${OUTPUT}/loop_steps.s"
 compile_case("${OUTPUT}/loop_steps.x" "${OUTPUT}/loop_steps.s"
     "loop_steps.x:7:12: error: translation-time instruction budget exceeded 86" -feval-step-limit=86)
 compile_case("${OUTPUT}/loop_steps.x" "${OUTPUT}/loop_steps.s" pass -feval-step-limit=87)
+compile_case("${OUTPUT}/loop_steps.x" "${OUTPUT}/loop_steps.s" pass
+    -feval-step-limit=18446744073709551615 -feval-opportunistic-step-limit=18446744073709551615)
 
 # Automatic bounds are required proofs even when optional call folding is off.
 file(WRITE "${OUTPUT}/automatic.x" "static u32 bound() { return 4u32; } static void local() { u8 value[bound()]; } global u32 entry() { return 0u32; }\n")

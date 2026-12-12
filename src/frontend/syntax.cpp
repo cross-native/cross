@@ -96,7 +96,8 @@ GroupScanResult group_end(const std::vector<Token>& tokens, std::size_t index,
         if (tokens[at].kind != TokenKind::Punctuator) continue;
         if (const auto close = closer(tokens[at].text); !close.empty()) {
             if (stack.size() >= execution.limits().depth) {
-                execution.resource_error(tokens[at].location, "syntax raw-group nesting depth exceeded");
+                execution.resource_error(tokens[at].location, "syntax raw-group nesting depth exceeded",
+                    depth_limit_note);
                 return {Status::ResourceFailure};
             }
             stack.push_back(close);
@@ -244,7 +245,8 @@ public:
         if (!work(location)) return empty_;
         if (active_.size() >= execution_.limits().depth ||
             std::find(active_.begin(), active_.end(), &pattern) != active_.end()) {
-            execution_.resource_error(location, "syntax pattern analysis depth exceeded");
+            execution_.resource_error(location, "syntax pattern analysis depth exceeded",
+                active_.size() >= execution_.limits().depth ? depth_limit_note : std::string_view{});
             failed_ = true;
             return empty_;
         }
@@ -597,7 +599,7 @@ std::optional<SyntaxExecution::FunctionId> SyntaxExecution::find_function(
 
 bool SyntaxExecution::work(SourceLocation location, std::uint64_t amount) {
     if (amount > limits_.steps - std::min(work_, limits_.steps)) {
-        resource_error(location, "syntax matching work budget exceeded");
+        resource_error(location, "syntax matching work budget exceeded", step_limit_note);
         return false;
     }
     work_ += amount;
@@ -623,7 +625,7 @@ bool SyntaxExecution::begin_replacement(SourceLocation location) {
         at = expansion->invocation;
     }
     if (std::max(depth_, ancestry) >= limits_.depth) {
-        resource_error(location, "syntax/procedural expansion depth exceeded");
+        resource_error(location, "syntax/procedural expansion depth exceeded", depth_limit_note);
         return false;
     }
     ++depth_;
@@ -639,7 +641,7 @@ void SyntaxExecution::end_replacement() {
 
 bool SyntaxExecution::begin_fragment(SourceLocation location, std::size_t copied_tokens) {
     if (fragment_depth_ >= limits_.depth) {
-        resource_error(location, "public syntax fragment nesting depth exceeded");
+        resource_error(location, "public syntax fragment nesting depth exceeded", depth_limit_note);
         return false;
     }
     if (!work(location, copied_tokens + 1)) return false;
@@ -650,15 +652,18 @@ bool SyntaxExecution::begin_fragment(SourceLocation location, std::size_t copied
 void SyntaxExecution::end_fragment() { --fragment_depth_; }
 
 void SyntaxExecution::tree_limit_error(SourceLocation location) {
-    resource_error(location, "public syntax tree depth, work, or storage budget exceeded");
+    resource_error(location, "public syntax tree depth, work, or storage budget exceeded",
+        "set syntax tree limits with -feval-depth-limit=N, -feval-step-limit=N, "
+        "-feval-byte-limit=N and -feval-memory-limit=N");
 }
 
-void SyntaxExecution::resource_error(SourceLocation location, std::string_view message) {
+void SyntaxExecution::resource_error(SourceLocation location, std::string_view message, std::string_view note) {
     // Speculative parsers own quiet ordinary diagnostics, but exhausting a
     // shared limit is not an alternative mismatch. Retain it independently of
     // whichever diagnostic sink the current matcher happens to use.
     ++declarations_.evaluation_resource_errors;
     diagnostics_.error(location, message);
+    if (!note.empty()) diagnostics_.note(location, note);
 }
 
 void SyntaxExecution::resource_note(SourceLocation location, std::string_view message) {
@@ -759,9 +764,11 @@ ContinuationTask<std::optional<SyntaxExecution::Output>> SyntaxExecution::expand
         const auto& matched = match ? match->input : input;
         if (!work(invocation, matched.size() + 1)) co_return {};
         const auto add_storage = [&](std::uint64_t amount) {
-            if (amount > limits_.bytes - std::min(signature.storage, limits_.bytes) ||
+            const bool over_bytes = amount > limits_.bytes - std::min(signature.storage, limits_.bytes);
+            if (over_bytes ||
                 amount > limits_.memory - std::min(expansion_signature_storage_ + signature.storage, limits_.memory)) {
-                resource_error(invocation, "syntax expansion byte or memory budget exceeded");
+                resource_error(invocation, "syntax expansion byte or memory budget exceeded",
+                    over_bytes ? byte_limit_note : memory_limit_note);
                 return false;
             }
             signature.storage += amount;
@@ -1187,6 +1194,7 @@ bool SyntaxState::declare(const std::vector<Token>& tokens, std::size_t& index,
             -> std::optional<std::vector<SyntaxPatternElement>> {
             if (depth >= execution_->limits().depth) {
                 error("syntax pattern nesting depth exceeded");
+                diagnostics.note(index < tokens.size() ? tokens[index].location : start, depth_limit_note);
                 return {};
             }
             std::vector<SyntaxPatternElement> pattern;
@@ -1379,6 +1387,7 @@ bool SyntaxState::activate(std::span<const SyntaxActivation> entries, std::strin
         BindingNote note{diagnostics, definition};
         if (resolving_rules.size() >= execution_->limits().depth) {
             diagnostics.error(definition.location, "syntax rule binding depth exceeded");
+            diagnostics.note(definition.location, depth_limit_note);
             return false;
         }
         resolving_rules.push_back(definition.id);
@@ -1429,6 +1438,7 @@ bool SyntaxState::activate(std::span<const SyntaxActivation> entries, std::strin
             }
             if (path.size() >= execution_->limits().depth || std::find(path.begin(), path.end(), *id) != path.end()) {
                 diagnostics.error(entry.location, "cyclic syntax bundle graph or excessive depth");
+                if (path.size() >= execution_->limits().depth) diagnostics.note(entry.location, depth_limit_note);
                 return false;
             }
             path.push_back(*id);
@@ -1676,7 +1686,8 @@ ContinuationTask<std::optional<SyntaxState::Match>> SyntaxState::match_async(con
         if (failed || resource_failed()) return false;
         const auto limit = std::min(execution_->limits().bytes, execution_->limits().memory);
         if (amount > limit - std::min(storage, limit)) {
-            execution_->resource_error(tokens[begin].location, "syntax match record byte or memory budget exceeded");
+            execution_->resource_error(tokens[begin].location, "syntax match record byte or memory budget exceeded",
+                limit == execution_->limits().bytes ? byte_limit_note : memory_limit_note);
             return false;
         }
         storage += amount;
@@ -1814,7 +1825,8 @@ ContinuationTask<std::optional<SyntaxState::Match>> SyntaxState::match_async(con
         consider_failure(first);
         if (failed) co_return {};
         if (depth >= execution_->limits().depth) {
-            execution_->resource_error(tokens[begin].location, "syntax pattern matching depth exceeded");
+            execution_->resource_error(tokens[begin].location, "syntax pattern matching depth exceeded",
+                depth_limit_note);
             failed = true;
             co_return {};
         }
@@ -1949,7 +1961,8 @@ ContinuationTask<std::optional<SyntaxState::Match>> SyntaxState::match_async(con
                                     std::vector<RuleFrame>& rules) -> ContinuationTask<bool> {
                 if (failed) co_return false;
                 if (records.size() >= execution_->limits().depth) {
-                    execution_->resource_error(tokens[begin].location, "syntax repetition depth exceeded");
+                    execution_->resource_error(tokens[begin].location, "syntax repetition depth exceeded",
+                        depth_limit_note);
                     failed = true;
                     co_return false;
                 }
