@@ -3136,16 +3136,20 @@ void elide_redundant_copies(machine::Function& function) {
 }
 
 // A word ALU operation can read the source of a preceding copy directly
-// when it overwrites the copy or the copied value dies here.
-static void bypass_word_copies(machine::Function& fn, const Units& units) {
+// when it overwrites the copy or the copied value dies here. For a scaled
+// address, both the copy and the consumer must read the full X register.
+static void bypass_word_copies(machine::Function& fn, const Units& units, bool speed) {
     std::optional<native::MachineLiveness> live;
     for (auto& block : fn.blocks) {
         auto& code = block.instructions;
         for (std::size_t at = 1; at < code.size(); ++at) {
             const auto& copy = code[at - 1];
             auto& op = code[at];
-            if (!plain_copy(copy) || !reads_word_operands(op) || op.patch || copy.patch || copy.frame_effect ||
-                !copy.clobbers.empty()) continue;
+            if (!plain_copy(copy) || op.patch || copy.patch || copy.frame_effect || !copy.clobbers.empty())
+                continue;
+            const bool address = speed && op.opcode == Opcode::AddShifted && op.defs.size() == 1 &&
+                op.defs[0].mode.bits == 64 && copy.defs[0].mode.bits == 64;
+            if (!address && !reads_word_operands(op)) continue;
             const auto dest = units(copy.defs[0]), source = units(copy.uses[0]);
             if (!dest || !source || *dest >= stack_pointer || *source >= stack_pointer ||
                 dest == source) continue;
@@ -3202,6 +3206,22 @@ static void fold_compare_edges(machine::Function& fn, const Units& units, const 
             if (next.predecessors.size() != 1 || next.instructions.empty() || id == fn.entry || id == block.id)
                 continue;
             const auto& first = next.instructions.front();
+            // Orient an equality test so a subsequent ordering test of
+            // the same pair can use its flags across the unequal edge.
+            if (options.machine_combine && options.optimize_for == OptimizationGoal::Speed &&
+                (edge ? invert(condition) : condition) == Condition::Ne &&
+                first.opcode == Opcode::Cmp && !first.patch && first.uses.size() == 2 &&
+                first.uses[0] == cmp.uses[1] && first.uses[1] == cmp.uses[0] &&
+                first.operands.size() == 2 && first.operands[0] == cmp.operands[1] &&
+                first.operands[1] == cmp.operands[0]) {
+                if (!live) live = native::unit_liveness(fn, zero_register + 1,
+                    [](const Instruction&) { return false; }, true);
+                if (!live->blocks[live->index(block.id)].out.contains(flags)) {
+                    std::swap(cmp.uses[0], cmp.uses[1]);
+                    std::swap(cmp.operands[0], cmp.operands[1]);
+                    break;
+                }
+            }
             if (options.cprop_registers && width == 64 && (edge ? invert(condition) : condition) == Condition::Eq &&
                 plain_copy(first) && !first.patch && !first.frame_effect && first.clobbers.empty() &&
                 first.defs[0].mode.bits == 64 && first.uses[0].mode.bits == 64) {
@@ -3250,26 +3270,37 @@ static void fold_materialized_zero_branches(machine::Function& function) {
         const auto& init = code[code.size() - 3];
         const auto& cmp = code[code.size() - 2];
         auto& branch = code.back();
-        if (init.opcode != Opcode::MovImmediate || init.patch || init.defs.size() != 1 ||
-            init.operands.empty() ||
-            !std::holds_alternative<machine::ImmediateOperand>(init.operands.front()) ||
-            std::get<machine::ImmediateOperand>(init.operands.front()).value != 0 ||
-            cmp.opcode != Opcode::Cmp || cmp.patch || cmp.operands.size() != 2 ||
-            cmp.uses.size() != 2 || cmp.uses[0].mode.bits != cmp.uses[1].mode.bits ||
+        if (init.patch || init.defs.size() != 1 || cmp.patch || cmp.operands.size() != 2 ||
             branch.kind != machine::InstructionKind::ConditionalBranch ||
             branch.patch || !condition_operand(branch)) continue;
         const auto condition = condition_at(branch, 0);
         if (condition != Condition::Eq && condition != Condition::Ne) continue;
-        const auto zero = units(init.defs.front());
-        if (!zero || *zero >= stack_pointer) continue;
-        const auto side = std::ranges::find_if(cmp.uses, [&](Register reg) {
-            return units(reg) == zero;
-        });
-        if (side == cmp.uses.end()) continue;
-        const auto other = cmp.uses[side == cmp.uses.begin() ? 1 : 0];
-        const auto tested = units(other);
-        if (!tested || *tested >= stack_pointer || *tested == *zero ||
-            (other.mode.bits != 32 && other.mode.bits != 64)) continue;
+        Register other;
+        if (cmp.opcode == Opcode::TstImmediate) {
+            // A freshly loaded narrow index already has zero high bits.
+            // CBZ on W observes precisely what the width mask would test.
+            const auto mask = std::get<machine::ImmediateOperand>(cmp.operands[1]).value;
+            if (cmp.uses.size() != 1 || cmp.uses.front() != init.defs.front() ||
+                !((init.opcode == Opcode::LoadU16 && mask == 0xffff) ||
+                  (init.opcode == Opcode::LoadU8 && mask == 0xff))) continue;
+            other = cmp.uses.front();
+        } else {
+            if (init.opcode != Opcode::MovImmediate || init.operands.empty() ||
+                !std::holds_alternative<machine::ImmediateOperand>(init.operands.front()) ||
+                std::get<machine::ImmediateOperand>(init.operands.front()).value != 0 ||
+                cmp.opcode != Opcode::Cmp || cmp.uses.size() != 2 ||
+                cmp.uses[0].mode.bits != cmp.uses[1].mode.bits) continue;
+            const auto zero = units(init.defs.front());
+            if (!zero || *zero >= stack_pointer) continue;
+            const auto side = std::ranges::find_if(cmp.uses, [&](Register reg) {
+                return units(reg) == zero;
+            });
+            if (side == cmp.uses.end()) continue;
+            other = cmp.uses[side == cmp.uses.begin() ? 1 : 0];
+            const auto tested = units(other);
+            if (!tested || *tested >= stack_pointer || *tested == *zero ||
+                (other.mode.bits != 32 && other.mode.bits != 64)) continue;
+        }
         if (!live) live = native::unit_liveness(function, zero_register + 1,
             [](const Instruction&) { return false; }, true);
         if (live->blocks[live->index(block.id)].out.contains(flags)) continue;
@@ -3290,7 +3321,8 @@ void optimize_allocated(machine::Function& function, const CompilerOptions& opti
     }
     if (options.register_allocation) {
         const Units units(function, true);
-        if (options.cprop_registers) bypass_word_copies(function, units);
+        if (options.cprop_registers)
+            bypass_word_copies(function, units, options.optimize_for == OptimizationGoal::Speed);
         if (options.cprop_registers || options.machine_combine) fold_compare_edges(function, units, options);
     }
     if (!options.reorder_blocks || !options.register_allocation) return;
