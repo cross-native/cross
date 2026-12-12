@@ -1250,7 +1250,7 @@ std::string_view FunctionPlanner::mandatory_tail_failure(
         const auto promised = (custom || caller.dynamic_registers)
             ? bits : kept_register_bits(hir_, subtarget_, options_, function, {view.id});
         if (view.id != 29 && !changes(view.id) &&
-            !(caller.dynamic_registers && !keeps_whole(name_of(view.id), hir_.address_bits == 32)) &&
+            !(caller.dynamic_registers && !keeps_whole(caller, name_of(view.id), hir_.address_bits == 32)) &&
             view.mode.bits < promised)
             return "the callee preserves fewer register bits than the caller";
     }
@@ -1318,12 +1318,11 @@ bool FunctionPlanner::can_emit_tail_call(const machine::Function& function,
     // callee keeps words, leave in place of a caller that keeps more.
     const unsigned register_bits = subtarget_.has_feature(Feature::Mips3) ? 64U : 32U;
     for (const auto& view : call.call_preserved_views) {
-        // A planned caller keeps its s-registers, and a frame pointer
-        // that holds words, only as far as its calls do, and this is
-        // one of them.
+        // A planned caller may pass through this call's narrow view
+        // unless it promised the whole register.
         if (view.id == 29 || caller_changes(view.id) ||
             (caller.dynamic_registers &&
-             !keeps_whole(gpr_name({view.id}), hir_.address_bits == 32))) {
+             !keeps_whole(caller, gpr_name({view.id}), hir_.address_bits == 32))) {
             continue;
         }
         const auto promised = (caller.dynamic_registers || custom) ? register_bits

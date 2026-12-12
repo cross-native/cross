@@ -1600,13 +1600,11 @@ bool keeps_preserved(std::string_view name) {
     return name == "sp" || name == "fp";
 }
 
-// Of those, it keeps the stack pointer whole, and the frame pointer whole
-// only for doubleword addresses: a frame address that is a sign-extended
-// word survives a callee that keeps the low word, as an o32 callee does, so
-// a planned function keeps it, like its kept s-registers, only as far as
-// its own calls do.
-bool keeps_whole(std::string_view name, bool word_addresses) {
-    return name == "sp" || (name == "fp" && !word_addresses);
+// A sign-extended frame address survives a word restore. Other kept
+// registers can pass on narrow views unless callers paid for full width.
+bool keeps_whole(const hir::Function& entity, std::string_view name, bool word_addresses) {
+    return name == "sp" || (name == "fp" && !word_addresses) ||
+           std::ranges::find(entity.dynamic_keep_full, name) != entity.dynamic_keep_full.end();
 }
 
 // A planned function preserves, besides those, the s-registers outside its
@@ -1636,8 +1634,8 @@ bool planned_preserves(const hir::Function& entity, std::string_view name,
 // A planned function's own contract: none for what it changes freely, and
 // the s-registers it keeps only as far as its callees keep them, as an o32
 // callee keeps their low words, which its summary passes on to its callers
-// instead of saving the difference. A register that a call changes
-// outright is still saved.
+// unless the planner chose a full-width save. A register that a call
+// changes outright is still saved.
 void unpreserve_planned(const hir::Function& entity, const native::RegisterFile& file,
                         const machine::Function& function, native::CallPreservation& own,
                         bool word_addresses) {
@@ -1655,7 +1653,7 @@ void unpreserve_planned(const hir::Function& entity, const native::RegisterFile&
             for (std::size_t unit = 0; unit < fpr_physical_base && unit < own.preserved_bits.size();
                  ++unit) {
                 const auto name = gpr_name({static_cast<std::uint32_t>(unit)});
-                if (!keeps_whole(name, word_addresses) && call.preserved_bits[unit] != 0) {
+                if (!keeps_whole(entity, name, word_addresses) && call.preserved_bits[unit] != 0) {
                     own.preserved_bits[unit] =
                         std::min(own.preserved_bits[unit], call.preserved_bits[unit]);
                 }
@@ -1751,7 +1749,7 @@ std::uint16_t kept_register_bits(const hir::Module& module, const Subtarget& sub
         return static_cast<std::uint16_t>(
             gpr_preserved_view_bits(*abi_model(function.abi), gpr_name(reg), register_bits));
     }
-    if (keeps_whole(gpr_name(reg), module.address_bits == 32)) return register_bits;
+    if (keeps_whole(entity, gpr_name(reg), module.address_bits == 32)) return register_bits;
     auto kept = static_cast<std::uint16_t>(preserved_integer_bits(
         *managed_abi_model(module, entity, subtarget, options), register_bits));
     for (const auto& block : function.blocks) {
@@ -6618,7 +6616,7 @@ private:
                                               std::span<const std::string_view>(fpr_names)}) {
                         for (const auto name : names) {
                             if (name != "zero" && name != "k0" && name != "k1" &&
-                                !keeps_whole(name, hir_.address_bits == 32)) {
+                                !keeps_whole(*entity, name, hir_.address_bits == 32)) {
                                 everything.emplace_back(name);
                             }
                         }
@@ -6688,7 +6686,7 @@ private:
                     if ((!planned_kept && abi &&
                          std::ranges::find(abi->call_preserved_views, name) !=
                              abi->call_preserved_views.end()) ||
-                        (planned_kept && keeps_whole(name, hir_.address_bits == 32))) {
+                        (planned_kept && keeps_whole(*entity, name, hir_.address_bits == 32))) {
                         continue;
                     }
                     if (std::none_of(result.clobbers.begin(), result.clobbers.end(),
@@ -11911,6 +11909,39 @@ private:
         const auto initial_assignments = function.virtual_register_assignments;
         std::vector<bool> formed_values(count);
         color_values(false);
+        // A forward join can separate a parameter from the loop PHIs
+        // that carry it. Try reserving its color through the copy web
+        // before unrelated temporaries take it. Keep the original palette.
+        if (entity.dynamic_registers && options_.cprop_registers && problem.calls.empty() && fully_colored()) {
+            bool retry = false;
+            for (const auto& block : function.blocks) {
+                for (const auto& copy : block.instructions) {
+                    if (!copy.source_parameter || copy.kind != machine::InstructionKind::Copy ||
+                        copy.defs.size() != 1 || copy.uses.size() != 1 ||
+                        copy.uses.front().kind != machine::RegisterKind::Physical) continue;
+                    const auto id = virtual_id(copy.defs.front());
+                    if (!id) continue;
+                    auto& value = problem.values[*id];
+                    if (value.affinities.empty()) continue;
+                    const auto unit = static_cast<std::uint16_t>(copy.uses.front().id);
+                    value.ranked_endpoints.push_back({unit, 0, true});
+                    retry = true;
+                }
+            }
+            auto& colors = function.virtual_register_assignments;
+            const auto moves = retry ? weighted_moves(function) : 0;
+            if (moves) {
+                const auto original = colors;
+                RegisterUnits used;
+                for (const auto color : colors) if (color) used.set(color->value);
+                colors = initial_assignments;
+                color_values(false);
+                if (!fully_colored() || weighted_moves(function) >= moves ||
+                    std::ranges::any_of(colors, [&](auto color) {
+                        return color && !used.test(color->value);
+                    })) colors = original;
+            }
+        }
         // The order colors long ranges first, so the values it leaves
         // without a color are mostly short ones, although a long range
         // that went home instead would free its register for many of them.
@@ -16989,6 +17020,16 @@ private:
                 ? std::get_if<machine::ImmediateOperand>(&instruction.operands[1])
                 : nullptr;
             switch (opcode) {
+            case Opcode::Machine: {
+                // Word transfers ignore the high half. A memory operand
+                // still needs a canonical address, even in 32-bit mode.
+                const auto& form = subtarget_.target().instructions.at(
+                    std::get<machine::ImmediateOperand>(instruction.operands.front()).value);
+                const auto mnemonic = form.assembly_mnemonic;
+                if (index == 0 && (mnemonic == "mtc0" || mnemonic == "mtc1" ||
+                                   mnemonic == "ctc1")) return low(32);
+                return all;
+            }
             case Opcode::Store:
             case Opcode::GlobalStore:
                 return index == 0 ? low(use.mode.bits) : all;
@@ -26516,7 +26557,7 @@ private:
                               (id.value % 2 && !odd_single_fprs(subtarget_)))) ||
                 std::ranges::find(summary->clobbers, id) != summary->clobbers.end() ||
                 layout_uses_register(*layout, name)) continue;
-            const unsigned bits = floating || keeps_whole(name, hir_.address_bits == 32)
+            const unsigned bits = floating || keeps_whole(entity, name, hir_.address_bits == 32)
                 ? unit.bits : kept_bits;
             if (bits > fixed.preserved_bits[id.value])
                 result.kept.push_back(std::string(name) +
@@ -26656,16 +26697,15 @@ private:
     std::uint16_t private_kept_bits(const machine::Function& function) const {
         const auto& entity = hir_.function(function.source);
 
-        // A planned function keeps the GPRs outside its summary only as far
-        // as its callees do (an o32 callee keeps their low words), the ones
-        // it saves too, since a save keeps no more (kept_register_bits).
+        // The common width excludes the registers that the interface
+        // promises whole. Callers apply those exceptions individually.
         std::uint16_t kept = subtarget_.has_feature(Feature::Mips3) ? 64U : 32U;
         if (entity.dynamic_registers) {
             for (const auto& block : function.blocks) {
                 for (const auto& instruction : block.instructions) {
                     for (const auto& view : instruction.call_preserved_views) {
                         if (view.id < fpr_physical_base &&
-                            !keeps_whole(gpr_name({view.id}), hir_.address_bits == 32)) {
+                            !keeps_whole(entity, gpr_name({view.id}), hir_.address_bits == 32)) {
                             kept = std::min(kept, view.mode.bits);
                         }
                     }
@@ -27674,6 +27714,7 @@ struct CallLiveness {
     mir::ValueId call;
     std::optional<hir::FunctionId> callee;
     unsigned live{};
+    unsigned wide{};
     std::uint64_t frequency{1};
 };
 
@@ -27731,6 +27772,11 @@ std::vector<CallLiveness> call_liveness(const mir::ManagedModule& managed,
                (type.kind == hir::Type::Kind::Builtin && !is_void(module, value.type) &&
                 !is_floating(module, value.type) && type_bits(module, value.type) <= 64);
     };
+    Bits wide(words);
+    for (const auto& value : function.values) {
+        if (tracked(value.id) && type_bits(module, value.type) > 32)
+            wide[value.id.value / 64U] |= std::uint64_t{1} << (value.id.value % 64U);
+    }
     const auto set = [&](Bits& bits, mir::ValueId id) {
         if (tracked(id)) bits[id.value / 64U] |= std::uint64_t{1} << (id.value % 64U);
     };
@@ -27841,11 +27887,14 @@ std::vector<CallLiveness> call_liveness(const mir::ManagedModule& managed,
             const auto& value = function.values[id->value];
             clear(live, *id);
             if (value.kind == mir::ValueKind::Call) {
-                unsigned count = 0;
-                for (const auto word : live) count += static_cast<unsigned>(std::popcount(word));
+                unsigned count = 0, doublewords = 0;
+                for (std::size_t i = 0; i < words; ++i) {
+                    count += static_cast<unsigned>(std::popcount(live[i]));
+                    doublewords += static_cast<unsigned>(std::popcount(live[i] & wide[i]));
+                }
                 const std::uint64_t frequency = index < counts.size() ? counts[index].executions
                     : size_goal || !looped[index] ? 1U : 8U;
-                result.push_back({*id, value.callee, count, frequency});
+                result.push_back({*id, value.callee, count, doublewords, frequency});
             }
             read(value, live);
         }
@@ -27950,8 +27999,21 @@ bool plan_dynamic_interfaces(const mir::ManagedModule& managed, hir::Module& mod
             if (slot.physical_location) bound.insert(*slot.physical_location);
         }
         for (const auto& value : function.values) {
-            if (value.kind == mir::ValueKind::MachineInstruction ||
-                value.kind == mir::ValueKind::PatchValue ||
+            // Ordinary registry operands are SSA reads and writes. Only a
+            // transfer or a fixed register can observe a changed interface.
+            if (value.kind == mir::ValueKind::MachineInstruction) {
+                const auto& form = instruction_form(subtarget.target(), value.instruction_form);
+                const auto physical = [](std::string_view name) {
+                    return physical_register_id(name).has_value();
+                };
+                if (form.control != InstructionControlEffect::None || form.stack_delta ||
+                    std::ranges::any_of(form.implicit_reads, physical) ||
+                    std::ranges::any_of(form.implicit_writes, physical) ||
+                    std::ranges::any_of(form.operands, [](const auto& field) {
+                        return !field.register_storage.empty();
+                    })) excluded[index] = true;
+            }
+            if (value.kind == mir::ValueKind::PatchValue ||
                 value.kind == mir::ValueKind::DynamicAlloca) {
                 excluded[index] = true;
             }
@@ -28781,7 +28843,7 @@ bool plan_dynamic_interfaces(const mir::ManagedModule& managed, hir::Module& mod
         }
     };
     using SaveCosts = std::array<SaveCost, preserved_registers.size()>;
-    std::vector<SaveCosts> caller_costs(count);
+    std::vector<SaveCosts> caller_costs(count), width_costs(count);
     const auto transfer_issue = [&](unsigned bits) {
         const auto store = bits > 32 ? Instruction::Sd : Instruction::Sw;
         const auto load = bits > 32 ? Instruction::Ld : Instruction::Lw;
@@ -28870,13 +28932,15 @@ bool plan_dynamic_interfaces(const mir::ManagedModule& managed, hir::Module& mod
                     std::ranges::find(entity.clobbers, name) != entity.clobbers.end() ||
                     (planned[caller] && !planned_preserves(entity, name))) continue;
                 caller_costs[callee][reg].add(save_runs, transfer_issue(bits), transfer_bytes);
+                // A fixed doubleword contract must repair a narrow view.
+                // Planned callers can pass that view on instead.
+                if (!planned[caller] && bits > 32)
+                    width_costs[callee][reg].add(save_runs, transfer_issue(bits), transfer_bytes);
             }
         }
     }
     for (const auto index : order) {
-        if (!planned[index] || std::ranges::none_of(caller_costs[index], [](const SaveCost& cost) {
-                return cost.bytes != 0;
-            })) continue;
+        if (!planned[index] || calls_of[index].empty()) continue;
         const auto& body = managed.functions[index];
         auto& entity = entity_at(index);
         const auto& layout = interface(body.source);
@@ -28901,18 +28965,26 @@ bool plan_dynamic_interfaces(const mir::ManagedModule& managed, hir::Module& mod
             issue += transfer_issue(module.address_bits);
             bytes += transfer_bytes;
         }
+        // A word view suffices for narrow live ranges. Price each wider
+        // range as a caller split, in the same order as the kept colors.
+        const auto& choice = choices[index];
+        for (const auto& site : sites_of[index]) {
+            for (std::size_t rank = 0; rank < choice.kept && rank < site.wide; ++rank)
+                width_costs[index][choice.rank[rank]].add(site.frequency, transfer_issue(bits), transfer_bytes);
+        }
         for (std::size_t reg = 0; reg < preserved_registers.size(); ++reg) {
             const auto name = preserved_registers[reg];
-            const auto cost = caller_costs[index][reg];
-            if (cost.bytes == 0 ||
+            const bool kept = planned_preserves(entity, name);
+            const auto cost = kept ? width_costs[index][reg] : caller_costs[index][reg];
+            if (cost.bytes == 0 || (kept && bits <= 32) ||
                 bound.contains(std::string(name)) ||
                 std::ranges::find(abi->reserved_registers, name) != abi->reserved_registers.end() ||
-                std::ranges::find(entity.dynamic_free, name) == entity.dynamic_free.end() ||
                 layout_uses_register(*layout, name) ||
                 std::ranges::find(entity.clobbers, name) != entity.clobbers.end()) continue;
             if (size_goal ? cost.bytes > bytes
                           : std::pair(cost.cycles, cost.bytes) > std::pair(runs * issue, std::uint64_t{bytes})) {
-                entity.dynamic_save_if_written.emplace_back(name);
+                if (kept) entity.dynamic_keep_full.emplace_back(name);
+                else entity.dynamic_save_if_written.emplace_back(name);
             }
         }
     }

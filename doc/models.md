@@ -516,18 +516,19 @@ register a direct call or its result needs, the register in which most of
 its callers' arguments arrive as results or returned cells of other calls
 when no other parameter's argument arrives there, or the first free one of
 `a0`-`a3`, `t4`-`t9`, `v0`, and `v1`), or in none when its body does not
-read it, passes 32-bit integers and the addresses of `out` and `inout`
-channels sign-extended as `o32` does, returns the 32-bit cell of an `out` or
+read it, passes and returns single-register 32-bit integers and pointers
+sign-extended, returns the 32-bit cell of an `out` or
 `inout` parameter in a register rather than its channel when its body and
 every caller only copy the cell in and out around the call (an `inout` cell
 leaves in the volatile register it arrives in, the others in `v0` and `v1`
 beside the result, then `a0`-`a3` and other temporaries, and such an `out`
 parameter takes no register), and preserves
 `sp`, `fp`, and the share of `s0`-`s7` that weighing saves in its body
-against spills in its callers favors, keeping those s-registers, and `fp`
-where addresses are 32 bits, only as far as its own callees keep them; it
-changes the others freely, and its callers keep across a call to it only
-what its compiled body leaves unchanged.
+against spills in its callers favors. A planned function can pass on a
+callee's narrower preserved width for those s-registers and, with 32-bit
+addresses, for `fp`. It can instead preserve a whole s-register when its
+callers need the high bits. Callers keep across a call only what the
+compiled body leaves unchanged.
 
 `natural_alignment_limit`, a power of two, is the largest alignment in bytes
 that a scalar type has by its size in compilations with the entry as their

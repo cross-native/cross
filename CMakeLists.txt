@@ -5971,6 +5971,39 @@ if(BUILD_TESTING)
         LABELS "check.runtime;arch.mips;backend.native;feature.abi;feature.register_allocation;isa.vr4300;endian.big;opt.Os"
         SKIP_REGULAR_EXPRESSION "skipping MIPS")
 
+    set(group_word_dir "${CMAKE_SOURCE_DIR}/test/target/mips")
+    set(group_word_exports "-fwhole-program-exports=${group_word_dir}/group_word.exports")
+    add_test(NAME cross_mips_group_word_codegen
+        COMMAND "${CMAKE_COMMAND}"
+            -DCC=$<TARGET_FILE:cross_cc>
+            -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/mips-group-word
+            -P "${group_word_dir}/group_word.cmake")
+    set_tests_properties(cross_mips_group_word_codegen PROPERTIES
+        LABELS "check.compile;arch.mips;backend.native;feature.calls;feature.abi;feature.register_allocation;feature.model;isa.vr4300;endian.big;opt.O2")
+    foreach(level O2 Os)
+        add_test(NAME cross_mips_group_word_o32_${level}
+            COMMAND "${CMAKE_COMMAND}"
+                -DCC=$<TARGET_FILE:cross_cc>
+                -DSOURCE=${group_word_dir}/group_word.x
+                -DSTARTUP=${CMAKE_SOURCE_DIR}/test/support/mips_entry_start.s
+                -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/mips-group-word-o32-${level}
+                -DMIPS_CPUS=vr4300 -DMIPS_ENDIANS=b -DMIPS_SINGLE_CASE=ON -DEXPECTED=P
+                "-DCC_FLAGS=-${level};-fno-eval-calls;-fwhole-program;${group_word_exports}"
+                -P "${CMAKE_SOURCE_DIR}/test/language/semantics/mips.cmake")
+        add_test(NAME cross_mips_group_word_n64_${level}
+            COMMAND "${CMAKE_COMMAND}"
+                -DCC=$<TARGET_FILE:cross_cc>
+                -DSOURCE=${group_word_dir}/group_word.x
+                -DSTARTUP=${CMAKE_SOURCE_DIR}/test/support/mips_n64_entry_start.s
+                -DLINKER=${group_word_dir}/bare-n64.ld
+                -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/mips-group-word-n64-${level}
+                "-DEXTRA_FLAGS=-${level} -fno-eval-calls -fwhole-program ${group_word_exports}"
+                -P "${group_word_dir}/n64_runtime.cmake")
+        set_tests_properties(cross_mips_group_word_o32_${level} cross_mips_group_word_n64_${level} PROPERTIES
+            LABELS "check.runtime;arch.mips;backend.native;feature.calls;feature.abi;feature.register_allocation;isa.vr4300;endian.big;opt.${level}"
+            SKIP_REGULAR_EXPRESSION "skipping MIPS")
+    endforeach()
+
     add_test(NAME cross_mips_private_tail_codegen
         COMMAND "${CMAKE_COMMAND}"
             -DCC=$<TARGET_FILE:cross_cc>

@@ -313,6 +313,8 @@ struct Function {
     std::vector<std::string> dynamic_free;
     // Physical registers to save if allocation finds an actual clobber.
     std::vector<std::string> dynamic_save_if_written;
+    // Kept registers that retain their full width across narrower calls.
+    std::vector<std::string> dynamic_keep_full;
     // The register in which a planned dynamic function returns the final
     // cell of each `out` or `inout` parameter, by parameter, where empty
     // names keep its channel. Such an `out` parameter receives nothing and

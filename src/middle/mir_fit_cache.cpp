@@ -182,7 +182,7 @@ void function_facts(KeyWriter& out, const hir::Function& f) {
         f.abi_explicit, f.address_taken, f.section, f.minimum_alignment, f.visibility, f.weak,
         f.mergeable, f.alias_target, f.weakref_target, f.fixed_address, f.temperature, f.used,
         f.retain, f.no_stack_protector, f.no_sanitize, f.clobbers, f.dynamic_registered_abi,
-        f.dynamic_registers, f.dynamic_free, f.dynamic_save_if_written,
+        f.dynamic_registers, f.dynamic_free, f.dynamic_save_if_written, f.dynamic_keep_full,
         f.dynamic_outputs, f.dynamic_unread,
         f.variadic, f.variadic_bindings, f.naked, f.exception_behavior, f.ownership, f.labels);
     const auto declaration = [&](const FunctionDecl* decl) {

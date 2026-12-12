@@ -224,7 +224,7 @@ std::bitset<64> manual_writes(const Subtarget& subtarget, const hir::Module& mod
                               const hir::Function& entity);
 void apply_dynamic_plan(const hir::Module& module, const hir::Function& entity,
                         SignatureLayout& layout);
-bool keeps_whole(std::string_view name, bool word_addresses);
+bool keeps_whole(const hir::Function& entity, std::string_view name, bool word_addresses);
 bool planned_preserves(const hir::Function& entity, std::string_view name);
 bool planned_preserves(const hir::Function& entity, std::string_view name,
                        const machine::Function& body);

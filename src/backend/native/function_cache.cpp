@@ -246,7 +246,7 @@ void function_facts(Encoder& out, const hir::Function& f) {
                f.visibility, f.weak, f.mergeable, f.alias_target, f.weakref_target, f.fixed_address,
                f.temperature, f.used, f.retain, f.no_stack_protector, f.no_sanitize, f.clobbers,
                f.dynamic_registered_abi, f.dynamic_registers, f.dynamic_free,
-               f.dynamic_save_if_written, f.dynamic_outputs,
+               f.dynamic_save_if_written, f.dynamic_keep_full, f.dynamic_outputs,
                f.dynamic_unread, f.variadic, f.variadic_bindings, f.naked, f.exception_behavior,
                f.ownership, f.labels);
     parameter_locations(out, f.parameters);
