@@ -19259,6 +19259,104 @@ void absorb_linear_successor(
     disconnect_block(function, merge);
 }
 
+// A load on each arm of a diamond needs no speculation when the target
+// can index the two offsets with the outcome of an earlier comparison.
+bool select_load_address(ManagedFunction& function, const hir::Module& module,
+                         const Subtarget& subtarget, const CompilerOptions& options,
+                         ManagedBlock& owner, ManagedBlock& left, ManagedBlock& right,
+                         std::unordered_map<std::uint32_t, EffectId>& forwarded) {
+    const auto indexed = subtarget.target().cost_model.indexed_displacement;
+    if (!indexed || !options.compare_select_fusion || !options.machine_combine ||
+        !options.combine_addresses || !options.if_conversion_limit ||
+        owner.predecessors.size() != 1 || !function.labels.empty()) return false;
+    const auto condition = *owner.terminator.value;
+    const auto& order = function.values[condition.value];
+    const auto& guard = function.blocks[owner.predecessors.front().value].terminator;
+    if (order.kind != ValueKind::Binary || order.binary != BinaryOperation::UnsignedLess ||
+        guard.kind != TerminatorKind::ConditionalBranch || !guard.value) return false;
+    const auto& test = function.values[guard.value->value];
+    if (test.kind != ValueKind::Binary ||
+        (test.binary != BinaryOperation::Equal && test.binary != BinaryOperation::NotEqual) ||
+        guard.successors[test.binary == BinaryOperation::Equal ? 1 : 0] != owner.id ||
+        !std::ranges::is_permutation(test.operands, order.operands)) return false;
+    for (const auto* arm : {&left, &right}) {
+        if (arm->predecessors.size() != 1 || arm->values.empty()) return false;
+        for (const auto id : arm->values) {
+            const auto& op = function.values[id.value];
+            if (id == arm->values.back()) {
+                if (op.kind != ValueKind::PointerLoad || op.is_volatile_access ||
+                    !integer_type(module, op.type) || op.effect_input != arm->effect) return false;
+            } else if (op.kind != ValueKind::IndexedAddress && op.kind != ValueKind::ConstantInteger &&
+                       !(op.kind == ValueKind::Cast && op.cast == CastOperation::Reinterpret)) return false;
+        }
+    }
+    const auto& a = function.values[left.values.back().value];
+    const auto& b = function.values[right.values.back().value];
+    const auto x = a.operands[0], y = b.operands[0];
+    const auto pointer = function.values[x.value].type;
+    if (a.type != b.type || a.memory_alignment != b.memory_alignment ||
+        pointer != function.values[y.value].type) return false;
+    const auto& target = subtarget.target();
+    const auto low = constant_address_offset(function, module, target, x);
+    const auto high = constant_address_offset(function, module, target, y);
+    if (!low || !high || low->first != high->first || low->second.high || high->second.high ||
+        high->second.low <= low->second.low || !std::in_range<std::int32_t>(high->second.low) ||
+        !indexed(high->second.low - low->second.low, static_cast<std::int64_t>(high->second.low)))
+        return false;
+    const auto& base = module.type(function.values[low->first.value].type);
+    const auto width = storage_size(module, a.type, target);
+    if (!base.pointee || !width || high->second.low + width > storage_size(module, *base.pointee, target) ||
+        width * 8 > subtarget.selected_integer_bits()) return false;
+    const auto cost = subtarget.select_cost({type_bits(module, pointer), false, false});
+    if (!cost || *cost > options.if_conversion_limit) return false;
+
+    auto& join = function.blocks[left.terminator.successors.front().value];
+    if (join.id == owner.id || join.id == left.id || join.id == right.id) return false;
+    bool merged = false;
+    for (const auto id : join.values) {
+        const auto& phi = function.values[id.value];
+        if (phi.kind != ValueKind::Phi) continue;
+        for (const auto& edge : phi.incoming) {
+            if (edge.predecessor == left.id && edge.value != a.id) return false;
+            if (edge.predecessor == right.id && edge.value != b.id) return false;
+        }
+        merged = true;
+    }
+    if (!merged) return false;
+
+    ManagedValue choice;
+    choice.id = {static_cast<std::uint32_t>(function.values.size())};
+    choice.location = owner.terminator.location;
+    choice.inline_site = owner.terminator.inline_site;
+    choice.kind = ValueKind::Select;
+    choice.type = pointer;
+    choice.operands = {condition, x, y};
+    auto& load = function.values[a.id.value];
+    load.operands[0] = choice.id;
+    load.access_record.reset();
+    load.access_offset.reset();
+    load.type_classes = 0;
+    owner.values.insert(owner.values.end(), left.values.begin(), left.values.end() - 1);
+    owner.values.insert(owner.values.end(), right.values.begin(), right.values.end() - 1);
+    owner.values.push_back(choice.id);
+    owner.values.push_back(load.id);
+    function.values.push_back(std::move(choice));
+    left.values.clear();
+    right.values.clear();
+    std::erase(join.predecessors, right.id);
+    auto& effects = function.effects[join.effect.value].incoming;
+    std::erase_if(effects, [&](const auto& edge) { return edge.predecessor == right.id; });
+    for (const auto id : join.values)
+        std::erase_if(function.values[id.value].incoming,
+                      [&](const auto& edge) { return edge.predecessor == right.id; });
+    owner.terminator.kind = TerminatorKind::Branch;
+    owner.terminator.value.reset();
+    owner.terminator.successors = {left.id};
+    disconnect_block(function, right);
+    absorb_linear_successor(function, owner.id, left.id, forwarded);
+    return true;
+}
+
 // Converts the diamond owned by OWNER_INDEX. Disconnected arms stay in place
 // as unreachable blocks, and effects to be replaced are recorded in FORWARDED
 // (from -> to); if_convert_diamonds applies both once at the end.
@@ -19411,6 +19509,8 @@ bool if_convert_one_diamond(ManagedFunction& function,
         }
         if (arms.empty()) return false;
     }
+    if (joins && price_shared_join && select_load_address(function, hir_module, subtarget,
+            options, owner, truth, falsity, forwarded)) return true;
     if (std::any_of(arms.begin(), arms.end(), [&](const auto* arm) { return !pure_arm(*arm); }) ||
         (options.jump_tables && dense_equality_tail())) return false;
     // The loads of the arms join OWNER's effect chain, truth arm first; the

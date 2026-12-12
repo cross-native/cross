@@ -24928,6 +24928,9 @@ public:
             select_integer_arithmetic(function);
             select_storage(function);
             select_residual_scalars(function);
+            if (options_.machine_combine && options_.compare_select_fusion &&
+                options_.optimize_for == OptimizationGoal::Speed)
+                fold_carry_addresses(function);
             if (options_.machine_combine && subtarget_.has_feature(Feature::Movbe))
                 fold_byte_reversing_accesses(function);
             select_vector_literals(function);
@@ -26747,6 +26750,116 @@ private:
                 if (replacements[i]) code[i].opcode = *replacements[i];
             std::size_t index = 0;
             std::erase_if(code, [&](const auto&) { return removed[index++]; });
+        }
+    }
+
+    // On the unequal edge, CMP has already computed the unsigned order.
+    // SBB r,r gives -1 for the lower offset and 0 for the higher one.
+    void fold_carry_addresses(machine::Function& function) const {
+        if (!function.labels.empty()) return;
+        const bool use_index = subtarget_.has_instruction(Instruction::Sbbq) &&
+            subtarget_.latency(Instruction::Sbbq) <= subtarget_.latency(Instruction::Addq) +
+                subtarget_.latency(Instruction::Cmovneq);
+        const auto flags = machine::Register::physical_register(flags_storage, machine::i64);
+        std::optional<native::MachineLiveness> live;
+        for (auto& block : function.blocks) {
+            auto& code = block.instructions;
+            if (block.id == function.entry || block.predecessors.size() != 1 ||
+                (code.size() != 5 && code.size() != 6) || !block.edge_programs.empty() ||
+                code.back().kind != machine::InstructionKind::Branch ||
+                code[0].opcode != Opcode::FrameLea ||
+                (code[1].opcode != Opcode::SimdAddq && code[1].opcode != Opcode::FrameLea) ||
+                (code[2].opcode != Opcode::SimdCmpl && code[2].opcode != Opcode::SimdCmpq) ||
+                code[3].opcode != Opcode::ScalarCmovq ||
+                std::ranges::any_of(code, [](const auto& op) { return op.patch || op.frame_effect; })) continue;
+            auto& pred = function.blocks[block.predecessors.front().value];
+            if (pred.instructions.size() < 2 || !pred.edge_programs.empty()) continue;
+            const auto& branch = pred.instructions.back();
+            auto& cmp = pred.instructions[pred.instructions.size() - 2];
+            if (branch.kind != machine::InstructionKind::ConditionalBranch ||
+                (branch.condition_predicate != Opcode::FlagsEq && branch.condition_predicate != Opcode::FlagsNe) ||
+                cmp.opcode != code[2].opcode || cmp.operands.size() != 2 || cmp.patch ||
+                code[2].operands.size() != 2 || cmp.uses.size() != 2 ||
+                !std::holds_alternative<machine::RegisterOperand>(cmp.operands[0]) ||
+                !std::holds_alternative<machine::RegisterOperand>(cmp.operands[1])) continue;
+            // Only the unequal edge may choose the operand order. The
+            // opposite arm must not flip the carry a second time.
+            const auto unequal = branch.condition_predicate == Opcode::FlagsNe ? 1U : 2U;
+            if (std::get<machine::BlockOperand>(branch.operands[unequal]).target != block.id) continue;
+            const bool swap = cmp.operands != code[2].operands;
+            if (swap && (cmp.operands[0] != code[2].operands[1] ||
+                         cmp.operands[1] != code[2].operands[0])) continue;
+
+            const auto* address = std::get_if<machine::FrameAddressOperand>(&code[0].operands[0]);
+            if (!address || code[0].defs.empty() || code[1].defs.empty()) continue;
+            const auto base = address->base;
+            const auto index = code[0].defs.front();
+            const auto other = code[1].defs.front();
+            if (index.kind != machine::RegisterKind::Physical || base == index || other == index ||
+                std::ranges::any_of(cmp.uses, [&](auto r) { return r.id == other.id || r.id == index.id; }))
+                continue;
+            std::int64_t high;
+            if (code[1].opcode == Opcode::FrameLea) {
+                const auto* upper = std::get_if<machine::FrameAddressOperand>(&code[1].operands[0]);
+                if (!upper || upper->base != base) continue;
+                high = upper->offset;
+            } else {
+                const auto* addend = std::get_if<machine::ImmediateOperand>(&code[1].operands[0]);
+                if (!addend || other != base || code[1].uses.front() != base) continue;
+                high = static_cast<std::int64_t>(addend->value);
+            }
+            auto& select = code[3];
+            const bool inverted = select.condition_predicate == Opcode::FlagsUge;
+            if ((!inverted && select.condition_predicate != Opcode::FlagsUlt) ||
+                select.uses.size() != 3 || select.uses[inverted ? 1 : 0] != index ||
+                select.uses[inverted ? 0 : 1] != other || select.defs.front() != select.uses[1]) continue;
+            if (!std::in_range<std::int32_t>(high) || high <= address->offset) continue;
+            const auto scale = static_cast<std::uint64_t>(high - address->offset);
+            if (!subtarget_.target().cost_model.indexed_displacement(scale, high)) continue;
+
+            if (!live) live = native::unit_liveness(function, flags_storage.value + 1, phi_instruction, true);
+            const auto& out = live->blocks[live->index(block.id)].out;
+            if (out.contains(flags.id) || out.contains(select.uses[0].id) ||
+                (swap && live->blocks[live->index(pred.id)].out.contains(flags.id))) continue;
+            const bool load = code.size() == 6;
+            if (!load && code[1].opcode == Opcode::SimdAddq &&
+                subtarget_.latency(Instruction::Leaq) > subtarget_.latency(Instruction::Addq) +
+                    subtarget_.latency(Instruction::Cmpq)) continue;
+            if (load && (!use_index || code[4].opcode != Opcode::ScalarPointerLoad || code[4].uses.size() != 1 ||
+                         code[4].operands.size() != 1 || out.contains(select.defs.front().id) ||
+                         register_unit(function, code[4].uses.front()) != select.defs.front().id)) continue;
+
+            if (swap) {
+                std::swap(cmp.operands[0], cmp.operands[1]);
+                std::swap(cmp.uses[0], cmp.uses[1]);
+            }
+            // For an address result the LEAs can run in parallel with
+            // the comparison. An extra LEA after SBB would serialize them.
+            if (!load) {
+                auto& upper = code[1];
+                if (upper.opcode == Opcode::SimdAddq) {
+                    upper.opcode = Opcode::FrameLea;
+                    upper.operands[0] = machine::FrameAddressOperand{base, static_cast<std::int32_t>(high)};
+                    std::erase(upper.defs, flags);
+                    upper.ties.clear();
+                }
+                code.erase(code.begin() + 2);
+                continue;
+            }
+            auto& mask = code[0];
+            mask.opcode = Opcode::SimdSbbq;
+            mask.uses = {index, index, flags};
+            mask.defs = {index, flags};
+            mask.operands = {register_operand(index), register_operand(index)};
+            mask.ties = {{0, 1}};
+            mask.debug_definition.reset();
+            auto& result = code[4];
+            result.opcode = Opcode::ScalarIndexedLoad;
+            result.uses = {base, index};
+            result.operands = {register_operand(base), register_operand(index),
+                               machine::ImmediateOperand{scale, 0, machine::i64},
+                               machine::ImmediateOperand{static_cast<std::uint64_t>(high), 0, machine::i64, true}};
+            code.erase(code.begin() + 1, code.begin() + 4);
         }
     }
 

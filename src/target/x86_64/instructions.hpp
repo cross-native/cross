@@ -117,6 +117,7 @@ enum class Instruction : std::uint16_t {
     Cmpq,
     Setae,
     Setge,
+    Sbbq,
     Count,
 };
 
