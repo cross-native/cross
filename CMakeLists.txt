@@ -5999,8 +5999,12 @@ if(BUILD_TESTING)
                 -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/mips-group-word-n64-${level}
                 "-DEXTRA_FLAGS=-${level} -fno-eval-calls -fwhole-program ${group_word_exports}"
                 -P "${group_word_dir}/n64_runtime.cmake")
-        set_tests_properties(cross_mips_group_word_o32_${level} cross_mips_group_word_n64_${level} PROPERTIES
-            LABELS "check.runtime;arch.mips;backend.native;feature.calls;feature.abi;feature.register_allocation;isa.vr4300;endian.big;opt.${level}"
+        set(group_word_labels "check.runtime;arch.mips;backend.native;feature.calls;feature.abi;feature.register_allocation;endian.big;opt.${level}")
+        set_tests_properties(cross_mips_group_word_o32_${level} PROPERTIES
+            LABELS "${group_word_labels};isa.vr4300;profile.o32"
+            SKIP_REGULAR_EXPRESSION "skipping MIPS")
+        set_tests_properties(cross_mips_group_word_n64_${level} PROPERTIES
+            LABELS "${group_word_labels};isa.mips64;profile.n64"
             SKIP_REGULAR_EXPRESSION "skipping MIPS")
     endforeach()
 
