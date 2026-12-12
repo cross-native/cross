@@ -1148,8 +1148,18 @@ private:
                 llvm_promotions(hir_, options_, callee, argument_types);
             out_ << "call " << abi_name(callee.abi, value.location)
                  << attribute_prefix(promotions.result)
-                 << ir_type(hir_, value.type) << ' '
-                 << (value.callee
+                 << ir_type(hir_, value.type) << ' ';
+            // With opaque pointers LLVM needs the call's own function
+            // type to apply the variadic convention, including SysV AL.
+            if (callee.variadic) {
+                out_ << '(';
+                for (const auto& parameter : callee.parameters) {
+                    out_ << (parameter_cell(parameter) ? "ptr" : ir_type(hir_, parameter.type))
+                         << ", ";
+                }
+                out_ << "...) ";
+            }
+            out_ << (value.callee
                          ? symbol_name(hir_.function(*value.callee).link_symbol)
                          : reference(value.operands.front()))
                  << '(';
