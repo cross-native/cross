@@ -24119,6 +24119,7 @@ private:
         std::vector<std::vector<std::pair<std::uint32_t, bool>>> readers(
             function.virtual_registers.size());
         std::vector<bool> other_reads(function.virtual_registers.size());
+        std::vector<bool> complement(function.virtual_registers.size());
         std::vector<std::optional<std::pair<std::uint32_t, std::size_t>>>
             definitions(function.virtual_registers.size());
         for (std::uint32_t block = 0; block < count; ++block) {
@@ -24158,7 +24159,19 @@ private:
                      (!immediate || zero)) ||
                     (opcode >= Opcode::CmpSlt && opcode <= Opcode::CmpUge &&
                      zero && zero_branches(opcode));
-                if (!free || (!subtarget_.has_feature(Feature::Mips3) &&
+                // A shared SLT need not materialize its complement if
+                // all readers can test the opposite sense instead.
+                bool invert = false;
+                if (!free && opcode >= Opcode::CmpSlt && opcode <= Opcode::CmpUge) {
+                    if (immediate) {
+                        const auto form = compare_immediate(opcode, immediate->value, value.uses.front().mode.bits);
+                        invert = form && form->complement;
+                    } else {
+                        invert = opcode == Opcode::CmpSle || opcode == Opcode::CmpUle ||
+                            opcode == Opcode::CmpSge || opcode == Opcode::CmpUge;
+                    }
+                }
+                if ((!free && !invert) || (!subtarget_.has_feature(Feature::Mips3) &&
                               value.uses.front().mode.bits > 32) ||
                     !std::all_of(value.uses.begin(), value.uses.end(),
                                  [](const machine::Register& use) {
@@ -24168,6 +24181,7 @@ private:
                     continue;
                 }
                 definitions[value.defs.front().id] = std::pair{block, index};
+                complement[value.defs.front().id] = invert;
             }
         }
         bool changed = false;
@@ -24185,6 +24199,16 @@ private:
                                      function.blocks[reader.first].instructions.back(),
                                      value, opcode);
                              })) {
+                continue;
+            }
+            if (complement[id]) {
+                function.blocks[home].instructions[index].opcode = negated_comparison(opcode);
+                for (const auto& [block, ignored] : readers[id]) {
+                    auto& predicate = function.blocks[block].instructions.back().condition_predicate;
+                    predicate = predicate.empty() ? machine::TargetOpcodeId{Opcode::Iszero}
+                                                  : machine::TargetOpcodeId{};
+                }
+                changed = true;
                 continue;
             }
             bool kept = false;
