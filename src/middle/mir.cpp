@@ -13535,6 +13535,27 @@ private:
             if (!reachable_[block]) return false;
             if (store) require_input(BlockId{block});
         }
+        // With a sparse multiway choice of constants, keeping the
+        // selected literal live across the join can cost more edge
+        // transfers than the few loads it replaces. This does not
+        // apply to a merge write, which defines a computed value.
+        if (multiple && !pending.empty()) {
+            unsigned stores = 0, loads = 0;
+            bool literals = true;
+            for (const auto& group : groups) {
+                for (const auto id : group.second) {
+                    const auto& op = function_.values[id.value];
+                    if (op.kind == ValueKind::Load) ++loads;
+                    if (op.kind != ValueKind::Store) continue;
+                    ++stores;
+                    auto input = op.operands.front();
+                    while (function_.values[input.value].kind == ValueKind::Cast)
+                        input = function_.values[input.value].operands.front();
+                    literals &= function_.values[input.value].kind == ValueKind::ConstantInteger;
+                }
+            }
+            if (literals && stores > loads && stores > 2) return false;
+        }
         for (std::size_t i = 0; i < pending.size(); ++i) {
             for (auto pred : function_.blocks[pending[i].value].predecessors) {
                 if (!reachable_[pred.value]) return false;
