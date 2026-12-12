@@ -104,3 +104,17 @@ foreach(flag -Wunreachable-code -Wno-unreachable-code)
         message(FATAL_ERROR "wrong code after a raw exit\n${text}")
     endif()
 endforeach()
+
+# HIR validates manual endpoints before raw lowering needs the stack
+# layout. That second query must not repeat the planner's diagnostics.
+file(WRITE "${OUTPUT}-invalid.x" [=[
+[[naked]] global void invalid(u64 x "unknown_gp") {
+    $::_ret();
+}
+]=])
+expect_failure("${OUTPUT}-invalid.x" "${OUTPUT}-invalid.ll")
+string(REGEX MATCHALL "unknown x86-64 register endpoint 'unknown_gp'" reports "${LAST_STDERR}")
+list(LENGTH reports count)
+if(NOT count EQUAL 1)
+    message(FATAL_ERROR "expected one unknown-register diagnostic\n${LAST_STDERR}")
+endif()

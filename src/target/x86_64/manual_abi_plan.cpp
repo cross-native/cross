@@ -1619,10 +1619,15 @@ RawInterface raw_interface(const hir::Module& module, const Subtarget& subtarget
             result.registers[i] = single(automatic.parameters[i].value);
     result.registers.back() = single(automatic.result);
     if (diagnostics && hir::manual_interface(function)) {
-        const auto plan = Planner(module, subtarget.target(), subtarget, *diagnostics).plan_function(function);
+        // HIR validation has already reported invalid endpoints. Lowering
+        // still runs after an error, to diagnose independent body errors.
+        DiagnosticBuffer ignored;
+        Diagnostics local(*diagnostics, ignored);
+        const auto plan = Planner(module, subtarget.target(), subtarget, local).plan_function(function);
+        if (!plan.valid) return result;
         for (const auto& parameter : plan.parameters) {
             const auto i = parameter.parameter_index;
-            if (!plan.valid || i >= result.stack.arguments.size()) continue;
+            if (i >= result.stack.arguments.size()) continue;
             const auto& location = function.parameters[i].physical_location;
             auto& arg = result.stack.arguments[i];
             if (location && *location != "auto" && !retains_variadic_shadows(parameter.input, arg))
