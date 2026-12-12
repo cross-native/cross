@@ -62,11 +62,17 @@ SECTIONS {
  .bss : { *(.bss .bss.*) }
 }
 """)
+    preserved = {
+        "x86_64": "r13, r12, rbx, rbp, r15, r14",
+        "aarch64": "x19, x30, x20, x21, x22, x23, x24, x25, x26, x27, x28",
+    }.get(arch, "s1, ra, s0, s2, s3, s4, s5, s6, s7, fp")
     layout = model(f"""
 unwind "chain" {{
     format = records;
     section = frames;
-    all_saves = false;
+    registers = [{preserved}];
+    save_order = descending;
+    save_stride = {width};
     field "start" {{ value = start; width = {width}; }}
     field "end" {{ value = end; width = {width}; }}
     field "size" {{ value = cfa_offset; width = {width}; }}
@@ -148,6 +154,10 @@ assert builtin == run(*probe, "-S", layout, "-mprofile=custom", tables, "-funwin
 assembly = run(*probe, "-S", layout, select, asynchronous, "-o", "-")
 assert assembly == run(*probe, "-S", layout, "-mprofile=custom", asynchronous, "-o", "-")
 assert '"ao",@progbits,' in assembly and ".cfi_" not in assembly, assembly
+jump = 'register void *link "ra"; $::_jr(link);' if arch.startswith("mips") else "$::_ret();"
+(root / "naked.x").write_text("[[naked]] global void leaf() { " + jump + " }\n")
+naked = run(cc, *compile_flags, layout, select, asynchronous, "-S", "naked.x", "-o", "-")
+assert "leaf:" in naked and "cross.unwind" not in naked and ".cfi_" not in naked, naked
 (root / "rows.s").write_text(assembly)
 run(assembler, *target, "rows.s", "-o", "rows.o")
 run(*probe, "-c", layout, select, asynchronous, "-g", "-o", "both.o")
@@ -266,6 +276,12 @@ expected = [(limit - row[0], *row[1:]) for row, limit in zip(rows, [r[0] for r i
 encoding = (">" if arch.startswith("mips") else "<") + "IBBBBhBbb"
 actual = list(struct.iter_unpack(encoding, data))
 assert len(expected) >= 5 and actual == expected, (actual, expected, frames, assembly)
+
+if arch != "x86_64":
+    words = model(base.replace("value = length;", "value = length; scale = 4;"), "words.xm")
+    run(*probe, "-c", words, select, asynchronous, "-o", "words.o")
+    scaled = list(struct.iter_unpack(encoding, dump("words.o", "frames")))
+    assert scaled == [(size // 4, *facts) for size, *facts in actual], scaled
 
 # Split parts each own a separate linked table, even without address fields.
 hot = here.parents[1] / "target" / "mips" / "hot_cold.x"
