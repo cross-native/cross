@@ -105,15 +105,33 @@ letters, digits, `_`, `.`, and `$`, such as the `::` in `"app::run"`. GNU `as`
 accepts quoted symbol names from version 2.26. Linker scripts and debuggers
 need the same quoting, for example `ENTRY("app::run")` in a GNU `ld` script.
 
-`-funwind-tables` (or `-fasynchronous-unwind-tables`) emits CFI or SEH unwind
-records; no unwinder is linked. By default functions assume nothing unwinds
-through them; `-funwind-model=platform` keeps incoming frame state intact for a
-platform unwinder even without tables.
+`-funwind-tables` and `-fasynchronous-unwind-tables` use the profile's
+`unwind` entry unless you select one with `-funwind-format=NAME`. The shipped
+`cfi` entry emits DWARF CFI on ELF and Mach-O. The shipped `seh` entry emits
+Win64 unwind codes on COFF. Neither option links an unwinder.
+`-funwind-model=platform` keeps incoming frame state intact for a platform
+unwinder even without tables.
+
+For a stack walker of your own, define an [unwind entry](models.md#unwind-entries)
+with `format = records`. Use `granularity = range` for asynchronous tables.
+The default `function` granularity describes the frame at calls. Each hot
+or cold part has its own rows. Naked functions have none. On ELF the rows
+use `SHF_LINK_ORDER` to follow the code under `--gc-sections`. On COFF they
+belong to an associative COMDAT and on Mach-O to a `live_support` section.
+
+Use target register names in the lists. For example, the return address
+has a stack home at CFA minus 8 on entry to an x86-64 function. On MIPS and
+AArch64 it starts in `ra` and `x30`, respectively. Include that register in
+`registers` if the function saves it and `all_saves` is true. Use `absent` on
+`ra_offset` for a row where the address is still in its register. A save
+order can constrain MIPS stack slots, x86-64 pushes and AArch64 register
+pairs. A fixed frame record or the transfer widths can make the requested
+order or stride impossible. The compiler diagnoses such a function.
 
 `-g` adds DWARF 5 debugging information ([invoke.md](invoke.md#debugging-information))
 in all three formats. ELF and COFF objects describe frames in `.debug_frame`,
 beside the SEH records of COFF unwind tables. Mach-O objects describe frames in
-`__DWARF,__debug_frame`. With unwind tables they also carry
+`__DWARF,__debug_frame`. With the `cfi` unwind entry they also carry
 `__TEXT,__eh_frame`. On x86-64 the Mach-O frame rows locate the incoming
 `r10` and `r11` while a static stack probe borrows them and follow the
 stack adjustment back to the caller's CFA at the return. A shrink-wrapped
@@ -1658,9 +1676,8 @@ the last address the function or its callers wrote without writing to the
 new stack: fixed frames and dynamic storage are probed one 4 KiB step at a
 time, so that a guard page stops a stack overflow, and at a call `sp` is at
 most 1 KiB below the last write. A frame may be up to 2 GiB.
-`-funwind-tables`
-and `-g` describe its frame with CFI, and `-g` also gives line rows and the
-places of variables. `-ffunction-sections`, `-fdata-sections`,
+The default unwind entry and `-g` describe the frame with CFI. Debug
+information also gives line rows and the places of variables. `-ffunction-sections`, `-fdata-sections`,
 `[[section]]`, `[[weak]]`, and `[[visibility]]` apply as on the other ELF
 targets.
 

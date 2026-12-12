@@ -339,7 +339,8 @@ preset, profile, or command line), and whether it is `implemented` or only
 | `-fjump-tables`, `-fno-jump-tables` | Permit or disable dispatching a `switch` through a jump table. From `-Og`, a chain of tests of one value against constants may become a load of the matching case's block address from a table in the function's read-only data and an indirect branch, after a range check that sends other values to the default unless the value cannot leave the table's range. On MIPS and AArch64 a table is used where it costs less than the tests it replaces on the selected CPU: in cycles under the speed presets, in bytes under `-Os` and `-Oz`. x86-64 uses a table for a run of at least four tests of 0, 1, 2, and so on, whose cases are distinct blocks. |
 | `-ffast-math` | Relax floating-point rules: finite math only, no signed zeros, `-ffp-contract=fast`. Under a profile that traps floating exceptions ([models.md](models.md#profiles)), it reassociates floating operations only when no exception but divide-by-zero traps, and `-ffp-contract=fast` fuses a multiply and an add only when overflow and underflow do not trap. |
 | `-ffp-exception-behavior=ignore`, `=maytrap`, `=strict` | Select what optimization assumes of a floating operation that may raise an exception that the profile traps, with the meanings of Clang's option ([spec.md](spec.md#types-and-object-model)): `ignore`, the default, assumes that none raises one, so such operations are speculated, moved, and removed as under a masked profile; `maytrap` never runs one where the source does not, but lets it move past other operations and memory accesses and removes it when its result is unused, as GCC's default `-ftrapping-math` does; `strict` also keeps it where the source runs it, in order, even when its result is unused. `[[fp_exceptions(...)]]` on a function definition selects a function's own behavior, and a profile may set `f.fp-exception-behavior`. Under a masked profile the three are the same. |
-| `-funwind-tables` | Emit unwind tables (CFI or SEH). No unwinder is linked. |
+| `-funwind-tables`, `-fasynchronous-unwind-tables` | Emit unwind tables without linking an unwinder. Both default off. Asynchronous tables describe instruction ranges and require a range-capable format. |
+| `-funwind-format=NAME` | Choose an [unwind entry](models.md#unwind-entries) for either table option. This overrides the profile's `unwind` property. The default is `cfi` on ELF and Mach-O, `seh` on COFF. Selecting a format alone leaves tables off. |
 | `-finline`, `-fno-inline` | Permit or disable discretionary inlining; `-finline` also enables ordinary inlining explicitly. `[[always_inline]]` still applies. |
 | `-fspill-to-registers`, `-fno-spill-to-registers` | Permit or disable keeping a value that gets no register of its own bank in a free register of another bank instead of a frame slot, as GCC's spill classes do, where moving it there and back costs less than the slot's loads and stores. From `-O1`. MIPS keeps floating values in general registers and, in functions with floating values, integers in floating registers ([targets.md](targets.md#mips)); the other targets keep frame slots. |
 | `-fno-inline-functions` | Disable inlining under the small-callee budget. Called-once inlining has its own control. |
@@ -638,12 +639,14 @@ format](targets.md#elf-sample-probe-map) define how to group copies.
 | `-g0` | Emit none (the default). |
 
 The last of these options counts. The shipped `dwarf` entry emits DWARF 5:
-line tables, call-frame information in `.debug_frame` (not loaded; with
-`-funwind-tables` the frames are also in `.eh_frame`), and the compile unit
+line tables, call-frame information in the unloaded `.debug_frame` section,
+and the compile unit
 with its namespaces, functions, the calls inlined into them, variables, and
 types. `dwarf-lines` emits only the line tables, the inlined calls, and the
 call-frame information, and [models.md](models.md#debug-entries) describes
-entries of your own.
+entries of your own. Unwind tables are independent of these frames. For
+example, `-g -funwind-tables -funwind-format=cfi` emits both `.debug_frame`
+and `.eh_frame` on ELF.
 
 A variable is described where its current value is. An object in memory,
 which every local is at `-O0` and an object whose address is taken is at any

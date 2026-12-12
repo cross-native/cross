@@ -201,7 +201,7 @@ of the tables ([Unwind entries](#unwind-entries)).
 
 ### Inheritance
 
-An `abi`, `profile`, `optimization`, or `cpu` entry can name one base with
+An `abi`, `profile`, `unwind`, `optimization`, or `cpu` entry can name one base with
 `inherits = "name";` or several with `inherits = ["first", "second"];`.
 Each base must be distinct, including when named by an alias, and must be
 an entry of the same kind in a loaded file. It may be declared later.
@@ -231,8 +231,8 @@ An entry starts from its bases in list order and applies its own settings.
   and `fp_traps`. Order is significant for properties such as ABI
   `stack_order` and `variadic_save_banks` and profile `data_bases`. Each
   such list comes intact from its nearest definition.
-- In an ABI or profile, `remove property;` clears an inherited property
-  to its default. In an ABI, `remove kind "name";` drops an inherited
+- In an ABI, profile, or unwind entry, `remove property;` clears an inherited property
+  to its default. In an ABI or unwind entry, `remove kind "name";` drops an inherited
   block, as in `remove rule "floating-soft";`. The named setting must
   exist in a base. Removal counts as a local definition for descendants
   and resolves competing definitions at the same depth. Every resolved
@@ -1502,7 +1502,8 @@ On ELF, a function's rows are in a section linked to the function's section
 (SHF_LINK_ORDER); on COFF, in an associative COMDAT section; on Mach-O, in a
 section with the live-support attribute. A linker that removes a function
 removes its rows. Rows follow link order. An `unwind` entry contains only
-`field` blocks.
+`field` blocks. An inherited field keeps its position when overridden.
+New fields follow the inherited ones in declaration order.
 
 ## Instruction entries
 
