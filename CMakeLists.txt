@@ -6751,7 +6751,7 @@ if(BUILD_TESTING)
                 -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/mips-hazard-padding
                 -P "${CMAKE_SOURCE_DIR}/test/target/mips/hazard_padding.cmake")
     set_tests_properties(cross_mips_hazard_padding PROPERTIES
-        LABELS "check.codegen;arch.mips;backend.native;feature.errata;feature.assembler;isa.r3000;isa.vr4300;isa.mips32r2;isa.mips32r6;endian.big;opt.O2")
+        LABELS "check.codegen;arch.mips;backend.native;feature.errata;feature.assembler;isa.r3000;isa.r4000;isa.vr4300;isa.mips32r2;isa.mips32r6;endian.big;endian.little;opt.O2")
     # The Release 2 selections (SEB, SEH, WSBH, DSBH, DSHD, EXT, INS, DEXT,
     # DINS, DROTR, MUL): which CPUs select them, and their results under
     # o32 on MIPS32 and MIPS64 Release 2 CPUs and under n64.

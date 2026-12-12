@@ -76,10 +76,9 @@ file(READ "${OUTPUT}-O2.s" text)
 # instructions apart.
 body("${text}" invalidate code)
 expect(invalidate "${code}" "\tsw\t[^\n]*\n\tnop\n\tnop\n\tcache\t17,")
-# Status write: four instructions before a coprocessor use, so three before
-# the return jump and its delay slot.
+# The jump and slot pay two of the four words before a coprocessor use.
 body("${text}" set_status code)
-expect(set_status "${code}" "\tmtc0\t[$]a0,[$]12\n\tnop\n\tnop\n\tnop\n\tjr\t[$]ra\n")
+expect(set_status "${code}" "\tmtc0\t[$]a0,[$]12\n\tnop\n\tnop\n\tjr\t[$]ra\n")
 # TLB write: three instructions before a load, which may sit in the delay
 # slot of the return.
 body("${text}" after_tlb code)

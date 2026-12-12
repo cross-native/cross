@@ -184,7 +184,6 @@ public:
         state_ = {};
         slot_.reset();
         previous_flow_ = WordFlow::Next;
-        seed_entry();
     }
 
     // Advance the same issue state on the chosen words and on every gap.
@@ -230,7 +229,6 @@ public:
         slot_.reset();
         if (has_slot(word.flow)) slot_.emplace(Slot{code_.size(), state_});
         advance(word);
-        if (previous_flow_ == WordFlow::Call || word.flow == WordFlow::CompactCall) seed_entry();
         previous_flow_ = word.flow;
         code_.emplace_back(std::move(word));
         return std::span(code_).subspan(first);
@@ -289,6 +287,7 @@ private:
         unsigned required{};
         std::span<const HazardEvent> unseparated_by;
         bool class_write{};
+        std::size_t producer{};
     };
 
     struct State {
@@ -332,23 +331,24 @@ private:
         return result;
     }
 
-    void write(std::string_view resource, unsigned stage, bool class_write,
-               std::span<const HazardEvent> unseparated_by = {}, unsigned separated = 0) {
-        const auto required = requirement(resource, stage, class_write);
-        if (required <= separated) return;
+    void write(std::string_view resource, unsigned stage, std::size_t producer,
+               const HazardEventEntry* event = nullptr) {
+        const auto required = requirement(resource, stage, event != nullptr);
+        if (!required) return;
         std::erase_if(state_.pending, [&](const Pending& pending) {
             return pending.resource == resource;
         });
-        state_.pending.push_back({std::string(resource), stage, separated, required,
-                            unseparated_by, class_write});
+        const std::span<const HazardEvent> excluded = event
+            ? std::span(event->unseparated_by) : std::span<const HazardEvent>{};
+        state_.pending.push_back({std::string(resource), stage, 0, required,
+                                  excluded, event != nullptr, producer});
     }
 
-    // At function entry and on the continuation after a call's slot, the
-    // external transfer paid one instruction of class-write separation.
+    // A caller or callee can issue a store in the transfer's slot.
     void seed_entry() {
+        state_.pending.clear();
         for (const auto& event : target_.hazard_events) {
-            if (event.writes)
-                write(event.fact.resource, event.fact.stage, true, event.unseparated_by, 1);
+            if (event.writes) write(event.fact.resource, event.fact.stage, 0, &event);
         }
     }
 
@@ -378,35 +378,8 @@ private:
         return padding;
     }
 
-    HazardGap resource_gap(const IssuedInstruction& word, bool flush_transfer) const {
-        bool execution = false, other = false;
-        const auto use = [&](std::string_view resource, unsigned stage) {
-            for (const auto& pending : state_.pending) {
-                if (pending.resource == resource && pending.stage > stage + 1 + pending.separated)
-                    (pending.class_write ? other : execution) = true;
-            }
-        };
-        for (const auto& event : target_.hazard_events) {
-            if (!event.writes && word.effects.in(event.event)) use(event.fact.resource, event.fact.stage);
-        }
-        for (const auto& access : word.effects.resources) {
-            if (!access.writes) use(access.resource, access.stage);
-        }
-        if (flush_transfer && word.flow != WordFlow::Next) {
-            for (const auto& pending : state_.pending) {
-                if (pending.required > pending.separated + 1)
-                    (pending.class_write ? other : execution) = true;
-            }
-        }
-        return execution ? HazardGap::Execution : other ? HazardGap::ClassWrite : HazardGap::None;
-    }
-
-    HazardGap required(const IssuedInstruction& word, bool on_edge = false) const {
+    HazardGap required(const IssuedInstruction& word) const {
         if (word.nop() || word.opcode == InstructionCostId{Instruction::Ehb}) return HazardGap::None;
-        if (!state_.pending.empty()) {
-            const auto gap = resource_gap(word, !on_edge);
-            if (gap != HazardGap::None) return gap;
-        }
         const auto& effects = word.effects;
         if (state_.delayed.any()) {
             for (unsigned unit = 0; unit < state_.delayed.size(); ++unit) {
@@ -422,16 +395,6 @@ private:
         if (state_.hilo && effects.writes_hilo) return HazardGap::Hilo;
         if (state_.fcsr && effects.in(HazardEvent::Coprocessor)) return HazardGap::Fcsr;
         return HazardGap::None;
-    }
-
-    void record_writes(const WordEffects& effects) {
-        for (const auto& event : target_.hazard_events) {
-            if (event.writes && effects.in(event.event))
-                write(event.fact.resource, event.fact.stage, true, event.unseparated_by);
-        }
-        for (const auto& access : effects.resources) {
-            if (access.writes) write(access.resource, access.stage, false);
-        }
     }
 
     void clear_delayed_result() {
@@ -450,10 +413,6 @@ private:
 
     void advance(const IssuedInstruction& word) {
         const auto& effects = word.effects;
-        separate(effects);
-        if (word.opcode == InstructionCostId{Instruction::Ehb})
-            std::erase_if(state_.pending, [](const Pending& p) { return !p.class_write; });
-        record_writes(effects);
         record_delayed_result(effects);
         state_.transfer = effects.transfer_delay;
         state_.fcc = effects.writes_fcc;
@@ -491,7 +450,7 @@ private:
                 into.pending.push_back(writer);
                 changed = true;
             } else if (writer.separated < same->separated) {
-                same->separated = writer.separated;
+                *same = writer;
                 changed = true;
             }
         }
@@ -499,9 +458,65 @@ private:
     }
 
     struct EdgeGap {
-        std::size_t before;
+        std::size_t position;
         HazardGap reason;
+
+        // Execution hazards belong to the writer, even if the user is
+        // beyond a join. Class writes constrain only an actual reader.
+        bool after() const { return reason == HazardGap::Execution; }
     };
+
+    // Only the CFG replay knows which resource writes reach a word.
+    // Charge a slot's consumer gap to its transfer to keep them adjacent.
+    std::optional<EdgeGap> issue(const IssuedInstruction& word, std::size_t position,
+                                 std::size_t bundle, bool leaving = false) {
+        const auto& effects = word.effects;
+        if (!word.nop() && word.opcode != InstructionCostId{Instruction::Ehb}) {
+            for (const auto& pending : state_.pending) {
+                const auto conflict = [&](std::string_view resource, unsigned stage) {
+                    return pending.resource == resource && pending.stage > stage + 1 + pending.separated;
+                };
+                const auto implicit = [&](const HazardEventEntry& event) {
+                    // An outgoing jump counts toward interrupt visibility
+                    // at the destination. Check its slot independently.
+                    if (leaving && event.event == HazardEvent::Instruction) return false;
+                    return !event.writes && effects.in(event.event) &&
+                        conflict(event.fact.resource, event.fact.stage);
+                };
+                const auto reads = [&](const HazardAccess& access) {
+                    return !access.writes && conflict(access.resource, access.stage);
+                };
+                if (std::ranges::any_of(target_.hazard_events, implicit) ||
+                    std::ranges::any_of(effects.resources, reads)) {
+                    if (pending.class_write) return EdgeGap{bundle, HazardGap::ClassWrite};
+                    return EdgeGap{pending.producer, HazardGap::Execution};
+                }
+            }
+        }
+        const auto gap = required(word);
+        if (gap != HazardGap::None) return EdgeGap{bundle, gap};
+        advance(word);
+        separate(effects);
+        if (word.opcode == InstructionCostId{Instruction::Ehb})
+            std::erase_if(state_.pending, [](const Pending& p) { return !p.class_write; });
+        for (const auto& event : target_.hazard_events) {
+            if (event.writes && effects.in(event.event))
+                write(event.fact.resource, event.fact.stage, position, &event);
+        }
+        for (const auto& access : effects.resources) {
+            if (access.writes) write(access.resource, access.stage, position);
+        }
+        return {};
+    }
+
+    // After the transfer and any executed slot, an unknown successor
+    // can be the earliest reader of any remaining execution resource.
+    std::optional<EdgeGap> exit_gap() const {
+        for (const auto& pending : state_.pending) {
+            if (!pending.class_write) return EdgeGap{pending.producer, HazardGap::Execution};
+        }
+        return {};
+    }
 
     // Replay the issued bundles, including taken-only slots and call
     // continuations. Labels refer to positions before their padding.
@@ -526,6 +541,7 @@ private:
         };
         HazardPass audit(target_, execution_barrier_);
         audit.begin(forms_);
+        audit.seed_entry();
         enqueue(0, audit.state_);
         for (auto entry : external_entries) enqueue(entry, audit.state_);
         const auto destinations = [&](const IssuedInstruction& word) {
@@ -539,15 +555,20 @@ private:
             audit.state_ = states.at(i);
             for (; i < positions.size(); ++i) {
                 const auto& word = std::get<IssuedInstruction>(code_[positions[i]]);
-                const auto gap = audit.required(word, true);
-                if (gap != HazardGap::None) return EdgeGap{positions[i], gap};
-                audit.advance(word);
+                const bool leaving = word.flow != WordFlow::Next &&
+                    (word.flow == WordFlow::Call || word.flow == WordFlow::CompactCall ||
+                     word.targets.empty() || std::ranges::any_of(word.targets,
+                         [&](const auto& target) { return !labels.contains(target); }));
+                if (auto gap = audit.issue(word, positions[i], positions[i], leaving)) return gap;
                 if (word.flow == WordFlow::Next) {
                     if (!entries.contains(i + 1)) continue;
                     enqueue(i + 1, audit.state_);
                     break;
                 }
                 if (!has_slot(word.flow)) {
+                    if (leaving) {
+                        if (auto gap = audit.exit_gap()) return gap;
+                    }
                     if (word.flow == WordFlow::CompactCall) {
                         destinations(word);
                         audit.seed_entry();
@@ -561,9 +582,10 @@ private:
                 if (i + 1 == positions.size()) break;
                 if (word.flow == WordFlow::Annulled) enqueue(i + 2, audit.state_);
                 const auto& slot = std::get<IssuedInstruction>(code_[positions[i + 1]]);
-                const auto slot_gap = audit.required(slot, true);
-                if (slot_gap != HazardGap::None) return EdgeGap{positions[i], slot_gap};
-                audit.advance(slot);
+                if (auto gap = audit.issue(slot, positions[i + 1], positions[i])) return gap;
+                if (leaving) {
+                    if (auto gap = audit.exit_gap()) return gap;
+                }
                 if (word.flow == WordFlow::Call) {
                     destinations(word);
                     audit.seed_entry();
@@ -582,8 +604,10 @@ public:
     void pad_edges() {
         while (const auto gap = edge_gap()) {
             unsigned paid = 0;
-            for (auto i = gap->before; i; --i) {
-                const auto* prior = std::get_if<IssuedInstruction>(&code_[i - 1]);
+            const auto at = gap->position + gap->after();
+            while (gap->after() ? at + paid < code_.size() : paid < at) {
+                const auto i = gap->after() ? at + paid : at - paid - 1;
+                const auto* prior = std::get_if<IssuedInstruction>(&code_[i]);
                 if (!prior || prior->padding == HazardGap::None) break;
                 ++paid;
             }
@@ -591,9 +615,9 @@ public:
                 invalid_ = "unsatisfiable hazard on a control-flow edge";
                 return;
             }
-            const auto& before = std::get<IssuedInstruction>(code_[gap->before]);
-            auto pad = make_padding(gap->reason, before);
-            code_.insert(code_.begin() + static_cast<std::ptrdiff_t>(gap->before), std::move(pad));
+            const auto& anchor = std::get<IssuedInstruction>(code_[gap->position]);
+            auto pad = make_padding(gap->reason, anchor);
+            code_.insert(code_.begin() + static_cast<std::ptrdiff_t>(at), std::move(pad));
         }
     }
 
@@ -624,12 +648,11 @@ public:
                 return std::string(gap_name(gap)) + " before '" + std::string(word->mnemonic) + "'";
             audit.advance(*word);
             if (word->effects.result_at_resume) audit.clear_delayed_result();
-            if (previous == WordFlow::Call || word->flow == WordFlow::CompactCall) audit.seed_entry();
             previous = word->flow;
         }
         if (has_slot(previous)) return "issued transfer lacks its slot";
         if (const auto gap = edge_gap()) {
-            const auto& word = std::get<IssuedInstruction>(code_[gap->before]);
+            const auto& word = std::get<IssuedInstruction>(code_[gap->position]);
             return std::string(gap_name(gap->reason)) + " on an edge to '" + std::string(word.mnemonic) + "'";
         }
         return {};

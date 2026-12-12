@@ -384,7 +384,7 @@ std::optional<std::size_t> FunctionPlanner::scan_call_slot(
             kept_from == sequence.size()
         : std::holds_alternative<machine::SymbolOperand>(call.operands.front());
     if (!tail && !plan_.dynamic_stack && !far_calls() && !got_call(call) &&
-        call_index && plan_.hazard_forms.empty() && !call.live_across_call.empty() && simple_jump) {
+        call_index && !call.live_across_call.empty() && simple_jump) {
         const auto split_save = [&](const machine::Instruction& save) {
             const auto* cell = save.operands.empty() ? nullptr
                 : std::get_if<machine::StackSlotOperand>(&save.operands.front());
@@ -925,14 +925,13 @@ bool FunctionPlanner::successor_zero_transfer(const machine::Function& function,
 // A store that is one instruction: a pointer store, or a global store
 // off a data base's register, of an assigned register that needs no
 // word pair. A delay slot may run it where nothing it would pass reads
-// or writes memory. A store's pending data-cache write is not carried
-// across a branch, so functions with registry forms keep stores in place.
+// or writes memory. The issued stream checks its cache hazards on
+// each edge that executes the slot.
 bool FunctionPlanner::slot_store(const machine::Function& function,
                 const machine::Instruction& candidate) const {
     if (!options_.delayed_branch ||
         candidate.kind != machine::InstructionKind::Target ||
-        candidate.patch || !candidate.defs.empty() ||
-        !plan_.hazard_forms.empty()) {
+        candidate.patch || !candidate.defs.empty()) {
         return false;
     }
     const auto opcode = decode_opcode(candidate.opcode);
@@ -1666,7 +1665,7 @@ PhysicalSet FunctionPlanner::live_on_edge(const machine::Function& function,
 // of the values split around it; it writes those of its definitions
 // and clobbers. A block's PHIs read their incoming registers on each
 // edge. Functions whose registers have effects outside Machine IR
-// operands (naked bodies, registry forms, a branch back to the entry
+// operands (naked bodies, implicit register effects, a branch back to the entry
 // with its parameter captures) get no solution.
 void FunctionPlanner::compute_physical_liveness(const machine::Function& function) {
     plan_.live_in.clear();
@@ -1689,7 +1688,7 @@ void FunctionPlanner::compute_physical_liveness(const machine::Function& functio
         }
     }
     const auto count = function.blocks.size();
-    if (plan_.naked_writable || !plan_.hazard_forms.empty() || plan_.opaque_forms) return;
+    if (plan_.naked_writable || plan_.opaque_forms) return;
     for (const auto& block : function.blocks) {
         if (block.id.value >= count) return;
         if (std::find(block.successors.begin(), block.successors.end(),

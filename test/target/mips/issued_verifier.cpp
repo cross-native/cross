@@ -17,7 +17,7 @@ void require(bool condition, const char* message) {
 
 int main() {
     TargetInfo target{};
-    auto word = [&](Instruction opcode, std::string_view name) {
+    auto word = [&](InstructionCostId opcode, std::string_view name) {
         IssuedInstruction w;
         w.mnemonic = name;
         w.opcode = opcode;
@@ -25,6 +25,10 @@ int main() {
         target.instruction_costs[w.opcode.value].name = name;
         w.effects.events.set(static_cast<unsigned>(HazardEvent::Instruction));
         return w;
+    };
+    const auto form_word = [&](std::string_view name) {
+        const auto id = static_cast<std::uint16_t>(target.instruction_costs.size());
+        return word(InstructionCostId{id}, name);
     };
     auto nop = word(Instruction::Nop, "nop");
     auto jump = word(Instruction::Bne, "bne");
@@ -72,6 +76,53 @@ int main() {
     pass.place_label("consumer");
     pass.append(nop);
     require(pass.verify(valid).empty(), "annulled slot on fallthrough");
+
+    // A class write in an annulled slot reaches just the taken edge.
+    // Neither the branch nor a load separates that store from the cache.
+    target.hazard_events.push_back({HazardEvent::Store, {"line", 6}, true,
+                                    {HazardEvent::Load, HazardEvent::Cache}});
+    InstructionEntry form{};
+    form.hazard_uses.push_back({"line", 3});
+    const InstructionEntry* forms[] = {&form};
+    auto store = word(Instruction::Sw, "sw");
+    store.effects.events.set(static_cast<unsigned>(HazardEvent::Store));
+    auto cache = form_word("cache");
+    cache.effects.events.set(static_cast<unsigned>(HazardEvent::Cache));
+    cache.effects.resources.push_back({"line", 3, false});
+    load.effects.events.set(static_cast<unsigned>(HazardEvent::Load));
+    pass.begin(forms);
+    pass.append(nop);
+    pass.append(jump);
+    pass.append(store);
+    pass.append(cache);
+    pass.place_label("consumer");
+    pass.append(load);
+    pass.append(cache);
+    require(!pass.verify(valid).empty(), "missed store in taken slot");
+    pass.pad_edges();
+    require(pass.verify(valid).empty() && pass.code().size() == 9, "two cache separators");
+    for (std::size_t i = 6; i < 8; ++i)
+        require(std::get<IssuedInstruction>(pass.code()[i]).padding == HazardGap::ClassWrite,
+                "cache gap on wrong edge");
+
+    // The model's earliest user can be outside this function. A delayed
+    // jump and slot cover two words, a compact transfer only one.
+    target.hazard_events.push_back({HazardEvent::Load, {"mapping", 4}});
+    auto update = form_word("mtc0");
+    update.effects.resources.push_back({"mapping", 7, true});
+    dispatch.targets.clear();
+    pass.begin({});
+    pass.append(update);
+    pass.append(dispatch);
+    pass.append(nop);
+    require(pass.verify(valid).empty(), "return bundle failed to separate write");
+    pass.begin({});
+    dispatch.flow = WordFlow::CompactJump;
+    pass.append(update);
+    pass.append(dispatch);
+    require(!pass.verify(valid).empty(), "compact jump has no slot");
+    pass.pad_edges();
+    require(pass.verify(valid).empty() && pass.code().size() == 3, "compact jump spacing");
 
     pass.begin({});
     auto reader = word(Instruction::Mflo, "mflo");
