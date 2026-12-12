@@ -243,20 +243,12 @@ public:
                                    "' cannot place this function's parameters and result");
             return std::nullopt;
         }
-        for (const auto& result : layout_->results) {
-            if (result.indirect) continue;
-            for (const auto& piece : result.pieces) {
-                if (piece.location.kind != LocationKind::Register) continue;
-                if (const auto physical = physical_register(piece.location.reg)) {
-                    result_.result_registers.push_back(*physical);
-                }
-            }
-        }
+        result_.result_registers = result_registers(*layout_);
         popped_bytes_ = !parameter_outputs_.empty() && hir::call_signature(hir_, entity.id, std::nullopt)->stack_cleanup == "callee"
             ? layout_->call.outgoing_area_size : 0;
         count_uses();
         create_slots();
-        capture_result_addresses();
+        if (!entity.naked) capture_result_addresses();
         create_registers();
         prepare_returned_cells();
         if (!entity.naked) machine::share_frame_slots(function, mir::slot_conflicts(source, hir_, options_.stack_reuse));
@@ -677,6 +669,48 @@ private:
         }
         for (const auto& block : source_->blocks) {
             if (block.terminator.value && !naked_jump(block.terminator)) use(*block.terminator.value);
+        }
+    }
+
+    void naked_tail_inputs(const hir::Function& callee, SourceLocation location, Instruction& jump) {
+        const auto* abi = abi_model(callee.abi);
+        const auto signature = hir::call_signature(hir_, callee.id, {});
+        const auto layout = abi ? classify_function(hir_, callee, subtarget_, *abi) : std::nullopt;
+        if (!signature || !layout) {
+            diagnostics_.error(location, "cannot classify the naked tail callee's interface");
+            return;
+        }
+        const auto popped = hir::manual_interface(*signature) && signature->stack_cleanup == "callee"
+            ? layout->call.outgoing_area_size : 0;
+        if (const auto failure = tail_stack_failure(*abi_, layout_->call, popped_bytes_, *abi, layout->call, popped);
+            !failure.empty()) {
+            diagnostics_.error(location, "musttail in a naked function cannot reach '" + callee.source_name +
+                                         "': " + std::string(failure));
+            return;
+        }
+        const auto& caller = hir_.function(source_->source);
+        const auto separate = [&](const hir::Function& f) {
+            return f.mergeable || (!f.section && (options_.function_sections || f.retain ||
+                                                   f.temperature != hir::FunctionTemperature::Normal));
+        };
+        // A branch to a replaceable symbol or across independently placed
+        // sections can go through a PLT entry or a range-extension veneer.
+        const bool veneer = !callee.definition || callee.weak ||
+            (callee.visibility == hir::SymbolVisibility::Default && preemptible(callee, options_)) ||
+            (options_.code_model != CodeModel::Tiny && caller.id != callee.id &&
+             (caller.section != callee.section || separate(caller) || separate(callee)));
+        for (const auto& arg : layout->call.arguments) {
+            for (const auto& piece : arg.pieces) {
+                if (piece.location.kind != LocationKind::Register) continue;
+                if (const auto unit = physical_register(piece.location.reg)) {
+                    if (veneer && (*unit == 16 || *unit == 17)) {
+                        diagnostics_.error(location, "naked musttail argument in x" + std::to_string(*unit) +
+                            " may be overwritten by a linker veneer or PLT entry");
+                        return;
+                    }
+                    jump.uses.push_back(gpr(*unit, piece.value_bits));
+                }
+            }
         }
     }
 
@@ -2783,13 +2817,14 @@ private:
             const auto& entity = hir_.function(source_->source);
             for (const auto& parameter : entity.parameters) {
                 if (parameter.mode == ParameterMode::In) continue;
-                const auto unit = physical_register(*parameter.physical_location);
-                instruction.uses.push_back(gpr(*unit, type_bits(hir_, parameter.type)));
+                if (const auto location = manual_register(parameter.physical_location))
+                    instruction.uses.push_back(gpr(*physical_register(*location), type_bits(hir_, parameter.type)));
             }
-            if (const auto location = manual_register(entity.result_location)) {
-                instruction.uses.push_back(gpr(*physical_register(*location),
-                    type_bits(hir_, entity.result_type)));
-            }
+            for (const auto& result : layout_->results)
+                if (!result.indirect)
+                    for (const auto& piece : result.pieces)
+                        if (piece.location.kind == LocationKind::Register)
+                            instruction.uses.push_back(gpr(*physical_register(piece.location.reg), piece.value_bits));
         }
         emit(std::move(instruction));
     }
@@ -7687,10 +7722,14 @@ private:
             if (const auto* callee = naked_jump(terminator)) {
                 result.operands.emplace_back(
                     machine::SymbolOperand{callee->link_symbol, 0, true, std::nullopt, callee->id});
-                for (const auto& parameter : callee->parameters)
-                    if (const auto location = manual_register(parameter.physical_location))
-                        if (const auto unit = physical_register(*location))
-                            result.uses.push_back(gpr(*unit, type_bits(hir_, parameter.type)));
+                if (terminator.naked_must_tail) {
+                    naked_tail_inputs(*callee, terminator.location, result);
+                } else {
+                    for (const auto& parameter : callee->parameters)
+                        if (const auto location = manual_register(parameter.physical_location))
+                            if (const auto unit = physical_register(*location))
+                                result.uses.push_back(gpr(*unit, type_bits(hir_, parameter.type)));
+                }
                 break;
             }
             const auto destination = reg(*terminator.value);

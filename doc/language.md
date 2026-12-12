@@ -1153,8 +1153,22 @@ destination.
 target instruction, a `[[musttail]]` return, or a direct jump. In a naked
 body, `goto handler;` jumps to the named function with the registers and
 stack as they stand. Supply the entry state yourself. Use `[[musttail]]`
-when you want the compiler to check the arguments and result. On MIPS,
-endpoints without a location are where the ABI places them.
+when you want the compiler to check the arguments and result. A jump
+cannot restore registers on the way back. If the callee's contract allows
+it to change a register the naked function promises to keep, the compiler
+warns under `-Wnaked-tail-clobbers`.
+
+A parameter or result without a location, or with `"auto"`, uses the
+function's registered ABI. An input that fits one register in a mode of
+its type's width names that register in the body. A stack argument, a
+value split across registers, and an automatic `out` or `inout` channel
+have no such binding. A naked tail jump cannot move an argument into a
+register or build a new stack argument area.
+
+The compiler drops statements after a raw return or unconditional jump
+until control can enter again at a label. `-Wunreachable-code` reports
+the first unreachable statement.
+
 `[[raw_inline]]` functions can be inlined into naked functions. `$::patch(value, site)`
 creates a value that a loader can rewrite after linking.
 

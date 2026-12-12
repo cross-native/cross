@@ -8,6 +8,7 @@
 #include "middle/data_ir.hpp"
 #include "middle/patch_sink.hpp"
 #include "target/assembly_format.hpp"
+#include "target/tail_transport.hpp"
 #include "target/instruction_constraints.hpp"
 #include "frontend/semantic.hpp"
 #include "frontend/intrinsic_constraints.hpp"
@@ -125,9 +126,9 @@ std::optional<unsigned> x87_position(std::string_view storage) {
 class RawLowerer {
 public:
     RawLowerer(const hir::Module& hir_module, const Subtarget& subtarget,
-               Diagnostics& diagnostics)
+               Diagnostics& diagnostics, const RawPlacement& place)
         : hir_(hir_module), subtarget_(subtarget), target_(subtarget.target()),
-          diagnostics_(diagnostics), next_patch_id_(hir_module.first_patch_identity) {}
+          diagnostics_(diagnostics), place_(place), next_patch_id_(hir_module.first_patch_identity) {}
 
     mir::RawModule run() {
         for (const auto& function : hir_.functions) {
@@ -311,12 +312,31 @@ private:
         return value && fits_instruction_immediate(*value, specification);
     }
 
+    bool unbound_parameter(const Expr& source) {
+        if (source.kind != Expr::Kind::Name || bindings_.contains(name_key(source))) return false;
+        for (std::size_t i = 0; i < current_function_->parameters.size(); ++i) {
+            const auto& parameter = current_function_->parameters[i];
+            if (name_key(parameter) != name_key(source)) continue;
+            const auto& args = incoming_.stack.arguments;
+            const bool stack = i < args.size() && std::ranges::any_of(args[i].pieces, [](const auto& piece) {
+                return piece.location.kind == LocationKind::Stack;
+            });
+            diagnostics_.error(source.location, "naked parameter '" + parameter.name +
+                (stack ? "' is passed on the stack and has no register binding"
+                       : "' is in no register of its type"));
+            return true;
+        }
+        return false;
+    }
+
     const InstructionEntry* select_instruction(
         std::string_view name,
         const std::vector<std::unique_ptr<Expr>>& arguments,
         SourceLocation location) {
         const auto forms = find_instruction_forms(target_, name);
         if (forms.empty()) return nullptr;
+        for (const auto& argument : arguments)
+            if (unbound_parameter(unparenthesized(*argument))) return nullptr;
 
         std::vector<const InstructionEntry*> arity_matches;
         std::vector<const InstructionEntry*> available_matches;
@@ -539,8 +559,8 @@ private:
             (void)name;
             protected_storages_.insert(std::string(binding->storage));
         }
-        if (function.result_location) {
-            const auto endpoint = parse_manual_endpoint(*function.result_location);
+        if (incoming_.registers.back()) {
+            const auto endpoint = parse_manual_endpoint(*incoming_.registers.back());
             if (endpoint && endpoint.endpoint.register_view) {
                 protected_storages_.insert(
                     std::string(endpoint.endpoint.register_view->storage_name));
@@ -592,10 +612,12 @@ private:
     }
 
     void bind_parameters(const hir::Function& function) {
-        for (const auto& parameter : function.parameters) {
-            if (!parameter.physical_location || *parameter.physical_location == "auto") continue;
-            if (const auto* entry = direct_register(*parameter.physical_location,
-                                                    parameter.location, parameter.name)) {
+        for (std::size_t i = 0; i < function.parameters.size(); ++i) {
+            const auto& parameter = function.parameters[i];
+            const auto& location = incoming_.registers[i];
+            if (!location) continue;
+            if (const auto* entry = direct_register(*location, parameter.location, parameter.name)) {
+                if (hir_.type(parameter.type).kind == hir::Type::Kind::Record) continue;
                 if (const auto position = x87_position(entry->storage)) {
                     if (parameter.mode != ParameterMode::Out) {
                         entry_ordered_depth_ =
@@ -658,10 +680,12 @@ private:
             label_blocks_.emplace(label_id.value,
                                   new_block(label.location, label.source_name, label.id));
         }
+        incoming_ = place_(function);
+        incoming_.registers = mir::naked_endpoints(function, std::move(incoming_.registers));
         bind_parameters(function);
         initialize_raw_inline_resources(function);
-        if (function.result_location) {
-            const auto endpoint = parse_manual_endpoint(*function.result_location);
+        if (incoming_.registers.back()) {
+            const auto endpoint = parse_manual_endpoint(*incoming_.registers.back());
             if (endpoint && endpoint.endpoint.register_view) {
                 if (const auto position =
                         x87_position(endpoint.endpoint.register_view->storage_name)) {
@@ -680,12 +704,6 @@ private:
         scratch_in_use_.clear();
         protected_storages_.clear();
         current_function_ = nullptr;
-    }
-
-    bool require_current(SourceLocation location) {
-        if (current_block_) return true;
-        diagnostics_.error(location, "instruction after raw terminator is unreachable");
-        return false;
     }
 
     const hir::Label* find_label(const Expr& expression) const {
@@ -863,6 +881,12 @@ private:
     }
 
     void lower_statement(const Statement& statement) {
+        if (!current_block_ && statement.kind != Statement::Kind::Compound &&
+            statement.kind != Statement::Kind::Label) {
+            if (!mir::contains_entry_label(statement)) return;
+            current_block_ = new_block(statement.location);
+            append_layout(*current_block_);
+        }
         if (statement.kind == Statement::Kind::Label) {
             if (!inline_frames_.empty()) {
                 diagnostics_.error(statement.location,
@@ -908,10 +932,10 @@ private:
             }
             return;
         case Statement::Kind::Declaration:
-            if (require_current(statement.location)) lower_declaration(*statement.declaration);
+            lower_declaration(*statement.declaration);
             return;
         case Statement::Kind::Expression:
-            if (statement.expression && require_current(statement.location)) {
+            if (statement.expression) {
                 lower_expression_statement(*statement.expression);
             }
             return;
@@ -919,7 +943,7 @@ private:
             if (!inline_frames_.empty()) {
                 diagnostics_.error(statement.location,
                                    "goto is not raw-compatible managed control flow");
-            } else if (require_current(statement.location)) {
+            } else {
                 lower_goto(statement);
             }
             return;
@@ -933,7 +957,7 @@ private:
                 lower_inline_return(statement);
             } else if (std::ranges::any_of(statement.attributes,
                                            [](const Attribute& attribute) { return attribute.name == "musttail"; })) {
-                diagnostics_.error(statement.location, "musttail in a naked function is not supported on x86-64");
+                lower_musttail(statement);
             } else {
                 diagnostics_.error(statement.location,
                                    "ordinary return is not permitted in a naked function; use an explicit target control-transfer built-in");
@@ -966,7 +990,7 @@ private:
                      inline_frames_.back().break_base)) {
                 diagnostics_.error(statement.location,
                                    "raw break is not inside a loop or switch");
-            } else if (require_current(statement.location)) {
+            } else {
                 (void)terminate_jump(break_targets_.back(),
                                      statement.location);
             }
@@ -977,7 +1001,7 @@ private:
                  loops_.size() <= inline_frames_.back().loop_base)) {
                 diagnostics_.error(statement.location,
                                    "raw continue is not inside a loop");
-            } else if (require_current(statement.location)) {
+            } else {
                 (void)terminate_jump(loops_.back().continue_target,
                                      statement.location);
             }
@@ -989,6 +1013,52 @@ private:
             }
             return;
         }
+    }
+
+    void jump_to(const hir::Function& function, SourceLocation location) {
+        const auto* form = find_instruction(target_, "$::_jmp");
+        if (!form) return;
+        mir::Instruction instruction{location, form, {}};
+        mir::Operand operand;
+        operand.location = location;
+        operand.kind = mir::Operand::Kind::Label;
+        operand.label.function = function.id;
+        module_.function_references.insert(function.id.value);
+        instruction.operands.push_back(std::move(operand));
+        append_instruction(std::move(instruction));
+    }
+
+    void lower_musttail(const Statement& statement) {
+        const auto* call = returned_call(statement);
+        const hir::Function* callee{};
+        if (call && call->left && call->left->kind == Expr::Kind::Name &&
+            !bindings_.contains(name_key(*call->left))) resolve_object(*call->left, &callee);
+        if (!callee || callee->fixed_address) {
+            diagnostics_.error(statement.location, "musttail in a naked function requires a directly named callee");
+            return;
+        }
+        const auto lookup = [&](const NameKey& name) -> std::optional<mir::NakedBinding> {
+            const auto binding = bindings_.find(name);
+            const auto type = binding_types_.find(name);
+            if (binding == bindings_.end() || type == binding_types_.end()) return std::nullopt;
+            return mir::NakedBinding{std::string(binding->second->name), type_bits(type->second),
+                                      is_floating(type->second), signed_integer_type(type->second)};
+        };
+        auto outgoing = place_(*callee);
+        outgoing.registers = mir::naked_endpoints(*callee, std::move(outgoing.registers));
+        if (!mir::check_naked_tail(hir_, target_, diagnostics_, *current_function_, incoming_.registers,
+                                   *callee, outgoing.registers, *call, lookup)) return;
+        const auto* own = find_abi(target_, current_function_->abi);
+        const auto* theirs = find_abi(target_, callee->abi);
+        if (!own || !theirs) return;
+        const auto failure = tail_stack_failure(*own, incoming_.stack, incoming_.popped,
+                                                 *theirs, outgoing.stack, outgoing.popped);
+        if (!failure.empty()) {
+            diagnostics_.error(call->location, "musttail in a naked function cannot reach '" +
+                               callee->source_name + "': " + std::string(failure));
+            return;
+        }
+        jump_to(*callee, statement.location);
     }
 
     void lower_goto(const Statement& statement) {
@@ -1029,16 +1099,7 @@ private:
             const hir::Function* function{};
             resolve_object(destination, &function);
             if (function && !function->fixed_address) {
-                const auto* form = find_instruction(target_, "$::_jmp");
-                if (!form) return;
-                mir::Instruction instruction{statement.location, form, {}};
-                mir::Operand operand;
-                operand.location = destination.location;
-                operand.kind = mir::Operand::Kind::Label;
-                operand.label.function = function->id;
-                module_.function_references.insert(function->id.value);
-                instruction.operands.push_back(std::move(operand));
-                append_instruction(std::move(instruction));
+                jump_to(*function, destination.location);
                 return;
             }
         }
@@ -2356,6 +2417,7 @@ private:
             const auto found = bindings_.find(name_key(source));
             const auto found_type = binding_types_.find(name_key(source));
             if (found == bindings_.end()) {
+                if (unbound_parameter(source)) return false;
                 if (const auto address = object_address(source)) {
                     return emit_float_load(destination, *address, type,
                                            source.location);
@@ -2835,6 +2897,7 @@ private:
         if (source.kind == Expr::Kind::Name) {
             const auto found = bindings_.find(name_key(source));
             if (found == bindings_.end()) {
+                if (unbound_parameter(source)) return false;
                 if (const auto address = object_address(source)) {
                     return emit_load(destination, *address, source.location);
                 }
@@ -2961,6 +3024,7 @@ private:
             const auto type_found =
                 binding_types_.find(name_key(destination_expression));
             if (found == bindings_.end() || type_found == binding_types_.end()) {
+                if (unbound_parameter(destination_expression)) return false;
                 diagnostics_.error(
                     destination_expression.location,
                     "raw assignment destination is not an available scalar register");
@@ -3355,10 +3419,8 @@ private:
             return;
         }
         if (name == "$::unreachable" && expression.arguments.empty()) {
-            if (require_current(expression.location)) {
-                block(*current_block_).exit = mir::BlockExitKind::Unreachable;
-                current_block_.reset();
-            }
+            block(*current_block_).exit = mir::BlockExitKind::Unreachable;
+            current_block_.reset();
             return;
         }
         if (!target_has_instruction(target_, name)) {
@@ -3849,7 +3911,7 @@ private:
 
     void lower_if(const Statement& statement) {
         if (!statement.condition || !statement.first ||
-            !require_current(statement.location)) return;
+            !current_block_) return;
         if (const auto condition = raw_constant_condition(*statement.condition)) {
             if (*condition) {
                 lower_statement(*statement.first);
@@ -3934,7 +3996,7 @@ private:
 
     void lower_switch(const Statement& statement) {
         if (!statement.condition || !statement.first ||
-            !require_current(statement.location)) {
+            !current_block_) {
             return;
         }
         std::vector<const Statement*> sequence;
@@ -4092,7 +4154,7 @@ private:
 
     void lower_while(const Statement& statement) {
         if (!statement.condition || !statement.first ||
-            !require_current(statement.location)) return;
+            !current_block_) return;
         if (const auto condition = raw_constant_condition(*statement.condition);
             condition && !*condition) {
             return;
@@ -4115,7 +4177,7 @@ private:
 
     void lower_do_while(const Statement& statement) {
         if (!statement.condition || !statement.first ||
-            !require_current(statement.location)) return;
+            !current_block_) return;
         const auto body = new_block(statement.first->location);
         const auto test = new_block(statement.condition->location);
         const auto end = new_block(statement.location);
@@ -4134,7 +4196,7 @@ private:
 
     void lower_for(const Statement& statement) {
         if (!statement.first || !statement.second ||
-            !require_current(statement.location)) return;
+            !current_block_) return;
         lower_statement(*statement.first);
         if (!current_block_) return;
         if (statement.condition) {
@@ -4449,6 +4511,8 @@ private:
     Diagnostics& diagnostics_;
     mir::RawModule module_;
     mir::RawFunction current_;
+    const RawPlacement& place_;
+    RawInterface incoming_;
     const hir::Function* current_function_{};
     std::optional<mir::BlockId> current_block_;
     NameMap<const RegisterEntry*> bindings_;
@@ -4982,8 +5046,8 @@ private:
 } // namespace
 
 mir::RawModule lower_raw(const hir::Module& hir_module, const Subtarget& subtarget,
-                         Diagnostics& diagnostics) {
-    return RawLowerer(hir_module, subtarget, diagnostics).run();
+                         Diagnostics& diagnostics, const RawPlacement& place) {
+    return RawLowerer(hir_module, subtarget, diagnostics, place).run();
 }
 
 mir::AssemblyBundle emit_raw_assembly(const mir::RawModule& mir_module,

@@ -23,7 +23,7 @@ foreach(pattern
         "ordinary automatic and stack objects are not permitted"
         "raw stack depth is 8 bytes at [$]::_ret; expected 0"
         "raw stack instruction reads above the entry stack baseline"
-        "instruction after raw terminator is unreachable"
+        "unreachable statement .*Wunreachable-code"
         "target instruction '[$]::_ret' requires 0 operands"
         "reachable end of naked function requires an explicit target control transfer")
     if(NOT LAST_STDERR MATCHES "${pattern}")
@@ -33,9 +33,13 @@ endforeach()
 
 set(error_case 0)
 foreach(pattern
-        "non-void result requires an explicit result location"
-        "parameter 'value' has an automatic endpoint"
-        "naked does not take arguments")
+        "requires the callee to return its result where the caller does"
+        "parameter 'value' is passed on the stack"
+        "naked does not take arguments"
+        "requires argument 1 to name the register 'rdi'"
+        "more incoming stack space"
+        "incompatible redeclaration of function 'shifted'"
+        "requires argument 1 to name the register 'rdi'")
     expect_failure("${INTERFACE_SOURCE}" "${OUTPUT}-interface-${error_case}.ll"
         "-DRAW_INTERFACE_ERROR=${error_case}")
     if(NOT LAST_STDERR MATCHES "${pattern}" OR
@@ -44,18 +48,6 @@ foreach(pattern
     endif()
     math(EXPR error_case "${error_case} + 1")
 endforeach()
-
-# x86-64 has no naked musttail jump.
-file(WRITE "${OUTPUT}-musttail.x" "[[noinline]] global u64 target_fn(u64 a) { return a + 1u64; }
-[[naked, clobber()]]
-global u64 hop(in u64 a \"rdi\") -> \"rax\" {
-    [[musttail]] return target_fn(a);
-}
-")
-expect_failure("${OUTPUT}-musttail.x" "${OUTPUT}-musttail.ll")
-if(NOT LAST_STDERR MATCHES "musttail[.]x:4:18: error: musttail in a naked function is not supported on x86-64")
-    message(FATAL_ERROR "missing naked musttail diagnostic\n${LAST_STDERR}")
-endif()
 
 expect_failure("${CONTEXT_SOURCE}" "${OUTPUT}-context.ll")
 if(NOT LAST_STDERR MATCHES "only available in a naked function")
@@ -66,3 +58,24 @@ expect_failure("${RECOVERY_SOURCE}" "${OUTPUT}-recovery.ll")
 if(NOT LAST_STDERR MATCHES "expected ';' or function body")
     message(FATAL_ERROR "parser did not diagnose malformed result-location syntax\n${LAST_STDERR}")
 endif()
+
+# Unreachable instructions disappear independently of the warning switch.
+file(WRITE "${OUTPUT}-exit.x" [=[
+[[naked]] global void finish() {
+    $::_ret();
+    $::_ud2();
+}
+]=])
+foreach(flag -Wunreachable-code -Wno-unreachable-code)
+    execute_process(COMMAND "${CC}" -target x86_64-unknown-linux-gnu -O2 -S ${flag}
+                    "${OUTPUT}-exit.x" -o "${OUTPUT}-exit.s"
+                    RESULT_VARIABLE status ERROR_VARIABLE errors)
+    if(status OR (flag STREQUAL "-Wunreachable-code" AND NOT errors MATCHES "warning: unreachable statement")
+              OR (flag STREQUAL "-Wno-unreachable-code" AND errors MATCHES "warning:"))
+        message(FATAL_ERROR "unexpected diagnostics for ${flag}\n${errors}")
+    endif()
+    file(READ "${OUTPUT}-exit.s" text)
+    if(text MATCHES "ud2" OR NOT text MATCHES "ret")
+        message(FATAL_ERROR "wrong code after a raw exit\n${text}")
+    endif()
+endforeach()

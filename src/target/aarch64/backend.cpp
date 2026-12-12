@@ -218,7 +218,7 @@ public:
             if (function.ownership == hir::BodyOwnership::Discarded) continue;
             const bool defined = function.definition != nullptr;
             const auto hard_register = [](const auto& location) {
-                return location && physical_register(*location).has_value();
+                return !location || *location == "auto" || physical_register(*location).has_value();
             };
             if (function.naked && ((function.result_location && !hard_register(function.result_location)) ||
                 !std::ranges::all_of(function.parameters, [&](const auto& p) { return hard_register(p.physical_location); }))) {
@@ -243,6 +243,45 @@ public:
             }
         }
         return diagnostics.errors() == 0;
+    }
+
+    std::vector<std::optional<std::string>> abi_endpoint_registers(
+        const hir::Module& module, const Subtarget& subtarget,
+        const hir::Function& function) const override {
+        std::vector<std::optional<std::string>> placed(function.parameters.size() + 1);
+        auto signature = hir::call_signature(module, function.id, {});
+        const auto* abi = abi_model(function.abi);
+        if (!signature || !abi) return placed;
+        // Redeclarations compare automatic placement with the definition's
+        // explicit locations. Classify before the latter replace any pieces.
+        for (auto& p : signature->parameters) p.physical_location.reset();
+        signature->result_location.reset();
+        const auto layout = classify_call(module, subtarget, *signature, *abi, {});
+        if (!layout) return placed;
+        const auto single = [&](const auto& assignment, hir::TypeId type) -> std::optional<std::string> {
+            if (assignment.indirect || assignment.pieces.size() != 1 ||
+                assignment.pieces.front().location.kind != LocationKind::Register) return {};
+            const auto& name = assignment.pieces.front().location.reg;
+            const auto* reg = find_register(subtarget.target(), name);
+            if (!reg) return {};
+            const auto bits = type_bits(module, type);
+            const auto fp = is_floating(module, type);
+            // The banks name x and v storage. Hard bindings need the
+            // instruction view of the value (w, s or d, for example).
+            for (const auto& view : subtarget.target().registers)
+                if (view.storage == reg->storage && std::ranges::any_of(view.instruction_scalar_modes,
+                    [&](const auto& mode) { return mode.bits == bits && mode.floating == fp; }))
+                    return std::string(view.name);
+            return name;
+        };
+        for (const auto& arg : layout.layout.call.arguments) {
+            const auto i = arg.argument_index;
+            if (i < function.parameters.size() && arg.shadows.empty() &&
+                function.parameters[i].mode == ParameterMode::In)
+                placed[i] = single(arg, function.parameters[i].type);
+        }
+        if (!layout.layout.results.empty()) placed.back() = single(layout.layout.results.front(), function.result_type);
+        return placed;
     }
 
     mir::RawModule lower_raw(const hir::Module&, const Subtarget&, Diagnostics&) const override {
@@ -518,7 +557,7 @@ private:
                 });
             }
             auto file = allocation_register_file(subtarget, options, *abi);
-            constrain_naked_registers(file, entity);
+            constrain_naked_registers(file, entity, function.result_registers);
             const auto own = function_preservation(file, subtarget, options, hir_module, entity);
             const auto result_width = optimize_selected(function.function, hir_module, subtarget, options,
                 file, own, local_printer, [&](hir::FunctionId callee) {
@@ -958,7 +997,10 @@ private:
         for (auto& function : module.functions) {
             auto file = allocation_register_file(subtarget, options, *abi_model(function.abi));
             const auto& entity = hir_module.function(function.source);
-            constrain_naked_registers(file, entity);
+            if (entity.naked) {
+                const auto layout = classify_function(hir_module, entity, subtarget, *abi_model(entity.abi));
+                constrain_naked_registers(file, entity, result_registers(*layout));
+            }
             const auto own = function_preservation(file, subtarget, options, hir_module, entity);
             native::AllocationVerification verification;
             verification.constraints = [&](const machine::Instruction& instruction) {

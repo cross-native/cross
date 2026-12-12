@@ -27,6 +27,7 @@ std::span<const WarningInfo, warning_count> warning_table() {
         {"maybe-uninitialized", false,
          "reads of automatic objects that some path leaves unassigned"},
         {"missing-field-initializers", false, "trailing members omitted from a positional record initializer"},
+        {"naked-tail-clobbers", true, "naked tail jumps to a callee that may change a preserved register"},
         {"namespace-shadow", false, "namespace members that hide a top-level name at its use"},
         {"pointer-to-int-cast", false, "explicit pointer casts to integers other than uptr or iptr"},
         {"profile-mismatch", true, "notes about stale sample line records"},

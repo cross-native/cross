@@ -247,10 +247,17 @@ public:
         return true;
     }
 
+    mir::EndpointRegisters abi_endpoint_registers(const hir::Module& module, const Subtarget& subtarget,
+                                                  const hir::Function& function) const override {
+        return raw_interface(module, subtarget, function).registers;
+    }
+
     mir::RawModule lower_raw(
         const hir::Module& hir_module, const Subtarget& subtarget,
         Diagnostics& diagnostics) const override {
-        return x86_64::lower_raw(hir_module, subtarget, diagnostics);
+        return x86_64::lower_raw(hir_module, subtarget, diagnostics, [&](const hir::Function& function) {
+            return raw_interface(hir_module, subtarget, function, &diagnostics);
+        });
     }
 
     std::optional<unsigned> call_transport(const hir::Module& module, const Subtarget& subtarget,

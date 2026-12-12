@@ -350,3 +350,29 @@ execute_process(COMMAND "${CC}" -S -mprofile=vr4300-o32 -O2
 if(status EQUAL 0 OR NOT errors MATCHES "a naked function value needs a register")
     message(FATAL_ERROR "expected an allocation failure for an undersized contract\n${errors}")
 endif()
+
+# A tail jump can neither save nor restore the callee's extra clobbers.
+file(WRITE "${OUTPUT}-clobbers.x" [=[
+[[naked, clobber("t5")]] void take(u32 key "a0");
+[[naked, clobber()]] global void unprotected(u32 key "a0") {
+    [[musttail]] return take(key);
+}
+[[naked, clobber("t5")]] global void covered(u32 key "a0") {
+    [[musttail]] return take(key);
+}
+]=])
+foreach(flag -Wnaked-tail-clobbers -Wno-naked-tail-clobbers -Werror=naked-tail-clobbers)
+    execute_process(COMMAND "${CC}" -S -mprofile=vr4300-o32 -O2 ${flag}
+                            "${OUTPUT}-clobbers.x" -o "${OUTPUT}-clobbers.s"
+                    RESULT_VARIABLE status ERROR_VARIABLE errors)
+    string(REGEX MATCHALL "outside the naked function's clobber contract" reports "${errors}")
+    list(LENGTH reports count)
+    if(flag MATCHES "Wno")
+        if(status OR count)
+            message(FATAL_ERROR "disabled naked tail warning\n${errors}")
+        endif()
+    elseif(NOT count EQUAL 1 OR NOT errors MATCHES "clobbers[.]x:3:[0-9]+: .*'take' may change 't5'" OR
+           (flag MATCHES "Werror" AND NOT status) OR (NOT flag MATCHES "Werror" AND status))
+        message(FATAL_ERROR "expected one naked tail diagnostic under ${flag}\n${errors}")
+    endif()
+endforeach()

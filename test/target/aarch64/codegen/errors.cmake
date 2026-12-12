@@ -161,3 +161,34 @@ foreach(level -O0 -O2)
         message(FATAL_ERROR "variadic saves without fp were not diagnosed\n${err}")
     endif()
 endforeach()
+
+# The linker may introduce an IP0/IP1 scratch on a branch to another
+# image, another independently placed section, or a preemptible symbol.
+set(FLAGS "")
+unsupported(naked_external 3 18 "naked musttail argument in x16 may be overwritten by a linker veneer or PLT entry" [=[
+[[clobber()]] void remote(u64 a "x16");
+[[naked]] global void jump(u64 a "x16") {
+    [[musttail]] return remote(a);
+}
+]=])
+unsupported(naked_section 3 18 "naked musttail argument in x17 may be overwritten by a linker veneer or PLT entry" [=[
+[[naked, section(".text.far")]] static void distant(u32 a "w17") { $::_ret(); }
+[[naked]] global void jump(u32 a "w17") {
+    [[musttail]] return distant(a);
+}
+]=])
+set(FLAGS -fpic -fsemantic-interposition)
+unsupported(naked_plt 3 18 "naked musttail argument in x17 may be overwritten by a linker veneer or PLT entry" [=[
+[[naked]] global void replaceable(u64 a "x17") { $::_ret(); }
+[[naked]] global void jump(u64 a "x17") {
+    [[musttail]] return replaceable(a);
+}
+]=])
+set(FLAGS "")
+unsupported(naked_stack 3 14 "naked parameter 'ninth' is in no register of its type" [=[
+[[naked, abi("aapcs64")]] global u64 pick(u64 a, u64 b, u64 c, u64 d, u64 e, u64 f, u64 g, u64 h, u64 ninth) {
+    register u64 result "x9";
+    result = ninth;
+    $::_ret();
+}
+]=])

@@ -9,6 +9,7 @@
 #include "target/target.hpp"
 #include "target/x86_64/features.hpp"
 #include "target/x86_64/target.hpp"
+#include "target/x86_64/raw_backend.hpp"
 
 #include <algorithm>
 #include <array>
@@ -361,7 +362,7 @@ struct AutomaticLayout {
     std::vector<AutomaticPlacement> parameters;
     ManualBoundary result;
     std::string indirect_result_register;
-    std::optional<CallLayout> variadic_call;
+    std::optional<CallLayout> call;
 };
 
 AutomaticLayout automatic_layout(
@@ -419,7 +420,7 @@ AutomaticLayout automatic_layout(
         result.indirect_result_register =
             assignment.indirect_result_reg;
     }
-    if (function.variadic) result.variadic_call = std::move(classified.layout.call);
+    result.call = std::move(classified.layout.call);
     return result;
 }
 
@@ -495,12 +496,10 @@ bool checked_add(std::uint64_t left, std::uint64_t right,
 class Planner {
 public:
     Planner(const hir::Module& module, const TargetInfo& target,
-            const Subtarget& subtarget, const CompilerOptions& options,
+            const Subtarget& subtarget,
             Diagnostics& diagnostics)
         : module_(module), target_(target), subtarget_(subtarget),
-          diagnostics_(diagnostics) {
-        (void)options;
-    }
+          diagnostics_(diagnostics) {}
 
     ManualAbiPlans run(const mir::ManagedModule* managed) {
         std::vector<ManualAbiPlan> entries;
@@ -552,7 +551,6 @@ public:
         return ManualAbiPlans(std::move(entries));
     }
 
-private:
     ManualAbiPlan plan_function(const hir::Function& function) {
         ManualAbiPlan plan;
         plan.function = function.id;
@@ -565,6 +563,7 @@ private:
         return plan;
     }
 
+private:
     ManualAbiPlan plan_signature(hir::TypeId type,
                                  const hir::FunctionSignature& signature,
                                  SourceLocation location) {
@@ -610,8 +609,8 @@ private:
         build_x87(function, plan);
         validate(function, plan);
         if (function.variadic && plan.valid) {
-            if (automatic.variadic_call) {
-                validate_variadic(function, plan, *automatic.variadic_call);
+            if (automatic.call) {
+                validate_variadic(function, plan, *automatic.call);
             } else {
                 diagnostics_.error(function.location,
                     "cannot classify the automatic prefix of this variadic interface");
@@ -1594,6 +1593,38 @@ private:
 
 } // namespace
 
+RawInterface raw_interface(const hir::Module& module, const Subtarget& subtarget,
+                           const hir::Function& function, Diagnostics* diagnostics) {
+    RawInterface result;
+    result.registers.resize(function.parameters.size() + 1);
+    const auto* abi = find_abi(subtarget.target(), function.abi);
+    if (!abi) return result;
+    // Classify the whole signature before substituting manual locations.
+    // This also selects the low register view of the value's width.
+    auto automatic = automatic_layout(module, {function.location, function.parameters, function.result_type,
+        function.result_location, function.naked, function.variadic}, *abi, subtarget.enabled_features());
+    if (!automatic.call) return result;
+    result.stack = std::move(*automatic.call);
+    const auto single = [](const ManualBoundary& boundary) -> std::optional<std::string> {
+        if (boundary.kind == ManualBoundaryKind::DirectRegister)
+            return std::string(boundary.register_view->name);
+        if (boundary.register_pieces.size() == 1)
+            return std::string(boundary.register_pieces.front().register_view->name);
+        return std::nullopt;
+    };
+    for (std::size_t i = 0; i < function.parameters.size(); ++i)
+        if (result.stack.arguments[i].shadows.empty())
+            result.registers[i] = single(automatic.parameters[i].value);
+    result.registers.back() = single(automatic.result);
+    if (diagnostics && hir::manual_interface(function)) {
+        const auto plan = Planner(module, subtarget.target(), subtarget, *diagnostics).plan_function(function);
+        result.stack.outgoing_area_size = plan.stack.outgoing_area_size;
+        result.stack.outgoing_area_alignment = plan.stack.outgoing_area_alignment;
+        if (plan.callee_cleanup) result.popped = plan.stack.outgoing_area_size;
+    }
+    return result;
+}
+
 const ManualAbiPlan* ManualAbiPlans::find(
     hir::FunctionId function) const {
     hir::EntityReads::check_function(function.value);
@@ -1616,9 +1647,9 @@ const ManualAbiPlan* ManualAbiPlans::find(hir::TypeId signature) const {
 
 ManualAbiPlans build_manual_abi_plans(
     const hir::Module& module, const TargetInfo& target,
-    const Subtarget& subtarget, const CompilerOptions& options,
+    const Subtarget& subtarget, const CompilerOptions&,
     Diagnostics& diagnostics, const mir::ManagedModule* managed) {
-    return Planner(module, target, subtarget, options, diagnostics)
+    return Planner(module, target, subtarget, diagnostics)
         .run(managed);
 }
 

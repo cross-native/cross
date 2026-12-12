@@ -1612,6 +1612,20 @@ if(BUILD_TESTING)
             if(profile STREQUAL custom)
                 list(APPEND cross_raw_patch_flags "--model=${CMAKE_SOURCE_DIR}/test/model/custom.y" -mabi=odd_abi)
             endif()
+            if(profile STREQUAL native)
+                add_test(NAME cross_raw_naked_endpoints_${level}
+                    COMMAND "${CMAKE_COMMAND}"
+                        -DCC=$<TARGET_FILE:cross_cc>
+                        -DHOST_CXX=${CMAKE_CXX_COMPILER}
+                        -DSOURCE=${CMAKE_SOURCE_DIR}/test/backend/raw/naked_endpoints.x
+                        -DRUNNER=${CMAKE_SOURCE_DIR}/test/support/native_entry.cpp
+                        -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/raw-naked-endpoints-${level}
+                        -DENTRY=naked_entry -DEXPECTED=0
+                        "-DCC_FLAGS=-${level};-fno-eval-calls;-DHOST_ABI=\"${cross_patch_host_abi}\";--model=${CMAKE_SOURCE_DIR}/test/model/custom.y"
+                        -P "${CMAKE_SOURCE_DIR}/test/support/run_native.cmake")
+                set_tests_properties(cross_raw_naked_endpoints_${level} PROPERTIES
+                    LABELS "feature.raw;feature.abi;feature.musttail;arch.x86_64;backend.native;check.runtime;opt.${level}")
+            endif()
             add_test(NAME cross_raw_patch_values_${profile}_${level}
                 COMMAND "${CMAKE_COMMAND}"
                     -DCC=$<TARGET_FILE:cross_cc>
@@ -7982,7 +7996,7 @@ if(BUILD_TESTING)
         set_tests_properties(cross_aarch64_wide_integer_lanes_${runtime_level} PROPERTIES
             LABELS "check.runtime;arch.aarch64;backend.native;feature.vector;feature.abi;opt.${runtime_level}")
     endforeach()
-    foreach(runtime_case calls memory control bits noreturn records vla quad tail_frames aligned_channels manual_channels)
+    foreach(runtime_case calls memory control bits noreturn records vla quad tail_frames aligned_channels manual_channels naked_endpoints)
         foreach(runtime_level O0 O2)
             add_test(NAME cross_aarch64_codegen_${runtime_case}_${runtime_level}
                 COMMAND "${CMAKE_COMMAND}"
@@ -7998,6 +8012,8 @@ if(BUILD_TESTING)
                 LABELS "check.runtime;arch.aarch64;backend.native;feature.codegen;endian.little;opt.${runtime_level}")
         endforeach()
     endforeach()
+    set_property(TEST cross_aarch64_codegen_naked_endpoints_O0 cross_aarch64_codegen_naked_endpoints_O2
+                 APPEND PROPERTY LABELS "feature.raw;feature.abi;feature.musttail")
     set_property(TEST cross_aarch64_codegen_manual_channels_O0 cross_aarch64_codegen_manual_channels_O2
                  APPEND PROPERTY LABELS "feature.calls;feature.abi;feature.musttail;feature.variadic")
     set_property(TEST cross_aarch64_codegen_aligned_channels_O0 cross_aarch64_codegen_aligned_channels_O2

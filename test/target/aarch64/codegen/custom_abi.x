@@ -30,6 +30,13 @@ static u64 halves_mix(in u32 a, in u64 b, in u16 c, in u32 d) {
     return ((u64)a << 32) + b * 3u64 + c + d;
 }
 
+[[naked, abi("pinned")]]
+global u64 pinned_naked(u64 a, u64 b) {
+    register u64 result "x19";
+    result = b;
+    $::_ret();
+}
+
 // The probe's canary check: 0, or 100 plus the register that changed.
 [[abi("aapcs64")]] global u64 custom_abi_probe(in i32 a, in i32 b, in u64 c);
 
@@ -44,5 +51,6 @@ global u32 test_main() {
     }
     const u64 probed = custom_abi_probe(4 + z, -1, 10u64);
     if (probed != 24u64) return (u32)probed;
+    if (pinned_naked(7u64, 29u64) != 29u64) return 4u32;
     return 0u32;
 }

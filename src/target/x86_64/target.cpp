@@ -387,6 +387,7 @@ const InstructionModel instruction_model = [] {
 
 TargetInfo with_target_properties(TargetInfo info) {
     info.instruction_model = &instruction_model;
+    info.places_naked_endpoints = true;
     info.elf_machine = x86_64::em_x86_64;
     info.linker = &x86_64::make_linker_target;
     info.integrated_assembler = &x86_64::assemble;

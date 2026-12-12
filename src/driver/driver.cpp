@@ -2169,8 +2169,11 @@ int run_cc(int argc, char** argv, Diagnostics& diagnostics, CompilerOptions& opt
         if (options.verbose) std::cerr << "cc: lowering raw MIR\n";
         auto raw_mir = backend->lower_raw(
             hir_module, *subtarget, diagnostics);
-        for (const auto id : raw_mir.function_references)
+        for (const auto id : raw_mir.function_references) {
             hir_module.functions.at(id).used = true;
+            // Raw jumps supply the registered interface, even to a private body.
+            hir::stabilize_function_address(hir_module, {id});
+        }
         if (options.verbose) std::cerr << "cc: lowering managed SSA MIR\n";
         auto managed_mir = mir::lower_managed(
             hir_module, *subtarget, group_options, diagnostics, abi_endpoints);

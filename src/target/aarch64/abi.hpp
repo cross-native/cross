@@ -62,6 +62,8 @@ using ParameterOutputs = std::vector<std::optional<ValuePiece>>;
 
 [[nodiscard]] std::optional<std::string_view> output_register(const std::optional<std::string>& location);
 
+std::vector<std::uint32_t> result_registers(const SignatureLayout& layout);
+
 // The interface of a function definition under `abi`, with its plan.
 [[nodiscard]] std::optional<SignatureLayout> classify_function(
     const hir::Module& module, const hir::Function& function, const Subtarget& subtarget,

@@ -54,16 +54,17 @@ native::RegisterFile allocation_register_file(const Subtarget& subtarget,
     return file;
 }
 
-void constrain_naked_registers(native::RegisterFile& file, const hir::Function& entity) {
+void constrain_naked_registers(native::RegisterFile& file, const hir::Function& entity,
+                               std::span<const std::uint32_t> results) {
     if (!entity.naked) return;
     for (std::uint32_t unit = 0; unit < file.units.size(); ++unit)
-        if (!naked_writable(entity, unit)) file.reserved.insert(unit);
+        if (!naked_writable(entity, results, unit)) file.reserved.insert(unit);
 }
 
-bool naked_writable(const hir::Function& entity, std::uint32_t unit) {
+bool naked_writable(const hir::Function& entity, std::span<const std::uint32_t> results, std::uint32_t unit) {
     const auto matches = [&](std::string_view name) { return physical_register(name) == unit; };
     return std::ranges::any_of(entity.clobbers, matches) ||
-           (entity.result_location && matches(*entity.result_location)) ||
+           std::ranges::find(results, unit) != results.end() ||
            std::ranges::any_of(entity.parameters, [&](const hir::Parameter& parameter) {
                return parameter.mode != ParameterMode::In && parameter.physical_location &&
                       matches(*parameter.physical_location);

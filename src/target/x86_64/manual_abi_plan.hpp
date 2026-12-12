@@ -147,6 +147,10 @@ struct ManualAbiPlan {
     ManualX87Layout x87;
 };
 
+struct RawInterface;
+RawInterface raw_interface(const hir::Module& module, const Subtarget& subtarget,
+                           const hir::Function& function, Diagnostics* diagnostics = nullptr);
+
 class ManualAbiPlans {
 public:
     ManualAbiPlans() = default;

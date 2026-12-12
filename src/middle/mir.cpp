@@ -16,6 +16,7 @@
 #include "middle/mir_pass.hpp"
 #include "middle/mir_profile.hpp"
 #include "middle/patch_sink.hpp"
+#include "middle/naked.hpp"
 #include "middle/mir_transform.hpp"
 #include "target/instruction_constraints.hpp"
 #include "target/subtarget.hpp"
@@ -836,11 +837,154 @@ bool contains_dynamic_array(const Statement& statement) {
            (statement.second && contains_dynamic_array(*statement.second));
 }
 
+// Whether the register has a mode of the type's class at least as wide
+// as the type, and with `exactly`, one as wide, which no record has.
+bool holds(const hir::Module& module, const TargetInfo& target,
+           std::string_view register_name, hir::TypeId type, bool exactly) {
+    const auto* view = find_register(target, register_name);
+    const auto bits = type_bits(module, type);
+    const auto floating = floating_type(module, type);
+    if (exactly && module.type(type).kind == hir::Type::Kind::Record) return false;
+    return view && std::ranges::any_of(view->instruction_scalar_modes,
+                                       [&](const RegisterEntry::ScalarMode& mode) {
+        return mode.floating == floating && (exactly ? mode.bits == bits : mode.bits >= bits);
+    });
+}
+
+} // namespace
+
+EndpointRegisters naked_endpoints(const hir::Function& function, EndpointRegisters result) {
+    const auto explicit_location = [](const std::optional<std::string>& location) {
+        return location && *location != "auto";
+    };
+    for (std::size_t index = 0; index < function.parameters.size(); ++index)
+        if (explicit_location(function.parameters[index].physical_location))
+            result[index] = function.parameters[index].physical_location;
+    if (explicit_location(function.result_location)) result.back() = function.result_location;
+    return result;
+}
+
+bool check_naked_tail(const hir::Module& module, const TargetInfo& target, Diagnostics& diagnostics,
+                      const hir::Function& caller, const EndpointRegisters& incoming,
+                      const hir::Function& callee, const EndpointRegisters& placed, const Expr& call,
+                      const std::function<std::optional<NakedBinding>(const NameKey&)>& lookup) {
+    const auto refuse = [&](SourceLocation location, const std::string& reason) {
+        diagnostics.error(location, "musttail in a naked function " + reason);
+        return false;
+    };
+    const auto count = callee.parameters.size();
+    if (call.arguments.size() != count)
+        return refuse(call.location, "cannot pass unnamed variadic arguments");
+    const auto input = [](const hir::Parameter& parameter) { return parameter.mode == ParameterMode::In; };
+    if (!std::ranges::all_of(callee.parameters, input))
+        return refuse(call.location, "requires a callee whose parameters are all 'in'");
+    const auto same = [&](const std::optional<std::string>& left, const std::optional<std::string>& right) {
+        const auto* entry = left ? find_register(target, *left) : nullptr;
+        return entry && right && entry == find_register(target, *right);
+    };
+    // A register holds values of agreeing types in one representation.
+    const auto agree = [&](hir::TypeId left, hir::TypeId right) {
+        return type_bits(module, left) == type_bits(module, right) &&
+               floating_type(module, left) == floating_type(module, right) &&
+               signed_type(module, left) == signed_type(module, right);
+    };
+    // A value that its register holds in a wider mode keeps the
+    // extension of the interface that placed it, which satisfies a
+    // receiving interface that names the register or has the same ABI.
+    const auto automatic = [](const std::optional<std::string>& location) {
+        return !location || *location == "auto";
+    };
+    const auto extended = [&](const std::optional<std::string>& sent, const std::optional<std::string>& received) {
+        return !automatic(received) || (automatic(sent) && caller.abi == callee.abi);
+    };
+    for (std::size_t index = 0; index < count; ++index) {
+        const auto& argument = *call.arguments[index];
+        const auto& parameter = callee.parameters[index];
+        const auto& expected = placed[index];
+        if (!expected)
+            return refuse(argument.location, "cannot pass parameter '" + parameter.name +
+                                                 "', which is in no one known register");
+        const auto* source = &argument;
+        while (source->kind == Expr::Kind::Parenthesized && source->left) source = source->left.get();
+        const auto name = source->kind == Expr::Kind::Name ? std::optional{name_key(*source)} : std::nullopt;
+        const auto binding = name ? lookup(*name) : std::nullopt;
+        // The caller's parameters without a name in the body stay where
+        // its interface placed them.
+        const auto unnamed = std::ranges::find_if(caller.parameters, [&](const auto& own) {
+            return name && !binding && input(own) && name_key(own) == *name;
+        });
+        const auto position = static_cast<std::size_t>(unnamed - caller.parameters.begin());
+        const auto held = binding ? binding->reg
+            : unnamed != caller.parameters.end() ? incoming[position] : std::nullopt;
+        const bool compatible = binding
+            ? binding->bits == type_bits(module, parameter.type) &&
+              binding->floating == floating_type(module, parameter.type) &&
+              binding->signed_integer == signed_type(module, parameter.type)
+            : unnamed != caller.parameters.end() && agree(unnamed->type, parameter.type);
+        if (!held || !same(held, expected) || !compatible)
+            return refuse(argument.location,
+                          "requires argument " + std::to_string(index + 1) + " to name the register '" +
+                              *expected + "' that holds parameter '" + parameter.name + "' with its type");
+        if (unnamed != caller.parameters.end() &&
+            !extended(unnamed->physical_location, parameter.physical_location))
+            return refuse(argument.location, "cannot pass argument " + std::to_string(index + 1) +
+                                                 " without the extension that its ABI gives parameter '" +
+                                                 parameter.name + "'");
+    }
+    const bool returns = !void_type(module, caller.result_type);
+    if (returns != !void_type(module, callee.result_type) ||
+        (returns && (!agree(caller.result_type, callee.result_type) ||
+                     !same(incoming.back(), placed.back()))))
+        return refuse(call.location, "requires the callee to return its result where the caller does");
+    if (returns && !holds(module, target, *incoming.back(), caller.result_type, true) &&
+        !extended(callee.result_location, caller.result_location))
+        return refuse(call.location, "requires the callee to extend its result as the caller's ABI does");
+
+    // A tail jump cannot save and restore any register for its caller.
+    const auto covered = [&](std::string_view name) {
+        const auto* reg = find_register(target, name);
+        const auto matches = [&](std::string_view other) {
+            const auto* view = find_register(target, other);
+            return name == other || (reg && view && reg->storage == view->storage);
+        };
+        return name == "memory" || std::ranges::any_of(caller.clobbers, matches) ||
+               std::ranges::any_of(incoming, [&](const auto& loc) { return loc && matches(*loc); });
+    };
+    const auto warn = [&](std::string_view reg) {
+        diagnostics.warning(Warning::NakedTailClobbers, call.location,
+            "musttail callee '" + callee.source_name + "' may change '" + std::string(reg) +
+            "' outside the naked function's clobber contract");
+    };
+    for (const auto& name : callee.clobbers) {
+        if (!covered(name)) {
+            warn(name);
+            return true;
+        }
+    }
+    if (callee.naked) {
+        for (const auto& loc : placed) {
+            if (loc && !covered(*loc)) {
+                warn(*loc);
+                break;
+            }
+        }
+    } else if (!hir::fully_custom(module, callee)) {
+        if (const auto* abi = find_abi(target, callee.abi)) {
+            for (const auto& name : abi->call_clobbers) {
+                if (!covered(name) && std::ranges::find(abi->call_preserved_views, name) == abi->call_preserved_views.end()) {
+                    warn(name);
+                    break;
+                }
+            }
+        }
+    }
+    return true;
+}
+
 // Whether control can enter the statement other than at its start: through a
 // label, or through a case/default label of an enclosing switch. A nested
 // switch's own case labels are entered only through that switch.
-bool contains_entry_label(const Statement& statement,
-                          bool nested_switch = false) {
+bool contains_entry_label(const Statement& statement, bool nested_switch) {
     if (statement.kind == Statement::Kind::Label) return true;
     if (!nested_switch && (statement.kind == Statement::Kind::Case ||
                            statement.kind == Statement::Kind::Default)) {
@@ -855,6 +999,8 @@ bool contains_entry_label(const Statement& statement,
            (statement.second &&
             contains_entry_label(*statement.second, nested_switch));
 }
+
+namespace {
 
 enum class CallTypeUse { Result, Input, Output, Variadic };
 
@@ -1286,70 +1432,18 @@ private:
                                      !find_local(name_key(*call->left))
                                  ? resolve_function(*call->left) : nullptr;
         if (!callee) return refuse(call->location, "requires a directly named callee");
-        const auto count = callee->parameters.size();
-        if (call->arguments.size() != count)
-            return refuse(call->location, "cannot pass unnamed variadic arguments");
-        const auto input = [](const hir::Parameter& parameter) { return parameter.mode == ParameterMode::In; };
-        if (!std::ranges::all_of(callee->parameters, input))
-            return refuse(call->location, "requires a callee whose parameters are all 'in'");
-        const auto placed = endpoint_registers(*callee);
-        const auto same = [&](const std::optional<std::string>& left, const std::optional<std::string>& right) {
-            const auto* entry = left ? find_register(target_, *left) : nullptr;
-            return entry && right && entry == find_register(target_, *right);
+        const auto lookup = [&](const NameKey& name) -> std::optional<NakedBinding> {
+            const auto* binding = find_local(name);
+            if (!binding) return std::nullopt;
+            return NakedBinding{current_.slots[binding->slot.value].physical_location,
+                                type_bits(hir_, binding->type), floating_type(hir_, binding->type),
+                                signed_type(hir_, binding->type)};
         };
-        // A register holds values of agreeing types in one representation.
-        const auto agree = [&](hir::TypeId left, hir::TypeId right) {
-            return type_bits(hir_, left) == type_bits(hir_, right) &&
-                   floating_type(hir_, left) == floating_type(hir_, right) &&
-                   signed_type(hir_, left) == signed_type(hir_, right);
-        };
-        const auto& caller = hir_.function(current_.source);
-        // A value that its register holds in a wider mode keeps the
-        // extension of the interface that placed it, which satisfies a
-        // receiving interface that names the register or has the same ABI.
-        const auto automatic = [](const std::optional<std::string>& location) {
-            return !location || *location == "auto";
-        };
-        const auto extended = [&](const std::optional<std::string>& sent, const std::optional<std::string>& received) {
-            return !automatic(received) || (automatic(sent) && caller.abi == callee->abi);
-        };
-        for (std::size_t index = 0; index < count; ++index) {
-            const auto& argument = *call->arguments[index];
-            const auto& parameter = callee->parameters[index];
-            const auto& expected = placed[index];
-            if (!expected)
-                return refuse(argument.location, "cannot pass parameter '" + parameter.name +
-                                                     "', which is in no one known register");
-            const auto name = local_name(argument);
-            const auto* binding = name ? find_local(*name) : nullptr;
-            // The caller's parameters without a name in the body stay where
-            // its interface placed them.
-            const auto unnamed = std::ranges::find_if(caller.parameters, [&](const auto& own) {
-                return name && !binding && input(own) && name_key(own) == *name;
-            });
-            const auto position = static_cast<std::size_t>(unnamed - caller.parameters.begin());
-            const auto held = binding ? current_.slots[binding->slot.value].physical_location
-                : unnamed != caller.parameters.end() ? naked_endpoints_[position] : std::nullopt;
-            const auto type = binding ? binding->type : unnamed != caller.parameters.end() ? unnamed->type
-                                                                                          : parameter.type;
-            if (!held || !same(held, expected) || !agree(type, parameter.type))
-                return refuse(argument.location,
-                              "requires argument " + std::to_string(index + 1) + " to name the register '" +
-                                  *expected + "' that holds parameter '" + parameter.name + "' with its type");
-            if (unnamed != caller.parameters.end() &&
-                !extended(unnamed->physical_location, parameter.physical_location))
-                return refuse(argument.location, "cannot pass argument " + std::to_string(index + 1) +
-                                                     " without the extension that its ABI gives parameter '" +
-                                                     parameter.name + "'");
+        if (!check_naked_tail(hir_, target_, diagnostics_, hir_.function(current_.source), naked_endpoints_,
+                              *callee, endpoint_registers(*callee), *call, lookup)) {
+            failed_ = true;
+            return;
         }
-        const bool returns = !void_type(hir_, caller.result_type);
-        if (returns != !void_type(hir_, callee->result_type) ||
-            (returns && (!agree(caller.result_type, callee->result_type) ||
-                         !same(naked_endpoints_.back(), placed.back()))))
-            return refuse(call->location, "requires the callee to return its result where the caller does");
-        if (returns && !holds(*naked_endpoints_.back(), caller.result_type, true) &&
-            !extended(callee->result_location, caller.result_location))
-            return refuse(call->location, "requires the callee to extend its result as the caller's ABI does");
         const auto address = function_address(*callee, call->location);
         if (!address) {
             failed_ = true;
@@ -1358,32 +1452,9 @@ private:
         terminate(TerminatorKind::IndirectBranch, statement.location, address, {}, true);
     }
 
-    // The register of each endpoint of `function`, parameters and then its
-    // result: its location, or none when automatic and not placed by its ABI.
-    std::vector<std::optional<std::string>> endpoint_registers(const hir::Function& function) const {
-        auto result = abi_endpoints_ ? abi_endpoints_(function)
-                                     : std::vector<std::optional<std::string>>(function.parameters.size() + 1);
-        const auto explicit_location = [](const std::optional<std::string>& location) {
-            return location && *location != "auto";
-        };
-        for (std::size_t index = 0; index < function.parameters.size(); ++index)
-            if (explicit_location(function.parameters[index].physical_location))
-                result[index] = function.parameters[index].physical_location;
-        if (explicit_location(function.result_location)) result.back() = function.result_location;
-        return result;
-    }
-
-    // Whether the register has a mode of the type's class at least as wide
-    // as the type, and with `exactly`, one as wide, which no record has.
-    bool holds(std::string_view register_name, hir::TypeId type, bool exactly) const {
-        const auto* view = find_register(target_, register_name);
-        const auto bits = type_bits(hir_, type);
-        const auto floating = floating_type(hir_, type);
-        if (exactly && hir_.type(type).kind == hir::Type::Kind::Record) return false;
-        return view && std::ranges::any_of(view->instruction_scalar_modes,
-                                           [&](const RegisterEntry::ScalarMode& mode) {
-            return mode.floating == floating && (exactly ? mode.bits == bits : mode.bits >= bits);
-        });
+    EndpointRegisters endpoint_registers(const hir::Function& function) const {
+        return naked_endpoints(function, abi_endpoints_ ? abi_endpoints_(function)
+                                                       : EndpointRegisters(function.parameters.size() + 1));
     }
 
     // Binds a naked parameter to the register its location names; the
@@ -1392,7 +1463,7 @@ private:
     void bind_hard_register(const std::string& name, SourceLocation location,
                             hir::TypeId type, std::string_view register_name,
                             const NameKey& key, std::uint32_t index) {
-        if (!holds(register_name, type, false)) {
+        if (!holds(hir_, target_, register_name, type, false)) {
             diagnostics_.error(location,
                                "naked parameter '" + name +
                                    "' must name one target register that "
@@ -1400,7 +1471,7 @@ private:
             failed_ = true;
             return;
         }
-        if (!holds(register_name, type, true)) return;
+        if (!holds(hir_, target_, register_name, type, true)) return;
         const SlotId slot{static_cast<std::uint32_t>(current_.slots.size())};
         current_.slots.push_back({slot, location, type,
                                   "$param." + std::to_string(index),

@@ -671,7 +671,7 @@ bool finalize_frame(SelectedFunction& selected, const hir::Function& entity, con
             const auto undeclared = [&](const auto& registers) {
                 return std::ranges::any_of(registers, [&](auto reg) {
                     return reg.kind == machine::RegisterKind::Physical && reg.id != zero_register &&
-                           !naked_writable(entity, reg.id);
+                           !naked_writable(entity, selected.result_registers, reg.id);
                 });
             };
             if ((!memory && instruction.may_store) || undeclared(instruction.defs) ||

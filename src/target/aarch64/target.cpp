@@ -253,6 +253,7 @@ TargetInfo make_target() {
     // encodes.
     result.instruction_model = &instruction_model;
     result.naked_lowering = NakedLowering::Constrained;
+    result.places_naked_endpoints = true;
     // MIR splits 128-bit integers into 64-bit halves.
     result.selected_integer_bits = [](const Subtarget&) { return 64U; };
     result.cost_model.polynomial_byte =

@@ -482,7 +482,7 @@ Copies in the same function read that move's immediate field. This also
 applies to a copied `$::_movabs` operand. Required inlining into distinct
 emitted functions diagnoses the shared patch identity.
 
-A `[[musttail]]` call requires a nonvariadic callee and a caller with no
+A managed `[[musttail]]` call requires a nonvariadic callee and a caller with no
 variadic bindings. With automatic locations, each argument must be an
 integer or a pointer and the result must fit in one register. Scalar stack
 arguments reuse the caller's incoming area when the callee's classified
@@ -491,8 +491,15 @@ overwritten. A function with register or stack locations can tail-call
 only another such function or function pointer, and neither may have `out`
 or `inout` parameters.
 
-A `[[naked]]` function names a register for each parameter and its result
-and cannot end in a `[[musttail]]` return. Naked functions can inline
+In a `[[naked]]` function, automatic endpoints use the selected ABI.
+For example, the first `u32` of a function taking just that parameter
+names `edi` under System V and `ecx` under Win64. A naked `[[musttail]]`
+emits a direct `jmp`. The arguments must already occupy the callee's
+registers, the result must use the caller's result register, and the
+incoming stack must meet the callee's requirements, including Win64's
+32-byte home area.
+
+Naked functions can inline
 `[[raw_inline]]` functions whose locals, control flow, pointer accesses, and
 integer, `f32`, and `f64` operations fit in the naked function's bound
 registers and declared clobbers. Scalar casts
@@ -1506,10 +1513,15 @@ and `cc -c` assembles it with `as`. Code generation covers:
 - thread-local objects in ELF executables, through `tpidr_el0`: local exec
   for internal definitions and initial exec for others, which `ld` relaxes
   to local exec;
-- `[[naked]]` functions with direct register endpoints, which can end in a
-  `[[musttail]]` `b` to a callee whose parameters have register locations
-  already holding the arguments, managed manual interfaces, and the machine
-  instruction built-ins (`$::_name`) of the instruction table;
+- `[[naked]]` functions with automatic or direct register endpoints.
+  Under AAPCS64, for example, an initial `u32` and `f64` name `w0` and
+  `d0`. A naked `[[musttail]]` emits a `b` to a callee whose argument
+  registers already hold the values. A linker veneer or PLT entry may
+  overwrite `x16` and `x17` (IP0 and IP1). The compiler rejects arguments
+  in these registers when the target can be preempted or the branch may
+  need a veneer, including jumps to external definitions;
+- managed manual interfaces and the machine instruction built-ins
+  (`$::_name`) of the instruction table;
 - `$::patch` values, each in one naturally aligned writable cell.
 
 AArch64 register inputs of type `x` or `w` use `xzr` or `wzr` for a zero
