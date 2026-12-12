@@ -1917,6 +1917,25 @@ if(BUILD_TESTING)
         -P "${CMAKE_SOURCE_DIR}/test/backend/frame/runtime.cmake")
     set_tests_properties(cross_frame_runtime PROPERTIES
         LABELS "check.runtime;arch.x86_64;backend.native;feature.frame")
+    foreach(unwind_arch x86_64 aarch64 mips-o32 mips-n64)
+        string(REGEX REPLACE "-.*" "" arch "${unwind_arch}")
+        foreach(check records walk)
+            set(name cross_unwind_${check}_${unwind_arch})
+            add_test(NAME ${name}
+                COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/test/backend/frame/unwind.py"
+                        ${check} ${unwind_arch} $<TARGET_FILE:cross_cc> $<TARGET_FILE:cross_as>
+                        $<TARGET_FILE:cross_ld> "${CMAKE_CURRENT_BINARY_DIR}/${name}")
+            set_tests_properties(${name} PROPERTIES SKIP_RETURN_CODE 77
+                LABELS "check.compile;arch.${arch};backend.native;feature.model;feature.frame;feature.unwind")
+            if(check STREQUAL "walk")
+                set_property(TEST ${name} APPEND PROPERTY LABELS check.runtime feature.linker)
+            endif()
+            if(arch STREQUAL "mips")
+                string(REPLACE "mips-" "" abi "${unwind_arch}")
+                set_property(TEST ${name} APPEND PROPERTY LABELS profile.${abi} endian.big)
+            endif()
+        endforeach()
+    endforeach()
     add_test(NAME cross_hard_register_unwind COMMAND "${CMAKE_COMMAND}"
         -DCC=$<TARGET_FILE:cross_cc> -DAS=$<TARGET_FILE:cross_as> -DHOST_CXX=${CMAKE_CXX_COMPILER}
         -DSOURCE=${CMAKE_SOURCE_DIR}/test/backend/frame/hard_register_unwind.x
