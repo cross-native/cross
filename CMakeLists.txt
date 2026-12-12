@@ -17571,6 +17571,13 @@ if(BUILD_TESTING)
                 "${CMAKE_CURRENT_BINARY_DIR}/${loop_scalar_test}" ${x86_fold_abi})
             set_tests_properties(${loop_scalar_test} PROPERTIES SKIP_RETURN_CODE 77
                 LABELS "arch.x86_64;backend.native;check.codegen;check.runtime;feature.optimization;opt.O2;opt.O3")
+            set(integer_test cross_x86_64_integer_guards_${x86_fold_abi})
+            add_test(NAME ${integer_test} COMMAND "${Python3_EXECUTABLE}"
+                "${CMAKE_SOURCE_DIR}/test/target/x86_64/integer_guards.py"
+                $<TARGET_FILE:cross_cc> "${CMAKE_CXX_COMPILER}"
+                "${CMAKE_CURRENT_BINARY_DIR}/${integer_test}" ${x86_fold_abi})
+            set_tests_properties(${integer_test} PROPERTIES
+                LABELS "arch.x86_64;backend.native;check.codegen;check.runtime;feature.optimization;opt.O2;opt.O3;opt.Os;opt.Oz")
             set(guard_test cross_x86_64_guarded_values_${x86_fold_abi})
             add_test(NAME ${guard_test} COMMAND "${Python3_EXECUTABLE}"
                 "${CMAKE_SOURCE_DIR}/test/target/x86_64/guarded_values.py"
