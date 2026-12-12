@@ -72,7 +72,7 @@ Cross is created and maintained by xcmp0, and most of its development is done
 by large language models. In no particular order, we credit the following for
 their invaluable contributions:
 
-- Astra 6 and 6.2
+- Astra 6, 6.2, and 6.3
 - Sol 5.6, 6, 6.1, and 6.2
 - GPT 5.5
 - Fable 5.1
