@@ -320,21 +320,24 @@ private:
         if (costs.polynomial_byte && index_bits == byte_bits && first.reflected &&
             std::ranges::all_of(steps, [&](const Step& step) { return step.feedback == first.feedback; }))
             instruction = costs.polynomial_byte(subtarget_, bits, first.feedback);
-        const auto emit = [&](hir::TypeId type, ValueKind kind, std::vector<ValueId> operands = {},
-                              std::uint64_t integer = 0, Bin op = Bin::Add) -> ValueId {
+        const auto append = [&](ManagedValue value) {
             const auto next = ValueId{static_cast<std::uint32_t>(function.values.size())};
-            ManagedValue value{};
             value.id = next;
             value.location = result.location;
             value.inline_site = result.inline_site;
+            function.values.push_back(std::move(value));
+            values.push_back(next);
+            return next;
+        };
+        const auto emit = [&](hir::TypeId type, ValueKind kind, std::vector<ValueId> operands = {},
+                              std::uint64_t integer = 0, Bin op = Bin::Add) -> ValueId {
+            ManagedValue value{};
             value.type = type;
             value.kind = kind;
             value.binary = op;
             value.integer = integer;
             value.operands = std::move(operands);
-            function.values.push_back(std::move(value));
-            values.push_back(next);
-            return next;
+            return append(std::move(value));
         };
         if (instruction && instruction->latency + 1 < std::min({table_cost, terms_cost, original_cost})) {
             const auto position = std::ranges::find(values, first.input);
@@ -370,9 +373,7 @@ private:
         const auto work_type = bits < 32 ? *hir_.builtin(BuiltinType::U32) : result.type;
         const auto work_bits = std::max(32U, bits);
         const auto cast = [&](hir::TypeId type, ValueId input, CastOperation op) {
-            const auto id = emit(type, ValueKind::Cast, {input});
-            function.values[id.value].cast = op;
-            return id;
+            return append(make_cast(function, hir_, type, op, input));
         };
         const auto input = bits < 32 ? cast(work_type, first.input, CastOperation::ZeroExtend) : first.input;
         const auto literal = [&](std::uint64_t integer) {
