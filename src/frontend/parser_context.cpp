@@ -1527,6 +1527,7 @@ bool Parser::declaration_precedes(TokenIdentity position, std::shared_ptr<const 
         if (!position.expansion.value || !context || !context->invocation.valid()) return false;
         if (depth >= limits.depth) {
             diagnostics_.error(context->invocation, "syntax declaration provenance depth exceeded");
+            diagnostics_.note(context->invocation, depth_limit_note);
             return false;
         }
         if (execution && !execution->work(context->invocation)) return false;
