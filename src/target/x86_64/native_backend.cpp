@@ -9498,7 +9498,7 @@ private:
         for (const auto& slot : current_.stack_slots) {
             if (!slot.hard_register) continue;
             const auto* view = machine_register_view(*slot.hard_register);
-            if (view &&
+            if (view && !find_register(subtarget_.target(), view->name)->managed_read_only() &&
                 (view->register_class == RegisterClass::integer ||
                  view->register_class == RegisterClass::simd) &&
                 !current_function_may_clobber(*view)) {
@@ -9720,7 +9720,8 @@ private:
         hard_register_saves_.clear();
         std::unordered_set<std::string> hard_storage;
         for (const auto& slot : source.slots) {
-            if (!slot.physical_location) continue;
+            if (!slot.physical_location ||
+                find_register(subtarget_.target(), *slot.physical_location)->managed_read_only()) continue;
             const auto* view =
                 find_register_view(*slot.physical_location);
             if (!view ||

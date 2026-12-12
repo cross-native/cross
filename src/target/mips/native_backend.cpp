@@ -3510,20 +3510,25 @@ private:
             if (slot.physical_location && *slot.physical_location != "auto") {
                 const auto name = *slot.physical_location;
                 const auto physical = physical_register_id(name);
+                const auto* view = find_register(layout, name);
+                const bool read_only = !naked_ && view && view->managed_read_only();
                 const auto bits = type_bits(hir_, slot.type);
                 if (!physical) {
                     diagnostics_.error(slot.location, "MIPS hard register '" + name +
                         "' is not a general or floating register");
-                } else if (!naked_ && !scalar_endpoint(subtarget_,
-                        abi_value_for(hir_, slot.type, layout, *abi_model(current_.abi)), name)) {
+                } else if (read_only ? bits > subtarget_.selected_integer_bits() :
+                           !naked_ && !scalar_endpoint(subtarget_,
+                               abi_value_for(hir_, slot.type, layout, *abi_model(current_.abi)), name)) {
                     diagnostics_.error(slot.location, "MIPS hard register '" + name +
                         "' cannot hold this scalar on the selected CPU");
                 } else {
                     hard_slots_.emplace(slot.id.value, *physical);
                     if (!naked_) {
                         hard_units_ |= endpoint_units(subtarget_, name, bits);
-                        auto& width = hard_widths_[physical->value];
-                        width = std::max(width, bits);
+                        if (!read_only) {
+                            auto& width = hard_widths_[physical->value];
+                            width = std::max(width, bits);
+                        }
                         target.elided = true;
                         target.hard_register = machine::TargetRegisterViewId{static_cast<std::uint16_t>(physical->value)};
                     }
@@ -6947,8 +6952,16 @@ private:
         result.operands.push_back(immediate_operand(
             instruction_form_id(target, *form).value, 0, machine::i32));
         std::size_t next = 0;
-        for (const auto& field : form->operands) {
-            if (field.allow_label && !field.pc_relative_label) continue;
+        for (std::size_t index = 0; index < form->operands.size(); ++index) {
+            const auto& field = form->operands[index];
+            if (field.allow_label && !field.symbolic_label) continue;
+            if (value.zero_register_input(index)) {
+                const auto zero = machine::Register::physical_register(*physical_register_id(field.zero_register),
+                    {static_cast<std::uint16_t>(field.value_bits)});
+                result.operands.push_back(register_operand(zero));
+                result.uses.push_back(zero);
+                continue;
+            }
             // The result; a register that the form also reads takes its
             // input value as the next operand.
             if (field.allow_register &&
@@ -6968,11 +6981,17 @@ private:
             }
             const auto operand = value.operands[next++];
             const auto& source = source_->values[operand.value];
-            if (field.pc_relative_label) {
-                const auto& label = hir_.labels.at(source.label->value);
-                result.operands.emplace_back(machine::SymbolOperand{
-                    hir::local_label_symbol(hir_, label), 0, true, std::nullopt,
-                    label.owner, label.id});
+            if (field.symbolic_label) {
+                if (source.callee) {
+                    const auto& callee = hir_.function(*source.callee);
+                    result.operands.emplace_back(machine::SymbolOperand{
+                        callee.link_symbol, 0, true, std::nullopt, callee.id});
+                } else {
+                    const auto& label = hir_.label(*source.label);
+                    result.operands.emplace_back(machine::SymbolOperand{
+                        label.owner == source_->source ? hir::local_label_symbol(hir_, label) : label.link_symbol,
+                        0, true, std::nullopt, label.owner, label.id});
+                }
                 continue;
             }
             if (field.allow_register || field.allow_memory) {
@@ -7403,6 +7422,7 @@ private:
         const auto effect = [&](const mir::ManagedValue& value, RegisterUnits& live) {
             if (!value.slot || !hard_slots_.contains(value.slot->value)) return;
             const auto& slot = source.slots[value.slot->value];
+            if (!hard_widths_.contains(hard_slots_.at(value.slot->value).value)) return;
             const auto units = endpoint_units(subtarget_, *slot.physical_location, type_bits(hir_, slot.type));
             if (value.kind == mir::ValueKind::Load) live |= units;
             if (value.kind == mir::ValueKind::Store || value.kind == mir::ValueKind::LifetimeStart ||
@@ -11764,7 +11784,7 @@ private:
             const auto& entity = hir_.function(function.source);
             const auto* abi = managed_abi_model(hir_, entity, subtarget_, options_);
             for (unsigned id = 0; id < 64; ++id) {
-                if (!hard_units_.test(id)) continue;
+                if (!hard_units_.test(id) || (id < fpr_physical_base && !hard_widths_.contains(id))) continue;
                 const auto name = id < fpr_physical_base ? gpr_name({id}) : fpr_name({id});
                 if (!abi_clobbers(*abi, name, pic_ != PicModel::None) &&
                     std::ranges::find(entity.clobbers, name) == entity.clobbers.end())

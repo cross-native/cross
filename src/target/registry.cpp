@@ -251,7 +251,8 @@ std::optional<std::string> instruction_source_error(const TargetInfo& target, co
             (field.role == InstructionOperandRole::Input || reg.instruction_writable);
     };
     const auto operand_matches = [&](const EvaluationInstructionOperand& source,
-                                     const InstructionOperandEntry& field, EvaluationInstructionFormId id) {
+                                     const InstructionOperandEntry& field, EvaluationInstructionFormId id,
+                                     unsigned& materialized) {
         using Kind = EvaluationInstructionOperand::Kind;
         if (source.kind == Kind::Deferred)
             return field.role == InstructionOperandRole::Input || source.writable;
@@ -262,16 +263,23 @@ std::optional<std::string> instruction_source_error(const TargetInfo& target, co
             label_scope_error = label_scope_error || (field.allow_label && !accepted);
             return accepted;
         }
-        if (source.kind == Kind::Memory) {
+        const bool as_register = field.allow_register && field.value_bits &&
+            field.role == InstructionOperandRole::Input &&
+            (source.kind == Kind::Immediate || source.kind == Kind::Memory);
+        if (source.kind == Kind::Memory && !as_register) {
             const bool typed = field.allow_memory && (!field.memory_bits || source.deferred || field.memory_bits == source.bits) &&
                 (!source.type || !source.type->is_atomic || field.allow_atomic_memory) &&
                 (field.role == InstructionOperandRole::Input || source.writable);
             if (!typed) return false;
+            // Constrained lowering evaluates the complete address into a register.
+            if (target.naked_lowering == NakedLowering::Constrained)
+                return source.memory.shape != EvaluationInstructionOperand::Memory::Shape::Other;
             const auto selected = select_instruction_address(target, subtarget, source.memory);
             if (!selected.error.empty()) { if (!memory_error) memory_error = selected.error; return false; }
             return true;
         }
-        if (source.kind == Kind::Register) {
+        if (source.kind == Kind::Register || as_register) {
+            if (as_register) ++materialized;
             if (!field.allow_register || (field.role != InstructionOperandRole::Input && !source.writable)) return false;
             if (field.value_bits && !source.deferred && source.bits != field.value_bits) return false;
             const auto carries_type = [&](const RegisterEntry& reg) {
@@ -316,6 +324,7 @@ std::optional<std::string> instruction_source_error(const TargetInfo& target, co
         }
     }
     unsigned matches{};
+    unsigned best{};
     bool arity{};
     std::optional<InstructionFeatureConflict> feature_conflict;
     for (const auto* form : forms) {
@@ -323,12 +332,16 @@ std::optional<std::string> instruction_source_error(const TargetInfo& target, co
         arity = true;
         const EvaluationInstructionFormId id{static_cast<std::size_t>(form - target.instructions.data())};
         bool match = true;
+        unsigned materialized{};
         for (std::size_t i = 0; i < arguments.size(); ++i)
-            if (!operand_matches(arguments[i], form->operands[i], id)) { match = false; break; }
+            if (!operand_matches(arguments[i], form->operands[i], id, materialized)) { match = false; break; }
         if (!match || !instruction_constraints_hold(*form, immediates)) continue;
         const auto conflict = subtarget.form_conflict(*form);
         if (conflict) { if (!feature_conflict) feature_conflict = conflict; }
-        else ++matches;
+        else if (!matches || materialized < best) {
+            matches = 1;
+            best = materialized;
+        } else if (materialized == best) ++matches;
     }
     if (matches == 1) return {};
     if (matches > 1) {

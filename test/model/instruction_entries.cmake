@@ -253,8 +253,8 @@ instruction "frob" {
 expect_rejected(builtin-link 8 "instruction 'frob' cannot be a built-in: it writes 'ra' as it transfers control" [=[
 instruction "frob" {
     architecture = "mips";
-    operands = ["target:jump"];
-    encoding = "011101 target:26";
+    operands = ["target:branch"];
+    encoding = "011101 00000 00000 target:16";
     writes = ["ra"];
     control = "jump";
     delay_slot = true;

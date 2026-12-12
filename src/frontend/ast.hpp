@@ -1038,6 +1038,7 @@ struct Program {
         evaluation_patch_operand_capabilities;
     std::function<std::optional<std::string>(std::string_view,
         std::span<const EvaluationInstructionOperand>)> evaluation_instruction_source;
+    std::function<bool(std::string_view)> managed_read_only_register;
     // Whether a call of the named target instruction with this many operands
     // never continues with the next statement: each available form jumps,
     // returns, or traps.

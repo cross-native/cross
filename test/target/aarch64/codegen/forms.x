@@ -64,6 +64,30 @@ global u32 tail_direct(in u32 x) {
     [[musttail]] return tail_target(x + 1u32);
 }
 
+// System registers use their 16-bit fields. FPSR = S3_3_C4_C4_1.
+global void change_status(u64 bits) {
+    u64 old;
+    $::_mrs(old, 0xda21);
+    $::_msr(0xda21, old & bits);
+    $::_msr(0xda21, 0u64);
+}
+
+global u32 reverse_zero() {
+    u32 result;
+    $::_rbit(result, 0u32);
+    return result;
+}
+
+global uptr current_stack() {
+    register uptr here "sp";
+    return here;
+}
+
+global u32 stack_word() {
+    register u32 here "wsp";
+    return here;
+}
+
 // A naked body's musttail jumps to a callee that receives its argument and
 // returns its result where the naked function does.
 [[clobber()]] u64 naked_target(in u64 x "x0") -> "x0";
@@ -71,6 +95,11 @@ global u32 tail_direct(in u32 x) {
 [[naked, clobber()]]
 global u64 naked_hop(in u64 x "x0") -> "x0" {
     [[musttail]] return naked_target(x);
+}
+
+[[naked, clobber()]]
+global u64 direct_hop(in u64 x "x0") -> "x0" {
+    goto naked_target;
 }
 
 global u32 large_frame(in u32 i) {

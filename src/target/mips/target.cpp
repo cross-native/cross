@@ -70,7 +70,7 @@ std::vector<RegisterEntry> target_registers() {
     std::vector<RegisterEntry> result;
     // Instruction operands and naked hard bindings carry sign-canonical
     // words and, from MIPS III, doublewords in any GPR. Managed code binds
-    // only allocatable registers; k0/k1 belong to exception handlers. gp,
+    // allocatable registers for writing; k0/k1 belong to handlers. gp,
     // sp, and fp hold compiler state across calls, so no clobber names them.
     const auto gpr = [&](std::string_view name, std::string_view storage,
                          bool compiler_owned = false, bool managed = true) {
@@ -81,7 +81,7 @@ std::vector<RegisterEntry> target_registers() {
                 : std::vector<RegisterEntry::ScalarMode>{
                       {8, false}, {16, false}, {32, false}, {64, false}},
             compiler_owned, {{32, false}, {64, false}}, false,
-            storage != "r0"});
+            storage != "r0", storage == "r0"});
     };
     gpr("zero", "r0", false, false);
     gpr("at", "r1", false, false);
@@ -675,7 +675,7 @@ std::optional<OperandType> operand_type(std::string_view name) {
     if (name == "branch" || name == "jump") {
         OperandType result{OperandKind::Label};
         result.relocated_bits = name == "branch" ? 16 : 26;
-        // A jump or branch built-in takes a label of its function.
+        result.entry_target = name == "jump";
         result.exposable = true;
         result.id = id(name == "branch" ? Id::Branch : Id::Jump);
         return result;

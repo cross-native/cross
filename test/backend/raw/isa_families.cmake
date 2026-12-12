@@ -26,6 +26,20 @@ if(NOT assembly_status EQUAL 0 OR NOT object_status EQUAL 0)
         "feature-gated raw ISA forms failed\n${assembly_stdout}\n"
         "${assembly_stderr}\n${object_stdout}\n${object_stderr}")
 endif()
+# The same model selects the byte form for a managed expression input.
+file(WRITE "${OUTPUT}.byte.x" [=[
+global u32 update(u32 seed, u32 x) {
+    u32 crc = seed;
+    $::_crc32(crc, (u8)(x + 1u32));
+    return crc;
+}
+]=])
+execute_process(COMMAND "${CC}" -S -O2 -march=haswell "${OUTPUT}.byte.x" -o -
+    RESULT_VARIABLE status OUTPUT_VARIABLE text ERROR_VARIABLE err)
+if(NOT status EQUAL 0 OR NOT text MATCHES "crc32b")
+    message(FATAL_ERROR "managed crc32 byte operand failed\n${err}\n${text}")
+endif()
+
 file(READ "${OUTPUT}.s" assembly)
 foreach(opcode andnq tzcntq shlxq rorxq pdepq pextq popcntq lzcntq crc32q)
     if(NOT assembly MATCHES "[\t ]${opcode}[\t ]")

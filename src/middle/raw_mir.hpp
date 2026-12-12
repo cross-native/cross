@@ -31,6 +31,7 @@ struct ImmediateOperand {
 struct LabelOperand {
     BlockId target;
     std::optional<hir::LabelId> external;
+    std::optional<hir::FunctionId> function{};
 };
 
 struct MemoryOperand {
@@ -104,6 +105,8 @@ struct RawModule {
     std::unordered_set<std::uint32_t> object_definitions;
     // Objects that raw bodies read, write, or take the address of.
     std::unordered_set<std::uint32_t> object_references;
+    // Direct jump targets that managed MIR alone cannot see.
+    std::unordered_set<std::uint32_t> function_references;
 };
 
 // The stack a function uses itself: the most bytes below its caller's

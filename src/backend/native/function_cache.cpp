@@ -132,9 +132,9 @@ public:
     }
     void put(const mir::ManagedTerminator& node) {
         const auto& [kind, location, value, successors, effect, inline_site, in_memory,
-            memory_alignment] = node;
+            memory_alignment, naked_must_tail] = node;
         fields(kind, location, value, successors, effect, inline_site, in_memory,
-            memory_alignment);
+            memory_alignment, naked_must_tail);
     }
     void put(const mir::ManagedLabel& node) {
         const auto& [label, block, external] = node;

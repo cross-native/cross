@@ -336,15 +336,17 @@ struct RegisterEntry {
         bool floating{};
     };
     std::vector<ScalarMode> hard_scalar_modes;
-    // Stack/frame pointers and analogous architectural state can be exposed
-    // to ABI and instruction registries while remaining unavailable to the
-    // managed allocator and user hard bindings.
+    // Stack/frame pointers and analogous architectural state are unavailable
+    // to the managed allocator. A local may observe their current value.
     bool compiler_owned{};
     // Instruction source constraints differ from managed hard-binding policy
     // (for example an ordered floating register can be instruction-only).
     std::vector<ScalarMode> instruction_scalar_modes{};
     bool instruction_vector_values{};
     bool instruction_writable{true};
+    bool reads_zero{};
+
+    bool managed_read_only() const { return compiler_owned || reads_zero; }
 };
 
 enum class InstructionOperandRole { Input, Output, InOut };
@@ -399,7 +401,10 @@ struct InstructionOperandEntry {
     // The immediate names an architectural register by number and prints in
     // register syntax, such as a MIPS coprocessor register `$12`.
     std::string_view assembly_immediate_prefix{};
-    bool pc_relative_label{};
+    // A symbol operand of the instruction itself, rather than a CFG edge.
+    bool symbolic_label{};
+    std::uint16_t operand_type{};
+    std::string_view zero_register{};
     // The displacements a memory operand's encoding holds.
     std::int64_t memory_offset_minimum{-32768};
     std::int64_t memory_offset_maximum{32767};
@@ -1076,6 +1081,7 @@ struct OperandType {
     std::vector<std::string_view> forbidden_features{};
     std::string_view immediate_prefix{};
     bool pc_relative_label{};
+    bool entry_target{};
     // The target's identity of the type.
     std::uint16_t id{};
     // Where the word holds a relocated value, from its low bits up.

@@ -776,7 +776,7 @@ private:
             const auto& target =
                 current.instructions.back().operands.front();
             if (target.kind == mir::Operand::Kind::Label) {
-                if (!target.label.external) add_successor(id, target.label.target);
+                if (!target.label.external && !target.label.function) add_successor(id, target.label.target);
             } else {
                 for (const auto& [label, destination] : label_blocks_) {
                     (void)label;
@@ -1005,9 +1005,10 @@ private:
             binding != bindings_.end();
         if (const auto* target_label = object_expression
                 ? nullptr : find_label(destination)) {
+            std::string reason;
             if (target_label->owner != current_function_->id &&
-                !hir::compatible_label_transfer(hir_, current_function_->id, *target_label)) {
-                diagnostics_.error(destination.location, "cross-function goto requires a global label in a naked function with a compatible interface");
+                !hir::compatible_label_transfer(hir_, current_function_->id, *target_label, &reason)) {
+                diagnostics_.error(destination.location, reason);
                 return;
             }
             const auto* form = find_instruction(target_, "$::_jmp");
@@ -1023,6 +1024,23 @@ private:
             diagnostics_.error(destination.location,
                 "raw goto target does not name a visible label in its retained source binding");
             return;
+        }
+        if (binding == bindings_.end()) {
+            const hir::Function* function{};
+            resolve_object(destination, &function);
+            if (function && !function->fixed_address) {
+                const auto* form = find_instruction(target_, "$::_jmp");
+                if (!form) return;
+                mir::Instruction instruction{statement.location, form, {}};
+                mir::Operand operand;
+                operand.location = destination.location;
+                operand.kind = mir::Operand::Kind::Label;
+                operand.label.function = function->id;
+                module_.function_references.insert(function->id.value);
+                instruction.operands.push_back(std::move(operand));
+                append_instruction(std::move(instruction));
+                return;
+            }
         }
         if (binding == bindings_.end() ||
             !label_bindings_.contains(name_key(destination))) {
@@ -1170,7 +1188,7 @@ private:
 
     // The static-duration object a name in the current raw body denotes:
     // the unit's own static object, else the group's.
-    const hir::Object* resolve_object(NameUse name) const {
+    const hir::Object* resolve_object(NameUse name, const hir::Function** entry = nullptr) const {
         if (!current_function_) return nullptr;
         const auto* source = current_function_->definition;
         for (const auto& candidate : namespace_candidates(name,
@@ -1187,7 +1205,10 @@ private:
             for (const auto& function : hir_.functions)
                 if (function.source_name == candidate &&
                     (function.linkage != Linkage::Static ||
-                     function.source_unit == current_function_->source_unit)) return nullptr;
+                     function.source_unit == current_function_->source_unit)) {
+                    if (entry) *entry = &function;
+                    return nullptr;
+                }
         }
         return nullptr;
     }
@@ -4341,7 +4362,8 @@ private:
                         state.defined_resources.insert(operand.reg.storage);
                     }
                 }
-                if (!instruction.operands.empty() && instruction.operands.front().label.external &&
+                if (!instruction.operands.empty() &&
+                    (instruction.operands.front().label.external || instruction.operands.front().label.function) &&
                     (state.stack_depth != 0 || state.ordered_depth != entry_ordered_depth_))
                     diagnostics_.error(instruction.location, "cross-function goto requires the target entry stack state");
                 if (instruction.form->control == InstructionControlEffect::RawReturn &&
@@ -4863,6 +4885,8 @@ private:
                 return address;
             }
             if (value.kind == mir::Operand::Kind::Label) {
+                if (value.label.function)
+                    return assembly_symbol(format_, hir_.function(*value.label.function).link_symbol);
                 if (value.label.external)
                     return assembly_symbol(format_, hir_.labels.at(value.label.external->value).link_symbol);
                 return block_symbol(function, value.label.target);

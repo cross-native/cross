@@ -4241,14 +4241,31 @@ bool same_interface(const Module& module, const FunctionSignature& left,
     return left == normalized;
 }
 
-bool compatible_label_transfer(const Module& module, FunctionId source, const Label& target) {
+bool compatible_label_transfer(const Module& module, FunctionId source, const Label& target,
+                               std::string* reason) {
+    if (reason) *reason = "cross-function goto requires a global label in a naked function with a compatible interface";
     if (!target.is_global || !module.function(source).naked || !module.function(target.owner).naked)
         return false;
     auto caller = *call_signature(module, source, {});
     const auto callee = *call_signature(module, target.owner, {});
-    if (!std::ranges::includes(caller.clobbers, callee.clobbers)) return false;
+    const bool permitted = std::ranges::includes(caller.clobbers, callee.clobbers);
+    if (!permitted && reason) {
+        for (const auto& name : callee.clobbers)
+            if (std::ranges::find(caller.clobbers, name) == caller.clobbers.end())
+                *reason += ", target clobber '" + name + "' is outside the source contract";
+    }
     caller.clobbers = callee.clobbers;
-    return same_interface(module, caller, callee);
+    const bool matches = same_interface(module, caller, callee);
+    if (!matches && reason) {
+        if (caller.parameters.size() != callee.parameters.size())
+            *reason += ", parameter count differs (" + std::to_string(caller.parameters.size()) +
+                       " versus " + std::to_string(callee.parameters.size()) + ")";
+        else if (caller.abi != callee.abi) *reason += ", ABIs differ";
+        else if (caller.stack_cleanup != callee.stack_cleanup) *reason += ", stack cleanup differs";
+        else if (caller.variadic != callee.variadic) *reason += ", variadic contracts differ";
+        else *reason += ", parameter or result types or locations differ";
+    }
+    return permitted && matches;
 }
 
 std::string type_name(const Module& module, TypeId id) {

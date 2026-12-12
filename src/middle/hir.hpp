@@ -612,7 +612,8 @@ call_signature(const Module& module, std::optional<FunctionId> direct,
 // a result's requested alignment.
 [[nodiscard]] bool same_interface(const Module& module, const FunctionSignature& left,
                                   const FunctionSignature& right);
-[[nodiscard]] bool compatible_label_transfer(const Module& module, FunctionId source, const Label& target);
+[[nodiscard]] bool compatible_label_transfer(const Module& module, FunctionId source, const Label& target,
+                                             std::string* reason = nullptr);
 // Whether two types are the same for callable identity: may_alias is ignored
 // at every level and a top-level typedef alignment request is ignored.
 [[nodiscard]] bool same_callable_type(const Module& module, TypeId left, TypeId right);

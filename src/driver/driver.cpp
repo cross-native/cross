@@ -142,6 +142,10 @@ void install_evaluation_layout_queries(Program& current, const TargetInfo* targe
         std::span<const EvaluationInstructionOperand> operands) {
         return instruction_source_error(*target, subtarget, name, operands);
     };
+    current.managed_read_only_register = [target](std::string_view name) {
+        const auto* view = find_register(*target, name);
+        return view && view->managed_read_only();
+    };
     current.instruction_ends_control = [target, &subtarget](std::string_view name, std::size_t count) {
         bool found = false;
         for (const auto* form : find_instruction_forms(*target, name)) {
@@ -2145,6 +2149,8 @@ int run_cc(int argc, char** argv, Diagnostics& diagnostics, CompilerOptions& opt
         if (options.verbose) std::cerr << "cc: lowering raw MIR\n";
         auto raw_mir = backend->lower_raw(
             hir_module, *subtarget, diagnostics);
+        for (const auto id : raw_mir.function_references)
+            hir_module.functions.at(id).used = true;
         if (options.verbose) std::cerr << "cc: lowering managed SSA MIR\n";
         auto managed_mir = mir::lower_managed(
             hir_module, *subtarget, group_options, diagnostics, abi_endpoints);

@@ -92,11 +92,9 @@ std::vector<RegisterEntry> target_registers() {
     result.back().instruction_writable = false;
     // The zero register reads as zero and discards writes.
     result.push_back({"xzr", "xzr", 64, "integer", "aarch64", false, {},
-                      false, {{64, false}}});
-    result.back().instruction_writable = false;
+                      false, {{64, false}}, false, false, true});
     result.push_back({"wzr", "xzr", 32, "integer", "aarch64", false, {},
-                      false, {{32, false}}});
-    result.back().instruction_writable = false;
+                      false, {{32, false}}, false, false, true});
 
     const auto add_views = [&](const std::array<std::string_view, 32>& names,
                                unsigned bits, std::vector<Mode> modes,

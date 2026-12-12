@@ -3611,6 +3611,12 @@ if(BUILD_TESTING)
         -P "${CMAKE_SOURCE_DIR}/test/target/mips/machine_instructions.cmake")
     set_tests_properties(cross_mips_machine_instructions PROPERTIES
         LABELS "check.compile;arch.mips;backend.native;feature.raw;diagnostics;isa.vr4300;isa.mips32r2;isa.mips64r2;isa.mips32r6;isa.mips64r6")
+    add_test(NAME cross_mips_machine_operands COMMAND "${CMAKE_COMMAND}"
+        -DCC=$<TARGET_FILE:cross_cc>
+        -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/mips-machine-operands
+        -P "${CMAKE_SOURCE_DIR}/test/target/mips/machine_operands.cmake")
+    set_tests_properties(cross_mips_machine_operands PROPERTIES
+        LABELS "check.compile;arch.mips;backend.native;feature.raw;diagnostics;isa.vr4300;isa.mips32;opt.O0;opt.O2")
     # Naked functions: exception returns, coprocessor 0 selects, exception
     # instructions, and their diagnostics; raw branches, and managed calls to
     # naked routines with register interfaces, under o32 and n64.

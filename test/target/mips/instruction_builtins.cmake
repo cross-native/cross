@@ -206,7 +206,7 @@ foreach(row "$::_addu instruction [mips]"
             "addu rd:gpr32, rs:gpr32, rt:gpr32  [mips]  $::_addu  source: "
             "ror rd:gpr32, rt:gpr32, sa:uimm5  [mips32r2|mips64r2|allegrex]  alias of rotr  $::_ror  source: "
             "li rt:gpr32, value:imm  [mips]  macro  source: "
-            "jal target:jump  [mips]  no built-in (it writes 'ra' as it transfers control)  source: "
+            "jal target:jump  [mips]  $::_jal  source: "
             "movt rd:gpr, rs:gpr, cc:fcc  [mips4|mips32|mips64,!mips32r6,!mips64r6]  $::_movt  source: ")
     string(FIND "${listing}" "${row}" position)
     if(NOT status EQUAL 0 OR position EQUAL -1)
@@ -217,7 +217,7 @@ endforeach()
 # Diagnostics: BUILTIN_ERROR|CPU|pattern.
 set(error_cases
     "0|mips32r2|target instruction '[$]::_li' is an assembler macro, not a machine instruction"
-    "1|mips32r2|target instruction '[$]::_jal' has no built-in form: it writes 'ra' as it transfers control"
+    "1|mips32r2|target instruction '[$]::_jal' transfers control and is only available in a naked function"
     "3|mips32r2|no typed form of target instruction '[$]::_movt' matches these operands"
     "4|mips32r2|no typed form of target instruction '[$]::_ext' matches these operands"
     "6|mips32r2|no typed form of target instruction '[$]::_sw' matches these operands"

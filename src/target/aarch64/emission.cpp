@@ -354,8 +354,12 @@ private:
             } else if (const auto* label = std::get_if<machine::SymbolOperand>(&operand)) {
                 append(symbol(*label));
             } else {
-                append("#" + std::to_string(static_cast<std::int64_t>(
-                    std::get<machine::ImmediateOperand>(operand).value)));
+                const auto number = std::get<machine::ImmediateOperand>(operand).value;
+                if (static_cast<OperandTypeId>(field.operand_type) == OperandTypeId::SystemRegister) {
+                    append("s" + std::to_string(number >> 14) + "_" + std::to_string((number >> 11) & 7) +
+                           "_c" + std::to_string((number >> 7) & 15) + "_c" + std::to_string((number >> 3) & 15) +
+                           "_" + std::to_string(number & 7));
+                } else append("#" + std::to_string(static_cast<std::int64_t>(number)));
             }
         }
         // The selected registry form provides the operand effects.

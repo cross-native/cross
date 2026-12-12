@@ -123,6 +123,13 @@ reject(O2 tail_direct "x30|\\[sp")
 reject(O2 tail_direct "\tret\n")
 # A naked musttail is a direct branch, which leaves its argument in x0.
 foreach(name O2 O0 pic)
+    expect(${name} change_status "mrs x${r}, s3_3_c4_c4_1")
+    expect(${name} change_status "msr s3_3_c4_c4_1, x${r}")
+    expect(${name} change_status "msr s3_3_c4_c4_1, xzr")
+    expect(${name} reverse_zero "rbit w${r}, wzr")
+    expect(${name} current_stack "mov x${r}, sp")
+    expect(${name} stack_word "mov w${r}, wsp")
+    expect(${name} direct_hop "\tb naked_target\n$")
     expect(${name} naked_hop "^\nnaked_hop:\n([^\n]*:\n)?\tb naked_target\n$")
 endforeach()
 # A function that never returns keeps no incoming register under -O2.

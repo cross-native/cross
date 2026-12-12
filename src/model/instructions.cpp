@@ -1461,6 +1461,12 @@ std::string builtin_unavailability(const TargetInfo& target, const ModelInstruct
     // A branch built-in is a comparison and a branch to a label, whatever
     // instruction does them: anything else that the form does is lost.
     if (!label) return "it transfers control to an address in a register";
+    // A direct jump that writes a link register keeps the complete form.
+    if (entry.control == InstructionControlEffect::UnconditionalBranch &&
+        entry.operands.size() == 1 && entry.operands.front().type.entry_target &&
+        entry.writes.size() == 1 && find_register(target, entry.writes.front().name) &&
+        entry.reads.empty())
+        return {};
     if (!entry.writes.empty()) {
         return "it writes '" + entry.writes.front().name + "' as it transfers control";
     }
@@ -1579,18 +1585,23 @@ void add_builtin_forms(const TargetInfo& target, std::string_view name,
                         continue;
                     }
                     field.role = operand_role(entry, static_cast<unsigned>(slot), count);
+                    field.operand_type = type.id;
                     switch (type.kind) {
                     case OperandKind::Register: {
                         field.allow_register = true;
                         field.register_class = type.register_class;
-                        for (const auto& reg : target.registers) {
-                            if (reg.register_class == type.register_class) {
-                                field.register_bits = reg.bits;
-                                break;
-                            }
-                        }
                         const auto& chosen = type.widths[std::min(width, type.widths.size() - 1)];
                         field.value_bits = chosen.bits;
+                        for (const auto& reg : target.registers) {
+                            if (reg.register_class != type.register_class) continue;
+                            if (!field.register_bits || reg.bits == chosen.bits)
+                                field.register_bits = reg.bits;
+                            if (reg.reads_zero && field.role == InstructionOperandRole::Input &&
+                                std::ranges::any_of(reg.instruction_scalar_modes, [&](auto mode) {
+                                    return mode.bits == chosen.bits && !mode.floating;
+                                }))
+                                field.zero_register = reg.name;
+                        }
                         if (!chosen.feature.empty()) required_features.push_back(chosen.feature);
                         break;
                     }
@@ -1610,10 +1621,11 @@ void add_builtin_forms(const TargetInfo& target, std::string_view name,
                         field.memory_offset_maximum = type.offset_maximum;
                         break;
                     case OperandKind::Label:
-                        // A label of the function the built-in is in.
                         field.allow_label = true;
-                        field.pc_relative_label = type.pc_relative_label;
-                        field.label_scope = InstructionLabelScope::SameFunction;
+                        field.symbolic_label = type.pc_relative_label ||
+                            (type.entry_target && !entry.writes.empty());
+                        field.label_scope = type.entry_target ? InstructionLabelScope::AnyVisible
+                                                             : InstructionLabelScope::SameFunction;
                         break;
                     case OperandKind::Expression: break;
                     }

@@ -273,7 +273,7 @@ void FunctionPlanner::emit_machine_form(const machine::Function& function,
     std::optional<std::string_view> output;
     std::size_t next = 1;
     for (const auto& field : form.operands) {
-        if (field.allow_label && !field.pc_relative_label) {
+        if (field.allow_label && !field.symbolic_label) {
             texts.emplace_back(branch_target);
             numbers.push_back(0);
             bases.push_back(0);

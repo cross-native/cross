@@ -183,6 +183,7 @@ std::optional<OperandType> operand_type(std::string_view name) {
     if (name == "sysreg") {
         auto result = encoded(Id::SystemRegister, 0xffff);
         result.minimum = 0x8000;
+        result.exposable = true;
         return result;
     }
     // PC-relative labels: field values in words (bytes for adr, pages for

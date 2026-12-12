@@ -454,6 +454,14 @@ private:
         return reg(id);
     }
 
+    void read_stack_pointer(Register to) {
+        auto read = target(Opcode::ReadStackPointer);
+        read.defs = {to};
+        read.uses = {gpr(stack_pointer, 64)};
+        read.has_side_effects = true;
+        emit(std::move(read));
+    }
+
     void copy(Register to, Register from) {
         // A copy of a general register's low bits holds the bits it holds.
         if (const auto found = floating_bits(from);
@@ -1214,7 +1222,8 @@ private:
             }
             if (const auto location = manual_register(slot.physical_location)) {
                 const auto unit = physical_register(*location);
-                if (!hir_.function(source_->source).naked || !unit) {
+                const auto* view = find_register(target_, *location);
+                if (!unit || (!hir_.function(source_->source).naked && !(view && view->managed_read_only()))) {
                     unsupported(slot.location, "register-bound local objects outside a naked function");
                 } else {
                     hard_slots_.emplace(slot.id.value, gpr(*unit, type_bits(hir_, slot.type)));
@@ -2446,7 +2455,10 @@ private:
         }
         if (item.slot) {
             if (const auto hard = hard_slots_.find(item.slot->value); hard != hard_slots_.end()) {
-                if (item.kind == ValueKind::Load) move(reg(item.id), hard->second);
+                if (item.kind == ValueKind::Load) {
+                    if (hard->second.id == stack_pointer) read_stack_pointer(reg(item.id));
+                    else move(reg(item.id), hard->second);
+                }
                 if (item.kind == ValueKind::Store) move(hard->second, reg(item.operands.front()));
                 if (item.kind == ValueKind::SlotAddress)
                     unsupported(item.location, "addresses of hard-bound registers");
@@ -2641,14 +2653,7 @@ private:
         case ValueKind::ReturnAddress:
             capture_into(reg(item.id), link_register);
             return;
-        case ValueKind::StackAddress: {
-            auto read = target(Opcode::ReadStackPointer);
-            read.defs = {reg(item.id)};
-            read.uses = {gpr(stack_pointer, 64)};
-            read.has_side_effects = true;
-            emit(std::move(read));
-            return;
-        }
+        case ValueKind::StackAddress: read_stack_pointer(reg(item.id)); return;
         case ValueKind::DynamicStackSave:
         case ValueKind::DynamicAlloca:
         case ValueKind::DynamicStackRestore: {
@@ -2723,7 +2728,13 @@ private:
         instruction.may_store = effects(form.implicit_writes, "memory");
         instruction.has_side_effects = !mir::pure_instruction_form(form);
         std::size_t next = 0;
-        for (const auto& field : form.operands) {
+        for (std::size_t index = 0; index < form.operands.size(); ++index) {
+            const auto& field = form.operands[index];
+            if (item.zero_register_input(index)) {
+                const auto zero = gpr(*physical_register(field.zero_register), field.value_bits);
+                instruction.operands.emplace_back(register_operand(zero));
+                continue;
+            }
             if (field.allow_register && field.role != InstructionOperandRole::Input) {
                 const auto output = reg(item.id);
                 instruction.operands.emplace_back(register_operand(output));
@@ -2738,7 +2749,7 @@ private:
                 const auto source = reg(input);
                 instruction.operands.emplace_back(register_operand(source));
                 instruction.uses.push_back(source);
-            } else if (field.pc_relative_label) {
+            } else if (field.symbolic_label) {
                 const auto& label = hir_.labels.at(value(input).label->value);
                 instruction.operands.emplace_back(machine::SymbolOperand{
                     hir::local_label_symbol(hir_, label), 0, true, std::nullopt, label.owner, label.id});

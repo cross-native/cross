@@ -6987,6 +6987,10 @@ EvaluationTask<std::optional<SourceExpressionIssue>> source_instruction_error_as
                 continue;
             }
         }
+        if (source->kind == Expr::Kind::Name && facts.type && facts.type->kind == Type::Kind::Function) {
+            facts.kind = Kind::Label;
+            continue;
+        }
         if (lvalue(*source)) {
             facts.kind = Kind::Memory;
             auto& memory = facts.memory;
@@ -7027,6 +7031,7 @@ EvaluationTask<std::optional<SourceExpressionIssue>> source_instruction_error_as
             facts.deferred = true;
             continue;
         }
+        facts.kind = Kind::Register;
         if (is_integer(facts.type)) {
             const auto proof = co_await constant(*source);
             facts.kind = Kind::Immediate;
@@ -7524,6 +7529,16 @@ private:
         if (!types_memo_.types.empty()) types_memo_ = {};
     }
 
+    void check_register_write(const Expr& destination) {
+        if (register_locals_.empty()) return;
+        const auto* root = &destination;
+        while (root->kind == Expr::Kind::Parenthesized && root->left) root = root->left.get();
+        if (root->kind != Expr::Kind::Name) return;
+        const auto found = register_locals_.find(name_key(*root));
+        if (found != register_locals_.end() && !found->second.empty())
+            error(root->location, "cannot write read-only register '" + std::string(found->second) + "'");
+    }
+
     // A register object, including a lane of a register vector, has no address.
     bool register_designator(const Expr& expression) {
         const auto* root = &expression;
@@ -7867,6 +7882,10 @@ private:
             error(node.location, reason);
             co_return;
         }
+        if (node.left && (node.kind == Expr::Kind::Assign ||
+            (node.kind == Expr::Kind::Unary && (node.text == "++" || node.text == "--" ||
+                                                node.text == "post++" || node.text == "post--"))))
+            check_register_write(*node.left);
         if (const auto issue = source_object_expression_error(node, program_,
                 [&](const Expr& operand, bool decay) { return type(operand, decay); },
                 [&](const Expr& operand) { return object_lvalue(operand); }, use)) {
@@ -7949,6 +7968,7 @@ private:
                             co_await conversion(argument, parameter.type, "call argument");
                         if (parameter.mode != ParameterMode::In && actual &&
                             actual->kind != Type::Kind::Generic && !is_meta_type(actual)) {
+                            check_register_write(argument);
                             if (actual->is_const || actual->kind == Type::Kind::Array ||
                                 actual->kind == Type::Kind::Function || !object_lvalue(argument)) {
                                 if (valid_) error(argument.location, result_argument_error(parameter.mode));
@@ -8124,7 +8144,14 @@ private:
                                     destination->kind == Type::Kind::Record))
                     error(declaration.location,
                           "an aggregate object cannot be bound to a machine register");
-                register_locals_.insert(name_key(declaration));
+                std::string_view read_only;
+                if (declaration.location_name && !function_.attribute("naked") &&
+                    program_.managed_read_only_register && program_.managed_read_only_register(*declaration.location_name)) {
+                    read_only = *declaration.location_name;
+                    if (declaration.initializer)
+                        error(declaration.location, "cannot write read-only register '" + std::string(read_only) + "'");
+                }
+                register_locals_.emplace(name_key(declaration), read_only);
             }
             if (is_meta_type(declaration.type) &&
                 (declaration.type->is_volatile || declaration.type->is_atomic ||
@@ -8186,15 +8213,17 @@ private:
             }
         }
         if (node.expression) {
-            // Only a resolved bare local label bypasses ordinary expression
-            // lookup. Otherwise goto requires a label-valued object/expression,
-            // even in code erased before runtime lowering.
+            // A bare local label wins over ordinary expression lookup.
             const bool direct = node.kind == Statement::Kind::Goto && direct_goto(*node.expression);
             if (!direct) {
                 co_await expression_async(*node.expression);
-                if (valid_ && node.kind == Statement::Kind::Goto && !is_label_type(type(*node.expression)))
-                    error(node.expression->location,
-                        "goto target does not name a visible label or label-valued expression");
+                if (valid_ && node.kind == Statement::Kind::Goto && !is_label_type(type(*node.expression))) {
+                    const auto target = type(*node.expression, false);
+                    if (!target || target->kind != Type::Kind::Function || !function_.attribute("naked"))
+                        error(node.expression->location, target && target->kind == Type::Kind::Function
+                            ? "goto to a function requires a naked body; use [[musttail]] in managed code"
+                            : "goto target does not name a visible label or label-valued expression");
+                }
             }
         }
         if (node.declaration && node.declaration->dynamic_array_bound)
@@ -8263,7 +8292,8 @@ private:
     GenericExpansionState types_;
     SourceTypeMemo types_memo_;
     unsigned expression_depth_{};
-    std::unordered_set<NameKey, NameKeyHash> register_locals_;
+    // The binding name is present only for read-only views.
+    NameMap<std::string_view> register_locals_;
     std::unordered_map<std::string, std::vector<const Statement*>> labels_;
     unsigned loop_depth_{};
     struct Switch {

@@ -375,6 +375,12 @@ struct ManagedValue {
     std::vector<PhiIncoming> incoming;
     std::uint32_t call_probe{};
 
+    // Machine instructions omit inputs fixed to a zero register by the
+    // selected form. Each bit names the position in the form.
+    [[nodiscard]] bool zero_register_input(std::size_t index) const {
+        return kind == ValueKind::MachineInstruction && index < 64 && ((integer >> index) & 1);
+    }
+
     [[nodiscard]] bool register_record_result() const {
         return kind == ValueKind::Call && integer != 0;
     }
@@ -469,6 +475,9 @@ struct ManagedTerminator {
     // it reads at `memory_alignment` (zero: natural alignment).
     bool in_memory{};
     unsigned memory_alignment{};
+    // The arguments of a naked musttail are already in place. Its direct
+    // transfer still has to satisfy the calling convention's stack rules.
+    bool naked_must_tail{};
 };
 
 struct ManagedBlock {

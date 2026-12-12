@@ -322,6 +322,40 @@ global i32 note_widen(i16 a, i16 b, u32 *mark) {
     [[musttail]] return widen_sum(a, b);
 }
 
+// A direct jump has no argument shuffle. The target sees the value in a0.
+[[naked, clobber("a1")]]
+global u32 forward_entry(in u32 x "a0") -> "v0" {
+    goto add_ten;
+}
+
+[[naked, clobber()]]
+global u32 forward_label(in label dest "a0") -> "v0" {
+    $::_j(alternate::resume);
+}
+
+[[naked, clobber()]]
+static uptr raw_frame() -> "v0" {
+    register uptr base "fp";
+    register uptr result "v0";
+    register uptr link "ra";
+    result = base;
+    $::_jr(link);
+}
+
+[[noinline]] static bool check_registers(uptr size) {
+    register uptr frame "fp";
+    register uptr cursor "sp";
+    register uptr empty "zero";
+    uptr before = cursor;
+    if (before != $::stack_address() || frame != raw_frame()) return 0;
+    {
+        stack volatile u8 bytes[size];
+        bytes[0] = 1u8;
+        if (cursor >= before || cursor != $::stack_address()) return 0;
+    }
+    return cursor == before && empty == 0uptr;
+}
+
 global volatile u32 seed = 37u32;
 
 global u32 test_entry() {
@@ -373,5 +407,8 @@ global u32 test_entry() {
     u32 counted = seed;
     bump_cell(counted);
     if (counted != 38u32) return 36u32;
+    if (forward_entry(seed) != 47u32) return 37u32;
+    if (forward_label(alternate::resume) != 71u32) return 38u32;
+    if (!check_registers((uptr)seed)) return 39u32;
     return 0u32;
 }

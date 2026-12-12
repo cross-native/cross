@@ -51,6 +51,7 @@ void check_naked_tails(const mir::ManagedFunction& function, const hir::Module& 
                               "a naked function cannot reach symbols through the GOT under -mabicalls");
             continue;
         }
+        if (!terminator.naked_must_tail) continue;
         const auto theirs = detail::entry_layout(module, subtarget, options, callee);
         if (!theirs) continue;
         const auto* transport = detail::managed_abi_model(module, callee, subtarget, options);

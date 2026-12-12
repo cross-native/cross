@@ -1348,7 +1348,7 @@ private:
             failed_ = true;
             return;
         }
-        terminate(TerminatorKind::IndirectBranch, statement.location, address, {});
+        terminate(TerminatorKind::IndirectBranch, statement.location, address, {}, true);
     }
 
     // The register of each endpoint of `function`, parameters and then its
@@ -1668,7 +1668,8 @@ private:
     }
 
     void terminate(TerminatorKind kind, SourceLocation location,
-                   std::optional<ValueId> value, std::vector<BlockId> successors) {
+                   std::optional<ValueId> value, std::vector<BlockId> successors,
+                   bool naked_must_tail = false) {
         if (!current_block_) {
             failed_ = true;
             return;
@@ -1679,6 +1680,7 @@ private:
         }
         auto& current = block(*current_block_);
         current.terminator = {kind, location, value, successors, *current_effect_};
+        current.terminator.naked_must_tail = naked_must_tail;
         for (const auto successor : successors) {
             auto& predecessors = block(successor).predecessors;
             if (std::find(predecessors.begin(), predecessors.end(), current.id) ==
@@ -2788,6 +2790,15 @@ private:
 
     ValueId store_slot(const LocalBinding& binding, ValueId source,
                        SourceLocation location) {
+        const auto& slot = current_.slots[binding.slot.value];
+        if (!naked_ && slot.physical_location) {
+            const auto* view = find_register(target_, *slot.physical_location);
+            if (view && view->managed_read_only()) {
+                diagnostics_.error(location, "cannot write read-only register '" + *slot.physical_location + "'");
+                failed_ = true;
+                return source;
+            }
+        }
         if (reversed_extended_float(binding.type))
             return store_extended_float(slot_address(binding, location), binding.type, source, location, 0);
         if (atomic_object_type(hir_, binding.type)) {
@@ -5295,6 +5306,11 @@ private:
                 break;
             }
             const auto source_type = current_.values[source->value].type;
+            if (naked_ && label_type(hir_, destination_type) &&
+                current_.values[source->value].kind == ValueKind::FunctionAddress) {
+                result = value_view(*source, destination_type, expression.location);
+                break;
+            }
             // An explicit scalar-to-vector cast splats, like the implicit conversion.
             const bool splat = vector_type(hir_, destination_type) &&
                 (integer_type(hir_, source_type) || floating_type(hir_, source_type));
@@ -7153,11 +7169,19 @@ private:
                  expression.text == "pointer_member"));
     }
 
+    const hir::Function* named_function(const Expr& argument) const {
+        if (argument.kind != Expr::Kind::Name || find_local(name_key(argument)) ||
+            parameter_values_.contains(name_key(argument))) return nullptr;
+        return resolve_function(argument);
+    }
+
     bool machine_operand_matches(const InstructionOperandEntry& field,
-                                 const Expr& argument) {
+                                 const Expr& argument, unsigned& materialized) {
         if (field.allow_label) {
-            return argument.kind == Expr::Kind::Name &&
-                   hir_.label(current_.source, argument) != nullptr;
+            if (argument.kind != Expr::Kind::Name) return false;
+            if (const auto* label = resolve_label(argument))
+                return instruction_label_accepts(field, label->owner == current_.source);
+            return field.label_scope == InstructionLabelScope::AnyVisible && named_function(argument);
         }
         const auto type = infer_type(argument);
         const bool name = argument.kind == Expr::Kind::Name;
@@ -7168,14 +7192,24 @@ private:
                    (field.role == InstructionOperandRole::Input ||
                     (pointee && !hir_.type(*pointee).is_const));
         }
-        if (field.allow_register && name) {
-            return type && !hir_.type(*type).is_atomic &&
-                   (!field.value_bits ||
-                    type_bits(hir_, *type) == field.value_bits) &&
-                   floating_type(hir_, *type) ==
-                       (field.register_class == "floating") &&
-                   (field.role == InstructionOperandRole::Input ||
-                    !hir_.type(*type).is_const);
+        if (field.allow_register && (name || (field.role == InstructionOperandRole::Input &&
+                                               !(field.allow_immediate && argument.evaluated_integer)))) {
+            if (!type || hir_.type(*type).is_atomic ||
+                (field.role != InstructionOperandRole::Input && hir_.type(*type).is_const)) return false;
+            if (!name) ++materialized;
+            const auto bits = type_bits(hir_, *type);
+            if (field.value_bits && bits != field.value_bits) return false;
+            const bool floating = floating_type(hir_, *type);
+            if (!scalar_type(hir_, *type) && !vector_type(hir_, *type)) return false;
+            return std::ranges::any_of(target_.registers, [&](const RegisterEntry& reg) {
+                if (reg.bits != field.register_bits ||
+                    (!field.register_class.empty() && reg.register_class != field.register_class) ||
+                    (!field.register_storage.empty() && reg.storage != field.register_storage)) return false;
+                if (vector_type(hir_, *type)) return reg.instruction_vector_values && reg.bits == bits;
+                return std::ranges::any_of(reg.instruction_scalar_modes, [&](auto mode) {
+                    return mode.bits == bits && mode.floating == floating;
+                });
+            });
         }
         if (!field.allow_immediate || !argument.evaluated_integer) {
             return false;
@@ -7220,16 +7254,18 @@ private:
         bool ambiguous = false;
         std::optional<InstructionFeatureConflict> conflict;
         const auto immediates = machine_immediates(call);
+        unsigned best{};
         const auto forms = find_instruction_forms(target_, name);
         for (const auto* form : forms) {
             if (form->operands.size() != call.arguments.size()) continue;
             arity = true;
             bool matches = true;
+            unsigned materialized{};
             for (std::size_t index = 0; index < form->operands.size();
                  ++index) {
                 if (!machine_operand_matches(
                         form->operands[index],
-                        without_parentheses(*call.arguments[index]))) {
+                        without_parentheses(*call.arguments[index]), materialized)) {
                     matches = false;
                     break;
                 }
@@ -7239,7 +7275,10 @@ private:
                 if (!conflict) conflict = missing;
                 continue;
             }
-            ambiguous = ambiguous || selected;
+            // Prefer an encodable immediate or memory operand to a temporary.
+            if (selected && materialized > best) continue;
+            ambiguous = selected && materialized == best;
+            best = materialized;
             selected = form;
         }
         const auto prefix = "target instruction '" + name + "' ";
@@ -7300,6 +7339,42 @@ private:
         return cast(integer_binary(opcode, type, left, right, location), result_type, location);
     }
 
+    bool check_label_transfer(const hir::Label& label, SourceLocation location) {
+        if (label.owner == current_.source) return true;
+        std::string reason;
+        if (hir::compatible_label_transfer(hir_, current_.source, label, &reason)) return true;
+        diagnostics_.error(location, naked_ ? reason : "managed goto target must belong to the current function");
+        failed_ = true;
+        return false;
+    }
+
+    std::optional<ValueId> jump_target(const Expr& target) {
+        if (const auto* label = resolve_label(target)) {
+            if (!check_label_transfer(*label, target.location)) return std::nullopt;
+            return label_address(*label, target.location);
+        }
+        const auto* function = named_function(target);
+        if (!function || function->fixed_address) {
+            diagnostics_.error(target.location, "direct jump requires a function or label with a link symbol");
+            failed_ = true;
+            return std::nullopt;
+        }
+        return function_address(*function, target.location);
+    }
+
+    bool reads_zero(const Expr& argument) const {
+        if (argument.evaluated_integer) return argument.evaluated_integer->value == UInt128{};
+        // Naked bindings already name the physical register. Preserve the
+        // explicit load for the constrained allocator and its lifetime checks.
+        if (naked_ || argument.kind != Expr::Kind::Name) return false;
+        const auto* binding = find_local(name_key(argument));
+        if (!binding || binding->dynamic_address) return false;
+        const auto& slot = current_.slots[binding->slot.value];
+        if (!slot.physical_location || slot.is_volatile) return false;
+        const auto* reg = find_register(target_, *slot.physical_location);
+        return reg && reg->reads_zero;
+    }
+
     ContinuationTask<std::optional<ValueId>> lower_machine_instruction_async(
         const Expr& expression) {
         const auto& name = expression.left->text;
@@ -7312,7 +7387,9 @@ private:
         };
         const auto* form = select_machine_form(expression);
         if (!form) co_return std::nullopt;
-        if (naked_ &&
+        const bool symbolic_jump = form->control == InstructionControlEffect::UnconditionalBranch &&
+            !form->operands.empty() && form->operands.back().symbolic_label;
+        if (naked_ && !symbolic_jump &&
             (form->control == InstructionControlEffect::UnconditionalBranch ||
              (form->control == InstructionControlEffect::ConditionalBranch &&
               form->branch_condition != InstructionBranchCondition::None))) {
@@ -7320,7 +7397,7 @@ private:
         }
         // A naked body leaves through a raw return; raw branches stay in the
         // raw lowerer, structured control and goto cover branching here.
-        const bool exit = form->control == InstructionControlEffect::RawReturn ||
+        const bool exit = symbolic_jump || form->control == InstructionControlEffect::RawReturn ||
                           form->control == InstructionControlEffect::Trap;
         if (form->control != InstructionControlEffect::None &&
             (!naked_ || !exit)) {
@@ -7336,13 +7413,15 @@ private:
         }
         std::vector<ValueId> operands;
         const Expr* output = nullptr;
+        std::uint64_t zero_inputs{};
         for (std::size_t index = 0; index < form->operands.size(); ++index) {
             const auto& field = form->operands[index];
             const auto& argument =
                 without_parentheses(*expression.arguments[index]);
-            if (field.pc_relative_label) {
-                operands.push_back(label_address(*hir_.label(current_.source, argument),
-                                                 argument.location));
+            if (field.symbolic_label) {
+                const auto address = jump_target(argument);
+                if (!address) co_return std::nullopt;
+                operands.push_back(*address);
                 continue;
             }
             if (field.allow_memory && memory_designator(argument)) {
@@ -7352,7 +7431,13 @@ private:
                 operands.push_back(designator->address);
                 continue;
             }
-            if (field.allow_register && argument.kind == Expr::Kind::Name) {
+            if (field.allow_register) {
+                if (field.role == InstructionOperandRole::Input && !field.zero_register.empty() && index < 64 &&
+                    (naked_ || form->operation == InstructionOperation::None) &&
+                    form->distinct.empty() && form->register_constraints.empty() && reads_zero(argument)) {
+                    zero_inputs |= std::uint64_t{1} << index;
+                    continue;
+                }
                 if (field.role != InstructionOperandRole::Input) {
                     if (output) co_return fail("has more than one output");
                     output = &argument;
@@ -7395,10 +7480,11 @@ private:
                 ? add_value(ValueKind::MachineInstruction, result_type, expression.location)
                 : add_effectful(ValueKind::MachineInstruction, result_type, expression.location);
             current_.values[result->value].instruction_form = instruction_form_id(target_, *form);
+            current_.values[result->value].integer = zero_inputs;
             current_.values[result->value].operands = std::move(operands);
         }
         if (local) {
-            (void)store_slot(*local, *result, expression.location);
+            (void)store_slot(*local, *result, output->location);
         } else if (object) {
             (void)store_global(*object, *result, expression.location);
         }
@@ -7417,6 +7503,13 @@ private:
         const auto location = expression.location;
         const auto& target = without_parentheses(*expression.arguments.back());
         const auto* label = hir_.label(current_.source, target);
+        if (!label && form.control == InstructionControlEffect::UnconditionalBranch) {
+            const auto address = jump_target(target);
+            if (!address) co_return std::nullopt;
+            const auto result = add_value(ValueKind::VoidValue, *hir_.builtin(BuiltinType::Void), location);
+            terminate(TerminatorKind::IndirectBranch, location, address, {});
+            co_return result;
+        }
         const auto found = label ? label_blocks_.find(label->id.value)
                                  : label_blocks_.end();
         if (found == label_blocks_.end()) {
@@ -8527,6 +8620,7 @@ private:
             if (!current_block_ || scopes_.empty()) { failed_ = true; return; }
             const auto& declaration = *statement.declaration;
             std::optional<std::string> physical_location;
+            bool observe_register = false;
             if (declaration.location_name) {
                 if (!declaration.storage_register) {
                     diagnostics_.error(
@@ -8541,22 +8635,13 @@ private:
                 // A naked body may bind any register an instruction operand
                 // can carry, including compiler-owned ones.
                 const auto* modes = !view ? nullptr
-                                    : naked_ ? &view->instruction_scalar_modes
+                                    : naked_ || view->managed_read_only() ? &view->instruction_scalar_modes
                                              : &view->hard_scalar_modes;
                 if (!modes || modes->empty()) {
                     diagnostics_.error(
                         declaration.location,
                         "target register '" + *declaration.location_name +
                             "' cannot carry a managed hard-bound scalar");
-                    failed_ = true;
-                    return;
-                }
-                if (view->compiler_owned && !naked_) {
-                    diagnostics_.error(
-                        declaration.location,
-                        "hard register object cannot use compiler-owned "
-                        "register '" +
-                            std::string(view->storage) + "'");
                     failed_ = true;
                     return;
                 }
@@ -8601,6 +8686,9 @@ private:
                     }
                 }
                 physical_location = *declaration.location_name;
+                // Keep observations of compiler state ordered with calls and
+                // dynamic stack changes. A zero register never changes.
+                observe_register = !naked_ && view->compiler_owned;
             } else if (naked_ && !declaration.storage_static) {
                 diagnostics_.error(
                     declaration.location,
@@ -8748,7 +8836,7 @@ private:
             current_.slots.push_back({slot, declaration.location, type,
                                       declaration.name,
                                       std::move(physical_location),
-                                      declaration.type->is_volatile,
+                                      declaration.type->is_volatile || observe_register,
                                       address_taken_names_.contains(
                                           name_key(declaration)),
                                       false, 1, std::nullopt});
@@ -8963,6 +9051,13 @@ private:
                 }
             }
             auto destination = lower_expression(*statement.expression);
+            if (naked_ && destination) {
+                const auto entry = bitwise_origin(*destination);
+                if (current_.values[entry.value].kind == ValueKind::FunctionAddress) {
+                    terminate(TerminatorKind::IndirectBranch, statement.location, entry, {});
+                    return;
+                }
+            }
             if (!destination ||
                 !label_type(hir_, current_.values[destination->value].type)) {
                 diagnostics_.error(statement.expression->location,
@@ -8973,15 +9068,8 @@ private:
             const auto& destination_value = current_.values[destination->value];
             if (destination_value.kind == ValueKind::LabelAddress && destination_value.label &&
                 hir_.labels.at(destination_value.label->value).owner != current_.source) {
-                if (hir::compatible_label_transfer(hir_, current_.source,
-                        hir_.labels.at(destination_value.label->value))) {
+                if (check_label_transfer(hir_.label(*destination_value.label), statement.expression->location))
                     terminate(TerminatorKind::IndirectBranch, statement.location, *destination, {});
-                    return;
-                }
-                diagnostics_.error(statement.expression->location, naked_ ?
-                    "cross-function goto requires a global label in a naked function with a compatible interface" :
-                    "managed goto target must belong to the current function");
-                failed_ = true;
                 return;
             }
             // Every label for now; narrow_indirect_branches keeps those whose
@@ -14549,7 +14637,7 @@ bool fold_address_merges(ManagedFunction& function,
 // Operands that are constants count by their value, as one constant in each
 // block that uses it is the same operand everywhere.
 std::optional<std::string> redundant_expression_key(
-    const ManagedFunction& function, const ManagedValue& value) {
+    const ManagedFunction& function, const hir::Module& hir_module, const ManagedValue& value) {
     std::string result = std::to_string(static_cast<unsigned>(value.kind)) +
                          ':' + std::to_string(value.type.value);
     switch (value.kind) {
@@ -14592,7 +14680,10 @@ std::optional<std::string> redundant_expression_key(
         break;
     case ValueKind::MachineInstruction:
         if (is_effectful_value(value)) return std::nullopt;
-        result += ':' + std::to_string(value.instruction_form.value);
+        // Sharing a result formed from a fixed zero input can keep it live
+        // across a write to its only available register in a naked body.
+        if (value.integer && hir_module.function(function.source).naked) return std::nullopt;
+        result += ':' + std::to_string(value.instruction_form.value) + ':' + std::to_string(value.integer);
         break;
     default: return std::nullopt;
     }
@@ -14714,7 +14805,7 @@ void eliminate_fully_redundant_expressions(
             if (traps_in_place(value, function, hir_module, environment)) {
                 continue;
             }
-            const auto key = redundant_expression_key(function, value);
+            const auto key = redundant_expression_key(function, hir_module, value);
             if (!key) continue;
             if (const auto found = available.find(*key); found != available.end()) {
                 replacements.add(id, found->second.back());
@@ -14754,7 +14845,7 @@ void eliminate_fully_redundant_expressions(
                             break;
                         }
                     }
-                    const auto edge_key = valid ? redundant_expression_key(function, translated) : std::nullopt;
+                    const auto edge_key = valid ? redundant_expression_key(function, hir_module, translated) : std::nullopt;
                     const auto found = edge_key ? definitions.find(*edge_key) : definitions.end();
                     std::optional<ValueId> incoming;
                     if (found != definitions.end()) {
@@ -20955,7 +21046,7 @@ bool hoist_successor_expressions(ManagedFunction& function, const hir::Module& h
         for (const auto id : candidates) {
             const auto value = function.values[id.value];
             if (!hoistable(value) || !ready(value, first)) continue;
-            const auto key = redundant_expression_key(function, value);
+            const auto key = redundant_expression_key(function, hir_module, value);
             if (!key) continue;
             const bool everywhere = std::all_of(
                 successors.begin() + 1, successors.end(), [&](BlockId successor) {
@@ -20963,7 +21054,7 @@ bool hoist_successor_expressions(ManagedFunction& function, const hir::Module& h
                     return std::any_of(others.begin(), others.end(), [&](ValueId other) {
                         const auto& candidate = function.values[other.value];
                         return hoistable(candidate) && ready(candidate, successor) &&
-                               redundant_expression_key(function, candidate) == key;
+                               redundant_expression_key(function, hir_module, candidate) == key;
                     });
                 });
             if (!everywhere) continue;
