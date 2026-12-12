@@ -2789,12 +2789,13 @@ private:
     }
 
     ValueId store_slot(const LocalBinding& binding, ValueId source,
-                       SourceLocation location) {
+                       SourceLocation location, const Expr* output_operand = nullptr) {
         const auto& slot = current_.slots[binding.slot.value];
         if (!naked_ && slot.physical_location) {
             const auto* view = find_register(target_, *slot.physical_location);
             if (view && view->managed_read_only()) {
-                diagnostics_.error(location, "cannot write read-only register '" + *slot.physical_location + "'");
+                diagnostics_.error(output_operand ? output_operand->location : location,
+                                   "cannot write read-only register '" + *slot.physical_location + "'");
                 failed_ = true;
                 return source;
             }
@@ -7484,7 +7485,7 @@ private:
             current_.values[result->value].operands = std::move(operands);
         }
         if (local) {
-            (void)store_slot(*local, *result, output->location);
+            (void)store_slot(*local, *result, expression.location, output);
         } else if (object) {
             (void)store_global(*object, *result, expression.location);
         }
