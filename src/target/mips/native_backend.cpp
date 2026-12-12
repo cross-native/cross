@@ -10160,7 +10160,7 @@ private:
         else if (!file.classes[0].order.empty()) borrow = file.classes[0].order.front().first;
         bool changed = false;
         for (std::size_t b = 0; b < size; ++b) {
-            const auto& target = function.blocks[b];
+            auto& target = function.blocks[b];
             std::vector<std::size_t> phis;
             bool eligible = target.reachable;
             for (std::size_t i = 0; i < target.instructions.size(); ++i) {
@@ -10475,6 +10475,18 @@ private:
                     }
                     counts[other.value].clear();
                     if (arm.count) counts[other.value].emplace_back(b, arm.count->executions);
+                }
+                // Undefined inputs have no entry in the phi. Move the
+                // edge labels along with their values so the absent
+                // input stays on the corresponding control path.
+                for (const auto i : phis) {
+                    auto& operands = target.instructions[i].operands;
+                    if (operands.size() == 2 * target.predecessors.size()) continue;
+                    for (std::size_t j = 0; j < operands.size(); j += 2) {
+                        auto& id = std::get<machine::BlockOperand>(operands[j]).target;
+                        if (id == other) id = pred.id;
+                        else if (id == pred.id) id = other;
+                    }
                 }
                 std::swap(direct.inputs, bypass->inputs);
                 std::swap(direct.code, bypass->code);

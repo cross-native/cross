@@ -122,7 +122,6 @@ struct DebugBinding {
 
 enum class ValueKind {
     Parameter,
-    Undefined,
     ConstantInteger,
     ConstantFloating,
     LabelAddress,
@@ -173,6 +172,8 @@ enum class ValueKind {
     // or extract the f32 lane indexed by `integer` from that carrier.
     RecordFloatPair,
     RecordFloatLane,
+    // Keep existing sample profile operation numbers stable.
+    Undefined,
 };
 enum class IntrinsicOperation {
     Expect,
