@@ -141,6 +141,34 @@ const Record* Record::inlined_at(Key at, std::string_view callee) const {
     return nullptr;
 }
 
+bool BodyLines::stale(const Record& record) const {
+    // Discriminators can change with the CFG. Count a written line once,
+    // and exclude offset zero, which can be the prologue alone.
+    std::set<std::uint32_t> offsets;
+    for (const auto& [key, count] : record.lines)
+        if (count && key.offset) offsets.insert(key.offset);
+    for (const auto& [key, targets] : record.calls) {
+        for (const auto& [name, count] : targets) {
+            if (!count) continue;
+            if (calls.contains({key.offset, name})) return false;
+            if (key.offset) offsets.insert(key.offset);
+        }
+    }
+    for (const auto& child : record.inlined) {
+        if (!child.entries()) continue;
+        if (calls.contains({child.site.offset, child.name})) return false;
+        if (child.site.offset) offsets.insert(child.site.offset);
+    }
+
+    std::size_t matched = 0, past = 0;
+    for (const auto offset : offsets) {
+        if (code.contains(offset)) ++matched;
+        else if (offset > end) ++past;
+    }
+    // Neither sparse sampling nor an isolated stray row implies a rewrite.
+    return past >= 2 && 2 * matched <= offsets.size() && 2 * matched <= code.size();
+}
+
 std::uint64_t Record::entries() const {
     if (head) return head;
     const Record* first = nullptr;

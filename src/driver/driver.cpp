@@ -2155,6 +2155,7 @@ int run_cc(int argc, char** argv, Diagnostics& diagnostics, CompilerOptions& opt
         if (group_options.profile_sample_capture || (sample_profile && !sample_profile->probes.empty()))
             mir::assign_sample_probes(managed_mir, hir_module, *subtarget, group_options);
         managed_mir.sample_profile = sample_profile;
+        mir::discard_stale_sample_lines(managed_mir, hir_module, diagnostics);
         mir::validate_sample_probes(managed_mir, diagnostics, group_options.verbose);
         group.lowered.emplace(LoweredGroup{std::move(data_module), std::move(raw_mir),
                                            std::move(managed_mir)});
@@ -2213,8 +2214,6 @@ int run_cc(int argc, char** argv, Diagnostics& diagnostics, CompilerOptions& opt
             function.interface_registers = backend->interface_registers();
         if (group_options.call_interfaces)
             group_options.call_interfaces->record_addresses(managed_mir, data_module, hir_module);
-        // The inliner reads call counts from the profile.
-        managed_mir.sample_profile = sample_profile;
         mir::optimize(
             managed_mir, hir_module, *subtarget, group_options, messages,
             &data_module, [&](const hir::Function& callee) {
@@ -2507,7 +2506,7 @@ int run_cc(int argc, char** argv, Diagnostics& diagnostics, CompilerOptions& opt
         if (!opt.inline_group_growth || !*opt.inline_group_growth || !opt.inline_functions ||
             !target->integrated_assembler) return emit();
         std::optional<mir::FitCache> fit_cache(std::in_place, opt, *subtarget,
-            group.lowered->managed, group.lowered->data, sample_profile);
+            group.lowered->managed, group.lowered->data, group.lowered->managed.sample_profile);
         std::optional<native::FitFunctionCache> native_cache(std::in_place);
         const auto release_trials = [&] {
             native_cache.reset();
@@ -2612,7 +2611,6 @@ int run_cc(int argc, char** argv, Diagnostics& diagnostics, CompilerOptions& opt
                                   const CompilerOptions& options, mir::InlineBudgetUsage* usage) {
                 for (auto& body : module.functions)
                     body.interface_registers = backend->interface_registers();
-                module.sample_profile = sample_profile;
                 module.fit_cache = &*fit_cache;
                 mir::inline_calls(module, hir, *subtarget, options, quiet, &lowered.data,
                     [&](const hir::Function& callee) {

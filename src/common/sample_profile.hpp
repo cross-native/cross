@@ -15,6 +15,7 @@
 #include <filesystem>
 #include <map>
 #include <optional>
+#include <set>
 #include <span>
 #include <string>
 #include <string_view>
@@ -66,6 +67,15 @@ struct Record {
     [[nodiscard]] const Record* inline_probe(std::uint32_t call, const ProbeFunction& callee) const;
     [[nodiscard]] std::optional<std::uint64_t> probe_call(std::uint32_t call,
                                                          const ProbeFunction& callee) const;
+};
+
+// Source offsets before optimization, independent of block numbering.
+struct BodyLines {
+    std::uint32_t end{};
+    std::set<std::uint32_t> code;
+    std::set<std::pair<std::uint32_t, std::string_view>> calls;
+
+    [[nodiscard]] bool stale(const Record& record) const;
 };
 
 struct BlockCount {

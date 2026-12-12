@@ -57,6 +57,41 @@ int main() {
     bool ok = true;
 
     {
+        sample::BodyLines body{7, {2, 3, 5, 6}, {{2, "emit"}}};
+        sample::Record record;
+        record.lines = {{{0, 0}, 100}, {{2, 0}, 1}, {{3, 0}, 1},
+                        {{8, 0}, 1}, {{8, 1}, 1}, {{9, 0}, 0}};
+        ok = expect(!body.stale(record), "a single stray offset with discriminators") && ok;
+        record.lines[{9, 0}] = 1;
+        ok = expect(body.stale(record), "half the code and half the samples match") && ok;
+        record.lines[{3, 1}] = 100;
+        ok = expect(body.stale(record), "count matched offsets only once") && ok;
+        record.lines[{5, 0}] = 1;
+        body.code.insert(7);
+        body.code.insert(4);
+        ok = expect(!body.stale(record), "a majority of the samples match") && ok;
+        record.lines.erase({5, 0});
+        body.code = {2, 3, 5};
+        ok = expect(!body.stale(record), "a majority of the code is covered") && ok;
+        body.code.insert(6);
+        record.lines.erase({9, 0});
+        record.lines[{7, 0}] = 1;
+        ok = expect(!body.stale(record), "a closing brace is inside the body") && ok;
+        record.lines[{9, 0}] = 1;
+        record.calls[{2, 1}]["other"] = 1;
+        record.calls[{3, 0}]["emit"] = 1;
+        ok = expect(body.stale(record), "different target or different call offset") && ok;
+        record.calls[{2, 1}]["emit"] = 1;
+        ok = expect(!body.stale(record), "matching direct call") && ok;
+        record.calls.clear();
+        auto& child = record.inlined.emplace_back();
+        child.name = "emit";
+        child.site = {2, 1};
+        child.total = 9;
+        ok = expect(!body.stale(record), "matching inline call") && ok;
+    }
+
+    {
         const auto parsed = parse("space::read:2712:339\n"
                                   " 2: 11 space::helper:7 space::fallback:4\n"
                                   "space::helper:7:7\n");

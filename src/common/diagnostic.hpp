@@ -36,6 +36,7 @@ enum class Warning : std::uint8_t {
     MissingFieldInitializers,
     NamespaceShadow,
     PointerToIntCast,
+    ProfileMismatch,
     ReturnType,
     SignCompare,
     SignConversion,
@@ -54,7 +55,7 @@ struct WarningInfo {
     bool enabled_by_default{};
     std::string_view description;
 };
-inline constexpr std::size_t warning_count = 23;
+inline constexpr std::size_t warning_count = 24;
 std::span<const WarningInfo, warning_count> warning_table();
 inline std::string_view warning_name(Warning warning) {
     return warning_table()[static_cast<std::size_t>(warning)].name;

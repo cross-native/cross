@@ -40,6 +40,22 @@ function(tool result)
     set(${result} "${stdout}" PARENT_SCOPE)
 endfunction()
 
+# Compiles SOURCE for the current target with the profile TEXT under
+# -Werror; sets `assembly` and `notes`.
+function(profiled name source text)
+    file(WRITE "${out}.${name}.prof" "${text}")
+    execute_process(
+        COMMAND "${CC}" ${target_flags} -fno-eval-calls -S -O2 -Werror
+                ${ARGN} "-fprofile-sample-use=${out}.${name}.prof" -o "${out}.${name}.s" "${source}"
+        RESULT_VARIABLE status OUTPUT_VARIABLE stdout ERROR_VARIABLE stderr)
+    if(NOT status EQUAL 0)
+        message(FATAL_ERROR "${target} ${name} compilation failed\n${stdout}\n${stderr}")
+    endif()
+    file(READ "${out}.${name}.s" assembly)
+    set(assembly "${assembly}" PARENT_SCOPE)
+    set(notes "${stderr}" PARENT_SCOPE)
+endfunction()
+
 set(split cold_returns cold_calls cold_loops cold_frame cold_likely cold_table)
 set(profile "-fprofile-sample-use=${PROFILE}")
 
@@ -134,6 +150,45 @@ foreach(config "vr4300|-mprofile=vr4300-o32" "x86_64|-target;x86_64-unknown-linu
     if(assembly MATCHES "\ncold_likely\\.cold:")
         message(FATAL_ERROR "${target}: cold_likely moved an arm with a measurable residual")
     endif()
+    set(old "cold_loops:400:100\n 0: 100\n 1: 100\n 3: 0\n 8: 100\n 9: 100\n")
+    profiled(stale "${SOURCE}" "${old}")
+    if(NOT notes MATCHES "note: stale sample record for cold_loops ignored" OR
+       assembly MATCHES "\ncold_loops\\.cold:")
+        message(FATAL_ERROR "${target}: cold_loops used a stale record\n${notes}\n${assembly}")
+    endif()
+    set(ignored "${assembly}")
+    profiled(quiet "${SOURCE}" "${old}" -Wno-profile-mismatch)
+    if(notes MATCHES "stale" OR NOT assembly STREQUAL ignored)
+        message(FATAL_ERROR "${target}: disabling the note changed code\n${notes}")
+    endif()
+    profiled(outlier "${SOURCE}"
+        "cold_loops:400:100\n 0: 100\n 1: 100\n 2: 100\n 3: 0\n 5: 100\n 9: 100\n")
+    if(notes MATCHES "stale" OR NOT assembly MATCHES "\ncold_loops\\.cold:")
+        message(FATAL_ERROR "${target}: cold_loops dropped a record with one outlier\n${notes}")
+    endif()
+    # The scope's opening brace (offset 1) only ends a slot's lifetime.
+    # Counting it as code would give three matches out of five.
+    file(WRITE "${out}.rotate.x" [=[
+global u32 digest;
+global void rotate(u32 word, u32 times)
+{
+    u32 acc;
+    acc = 1u32;
+    while (times != 0u32) {
+        acc ^= word;
+        word = (word << 5) | (word >> 27);
+        --times;
+    }
+    digest = acc;
+}
+]=])
+    profiled(rotate "${out}.rotate.x"
+        "rotate:500:100\n 0: 100\n 1: 100\n 3: 100\n 9: 100\n 14: 100\n 16: 100\n")
+    if(NOT notes MATCHES "note: stale sample record for rotate ignored" OR
+       assembly MATCHES "\nrotate\\.cold:")
+        message(FATAL_ERROR "${target}: counted a lifetime marker as code\n${notes}")
+    endif()
+
     compile(none-off -S -O2 -fno-reorder-blocks-and-partition -o "${out}.none-off.s")
     file(READ "${out}.none.s" with)
     file(READ "${out}.none-off.s" without)

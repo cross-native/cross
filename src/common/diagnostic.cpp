@@ -29,6 +29,7 @@ std::span<const WarningInfo, warning_count> warning_table() {
         {"missing-field-initializers", false, "trailing members omitted from a positional record initializer"},
         {"namespace-shadow", false, "namespace members that hide a top-level name at its use"},
         {"pointer-to-int-cast", false, "explicit pointer casts to integers other than uptr or iptr"},
+        {"profile-mismatch", true, "notes about stale sample line records"},
         {"return-type", false, "control reaching the end of a non-void function"},
         {"sign-compare", false,
          "comparisons of integers of different signedness"},

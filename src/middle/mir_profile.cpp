@@ -272,6 +272,79 @@ void validate_sample_probes(const ManagedModule& module, Diagnostics& diagnostic
     }
 }
 
+void discard_stale_sample_lines(ManagedModule& module, const hir::Module& hir_module,
+                                Diagnostics& diagnostics) {
+    const auto* profile = module.sample_profile.get();
+    if (!profile || !profile->probes.empty()) return;
+    std::map<std::string_view, sample::BodyLines> bodies;
+    for (const auto& function : module.functions) {
+        const auto& entity = hir_module.function(function.source);
+        if (!entity.definition || !entity.definition->body) continue;
+        const auto first = written_location(entity.location);
+        const auto last = written_location(entity.definition->body->scope_end);
+        if (!first.valid() || !last.valid() || !first.line || last.line < first.line ||
+            first.file->filename() != last.file->filename()) continue;
+        auto& body = bodies[entity.link_symbol];
+        body.end = last.line - first.line;
+        const auto add = [&](SourceLocation location, std::optional<hir::FunctionId> callee = {}) {
+            const auto place = written_location(location);
+            if (!place.valid() || place.line < first.line) return;
+            const auto offset = place.line - first.line;
+            if (offset) body.code.insert(offset);
+            if (callee) body.calls.emplace(offset, hir_module.function(*callee).link_symbol);
+        };
+        for (const auto& block : function.blocks) {
+            for (const auto id : block.values) {
+                const auto& value = function.values[id.value];
+                // Lifetime markers can give the opening brace or an
+                // uninitialized declaration a spurious code offset.
+                if (value.kind == ValueKind::LifetimeStart || value.kind == ValueKind::LifetimeEnd ||
+                    value.kind == ValueKind::VoidValue) continue;
+                add(value.location, value.kind == ValueKind::Call ? value.callee : std::nullopt);
+            }
+            add(block.terminator.location);
+        }
+    }
+
+    // Groups share the input. Filter before inlining, working-set cutoffs
+    // and size trials, leaving records for other groups alone.
+    std::set<std::string> reported;
+    const auto stale = [&](const sample::Record& record) {
+        const auto body = bodies.find(record.name);
+        if (body == bodies.end() || !body->second.stale(record)) return false;
+        if (diagnostics.enabled(Warning::ProfileMismatch) && reported.insert(record.name).second)
+            diagnostics.command_note("stale sample record for " + record.name +
+                                     " ignored [-Wprofile-mismatch]");
+        return true;
+    };
+    const auto contains_stale = [&](auto&& self, const sample::Record& record) -> bool {
+        return stale(record) || std::ranges::any_of(record.inlined,
+            [&](const auto& child) { return self(self, child); });
+    };
+    if (std::ranges::none_of(profile->functions, [&](const auto& item) {
+            return contains_stale(contains_stale, item.second);
+        })) return;
+
+    auto filtered = std::make_shared<sample::Profile>(*profile);
+    const auto filter = [&](auto&& self, sample::Record& record) -> void {
+        std::erase_if(record.inlined, [&](const sample::Record& child) {
+            if (!stale(child)) return false;
+            // Keep the parent's evidence of a call, without the body.
+            record.lines.try_emplace(child.site, child.entries());
+            return true;
+        });
+        for (auto& child : record.inlined) self(self, child);
+    };
+    for (auto it = filtered->functions.begin(); it != filtered->functions.end();) {
+        if (stale(it->second)) it = filtered->functions.erase(it);
+        else {
+            filter(filter, it->second);
+            ++it;
+        }
+    }
+    module.sample_profile = std::move(filtered);
+}
+
 std::uint64_t sample_working_set_count(const ManagedModule& module, unsigned permille) {
     if (!module.sample_profile || !permille) return 0;
     const auto& profile = *module.sample_profile;

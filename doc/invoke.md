@@ -490,6 +490,14 @@ An old profile can then attribute a count to a different copy or miss the
 inlined callee. Collecting the profile with the new group restores the
 correspondence.
 
+Before optimization, `cc` ignores a stale line record with a note naming
+the function (`-Wno-profile-mismatch` silences the note). Count each
+distinct positive offset with samples once, including calls. The record
+is stale if at least two such offsets lie past the closing brace without
+matching code, at most half the sampled offsets match code, and they
+cover at most half the function's nonzero code offsets. A sampled direct
+call or inline call matching both offset and callee keeps the record.
+
 A malformed line is an error at its line of `FILE`. Records of functions that
 a compilation does not define, and lines that match no code, are ignored, so
 a profile may cover a whole program and come from an older build. Blocks
@@ -684,6 +692,7 @@ keeps that setting whatever groups it also enables, wherever they appear, so
 | --- | --- | --- |
 | `-Waddress-of-packed-member` | default | Taking the address of a packed member that may be under-aligned. |
 | `-Waligned-typedef-size` | default | A typedef's requested alignment increases its size beyond its record's size; put `[[aligned(...)]]` after the record's tag to align the record itself. |
+| `-Wprofile-mismatch` | default | Notes about ignored stale [sample line records](#sample-profiles). These remain notes under `-Werror`. |
 | `-Wcpp` | default | `#warning` directives. |
 | `-Wunreachable-code` | default | A statement after one that cannot complete normally, in the same block with no label between them: `return`, `goto`, `break`, `continue`, a call of a `[[noreturn]]` function, `$::unreachable`, or `$::trap`, a target instruction whose every form jumps, returns, or traps (such as MIPS `$::_jr` and `$::_eret`), an `if` whose branches all end so, or a loop whose condition is a constant true that no `break` leaves. The first statement of each such run is reported, with a note at the statement that ends control; empty statements, static assertions, and declarations that initialize no automatic object are not. |
 | `-Wvarargs` | default | A call that passes a variadic binding of a record state, such as `sysv_abi`'s `va_list`, after an earlier call may have advanced the record, with no `$::variadic_start` or assignment of the binding in between. |
