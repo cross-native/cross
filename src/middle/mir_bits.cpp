@@ -540,12 +540,8 @@ private:
     }
 
     ValueId cast(CastOperation operation, hir::TypeId type, ValueId operand) {
-        ManagedValue value;
-        value.kind = ValueKind::Cast;
-        value.cast = operation;
-        value.type = type;
-        value.operands = {operand};
-        return add(std::move(value));
+        if (counting_) return add({});
+        return add(make_cast(function_, module_, type, operation, operand));
     }
 
     ManagedFunction& function_;

@@ -119,12 +119,7 @@ private:
     }
 
     ValueId cast(CastOperation operation, hir::TypeId type, ValueId input) {
-        ManagedValue value;
-        value.kind = ValueKind::Cast;
-        value.type = type;
-        value.cast = operation;
-        value.operands = {input};
-        return add(std::move(value));
+        return add(make_cast(function_, module_, type, operation, input));
     }
 
     ValueId binary(BinaryOperation operation, hir::TypeId type, ValueId left, ValueId right) {

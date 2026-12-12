@@ -1943,12 +1943,8 @@ private:
             if (value.kind == ValueKind::Cast && value.type == type &&
                 value.cast == cast && value.operands.front() == id) return existing;
         }
-        ManagedValue conversion;
+        auto conversion = make_cast(function_, module_, type, cast, id);
         conversion.location = location_;
-        conversion.type = type;
-        conversion.kind = ValueKind::Cast;
-        conversion.cast = cast;
-        conversion.operands = {id};
         const auto result = append_value(function_, std::move(conversion));
         generated_.push_back(result);
         return result;

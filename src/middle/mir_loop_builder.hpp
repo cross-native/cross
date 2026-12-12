@@ -29,6 +29,7 @@ inline std::optional<ValueId> incoming_from(const ManagedValue& value, BlockId b
 class LoopBuilder {
 public:
     ManagedFunction& function;
+    const hir::Module& module;
     SourceLocation location;
     ValueId append(BlockId block, ManagedValue value) {
         value.id = ValueId{static_cast<std::uint32_t>(function.values.size())};
@@ -53,12 +54,7 @@ public:
         return append(block, std::move(value));
     }
     ValueId cast(BlockId block, hir::TypeId type, CastOperation op, ValueId operand) {
-        ManagedValue value;
-        value.kind = ValueKind::Cast;
-        value.type = type;
-        value.cast = op;
-        value.operands = {operand};
-        return append(block, std::move(value));
+        return append(block, make_cast(function, module, type, op, operand));
     }
     ValueId phi(BlockId block, hir::TypeId type, std::vector<PhiIncoming> incoming) {
         ManagedValue value;

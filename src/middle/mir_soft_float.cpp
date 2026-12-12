@@ -228,12 +228,7 @@ private:
     ValueId shr(ValueId x, ValueId y) { return op(Binary::ShiftRightLogical, x, cast(Cast::ZeroExtend, type(x), y)); }
     ValueId cast(Cast kind, hir::TypeId to, ValueId x) {
         if (to == type(x)) return x;
-        ManagedValue v;
-        v.kind = ValueKind::Cast;
-        v.cast = kind;
-        v.type = to;
-        v.operands = {x};
-        return emit(std::move(v));
+        return emit(make_cast(function_, module_, to, kind, x));
     }
     ValueId choose(ValueId cond, ValueId x, ValueId y) {
         ManagedValue v;

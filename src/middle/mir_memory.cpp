@@ -2143,16 +2143,14 @@ bool forward_memory_values(ManagedFunction& function,
     if (removed.empty()) return inserted;
     for (const auto& view : views) {
         ManagedValue value;
-        value.id = ValueId{static_cast<std::uint32_t>(function.values.size())};
-        value.location = view.location;
-        value.type = view.type;
         if (view.source) {
-            value.kind = ValueKind::Cast;
-            value.cast = CastOperation::Reinterpret;
-            value.operands = {*view.source};
+            value = make_cast(function, hir_module, view.type, CastOperation::Reinterpret, *view.source);
         } else {
+            value.type = view.type;
             value.kind = *scalar_constant_kind(hir_module.type(view.type));
         }
+        value.id = ValueId{static_cast<std::uint32_t>(function.values.size())};
+        value.location = view.location;
         auto& values = function.blocks[view.block.value].values;
         values.insert(std::find(values.begin(), values.end(), view.load), value.id);
         function.values.push_back(std::move(value));

@@ -63,6 +63,10 @@ BlockId insert_edge_block(ManagedFunction& function, BlockId from, BlockId to);
 [[nodiscard]] bool reassociate_unit_recurrence_adds(
     ManagedFunction& function, const hir::Module& hir_module,
     std::span<const CanonicalLoop> loops, const UseLists& use_lists);
+// Build a conversion, folding scalar integer literals at their new width.
+[[nodiscard]] ManagedValue make_cast(const ManagedFunction& function,
+                                     const hir::Module& module, hir::TypeId type,
+                                     CastOperation operation, ValueId operand);
 // An integer conversion of a `source_bits`-wide constant.
 [[nodiscard]] std::optional<UInt128> fold_integer_cast(CastOperation cast,
                                                        UInt128 value,

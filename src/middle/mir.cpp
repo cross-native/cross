@@ -14206,7 +14206,19 @@ void propagate_phi_scc_copies(ManagedFunction& function) {
     remove_replaced_values(function, removed);
 }
 
-void propagate_trivial_copies(ManagedFunction& function) {
+bool fold_literal_cast(ManagedValue& value, const hir::Module& module,
+                       CastOperation operation, const ManagedValue& input);
+
+void fold_cast_operand(ManagedValue& value, const ManagedFunction& function,
+                       const hir::Module& module) {
+    if (value.kind != ValueKind::Cast || value.operands.size() != 1) return;
+    const auto& input = function.values[value.operands.front().value];
+    if (input.kind == ValueKind::ConstantInteger && integer_type(module, value.type)) {
+        fold_literal_cast(value, module, value.cast, input);
+    }
+}
+
+void propagate_trivial_copies(ManagedFunction& function, const hir::Module& module) {
     // Nested control flow often creates a cycle of pass-through phis around
     // one invariant value. No member is locally trivial, but the SCC as a
     // whole is when it has exactly one incoming value from outside. Collapse
@@ -14216,6 +14228,8 @@ void propagate_trivial_copies(ManagedFunction& function) {
     std::unordered_set<std::uint32_t> removed;
     for (auto& value : function.values) {
         replacements.rewrite(value);
+        // A forwarded phi can expose a literal even after the last CCP round.
+        fold_cast_operand(value, function, module);
         std::optional<ValueId> replacement;
         if (value.kind == ValueKind::Phi && !value.incoming.empty()) {
             std::optional<ValueId> candidate;
@@ -15031,7 +15045,7 @@ void eliminate_fully_redundant_expressions(
     remove_replaced_values(function, removed);
     if (fold_address_merges(function, hir_module, subtarget.target(), byte_pointers,
                             options.tree_dce)) {
-        if (options.tree_copy_prop) propagate_trivial_copies(function);
+        if (options.tree_copy_prop) propagate_trivial_copies(function, hir_module);
         if (options.tree_dce) remove_dead_address_values(function, hir_module);
     }
 }
@@ -15047,6 +15061,17 @@ void make_integer_constant(ManagedValue& value, UInt128 integer) {
     value.integer_high = integer.high;
     value.operands.clear();
     value.incoming.clear();
+}
+
+bool fold_literal_cast(ManagedValue& value, const hir::Module& module,
+                       CastOperation operation, const ManagedValue& input) {
+    if (input.kind != ValueKind::ConstantInteger) return false;
+    const auto folded = fold_integer_cast(
+        operation, {input.integer, input.integer_high},
+        type_bits(module, input.type), type_bits(module, value.type));
+    if (!folded) return false;
+    make_integer_constant(value, *folded);
+    return true;
 }
 
 void fold_range_tests(ManagedFunction& function,
@@ -15516,17 +15541,9 @@ bool keep_packed_byte_division(ManagedFunction& function, const hir::Module& mod
                 const auto& source = function.values[operand.value];
                 if (vector_type(module, source.type)) return operand;
                 if (source.type == byte) return splat(operand);
-                ManagedValue value;
-                value.type = byte;
-                if (source.kind == ValueKind::ConstantInteger) {
-                    value.integer = source.integer;
-                } else {
-                    value.kind = ValueKind::Cast;
-                    value.cast = type_bits(module, source.type) == 8
-                        ? CastOperation::Reinterpret : CastOperation::Truncate;
-                    value.operands = {operand};
-                }
-                return splat(emit(std::move(value)));
+                const auto op = type_bits(module, source.type) == 8
+                    ? CastOperation::Reinterpret : CastOperation::Truncate;
+                return splat(emit(make_cast(function, module, byte, op, operand)));
             };
             const auto binary = [&](BinaryOperation operation, ValueId a, ValueId b) {
                 ManagedValue value;
@@ -15687,6 +15704,7 @@ void simplify_integer_operations(ManagedFunction& function,
     (void)fold_bitwise_constants(function, hir_module);
     for (auto& value : function.values) {
         replacements.rewrite(value);
+        fold_cast_operand(value, function, hir_module);
         if (value.kind == ValueKind::InsertElement) {
             const auto& extract = function.values[value.operands[2].value];
             if (extract.kind == ValueKind::ExtractElement &&
@@ -16097,11 +16115,8 @@ std::optional<RangeComparison> emit_range_comparison(
     };
     auto offset = range.tested;
     if (function.values[offset.value].type != *domain) {
-        ManagedValue view;
-        view.kind = ValueKind::Cast;
-        view.cast = CastOperation::Reinterpret;
-        view.operands = {offset};
-        offset = append(std::move(view));
+        offset = append(make_cast(function, hir_module, *domain,
+                                  CastOperation::Reinterpret, offset));
     }
     if (range.low != UInt128{}) {
         ManagedValue difference;
@@ -16752,11 +16767,8 @@ void simplify_demanded_bits(ManagedFunction& function,
                 function.values.push_back(std::move(added));
                 return function.values.back().id;
             };
-            ManagedValue truncation;
-            truncation.kind = ValueKind::Cast;
-            truncation.cast = CastOperation::Truncate;
-            truncation.operands = {shift.operands.front()};
-            const auto narrow = append(std::move(truncation));
+            const auto narrow = append(make_cast(function, hir_module, value.type,
+                CastOperation::Truncate, shift.operands.front()));
             ManagedValue constant;
             make_integer_constant(constant, UInt128{*amount});
             const auto distance = append(std::move(constant));
@@ -16776,6 +16788,21 @@ void simplify_demanded_bits(ManagedFunction& function,
 }
 
 } // namespace
+
+ManagedValue make_cast(const ManagedFunction& function, const hir::Module& module,
+                       hir::TypeId type, CastOperation operation, ValueId operand) {
+    ManagedValue value;
+    value.type = type;
+    const auto& input = function.values[operand.value];
+    if (integer_type(module, type) && integer_type(module, input.type) &&
+        fold_literal_cast(value, module, operation, input)) {
+        return value;
+    }
+    value.kind = ValueKind::Cast;
+    value.cast = operation;
+    value.operands = {operand};
+    return value;
+}
 
 // An integer conversion of a `source_bits`-wide constant.
 std::optional<UInt128> fold_integer_cast(CastOperation cast, UInt128 value,
@@ -18913,14 +18940,11 @@ bool widen_bounded_index_additions(ManagedFunction& function,
                     add(subtract(*bound, UInt128{1}), addend)) {
                 continue;
             }
-            ManagedValue extended;
+            auto extended = make_cast(function, hir_module, cast.type,
+                                      CastOperation::ZeroExtend, variable);
             extended.id = {static_cast<std::uint32_t>(function.values.size())};
             extended.location = cast.location;
             extended.inline_site = cast.inline_site;
-            extended.type = cast.type;
-            extended.kind = ValueKind::Cast;
-            extended.cast = CastOperation::ZeroExtend;
-            extended.operands = {variable};
             ManagedValue offset;
             offset.id = {static_cast<std::uint32_t>(function.values.size() + 1U)};
             offset.location = cast.location;
@@ -19507,13 +19531,10 @@ bool if_convert_one_diamond(ManagedFunction& function,
             amount = append(std::move(inverted));
         }
         if (function.values[amount.value].type != result.type) {
-            ManagedValue extended;
+            auto extended = make_cast(function, hir_module, result.type,
+                                      CastOperation::ZeroExtend, amount);
             extended.location = result.location;
             extended.inline_site = result.inline_site;
-            extended.kind = ValueKind::Cast;
-            extended.cast = CastOperation::ZeroExtend;
-            extended.type = result.type;
-            extended.operands = {amount};
             amount = append(std::move(extended));
         }
         result.kind = ValueKind::Binary;
@@ -20445,12 +20466,7 @@ std::optional<ValueId> conditional_constant(
         result = emit(std::move(negation));
     }
     if (type != *boolean) {
-        ManagedValue extension;
-        extension.type = type;
-        extension.kind = ValueKind::Cast;
-        extension.cast = CastOperation::ZeroExtend;
-        extension.operands = {result};
-        result = emit(std::move(extension));
+        result = emit(make_cast(function, hir_module, type, CastOperation::ZeroExtend, result));
     }
     if (magnitude == all_ones) {
         ManagedValue negation;
@@ -23329,7 +23345,7 @@ bool promote_loop_stores(const ManagedModule& module, ManagedFunction& function,
                 }
                 replacements.apply(function);
                 remove_effectful_values(function, group);
-                propagate_trivial_copies(function);
+                propagate_trivial_copies(function, hir_module);
                 done.insert(loop.header.value);
                 changed = promoted = true;
                 break;
@@ -26801,20 +26817,17 @@ bool reduce_affine_address_inductions(
                 return preappend(std::move(value));
             };
             const auto view = [&](ValueId source) {
-                if (function.values[source.value].kind == ValueKind::ConstantInteger) {
-                    source = preappend(function.values[source.value]);
+                const auto& input = function.values[source.value];
+                if (input.type == address_index_type) {
+                    return input.kind == ValueKind::ConstantInteger ? preappend(input) : source;
                 }
-                if (function.values[source.value].type == address_index_type) return source;
-                ManagedValue value;
-                value.location = index_location;
-                value.type = address_index_type;
-                value.kind = ValueKind::Cast;
-                const auto from = type_bits(hir_module, function.values[source.value].type);
-                value.cast = from > hir_module.address_bits ? CastOperation::Truncate
+                const auto from = type_bits(hir_module, input.type);
+                const auto op = from > hir_module.address_bits ? CastOperation::Truncate
                     : from == hir_module.address_bits ? CastOperation::Reinterpret
                     : signed_type(hir_module, index_type)
                         ? CastOperation::SignExtend : CastOperation::ZeroExtend;
-                value.operands = {source};
+                auto value = make_cast(function, hir_module, address_index_type, op, source);
+                value.location = index_location;
                 return preappend(std::move(value));
             };
             // The preheader's copy of a base that the loop forms.
@@ -27776,12 +27789,9 @@ bool unroll_loop(ManagedFunction& function,
             if (function.values[source.value].type == affine_exit->type) {
                 return source;
             }
-            ManagedValue cast;
+            auto cast = make_cast(function, hir_module, affine_exit->type,
+                                  CastOperation::Reinterpret, source);
             cast.location = affine_exit->location;
-            cast.type = affine_exit->type;
-            cast.kind = ValueKind::Cast;
-            cast.cast = CastOperation::Reinterpret;
-            cast.operands = {source};
             return append_value(preheader_values, std::move(cast));
         };
         const auto form_limit = [&](ValueId source) {
@@ -28495,13 +28505,10 @@ bool factor_loop_address_bases(ManagedFunction& function,
                     if (type_bits(module, function.values[operand.value].type) == address_bits) {
                         return operand;
                     }
-                    ManagedValue value;
-                    value.kind = ValueKind::Cast;
-                    value.type = address_type;
+                    auto value = make_cast(function, module, address_type,
+                                           CastOperation::ZeroExtend, operand);
                     value.location = address.location;
                     value.inline_site = address.inline_site;
-                    value.cast = CastOperation::ZeroExtend;
-                    value.operands = {operand};
                     return append(std::move(value), where);
                 };
                 const AddressKey key{base.value, invariant.value};
@@ -30524,7 +30531,7 @@ bool try_early_peel(ManagedFunction& function, const hir::Module& module,
     // Cost the post-peel cleanup without moving it ahead of other loop
     // decisions or changing the optimization options for the function.
     auto trial = candidate;
-    if (options.tree_copy_prop) propagate_trivial_copies(trial);
+    if (options.tree_copy_prop) propagate_trivial_copies(trial, module);
     (void)fold_constants(trial, module, options.floating_environment, subtarget.nan_encoding());
     const auto blocks = std::span(trial.blocks).subspan(first, count);
     const auto float_ops = [&] {
@@ -30723,7 +30730,7 @@ bool try_paired_complete_peel(
     const auto [first, count] = peel_completely(expanded, module, *candidate, nullptr, nullptr, true);
     if (options.unroll_register_pressure) {
         auto trial = expanded;
-        if (options.tree_copy_prop) propagate_trivial_copies(trial);
+        if (options.tree_copy_prop) propagate_trivial_copies(trial, module);
         (void)fold_constants(trial, module, options.floating_environment, subtarget.nan_encoding());
         eliminate_dead_values(trial, module, options.floating_environment);
         std::vector<BlockId> blocks;
@@ -31827,11 +31834,8 @@ bool rebalance_recurrence_expressions(
                     for (auto& node : nodes) {
                         if (!node.children) {
                             if (function.values[node.value.value].type == *domain) continue;
-                            ManagedValue cast;
-                            cast.kind = ValueKind::Cast;
-                            cast.cast = CastOperation::Reinterpret;
-                            cast.operands = {node.value};
-                            node.value = append(std::move(cast));
+                            node.value = append(make_cast(function, hir_module, *domain,
+                                                          CastOperation::Reinterpret, node.value));
                         } else {
                             const auto [a, b] = *node.children;
                             ManagedValue sum;
@@ -32963,12 +32967,9 @@ bool vectorize_reduction_loop(
         const auto& store = pattern.stores.front();
         auto end_index = bound;
         if (index_bits < hir_module.address_bits) {
-            ManagedValue extension;
+            auto extension = make_cast(function, hir_module, *hir_module.builtin(BuiltinType::Uptr),
+                                       CastOperation::ZeroExtend, bound);
             extension.location = alias_guard.location;
-            extension.type = *hir_module.builtin(BuiltinType::Uptr);
-            extension.kind = ValueKind::Cast;
-            extension.cast = CastOperation::ZeroExtend;
-            extension.operands = {bound};
             end_index = append_value(alias_guard.values, std::move(extension));
         }
         for (const auto load_base : pattern.load_bases) {
@@ -35013,7 +35014,7 @@ bool peel_packed_loop(ManagedFunction& function, hir::Module& module,
         auto trial = function;
         const auto [first, count] = peel_completely(trial, module, *peel, nullptr, nullptr, true);
         if (count < 2) continue;
-        if (options.tree_copy_prop) propagate_trivial_copies(trial);
+        if (options.tree_copy_prop) propagate_trivial_copies(trial, module);
         for (unsigned pass = 0; pass < std::max(1U, options.ccp_rounds); ++pass) {
             bool folded = fold_constants(trial, module, options.floating_environment, subtarget.nan_encoding());
             if (objects && fold_constant_object_reads(trial, module, *objects, subtarget.target())) folded = true;
@@ -35466,7 +35467,7 @@ bool if_convert_vectorizable_loops(ManagedFunction& function,
                                          &loop.blocks)) {
                     break;
                 }
-                if (options.tree_copy_prop) propagate_trivial_copies(trial);
+                if (options.tree_copy_prop) propagate_trivial_copies(trial, hir_module);
                 const DominatorTree trial_dominators(trial);
                 const LoopForest trial_forest(trial, trial_dominators);
                 const auto converted = std::find_if(
@@ -36323,17 +36324,7 @@ bool fold_constants(ManagedFunction& function,
         } else if (value.kind == ValueKind::Cast &&
                    value.operands.size() == 1) {
             const auto& operand = function.values[value.operands[0].value];
-            if (operand.kind != ValueKind::ConstantInteger) continue;
-            const auto folded = fold_integer_cast(
-                value.cast, UInt128{operand.integer, operand.integer_high},
-                type_bits(hir_module, operand.type),
-                type_bits(hir_module, value.type));
-            if (!folded) continue;
-            value.integer = folded->low;
-            value.integer_high = folded->high;
-            value.kind = ValueKind::ConstantInteger;
-            value.operands.clear();
-            changed = true;
+            if (fold_literal_cast(value, hir_module, value.cast, operand)) changed = true;
         } else if (value.kind == ValueKind::Binary &&
                    value.operands.size() == 2) {
             const auto& left = function.values[value.operands[0].value];
@@ -36842,19 +36833,11 @@ std::optional<ManagedFunction> narrow_vector_expressions(
             if (value.kind == ValueKind::Cast) value.cast = CastOperation::Reinterpret;
             if (value.kind != ValueKind::Splat) continue;
             const auto scalar_id = value.operands.front();
-            const auto& scalar = source.values[scalar_id.value];
-            ManagedValue lane;
+            auto lane = make_cast(source, module, *type.element,
+                                  CastOperation::Truncate, scalar_id);
             lane.id = {static_cast<std::uint32_t>(rewritten->values.size())};
-            lane.type = *type.element;
             lane.location = value.location;
             lane.inline_site = value.inline_site;
-            if (scalar.kind == ValueKind::ConstantInteger) {
-                lane.integer = scalar.integer & ((std::uint64_t{1} << bits) - 1);
-            } else {
-                lane.kind = ValueKind::Cast;
-                lane.cast = CastOperation::Truncate;
-                lane.operands = {scalar_id};
-            }
             value.operands[0] = lane.id;
             auto& block = rewritten->blocks[uses->definition_block(id)->value];
             block.values.insert(std::ranges::find(block.values, id), lane.id);
@@ -37358,13 +37341,9 @@ static void fold_record_piece_images(ManagedFunction& function, const hir::Modul
                 available >>= amount;
             }
             if (original.type != input_type) {
-                ManagedValue cast;
-                cast.kind = ValueKind::Cast;
-                cast.type = original.type;
-                cast.cast = input_bits == bits ? CastOperation::Reinterpret
+                const auto op = input_bits == bits ? CastOperation::Reinterpret
                     : input_bits > bits ? CastOperation::Truncate : CastOperation::ZeroExtend;
-                cast.operands = {result};
-                result = add(std::move(cast));
+                result = add(make_cast(function, module, original.type, op, result));
             }
             if (part.shift > 0) {
                 const auto amount = static_cast<unsigned>(part.shift);
@@ -37385,12 +37364,12 @@ void optimize_record_arguments(ManagedFunction& function, hir::Module& module,
                                Diagnostics& diagnostics) {
     (void)scalarize_local_records(function, module, subtarget);
     promote_scalar_slots(function, module);
-    propagate_trivial_copies(function);
+    propagate_trivial_copies(function, module);
     fold_record_piece_images(function, module);
     const bool size_goal = options.optimize_for == OptimizationGoal::Size ||
                            options.optimize_for == OptimizationGoal::MinimumSize;
     for (unsigned round = 0; round < 3; ++round) {
-        propagate_trivial_copies(function);
+        propagate_trivial_copies(function, module);
         if (options.tree_ccp)
             (void)fold_constants(function, module, options.floating_environment, subtarget.nan_encoding());
         simplify_integer_operations(function, module, subtarget.target(), size_goal, options.tree_dce);
@@ -37532,7 +37511,7 @@ static bool copy_loaded_loop_test(ManagedFunction& function, const ManagedModule
         auto trial = function;
         const auto copy = copy_loop_entry_test(trial, hir_module, loop, test);
         if (!copy) continue;
-        propagate_trivial_copies(trial);
+        propagate_trivial_copies(trial, hir_module);
         (void)fold_constants(trial, hir_module, options.floating_environment, subtarget.nan_encoding());
         simplify_integer_operations(trial, hir_module, target, false, options.tree_dce);
         if (options.tree_reassoc) {
@@ -37613,7 +37592,7 @@ static void simplify_rotated_loop(ManagedFunction& function,
     // and fold a guard that tests constant initial values,
     // which reach it through single-input phis.
     if (options.tree_copy_prop) {
-        propagate_trivial_copies(function);
+        propagate_trivial_copies(function, hir_module);
     }
     if (options.tree_ccp) {
         (void)fold_constants(function, hir_module,
@@ -37623,7 +37602,7 @@ static void simplify_rotated_loop(ManagedFunction& function,
                                     size_goal, options.tree_dce);
         (void)fold_constant_branches(function);
         if (options.tree_copy_prop) {
-            propagate_trivial_copies(function);
+            propagate_trivial_copies(function, hir_module);
         }
     }
 }
@@ -37983,11 +37962,11 @@ void optimize_after_inlining(ManagedModule& module, hir::Module& hir_context,
         if (!has_memory_intrinsics(function)) continue;
         // Inlining and slot promotion may have exposed a count or a base
         // address. Expand before the memory and loop passes price the result.
-        if (options.tree_copy_prop) propagate_trivial_copies(function);
+        if (options.tree_copy_prop) propagate_trivial_copies(function, hir_context);
         if (options.tree_ccp) {
             (void)propagate_constants(function);
             if (fold_constant_branches(function) && options.tree_copy_prop) {
-                propagate_trivial_copies(function);
+                propagate_trivial_copies(function, hir_context);
                 (void)propagate_constants(function);
             }
         }
@@ -38065,7 +38044,7 @@ void optimize_after_inlining(ManagedModule& module, hir::Module& hir_context,
         if (!hir_context.function(function.source).naked) return;
         if (!options.tree_copy_prop) {
             promote_scalar_slots(function, hir_context);
-            propagate_trivial_copies(function);
+            propagate_trivial_copies(function, hir_context);
         }
         if (!options.tree_ccp) {
             (void)fold_constants(function, hir_context,
@@ -38130,8 +38109,8 @@ void optimize_after_inlining(ManagedModule& module, hir::Module& hir_context,
     if (options.tree_copy_prop) {
         pipeline.add(
             PassId::CopyPropagation,
-            [](ManagedFunction& function, FunctionAnalysisManager&) {
-                propagate_trivial_copies(function);
+            [&](ManagedFunction& function, FunctionAnalysisManager&) {
+                propagate_trivial_copies(function, hir_module);
                 return PassResult::changed_values();
             });
     }
@@ -38157,7 +38136,7 @@ void optimize_after_inlining(ManagedModule& module, hir::Module& hir_context,
             [&](ManagedFunction& function, FunctionAnalysisManager&) {
                 const bool changed = fold_constant_branches(function);
                 if (changed && options.tree_copy_prop) {
-                    propagate_trivial_copies(function);
+                    propagate_trivial_copies(function, hir_module);
                     // Removing an edge makes single-input PHIs constant.
                     (void)fold_constants(function, hir_module,
                                          options.floating_environment,
@@ -38173,7 +38152,7 @@ void optimize_after_inlining(ManagedModule& module, hir::Module& hir_context,
             [&](ManagedFunction& function, FunctionAnalysisManager&) {
                 const bool changed = thread_boolean_phi_branches(function, module, hir_module, subtarget, options);
                 if (changed && options.tree_copy_prop) {
-                    propagate_trivial_copies(function);
+                    propagate_trivial_copies(function, hir_module);
                 }
                 // A predecessor's phi that kept one value now branches on
                 // a constant.
@@ -38236,7 +38215,7 @@ void optimize_after_inlining(ManagedModule& module, hir::Module& hir_context,
                     function, hir_module, subtarget, options, nullptr,
                     false, price_size_selects);
                 if (changed && options.tree_copy_prop) {
-                    propagate_trivial_copies(function);
+                    propagate_trivial_copies(function, hir_module);
                 }
                 return changed ? PassResult::changed_cfg()
                                : PassResult::unchanged();
@@ -38292,7 +38271,7 @@ void optimize_after_inlining(ManagedModule& module, hir::Module& hir_context,
                     return PassResult::unchanged();
                 }
                 (void)fold_constant_branches(function);
-                if (options.tree_copy_prop) propagate_trivial_copies(function);
+                if (options.tree_copy_prop) propagate_trivial_copies(function, hir_module);
                 return PassResult::changed_cfg();
             });
     }
@@ -38302,7 +38281,7 @@ void optimize_after_inlining(ManagedModule& module, hir::Module& hir_context,
                 if (!simplify_relational_ranges(function, hir_module, analyses,
                                                 subtarget, options)) return PassResult::unchanged();
                 if (!fold_constant_branches(function)) return PassResult::changed_values();
-                if (options.tree_copy_prop) propagate_trivial_copies(function);
+                if (options.tree_copy_prop) propagate_trivial_copies(function, hir_module);
                 return PassResult::changed_cfg();
             });
     }
@@ -38403,7 +38382,7 @@ void optimize_after_inlining(ManagedModule& module, hir::Module& hir_context,
                 if (!optimize_array_bounds(function, hir_module, options))
                     return PassResult::unchanged();
                 (void)merge_block_chains(function);
-                if (options.tree_copy_prop) propagate_trivial_copies(function);
+                if (options.tree_copy_prop) propagate_trivial_copies(function, hir_module);
                 return PassResult::changed_cfg();
             });
     }
@@ -38443,7 +38422,7 @@ void optimize_after_inlining(ManagedModule& module, hir::Module& hir_context,
             if (owners.empty() || !if_convert_diamonds(function, hir_module, subtarget, options, &owners,
                                                         !options.if_conversion_limit_explicit))
                 return PassResult::unchanged();
-            if (options.tree_copy_prop) propagate_trivial_copies(function);
+            if (options.tree_copy_prop) propagate_trivial_copies(function, hir_module);
             return PassResult::changed_cfg();
         });
     }
@@ -38534,7 +38513,7 @@ void optimize_after_inlining(ManagedModule& module, hir::Module& hir_context,
                                 options.tree_dce);
             (void)fold_constant_branches(function);
         }
-        if (options.tree_copy_prop) propagate_trivial_copies(function);
+        if (options.tree_copy_prop) propagate_trivial_copies(function, hir_module);
         // The passes form one straight-line chain of blocks.
         (void)merge_block_chains(function);
         return PassResult::changed_cfg();
@@ -38724,7 +38703,7 @@ void optimize_after_inlining(ManagedModule& module, hir::Module& hir_context,
                         options, byte_pointers);
                 }
                 if (options.tree_copy_prop) {
-                    propagate_trivial_copies(function);
+                    propagate_trivial_copies(function, hir_module);
                 }
                 return PassResult::changed_values();
             });
@@ -38933,7 +38912,7 @@ void optimize_after_inlining(ManagedModule& module, hir::Module& hir_context,
             [&](ManagedFunction& function, FunctionAnalysisManager&) {
                 if (!thread_loop_latches(function, module, hir_module, subtarget, options))
                     return PassResult::unchanged();
-                if (options.tree_copy_prop) propagate_trivial_copies(function);
+                if (options.tree_copy_prop) propagate_trivial_copies(function, hir_module);
                 if (options.tree_cfg_cleanup) (void)merge_block_chains(function);
                 return PassResult::changed_cfg();
             });

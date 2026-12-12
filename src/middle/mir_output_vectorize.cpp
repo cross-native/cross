@@ -720,7 +720,7 @@ bool build_output_groups(ManagedFunction& trial, const ManagedFunction& original
                          const OutputNest& nest, const UseLists& uses, const DominatorTree& dom,
                          unsigned lanes, unsigned native_bits, unsigned streams, unsigned copies,
                          std::vector<BlockId>& blocks, OutputPrice& price) {
-    LoopBuilder b{trial, original.blocks[outer.header.value].location};
+    LoopBuilder b{trial, module, original.blocks[outer.header.value].location};
     const auto pre = outer.preheader;
     const auto groups = b.block();
     const auto start = b.block();

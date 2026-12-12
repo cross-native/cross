@@ -764,12 +764,7 @@ private:
 
     ValueId reinterpret(ValueId source, hir::TypeId type) {
         if (function_.values[source.value].type == type) return source;
-        ManagedValue value;
-        value.kind = ValueKind::Cast;
-        value.cast = CastOperation::Reinterpret;
-        value.type = type;
-        value.operands = {source};
-        return add(std::move(value));
+        return add(make_cast(function_, module_, type, CastOperation::Reinterpret, source));
     }
 
     ValueId indexed(ValueId base, ValueId index) {
@@ -1032,12 +1027,8 @@ private:
         const auto type = memory_unit_type(module_, unit);
         const auto scalar = unit.vector ? *module_.type(type).element : type;
         const auto bytes = unit.vector ? 8U : unit.bytes;
-        ManagedValue cast;
-        cast.kind = ValueKind::Cast;
-        cast.type = scalar;
-        cast.cast = bytes == 1 ? CastOperation::Reinterpret : CastOperation::ZeroExtend;
-        cast.operands = {byte};
-        auto result = add(std::move(cast));
+        const auto op = bytes == 1 ? CastOperation::Reinterpret : CastOperation::ZeroExtend;
+        auto result = add(make_cast(function_, module_, scalar, op, byte));
         if (bytes > 1) {
             std::uint64_t repeated = 0;
             for (unsigned at = 0; at < bytes; ++at) repeated |= std::uint64_t{1} << (8 * at);
@@ -2770,12 +2761,7 @@ bool scalarize_records(ManagedFunction& function, hir::Module& module, const Sub
             const auto add = [&](ManagedValue value) { return append(values, original, std::move(value)); };
             const auto cast = [&](ValueId source, hir::TypeId type, CastOperation operation) {
                 if (function.values[source.value].type == type) return source;
-                ManagedValue value;
-                value.kind = ValueKind::Cast;
-                value.type = type;
-                value.cast = operation;
-                value.operands = {source};
-                return add(std::move(value));
+                return add(make_cast(function, module, type, operation, source));
             };
             const auto binary = [&](BinaryOperation operation, hir::TypeId type, ValueId left, ValueId right) {
                 ManagedValue value;
@@ -3401,13 +3387,8 @@ bool lower_record_parameters(ManagedFunction& function, hir::Module& module,
                 value.operands = {left, right};
                 return value;
             };
-            const auto cast = [](CastOperation operation, auto type, ValueId operand) {
-                ManagedValue value;
-                value.kind = ValueKind::Cast;
-                value.cast = operation;
-                value.type = type;
-                value.operands = {operand};
-                return value;
+            const auto cast = [&](CastOperation operation, auto type, ValueId operand) {
+                return make_cast(function, module, type, operation, operand);
             };
             const auto pointer_load = [&](std::vector<ValueId>& list, SourceLocation location,
                                           const Unit& unit) {

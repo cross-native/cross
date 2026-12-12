@@ -323,7 +323,7 @@ std::optional<MemoryLoop> memory_loop(const ManagedFunction& function,
 void widen_memory_loop(ManagedFunction& function, hir::Module& module,
                        const Subtarget& subtarget, const MemoryLoop& pattern,
                        unsigned bytes, bool peel, bool scalar_preheader) {
-    LoopBuilder b{function, function.blocks[pattern.loop.header.value].location};
+    LoopBuilder b{function, module, function.blocks[pattern.loop.header.value].location};
     const auto pre = pattern.loop.preheader;
     const auto header = pattern.loop.header;
     const auto address_type = *module.builtin(BuiltinType::Uptr);
@@ -640,7 +640,7 @@ bool pack_stream(ManagedFunction& function, hir::Module& module, const Subtarget
     if (groups * wide_cost + guard_cost + distance_cost >= groups * scalar_cost)
         return false;
 
-    LoopBuilder b{function, function.blocks[header.value].location};
+    LoopBuilder b{function, module, function.blocks[header.value].location};
     std::unordered_map<std::uint32_t, ValueId> hoisted;
     const std::function<ValueId(ValueId)> invariant = [&](ValueId id) {
         if (!pattern.values.contains(id.value)) return id;

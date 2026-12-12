@@ -136,15 +136,12 @@ bool commute_masked_truncations(ManagedFunction& function,
                 continue;
             }
 
-            ManagedValue narrow;
+            auto narrow = make_cast(function, hir_module, truncate.type,
+                                    CastOperation::Truncate, wide_value);
             narrow.id = {
                 static_cast<std::uint32_t>(function.values.size())};
             narrow.location = truncate.location;
             narrow.inline_site = truncate.inline_site;
-            narrow.type = truncate.type;
-            narrow.kind = ValueKind::Cast;
-            narrow.cast = CastOperation::Truncate;
-            narrow.operands = {wide_value};
             const auto narrow_id = narrow.id;
             function.values.push_back(std::move(narrow));
 
