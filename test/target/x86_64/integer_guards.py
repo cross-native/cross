@@ -28,7 +28,8 @@ for flags in (["-O2"], ["-O3"], ["-O3", "-fno-machine-combine"],
               ["-O3", "-fno-compare-branch-fusion"], ["-O3", "-fno-tree-slsr"],
               ["-O3", "-fif-conversion-limit=12"], ["-O3", "-fno-peel-loops"],
               ["-O3", "-fno-peephole2"], ["-O3", "-fno-tree-reassoc"],
-              ["-O3", "-fno-ivopts"], ["-Os"], ["-Oz"]):
+              ["-O3", "-fno-ivopts"], ["-O3", "-fno-schedule-insns2"],
+              ["-Os"], ["-Oz"]):
     code = subprocess.check_output([*args, *flags, "-S", source, "-o", "-"], text=True)
     speed = flags[0] in ("-O2", "-O3")
     combine = speed and "-fno-machine-combine" not in flags
@@ -50,9 +51,9 @@ for flags in (["-O2"], ["-O3"], ["-O3", "-fno-machine-combine"],
             before, after = body(code, "classify").split("testb\t$64,", 1)
             move = re.search(r"(movl\s+%\w+, %\w+)\s*$", before)
             assert move and (move[1] in after) == ("-fno-peephole2" in flags), (abi, flags)
-    if flags in (["-O2"], ["-O3"], ["-O3", "-fno-ivopts"]):
+    if flags in (["-O2"], ["-O3"], ["-O3", "-fno-ivopts"], ["-O3", "-fno-schedule-insns2"]):
         scan = body(code, "backward")
-        if "-fno-ivopts" in flags:
+        if flags != ["-O3"]:
             assert "cmpl\t$35," in scan, (abi, flags)
         else:
             assert all(op in scan for op in ("-3(", "-35(", "subl\t$1,")), (abi, flags)

@@ -26001,8 +26001,11 @@ bool reduce_affine_address_inductions(
         }
         return false;
     };
+    // Speculative scheduling can start the address on the loop test.
+    // Otherwise a fresh copy can stay on the load's dependency chain.
     if (target.cost_model.indexed_displacement && options.combine_addresses &&
-        options.optimize_for == OptimizationGoal::Speed && options.machine_combine) {
+        options.optimize_for == OptimizationGoal::Speed && options.machine_combine &&
+        options.schedule_insns2 && options.expensive_optimizations) {
         for (const auto& loop : forest.canonical_loops()) {
             for (const auto index : function.blocks[loop.header.value].values) {
                 if (!carry_unsigned_difference(loop, index)) continue;
