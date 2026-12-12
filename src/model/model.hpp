@@ -6,6 +6,7 @@
 #include "target/mips/compressed_encoding.hpp"
 #include "target/x86_64/model_instruction.hpp"
 #include "model/cpu.hpp"
+#include "model/unwind.hpp"
 
 #include <cstdint>
 #include <filesystem>
@@ -135,6 +136,7 @@ struct ProfileEntry {
     std::optional<std::string> mangling;
     std::optional<std::string> optimization;
     std::optional<std::string> debug;
+    std::optional<std::string> unwind;
     // The init_table entries of [[constructor]] and [[destructor]].
     std::optional<std::string> constructors;
     std::optional<std::string> destructors;
@@ -428,6 +430,7 @@ public:
         std::string_view name) const;
     [[nodiscard]] const OptimizationEntry* find_optimization(
         std::string_view name) const;
+    [[nodiscard]] const UnwindEntry* find_unwind(std::string_view name) const;
     [[nodiscard]] const DebugEntry* find_debug(std::string_view name) const;
     [[nodiscard]] const CpuEntry* find_cpu(std::string_view architecture,
                                            std::string_view name) const;
@@ -471,6 +474,7 @@ public:
     [[nodiscard]] const std::vector<OptimizationEntry>& optimizations() const {
         return optimizations_;
     }
+    [[nodiscard]] const std::vector<UnwindEntry>& unwinds() const { return unwinds_; }
     [[nodiscard]] const std::vector<DebugEntry>& debugs() const {
         return debugs_;
     }
@@ -498,6 +502,7 @@ private:
     std::vector<ManglingEntry> manglings_;
     std::vector<ProfileEntry> profiles_;
     std::vector<OptimizationEntry> optimizations_;
+    std::vector<UnwindEntry> unwinds_;
     std::vector<DebugEntry> debugs_;
     std::vector<CpuEntry> cpus_;
     std::vector<DataBaseEntry> data_bases_;

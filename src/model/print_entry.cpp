@@ -160,6 +160,7 @@ bool ModelRegistry::print_entry(std::ostream& out, std::string_view query, const
     } else {
         const auto& body = entry->resolved_body();
         write_properties(out, body.properties, "    ");
+        write_blocks(out, "field", body.blocks.fields);
         write_blocks(out, "bank", body.blocks.banks);
         write_blocks(out, "rule", body.blocks.rules);
         write_blocks(out, "variadic_state", body.blocks.variadic_states);

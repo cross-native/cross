@@ -33,6 +33,7 @@ struct ModelDocument {
     std::vector<ManglingEntry> manglings;
     std::vector<OptimizationEntry> optimizations;
     std::vector<ProfileEntry> profiles;
+    std::vector<UnwindEntry> unwinds;
     std::vector<DebugEntry> debugs;
     std::vector<CpuEntry> cpus;
     std::vector<DataBaseEntry> data_bases;
@@ -494,7 +495,7 @@ public:
             if (current_.kind != ModelTokenKind::Identifier) {
                 fail(current_.line,
                      "expected model domain: abi, mangling, optimization, "
-                     "profile, debug, cpu, data_base, init_table, address_space, or "
+                     "profile, debug, unwind, cpu, data_base, init_table, address_space, or "
                      "instruction");
                 break;
             }
@@ -503,7 +504,7 @@ public:
             advance();
             if (domain != "abi" && domain != "mangling" &&
                 domain != "optimization" && domain != "profile" &&
-                domain != "debug" && domain != "cpu" &&
+                domain != "debug" && domain != "unwind" && domain != "cpu" &&
                 domain != "data_base" && domain != "init_table" &&
                 domain != "instruction" && domain != "address_space") {
                 fail(line, "unknown model domain '" + std::string(domain) + "'");
@@ -573,6 +574,8 @@ public:
             add(document.optimizations, std::move(preset));
         } else if (entry.domain == "mangling") {
             add(document.manglings, make_mangling(name, line, *body.mangling));
+        } else if (entry.domain == "unwind") {
+            add(document.unwinds, make_unwind(name, properties, body.blocks.fields, line));
         } else if (entry.domain == "debug") {
             add(document.debugs, make_debug(name, properties, line));
         } else if (entry.domain == "data_base") {
@@ -1529,7 +1532,7 @@ private:
         entry.inherits = names_property(body.properties, "inherits");
         body.properties.erase("inherits");
         if (entry.domain != "abi" && entry.domain != "profile" && entry.domain != "cpu" &&
-            entry.domain != "optimization" && !entry.inherits.empty() &&
+            entry.domain != "unwind" && entry.domain != "optimization" && !entry.inherits.empty() &&
             !(entry.replaces && entry.inherits == std::vector{entry.canonical_name})) {
             fail(entry.line, "this entry can inherit only the definition it replaces");
         }
@@ -1541,7 +1544,8 @@ private:
         while (current_.kind != ModelTokenKind::RightBrace &&
                current_.kind != ModelTokenKind::End) {
             const auto line = current_.line;
-            const bool remove = (entry.domain == "abi" || entry.domain == "profile") && current_.text == "remove";
+            const bool remove = (entry.domain == "abi" || entry.domain == "profile" ||
+                                 entry.domain == "unwind") && current_.text == "remove";
             if (remove) advance();
             if (current_.kind != ModelTokenKind::Identifier) {
                 fail(line, "expected model property or block kind");
@@ -1553,6 +1557,7 @@ private:
                 return false;
             }
             auto blocks = entry.domain == "abi" ? body.blocks.of_kind(kind) : nullptr;
+            if (entry.domain == "unwind" && kind == "field") blocks = &body.blocks.fields;
             if (entry.domain == "cpu") {
                 if (kind == "instruction") blocks = &body.instructions;
                 if (kind == "cache") blocks = &body.caches;
@@ -3291,13 +3296,14 @@ private:
         result.mangling = text_property(properties, "mangling");
         result.optimization = text_property(properties, "optimization");
         result.debug = text_property(properties, "debug");
+        result.unwind = text_property(properties, "unwind");
         result.constructors = text_property(properties, "constructors");
         result.destructors = text_property(properties, "destructors");
         if (!floating_environment(properties, result.floating_environment) ||
             !collect_option_properties(
                 properties,
                 {"default_for", "reserved_registers", "target", "abi", "mangling", "optimization",
-                 "debug", "data_bases", "fp_traps", "fp_denormal_operand",
+                 "debug", "unwind", "data_bases", "fp_traps", "fp_denormal_operand",
                  "fp_denormal_result", "constructors", "destructors"},
                 result.options)) {
             return std::nullopt;
@@ -3327,6 +3333,104 @@ private:
                       });
         }
         if (!error_.empty()) return std::nullopt;
+        return result;
+    }
+
+    std::optional<UnwindEntry> make_unwind(
+        const std::string& name, const ModelProperties& properties,
+        const std::vector<AbiNestedBlock>& fields, unsigned line) {
+        UnwindEntry result;
+        result.canonical_name = name;
+        const auto format = text_property(properties, "format", line);
+        if (!format) return std::nullopt;
+        if (*format == "cfi" || *format == "seh") {
+            result.format = *format == "cfi" ? UnwindFormat::Cfi : UnwindFormat::Seh;
+            if (!fields.empty()) fail(fields.front().line, "unwind fields require format 'records'");
+            if (!known_properties(properties, {"format"})) return std::nullopt;
+            return result;
+        }
+        if (*format != "records") {
+            fail(properties.at("format").line, "unknown unwind format '" + *format + "'");
+            return std::nullopt;
+        }
+        result.format = UnwindFormat::Records;
+        if (!known_properties(properties, {"format", "section", "granularity", "cfa_registers",
+                "frame_registers", "registers", "all_saves", "save_order", "save_stride"}))
+            return std::nullopt;
+        const auto section = text_property(properties, "section", line);
+        if (!section) return std::nullopt;
+        if (section->empty() || section->find_first_of("\"\\\n\r") != std::string::npos)
+            fail(line, "invalid unwind section name");
+        result.section = *section;
+        if (const auto granularity = text_property(properties, "granularity")) {
+            result.ranges = *granularity == "range";
+            if (!result.ranges && *granularity != "function")
+                fail(line, "unwind granularity must be 'function' or 'range'");
+        }
+        result.cfa_registers = list_property(properties, "cfa_registers");
+        if (auto list = list_property(properties, "frame_registers")) result.frame_registers = std::move(*list);
+        if (auto list = list_property(properties, "registers")) result.registers = std::move(*list);
+        result.all_saves = bool_property(properties, "all_saves").value_or(true);
+        const auto order = text_property(properties, "save_order");
+        const auto stride = unsigned_property(properties, "save_stride");
+        if (order) {
+            if (*order != "ascending" && *order != "descending")
+                fail(line, "unwind save_order must be 'ascending' or 'descending'");
+            if (!stride || !*stride) fail(line, "unwind save_order requires a positive save_stride");
+            else result.stride = *order == "ascending" ? *stride : -std::int64_t{*stride};
+        } else if (stride) fail(line, "unwind save_stride requires save_order");
+
+        using enum UnwindFact;
+        static constexpr std::pair<std::string_view, UnwindFact> facts[] = {
+            {"start", Start}, {"end", End}, {"length", Length}, {"cfa_register", CfaRegister},
+            {"cfa_offset", CfaOffset}, {"frame_register", FrameRegister}, {"frame_offset", FrameOffset},
+            {"ra_offset", ReturnAddress}, {"saved_mask", SavedMask}, {"save_base", SaveBase},
+        };
+        std::set<std::string> names;
+        for (const auto& block : fields) {
+            if (!names.insert(block.name).second) fail(block.line, "duplicate unwind field '" + block.name + "'");
+            const auto& props = block.properties;
+            if (!known_properties(props, {"value", "width", "signed", "scale", "absent", "address"}))
+                return std::nullopt;
+            auto& field = result.fields.emplace_back();
+            field.name = block.name;
+            const auto value = text_property(props, "value", block.line);
+            if (!value) return std::nullopt;
+            if (value->starts_with("save:") && value->size() > 5) {
+                field.fact = Save;
+                field.reg = value->substr(5);
+            } else {
+                const auto it = std::ranges::find_if(facts, [&](auto pair) { return pair.first == *value; });
+                if (it == std::end(facts)) fail(block.line, "unknown unwind fact '" + *value + "'");
+                else field.fact = it->second;
+            }
+            const auto width = unsigned_property(props, "width");
+            if (!width) fail(block.line, "missing required model property 'width'");
+            else if (*width != 1 && *width != 2 && *width != 4 && *width != 8)
+                fail(block.line, "unwind field width must be 1, 2, 4, or 8");
+            if (!error_.empty()) return std::nullopt;
+            field.width = *width;
+            field.is_signed = bool_property(props, "signed").value_or(false);
+            field.scale = unsigned_property(props, "scale").value_or(1);
+            if (!field.scale) fail(block.line, "unwind field scale must be positive");
+            if (const auto address = text_property(props, "address")) {
+                field.pc_relative = *address == "pc_relative";
+                if (field.fact != Start && field.fact != End)
+                    fail(block.line, "address requires a start or end field");
+                if (!field.pc_relative && *address != "absolute")
+                    fail(block.line, "unwind field address must be 'absolute' or 'pc_relative'");
+            }
+            if (props.contains("absent")) {
+                const auto& absent = props.at("absent").value;
+                const auto bits = 8 * field.width - unsigned(field.is_signed);
+                if (absent.kind != ModelValue::Kind::Integer ||
+                    (absent.negative ? !field.is_signed || absent.integer > (std::uint64_t{1} << bits)
+                                     : bits < 64 && absent.integer >= (std::uint64_t{1} << bits)))
+                    fail(block.line, "absent value does not fit unwind field '" + field.name + "'");
+                field.absent = absent.negative ? -absent.integer : absent.integer;
+            }
+        }
+        if (fields.empty()) fail(line, "unwind records require at least one field");
         return result;
     }
 
@@ -4351,6 +4455,7 @@ bool ModelRegistry::install_document(ModelDocument& document, const std::string&
         !unique_names(optimizations_, document.optimizations,
                       "optimization") ||
         !unique_names(profiles_, document.profiles, "profile") ||
+        !unique_names(unwinds_, document.unwinds, "unwind") ||
         !unique_names(debugs_, document.debugs, "debug") ||
         !unique_names(data_bases_, document.data_bases, "data_base") ||
         !unique_names(init_tables_, document.init_tables, "init_table") ||
@@ -4410,6 +4515,7 @@ bool ModelRegistry::install_document(ModelDocument& document, const std::string&
     for (auto& entry : document.profiles) {
         profiles_.push_back(std::move(entry));
     }
+    for (auto& entry : document.unwinds) unwinds_.push_back(std::move(entry));
     for (auto& entry : document.debugs) {
         debugs_.push_back(std::move(entry));
     }
@@ -4583,6 +4689,13 @@ const ProfileEntry* ModelRegistry::find_profile(std::string_view name) const {
 const OptimizationEntry* ModelRegistry::find_optimization(
     std::string_view name) const {
     for (const auto& entry : optimizations_) {
+        if (entry.canonical_name == name) return &entry;
+    }
+    return nullptr;
+}
+
+const UnwindEntry* ModelRegistry::find_unwind(std::string_view name) const {
+    for (const auto& entry : unwinds_) {
         if (entry.canonical_name == name) return &entry;
     }
     return nullptr;
@@ -4971,6 +5084,9 @@ bool check_entries(const ModelRegistry& registry, Diagnostics& diagnostics,
             !registry.find_optimization(*profile.optimization)) {
             return fail("names unknown optimization preset '" +
                         *profile.optimization + "'");
+        }
+        if (profile.unwind && !registry.find_unwind(*profile.unwind)) {
+            return fail("names unknown unwind entry '" + *profile.unwind + "'");
         }
         if (profile.debug && !registry.find_debug(*profile.debug)) {
             return fail("names unknown debug entry '" + *profile.debug + "'");
@@ -5379,6 +5495,54 @@ bool configure_models(CompilerOptions& options, Diagnostics& diagnostics) {
             diagnostics)) {
         return false;
     }
+    const auto object = format_for_triple(options.target);
+    auto& setting = options.resolved_options.at("f.unwind-format");
+    if (setting.origin == OptionOrigin::Default) {
+        if (profile && profile->unwind) setting = {*profile->unwind, OptionOrigin::Profile, profile->source};
+        else setting.value = std::string(object == ObjectFormat::Coff ? "seh" : "cfi");
+    }
+    const auto unwind_name = resolved_text(options, "f.unwind-format");
+    const auto* unwind = registry.find_unwind(unwind_name);
+    if (!unwind) {
+        diagnostics.command_error("unknown unwind entry '" + std::string(unwind_name) + "' from " + setting.source);
+        return false;
+    }
+    if ((unwind->format == UnwindFormat::Cfi && object == ObjectFormat::Coff) ||
+        (unwind->format == UnwindFormat::Seh && object != ObjectFormat::Coff)) {
+        diagnostics.command_error("unwind entry '" + unwind->canonical_name + "' requires " +
+            (unwind->format == UnwindFormat::Cfi ? "ELF or Mach-O" : "COFF"));
+        return false;
+    }
+    if (selected_target) {
+        for (const auto& entry : registry.unwinds()) {
+            const auto check = [&](const std::string& name) {
+                const auto* reg = find_register(*selected_target, name);
+                if (!reg) diagnostics.file_error(entry.source, "unwind entry '" + entry.canonical_name +
+                    "' names unknown register '" + name + "' for " + options.target);
+                return reg;
+            };
+            const auto check_list = [&](const auto& list) {
+                std::set<std::string_view> seen;
+                for (const auto& name : list) {
+                    const auto* reg = check(name);
+                    if (!reg) return false;
+                    if (!seen.insert(reg->storage).second) {
+                        diagnostics.file_error(entry.source, "duplicate unwind register '" + name + "'");
+                        return false;
+                    }
+                }
+                return true;
+            };
+            if ((entry.cfa_registers && !check_list(*entry.cfa_registers)) ||
+                !check_list(entry.frame_registers) || !check_list(entry.registers)) return false;
+            for (const auto& field : entry.fields)
+                if (field.fact == UnwindFact::Save && !check(field.reg)) return false;
+        }
+    }
+    options.unwind_records.reset();
+    if (unwind->format == UnwindFormat::Records &&
+        (options.unwind_tables || options.asynchronous_unwind_tables))
+        options.unwind_records = std::make_shared<UnwindEntry>(*unwind);
     if (const auto debug = resolved_text(options, "g"); !debug.empty()) {
         const auto* entry = registry.find_debug(debug);
         if (!entry) {

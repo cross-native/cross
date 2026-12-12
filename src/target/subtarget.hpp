@@ -18,6 +18,7 @@ struct CompilerOptions;
 class Diagnostics;
 
 enum class ObjectFormat { Elf, Coff, MachO, Unsupported };
+[[nodiscard]] ObjectFormat format_for_triple(std::string_view triple);
 
 // Feature identities are dense and local to one target description, like
 // machine opcodes.  Names remain part of the command/model boundary, while

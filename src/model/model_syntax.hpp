@@ -110,6 +110,7 @@ struct AbiBlocks {
     std::vector<AbiNestedBlock> rules;
     std::vector<AbiNestedBlock> variadic_states;
     std::vector<AbiNestedBlock> variadic_shadows;
+    std::vector<AbiNestedBlock> fields;
 
     std::vector<AbiNestedBlock>* of_kind(std::string_view kind) {
         if (kind == "bank") return &banks;

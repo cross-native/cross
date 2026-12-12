@@ -303,6 +303,12 @@ void print_models() {
     for (const auto& origin : model_registry().origins()) {
         std::cout << origin << '\n';
     }
+    for (const auto& entry : model_registry().unwinds()) {
+        const auto format = entry.format == UnwindFormat::Cfi ? "cfi" :
+                            entry.format == UnwindFormat::Seh ? "seh" : "records";
+        std::cout << "unwind " << entry.canonical_name << "  format: " << format
+                  << "  source: " << entry.source << '\n';
+    }
     for (const auto& debug : model_registry().debugs()) {
         std::cout << "debug " << debug.canonical_name
                   << "  format: dwarf  version: " << debug.version
@@ -327,6 +333,7 @@ void print_profiles() {
         if (profile.optimization) {
             std::cout << "  optimization: " << *profile.optimization;
         }
+        if (profile.unwind) std::cout << "  unwind: " << *profile.unwind;
         if (profile.debug) std::cout << "  debug: " << *profile.debug;
         if (profile.constructors) {
             std::cout << "  constructors: " << *profile.constructors;

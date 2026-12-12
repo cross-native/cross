@@ -196,7 +196,8 @@ std::optional<std::string> merge_blocks(const ModelDeclaration& entry, const Bas
 
 const std::pair<std::string_view, BlockMember> block_kinds[] = {
     {"bank", &AbiBlocks::banks}, {"rule", &AbiBlocks::rules},
-    {"variadic_state", &AbiBlocks::variadic_states}, {"variadic_shadow", &AbiBlocks::variadic_shadows}
+    {"variadic_state", &AbiBlocks::variadic_states}, {"variadic_shadow", &AbiBlocks::variadic_shadows},
+    {"field", &AbiBlocks::fields}
 };
 
 std::optional<std::string> compose_body(ModelDeclaration& entry) {
@@ -237,7 +238,7 @@ std::optional<std::string> compose_body(ModelDeclaration& entry) {
                 return "target architecture differs from base '" + owner->canonical_name + "'";
             target = inherited;
         }
-    } else if (entry.domain == "abi") {
+    } else if (entry.domain == "abi" || entry.domain == "unwind") {
         for (const auto& [kind, member] : block_kinds) {
             if (auto problem = merge_blocks(entry, entry.bases, graph, kind, member, body.blocks.*member))
                 return problem;
@@ -253,7 +254,7 @@ bool resolve_declarations(std::span<const std::shared_ptr<ModelDeclaration>> dec
     using Entry = std::shared_ptr<ModelDeclaration>;
     std::map<std::pair<std::string, std::string>, std::vector<Entry>> names;
     for (const auto& entry : declarations) {
-        if (entry->domain != "abi" && entry->domain != "profile") continue;
+        if (entry->domain != "abi" && entry->domain != "profile" && entry->domain != "unwind") continue;
         names[{entry->domain, entry->canonical_name}].push_back(entry);
         if (entry->domain != "abi") continue;
         const auto aliases = entry->body.properties.find("aliases");
@@ -270,7 +271,8 @@ bool resolve_declarations(std::span<const std::shared_ptr<ModelDeclaration>> dec
     std::vector<const ModelDeclaration*> path;
     const auto resolve = [&](const auto& self, ModelDeclaration& entry) -> bool {
         if (entry.domain == "cpu" || entry.domain == "optimization") return true;
-        if (entry.domain != "abi" && entry.domain != "profile" && entry.inherits.empty()) return true;
+        if (entry.domain != "abi" && entry.domain != "profile" && entry.domain != "unwind" &&
+            entry.inherits.empty()) return true;
         if (done.contains(&entry)) return true;
         entry.bases.clear();
         entry.resolved.reset();

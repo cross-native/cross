@@ -46,6 +46,7 @@ enum class CodeModel { Small, Kernel, Medium, Large, Tiny };
 enum class FpContractMode { Off, On, Fast };
 // -fstack-reuse: which automatic objects may share frame storage.
 enum class StackReuse { None, NamedVariables, All };
+struct UnwindEntry;
 enum class UnwindModel { None, Platform };
 
 enum class OptionValueKind { Boolean, Unsigned, Enumeration, Text };
@@ -237,6 +238,8 @@ struct CompilerOptions {
     bool profile_sample_capture{};
     std::string profile_sample_module;
     UnwindModel unwind_model{UnwindModel::None};
+    // Present only when tables are enabled and use a record layout.
+    std::shared_ptr<const UnwindEntry> unwind_records;
     CodeModel code_model{CodeModel::Small};
     bool fast_math{};
     FpContractMode fp_contract{FpContractMode::Off};

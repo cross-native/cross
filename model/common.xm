@@ -226,6 +226,10 @@ optimization "Oz" {
     f.inline-limit = 4;
 }
 
+# Platform unwind emitters.
+unwind "cfi" { format = "cfi"; }
+unwind "seh" { format = "seh"; }
+
 # Debugging information that -g emits; profiles name one with `debug`.
 debug "dwarf" {
     format = "dwarf";

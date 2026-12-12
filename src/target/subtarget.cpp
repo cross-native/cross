@@ -13,7 +13,6 @@
 #include <utility>
 
 namespace cross {
-namespace {
 
 ObjectFormat format_for_triple(std::string_view triple) {
     if (triple.find("darwin") != std::string_view::npos ||
@@ -23,6 +22,8 @@ ObjectFormat format_for_triple(std::string_view triple) {
     if (triple.find('-') != std::string_view::npos) return ObjectFormat::Elf;
     return ObjectFormat::Unsupported;
 }
+
+namespace {
 
 const SubtargetFeature* find_feature(const SubtargetTable& table, std::string_view name) {
     for (const auto& feature : table.features) if (feature.name == name) return &feature;
