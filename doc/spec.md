@@ -2443,7 +2443,7 @@ table is required; `concat` and `parse` are the minimum constructors, and
 | `$::meta::children(one)` | `$::meta::tokens` containing a balanced group's contents without its delimiters. Nongroups are errors; children retain identities, spans, contexts, and structured splices. |
 | `$::meta::delimiter(one)` | A translation-time string: `"()"`, `"[]"`, `"{}"`, or `"[[]]"`. Nongroups are errors. |
 | `$::meta::span(one)` | An opaque `$::meta::span`, including a group's delimiters or a structured splice's retained node span. |
-| `$::meta::span(path, line, column)` | A `$::meta::span` at a position of any file, such as a row of data read with `$::embed`. `path` is a translation-time string or `$::meta::bytes`, reported as given; `line` counts from 1, and `column` counts from 1 or is 0 for none. |
+| `$::meta::span(path, line, column)` | A `$::meta::span` at a position of any file, such as a row of data read with `$::embed`. `path` is a translation-time string or `$::meta::bytes`, reported as given; `line` counts from 1 or is 0 for the whole file, and `column` counts from 1 or is 0 for none; a span without a line has no column. |
 | `$::meta::token(kind, text[, span])` | One lexical leaf, validated against `kind`. `text` is a translation-time string or immutable bytes value. Group delimiters and structured splices cannot be forged. |
 | `$::meta::group(delimiters, contents[, span])` | One balanced group around `$::meta::tokens` contents, using one of the four delimiter strings above. Contents retain their provenance and grouping. |
 | `$::meta::parse(text)` | Tokens lexed from a translation-time string or a complete immutable bytes value read as UTF-8 source. |

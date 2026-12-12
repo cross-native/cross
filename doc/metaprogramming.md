@@ -104,7 +104,7 @@ token or one balanced group.
 | `token(kind, text)`, `group(delimiters, tokens)` | Construct a token or a group. |
 | `parse(string)` | Tokens from source text. |
 | `span(one)` | The token's source position. |
-| `span(path, line, column)` | A position in any file. The path is a string or bytes, preserved as supplied. Lines and columns start at 1. Column 0 omits the column. |
+| `span(path, line, column)` | A position in any file. The path is a string or bytes, preserved as supplied. Lines and columns start at 1. Column 0 omits the column, and line 0 with column 0 names the whole file. |
 | `error(span, message)`, `warning(...)`, `note(...)` | Report a string or bytes message during expansion, in a [call checker](#call-checkers) or while evaluating a [file-scope item](language.md#scripts-and-generated-files). An error stops the current evaluation. |
 
 An evaluation item can use `parse(string)` and inspect the resulting tokens

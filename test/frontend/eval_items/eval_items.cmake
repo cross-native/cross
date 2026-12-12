@@ -153,6 +153,15 @@ $::eval($::meta::error($::meta::span($::meta::slice($::embed("text"), 1, 5), 67,
 run(bytes 1 "" bytes.x)
 expect_error(bytes "t\\.tsv:67:1: error: bad row\n")
 
+# Line 0 with column 0 names a whole file.
+file(WRITE "${OUTPUT}/script/whole.x" [=[
+$::eval($::meta::warning($::meta::span("res/stage.tsv", 0, 0), "count must be 1..256"));
+$::eval($::meta::error($::meta::span("res/shop.tsv", 0, 0), "missing final newline"));
+]=])
+run(whole_file 1 "" whole.x)
+expect_error(whole_file "(^|\n)res/stage\\.tsv: warning: count must be 1\\.\\.256")
+expect_error(whole_file "(^|\n)res/shop\\.tsv: error: missing final newline\n")
+
 foreach(position "0, 1" "-1, 1" "1, -1" "4294967296u64, 0" "1, 4294967296u64")
     file(WRITE "${OUTPUT}/script/range.x" "$::eval($::meta::span(\"row\", ${position}));\n")
     run(range 1 "" range.x)

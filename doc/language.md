@@ -832,7 +832,9 @@ $::eval(check_row(67, 3));
 ```
 
 `$::meta::span(path, line, column)` uses the path as supplied, without
-opening the file. Lines and columns start at 1. Use column 0 to omit it.
+opening the file. Lines and columns start at 1. Use column 0 to omit the
+column, and line 0 with column 0 for a problem with the whole file, which
+is reported as `path: error: message`.
 Both the path and the message can be strings or `$::meta::bytes`. To refer
 to the script itself, use `$::meta::span($::source::file, $::source::line, 0)`.
 An error stops the item, skips later items and leaves all declared outputs

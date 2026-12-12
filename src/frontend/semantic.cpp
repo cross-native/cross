@@ -16924,16 +16924,19 @@ private:
             fail(expression.arguments[0]->location, "$::meta::span requires a string or bytes path");
             co_return std::nullopt;
         }
+        // Line 0 names the whole file, which has no column.
         SourceLocation position;
         for (std::size_t index = 1; index <= 2; ++index) {
             const auto& argument = *expression.arguments[index];
             const auto value = co_await expression_async(argument);
             if (!value) co_return std::nullopt;
+            const bool whole_file = index == 2 && position.line == 0;
             if (!is_integer(value->type) || integer_negative(value->integer, integer_type(value->type)) ||
                 !fits_unsigned(value->integer, std::numeric_limits<unsigned>::digits) ||
-                (index == 1 && value->integer == UInt128{})) {
-                fail(argument.location, index == 1 ? "$::meta::span line must be a positive source line number"
-                                                  : "$::meta::span column must be a source column number or zero");
+                (whole_file && value->integer != UInt128{})) {
+                fail(argument.location, index == 1 ? "$::meta::span line must be a source line number or zero"
+                                        : whole_file ? "$::meta::span column must be zero without a line"
+                                                     : "$::meta::span column must be a source column number or zero");
                 co_return std::nullopt;
             }
             (index == 1 ? position.line : position.column) = static_cast<unsigned>(value->integer.low);

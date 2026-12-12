@@ -192,8 +192,12 @@ void Diagnostics::emit(DiagnosticLevel level, SourceLocation location,
         item = item.file->logical_location(item);
         const auto presumed = presumed_location(item);
         stream_ << (presumed.file->presumed_filename ? *presumed.file->presumed_filename : presumed.file->path.string())
-                << ':' << presumed.line << ':';
-        if (item.column) stream_ << item.column << ':';
+                << ':';
+        // Line 0 is the whole file (`file: error: ...`, as GNU tools print).
+        if (presumed.line) {
+            stream_ << presumed.line << ':';
+            if (item.column) stream_ << item.column << ':';
+        }
         stream_ << ' ' << item_label << ": " << item_message << '\n';
         const auto source_line = item.file->line(item.line);
         if (!source_line.empty()) {
