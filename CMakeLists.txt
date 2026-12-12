@@ -3867,6 +3867,55 @@ if(BUILD_TESTING)
                 SKIP_REGULAR_EXPRESSION "skipping MIPS n64")
         endforeach()
     endforeach()
+    set(offset_source "${CMAKE_SOURCE_DIR}/test/middle/offset_values.x")
+    set(offset_model "${CMAKE_SOURCE_DIR}/test/target/mips/offset_values.xm")
+    add_test(NAME cross_offset_values_codegen COMMAND "${CMAKE_COMMAND}"
+        -DCC=$<TARGET_FILE:cross_cc> -DSOURCE=${offset_source} -DMODEL=${offset_model}
+        -P "${CMAKE_SOURCE_DIR}/test/middle/offset_values.cmake")
+    set_tests_properties(cross_offset_values_codegen PROPERTIES
+        LABELS "check.compile;middle;arch.mips;arch.x86_64;arch.aarch64;backend.native;feature.raw;feature.pointer;feature.abi;isa.vr4300;isa.mips64;opt.O2")
+    add_test(NAME cross_runtime_offset_values_host COMMAND "${CMAKE_COMMAND}"
+        -DCC=$<TARGET_FILE:cross_cc> -DHOST_CXX=${CMAKE_CXX_COMPILER}
+        -DSOURCE=${offset_source} -DRUNNER=${CMAKE_SOURCE_DIR}/test/support/native_entry.cpp
+        -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/runtime-offset-host
+        -DENTRY=test_entry -DEXPECTED=0 "-DCC_FLAGS=-O2;-fno-eval-calls"
+        -P "${CMAKE_SOURCE_DIR}/test/support/run_native.cmake")
+    set_tests_properties(cross_runtime_offset_values_host PROPERTIES
+        LABELS "check.runtime;middle;arch.x86_64;backend.native;feature.pointer;opt.O2")
+    add_test(NAME cross_runtime_offset_values_aarch64 COMMAND "${CMAKE_COMMAND}"
+        -DCC=$<TARGET_FILE:cross_cc> -DAS=$<TARGET_FILE:cross_as> -DLD=$<TARGET_FILE:cross_ld>
+        -DSOURCE=${offset_source} -DOPT_LEVEL=-O2 -DFLAGS=-fno-eval-calls
+        -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/runtime-offset-aarch64
+        -P "${CMAKE_SOURCE_DIR}/test/target/aarch64/codegen/runtime.cmake")
+    set_tests_properties(cross_runtime_offset_values_aarch64 PROPERTIES
+        LABELS "check.runtime;middle;arch.aarch64;backend.native;feature.pointer;opt.O2")
+    foreach(mode o32 packed)
+        set(flags -DMIPS_REGISTERS -fno-eval-calls)
+        if(mode STREQUAL "packed")
+            list(APPEND flags --model=${offset_model} -mabi=packed_preserved)
+        endif()
+        add_test(NAME cross_runtime_offset_values_${mode} COMMAND "${CMAKE_COMMAND}"
+            -DCC=$<TARGET_FILE:cross_cc> -DSOURCE=${offset_source}
+            -DSTARTUP=${CMAKE_SOURCE_DIR}/test/support/mips_entry_start.s
+            -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/runtime-offset-${mode}
+            -DMIPS_CPUS=vr4300 -DEXPECTED=P "-DCC_FLAGS=${flags}"
+            -P "${CMAKE_SOURCE_DIR}/test/language/semantics/mips.cmake")
+        set_tests_properties(cross_runtime_offset_values_${mode} PROPERTIES
+            LABELS "check.runtime;middle;arch.mips;backend.native;feature.pointer;feature.abi;feature.raw;isa.vr4300;endian.big;endian.little;opt.O2"
+            SKIP_REGULAR_EXPRESSION "skipping MIPS")
+    endforeach()
+    foreach(endian big little)
+        add_test(NAME cross_runtime_offset_values_n64_${endian} COMMAND "${CMAKE_COMMAND}"
+            -DCC=$<TARGET_FILE:cross_cc> -DSOURCE=${offset_source}
+            -DSTARTUP=${CMAKE_SOURCE_DIR}/test/support/mips_n64_entry_start.s
+            -DLINKER=${CMAKE_SOURCE_DIR}/test/target/mips/bare-n64.ld
+            -DN64_ENDIAN=${endian} "-DEXTRA_FLAGS=-DMIPS_REGISTERS -fno-eval-calls"
+            -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/runtime-offset-n64-${endian}
+            -P "${CMAKE_SOURCE_DIR}/test/target/mips/n64_runtime.cmake")
+        set_tests_properties(cross_runtime_offset_values_n64_${endian} PROPERTIES
+            LABELS "check.runtime;middle;arch.mips;backend.native;feature.pointer;feature.abi;feature.raw;isa.mips64;profile.n64;endian.${endian};opt.O2"
+            SKIP_REGULAR_EXPRESSION "skipping MIPS n64")
+    endforeach()
     # Pointer differences divide exactly by element sizes of every shape.
     foreach(level O0 O2)
         add_test(NAME cross_runtime_pointer_difference_${level}
