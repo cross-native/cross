@@ -12420,6 +12420,16 @@ if(BUILD_TESTING)
                 -P "${CMAKE_SOURCE_DIR}/test/middle/widened_truth_codegen.cmake")
     set_tests_properties(cross_widened_truth_codegen PROPERTIES
         LABELS "check.compile;arch.x86_64;arch.mips;arch.aarch64;middle;backend.native;feature.optimization;isa.vr4300;opt.O2;opt.Os")
+    add_test(NAME cross_narrow_masks_codegen
+        COMMAND "${CMAKE_COMMAND}"
+                -DCC=$<TARGET_FILE:cross_cc>
+                -DSOURCE=${CMAKE_SOURCE_DIR}/test/middle/narrow_masks.x
+                -DMODEL=${CMAKE_SOURCE_DIR}/test/middle/narrow_masks.xm
+                -DLLVM_TEXT=${CROSS_ENABLE_LLVM_TEXT}
+                -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/narrow-masks-codegen
+                -P "${CMAKE_SOURCE_DIR}/test/middle/narrow_masks_codegen.cmake")
+    set_tests_properties(cross_narrow_masks_codegen PROPERTIES
+        LABELS "check.compile;arch.x86_64;arch.mips;arch.aarch64;middle;backend.native;feature.optimization;isa.vr4300;isa.mips32r2;isa.mips64;opt.O1;opt.O2")
     add_test(NAME cross_masked_thresholds_codegen
         COMMAND "${CMAKE_COMMAND}"
                 -DCC=$<TARGET_FILE:cross_cc>
@@ -12495,7 +12505,7 @@ if(BUILD_TESTING)
     # Check scalar comparisons and short-circuit tests at every level on
     # the host, AArch64, and MIPS (VR4300 both byte orders, R3000,
     # MIPS32r2, n64).
-    foreach(fixture quotient_comparisons widened_truth masked_thresholds short_circuit_counter loop_kernel_edges static_branch_odds)
+    foreach(fixture quotient_comparisons widened_truth masked_thresholds narrow_masks short_circuit_counter loop_kernel_edges static_branch_odds)
         set(source ${CMAKE_SOURCE_DIR}/test/middle/${fixture}.x)
         set(levels O0 O2 O3 Os Oz)
         if(fixture MATCHES "^(loop_kernel_edges|static_branch_odds)$")
@@ -12520,7 +12530,11 @@ if(BUILD_TESTING)
             set_tests_properties(cross_${fixture}_aarch64_${level} PROPERTIES
                 LABELS "${labels};arch.aarch64;endian.little"
                 SKIP_REGULAR_EXPRESSION "skipping:")
-            foreach(config vr4300,b vr4300,l r3000,b mips32r2,l n64,b)
+            set(configs vr4300,b vr4300,l r3000,b mips32r2,l n64,b)
+            if(fixture STREQUAL narrow_masks)
+                list(APPEND configs n64,l promoted32,b promoted32,l)
+            endif()
+            foreach(config IN LISTS configs)
                 string(REPLACE "," ";" parts ${config})
                 list(GET parts 0 cpu)
                 list(GET parts 1 endian)
@@ -12543,16 +12557,24 @@ if(BUILD_TESTING)
                         LABELS "${mips_labels};profile.n64;isa.mips64"
                         SKIP_REGULAR_EXPRESSION "skipping MIPS")
                 else()
+                    set(arch_cpu ${cpu})
+                    set(profile o32)
+                    set(flags -${level} -fno-eval-calls)
+                    if(cpu STREQUAL promoted32)
+                        set(arch_cpu vr4300)
+                        set(profile promoted32)
+                        list(APPEND flags --model=${CMAKE_SOURCE_DIR}/test/middle/narrow_masks.xm -mabi=promoted32)
+                    endif()
                     add_test(NAME ${name} COMMAND "${CMAKE_COMMAND}"
                         -DCC=$<TARGET_FILE:cross_cc> -DSOURCE=${source}
                         -DSTARTUP=${CMAKE_SOURCE_DIR}/test/support/mips_entry_start.s
-                        -DOUTPUT=${prefix}-${cpu}-${endian} -DMIPS_CPUS=${cpu}
+                        -DOUTPUT=${prefix}-${cpu}-${endian} -DMIPS_CPUS=${arch_cpu}
                         -DMIPS_ENDIANS=${endian} -DMIPS_SINGLE_CASE=ON
                         -DQEMU_CPU=MIPS64R2-generic -DRUNTIME_TIMEOUT=90 -DEXPECTED=P
-                        "-DCC_FLAGS=-${level};-fno-eval-calls"
+                        "-DCC_FLAGS=${flags}"
                         -P ${CMAKE_SOURCE_DIR}/test/language/semantics/mips.cmake)
                     set_tests_properties(${name} PROPERTIES
-                        LABELS "${mips_labels};profile.o32;isa.${cpu}"
+                        LABELS "${mips_labels};profile.${profile};isa.${arch_cpu}"
                         SKIP_REGULAR_EXPRESSION "skipping MIPS")
                 endif()
             endforeach()

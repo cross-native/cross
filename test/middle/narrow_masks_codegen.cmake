@@ -1,0 +1,61 @@
+# Copyright (C) 2026 Cross contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
+
+cmake_minimum_required(VERSION 3.20)
+file(MAKE_DIRECTORY "${OUTPUT}")
+
+function(compile label)
+    execute_process(COMMAND "${CC}" -S ${ARGN} "${SOURCE}" -o "${OUTPUT}/${label}.s"
+        RESULT_VARIABLE status OUTPUT_VARIABLE stdout ERROR_VARIABLE stderr)
+    if(NOT status EQUAL 0)
+        message(FATAL_ERROR "${label} failed to compile\n${stdout}\n${stderr}")
+    endif()
+    file(READ "${OUTPUT}/${label}.s" assembly)
+    set(${label} "${assembly}" PARENT_SCOPE)
+endfunction()
+
+function(check label name required forbidden)
+    string(REGEX MATCH "\n${name}:.*\n\\.size ${name}," body "${${label}}")
+    if(NOT body OR NOT body MATCHES "${required}" OR body MATCHES "${forbidden}")
+        message(FATAL_ERROR "${label} ${name} needs '${required}' and forbids '${forbidden}'\n${body}")
+    endif()
+endfunction()
+
+foreach(level O1 O2)
+    if(LLVM_TEXT)
+        compile(mir -${level} -emit-llvm -mprofile=vr4300-o32)
+        if(mir MATCHES "(trunc|sext|zext) i[0-9]+ -?[0-9]" OR
+           NOT mir MATCHES "and i8 [^\n]*128" OR NOT mir MATCHES "and i16 [^\n]*49152")
+            message(FATAL_ERROR "${level} failed to fold a literal at the new width\n${mir}")
+        endif()
+    endif()
+    compile(arm -${level} -target aarch64-none-elf)
+    compile(x86 -${level} -target x86_64-unknown-linux-gnu)
+    foreach(name byte_high byte_low half_high half_low)
+        check(arm ${name} "and w[0-9]+, w[0-9]+, #" "movz ")
+        check(x86 ${name} "and[bwl]\t[$]" "mov[lwb]\t[$]")
+    endforeach()
+endforeach()
+
+compile(vr -O2 -mprofile=vr4300-o32)
+compile(custom -O2 -mprofile=vr4300-o32 --model=${MODEL} -mabi=promoted32)
+compile(r2 -O2 -target mipsel-unknown-elf -march=mips32r2 -mabi=o32)
+compile(n64 -O2 -target mips64-unknown-elf -march=mips64 -mabi=n64)
+foreach(label vr custom r2 n64)
+    foreach(name byte_high byte_low half_high half_low signed_low signed_half_low)
+        check(${label} ${name} "\tandi\t" "\t(li|and|sll|sra|seb|seh)\t|,(255|65535)\n")
+    endforeach()
+    foreach(name both either different set_byte flip_half set_half signed_both
+                 signed_either signed_different signed_flip)
+        check(${label} ${name} "\t(and|ori?|xori?)\t" "\t(andi|sll|sra|seb|seh)\t")
+    endforeach()
+    check(${label} signed_half_high "\t(sra|seh)\t" "\tli\t")
+    check(${label} signed_high "\t(sra|seb)\t" "\tli\t")
+endforeach()
+
+compile(disabled -O2 -mprofile=vr4300-o32 -fno-machine-combine)
+check(disabled set_half "\tandi\t" "\tseh\t")
+check(vr choose_byte "\tlbu\t" "\tandi\t")
+check(vr choose_half "\tlh\t" "\t(sll|sra)\t")
+check(vr converted "\tandi\t" "\tandi\t.*\tandi\t")
+check(vr converted_signed "\tsra\t" "\tsra\t.*\tsra\t")
