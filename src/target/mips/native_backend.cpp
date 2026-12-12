@@ -11679,6 +11679,10 @@ private:
     }
 
     bool allocate_selected_registers(machine::Function& function) {
+        if (hard_units_.any()) {
+            forward_bound_reads(function);
+            (void)native::eliminate_dead_definitions(function, {}, true);
+        }
         native::place_implicit_defs(function, phi_instruction);
         if (!scratch_colors_eligible(function)) return allocate_registers(function);
         scratch_colors_ = true;
@@ -11779,6 +11783,55 @@ private:
         return saves;
     }
 
+    // Binding reserves storage, but only a write makes the callee
+    // responsible for restoring the incoming value. Include paired FPRs.
+    PhysicalSet physical_writes(const machine::Function& function) const {
+        PhysicalSet written;
+        const auto note = [&](machine::Register r) {
+            if (r.kind == machine::RegisterKind::Physical)
+                written |= register_units(subtarget_, function, r);
+        };
+        for (const auto& block : function.blocks) for (const auto& op : block.instructions) {
+            for (auto reg : op.defs) note(reg);
+            for (auto reg : op.clobbers) note(reg);
+        }
+        return written;
+    }
+
+    // After scheduling, a read of an untouched bound register can use
+    // the register itself. Keep snapshots across calls and at constrained
+    // uses, which may need their own staging register.
+    void forward_bound_reads(machine::Function& function) const {
+        if (hard_units_.none() || !options_.register_allocation) return;
+        const auto written = physical_writes(function);
+        for (auto& block : function.blocks) {
+            std::unordered_map<std::uint32_t, machine::Register> reads;
+            for (auto& op : block.instructions) {
+                if (op.kind == machine::InstructionKind::Call) reads.clear();
+                if (op.kind == machine::InstructionKind::Copy && !op.has_side_effects &&
+                    op.defs.size() == 1 && op.uses.size() == 1 &&
+                    op.defs.front().kind == machine::RegisterKind::Virtual) {
+                    const auto src = op.uses.front();
+                    if (src.kind == machine::RegisterKind::Physical && src.id < hard_units_.size() &&
+                        hard_units_.test(src.id) && (register_units(subtarget_, function, src) & written).none())
+                        reads.emplace(op.defs.front().id, src);
+                }
+                if (reads.empty() || op.kind != machine::InstructionKind::Target ||
+                    !op.constraints.empty() || !op.ties.empty() || op.opcode == Opcode::Machine ||
+                    phi_instruction(op)) continue;
+                for (auto& use : op.uses) {
+                    if (use.kind != machine::RegisterKind::Virtual) continue;
+                    const auto found = reads.find(use.id);
+                    if (found == reads.end() || found->second.mode != use.mode) continue;
+                    for (auto& operand : op.operands)
+                        if (auto* reg = std::get_if<machine::RegisterOperand>(&operand); reg && reg->value == use)
+                            reg->value = found->second;
+                    use = found->second;
+                }
+            }
+        }
+    }
+
     bool preserve_call_registers(machine::Function& function) {
         bool changed = false;
         call_required_saves(function, register_file(function)).each([&](std::size_t unit) {
@@ -11787,8 +11840,10 @@ private:
         if (hard_units_.any() && !function.frame.elide_incoming_saves) {
             const auto& entity = hir_.function(function.source);
             const auto* abi = managed_abi_model(hir_, entity, subtarget_, options_);
+            const auto written = physical_writes(function);
             for (unsigned id = 0; id < 64; ++id) {
-                if (!hard_units_.test(id) || (id < fpr_physical_base && !hard_widths_.contains(id))) continue;
+                if (!hard_units_.test(id) || !written.test(id) ||
+                    (id < fpr_physical_base && !hard_widths_.contains(id))) continue;
                 const auto name = id < fpr_physical_base ? gpr_name({id}) : fpr_name({id});
                 if (!abi_clobbers(*abi, name, pic_ != PicModel::None) &&
                     std::ranges::find(entity.clobbers, name) == entity.clobbers.end())
