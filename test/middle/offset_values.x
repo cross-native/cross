@@ -123,6 +123,12 @@ global u32 source[2] = { 0x12345678u32, 0xabcdef98u32 };
     goto link;
 }
 
+// Compile only. A sign-extended LUI and a negative displacement
+// would produce an invalid 64-bit effective address here.
+global u32 below_boundary() {
+    return *(volatile u32 *)(uptr)0x7ffffff0u32;
+}
+
 // Scratch RAM above the test image and below the test stack.
 [[noinline]] global u32 scratch_word(in u32 x) {
     *(volatile u32 *)(iptr)(i32)0x80608010u32 = x;

@@ -13629,13 +13629,17 @@ private:
                     std::ranges::count(instruction.uses, address) == 1) {
                     const auto sum = constants[address.id]->value + bytes;
                     const auto low = static_cast<std::int16_t>(sum);
-                    auto high = sum - static_cast<std::uint64_t>(low);
-                    if (address.mode.bits == 32) high = static_cast<std::uint32_t>(high);
-                    // LUI sign-extends on 64-bit MIPS. A split access
-                    // must also reach its last displacement.
+                    // LUI sign-extends even for 32-bit pointers on MIPS III.
+                    // Adding -16 to that base must not turn 0x7ffffff0
+                    // into 0xffffffff7ffffff0 in the address adder.
+                    const auto pointer = address.mode.bits == 32
+                        ? static_cast<std::uint64_t>(static_cast<std::int32_t>(sum)) : sum;
+                    const auto high = pointer - static_cast<std::uint64_t>(low);
                     if (high && std::in_range<std::int16_t>(low + tail) &&
-                        (address.mode.bits == 32 || std::in_range<std::int32_t>(static_cast<std::int64_t>(high))))
-                        accesses[address.id].push_back({&instruction, high, low});
+                        std::in_range<std::int32_t>(static_cast<std::int64_t>(high))) {
+                        const auto bits = address.mode.bits == 32 ? static_cast<std::uint32_t>(high) : high;
+                        accesses[address.id].push_back({&instruction, bits, low});
+                    }
                 }
                 if (replacement == address) return;
                 instruction.uses.front() = replacement;
