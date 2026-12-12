@@ -19,6 +19,7 @@
 [[noinline]] global u8 set_byte(u8 *p) { return *p | 0x80; }
 [[noinline]] global u16 flip_half(u16 *p) { return *p ^ 0xc000; }
 [[noinline]] global u16 set_half(u16 *p) { return *p | 0x8000; }
+[[noinline]] global u8 clear_flag(u8 *p) { return (*p | 1) & ~32; }
 [[noinline]] global u8 both(u8 *p, u8 *q) { return *p & *q; }
 [[noinline]] global u16 either(u16 *p, u16 *q) { return *p | *q; }
 [[noinline]] global u16 different(u16 *p, u16 *q) { return *p ^ *q; }
@@ -71,6 +72,14 @@
 [[noinline]] global u8 converted(f32 x) { return (u8)x; }
 [[noinline]] global i16 converted_signed(f32 x) { return (i16)x; }
 
+// Both a widened truth and the extension proof apply to this join.
+[[noinline]] global i32 truth_join(i32 x, volatile u8 *p) {
+    u8 t;
+    if (x) { *p = 17; t = 1; }
+    else { *p = 5; t = 0; }
+    return t + 6;
+}
+
 global i32 test_entry() {
     u8 a = 0xd3, b = 0x47;
     i8 c = -13, d = 22;
@@ -95,6 +104,9 @@ global i32 test_entry() {
     if (choose_byte(&a, &b, 1) != 216 || choose_byte(&a, &b, 0) != 76 ||
         choose_half(&g, &h, 1) != -252 || choose_half(&g, &h, 0) != -16378) return 14;
     if (converted(247.5f32) != 247 || converted_signed(-16385.5f32) != -16385) return 15;
+    a = 0xf2;
+    if (clear_flag(&a) != 0xd3) return 16;
+    if (truth_join(1, &a) != 7 || a != 17 || truth_join(0, &a) != 6 || a != 5) return 17;
     return 0;
 }
 

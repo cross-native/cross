@@ -16267,6 +16267,38 @@ private:
                                         unsigned, const machine::Instruction&,
                                         std::vector<machine::Instruction>&)>
             narrow;
+        // This pass runs after immediate selection. A register constant
+        // that needed all its bits there may now fit a logical immediate.
+        const auto narrow_operands = [&](const machine::Instruction& operation,
+                                         unsigned offset, unsigned width,
+                                         const machine::Instruction& like,
+                                         std::vector<machine::Instruction>& added,
+                                         machine::Instruction& result) {
+            auto left = operation.uses.front();
+            auto literal = right_constant(operation);
+            if (literal) {
+                *literal = (*literal >> offset) & low_mask(width);
+            } else {
+                for (const auto side : {1U, 0U}) {
+                    const auto bits = resolve(operation.uses[side], offset, width, 0);
+                    if (bits.constant && *bits.constant <= 0xffffU) {
+                        literal = bits.constant;
+                        left = operation.uses[1U - side];
+                        break;
+                    }
+                }
+            }
+            const auto first = narrow(left, offset, width, like, added);
+            result.uses = {first};
+            result.operands = {register_operand(first)};
+            if (literal) {
+                result.operands.push_back(immediate_operand(*literal, 0, first.mode));
+            } else {
+                const auto second = narrow(operation.uses[1], offset, width, like, added);
+                result.uses.push_back(second);
+                result.operands.push_back(register_operand(second));
+            }
+        };
         narrow = [&](machine::Register value, unsigned offset, unsigned width,
                      const machine::Instruction& like,
                      std::vector<machine::Instruction>& added)
@@ -16279,25 +16311,11 @@ private:
             }
             const auto& operation = *definition_of(value);
             const machine::IntegerMode mode{static_cast<std::uint16_t>(width)};
-            std::vector<machine::Register> inputs{
-                narrow(operation.uses[0], offset, width, like, added)};
-            std::vector<machine::Operand> operands{
-                register_operand(inputs.front())};
-            if (const auto right = right_constant(operation)) {
-                operands.push_back(immediate_operand(
-                    (*right >> offset) & low_mask(width), 0, mode));
-            } else {
-                inputs.push_back(
-                    narrow(operation.uses[1], offset, width, like, added));
-                operands.push_back(register_operand(inputs.back()));
-            }
+            auto computed = target_instruction(operation.opcode, like.location);
+            narrow_operands(operation, offset, width, like, added, computed);
             const auto result = create_integer_temporary(
                 function, mode, like.location, "narrow");
-            auto computed = target_instruction(operation.opcode,
-                                               like.location);
             computed.inline_site = like.inline_site;
-            computed.operands = std::move(operands);
-            computed.uses = std::move(inputs);
             computed.defs = {result};
             added.push_back(std::move(computed));
             return result;
@@ -16392,27 +16410,9 @@ private:
                         if ((!shift || own_shift) &&
                             narrowable(read, offset, width, 0)) {
                             const auto& operation = *definition_of(read);
-                            const machine::IntegerMode mode{
-                                static_cast<std::uint16_t>(width)};
-                            std::vector<machine::Register> inputs{
-                                narrow(operation.uses[0], offset, width,
-                                       instruction, rewrite.before)};
-                            std::vector<machine::Operand> operands{
-                                register_operand(inputs.front())};
-                            if (const auto right = right_constant(operation)) {
-                                operands.push_back(immediate_operand(
-                                    (*right >> offset) & low_mask(width), 0,
-                                    mode));
-                            } else {
-                                inputs.push_back(
-                                    narrow(operation.uses[1], offset, width,
-                                           instruction, rewrite.before));
-                                operands.push_back(
-                                    register_operand(inputs.back()));
-                            }
                             replacement.opcode = operation.opcode;
-                            replacement.operands = std::move(operands);
-                            replacement.uses = std::move(inputs);
+                            narrow_operands(operation, offset, width, instruction,
+                                            rewrite.before, replacement);
                             current_uses[&instruction] = replacement.uses;
                             release(truncated);
                             rewrites[block].emplace(index, std::move(rewrite));
@@ -17619,7 +17619,11 @@ private:
                         (stored_only[target.id] && stored_bits[target.id] != 0 &&
                          stored_bits[target.id] <= width);
                 }
-                if (redundant) folded.emplace_back(&instruction, replacement);
+                // A widened truth tree already defines the word result.
+                // Leave its extension intact for the removal below.
+                if (redundant && !absorbed[target.id]) {
+                    folded.emplace_back(&instruction, replacement);
+                }
             }
         }
         // A boundary reader takes the source of an extension that its ABI
