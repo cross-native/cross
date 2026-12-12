@@ -701,10 +701,11 @@ Debuggers read the compile unit as C++, so qualified names work as in
 `break app::run`; generic instances and the specialized copies of a function
 carry the function's own name beside their link names. Rows of one line
 written for different blocks carry different discriminators, which
-[sample profiles](#sample-profiles) read. Code whose source position belongs
-to a different inline scope has line zero in the common enclosing scope.
-`-g` never changes the generated
-code. Paths in the debugging information are the inputs as written,
+[sample profiles](#sample-profiles) read. An instruction with a source
+position in an inlined call belongs to that call and all its enclosing
+calls. When the inline scope changes without a source position, line zero
+ends the previous attribution. `-g` never changes the generated code.
+Paths in the debugging information are the inputs as written,
 after `-ffile-prefix-map`, and the compilation directory is `.`, so the
 output does not depend on the working directory. `-g` is an error with
 `-emit-llvm` and `-emit-gimple`. [targets.md](targets.md) states what each

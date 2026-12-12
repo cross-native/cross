@@ -6,3 +6,7 @@
 global u32 convert(u32 value) {
     return quantize(value) + 1u32;
 }
+
+global u32 *emit(u32 *p, u32 flag, u32 x) {
+    return append(p, flag, x);
+}

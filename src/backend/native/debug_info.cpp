@@ -1104,23 +1104,12 @@ void DebugInfo::row(std::ostream& output, SourceLocation location,
     }
     instruction_since_label_ = true;
     std::vector<std::size_t> scopes;
-    // A moved or merged operation can keep a position from a different
-    // inline instance. Keep only their common callers and end the old row.
-    const bool merged = location.valid() && location.inline_origin != (site ? site->value + 1 : 0);
-    if (merged) {
-        auto origin = location.inline_origin;
-        if (site && (!body_ || site->value >= body_->inline_sites.size() ||
-                     origin > body_->inline_sites.size())) site.reset();
-        while (site && origin && origin != site->value + 1) {
-            // Parents precede children in the inline site table.
-            if (site->value + 1 > origin) site = body_->inline_sites[site->value].parent;
-            else {
-                const auto parent = body_->inline_sites[origin - 1].parent;
-                origin = parent ? parent->value + 1 : 0;
-            }
-        }
-        if (!origin) site.reset();
-        location = {};
+    // The position carries its own inline chain, even when a synthesized
+    // instruction (such as a folded join address) has no site of its own.
+    // Use the instruction site only for code without a source position.
+    if (location.valid()) {
+        site.reset();
+        if (location.inline_origin) site = mir::InlineSiteId{location.inline_origin - 1};
     }
     const auto instance = site && site->value < scopes_.sites.size() ? scopes_.sites[site->value] : 0;
     for (auto node = scopes_.at(instance, location); node; node = scopes_.nodes[node].parent)
@@ -1140,7 +1129,7 @@ void DebugInfo::row(std::ostream& output, SourceLocation location,
     ++instruction_;
     if (!lines()) return;
     auto current = position(location);
-    if (!current && (merged || last_site_ != site))
+    if (!current && last_site_ != site)
         current = Position{last_row_ ? last_row_->file : 0, 0, 0, 0};
     last_site_ = site;
     if (!current || current == last_row_) return;
