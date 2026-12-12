@@ -21,6 +21,47 @@
 
 namespace cross::native {
 
+void erase_implicit_defs(machine::Function& function) {
+    for (auto& block : function.blocks)
+        std::erase_if(block.instructions, [](const machine::Instruction& op) {
+            return op.kind == machine::InstructionKind::ImplicitDef;
+        });
+}
+
+bool place_implicit_defs(machine::Function& function, const MachineInstructionPredicate& is_phi) {
+    using namespace machine;
+    std::unordered_set<std::uint32_t> undefined;
+    for (const auto& block : function.blocks) for (const auto& op : block.instructions)
+        if (op.kind == InstructionKind::ImplicitDef) undefined.insert(op.defs.front().id);
+    if (undefined.empty()) return false;
+    const auto implicit = [&](Register r) {
+        return r.kind == RegisterKind::Virtual && undefined.contains(r.id);
+    };
+    for (auto& block : function.blocks) {
+        std::vector<Instruction> code;
+        for (auto& op : block.instructions) {
+            if (op.kind == InstructionKind::ImplicitDef) continue;
+            if (is_phi(op)) {
+                for (std::size_t i = op.uses.size(); i-- > 0;) {
+                    if (!implicit(op.uses[i])) continue;
+                    const auto index = static_cast<std::ptrdiff_t>(i);
+                    op.uses.erase(op.uses.begin() + index);
+                    const auto at = op.operands.begin() + 2 * index;
+                    op.operands.erase(at, at + 2);
+                }
+            } else {
+                for (auto it = op.uses.begin(); it != op.uses.end(); ++it) {
+                    if (implicit(*it) && std::find(op.uses.begin(), it, *it) == it)
+                        code.push_back(implicit_def(*it, op.location));
+                }
+            }
+            code.push_back(std::move(op));
+        }
+        block.instructions = std::move(code);
+    }
+    return true;
+}
+
 bool forward_spill_loads(machine::Function& function,
                         const SpillForwardingPolicy& policy) {
     bool has_store = false;

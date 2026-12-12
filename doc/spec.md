@@ -362,8 +362,12 @@ union bits {
 Objects have size, alignment, storage duration, lifetime, and a sequence of
 `u8` object-representation bytes. Distinct live non-bit-field objects occupy
 disjoint bytes unless they are union members. Padding bytes have unspecified
-values. Reading an indeterminate non-byte value is undefined; copying its
-representation through `u8` is permitted.
+values. Reading an indeterminate non-byte value is undefined. Copying its
+representation through `u8` is permitted. A machine instruction that writes
+its destination only in part or on a condition starts with the destination
+object's value. This is not a read of an indeterminate value. Bytes the
+instruction leaves unchanged retain their previous state, including any
+indeterminate bytes.
 
 ### Definitions and initialization
 

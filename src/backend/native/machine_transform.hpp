@@ -372,4 +372,9 @@ using DivisionClassifier =
     machine::TargetOpcodeId signed_combined,
     machine::TargetOpcodeId unsigned_combined);
 
+// Undefined PHI inputs need no edge transfer. Other inputs may take
+// any register at the use, without carrying storage across a call.
+bool place_implicit_defs(machine::Function& function, const MachineInstructionPredicate& is_phi);
+void erase_implicit_defs(machine::Function& function);
+
 } // namespace cross::native

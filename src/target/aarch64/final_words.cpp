@@ -725,6 +725,7 @@ private:
             instruction.operands = {imm(1000)};
             return;
         case InstructionKind::Unreachable: return;
+        case InstructionKind::ImplicitDef:
         case InstructionKind::Scratch:
             diagnostics_.error(instruction.location, "unmaterialized allocation scratch");
             return;

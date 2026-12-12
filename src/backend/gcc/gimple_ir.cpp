@@ -1097,6 +1097,7 @@ private:
             return;
         }
         if (value.kind == ValueKind::VoidValue ||
+            value.kind == ValueKind::Undefined ||
             value.kind == ValueKind::ConstantInteger ||
             value.kind == ValueKind::LabelAddress ||
             value.kind == ValueKind::Phi) {

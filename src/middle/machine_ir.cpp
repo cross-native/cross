@@ -221,10 +221,11 @@ bool verify_instruction(const Instruction& instruction, const Function& function
         }
     };
     switch (instruction.kind) {
+    case InstructionKind::ImplicitDef:
     case InstructionKind::Scratch:
         if (instruction.defs.size() != 1 || !instruction.uses.empty() || !instruction.operands.empty() ||
             instruction.may_load || instruction.may_store || instruction.has_side_effects) {
-            ok = fail(diagnostics, instruction.location, "invalid allocated scratch declaration");
+            ok = fail(diagnostics, instruction.location, "invalid implicit or scratch definition");
         }
         break;
     case InstructionKind::Copy:

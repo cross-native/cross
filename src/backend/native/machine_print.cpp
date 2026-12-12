@@ -32,6 +32,7 @@ std::string_view kind_name(machine::InstructionKind kind) {
     case Kind::Return: return "return";
     case Kind::Unreachable: return "unreachable";
     case Kind::Trap: return "trap";
+    case Kind::ImplicitDef: return "implicit-def";
     case Kind::Scratch: return "scratch";
     }
     return "?";

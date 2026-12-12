@@ -10239,6 +10239,7 @@ bool verify_function(const ManagedFunction& function, const hir::Module& hir_mod
                 }
             }
             if ((value.kind == ValueKind::VoidValue ||
+                 value.kind == ValueKind::Undefined ||
                  value.kind == ValueKind::Parameter ||
                  value.kind == ValueKind::ConstantInteger ||
                  value.kind == ValueKind::ConstantFloating ||
@@ -11225,6 +11226,7 @@ std::size_t estimated_instructions(const ManagedFunction& function, const hir::M
         const auto& value = values[id.value];
         switch (value.kind) {
         case ValueKind::Parameter:
+        case ValueKind::Undefined:
         case ValueKind::Phi:
         case ValueKind::VoidValue:
         case ValueKind::VariadicState:
@@ -13339,6 +13341,14 @@ public:
             if (phis.empty()) continue;
             block.values.insert(block.values.begin(), phis.rbegin(), phis.rend());
         }
+        if (!undefined_.empty()) {
+            auto& values = function_.blocks[function_.entry.value].values;
+            const auto start = std::ranges::find_if(values, [&](ValueId id) {
+                const auto kind = function_.values[id.value].kind;
+                return kind != ValueKind::Phi && kind != ValueKind::Parameter;
+            });
+            values.insert(start, undefined_.begin(), undefined_.end());
+        }
         bind_variables();
         replacements_.apply(function_);
         remove_effectful_values(function_, removed_);
@@ -13389,141 +13399,36 @@ private:
         }
     }
 
-    // Definite assignment is a forward intersection problem. Reachable
-    // non-entry blocks start at the lattice top so initialized loop-carried
-    // cells converge to true instead of being rejected on the first round.
-    void definitely_assigned(const std::vector<BlockId>& region,
-                             const std::vector<const Group*>& by_block,
-                             std::vector<bool>& assigned_in,
-                             std::vector<bool>& assigned_out) const {
-        const auto count = region.size();
-        assigned_in.assign(count, true);
-        assigned_out.assign(count, true);
-        for (std::size_t index = 0; index < count; ++index) {
-            if (!reachable_[region[index].value]) {
-                assigned_in[index] = false;
-                assigned_out[index] = false;
-            }
-        }
-
-        const auto transfer = [&](std::size_t block, bool assigned) {
-            if (!by_block[block]) return assigned;
-            for (const auto id : by_block[block]->second) {
-                const auto& value = function_.values[id.value];
-                if (value.kind == ValueKind::Store) assigned = true;
-                else if (value.kind == ValueKind::LifetimeStart ||
-                         value.kind == ValueKind::LifetimeEnd) {
-                    assigned = false;
-                }
-            }
-            return assigned;
-        };
-        for (bool changed = true; changed;) {
-            changed = false;
-            for (std::size_t index = 0; index < count; ++index) {
-                const auto& block = function_.blocks[region[index].value];
-                if (!reachable_[block.id.value]) continue;
-                bool next_in = false;
-                if (block.id != function_.entry && !block.predecessors.empty()) {
-                    next_in = std::all_of(
-                        block.predecessors.begin(), block.predecessors.end(),
-                        [&](BlockId predecessor) {
-                            return predecessor.value < region_index_.size() &&
-                                   region_index_[predecessor.value] < count &&
-                                   region[region_index_[predecessor.value]] == predecessor &&
-                                   assigned_out[region_index_[predecessor.value]];
-                        });
-                }
-                const auto next_out = transfer(index, next_in);
-                if (assigned_in[index] != next_in ||
-                    assigned_out[index] != next_out) {
-                    assigned_in[index] = next_in;
-                    assigned_out[index] = next_out;
-                    changed = true;
-                }
-            }
-        }
-    }
-
     bool promote(SlotId slot) {
         const auto& groups = occurrences_[slot.value];
-        // With stores in one block, a definitely assigned edge must leave
-        // that block or one it dominates. Other accesses enter unassigned.
-        std::optional<BlockId> store;
-        bool multiple = false;
-        for (const auto& [block, values] : groups) {
-            if (!reachable_[block]) return false;
-            if (std::any_of(values.begin(), values.end(), [&](ValueId id) {
-                    return function_.values[id.value].kind == ValueKind::Store;
-                })) {
-                multiple = store.has_value();
-                store = BlockId{block};
-                if (multiple) break;
-            }
-        }
+        // Trace live inputs back to their definitions. A single store
+        // need not dominate its reads: paths around it carry Undefined.
         std::vector<BlockId> region;
-        if (multiple) {
-            // An assignment can reach only successors of a store, up to
-            // the next lifetime boundary. Other blocks enter unassigned.
-            std::unordered_set<std::uint32_t> kills;
-            const auto add = [&](BlockId block) {
-                auto& index = region_index_[block.value];
-                if (index < region.size() && region[index] == block) return;
+        std::vector<bool> live_in;
+        const auto add = [&](BlockId block) {
+            auto& index = region_index_[block.value];
+            if (index >= region.size() || region[index] != block) {
                 index = region.size();
                 region.push_back(block);
-            };
-            for (const auto& [block, values] : groups) {
-                for (auto it = values.rbegin(); it != values.rend(); ++it) {
-                    const auto kind = function_.values[it->value].kind;
-                    if (kind == ValueKind::Load) continue;
-                    if (kind == ValueKind::Store) add(BlockId{block});
-                    else kills.insert(block);
-                    break;
-                }
+                live_in.push_back(true);
             }
-            for (std::size_t i = 0; i < region.size(); ++i) {
-                if (kills.contains(region[i].value)) continue;
-                for (const auto next : function_.blocks[region[i].value].terminator.successors)
-                    add(next);
-            }
-            for (const auto& group : groups) add(BlockId{group.first});
-            std::sort(region.begin(), region.end(), [](BlockId a, BlockId b) { return a.value < b.value; });
-        } else {
-            if (store) {
-                if (!dominance_) dominance_.emplace(function_);
-                region.push_back(*store);
-                for (std::size_t i = 0; i < region.size(); ++i) {
-                    const auto& children = dominance_->children(region[i]);
-                    region.insert(region.end(), children.begin(), children.end());
-                }
-            }
-            for (const auto& group : groups) region.push_back(BlockId{group.first});
-            std::sort(region.begin(), region.end(), [](BlockId a, BlockId b) { return a.value < b.value; });
-            region.erase(std::unique(region.begin(), region.end()), region.end());
-        }
-        const auto count = region.size();
-        for (std::size_t i = 0; i < count; ++i) region_index_[region[i].value] = i;
-        std::vector<const Group*> by_block(count);
-        for (const auto& group : groups) by_block[region_index_[group.first]] = &group;
-
-        std::vector<bool> assigned_in;
-        std::vector<bool> assigned_out;
-        definitely_assigned(region, by_block, assigned_in, assigned_out);
+            return index;
+        };
         for (const auto& [block, values] : groups) {
             if (!reachable_[block]) return false;
-            bool assigned = assigned_in[region_index_[block]];
-            for (const auto id : values) {
-                const auto& value = function_.values[id.value];
-                if (value.kind == ValueKind::Load && !assigned) return false;
-                if (value.kind == ValueKind::Store) {
-                    if (value.operands.size() != 1) return false;
-                    assigned = true;
-                } else if (value.kind == ValueKind::LifetimeStart ||
-                           value.kind == ValueKind::LifetimeEnd) {
-                    assigned = false;
-                }
+            const auto index = add(BlockId{block});
+            live_in[index] = function_.values[values.front().value].kind == ValueKind::Load;
+        }
+        for (std::size_t index = 0; index < region.size(); ++index) {
+            if (!live_in[index]) continue;
+            for (auto pred : function_.blocks[region[index].value].predecessors) {
+                if (!reachable_[pred.value]) return false;
+                add(pred);
             }
         }
+        const auto count = region.size();
+        std::vector<const Group*> by_block(count);
+        for (const auto& group : groups) by_block[region_index_[group.first]] = &group;
 
         struct ReachingValue {
             bool resolved{};
@@ -13537,7 +13442,7 @@ private:
         for (std::size_t index = 0; index < count; ++index) {
             const auto& block = function_.blocks[region[index].value];
             if (!reachable_[block.id.value]) continue;
-            if (!assigned_in[index]) {
+            if (!live_in[index] || block.id == function_.entry || block.predecessors.empty()) {
                 entry[index].resolved = true;
                 continue;
             }
@@ -13590,15 +13495,25 @@ private:
                 return false;
             }
         }
+        std::optional<ValueId> undefined;
+        const auto reaching = [&](std::optional<ValueId> current) {
+            if (current) return *current;
+            if (!undefined) {
+                ManagedValue value;
+                value.id = {static_cast<std::uint32_t>(function_.values.size())};
+                value.location = function_.slots[slot.value].location;
+                value.type = function_.slots[slot.value].type;
+                value.kind = ValueKind::Undefined;
+                undefined = value.id;
+                function_.values.push_back(std::move(value));
+                undefined_.push_back(*undefined);
+            }
+            return *undefined;
+        };
         for (const auto& [block, id] : phi_blocks) {
-            auto& phi = function_.values[id.value];
-            for (const auto predecessor : function_.blocks[block.value].predecessors) {
-                if (!outgoing[region_index_[predecessor.value]].value) {
-                    // Definite assignment guaranteed an incoming value here.
-                    discard_phis();
-                    return false;
-                }
-                phi.incoming.push_back({predecessor, *outgoing[region_index_[predecessor.value]].value});
+            for (const auto pred : function_.blocks[block.value].predecessors) {
+                const auto incoming = reaching(outgoing[region_index_[pred.value]].value);
+                function_.values[id.value].incoming.push_back({pred, incoming});
             }
         }
         for (const auto& [block, id] : phi_blocks)
@@ -13616,8 +13531,7 @@ private:
             for (const auto id : values) {
                 const auto& value = function_.values[id.value];
                 if (value.kind == ValueKind::Load) {
-                    if (!current) return false;
-                    replacements_.add(id, *current);
+                    replacements_.add(id, reaching(current));
                 } else if (value.kind == ValueKind::Store) {
                     current = replacements_.resolve(value.operands.front());
                     if (variable) bindings.push_back({*variable, current, {block}, id});
@@ -13639,7 +13553,7 @@ private:
     ManagedFunction& function_;
     std::vector<bool> reachable_;
     std::vector<std::size_t> region_index_;
-    std::optional<DominatorTree> dominance_;
+    std::vector<ValueId> undefined_;
     std::vector<std::vector<Group>> occurrences_;
     std::vector<bool> candidates_;
     std::vector<std::vector<ValueId>> inserted_phis_;

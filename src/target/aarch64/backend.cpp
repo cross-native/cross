@@ -701,14 +701,18 @@ private:
                 });
                 if (local.errors()) return;
             }
-            if (!native::allocate_registers(function.function, file, own, policy, local).valid) return;
+            const auto allocate = [&] {
+                native::place_implicit_defs(function.function, policy.is_phi);
+                return native::allocate_registers(function.function, file, own, policy, local).valid;
+            };
+            if (!allocate()) return;
             local_printer.print(native::MachinePoint::Allocation, function.function);
             bool needs_scratch = false;
             if (!finalize_frame(function, entity, *abi, own, options, local, needs_scratch)) return;
             if (needs_scratch && !file.reserved.contains(frame_scratch)) {
                 function = std::move(*original);
                 file.reserved.insert(frame_scratch);
-                if (!native::allocate_registers(function.function, file, own, policy, local).valid) return;
+                if (!allocate()) return;
                 local_printer.print(native::MachinePoint::Allocation, function.function);
                 if (!finalize_frame(function, entity, *abi, own, options, local, needs_scratch)) return;
             }
@@ -961,6 +965,7 @@ private:
                 return allocation_constraints(function, instruction);
             };
             if (!native::verify_allocation(function, file, own, is_phi, diagnostics, verification)) return false;
+            native::erase_implicit_defs(function);
             // -g: where the variables are, from the liveness of the values
             // before their phis become copies, in the registers they take.
             if (!function.debug_states.empty()) {

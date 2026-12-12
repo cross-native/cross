@@ -122,6 +122,7 @@ struct DebugBinding {
 
 enum class ValueKind {
     Parameter,
+    Undefined,
     ConstantInteger,
     ConstantFloating,
     LabelAddress,

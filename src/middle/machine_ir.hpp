@@ -339,6 +339,7 @@ enum class InstructionKind {
     Return,
     Unreachable,
     Trap,
+    ImplicitDef,
     Scratch,
 };
 
@@ -691,6 +692,15 @@ struct JumpTable {
     BlockId fallback;
     bool bounded{true};
 };
+
+// Defines a register without writing any bits.
+[[nodiscard]] inline Instruction implicit_def(Register reg, SourceLocation location) {
+    Instruction value;
+    value.kind = InstructionKind::ImplicitDef;
+    value.location = location;
+    value.defs = {reg};
+    return value;
+}
 
 struct Function {
     hir::FunctionId source;

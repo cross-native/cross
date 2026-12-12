@@ -389,6 +389,7 @@ private:
                 if ((!wide(value.type) && !wide_operand(value)) || native_wide_float_cast(value)) continue;
                 switch (value.kind) {
                 case ValueKind::Parameter:
+                case ValueKind::Undefined:
                 case ValueKind::ConstantInteger:
                 case ValueKind::Unary:
                 case ValueKind::Select:
@@ -1924,6 +1925,14 @@ private:
 
     void expand(ValueId id, const ManagedValue& value) {
         switch (value.kind) {
+        case ValueKind::Undefined: {
+            auto half = value;
+            half.type = half_;
+            const auto low = add(half);
+            const auto high = add(std::move(half));
+            result(id, Pair{low, high});
+            return;
+        }
         case ValueKind::ConstantInteger:
             result(id, constant_pair(UInt128{value.integer, value.integer_high}));
             return;

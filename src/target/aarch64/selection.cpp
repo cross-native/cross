@@ -2518,6 +2518,7 @@ private:
             return;
         }
         switch (item.kind) {
+        case ValueKind::Undefined: emit(machine::implicit_def(reg(item.id), item.location)); return;
         case ValueKind::Parameter: lower_parameter(item); return;
         case ValueKind::ConstantInteger: constant(reg(item.id), item.integer); return;
         case ValueKind::ConstantFloating:
@@ -2903,6 +2904,12 @@ private:
         using mir::ValueKind;
         const auto halves = [&](mir::ValueId id) { return wide_.at(id.value); };
         switch (item.kind) {
+        case ValueKind::Undefined: {
+            const auto [low, high] = halves(item.id);
+            emit(machine::implicit_def(low, item.location));
+            emit(machine::implicit_def(high, item.location));
+            return;
+        }
         case ValueKind::ConstantFloating:
         case ValueKind::ConstantInteger: {
             const auto [low, high] = halves(item.id);

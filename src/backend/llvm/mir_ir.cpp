@@ -891,6 +891,11 @@ private:
             }
             return;
         }
+        if (value.kind == ValueKind::Undefined) {
+            out_ << "  " << reference(value.id) << " = freeze "
+                 << ir_type(hir_, value.type) << " poison\n";
+            return;
+        }
         if (value.kind == ValueKind::VoidValue ||
             value.kind == ValueKind::ConstantInteger ||
             value.kind == ValueKind::LabelAddress ||

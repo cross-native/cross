@@ -46,6 +46,7 @@ bool may_return(const Function& function) {
         case InstructionKind::Return:
         case InstructionKind::Target:
         case InstructionKind::Copy:
+        case InstructionKind::ImplicitDef:
         case InstructionKind::Scratch:
         case InstructionKind::Call:
             return true;

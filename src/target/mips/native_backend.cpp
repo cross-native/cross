@@ -6039,6 +6039,8 @@ private:
             } else result.defs.push_back(reg(value.id));
             return result;
         }
+        if (value.kind == ValueKind::Undefined)
+            return machine::implicit_def(reg(value.id), value.location);
         if (value.kind == ValueKind::ConstantInteger ||
             value.kind == ValueKind::ConstantFloating) {
             auto result = target_instruction(
@@ -7000,6 +7002,7 @@ private:
                     std::ranges::find(result.uses, input) != result.uses.end() &&
                     (!form->distinct.empty() || !form->register_constraints.empty());
                 if (!naked_ && (repeated || (options_.register_allocation && field.allow_register &&
+                                             source.kind != mir::ValueKind::Undefined &&
                                              field.role == InstructionOperandRole::InOut))) {
                     const auto stage = create_integer_temporary(current_, input.mode, value.location, "tied");
                     current_.virtual_register_classes[stage.id] = field.register_class == "floating"
@@ -11676,6 +11679,7 @@ private:
     }
 
     bool allocate_selected_registers(machine::Function& function) {
+        native::place_implicit_defs(function, phi_instruction);
         if (!scratch_colors_eligible(function)) return allocate_registers(function);
         scratch_colors_ = true;
         low_scratch_colors_ = low_scratch_colors_eligible(function);
@@ -11850,6 +11854,15 @@ private:
             };
             for (const auto& block : function.blocks) {
                 for (const auto& instruction : block.instructions) {
+                    // Even a frame-based lowering needs a register for a
+                    // value which has no backing store. Nothing is written.
+                    if (instruction.kind == machine::InstructionKind::ImplicitDef) {
+                        const auto id = instruction.defs.front().id;
+                        const bool fp = function.virtual_register_classes[id] ==
+                            machine::VirtualRegisterClass::Floating;
+                        function.virtual_register_assignments[id] =
+                            machine::PhysicalRegisterId{fp ? fpr_physical_base : 8U};
+                    }
                     for (const auto& clobber : instruction.clobbers) {
                         if (clobber.kind ==
                             machine::RegisterKind::Physical) {
@@ -25120,6 +25133,7 @@ private:
                     });
                     preserve_custom_registers(function);
                     verify_registers(function);
+                    native::erase_implicit_defs(function);
                 }
                 const bool ties = !diagnostics_.errors() && resolve_registry_ties(function);
                 const auto conversions = split_unsigned_conversions(function);

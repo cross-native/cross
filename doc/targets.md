@@ -1005,7 +1005,9 @@ its constraints (`$::_ext(d, s, 30, 4)` is an error). Memory operands are
 lvalues `*pointer` or `pointer[index]`, whose offset the instruction takes,
 and a store's lvalue is writable. A destination that the instruction writes
 only in part or on a condition, as for `lwl`, `lwr`, `movn`, `movz`, `ins`,
-and `mthc1`, starts as its object's value. The `$zero` of `div`, `divu`,
+and `mthc1`, starts as its object's value. This does not read an indeterminate
+value. Unwritten bytes that were indeterminate stay indeterminate.
+The `$zero` of `div`, `divu`,
 `ddiv`, and `ddivu` is no operand: `$::_divu(a, b)`.
 
 Names other than the mnemonic:

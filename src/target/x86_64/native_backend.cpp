@@ -10155,6 +10155,8 @@ private:
                                      std::optional<mir::FrameSlotAccess> frame,
                                      std::vector<machine::Instruction>& before) {
         using mir::ValueKind;
+        if (value.kind == ValueKind::Undefined)
+            return machine::implicit_def(reg(value.id), value.location);
         if (software_float_returns_.contains(value.id.value)) {
             if (const auto words = select_composed_words(value, reg(value.id))) return *words;
         }
@@ -19675,7 +19677,25 @@ private:
     }
 
     void allocate_registers() {
-        if (!allocates_registers()) return;
+        const auto implicit = native::place_implicit_defs(current_, phi_instruction);
+        allocate_values();
+        if (implicit) native::erase_implicit_defs(current_);
+    }
+
+    void allocate_values() {
+        if (!allocates_registers()) {
+            // An implicit input has no slot to stage from. Its scratch
+            // register already holds an admissible bit pattern.
+            machine::for_each_instruction(current_, [&](const auto& op) {
+                if (op.kind != machine::InstructionKind::ImplicitDef) return;
+                const auto id = op.defs.front().id;
+                const bool integer = current_.virtual_register_classes[id] ==
+                    machine::VirtualRegisterClass::Integer;
+                const auto* view = find_register_view(integer ? "rax" : "xmm0");
+                current_.virtual_register_assignments[id] = machine::PhysicalRegisterId{view->storage_id};
+            });
+            return;
+        }
         auto candidates = loop_address_candidates();
         if (candidates.empty()) { color_registers(); return; }
         auto uncolored = current_;
@@ -29366,6 +29386,7 @@ private:
             case machine::InstructionKind::Unreachable:
             case machine::InstructionKind::Trap:
                 break;
+            case machine::InstructionKind::ImplicitDef:
             case machine::InstructionKind::Scratch:
                 diagnostics_.error(instruction_value.location, "unmaterialized allocation scratch");
                 break;

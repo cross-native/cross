@@ -240,6 +240,8 @@ AllocationProblem build_allocation_problem(const machine::Function& function,
             [&](std::size_t index, const LiveSet& before, const LiveSet& after) {
                 const auto& instruction = block.instructions[index];
                 const bool phi = policy.is_phi(instruction);
+                if (instruction.kind == InstructionKind::ImplicitDef)
+                    result.values[instruction.defs.front().id].unspillable = true;
                 const auto constraints = policy.constraints ? policy.constraints(instruction) : InstructionConstraints{};
                 for (const auto& [left, right] : constraints.distinct) edge(left, right);
                 const bool copy = instruction.kind == InstructionKind::Copy;
@@ -2105,6 +2107,8 @@ AllocationResult Allocator::run() {
     spilled_.assign(initial, false); unspillable_.assign(initial, false);
     std::unordered_set<std::uint32_t> phi_inputs;
     for (const auto& block : function_.blocks) for (const auto& instruction : block.instructions) {
+        if (instruction.kind == InstructionKind::ImplicitDef)
+            unspillable_[instruction.defs.front().id] = true;
         if (is_phi(instruction)) for (auto use : instruction.uses) if (virtual_reg(use)) phi_inputs.insert(use.id);
     }
     if (policy_.is_rematerializable) machine::for_each_instruction(function_, [&](const Instruction& instruction) {
@@ -2115,7 +2119,7 @@ AllocationResult Allocator::run() {
         }
     });
     if (!policy_.enabled) {
-        std::fill(spilled_.begin(), spilled_.end(), true);
+        for (std::size_t i = 0; i < initial; ++i) spilled_[i] = !unspillable_[i];
         rewrite_spills(spilled_);
     }
     for (std::size_t round = 0; round <= initial + 1; ++round) {
