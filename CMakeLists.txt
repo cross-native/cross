@@ -1923,6 +1923,32 @@ if(BUILD_TESTING)
     set_tests_properties(cross_mips_jump_tables_O0_forced PROPERTIES
         LABELS "check.runtime;arch.mips;backend.native;feature.control;isa.vr4300;isa.r3000;endian.big;endian.little;opt.O0"
         SKIP_REGULAR_EXPRESSION "skipping MIPS")
+    foreach(arch x86_64 aarch64 mips)
+        add_test(NAME cross_noreturn_paths_${arch}
+            COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/test/backend/noreturn/paths.py"
+                    $<TARGET_FILE:cross_cc> ${arch})
+        set_tests_properties(cross_noreturn_paths_${arch} PROPERTIES
+            LABELS "check.compile;arch.${arch};backend.native;feature.frame;feature.abi;feature.musttail;feature.raw;opt.O2")
+    endforeach()
+    foreach(mode default disabled platform)
+        set(flags -fno-eval-calls)
+        if(mode STREQUAL disabled)
+            list(APPEND flags -fno-elide-noreturn-saves)
+        elseif(mode STREQUAL platform)
+            list(APPEND flags -funwind-model=platform)
+        endif()
+        add_test(NAME cross_mips_noreturn_context_${mode} COMMAND "${CMAKE_COMMAND}"
+            -DCC=$<TARGET_FILE:cross_cc>
+            -DSOURCE=${CMAKE_SOURCE_DIR}/test/backend/noreturn/context.x
+            -DCALLEE_SOURCE=${CMAKE_SOURCE_DIR}/test/backend/noreturn/checkpoint.x
+            -DSTARTUP=${CMAKE_SOURCE_DIR}/test/support/mips_entry_start.s
+            -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/noreturn-context-${mode}
+            -DEXPECTED=P -DMIPS_CPUS=vr4300 "-DCC_FLAGS=${flags}"
+            -P "${CMAKE_SOURCE_DIR}/test/language/semantics/mips.cmake")
+        set_tests_properties(cross_mips_noreturn_context_${mode} PROPERTIES
+            SKIP_REGULAR_EXPRESSION "skipping MIPS"
+            LABELS "check.runtime;arch.mips;backend.native;feature.frame;feature.raw;feature.abi;isa.vr4300;profile.o32;endian.big;endian.little;opt.O2")
+    endforeach()
     add_test(NAME cross_noreturn_frames COMMAND "${CMAKE_COMMAND}"
         -DCC=$<TARGET_FILE:cross_cc> -DHOST_CXX=${CMAKE_CXX_COMPILER}
         -DSOURCE=${CMAKE_SOURCE_DIR}/test/backend/noreturn/noreturn.x
