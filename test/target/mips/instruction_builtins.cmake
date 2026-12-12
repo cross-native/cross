@@ -93,7 +93,8 @@ expect(quotient "${code}" "\tdivu\t[$]zero,[$]a0,[$]a1\n\tmflo\t[$]v0\n")
 # A naked handler: coprocessor 0, branch-likely, and a jump.
 body("${text}" vector code)
 expect(vector "${code}" "\tmfc0\t[$]k0,[$]13\n")
-expect(vector "${code}" "\tmtc0\t[$]k0,[$]13\n([^\n]*:\n)*\tehb\n\teret\n")
+# The path that skips the Cause write jumps past its barrier.
+expect(vector "${code}" "\tmtc0\t[$]k0,[$]13\n\tehb\n([.]L[^\n]*:\n)+\teret\n")
 
 # R3000 forwards the merge operand, while ordinary reads still wait.
 compile(r3000 -target mips-unknown-elf -march=r3000)
