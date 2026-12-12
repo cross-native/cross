@@ -245,6 +245,9 @@ std::optional<std::string> Cursor::string_literal(Diagnostics& diagnostics) {
 // ---------------------------------------------------------------------------
 // Internal state
 
+// Name, group, unique number and link-order symbol distinguish ELF sections.
+using SectionKey = std::tuple<std::string, std::uint32_t, std::uint64_t, std::uint32_t>;
+
 struct Assembler::Impl {
     Assembler& as;
 
@@ -317,8 +320,7 @@ struct Assembler::Impl {
     std::vector<MachDataRegion> data_regions;
 
     // Sections ---------------------------------------------------------------
-    std::map<std::tuple<std::string, std::uint32_t, std::uint64_t>, SectionId>
-        section_map;
+    std::map<SectionKey, SectionId> section_map;
     // A section and subsection, for `.previous` and the section stack.
     struct Position {
         SectionId section{};
@@ -440,7 +442,7 @@ struct Assembler::Impl {
     std::vector<std::uint64_t> section_addresses;
     bool layout_known{};
 
-    SectionId add_section(Section entry, std::tuple<std::string, std::uint32_t, std::uint64_t> key) {
+    SectionId add_section(Section entry, SectionKey key) {
         const SectionId id{static_cast<std::uint32_t>(as.sections_.size())};
         entry.symbol = SymbolId{static_cast<std::uint32_t>(as.symbols_.size())};
         Symbol section_symbol;
@@ -713,17 +715,12 @@ void Assembler::assignment_statement(Statement& statement) {
     assign(symbol(*name, statement.location), *value, statement.location);
 }
 
-namespace {
-
-using SectionKey = std::tuple<std::string, std::uint32_t, std::uint64_t>;
-
-} // namespace
-
 SectionId Assembler::section(std::string_view name, std::uint32_t type,
                              std::uint64_t flags, std::uint64_t entry_size,
                              std::optional<SymbolId> group, bool comdat,
-                             std::uint64_t unique) {
-    const SectionKey key{std::string(name), group ? group->value + 1 : 0U, unique};
+                             std::uint64_t unique, std::optional<SymbolId> link_order) {
+    const SectionKey key{std::string(name), group ? group->value + 1 : 0U, unique,
+                         link_order ? link_order->value + 1 : 0U};
     if (const auto found = impl_->section_map.find(key);
         found != impl_->section_map.end()) {
         return found->second;
@@ -736,6 +733,7 @@ SectionId Assembler::section(std::string_view name, std::uint32_t type,
     entry.group = group;
     entry.comdat = comdat;
     entry.unique = unique;
+    entry.link_order = link_order;
     entry.code = (flags & elf::shf_execinstr) != 0;
     entry.zero_fill = entry.type == elf::sht_nobits;
     return impl_->add_section(std::move(entry), key);
@@ -743,7 +741,7 @@ SectionId Assembler::section(std::string_view name, std::uint32_t type,
 
 SectionId Assembler::coff_section(std::string_view name, std::uint32_t characteristics,
                                   std::optional<SymbolId> comdat, std::uint8_t selection) {
-    const SectionKey key{std::string(name), comdat ? comdat->value + 1 : 0U, selection};
+    const SectionKey key{std::string(name), comdat ? comdat->value + 1 : 0U, selection, 0U};
     if (const auto found = impl_->section_map.find(key);
         found != impl_->section_map.end()) {
         return found->second;
@@ -762,7 +760,7 @@ SectionId Assembler::coff_section(std::string_view name, std::uint32_t character
 
 SectionId Assembler::macho_section(std::string_view segment, std::string_view name,
                                    std::uint32_t flags) {
-    const SectionKey key{std::string(segment) + "," + std::string(name), 0U, 0};
+    const SectionKey key{std::string(segment) + "," + std::string(name), 0U, 0, 0U};
     if (const auto found = impl_->section_map.find(key);
         found != impl_->section_map.end()) {
         return found->second;
@@ -3206,6 +3204,7 @@ void Assembler::Impl::section_directive(Statement& statement, bool push) {
     std::optional<SymbolId> group;
     bool comdat = false;
     std::uint64_t unique = 0;
+    std::optional<SymbolId> link_order;
     std::int64_t subsection = 0;
     bool more = cursor.consume(",");
     // `.pushsection NAME, SUBSECTION[, FLAGS...]`
@@ -3232,6 +3231,7 @@ void Assembler::Impl::section_directive(Statement& statement, bool push) {
             case 'a': flags |= elf::shf_alloc; break;
             case 'w': flags |= elf::shf_write; break;
             case 'x': flags |= elf::shf_execinstr; break;
+            case 'o': flags |= elf::shf_link_order; break;
             case 'M': flags |= elf::shf_merge; break;
             case 'S': flags |= elf::shf_strings; break;
             case 'G': flags |= elf::shf_group; break;
@@ -3287,6 +3287,14 @@ void Assembler::Impl::section_directive(Statement& statement, bool push) {
                 if (!value) return;
                 entry_size = static_cast<std::uint64_t>(*value);
             }
+            if (flags & elf::shf_link_order) {
+                const auto symbol = cursor.consume(",") ? cursor.symbol_name() : std::nullopt;
+                if (!symbol) {
+                    as.error(cursor.location(), "expected a link-order symbol");
+                    return;
+                }
+                link_order = as.symbol(*symbol, statement.location);
+            }
             if ((flags & elf::shf_group) != 0) {
                 if (!cursor.consume(",")) {
                     as.error(cursor.location(), "expected a group signature");
@@ -3330,7 +3338,8 @@ void Assembler::Impl::section_directive(Statement& statement, bool push) {
         else if (has_prefix(".preinit_array")) type = elf::sht_preinit_array;
     }
     flags &= ~elf::shf_group;
-    const auto key = std::tuple{name, group ? group->value + 1 : 0U, unique};
+    const SectionKey key{name, group ? group->value + 1 : 0U, unique,
+                         link_order ? link_order->value + 1 : 0U};
     const auto existing = section_map.find(key);
     if (existing != section_map.end()) {
         const auto& entry = as.sections_[existing->second.value];
@@ -3344,7 +3353,7 @@ void Assembler::Impl::section_directive(Statement& statement, bool push) {
             return;
         }
     }
-    const auto id = as.section(name, type, flags, entry_size, group, comdat, unique);
+    const auto id = as.section(name, type, flags, entry_size, group, comdat, unique, link_order);
     if (push) as.push_section(id, subsection);
     else as.switch_section(id);
 }
@@ -5471,6 +5480,14 @@ std::vector<std::uint8_t> Assembler::Impl::write_elf_object() {
         entry.flags = section.flags;
         entry.alignment = section.alignment;
         entry.entry_size = section.entry_size;
+        if (section.link_order) {
+            const auto& owner = as.symbol(*section.link_order);
+            if (!owner.section) {
+                as.error({}, "link-order symbol '" + owner.name + "' has no section");
+                return {};
+            }
+            entry.link = section_index[owner.section->value];
+        }
         if (section.type == elf::sht_nobits) {
             entry.size = section.size;
             for (const auto& fragment : section.fragments) {

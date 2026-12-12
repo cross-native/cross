@@ -52,6 +52,9 @@ struct InputSection {
     std::vector<assembler::Relocation> relocations;
     bool rela{};
     std::vector<sample::BlockRange> block_profile;
+    // SHF_LINK_ORDER metadata follows this section through COMDAT
+    // selection and garbage collection.
+    std::vector<InputSection*> dependents;
     // Placement.
     OutputSection* output{};
     std::uint64_t offset{};

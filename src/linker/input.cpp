@@ -827,6 +827,13 @@ std::unique_ptr<InputFile> read_object(std::span<const std::uint8_t> bytes, std:
         }
         file->sections[index] = std::move(section);
     }
+    for (std::size_t index = 1; index < count; ++index) {
+        auto& section = file->sections[index];
+        if (!section || !(section->flags & elf::shf_link_order)) continue;
+        const auto owner = headers[index].link;
+        if (owner >= count) return fail("invalid link-order section index");
+        if (file->sections[owner]) file->sections[owner]->dependents.push_back(section.get());
+    }
     for (std::size_t index = 0; index < file->groups.size(); ++index) {
         for (const auto section : file->groups[index].members) {
             if (section < count && file->sections[section]) {

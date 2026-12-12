@@ -279,6 +279,8 @@ struct Section {
     std::uint64_t flags{};
     std::uint64_t entry_size{};
     std::uint64_t alignment{1};
+    // ELF SHF_LINK_ORDER names a symbol in the associated section.
+    std::optional<SymbolId> link_order;
     // ELF group signature, or the COFF COMDAT symbol.
     std::optional<SymbolId> group;
     bool comdat{};
@@ -632,7 +634,8 @@ public:
     SectionId section(std::string_view name, std::uint32_t type,
                       std::uint64_t flags, std::uint64_t entry_size = 0,
                       std::optional<SymbolId> group = std::nullopt,
-                      bool comdat = false, std::uint64_t unique = 0);
+                      bool comdat = false, std::uint64_t unique = 0,
+                      std::optional<SymbolId> link_order = {});
     // A COFF section with its characteristics and COMDAT symbol.
     SectionId coff_section(std::string_view name, std::uint32_t characteristics,
                            std::optional<SymbolId> comdat = std::nullopt,

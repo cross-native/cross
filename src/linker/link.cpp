@@ -404,6 +404,7 @@ bool Link::add_file(std::unique_ptr<InputFile> file) {
         for (const auto member : group.members) {
             if (member < file->sections.size() && file->sections[member]) {
                 file->sections[member]->discarded = true;
+                for (auto* dependent : file->sections[member]->dependents) dependent->discarded = true;
             }
         }
     }
@@ -1039,6 +1040,7 @@ void Link::collect_garbage() {
                 }
             }
         }
+        for (auto* dependent : section->dependents) mark(dependent);
         if (input_machine_ == coff_amd64) {
             if (auto it = pdata.edges.find(section); it != pdata.edges.end())
                 for (auto* target : it->second) mark(target);
