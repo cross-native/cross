@@ -19556,7 +19556,9 @@ private:
             }
         }
         std::sort(updates.begin(), updates.end());
-        bool separates_pointer = false;
+        // On a latency tie prefer ending the old pointer's live range
+        // before its update. Allocation can then coalesce the loop PHI.
+        bool sinks_pointer_update = false;
         for (const auto& [update, phi_value] : updates) {
             for (std::size_t index = 0; index < count; ++index) {
                 const bool uses_phi = index != update &&
@@ -19581,7 +19583,7 @@ private:
                 if (index > update && step.opcode == Opcode::PointerOffset &&
                     use.may_store && use.uses.front() == step.uses.front() &&
                     step.uses.front().id == phi_value)
-                    separates_pointer = true;
+                    sinks_pointer_update = true;
             }
         }
 
@@ -20265,7 +20267,7 @@ private:
                 if ((fits || repaid) &&
                     transfer_nops(*alternative) <= transfer_nops(original) &&
                     hilo_stalls(*alternative) <= hilo_stalls(original) &&
-                    (cycles < best_cycles || (!best && separates_pointer && cycles == best_cycles))) {
+                    (cycles < best_cycles || (!best && sinks_pointer_update && cycles == best_cycles))) {
                     best = alternative;
                     best_cycles = cycles;
                     best_repaid = !fits;
@@ -24209,6 +24211,14 @@ private:
                 continue;
             }
             if (complement[id]) {
+                // At a split on an independent condition, the shared SLT
+                // can fill the split's slot. A branch in the defining
+                // block that reads the result needs it before the slot.
+                if (function.blocks[home].instructions.back().kind !=
+                        machine::InstructionKind::ConditionalBranch ||
+                    std::ranges::any_of(readers[id], [home](const auto& reader) {
+                        return reader.first == home;
+                    })) continue;
                 function.blocks[home].instructions[index].opcode = negated_comparison(opcode);
                 for (const auto& [block, ignored] : readers[id]) {
                     auto& predicate = function.blocks[block].instructions.back().condition_predicate;
