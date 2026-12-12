@@ -4,10 +4,10 @@
 volatile u32 seed = 0x1234u32;
 volatile u32 sink = 0u32;
 
-// Under a size goal `busy` keeps every s-register for test_entry, which
-// calls it four times, and saves them as words, since `relay`, a weak x32
-// function, keeps only their low words. Its summary keeps no more, so
-// test_entry holds its doubleword elsewhere across it.
+// The weak x32 relay preserves only low words. On a doubleword CPU
+// test_entry keeps a wide value across four calls to busy. Under a size
+// goal busy can save one full register and keep the rest as words.
+// The caller must use the width each save actually restores.
 [[noinline]] [[weak]] [[abi("x32")]] global u32 relay(in u32 a) {
     sink = a;
     return a + 1u32;

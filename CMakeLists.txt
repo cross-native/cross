@@ -5658,8 +5658,8 @@ if(BUILD_TESTING)
                 -P "${CMAKE_SOURCE_DIR}/test/target/mips/word_saves.cmake")
     set_tests_properties(cross_mips_word_saves_codegen PROPERTIES
         LABELS "check.compile;arch.mips;backend.native;feature.register_allocation;feature.abi;profile.o32;profile.n64;isa.vr4300;endian.big;opt.O2")
-    # A planned function that saves every s-register as a word keeps no more
-    # of them for its callers, which keep a doubleword elsewhere.
+    # A live doubleword needs a full-width save or a separate home.
+    # A narrow save in the planned function only protects the low word.
     foreach(save_level O0 O2 O3 Os)
         add_test(NAME cross_mips_word_save_summary_runtime_${save_level}
             COMMAND "${CMAKE_COMMAND}"
