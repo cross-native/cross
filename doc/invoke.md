@@ -1196,7 +1196,8 @@ AArch64 assembler output uses little-endian ELF64 with LP64.
 
 `ld` links ELF and AMD64 COFF objects, indexed archives, raw binary files,
 and the symbol addresses of other images into an ELF executable, laid out by
-a GNU ld script or an image script. On x86-64 and AArch64 it also produces shared libraries and links
+a GNU ld script or an image script. An image script can also define the
+output file format. On x86-64 and AArch64, `ld` also produces shared libraries and links
 executables against explicitly supplied shared libraries. It links MIPS objects of either class and byte order
 (o32, n64, and EABI32, from `cc -c`, `as`, GNU as, GCC, and Clang) and
 little-endian ELF64 x86-64 and AArch64 objects. AArch64 and x86-64 also support
@@ -1270,8 +1271,8 @@ symbol with non-default visibility.
 
 | Option | Selects |
 | --- | --- |
-| `-o FILE` | The ELF executable (default `a.out` unless named image outputs are given). |
-| `-o NAME=FILE` | Write image NAME as raw bytes. Repeat to write several images; combine with plain `-o FILE` to write the ELF executable too. |
+| `-o FILE` | Write the executable, usually ELF. A single top-level image with a format definition selects that format. The default file is `a.out` unless named outputs are given. |
+| `-o NAME=FILE` | Write the named image, output block or link scope. Repeat for several files. |
 | `NAME=FILE` | Read FILE in compilation group NAME when it has no `.cross.groups` table. |
 | `-D NAME[=VALUE]`, `-DNAME[=VALUE]` | Define a script preprocessor macro, with value 1 when omitted. |
 | `-U NAME`, `-UNAME` | Remove a script preprocessor macro. `-D` and `-U` apply in command-line order. |
@@ -1710,9 +1711,9 @@ or `--include-path=DIR` to add include
 search directories in command-line order. A quoted `#include` also
 searches the including file's directory first. Script identifiers and
 preprocessor macro names can contain `$`. After preprocessing, a script
-containing an `image`, `output`, `symbols`, or `link` declaration uses the
-image language. Other scripts and the default layouts use the GNU language
-below. Diagnostics retain the source locations of included and expanded
+containing an `image`, `format`, `output`, `symbols`, `sections`, `fixups` or
+`link` declaration uses the image language. Other scripts and the default
+layouts use the GNU language below. Diagnostics retain the source locations of included and expanded
 text.
 
 An image layout accepts `INCLUDE FILE` at top level, inside an image,
@@ -1880,10 +1881,13 @@ link. The default image
 format is `[[format(binary)]]`. It writes the loaded sections the image
 places, from the lowest load address to the end of the last such section.
 Gaps are zero-filled. An image with no loaded bytes writes an empty file.
-Plain `-o FILE` writes the combined ELF, including symbols for debuggers
-and the images' load segments. A load segment covers its members from their
-lowest run address through their highest end, including sections placed
-downward with `end_at`. NOBITS extends the memory extent. A segment that
+When the layout's only top-level image applies a format definition,
+plain `-o FILE` writes that image in its format.
+Link scopes and output blocks do not count as images. For a built-in
+format or multiple images, plain `-o FILE` writes the combined ELF with
+debugger symbols and the images' load segments. A load segment covers
+its members from their lowest run address through their highest end,
+including sections placed downward with `end_at`. NOBITS extends the memory extent. A segment that
 contains only NOBITS has a file size of zero. File-backed sections above
 a lower NOBITS run can start another segment. The physical base equals
 the virtual base unless the layout supplies a load counter with `.p`.
@@ -2001,6 +2005,150 @@ output index {
   bytes. At the start of each BLOCK-row block it gives zero. The
   `suffix(BLOCK, LIMIT)` statement writes the rest of the truncated name.
 
+**Format definitions.** Use a format when several images share a file
+layout, or when an image needs a header, a directory or extra mapped
+data. This format writes a short header, then a directory of addresses,
+sizes and file offsets, then the loaded bytes with no gaps between them.
+
+```text
+format packet(tag, version = 1) {
+    sections parts [[from(image), where(loaded && size != 0)]];
+    u32le(tag); u16le(version); u16le(image.machine);
+    u64le(image.entry); u32le(parts.count);
+    u32le(sum(parts, size));
+    records(parts) {
+        u64le(address); u32le(size); u32le(raw[index]);
+    }
+    records(parts) { mark(raw); contents(); }
+}
+image app [[format(packet, tag = signature), entry(app.code.v)]] (.v = 0x4000) {
+    [[name(".text")]] code { *(.text*) };
+    data { *(.rodata*) *(.data*) };
+    [[noload]] bss { *(.bss*) *(optional(COMMON)) };
+    signature = 0x12345678;
+}
+```
+
+Write this image with `ld -T layout.ld -o packet.bin input.o` or
+`-o app=packet.bin`. The first directory entry refers forward to
+`raw[0]`, the file position at the start of the first section's bytes.
+
+Declare a format at top level with
+`format NAME(PARAM, PARAM = DEFAULT, ...) { ... }`. Apply it with
+`[[format(NAME, PARAM = EXPR, ...)]]` after the image name. Definitions
+can follow their uses. Give arguments by name in any order. Each parameter
+without a default requires an argument. Unknown and duplicate arguments
+are errors. Each image evaluates its arguments and the defaults it needs
+in the layout environment at the end of its body, before the format adds
+sections. A parameter is visible inside the format body. It does not
+change the layout value of the same name.
+
+In a format, `image` denotes the image being written. Use `image.start_v`,
+`image.start_p`, `image.v`, `image.p`, `image.size` and
+`image.SECTION.FIELD` as for a named image. `image.entry` is the link
+entry address unless the image specifies `entry(EXPR)`. `image.machine`
+is the machine number recorded by the inputs (ELF `e_machine`). The inputs
+must agree. The format's file statements work like an `output` block,
+including `.p` for the file offset and `sections(image)` for the loaded
+image. Parameters, table names and marks are local to the application and
+shadow layout names.
+
+The linker looks up shipped definitions by name. To override a shipped
+definition, write `format NAME(...) [[replaces]] { ... }`. A replacement
+must name a shipped definition. The built-in names `binary`, `elf` and
+`text` cannot be redeclared.
+
+**Section and fixup records.** Declare these tables at top level before
+use or inside a format. The statement `sections(app)` still writes
+bytes. A declaration such as `sections parts [[from("app")]];` names a
+table. Both kinds of table accept the following filters.
+
+- `from("GLOB", ...)` matches image or link-scope names. In a format,
+  `from(image)` selects just the applied image.
+- `section("GLOB", ...)` matches the qualified output section name
+  `IMAGE.SECTION`, even when `[[name("...")]]` changes the recorded name.
+  For a GNU link scope it matches the GNU output section name.
+- `where(EXPR)` keeps rows for which the expression is nonzero.
+
+`sections NAME;` lists output sections in placement order, including
+empty image sections. Use `where(size != 0)` to omit empty ones. In a row,
+`name` is the declared section identifier or the string supplied by
+`[[name("STRING")]]`. Use `text(name)` to write it and `matches("GLOB")`
+to test it. `address` and `load` are the run and load addresses. `size`
+and `align` give the size and alignment in bytes. `loaded`, `writable`
+and `executable` are zero or one. In a section row, `contents();` copies
+the relocated bytes at the current position. A `[[noload]]` section
+contributes no bytes. An explicit name also applies to a named ELF image.
+The combined ELF keeps the qualified names.
+
+`fixups NAME;` lists absolute address fields in increasing run-address
+order. A relocation contributes a row when it writes a 32- or 64-bit
+address that moves with its section. Absolute constants, unresolved weak
+symbols and PC-relative references contribute no rows. `address` is the
+run address of the field, `width` is its size in bytes, and `kind` is
+`abs32` or `abs64`. `target` is the unsigned value stored in the field.
+It becomes available when the target is placed.
+
+All tables support `records(TABLE)`, zero-based `index`, `.count`,
+`.first`, `.last` and `sum(TABLE, EXPR)`. The sum evaluates EXPR in each
+row and adds the results modulo 2^64. Empty tables have sum zero. For
+example, `sum(parts, align(size, 512))` measures individually padded parts.
+
+**Generated sections and groups.** A loadable section can mix output
+statements with input descriptions. Here `.` and marks are run addresses,
+`.p` is the load address and `pad(ADDRESS)` fills to a run address.
+Checksum ranges also use run addresses. Integer fields may refer forward
+to marks in the same section. The target-order `u8`, `u16`, `u32` and
+`u64` statements keep their low-bit behavior. Fields with an explicit byte
+order check that the value fits.
+
+A section in a format body is appended to the applied image after its
+layout body. Appended sections use the same counters, input selection and
+attributes as ordinary sections. The file statements see the finished
+image, including the appended sections. A table read in a section sees
+only earlier sections. It excludes the section being built. If another
+section placed later would contribute a row, the linker diagnoses it.
+Narrow the table's filters or move the consuming section after its inputs.
+
+This example appends a table of 64-bit address fields, grouped by 4 KiB
+page. Each block starts with the page address and block length. It ends
+with enough zero bytes to reach a multiple of four bytes.
+
+```text
+format paged() {
+    fixups fields [[from(image), where(kind == abs64)]];
+    [[align(4)]] pages {
+        records(fields, group(address >> 12)) {
+            mark(begin);
+            u64le(address & ~0xfff);
+            u32le(end[index] - begin[index]);
+            records(group) { u16le(address & 0xfff); }
+            pad(align(., 4));
+            mark(end);
+        }
+    };
+    u64le(image.pages.v); u32le(image.pages.size);
+    sections(image);
+}
+```
+
+`records(TABLE, group(KEY))` runs once per consecutive run of rows with
+equal keys. It preserves table order. The body sees the first row's fields,
+`group.count` for the run length and `index` for the zero-based group
+number. Marks in this body are indexed by group. Inside it,
+`records(group)` visits the members with their original table indices.
+
+**Sorted entries.** Use `[[sort_entries(SIZE, KEY)]]` on a loadable output
+section to sort its relocated bytes as fixed-size entries. For example,
+`[[sort_entries(12, read32(0))]] ranges { *(.ranges) };` sorts 12-byte
+records by their first 32-bit field. SIZE must be positive and divide the
+section size. Keys compare as unsigned integers. Equal keys keep their
+original order. In KEY, `.` is the entry's original run address and
+`read16(OFFSET)`, `read32(OFFSET)` and `read64(OFFSET)` read a field at
+a byte offset within the entry, in target byte order. A read or fixup
+cannot cross an entry boundary. A PC-relative relocation in a sorted
+section is an error. Fixup addresses follow their entries.
+
 **Link scopes.** `link NAME ("layout.ld");` links the `NAME=FILE` inputs
 using that GNU or image layout in a separate symbol namespace. A script
 can contain both images and scopes. The top-level images place inputs
@@ -2023,8 +2171,8 @@ and the layout's `ENTRY` for that scope. Quote the name when necessary.
 Without the attribute, the scope uses the normal `-e` and `ENTRY` rules.
 
 Scopes are linked in declaration order in the same invocation, exposing
-their sections and symbols to subsequent `output` and `symbols`
-declarations. `-o NAME=FILE` writes a scope's ELF and `-Map NAME=FILE`
+their sections, fixups and symbols to subsequent tables and output
+blocks. `-o NAME=FILE` writes a scope's ELF and `-Map NAME=FILE`
 writes its map from the same link. Scope, image, and output names share a
 namespace. Plain `-o FILE` and `-Map FILE` select the top-level image link
 when the script has one.
