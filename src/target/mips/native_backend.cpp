@@ -19556,6 +19556,7 @@ private:
             }
         }
         std::sort(updates.begin(), updates.end());
+        bool separates_pointer = false;
         for (const auto& [update, phi_value] : updates) {
             for (std::size_t index = 0; index < count; ++index) {
                 const bool uses_phi = index != update &&
@@ -19575,6 +19576,12 @@ private:
                 }
                 successors[index].push_back(update);
                 ++indegree[update];
+                const auto& step = instructions[begin + update];
+                const auto& use = instructions[begin + index];
+                if (index > update && step.opcode == Opcode::PointerOffset &&
+                    use.may_store && use.uses.front() == step.uses.front() &&
+                    step.uses.front().id == phi_value)
+                    separates_pointer = true;
             }
         }
 
@@ -20258,7 +20265,7 @@ private:
                 if ((fits || repaid) &&
                     transfer_nops(*alternative) <= transfer_nops(original) &&
                     hilo_stalls(*alternative) <= hilo_stalls(original) &&
-                    cycles < best_cycles) {
+                    (cycles < best_cycles || (!best && separates_pointer && cycles == best_cycles))) {
                     best = alternative;
                     best_cycles = cycles;
                     best_repaid = !fits;
