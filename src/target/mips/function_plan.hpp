@@ -830,6 +830,7 @@ struct FunctionPlan {
     std::vector<std::optional<std::size_t>> spill_homes;
     // Physical registers live into each block after its PHIs, by block id;
     // empty when the function's registers are not all modeled.
+    ReturnPaths return_paths;
     std::vector<PhysicalSet> live_in;
     // The static object address each GlobalAddress register holds.
     std::unordered_map<std::uint32_t, machine::SymbolOperand>

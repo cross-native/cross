@@ -1081,7 +1081,9 @@ bool FunctionPlanner::finalize_frame(machine::Function& function) {
         }
         plan_.anchor = gpr_name(*function.frame.cfa_anchor_register);
     }
+    const auto paths = machine::save_paths(function);
     bool has_call = false;
+    bool needs_link = false;
     for (const auto& block : function.blocks) {
         for (std::size_t index = 0;
              index < block.instructions.size(); ++index) {
@@ -1094,6 +1096,7 @@ bool FunctionPlanner::finalize_frame(machine::Function& function) {
                                   function, instruction,
                                   block.instructions[index + 1]);
             has_call = has_call || !tail;
+            needs_link |= !tail && paths.contains(block.id);
         }
     }
     analyze_gp(function);
@@ -1175,7 +1178,7 @@ bool FunctionPlanner::finalize_frame(machine::Function& function) {
     } else {
         plan_.saved_fp_offset = 0;
     }
-    plan_.saves_ra = has_call && !function.frame.elide_incoming_saves;
+    plan_.saves_ra = needs_link && !function.frame.elide_incoming_saves;
     if (plan_.saves_ra && !ordered(31)) {
         plan_.saved_ra_offset = offset;
         offset += pointer_bytes;
@@ -1295,6 +1298,7 @@ std::string_view FunctionPlanner::mandatory_tail_failure(
         ? classify_signature_layout(hir_, subtarget_, *caller_signature, *own.abi)
         : ManagedSignatureClassification{};
     const auto changes = [&](unsigned id) {
+        if (call.noreturn_call) return true;
         if (custom) return writable.test(id);
         if ((caller.dynamic_registers && !planned_preserves(caller, name_of(id), function)) ||
             abi_clobbers(*own.abi, name_of(id), false) || contains(caller.clobbers, id)) return true;

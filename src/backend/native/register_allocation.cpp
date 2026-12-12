@@ -2072,20 +2072,24 @@ void Allocator::finish() {
         if (function_.virtual_register_assignments[reg.id]) return function_.virtual_register_assignments[reg.id]->value;
         return std::nullopt;
     };
-    for (const auto& block : function_.blocks) for (const auto& instruction : block.instructions) {
-        if (instruction.kind == InstructionKind::Call) {
-            const auto call = instruction_preservation(file_, instruction);
-            for (std::size_t unit = 0; unit < kept.preserved_bits.size(); ++unit) {
-                kept.preserved_bits[unit] = std::min(kept.preserved_bits[unit], call.preserved_bits[unit]);
+    const auto paths = machine::save_paths(function_);
+    for (const auto& block : function_.blocks) {
+        if (!paths.contains(block.id)) continue;
+        for (const auto& instruction : block.instructions) {
+            if (instruction.kind == InstructionKind::Call) {
+                const auto call = instruction_preservation(file_, instruction);
+                for (std::size_t unit = 0; unit < kept.preserved_bits.size(); ++unit) {
+                    kept.preserved_bits[unit] = std::min(kept.preserved_bits[unit], call.preserved_bits[unit]);
+                }
+                continue;
             }
-            continue;
-        }
-        const bool noop = instruction.kind == InstructionKind::Copy && instruction.defs.size() == 1 && instruction.uses.size() == 1 &&
-            physical(instruction.defs.front()) == physical(instruction.uses.front());
-        if (noop) continue;
-        for (const auto* registers : {&instruction.defs, &instruction.clobbers}) for (auto reg : *registers) {
-            if (auto unit = physical(reg); unit && *unit < file_.units.size()) {
-                kept.preserved_bits[*unit] = 0;
+            const bool noop = instruction.kind == InstructionKind::Copy && instruction.defs.size() == 1 && instruction.uses.size() == 1 &&
+                physical(instruction.defs.front()) == physical(instruction.uses.front());
+            if (noop) continue;
+            for (const auto* registers : {&instruction.defs, &instruction.clobbers}) for (auto reg : *registers) {
+                if (auto unit = physical(reg); unit && *unit < file_.units.size()) {
+                    kept.preserved_bits[*unit] = 0;
+                }
             }
         }
     }

@@ -101,7 +101,7 @@ bool check_naked_tail(const hir::Module& module, const TargetInfo& target, Diagn
         return refuse(call.location, "requires the callee to extend its result as the caller's ABI does");
 
     // A tail jump cannot save and restore any register for its caller.
-    if (!diagnostics.enabled(Warning::NakedTailClobbers)) return true;
+    if (callee.noreturn() || !diagnostics.enabled(Warning::NakedTailClobbers)) return true;
     const auto covered = [&](std::string_view name) {
         const auto* reg = find_register(target, name);
         const auto matches = [&](std::string_view other) {

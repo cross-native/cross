@@ -232,6 +232,7 @@ bool verify_allocation(const machine::Function& function, const RegisterFile& fi
         if (reg.kind == RegisterKind::Physical) return reg.id;
         return std::nullopt;
     }, is_phi);
+    const auto paths = machine::save_paths(function);
     DenseSet written(file.units.size());
     for (std::size_t b = 0; b < function.blocks.size(); ++b) {
         const auto& block = function.blocks[b];
@@ -428,6 +429,7 @@ bool verify_allocation(const machine::Function& function, const RegisterFile& fi
                         break;
                     }
                 }
+                if (!paths.contains(block.id)) return;
                 if (call) {
                     for (std::size_t unit = 0; unit < file.units.size(); ++unit) {
                         if (preservation.preserved_bits[unit] < own.preserved_bits[unit]) written.insert(unit);

@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "target/x86_64/dynamic_abi_plan.hpp"
 
+#include "middle/mir_analysis.hpp"
 #include "model/model.hpp"
 #include "target/subtarget.hpp"
 #include "target/x86_64/features.hpp"
@@ -618,14 +619,25 @@ DynamicAbiPlans build_dynamic_abi_plans(
             }
         }
     }
+    std::vector<std::vector<const mir::ManagedValue*>> calls(hir_module.functions.size());
+    for (const auto& plan : result.mutable_entries()) {
+        const auto* body = managed.find(plan.function);
+        if (!body) continue;
+        const auto paths = mir::return_paths(*body, hir_module);
+        for (const auto& block : body->blocks) {
+            if (!paths.contains(block.id)) continue;
+            for (auto id : block.values) {
+                const auto& value = body->values[id.value];
+                if (value.kind == mir::ValueKind::Call) calls[plan.function.value].push_back(&value);
+            }
+        }
+    }
     bool changed = true;
     while (changed) {
         changed = false;
         for (auto& plan : result.mutable_entries()) {
-            const auto* body = managed.find(plan.function);
-            if (!body) continue;
-            for (const auto& value : body->values) {
-                if (value.kind != mir::ValueKind::Call) continue;
+            for (const auto* call : calls[plan.function.value]) {
+                const auto& value = *call;
                 const auto signature = hir::call_signature(
                     hir_module, value.callee, value.call_signature);
                 if (!signature) continue;

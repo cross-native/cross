@@ -1498,7 +1498,7 @@ private:
         }
         if (current_block_) {
             if (void_type(hir_, function.result_type) &&
-                !function.definition->attribute("noreturn")) {
+                !function.noreturn()) {
                 copy_out_parameters(function.location);
                 terminate(TerminatorKind::Return, function.location, std::nullopt, {});
             } else {
@@ -8173,16 +8173,7 @@ private:
         for (const auto& argument : call.call_arguments) {
             if (argument.value) call.operands.push_back(*argument.value);
         }
-        const bool noreturn =
-            callee &&
-            ((callee->definition &&
-              callee->definition->attribute("noreturn")) ||
-             std::any_of(
-                 callee->declarations.begin(), callee->declarations.end(),
-                 [](const FunctionDecl* declaration) {
-                     return declaration->attribute("noreturn") != nullptr;
-                 }));
-        if (noreturn && &expression != musttail_call_) {
+        if (callee && callee->noreturn() && &expression != musttail_call_) {
             terminate(TerminatorKind::Unreachable, expression.location,
                       std::nullopt, {});
             co_return result;

@@ -20,6 +20,14 @@
 #include <unordered_set>
 
 namespace cross::hir {
+
+bool Function::noreturn() const {
+    return (definition && definition->attribute("noreturn")) ||
+        std::ranges::any_of(declarations, [](const FunctionDecl* decl) {
+            return decl->attribute("noreturn") != nullptr;
+        });
+}
+
 namespace {
 
 std::string decode_attribute_string(const Attribute* attribute) {
@@ -1769,7 +1777,8 @@ private:
             if ((!placed && previous_naked != declaration_naked) || !same_abi ||
                 decode_attribute_string(previous.attribute("stack_cleanup")) !=
                     decode_attribute_string(declaration.attribute("stack_cleanup")) ||
-                (!placed && decoded_clobbers(previous) != decoded_clobbers(declaration))) return false;
+                (!placed && !canonical.noreturn() && !declaration.attribute("noreturn") &&
+                 decoded_clobbers(previous) != decoded_clobbers(declaration))) return false;
         }
         for (std::size_t index = 0; index < canonical.parameters.size(); ++index) {
             const auto& left = canonical.parameters[index];
@@ -2202,7 +2211,8 @@ private:
                     floating::exception_behavior(attribute->arguments.front());
             }
             function.naked = representative->attribute("naked") != nullptr;
-            for (const auto& attribute : representative->attributes) {
+            // Validate each list, but only the definition grants its body scratch registers.
+            for (const auto* decl : function.declarations) for (const auto& attribute : decl->attributes) {
                 if (attribute.name == "naked" && !attribute.arguments.empty()) {
                     diagnostics_.error(attribute.location, "naked does not take arguments");
                 }
@@ -2213,7 +2223,7 @@ private:
                         diagnostics_.error(attribute.location,
                                            "clobber arguments must be string literals");
                     } else {
-                        function.clobbers.push_back(*value);
+                        if (decl == representative) function.clobbers.push_back(*value);
                         if (*value != "memory" && *value != "flags") {
                             const auto* entry = find_register(target_, *value);
                             const auto instruction_resource = std::any_of(
@@ -4081,6 +4091,7 @@ void check_naked_declarations(const Module& module, const Subtarget& subtarget,
                 fail(mismatch);
                 continue;
             }
+            if (function.noreturn()) continue;
             std::vector<std::string> declared_clobbers;
             for (const auto& attribute : declaration->attributes)
                 if (attribute.name == "clobber")

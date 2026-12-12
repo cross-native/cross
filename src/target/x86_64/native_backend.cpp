@@ -9418,17 +9418,6 @@ private:
                                     candidate);
     }
 
-    bool elide_noreturn_saves(const hir::Function& entity) const {
-        if (!options_.elide_noreturn_saves ||
-            options_.unwind_model != UnwindModel::None ||
-            options_.unwind_tables || options_.asynchronous_unwind_tables ||
-            entity.naked || manual_plans_.find(entity.id) ||
-            returns_twice_or_interrupt(entity)) {
-            return false;
-        }
-        return source_ && !mir::has_reachable_return(*source_);
-    }
-
     unsigned available_vector_bits() const {
         return subtarget_.has_feature(Feature::Avx512f) ? 512U
              : subtarget_.has_feature(Feature::Avx) ? 256U : 128U;
@@ -9491,12 +9480,23 @@ private:
     // scratch choices; do not widen them to conceal a preservation violation.
     void preserve_boundary_contract() {
         if (current_.frame.elide_incoming_saves) return;
+        const auto paths = machine::save_paths(current_);
         // A hard-register object changes storage that the boundary may
         // preserve; the prologue saves it with the other preserved registers.
         // Adding a save appends a slot, so collect the registers first.
+        std::vector<bool> written(current_.stack_slots.size(), paths.all());
+        if (!paths.all()) for (const auto& block : current_.blocks) {
+            if (!paths.contains(block.id)) continue;
+            for (const auto& op : block.instructions) {
+                if (op.opcode != Opcode::FixedStore) continue;
+                const auto id = std::get<machine::StackSlotOperand>(op.operands.front()).slot;
+                written[id.value] = true;
+            }
+        }
         std::vector<std::uint32_t> bound;
-        for (const auto& slot : current_.stack_slots) {
-            if (!slot.hard_register) continue;
+        for (std::size_t id = 0; id < current_.stack_slots.size(); ++id) {
+            const auto& slot = current_.stack_slots[id];
+            if (!slot.hard_register || !written[id]) continue;
             const auto* view = machine_register_view(*slot.hard_register);
             if (view && !find_register(subtarget_.target(), view->name)->managed_read_only() &&
                 (view->register_class == RegisterClass::integer ||
@@ -9510,6 +9510,7 @@ private:
         const auto anchor = current_.frame.cfa_anchor_register;
         std::unordered_map<std::uint32_t, unsigned> required;
         for (const auto& block : current_.blocks) {
+            if (!paths.contains(block.id)) continue;
             for (const auto& instruction : block.instructions) {
                 auto writes = instruction.clobbers;
                 if (copy_into_fixed_register(instruction) || instruction.opcode == Opcode::AbiLoad ||
@@ -9542,6 +9543,7 @@ private:
         // A call may preserve a narrower view than this function promises.
         const auto& own_ranges = dynamic_plans_.preserved_ranges(hir_, current_.source);
         for (const auto& block : current_.blocks) {
+            if (!paths.contains(block.id)) continue;
             for (const auto& instruction : block.instructions) {
                 if (instruction.kind != machine::InstructionKind::Call) continue;
                 const auto callee_ranges = call_preserved_ranges(hir_, dynamic_plans_, instruction);
@@ -10752,6 +10754,7 @@ private:
             if (options_.debug_info && options_.debug_info->variables) instruction.debug_call = value.id;
             instruction.call_signature = value.call_signature;
             instruction.must_tail = value.must_tail;
+            instruction.noreturn_call = value.callee && hir_.function(*value.callee).noreturn();
             if (value.callee) {
                 instruction.operands.push_back(machine::SymbolOperand{
                     hir_.function(*value.callee).link_symbol, 0, true,
@@ -11479,6 +11482,7 @@ private:
         if (!compatible_tail_results(own, results, same_tail_register,
                 [](const auto& a, const auto& b) { return same_tail_piece(a, b, same_tail_register); }))
             return "caller and callee result locations are incompatible";
+        if (call.noreturn_call) return {};
         const auto* manual_callee = manual_plans_.find(call.direct_callee, call.call_signature);
         if (!manual && !manual_callee)
             return tail_preservation_failure(hir_, dynamic_plans_, current_, call);
@@ -14871,6 +14875,7 @@ private:
         // Indexed dispatch addresses the table through RBX and an offset
         // register: the selector's own when nothing else reads it, RSI
         // otherwise. A direct compare chain needs neither.
+        const auto paths = machine::save_paths(current_);
         std::unordered_map<std::uint32_t, std::size_t> selector_uses;
         for (const auto& block : current_.blocks) {
             for (const auto& instruction : block.instructions) {
@@ -14902,6 +14907,7 @@ private:
                     machine::PhysicalRegisterId{table_offset->storage_id},
                     machine::i64));
             }
+            if (!paths.contains(block.id)) continue;
             add_preserved_storage(table_base->storage_id);
             if (!destructive_offset) {
                 add_preserved_storage(table_offset->storage_id);
@@ -21774,8 +21780,10 @@ private:
         const auto* own_dynamic = dynamic_plans_.find(current_.source);
         const auto& own_views = own_dynamic ? own_dynamic->preserved_views
                                            : function_abi->call_preserved_views;
-        for (const auto& assignment : current_.virtual_register_assignments) {
-            if (!assignment) continue;
+        const auto written = machine::virtual_writes(current_, machine::save_paths(current_));
+        for (std::size_t id = 0; id < current_.virtual_register_assignments.size(); ++id) {
+            const auto assignment = current_.virtual_register_assignments[id];
+            if (!assignment || !written[id]) continue;
             const auto* view = canonical_storage_view(*assignment);
             if (!view || current_function_may_clobber(*view)) continue;
             const auto& colors = view->register_class == RegisterClass::simd
@@ -23749,7 +23757,10 @@ private:
                                 dynamic_plans_.preserved_ranges(hir_, entity.id))
             : nullptr;
         current_.entry = {source.entry.value};
-        current_.frame.elide_incoming_saves = elide_noreturn_saves(entity);
+        current_.frame.elide_noreturn_saves = machine::can_elide_saves(options_, entity) &&
+            !manual_plans_.find(entity.id);
+        current_.frame.elide_incoming_saves = current_.frame.elide_noreturn_saves &&
+            !mir::has_reachable_return(source);
         promoted_.clear();
         implied_masks_.clear();
         tail_input_homes_.clear();
@@ -24388,6 +24399,7 @@ const RegisterView* manual_tail_jump_register(
 std::string_view tail_preservation_failure(
     const hir::Module& module, const DynamicAbiPlans& dynamic_plans,
     const machine::Function& function, const machine::Instruction& call) {
+    if (call.noreturn_call) return {};
     const auto& own_ranges = dynamic_plans.preserved_ranges(module, function.source);
     const auto callee_ranges = call_preserved_ranges(module, dynamic_plans, call);
     for (unsigned storage = 0; storage < own_ranges.size(); ++storage) {

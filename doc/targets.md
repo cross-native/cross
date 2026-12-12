@@ -110,7 +110,11 @@ need the same quoting, for example `ENTRY("app::run")` in a GNU `ld` script.
 `cfi` entry emits DWARF CFI on ELF and Mach-O. The shipped `seh` entry emits
 Win64 unwind codes on COFF. Neither option links an unwinder.
 `-funwind-model=platform` keeps incoming frame state intact for a platform
-unwinder even without tables.
+unwinder even without tables. With `-funwind-model=none` and no tables,
+`-felide-noreturn-saves` allows x86-64, MIPS and AArch64 to omit the save of
+each preserved register changed only on paths that cannot return. The same
+rule covers the incoming link register on MIPS and AArch64. Required frame
+records and call alignment still apply.
 
 For a stack walker of your own, define an [unwind entry](models.md#unwind-entries)
 with `format = records`. Use `granularity = range` for asynchronous tables.
@@ -147,6 +151,12 @@ account for the delay slot on targets that have one.
 The current targets register numeric address space 0. They also support
 named address spaces from the loaded models, including `flat32`. A
 nonzero numeric address space requires a corresponding target entry.
+
+A declaration of a naked function must agree with the definition's ABI and
+endpoint registers. For a `[[noreturn]]` function the declaration may omit or
+change the definition's clobber list, whether or not it specifies `naked`.
+Each list must still name valid resources. Only changes observable on return
+contribute to inferred register clobbers and tail-call preservation checks.
 
 In a naked function, `goto F;` jumps to a named function's entry with the
 current machine state. The direct branch is `jmp` on x86-64, `j` on MIPS,
@@ -1222,8 +1232,9 @@ the initial values of `in` and `inout` parameters in their named registers.
 After the call the caller takes the result and the final values of `out`
 and `inout` parameters from their named registers. The ABI places the other
 endpoints, an `out` or `inout` parameter as its channel's address. A call
-keeps every register outside the function's clobbers and interface, and
-aligns the stack only as the function's ABI requires.
+aligns the stack as the function's ABI requires. On return it keeps every
+register outside the function's clobbers and interface. A call to a
+`[[noreturn]]` function has no such preservation obligation.
 
 `[[musttail]] return f(a);` in a naked function is `j f`: each argument must
 already be in the register where `f` receives it, and `f` must return in the

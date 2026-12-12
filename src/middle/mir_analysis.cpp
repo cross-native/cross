@@ -464,22 +464,27 @@ SlotConflicts slot_conflicts(const ManagedFunction& function, const hir::Module&
     return result;
 }
 
+static ReturnPaths paths_to_exit(const ManagedFunction& function, const hir::Module* module) {
+    return ReturnPaths(function.blocks, [&](const ManagedBlock& block) {
+        const auto kind = block.terminator.kind;
+        if (kind == TerminatorKind::None || kind == TerminatorKind::IndirectBranch) return true;
+        if (kind != TerminatorKind::Return) return false;
+        // A mandatory tail call has a syntactic return even when the
+        // callee cannot return. It still needs the frame torn down.
+        if (module) for (auto id : block.values) {
+            const auto& value = function.values[id.value];
+            if (value.must_tail && value.callee && module->function(*value.callee).noreturn()) return false;
+        }
+        return true;
+    }, [](const ManagedBlock& block) -> const auto& { return block.terminator.successors; });
+}
+
+ReturnPaths return_paths(const ManagedFunction& function, const hir::Module& module) {
+    return paths_to_exit(function, &module);
+}
+
 bool has_reachable_return(const ManagedFunction& function) {
-    if (function.entry.value >= function.blocks.size()) return true;
-    std::vector<bool> seen(function.blocks.size());
-    std::vector<BlockId> pending{function.entry};
-    while (!pending.empty()) {
-        const auto id = pending.back();
-        pending.pop_back();
-        if (id.value >= function.blocks.size()) return true;
-        if (seen[id.value]) continue;
-        seen[id.value] = true;
-        const auto& terminator = function.blocks[id.value].terminator;
-        if (terminator.kind == TerminatorKind::Return || terminator.kind == TerminatorKind::None ||
-            terminator.kind == TerminatorKind::IndirectBranch) return true;
-        pending.insert(pending.end(), terminator.successors.begin(), terminator.successors.end());
-    }
-    return false;
+    return paths_to_exit(function, nullptr).contains(function.entry);
 }
 
 namespace {

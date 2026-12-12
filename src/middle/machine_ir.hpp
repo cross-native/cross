@@ -522,6 +522,7 @@ struct Instruction {
     // function's exception behavior never runs where the source does not.
     bool may_trap{};
     bool must_tail{};
+    bool noreturn_call{};
     // Selection has resolved the call as a tail transfer.
     bool tail_transfer{};
     // All destinations of this indirect branch are CFG successors.
@@ -621,6 +622,8 @@ struct FrameInfo {
     std::vector<FrameComponent> components;
     bool has_frame_pointer{};
     bool dynamic_stack{};
+    // Elision on paths without a return, and the stronger whole-frame case.
+    bool elide_noreturn_saves{};
     bool elide_incoming_saves{};
     bool finalized{};
 };
@@ -829,6 +832,10 @@ bool verify(const Function& function, Diagnostics& diagnostics);
                                              FrameEffect effect,
                                              SourceLocation location);
 [[nodiscard]] bool may_return(const Function& function);
+[[nodiscard]] bool can_elide_saves(const CompilerOptions& options, const hir::Function& entity);
+[[nodiscard]] ReturnPaths return_paths(const Function& function);
+[[nodiscard]] ReturnPaths save_paths(const Function& function);
+[[nodiscard]] std::vector<bool> virtual_writes(const Function& function, const ReturnPaths& paths);
 [[nodiscard]] bool verify_frame_program(const Function& function,
                                         Diagnostics& diagnostics);
 

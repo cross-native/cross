@@ -6892,7 +6892,7 @@ private:
             }
             const auto file = allocation_register_file(subtarget_, options_, *abi_);
             own = function_preservation(file, subtarget_, options_, hir_, hir_.function(source_->source));
-            if (!std::ranges::equal(own.preserved_bits, kept.preserved_bits,
+            if (!(callee && callee->noreturn()) && !std::ranges::equal(own.preserved_bits, kept.preserved_bits,
                     [](auto required, auto preserved) { return required <= preserved; })) {
                 unsupported(item.location, "[[musttail]] calls whose callee preserves fewer register bits");
                 return;
@@ -7099,6 +7099,7 @@ private:
         call.kind = machine::InstructionKind::Call;
         if (options_.debug_info && options_.debug_info->variables) call.debug_call = item.id;
         call.must_tail = item.must_tail;
+        call.noreturn_call = callee && callee->noreturn();
         call.tail_transfer = sibling;
         call.has_side_effects = true;
         std::vector<std::pair<Register, Register>> implicit;

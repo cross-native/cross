@@ -4131,12 +4131,16 @@ receives or returns it, an automatic endpoint taking the declaration's ABI
 placement. For an endpoint whose register holds its type only in a wider mode,
 or that is a record, a parameter with a register location in a declaration has
 one in the definition, and a result with a register location in the
-definition has one in each declaration. A `naked` declaration repeats the
-definition's `clobber` list and requires a naked definition. A call through a
-declaration without `naked` may change the definition's interface registers,
-the declaration's clobbers, and, unless the declaration is a complete manual
-interface, the registers that its ABI lets calls change; a naked definition
-that may change another register is a required diagnostic.
+definition has one in each declaration. A `naked` declaration requires a
+naked definition. For a function that can return, a `naked` declaration
+repeats the definition's `clobber` list. A call through a declaration without
+`naked` may change the definition's interface registers, the declaration's
+clobbers, and, unless the declaration is a complete manual interface, the
+registers that its ABI lets calls change. A naked definition that may change
+another register on return is a required diagnostic. For a `[[noreturn]]`
+function the clobber lists may differ, including when a plain declaration
+omits the list. The definition's own list still governs its use of scratch
+registers.
 
 Because `[[naked]]` functions have no Cross epilogue, parameter copy-out occurs
 only through their declared physical output locations. The programmer is
@@ -4848,7 +4852,11 @@ The following function and statement attributes are normative:
 | `checker`, `checker("warning")` | Defines a call checker, controlled by the named warning when one is given; implies `eval_only`. |
 
 `[[noreturn]]` is the sole no-return declaration spelling. Its calls perform
-no copy-out; output-capable parameters are permitted but warned as unobservable.
+no copy-out. Output-capable parameters are permitted but warned as unobservable.
+No caller resumes after such a call, so its clobbers impose no preservation
+requirements on the caller. Declarations of a `[[noreturn]]` function may
+differ from its definition in clobbers. Each list must name valid resources.
+The ABI, endpoint and other redeclaration checks still apply.
 Mandatory translation-time evaluation diagnoses a reached normal return or
 fallthrough from a `noreturn` function, including an ordinary helper. Failed
 evaluation retains its original failure; it is not a normal return.
@@ -4872,11 +4880,18 @@ entry, see [models.md](models.md#unwind-entries)) describe those
 instructions; they neither allocate the frame nor supply an unwind
 runtime. Unwind tables are emitted only with
 `-funwind-tables` or `-fasynchronous-unwind-tables`. Under the default
-`-funwind-model=none`, `-felide-noreturn-saves` lets a function from which no
-execution returns skip saving incoming callee-saved values; local storage, call
-alignment, and values live across calls are always kept.
+`-funwind-model=none`, without unwind tables, `-felide-noreturn-saves` lets a
+function omit the save of an incoming preserved register if it changes only
+on paths that cannot return. This includes the return address when only
+such paths overwrite it. Local storage, call alignment, and values live
+across calls are always kept. `-fno-elide-noreturn-saves` keeps the saves.
 `-funwind-model=platform` keeps incoming frame state intact for a platform
-unwinder; see [targets.md](targets.md#object-formats).
+unwinder. See [targets.md](targets.md#object-formats).
+
+A function's inferred register clobbers account only for paths that can
+return to its caller. This applies to dynamic interfaces, `-fipa-ra` and
+`[[musttail]]` compatibility regardless of the save or unwind options.
+A tail transfer to a function that may return counts as a returning path.
 
 `[[musttail]] return callee(arguments);` is valid only when caller and
 callee have compatible physical ABI, stack cleanup, result locations, and

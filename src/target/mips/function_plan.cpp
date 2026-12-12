@@ -140,7 +140,9 @@ std::optional<mir::FunctionAssembly> FunctionPlanner::emit_function(
         };
         // Calls can modify architectural state without a corresponding
         // register write in the caller's instruction stream.
+        const auto paths = machine::return_paths(function);
         for (const auto& block : function.blocks) {
+            if (!paths.contains(block.id)) continue;
             for (const auto& call : block.instructions) {
                 if (call.kind != machine::InstructionKind::Call) continue;
                 const auto signature = hir::call_signature(hir_, call.direct_callee, call.call_signature);
@@ -162,7 +164,7 @@ std::optional<mir::FunctionAssembly> FunctionPlanner::emit_function(
         }
         for (const auto& item : plan_.hazards.code()) {
             const auto* word = std::get_if<IssuedInstruction>(&item);
-            if (!word) continue;
+            if (!word || !paths.contains(word->block)) continue;
             const auto& effects = word->effects;
             std::string_view missing;
             for (unsigned id = 0; id < 64; ++id)

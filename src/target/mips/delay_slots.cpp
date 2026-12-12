@@ -1662,6 +1662,14 @@ PhysicalSet FunctionPlanner::live_on_edge(const machine::Function& function,
     if (!block || successor.value >= plan_.live_in.size()) {
         return PhysicalSet{}.set();
     }
+    // A write taken from a nonreturning arm need not have a save or
+    // appear in our call summary. Never speculate it onto a return path.
+    if (!plan_.return_paths.all() && plan_.return_paths.contains(successor)) {
+        const auto* source = find_block(function, predecessor);
+        if (!source || std::ranges::any_of(source->successors, [&](auto id) {
+                return !plan_.return_paths.contains(id);
+            })) return PhysicalSet{}.set();
+    }
     const auto [read, written] =
         phi_edge_registers(function, *block, predecessor);
     return (plan_.live_in[successor.value] & ~written) | read;
@@ -1675,6 +1683,7 @@ PhysicalSet FunctionPlanner::live_on_edge(const machine::Function& function,
 // operands (naked bodies, implicit register effects, a branch back to the entry
 // with its parameter captures) get no solution.
 void FunctionPlanner::compute_physical_liveness(const machine::Function& function) {
+    plan_.return_paths = machine::return_paths(function);
     plan_.live_in.clear();
     plan_.static_addresses.clear();
     for (const auto& block : function.blocks) {

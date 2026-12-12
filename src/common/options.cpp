@@ -928,7 +928,7 @@ std::span<const OptionDefinition> common_option_definitions() {
          "permit direct references to externally visible data"},
         {"f.elide-noreturn-saves", {}, OptionValueKind::Boolean, false, {}, 0, 0,
          OptionCategory::Optimization, true, OptionImplementation::Implemented,
-         "omit unobservable incoming register saves in non-returning functions"},
+         "omit incoming register saves for changes confined to non-returning paths"},
         {"f.profile-sample-use", {}, OptionValueKind::Text, std::string(), {}, 0, 0,
          OptionCategory::Optimization, false, OptionImplementation::Implemented,
          "read counts from a line or Cross probe sample profile"},

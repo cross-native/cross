@@ -4,6 +4,7 @@
 
 #include "common/control_flow.hpp"
 #include "middle/mir.hpp"
+#include "middle/return_paths.hpp"
 
 #include <cstddef>
 #include <cstdint>
@@ -17,6 +18,7 @@ namespace cross::mir {
 
 std::optional<UInt128> unsigned_upper_bound_at_exit(const ManagedFunction& function,
                                                   ValueId value, BlockId at);
+[[nodiscard]] ReturnPaths return_paths(const ManagedFunction& function, const hir::Module& module);
 bool has_reachable_return(const ManagedFunction& function);
 
 std::unordered_set<std::string_view> alias_targets(const hir::Module& module);

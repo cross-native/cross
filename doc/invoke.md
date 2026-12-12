@@ -690,12 +690,19 @@ unavailable when its lanes hold different values. A local name or typedef is
 visible from its declaration within its lexical scope. Each inline copy has
 its own scopes.
 
-From `-O1`, a function that never returns does not save the preserved
-registers it changes (`-fno-elide-noreturn-saves` keeps the saves); its
-call-frame information marks them undefined, so a debugger reports their
-values in the calling frames as not saved. A jump table keeps control within
-its listed destinations. An indirect transfer with unknown destinations keeps
-the incoming saves.
+From `-O1`, `-felide-noreturn-saves` omits saves of incoming preserved
+registers changed only on paths that cannot return. For example, a call to
+a `[[noreturn]]` function on an error path needs no save for its clobbers
+or for the link register it overwrites. A change on any returning path
+still requires preservation. The compiler keeps local storage, call alignment
+and values live across calls. A jump table keeps control within its listed
+destinations. An indirect transfer with unknown destinations keeps the
+incoming saves.
+
+Elision requires the default `-funwind-model=none` and no unwind tables.
+`-fno-elide-noreturn-saves`, `-funwind-model=platform`, `-funwind-tables`
+and `-fasynchronous-unwind-tables` keep the saves. For a function with no
+return, call-frame information marks the omitted values undefined.
 
 Debuggers read the compile unit as C++, so qualified names work as in
 `break app::run`; generic instances and the specialized copies of a function
@@ -725,7 +732,7 @@ keeps that setting whatever groups it also enables, wherever they appear, so
 | `-Waligned-typedef-size` | default | A typedef's requested alignment increases its size beyond its record's size; put `[[aligned(...)]]` after the record's tag to align the record itself. |
 | `-Wprofile-mismatch` | default | Notes about ignored stale [sample line records](#sample-profiles). These remain notes under `-Werror`. |
 | `-Wcpp` | default | `#warning` directives. |
-| `-Wnaked-tail-clobbers` | default | A naked `[[musttail]]` jumps to a callee whose interface or declared clobbers allow it to change a register the caller promises to keep. |
+| `-Wnaked-tail-clobbers` | default | A naked `[[musttail]]` jumps to a returning callee whose interface or declared clobbers allow it to change a register the caller promises to keep. |
 | `-Wunreachable-code` | default | A statement after one that cannot complete normally, in the same block with no label between them: `return`, `goto`, `break`, `continue`, a call of a `[[noreturn]]` function, `$::unreachable`, or `$::trap`, a target instruction whose every form jumps, returns, or traps (such as MIPS `$::_jr` and `$::_eret`), an `if` whose branches all end so, a `switch` with its own `default` label whose last statement ends so and that no `break` leaves, or a loop whose condition is a constant true that no `break` leaves. The first statement of each such run is reported, with a note at the statement that ends control; empty statements, static assertions, and declarations that initialize no automatic object are not. |
 | `-Wvarargs` | default | A call that passes a variadic binding of a record state, such as `sysv_abi`'s `va_list`, after an earlier call may have advanced the record, with no `$::variadic_start` or assignment of the binding in between. |
 | `-Wformat` | `-Wall` | Calls whose arguments do not match their format string, as checked by `$::format::printf` and `$::format::scanf` ([language.md](language.md#abis-and-interoperability)) or by any call checker declared for this warning ([metaprogramming.md](metaprogramming.md#call-checkers)). |

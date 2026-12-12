@@ -30,40 +30,64 @@ struct SavedRegister {
 
 } // namespace
 
-bool may_return(const Function& function) {
-    std::unordered_map<std::uint32_t, const Block*> blocks;
-    for (const auto& block : function.blocks) blocks.emplace(block.id.value, &block);
-    std::unordered_set<std::uint32_t> visited;
-    std::vector<BlockId> pending{function.entry};
-    while (!pending.empty()) {
-        const auto id = pending.back();
-        pending.pop_back();
-        if (!visited.insert(id.value).second) continue;
-        const auto found = blocks.find(id.value);
-        if (found == blocks.end() || found->second->instructions.empty()) return true;
-        const auto& block = *found->second;
-        switch (block.instructions.back().kind) {
+static ReturnPaths paths_to_exit(const Function& function, bool teardown) {
+    return ReturnPaths(function.blocks, [&](const Block& block) {
+        if (block.instructions.empty()) return true;
+        const auto& last = block.instructions.back();
+        switch (last.kind) {
         case InstructionKind::Return:
-        case InstructionKind::Target:
-        case InstructionKind::Copy:
-        case InstructionKind::ImplicitDef:
-        case InstructionKind::Scratch:
-        case InstructionKind::Call:
-            return true;
+            return teardown || std::ranges::none_of(block.instructions, &Instruction::noreturn_call);
         case InstructionKind::IndirectBranch:
-            if (!block.instructions.back().exhaustive_targets || block.successors.empty())
-                return true;
-            [[fallthrough]];
+            return !last.exhaustive_targets || block.successors.empty();
         case InstructionKind::Branch:
         case InstructionKind::ConditionalBranch:
-            pending.insert(pending.end(), block.successors.begin(), block.successors.end());
-            break;
         case InstructionKind::Unreachable:
         case InstructionKind::Trap:
-            break;
+            return false;
+        default:
+            return true;
+        }
+    }, [](const Block& block) -> const auto& { return block.successors; });
+}
+
+bool may_return(const Function& function) {
+    return paths_to_exit(function, true).contains(function.entry);
+}
+
+bool can_elide_saves(const CompilerOptions& options, const hir::Function& entity) {
+    const auto special = [](const FunctionDecl* decl) {
+        return decl && (decl->attribute("returns_twice") || decl->attribute("interrupt"));
+    };
+    return options.elide_noreturn_saves && options.unwind_model == UnwindModel::None &&
+        !options.unwind_tables && !options.asynchronous_unwind_tables && !entity.naked &&
+        !special(entity.definition) && std::ranges::none_of(entity.declarations, special);
+}
+
+ReturnPaths return_paths(const Function& function) {
+    return paths_to_exit(function, false);
+}
+
+ReturnPaths save_paths(const Function& function) {
+    return function.frame.elide_noreturn_saves ? return_paths(function) : ReturnPaths{};
+}
+
+std::vector<bool> virtual_writes(const Function& function, const ReturnPaths& paths) {
+    // Keep assignments without a visible definition (e.g. after copy
+    // elimination). Exclude a color only with evidence for every write.
+    std::vector<bool> written(function.virtual_registers.size(), true);
+    if (paths.all()) return written;
+    std::vector<bool> seen(written.size());
+    for (const auto& block : function.blocks) {
+        const bool returns = paths.contains(block.id);
+        for (const auto& instruction : block.instructions) {
+            for (auto reg : instruction.defs) {
+                if (reg.kind != RegisterKind::Virtual) continue;
+                written[reg.id] = returns || (seen[reg.id] && written[reg.id]);
+                seen[reg.id] = true;
+            }
         }
     }
-    return false;
+    return written;
 }
 
 Instruction frame_instruction(TargetOpcodeId opcode, FrameEffect effect,

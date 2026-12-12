@@ -24,18 +24,10 @@ constexpr std::uint32_t align_up(std::uint32_t value, std::uint32_t alignment) {
     return (value + alignment - 1U) & ~(alignment - 1U);
 }
 
-bool returns_twice_or_interrupt(const hir::Function& entity) {
-    const auto special = [](const FunctionDecl* declaration) {
-        return declaration &&
-               (declaration->attribute("returns_twice") || declaration->attribute("interrupt"));
-    };
-    return special(entity.definition) ||
-           std::any_of(entity.declarations.begin(), entity.declarations.end(), special);
-}
-
 // Tail calls release the frame before transferring control.
-bool makes_calls(const machine::Function& function, bool include_tails) {
+bool makes_calls(const machine::Function& function, bool include_tails, const ReturnPaths& paths = {}) {
     return std::ranges::any_of(function.blocks, [&](const auto& block) {
+        if (!paths.contains(block.id)) return false;
         return std::ranges::any_of(block.instructions, [&](const auto& instruction) {
             return instruction.opcode == Opcode::TlsDescriptor ||
                    (instruction.kind == machine::InstructionKind::Call &&
@@ -46,9 +38,9 @@ bool makes_calls(const machine::Function& function, bool include_tails) {
 
 class FrameLowering {
 public:
-    FrameLowering(SelectedFunction& selected, const hir::Function& entity, const AbiEntry& abi, const native::CallPreservation& own,
+    FrameLowering(SelectedFunction& selected, const AbiEntry& abi, const native::CallPreservation& own,
                   const CompilerOptions& options, Diagnostics& diagnostics)
-        : selected_(selected), function_(selected.function), entity_(entity), abi_(abi),
+        : selected_(selected), function_(selected.function), abi_(abi),
           options_(options), diagnostics_(diagnostics), own_(own) {}
 
     bool run(bool& needs_scratch) {
@@ -67,10 +59,8 @@ public:
                                                   slot.kind != machine::StackSlotKind::IncomingArgument;
                                        });
         function_.frame.elide_incoming_saves =
-            !realign && !function_.frame.dynamic_stack && options_.elide_noreturn_saves && options_.unwind_model == UnwindModel::None &&
-            !options_.unwind_tables && !options_.asynchronous_unwind_tables &&
-            !returns_twice_or_interrupt(entity_) && !selected_.returns &&
-            !machine::may_return(function_);
+            !realign && !function_.frame.dynamic_stack && function_.frame.elide_noreturn_saves &&
+            !selected_.returns && !machine::may_return(function_);
         if (function_.frame.elide_incoming_saves) {
             saves.clear();
             function_.callee_saved_registers.clear();
@@ -84,7 +74,8 @@ public:
         const bool record = realign || function_.frame.cfa_anchor_register || function_.frame.dynamic_stack ||
             (!options_.omit_frame_pointer && !function_.frame.elide_incoming_saves &&
              (calls || slots || !saves.empty()));
-        if (!record && !function_.frame.elide_incoming_saves && non_tail_calls) {
+        if (!record && !function_.frame.elide_incoming_saves && non_tail_calls &&
+            makes_calls(function_, false, machine::save_paths(function_))) {
             saves.insert(std::find_if(saves.begin(), saves.end(), [](auto reg) { return reg.id > link_register; }),
                          gpr(link_register, 64));
         }
@@ -507,7 +498,6 @@ private:
     unsigned alignment_{16};
     SelectedFunction& selected_;
     machine::Function& function_;
-    const hir::Function& entity_;
     const AbiEntry& abi_;
     const CompilerOptions& options_;
     Diagnostics& diagnostics_;
@@ -687,7 +677,7 @@ bool finalize_frame(SelectedFunction& selected, const hir::Function& entity, con
         program.entry_alignment = program.body_alignment = 16;
         return valid;
     }
-    return FrameLowering(selected, entity, abi, own, options, diagnostics).run(needs_scratch);
+    return FrameLowering(selected, abi, own, options, diagnostics).run(needs_scratch);
 }
 
 } // namespace cross::aarch64

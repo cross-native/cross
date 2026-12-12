@@ -3650,16 +3650,6 @@ private:
         }
     }
 
-    bool elide_noreturn_saves(const hir::Function& entity) const {
-        if (!options_.elide_noreturn_saves ||
-            options_.unwind_model != UnwindModel::None ||
-            options_.unwind_tables || options_.asynchronous_unwind_tables ||
-            entity.naked || returns_twice_or_interrupt(entity)) {
-            return false;
-        }
-        return source_ && !mir::has_reachable_return(*source_);
-    }
-
     // A thread-local object's address takes the thread pointer, which
     // `rdhwr` reads into $v1.
     void thread_pointer_clobber(machine::Instruction& result,
@@ -6420,6 +6410,7 @@ private:
             if (options_.debug_info && options_.debug_info->variables) result.debug_call = value.id;
             result.call_signature = value.call_signature;
             result.must_tail = value.must_tail;
+            result.noreturn_call = entity && entity->noreturn();
             if (value.callee) {
                 result.operands.push_back(machine::SymbolOperand{
                     hir_.function(*value.callee).link_symbol, 0, true,
@@ -10046,7 +10037,7 @@ private:
         // the registers it already writes, and the scratches.
         const bool exact =
             private_clobbers(entity) && (inputs_ ? inputs_->called : group_ && group_->called.contains(entity.id.value));
-        const auto written = exact ? clobbered_registers(function, true)
+        const auto written = exact ? clobbered_registers(function, true, true, machine::return_paths(function))
                                    : std::unordered_set<std::uint32_t>{};
         const auto& saved = function.callee_saved_registers;
         for (auto& cls : file.classes) {
@@ -11009,13 +11000,6 @@ private:
         const auto fresh = [&](machine::Register old, std::uint16_t color) {
             const auto id =
                 static_cast<std::uint32_t>(function.virtual_registers.size());
-            if (preservation) {
-                const auto reg = machine::Register::physical_register({color}, old.mode);
-                const auto units = register_units(subtarget_, function, reg);
-                for (unsigned unit = 0; unit < units.size(); ++unit)
-                    if (units.test(unit) && preservation->preserved_bits[unit])
-                        save_register(function, {unit});
-            }
             function.virtual_registers.push_back(old.mode);
             function.virtual_register_classes.push_back(
                 function.virtual_register_classes[old.id]);
@@ -11619,6 +11603,19 @@ private:
         if (pending.empty()) rename_split_ranges(function, live, versions, homes, split_name, eviction_slots);
         else rename_split_ranges(function, native::virtual_liveness(function, phi_instruction),
                                  versions, homes, split_name, eviction_slots);
+        if (preservation) {
+            // Include split reloads on the new edges, in creation order.
+            const auto written = machine::virtual_writes(function, machine::save_paths(function));
+            for (auto id = static_cast<std::uint32_t>(count); id < written.size(); ++id) {
+                const auto color = machine::storage_register(function, id);
+                if (!written[id] || !color) continue;
+                const auto reg = machine::Register::physical_register(*color, function.virtual_registers[id]);
+                const auto units = register_units(subtarget_, function, reg);
+                for (unsigned unit = 0; unit < units.size(); ++unit)
+                    if (units.test(unit) && preservation->preserved_bits[unit])
+                        save_register(function, {unit});
+            }
+        }
         return changed;
     }
 
@@ -11900,8 +11897,9 @@ private:
         for (const auto& name : hir_.function(function.source).clobbers) {
             if (auto id = physical_register_id(name)) own.preserved_bits[id->value] = 0;
         }
+        const auto paths = machine::save_paths(function);
         for (const auto& block : function.blocks) for (const auto& instruction : block.instructions) {
-            if (instruction.kind == machine::InstructionKind::Call) {
+            if (instruction.kind == machine::InstructionKind::Call && paths.contains(block.id)) {
                 saves.unite(own.required_saves(native::instruction_preservation(file, instruction)));
             }
         }
@@ -11910,15 +11908,18 @@ private:
 
     // Binding reserves storage, but only a write makes the callee
     // responsible for restoring the incoming value. Include paired FPRs.
-    PhysicalSet physical_writes(const machine::Function& function) const {
+    PhysicalSet physical_writes(const machine::Function& function, const ReturnPaths& paths = {}) const {
         PhysicalSet written;
         const auto note = [&](machine::Register r) {
             if (r.kind == machine::RegisterKind::Physical)
                 written |= register_units(subtarget_, function, r);
         };
-        for (const auto& block : function.blocks) for (const auto& op : block.instructions) {
-            for (auto reg : op.defs) note(reg);
-            for (auto reg : op.clobbers) note(reg);
+        for (const auto& block : function.blocks) {
+            if (!paths.contains(block.id)) continue;
+            for (const auto& op : block.instructions) {
+                for (auto reg : op.defs) note(reg);
+                for (auto reg : op.clobbers) note(reg);
+            }
         }
         return written;
     }
@@ -11965,7 +11966,7 @@ private:
         if (hard_units_.any() && !function.frame.elide_incoming_saves) {
             const auto& entity = hir_.function(function.source);
             const auto* abi = managed_abi_model(hir_, entity, subtarget_, options_);
-            const auto written = physical_writes(function);
+            const auto written = physical_writes(function, machine::save_paths(function));
             for (unsigned id = 0; id < 64; ++id) {
                 if (!hard_units_.test(id) || !written.test(id) ||
                     (id < fpr_physical_base && !hard_widths_.contains(id))) continue;
@@ -11994,9 +11995,11 @@ private:
                     });
                 });
             });
-        auto changed = clobbered_registers(function, true);
-        for (const auto& block : function.blocks) for (const auto& insn : block.instructions) {
-            for (const auto reg : insn.defs)
+        const auto paths = machine::save_paths(function);
+        auto changed = clobbered_registers(function, true, true, paths);
+        for (const auto& block : function.blocks) {
+            if (!paths.contains(block.id)) continue;
+            for (const auto& insn : block.instructions) for (const auto reg : insn.defs)
                 allocated_register_units(subtarget_, function, reg, true, [&](auto unit) {
                     changed.insert(unit);
                 });
@@ -12025,6 +12028,7 @@ private:
             form_naked_values_at_uses(function);
             add_expansion_scratches(function);
         }
+        const auto save_paths = machine::save_paths(function);
         if (!options_.register_allocation && !naked_) {
             const auto* abi = managed_abi_model(hir_, entity, subtarget_, options_);
             bool changed = false;
@@ -12053,6 +12057,7 @@ private:
                         function.virtual_register_assignments[id] =
                             machine::PhysicalRegisterId{fp ? fpr_physical_base : 8U};
                     }
+                    if (!save_paths.contains(block.id)) continue;
                     for (const auto& clobber : instruction.clobbers) {
                         if (clobber.kind ==
                             machine::RegisterKind::Physical) {
@@ -12752,7 +12757,7 @@ private:
                 };
                 const bool exact_clobbers = private_clobbers(entity);
                 const auto changed_anyway = exact_clobbers
-                    ? clobbered_registers(function, false) : std::unordered_set<std::uint32_t>{};
+                    ? clobbered_registers(function, false, true, machine::return_paths(function)) : std::unordered_set<std::uint32_t>{};
                 homes.register_cost = [&](std::uint32_t id, native::RegisterCandidate home,
                                           const native::RegisterTransfer& transfer)
                     -> std::optional<std::uint64_t> {
@@ -13033,6 +13038,7 @@ private:
                 }
             }
         }
+        const auto written = machine::virtual_writes(function, save_paths);
         for (std::size_t id = 0; id < count; ++id) {
             const auto assignment =
                 function.virtual_register_assignments[id];
@@ -13045,7 +13051,7 @@ private:
                     slot.elided = true;
                     slot.frame_offset.reset();
                 }
-                preserve_storage(*home);
+                if (written[id]) preserve_storage(*home);
                 continue;
             }
             if (!assignment) continue;
@@ -13056,6 +13062,7 @@ private:
                 slot.elided = true;
                 slot.frame_offset.reset();
             }
+            if (!written[id]) continue;
             preserve_storage(*assignment);
             // MIPS I saves FPRs by words, so a double's odd register needs
             // its own save.
@@ -13071,6 +13078,7 @@ private:
         // storage. Those bridge clobbers need homes even when none of the
         // caller's virtual values happens to allocate to the register.
         for (const auto& block : function.blocks) {
+            if (!save_paths.contains(block.id)) continue;
             for (const auto& instruction : block.instructions) {
                 for (const auto& clobber : instruction.clobbers) {
                     if (clobber.kind == machine::RegisterKind::Physical) {
@@ -22731,7 +22739,7 @@ private:
         // changes anyway, as -fspill-to-registers does.
         const bool exact =
             private_clobbers(entity) && (inputs_ ? inputs_->called : group_ && group_->called.contains(entity.id.value));
-        const auto changed = exact ? clobbered_registers(function, true)
+        const auto changed = exact ? clobbered_registers(function, true, true, machine::return_paths(function))
                                    : std::unordered_set<std::uint32_t>{};
         state.preserved = native::DenseSet(units);
         state.colors.resize(state.file.classes.size());
@@ -26929,11 +26937,12 @@ private:
     void save_priced_clobbers(machine::Function& function) const {
         const auto& entity = hir_.function(function.source);
         if (entity.dynamic_save_if_written.empty() || function.frame.elide_incoming_saves) return;
-        const auto written = clobbered_registers(function, true);
+        const auto paths = machine::save_paths(function);
+        const auto written = clobbered_registers(function, true, true, paths);
         // Allocation and the earlier preservation plan already price
         // colors used in this body. The late choice only intercepts
         // clobbers whose costs would otherwise pass on through it.
-        const auto local = clobbered_registers(function, true, false);
+        const auto local = clobbered_registers(function, true, false, paths);
         for (const auto& name : entity.dynamic_save_if_written) {
             const auto reg = *gpr_id(name);
             if (written.contains(reg.value) && !local.contains(reg.value)) {
@@ -26945,7 +26954,7 @@ private:
     void record_private_clobbers(const machine::Function& function) {
         const auto& entity = hir_.function(function.source);
         if (!private_clobbers(entity)) return;
-        const auto clobbered = clobbered_registers(function, true);
+        const auto clobbered = clobbered_registers(function, true, true, machine::return_paths(function));
         std::vector<machine::PhysicalRegisterId> summary;
         summary.reserve(clobbered.size());
         for (const auto id : clobbered) summary.push_back({id});
@@ -26962,7 +26971,9 @@ private:
     // call effects counts only actual local definitions, so a value
     // read directly from a call's result register is not a local write.
     std::unordered_set<std::uint32_t> clobbered_registers(
-        const machine::Function& function, bool homes, bool include_calls = true) const {
+        const machine::Function& function, bool homes, bool include_calls = true,
+        const ReturnPaths& paths = {}) const {
+        if (!paths.contains(function.entry)) return {};
         const auto& entity = hir_.function(function.source);
         // With paired FPRs a frame saves an even FPR as a doubleword,
         // which keeps its odd partner too.
@@ -26998,14 +27009,15 @@ private:
         if (release6(subtarget_)) append_name(release6_condition_fpr(subtarget_));
         if (pic_ != PicModel::None && hir_.address_bits > 32) append_name("t9");
         if (include_calls) {
-            for (const auto assignment : function.virtual_register_assignments) {
-                if (assignment) append(*assignment);
-            }
-            for (std::uint32_t id = 0; homes && id < function.virtual_register_homes.size(); ++id) {
-                if (const auto home = machine::home_register(function, id)) append(*home);
+            const auto written = machine::virtual_writes(function, paths);
+            for (std::uint32_t id = 0; id < function.virtual_register_assignments.size(); ++id) {
+                if (!written[id]) continue;
+                if (auto assignment = function.virtual_register_assignments[id]) append(*assignment);
+                if (homes) if (auto home = machine::home_register(function, id)) append(*home);
             }
         }
         for (const auto& block : function.blocks) {
+            if (!paths.contains(block.id)) continue;
             for (const auto& instruction : block.instructions) {
                 // Frame saves, restores and SP updates implement the
                 // callee's preservation contract.
@@ -27061,7 +27073,9 @@ private:
         // promises whole. Callers apply those exceptions individually.
         std::uint16_t kept = subtarget_.has_feature(Feature::Mips3) ? 64U : 32U;
         if (entity.dynamic_registers) {
+            const auto paths = machine::return_paths(function);
             for (const auto& block : function.blocks) {
+                if (!paths.contains(block.id)) continue;
                 for (const auto& instruction : block.instructions) {
                     for (const auto& view : instruction.call_preserved_views) {
                         if (view.id < fpr_physical_base &&
@@ -27718,7 +27732,9 @@ private:
         preserve_builtin_hilo(current_);
         select_frame_anchor(entity);
         odd_fpr_colors_ = permits_odd_fpr_colors(current_);
-        current_.frame.elide_incoming_saves = elide_noreturn_saves(entity) && !machine::may_return(current_);
+        current_.frame.elide_noreturn_saves = machine::can_elide_saves(options_, entity);
+        current_.frame.elide_incoming_saves = current_.frame.elide_noreturn_saves &&
+            !mir::has_reachable_return(source) && !machine::may_return(current_);
         optimize_machine_function(entry_copies);
         return std::move(current_);
     }
@@ -28078,6 +28094,7 @@ struct CallLiveness {
     unsigned live{};
     unsigned wide{};
     std::uint64_t frequency{1};
+    bool returning{};
 };
 
 // The planner also sees the shared return that native return duplication
@@ -28240,6 +28257,7 @@ std::vector<CallLiveness> call_liveness(const mir::ManagedModule& managed,
 
     const auto counts = size_goal ? std::vector<sample::BlockCount>{}
                                   : mir::sample_block_counts(managed, function, module);
+    const auto paths = mir::return_paths(function, module);
     std::vector<CallLiveness> result;
     for (std::size_t index = 0; index < blocks; ++index) {
         const auto& block = function.blocks[index];
@@ -28256,7 +28274,7 @@ std::vector<CallLiveness> call_liveness(const mir::ManagedModule& managed,
                 }
                 const std::uint64_t frequency = index < counts.size() ? counts[index].executions
                     : size_goal || !looped[index] ? 1U : 8U;
-                result.push_back({*id, value.callee, count, doublewords, frequency});
+                result.push_back({*id, value.callee, count, doublewords, frequency, paths.contains(block.id)});
             }
             read(value, live);
         }
@@ -28284,9 +28302,19 @@ void adopt_tail_contracts(const mir::ManagedModule& managed, hir::Module& module
                 const auto mine = classify_managed_interface(module, entity, subtarget, *own);
                 const auto other = classify_managed_interface(module, callee, subtarget, *theirs);
                 if (!mine || !other) continue;
+                const auto preserves = [&] {
+                    return callee.noreturn() ||
+                        (preserved_integer_bits(*theirs, register_bits) >= preserved_integer_bits(*own, register_bits) &&
+                         std::ranges::none_of(theirs->call_clobbers, [&](const std::string& name) {
+                             return abi_clobbers(*theirs, name, false) && !abi_clobbers(*own, name, false);
+                         }));
+                };
                 if (fixed) {
-                    // The private callee returns where its fixed caller does.
-                    if (std::ranges::equal(mine->results, other->results, [](const auto& a, const auto& b) {
+                    // Without an allocated summary the entire private
+                    // contract must fit the fixed caller's promises.
+                    const bool exact = options.ipa_ra && subtarget.has_feature(Feature::Mips3) &&
+                        summarized(callee, pic_model(subtarget, options) != PicModel::None);
+                    if ((exact || preserves()) && std::ranges::equal(mine->results, other->results, [](const auto& a, const auto& b) {
                             return a.indirect == b.indirect && compatible_result_pieces(a.pieces, b.pieces);
                         })) continue;
                     callee.dynamic_registered_abi = true;
@@ -28295,11 +28323,7 @@ void adopt_tail_contracts(const mir::ManagedModule& managed, hir::Module& module
                 }
                 // The private caller keeps no more than its fixed callee and
                 // offers it the incoming stack that it needs.
-                if (preserved_integer_bits(*theirs, register_bits) >= preserved_integer_bits(*own, register_bits) &&
-                    std::ranges::none_of(theirs->call_clobbers, [&](const std::string& name) {
-                        return abi_clobbers(*theirs, name, false) && !abi_clobbers(*own, name, false);
-                    }) &&
-                    other->call.outgoing_area_size <= mine->call.outgoing_area_size) continue;
+                if (preserves() && other->call.outgoing_area_size <= mine->call.outgoing_area_size) continue;
                 entity.dynamic_registered_abi = true;
                 changed = true;
                 break;
@@ -29083,7 +29107,7 @@ bool plan_dynamic_interfaces(const mir::ManagedModule& managed, hir::Module& mod
     for (std::size_t index = 0; index < count; ++index) {
         planned[index] = entity_at(index).dynamic_registers.has_value();
         for (const auto& call : calls_of[index]) {
-            if (!call.callee) continue;
+            if (!call.callee || !call.returning) continue;
             const auto callee = indices.find(call.callee->value);
             if (callee != indices.end() && entity_at(callee->second).dynamic_registers &&
                 std::ranges::find(planned_callees[index], callee->second) ==
@@ -29262,7 +29286,7 @@ bool plan_dynamic_interfaces(const mir::ManagedModule& managed, hir::Module& mod
         const auto runs = entry_runs(caller);
         RegisterMask already_clobbered;
         for (const auto& call : calls_of[caller]) {
-            if (call.callee) already_clobbered |= known_call_writes(*call.callee);
+            if (call.returning && call.callee) already_clobbered |= known_call_writes(*call.callee);
         }
         for (const auto callee : planned_callees[caller]) {
             if (calls_of[callee].empty()) continue;

@@ -581,6 +581,7 @@ private:
                        opcode == Opcode::VectorSelect || opcode == Opcode::VectorExtremum;
             };
             auto& body = function.function;
+            body.frame.elide_noreturn_saves = machine::can_elide_saves(options, entity);
             if (options.optimize_for == OptimizationGoal::Speed && !entity.naked &&
                 std::ranges::any_of(body.blocks, [&](const machine::Block& block) {
                     return std::ranges::any_of(block.instructions, packed);
@@ -861,11 +862,16 @@ private:
             if (unit < written.size()) written[unit] = true;
         };
         for (const auto unit : {16U, 17U, 30U, flags}) add(unit);
-        for (const auto& assignment : function.virtual_register_assignments) {
-            if (assignment) add(assignment->value);
+        const auto paths = machine::return_paths(function);
+        if (!paths.contains(function.entry)) return {};
+        const auto definitions = machine::virtual_writes(function, paths);
+        for (std::size_t id = 0; id < function.virtual_register_assignments.size(); ++id) {
+            const auto assignment = function.virtual_register_assignments[id];
+            if (assignment && definitions[id]) add(assignment->value);
         }
         bool floating_phis = false;
         for (const auto& block : function.blocks) {
+            if (!paths.contains(block.id)) continue;
             for (const auto& instruction : block.instructions) {
                 for (const auto& reg : instruction.defs) {
                     if (reg.kind == machine::RegisterKind::Physical) add(reg.id);
