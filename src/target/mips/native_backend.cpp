@@ -18,6 +18,7 @@
 #include "backend/native/register_verifier.hpp"
 #include "common/control_flow.hpp"
 #include "model/model.hpp"
+#include "middle/known_extension.hpp"
 #include "middle/mir_analysis.hpp"
 #include "middle/mir_profile.hpp"
 #include "middle/mir_transform.hpp"
@@ -16813,13 +16814,7 @@ private:
         return changed;
     }
 
-    // What an integer value's register holds above its significant bits:
-    // from bit `zero` up only zeros, from bit `sign - 1` up only copies of
-    // that bit. 65 means unknown.
-    struct KnownExtension {
-        unsigned zero{65};
-        unsigned sign{65};
-    };
+    using KnownExtension = machine::KnownExtension;
 
     // The extension the instruction that defines a value establishes, as
     // the emitter produces it.
@@ -16929,6 +16924,15 @@ private:
             else if (bits <= 16) known.sign = 16;
             else if (bits <= 32) known.sign = 32;
             break;
+        case Opcode::Fptoui:
+        case Opcode::Fptosi:
+            // Splitting the conversion normalizes a narrow GPR result
+            // after the transfer from the FPU.
+            if (bits == 8 || bits == 16) {
+                if (definition.opcode == Opcode::Fptoui) known.zero = bits;
+                else known.sign = bits;
+            }
+            break;
         case Opcode::UnalignedLoadSigned:
             // The high byte is read with LB before shifting and merging.
             if (bits <= 16) known.sign = bits;
@@ -16964,6 +16968,10 @@ private:
                 switch (decode_opcode(producer.opcode)) {
                 case Opcode::Parameter:
                 case Opcode::Constant:
+                case Opcode::LoadSigned:
+                case Opcode::PointerLoadSigned:
+                case Opcode::IndexedLoadSigned:
+                case Opcode::GlobalLoadSigned:
                 case Opcode::LoadUnsigned:
                 case Opcode::PointerLoadUnsigned:
                 case Opcode::IndexedLoadUnsigned:
@@ -16994,17 +17002,19 @@ private:
             }
             break;
         case Opcode::And:
-            if (const auto* mask = immediate();
-                mask && mask->high == 0 &&
-                mask->value < (std::uint64_t{1} << 31)) {
-                known.zero = static_cast<unsigned>(std::bit_width(mask->value));
+        case Opcode::Or:
+        case Opcode::Xor: {
+            KnownExtension right;
+            if (const auto* literal = immediate();
+                literal && literal->high == 0 && literal->value <= 0xffffU) {
+                right = KnownExtension::constant(literal->value);
             } else if (definition.uses.size() == 2) {
-                const auto left = input(0);
-                const auto right = input(1);
-                const auto width = std::min(left.zero, right.zero);
-                if (width < bits) known.zero = width;
+                right = input(1);
+            } else {
+                break;
             }
-            break;
+            return KnownExtension::bitwise(input(0), right, definition.opcode == Opcode::And);
+        }
         case Opcode::Srem:
         case Opcode::Urem:
             // A remainder's magnitude is bounded by the dividend. A
@@ -17049,11 +17059,8 @@ private:
                     ? value->value
                     : static_cast<std::uint64_t>(static_cast<std::int64_t>(
                           static_cast<std::int32_t>(static_cast<std::uint32_t>(value->value))));
-                if (static_cast<std::int64_t>(held) >= 0) {
-                    known.zero = static_cast<unsigned>(std::bit_width(held));
-                }
+                known = KnownExtension::constant(held);
             }
-            if (bits == 32 && mips3) known.sign = std::min(known.sign, 32U);
             break;
         case Opcode::Add:
         case Opcode::Sub:
@@ -17486,7 +17493,7 @@ private:
                     (opcode >= Opcode::FcmpEq && opcode <= Opcode::FcmpGe)) &&
                 known_extension(definition, definitions).zero <= 1;
         };
-        std::vector<machine::Instruction*> folded;
+        std::vector<std::pair<machine::Instruction*, machine::Register>> folded;
         std::unordered_map<std::uint32_t, machine::Register> widened_truths;
         std::vector<bool> absorbed(count);
         bool changed = false;
@@ -17546,14 +17553,16 @@ private:
                     !definitions[source.id]) {
                     continue;
                 }
-                // Keep the proof local to a halfword used in word
-                // computations. ABI promotion has its own edge constraints.
+                // Keep the join proof local. ABI promotion has its own
+                // edge constraints.
                 const bool through_phi = options_.optimize_for == OptimizationGoal::Speed &&
-                    opcode == Opcode::Zext && source.mode.bits == 16 &&
+                    (opcode == Opcode::Zext || opcode == Opcode::Sext) &&
+                    (source.mode.bits == 8 || source.mode.bits == 16) &&
                     !boundary_only[target.id];
                 const auto known = known_extension(*definitions[source.id], definitions,
                                                    0, through_phi);
                 bool redundant = false;
+                auto replacement = source;
                 if (opcode == Opcode::Zext || opcode == Opcode::Sext) {
                     const auto width = source.mode.bits;
                     const unsigned normal = width <= 8 ? 8
@@ -17563,6 +17572,21 @@ private:
                     redundant = normal != 0 &&
                         (opcode == Opcode::Zext ? known.zero <= normal
                                                 : known.sign <= normal);
+                    // A byte or halfword truncation clears the high bits.
+                    // A signed reader can bypass it when the original
+                    // register already holds the sign extension.
+                    const auto& producer = *definitions[source.id];
+                    if (!redundant && opcode == Opcode::Sext && (width == 8 || width == 16) &&
+                        producer.kind == machine::InstructionKind::Target &&
+                        producer.opcode == Opcode::Trunc && !producer.patch &&
+                        producer.uses.size() == 1) {
+                        const auto original = producer.uses.front();
+                        if (integer(original) && definitions[original.id] &&
+                            known_extension(*definitions[original.id], definitions).sign <= width) {
+                            replacement = original;
+                            redundant = true;
+                        }
+                    }
                     if (opcode == Opcode::Zext && width == 8 &&
                         target.mode == machine::i32 && reads[source.id] == 1 &&
                         definitions[source.id]->opcode == Opcode::Phi) {
@@ -17595,17 +17619,17 @@ private:
                         (stored_only[target.id] && stored_bits[target.id] != 0 &&
                          stored_bits[target.id] <= width);
                 }
-                if (redundant) folded.push_back(&instruction);
+                if (redundant) folded.emplace_back(&instruction, replacement);
             }
         }
         // A boundary reader takes the source of an extension that its ABI
         // piece promotes anyway. A word used only to convert to float
         // transfers directly from the already extended register.
         std::unordered_map<std::uint32_t, machine::Register> promoted;
-        for (auto* instruction : folded) {
+        for (const auto& [instruction, source] : folded) {
             const auto opcode = decode_opcode(instruction->opcode);
             const auto target = instruction->defs.front();
-            const auto source = instruction->uses.front();
+            instruction->uses.front() = source;
             instruction->opcode = Opcode::Reinterpret;
             if (opcode == Opcode::Sext || opcode == Opcode::Zext) {
                 if (boundary_only[target.id]) {
@@ -17747,9 +17771,11 @@ private:
                     changed = true;
                     continue;
                 }
-                const bool commutative =
-                    opcode == Opcode::Add || opcode == Opcode::And ||
-                    opcode == Opcode::Or || opcode == Opcode::Xor;
+                // Logical operations act independently on each bit, even
+                // when only a byte or halfword of the register is live.
+                const bool logical = opcode == Opcode::And || opcode == Opcode::Or ||
+                                     opcode == Opcode::Xor;
+                const bool commutative = opcode == Opcode::Add || logical;
                 const bool comparison =
                     opcode >= Opcode::CmpEq && opcode <= Opcode::CmpUge;
                 auto variable = instruction.uses[0];
@@ -17769,7 +17795,8 @@ private:
                 // A word pair shifts by a constant without the variable
                 // expansion's branches.
                 if (!immediate || immediate->high != 0 ||
-                    (variable.mode.bits < 32 && !zero_test) || variable.mode.bits > 64 ||
+                    (variable.mode.bits < 32 && !logical && !zero_test) ||
+                    variable.mode.bits > 64 ||
                     (variable.mode.bits > 32 && !shift &&
                      !subtarget_.has_feature(Feature::Mips3))) {
                     continue;
@@ -17828,8 +17855,7 @@ private:
                         instruction.opcode = Opcode::AddUpper;
                         encodable = true;
                     }
-                } else if (opcode == Opcode::And || opcode == Opcode::Or ||
-                           opcode == Opcode::Xor) {
+                } else if (logical) {
                     // Logical immediates are zero-extended. Wider masks keep
                     // their register form so upper bits remain exact.
                     encodable = selected.value <= 0xffffU;
