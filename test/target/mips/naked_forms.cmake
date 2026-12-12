@@ -304,3 +304,49 @@ if(NOT status EQUAL 0 OR NOT count EQUAL 2 OR
    NOT errors MATCHES "'discarded' set but not used")
     message(FATAL_ERROR "incorrect naked register warnings\n${errors}")
 endif()
+
+# The loader of a TLS object needs the thread pointer and the high
+# displacement at once. The store needs both while the data stays live.
+file(WRITE "${OUTPUT}-addresses.x" [=[
+[[thread_local, tls_model("local-exec")]] global u32 cursor;
+[[naked, clobber("t6", "t7")]]
+global u32 read_tls() -> "v0" {
+    register u32 value "v0";
+    register label done "ra";
+    value = cursor;
+    cursor = value;
+    goto done;
+}
+global u32 array[2];
+[[naked, clobber("t6")]]
+global u32 first() -> "v0" {
+    register u32 *base "t6";
+    register u32 value "v0";
+    register label done "ra";
+    base = &array[0];
+    value = *base;
+    goto done;
+}
+]=])
+set(SOURCE "${OUTPUT}-addresses.x")
+compile(addresses -target mips-unknown-elf -march=mips32r2 -mabi=o32 -O2)
+expect(tls "${text}" "rdhwr[\t ]+[$](t6|t7|v0),[$]29")
+expect(address "${text}" "lui[\t ]+[$]t6,%hi[(]array[)]")
+expect(address "${text}" "addiu[\t ]+[$]t6,[$]t6,%lo[(]array[)]")
+
+file(WRITE "${OUTPUT}-pressure.x" [=[
+global u32 [[atomic]] cell;
+[[naked, clobber("t6")]]
+global u32 short_contract(in u32 mask "a0") -> "v0" {
+    register u32 result "v0";
+    register label done "ra";
+    result = $::atomic_fetch_or(&cell, mask, $::memory::seq_cst);
+    goto done;
+}
+]=])
+execute_process(COMMAND "${CC}" -S -mprofile=vr4300-o32 -O2
+                        "${OUTPUT}-pressure.x" -o "${OUTPUT}-pressure.s"
+    RESULT_VARIABLE status ERROR_VARIABLE errors)
+if(status EQUAL 0 OR NOT errors MATCHES "a naked function value needs a register")
+    message(FATAL_ERROR "expected an allocation failure for an undersized contract\n${errors}")
+endif()

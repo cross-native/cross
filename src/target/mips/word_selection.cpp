@@ -187,9 +187,9 @@ public:
         } else if (op == O::Constant) {
             constant();
         } else if (op == O::ThreadPointer) {
-            copy(def(), read_thread_pointer());
+            copy(def(), read_thread_pointer(def()));
         } else if (op == O::TlsAddress) {
-            const auto at = address_reg(1);
+            const auto at = address_reg(scratch_or(0, 1));
             const auto symbol = std::get<machine::SymbolOperand>(value.operands.front());
             reference(word(O::DataLui, {at}), relocated(symbol, MipsRelocation::TpRelHi));
             word(add_address(), {def(), use(), at});
@@ -510,7 +510,7 @@ private:
             }
             const bool insert = op == O::Insert;
             const auto input = insert ? use(1) : src;
-            const auto work = insert && dst.id == input.id && dst.id != src.id ? reg(staging_gpr(function_, 3).value, dst.mode) : dst;
+            const auto work = insert && dst.id == input.id && dst.id != src.id ? reg(staging(0, 3), dst.mode) : dst;
             if (insert) copy(work, src);
             O selected;
             if (wide(dst))
@@ -574,9 +574,12 @@ private:
     // The register through which the expansion stages `slot`: a naked
     // function's scratch for it, otherwise the function's staging register
     // `managed`.
-    unsigned staging(unsigned slot, unsigned managed) const {
+    unsigned scratch_or(unsigned slot, unsigned fallback) const {
         const auto scratch = expansion_scratch(function_, *value_, machine::VirtualRegisterClass::Integer, slot);
-        return (scratch ? *scratch : staging_gpr(function_, managed)).value;
+        return scratch ? scratch->value : fallback;
+    }
+    unsigned staging(unsigned slot, unsigned managed) const {
+        return scratch_or(slot, staging_gpr(function_, managed).value);
     }
     unsigned staging(unsigned slot) const { return staging(slot, slot); }
     R got_base() const { return address_reg(got_base_.value); }
@@ -615,7 +618,7 @@ private:
         if (std::in_range<std::int16_t>(offset)) {
             word(add_offset(), {dst, base, offset});
         } else {
-            const auto temp = dst.id == base.id ? address_reg(1) : dst;
+            const auto temp = dst.id == base.id ? address_reg(scratch_or(0, 1)) : dst;
             immediate(temp, static_cast<std::uint64_t>(offset));
             word(add_address(), {dst, base, temp});
         }
@@ -624,7 +627,7 @@ private:
     void frame_memory(R data, unsigned bits, bool load, bool sign, R base, std::int64_t offset) {
         const auto last = offset + (fp(data) && bits > 32 && split_fp_access(load) ? 4 : 0);
         if (!std::in_range<std::int16_t>(offset) || !std::in_range<std::int16_t>(last)) {
-            const auto temp = address_reg(!load && data.id == 1 ? staging_gpr(function_, 0).value : 1);
+            const auto temp = address_reg(scratch_or(0, !load && data.id == 1 ? staging_gpr(function_, 0).value : 1));
             add_frame_offset(temp, base, offset);
             base = temp;
             offset = 0;
@@ -705,15 +708,15 @@ private:
                                            wide_address() ? MipsRelocation::GotOfst : MipsRelocation::Lo)};
     }
 
-    R read_thread_pointer() {
-        const auto tp = address_reg(3);
+    R read_thread_pointer(R result) {
+        const auto tp = hir_.function(function_.source).naked ? result : address_reg(3);
         const bool emulated = !feature(Feature::Mips32r2) && !feature(Feature::Mips64r2);
         word(emulated ? O::DataEmulatedRdhwr : O::DataRdhwr, {tp, 29});
         return tp;
     }
 
-    Address tls(R result, machine::SymbolOperand symbol, const hir::Object& object) {
-        const auto at = address_reg(1);
+    Address tls(R result, machine::SymbolOperand symbol, const hir::Object& object, unsigned slot) {
+        const auto at = address_reg(scratch_or(slot, 1));
         const bool initial = initial_exec(pic_, options_, object);
         const auto addend = symbol.addend;
         if (initial) {
@@ -721,7 +724,7 @@ private:
             memory_word(wide_address() ? O::DataLd : O::DataLw, at,
                         {got_base(), 0, relocated(symbol, MipsRelocation::GotTpRel)});
         } else reference(word(O::DataLui, {at}), relocated(symbol, MipsRelocation::TpRelHi));
-        const auto tp = read_thread_pointer();
+        const auto tp = read_thread_pointer(result);
         word(add_address(), {result, tp, at});
         return initial ? external_addend(result, addend) : Address{result, 0, relocated(symbol, MipsRelocation::TpRelLo)};
     }
@@ -774,7 +777,8 @@ private:
         const bool load = op >= O::GlobalLoadSigned && op <= O::GlobalLoadZeroWord;
         const auto data = address_only || load ? def() : use();
         // A load into a general register stages the address in its result.
-        const auto result = address_only ? def() : address_reg(load && !fp(data) ? data.id : staging(0));
+        const bool staged = !address_only && !(load && !fp(data));
+        const auto result = address_only ? def() : address_reg(staged ? staging(0) : data.id);
         const auto* data_base = symbol ? object_data_base(hir_, options_, *symbol) : nullptr;
         const auto* object = symbol ? thread_local_object(hir_, *symbol) : nullptr;
         Address address{result, 0, {}};
@@ -782,7 +786,7 @@ private:
         // retain the model's data-base priority, including custom models.
         if (data_base && (!object || address_only))
             address = {address_reg(gpr_id(data_base->base)->value), 0, relocated(*symbol, MipsRelocation::GpRel)};
-        else if (object) address = tls(result, *symbol, *object);
+        else if (object) address = tls(result, *symbol, *object, staged ? 1 : 0);
         else if (const auto* nearby = symbol ? pcrel_object(subtarget_, options_, hir_, *symbol) : nullptr) {
             pcrel_global(op, result, *symbol, *nearby);
             return;
@@ -878,8 +882,8 @@ private:
             diagnostics_.error(value_->location, "MIPS patch field must be a scalar no wider than 64 bits");
             return;
         }
-        const bool pair = value_->defs.size() == 2;
-        const auto base = address_reg(pair ? 1 : staging(0));
+        const bool pair = result_definitions(*value_) == 2;
+        const auto base = address_reg(pair ? scratch_or(0, 1) : staging(0));
         machine::SymbolOperand field;
         field.name = ".Lcross.patch.value." + std::to_string(value_->patch->identity) + ".end";
         field.addend = -static_cast<std::int64_t>(std::max(1U, (value_->patch->field_bits + 7U) / 8U));

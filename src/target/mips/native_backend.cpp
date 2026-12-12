@@ -8656,7 +8656,7 @@ private:
         }
         if (instruction.opcode == Opcode::Select && instruction.condition_predicate.empty() &&
             instruction.uses.size() == 3 && instruction.defs.size() == 1 &&
-            instruction.defs.front().mode.bits <= 32 && subtarget_.has_feature(Feature::CondMove) &&
+            (naked_ || instruction.defs.front().mode.bits <= 32) && subtarget_.has_feature(Feature::CondMove) &&
             subtarget_.has_instruction(Instruction::Movn)) {
             result.distinct.emplace_back(instruction.defs.front(), instruction.uses.front());
         }
@@ -8673,7 +8673,8 @@ private:
             std::get<machine::ImmediateOperand>(instruction.operands.back()).value > 1) {
             result.distinct.emplace_back(instruction.defs.front(), instruction.uses.front());
         }
-        // INS copies its base into its result before it reads the field.
+        // With no staging definition, INS copies its base into its
+        // result before it reads the field.
         if (instruction.opcode == Opcode::Insert && instruction.uses.size() == 2 &&
             instruction.defs.size() == 1) {
             result.distinct.emplace_back(instruction.defs.front(), instruction.uses.back());
@@ -8738,15 +8739,50 @@ private:
                                                   const machine::Instruction& value) const {
         if (value.kind != machine::InstructionKind::Target) return {};
         const auto opcode = decode_opcode(value.opcode);
+        if (opcode >= Opcode::AtomicLoad && opcode <= Opcode::AtomicFetchUpdate) {
+            if (opcode == Opcode::AtomicLoad || opcode == Opcode::AtomicStore) return {2U, 0U};
+            if (opcode == Opcode::AtomicAddDiscard) return {};
+            return {opcode == Opcode::AtomicCompareExchange ? 6U : 4U, 0U};
+        }
         switch (opcode) {
+        case Opcode::GlobalAddress:
+        case Opcode::GlobalLoadSigned:
+        case Opcode::GlobalLoadUnsigned:
+        case Opcode::GlobalLoadZeroWord:
         case Opcode::FglobalLoad:
         case Opcode::GlobalStore:
         case Opcode::FglobalStore: {
             // A data base addresses an object that is not thread-local.
             const auto* symbol = std::get_if<machine::SymbolOperand>(&value.operands.front());
-            return {symbol && object_data_base(hir_, options_, *symbol) &&
-                    !thread_local_object(hir_, *symbol) ? 0U : 1U, 0U};
+            const bool tls = symbol && thread_local_object(hir_, *symbol);
+            if (!tls && symbol && object_data_base(hir_, options_, *symbol)) return {};
+            const bool stage = opcode == Opcode::FglobalLoad || opcode == Opcode::GlobalStore ||
+                               opcode == Opcode::FglobalStore;
+            return {unsigned(stage) + unsigned(tls), 0U};
         }
+        case Opcode::UnalignedLoadSigned:
+        case Opcode::UnalignedLoadUnsigned:
+        case Opcode::UnalignedStore: {
+            const bool store = opcode == Opcode::UnalignedStore;
+            const auto data = store ? value.uses.back() : value.defs.front();
+            const bool floating = data.kind == machine::RegisterKind::Physical
+                ? data.id >= fpr_physical_base
+                : function.virtual_register_classes[data.id] == machine::VirtualRegisterClass::Floating;
+            if (floating || release6(subtarget_)) return {1U, 0U};
+            if (data.mode.bits == 16) return {store ? 1U : 2U, 0U};
+            return {};
+        }
+        case Opcode::TlsAddress:
+        case Opcode::LoadSigned: case Opcode::LoadUnsigned: case Opcode::Store:
+        case Opcode::Fload: case Opcode::Fstore: case Opcode::StackAddress:
+        case Opcode::IncomingLoad: case Opcode::IncomingStore: case Opcode::IncomingAddress:
+        case Opcode::OutgoingLoad: case Opcode::OutgoingStore:
+            return {1U, 0U};
+        case Opcode::Insert:
+            // Staging the base preserves an overlapping field input.
+            return {1U, 0U};
+        case Opcode::Select:
+            return {release6(subtarget_) ? 1U : 0U, 0U};
         case Opcode::IndexedLoadSigned:
         case Opcode::IndexedLoadUnsigned:
         case Opcode::IndexedAddress:
@@ -8777,6 +8813,8 @@ private:
             const bool general = source.kind == machine::RegisterKind::Physical
                 ? source.id < fpr_physical_base
                 : function.virtual_register_classes[source.id] == machine::VirtualRegisterClass::Integer;
+            if (general && source.mode.bits == 32 && opcode == Opcode::Uitofp)
+                return {2U, value.defs.front().mode.bits > 32 ? 1U : 0U};
             return {general && source.mode.bits < 32 ? 1U : 0U, 0U};
         }
         // The truncated word of a signed or narrow conversion.
@@ -8793,7 +8831,7 @@ private:
             if (amount) return {native || amount->value % (wide ? 64U : 32U) == 0 ? 0U : 1U, 0U};
             return {native ? (opcode == Opcode::Rotl ? 1U : 0U) : 2U, 0U};
         }
-        case Opcode::Patch: return {value.defs.size() == 2 ? 0U : 2U, 0U};
+        case Opcode::Patch: return {value.defs.size() == 2 ? 1U : 2U, 0U};
         default: return {};
         }
     }
@@ -9738,7 +9776,7 @@ private:
             std::vector<machine::PhysicalRegisterId> integer_colors, floating_colors;
             // A naked body colors temporaries only with the registers its
             // clobber contract declares and no hard-bound object owns;
-            // expansions keep $at.
+            // expansion scratches take colors from the same set.
             for (const auto& name : entity.clobbers) {
                 const auto physical = physical_register_id(name);
                 if (!physical || physical->value <= 1 ||
@@ -11974,6 +12012,16 @@ private:
         const auto& entity = hir_.function(function.source);
         function.virtual_register_homes.clear();
         if (naked_) {
+            // A constant index can have become a zero displacement. Let
+            // its base coalesce directly with the bound destination.
+            (void)native::propagate_virtual_register_copies(function, [](const auto& op) {
+                if (op.opcode != Opcode::PointerOffset || op.operands.size() != 2) return false;
+                const auto* offset = std::get_if<machine::ImmediateOperand>(&op.operands.back());
+                return offset && offset->value == 0;
+            });
+            // Split before allocation so each arm and the bias constant
+            // get ordinary colors and their own expansion constraints.
+            split_unsigned_conversions(function);
             form_naked_values_at_uses(function);
             add_expansion_scratches(function);
         }
@@ -14917,14 +14965,17 @@ private:
             auto& block = function.blocks[b];
             const auto point = std::ranges::find_if(block.instructions, [&](const auto& op) {
                 return op.opcode == Opcode::Fptoui && op.defs.size() == 1 && op.uses.size() == 1 &&
-                       op.defs.front().mode.bits == 32 && assigned_gpr(function, op.defs.front()) &&
+                       op.defs.front().mode.bits == 32 && (naked_ || (assigned_gpr(function, op.defs.front()) &&
                        (op.uses.front().kind == machine::RegisterKind::Physical ||
-                        machine::storage_register(function, op.uses.front().id));
+                        machine::storage_register(function, op.uses.front().id))));
             });
             if (point == block.instructions.end()) continue;
             const auto op = *point;
             const auto src = op.uses.front(), dst = op.defs.front();
             const auto temp = [&](machine::IntegerMode mode, unsigned unit) {
+                if (naked_) return unit >= fpr_physical_base
+                    ? create_floating_temporary(function, op.location, "convert", mode)
+                    : create_integer_temporary(function, mode, op.location, "convert");
                 const auto id = static_cast<std::uint32_t>(function.virtual_registers.size());
                 function.virtual_registers.push_back(mode);
                 function.virtual_register_classes.push_back(unit >= fpr_physical_base ?
@@ -14954,7 +15005,7 @@ private:
             join.predecessors = {low.id, high.id};
             low.predecessors = high.predecessors = {block.id};
             low.successors = high.successors = {join.id};
-            const auto output = dst.kind == machine::RegisterKind::Physical ? dst.id :
+            const auto output = naked_ ? 0U : dst.kind == machine::RegisterKind::Physical ? dst.id :
                 machine::storage_register(function, dst.id)->value;
             const auto limit_unit = release6(subtarget_) && release6_condition_fpr(subtarget_) == "f4" ? 2U : 4U;
             const auto bias = temp(src.mode, fpr_physical_base + limit_unit);
@@ -15354,12 +15405,12 @@ private:
     // Masks, shifts, and constants that only the combined operation read
     // die.
     bool select_bit_fields(machine::Function& function, bool split_inserts = false) {
-        if (!options_.machine_combine || naked_) return false;
+        if (!options_.machine_combine) return false;
         const bool words = !split_inserts && selects_bit_fields(subtarget_, 32);
         const bool doublewords = selects_bit_fields(subtarget_, 64);
         const bool octeon = !split_inserts && options_.machine_dce &&
             subtarget_.has_feature(Feature::Octeon);
-        const bool macc = !split_inserts && options_.machine_dce &&
+        const bool macc = !naked_ && !split_inserts && options_.machine_dce &&
             (subtarget_.has_feature(Feature::Vr41Macc) ||
              subtarget_.has_feature(Feature::Vr54Macc));
         if (!words && !doublewords && !octeon && !macc) return false;
@@ -25350,7 +25401,7 @@ private:
                     native::erase_implicit_defs(function);
                 }
                 const bool ties = !diagnostics_.errors() && resolve_registry_ties(function);
-                const auto conversions = split_unsigned_conversions(function);
+                const auto conversions = !naked_ && split_unsigned_conversions(function);
                 return describe_constant_temporaries(function) || conversions || calls || ties;
             });
         passes.add(
@@ -26072,18 +26123,9 @@ private:
             word(bits == 32 ? Opcode::MovS : Opcode::MovD, dst, {condition});
             return true;
         }
-        // Scratch writes in a naked function must fit its declared contract.
         const auto scratch = [&] {
-            if (naked_) {
-                const auto& entity = hir_.function(function.source);
-                for (const auto id : {10U, 9U, 8U, 11U}) {
-                    if (id == physical(condition).id || id == physical(yes).id ||
-                        id == physical(no).id || id == result.id) continue;
-                    if (std::ranges::find(entity.clobbers, gpr_name({id})) != entity.clobbers.end())
-                        return R::physical_register({id}, dst.mode);
-                }
-            }
-            return R::physical_register({1}, dst.mode);
+            const auto reg = expansion_scratch(function, value, machine::VirtualRegisterClass::Integer, 0);
+            return R::physical_register(reg.value_or(machine::PhysicalRegisterId{1}), dst.mode);
         };
         if (r6) {
             const auto temp = scratch();
@@ -26119,7 +26161,7 @@ private:
         const auto opcode = decode_opcode(op.opcode);
         const bool load = opcode == Opcode::UnalignedLoadSigned || opcode == Opcode::UnalignedLoadUnsigned;
         if ((!load && opcode != Opcode::UnalignedStore) || op.patch || op.uses.empty() ||
-            (load && op.defs.size() != 1)) return false;
+            (load && result_definitions(op) != 1)) return false;
         const auto data = load ? op.defs.front() : op.uses.back();
         const auto base = op.uses.front();
         if (!assigned_gpr(function, base)) return false;
@@ -26139,7 +26181,9 @@ private:
         };
         const auto reg = [&](R r) { return R::physical_register({color(r)}, r.mode); };
         std::vector<unsigned> taken{color(base), color(data)};
+        unsigned next_scratch = 0;
         const auto scratch = [&](machine::IntegerMode mode) {
+            if (naked_) return R::physical_register(staging_gpr(function, op, next_scratch++), mode);
             for (const auto unit : {1U, staging_gpr(function, 1).value, staging_gpr(function, 2).value,
                                      staging_gpr(function, 3).value, staging_gpr(function, 0).value}) {
                 if (std::ranges::find(taken, unit) != taken.end()) continue;
@@ -26200,7 +26244,7 @@ private:
             // The original access fixes the external side-effect order.
             const auto cell = std::ranges::find(function.stack_slots, "$aggregate.carrier", &machine::StackSlot::name);
             if (cell == function.stack_slots.end() || cell->elided || cell->size < bytes) return false;
-            const auto byte = R::physical_register({1}, machine::i32);
+            const auto byte = naked_ ? scratch(machine::i32) : R::physical_register({1}, machine::i32);
             const auto stack = [&](Opcode word, R value, unsigned offset, machine::IntegerMode mode, bool read) {
                 auto insn = target_instruction(word, op.location);
                 insn.debug_state = op.debug_state;

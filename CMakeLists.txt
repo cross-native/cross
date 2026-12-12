@@ -3680,6 +3680,24 @@ if(BUILD_TESTING)
     set_tests_properties(cross_mips_manual_register_errors PROPERTIES
         LABELS "check.compile;arch.mips;backend.native;feature.abi;diagnostics")
     foreach(level O0 O2)
+        foreach(cpu vr4300 mips32r2)
+            set(name cross_mips_naked_expansions_${cpu}_${level})
+            set(naked_cpu R4000)
+            if(cpu STREQUAL "mips32r2")
+                set(naked_cpu MIPS64R2-generic)
+            endif()
+            add_test(NAME ${name} COMMAND "${CMAKE_COMMAND}"
+                -DCC=$<TARGET_FILE:cross_cc>
+                -DSOURCE=${CMAKE_SOURCE_DIR}/test/target/mips/naked_expansions.x
+                -DSTARTUP=${CMAKE_SOURCE_DIR}/test/support/mips_entry_start.s
+                -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/mips-naked-expansions-${cpu}-${level}
+                -DMIPS_CPUS=${cpu} -DQEMU_CPU=${naked_cpu} -DEXPECTED=P
+                "-DCC_FLAGS=-${level};-fno-eval-calls"
+                -P "${CMAKE_SOURCE_DIR}/test/language/semantics/mips.cmake")
+            set_tests_properties(${name} PROPERTIES
+                LABELS "check.runtime;arch.mips;backend.native;feature.raw;feature.atomic;profile.o32;isa.${cpu};endian.big;endian.little;opt.${level}"
+                SKIP_REGULAR_EXPRESSION "skipping MIPS")
+        endforeach()
         foreach(cpu vr4300 r3000)
             set(name cross_mips_naked_calls_${cpu}_${level})
             add_test(NAME ${name} COMMAND "${CMAKE_COMMAND}"

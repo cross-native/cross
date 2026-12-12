@@ -229,16 +229,18 @@ LocalProgram FunctionPlanner::select_atomic(const machine::Function& function,
     const auto gpr = [wide](unsigned id) {
         return R::physical_register({id}, wide ? machine::i64 : machine::i32);
     };
-    const auto zero = gpr(0), old = gpr(staging_gpr(function, 1).value),
-        result = gpr(staging_gpr(function, 2).value), operand = gpr(staging_gpr(function, 3).value);
-    const auto address = R::physical_register(staging_gpr(function, 0), value.uses.front().mode);
+    const auto zero = gpr(0), old = gpr(staging_gpr(function, value, 1).value),
+        result = gpr(staging_gpr(function, value, 2).value), operand = gpr(staging_gpr(function, value, 3).value);
+    const auto address = R::physical_register(staging_gpr(function, value, 0), value.uses.front().mode);
     const auto f0 = R::physical_register({fpr_physical_base}, machine::i32);
     const auto bits = [&](unsigned block, R dst, R src) {
         const auto fp = [&](R r) {
             return r.kind == machine::RegisterKind::Virtual &&
                 function.virtual_register_classes[r.id] == machine::VirtualRegisterClass::Floating;
         };
-        if (fp(src)) {
+        if (hir_.function(function.source).naked && (fp(src) || fp(dst))) {
+            program.append(block, fp(src) ? Opcode::Mfc1 : Opcode::Mtc1, {dst}, {src});
+        } else if (fp(src)) {
             program.copy(block, f0, src);
             program.append(block, Opcode::Mfc1, {dst}, {f0});
         } else if (fp(dst)) {
@@ -281,8 +283,8 @@ LocalProgram FunctionPlanner::select_atomic(const machine::Function& function,
     }
     const bool cas = op == Opcode::AtomicCompareExchange;
     program.code.resize(cas ? 4U : 2U);
-    const auto expected = gpr(staging_gpr(function, 4).value), desired = gpr(staging_gpr(function, 5).value);
-    const auto ptr = R::physical_register(staging_gpr(function, 3), value.uses.at(1).mode);
+    const auto expected = gpr(staging_gpr(function, value, 4).value), desired = gpr(staging_gpr(function, value, 5).value);
+    const auto ptr = R::physical_register(staging_gpr(function, value, 3), value.uses.at(1).mode);
     if (cas) {
         program.copy(0, ptr, value.uses[1]);
         access(0, Opcode::PointerLoadUnsigned, expected, ptr);
@@ -671,10 +673,19 @@ void FunctionPlanner::select_transfer_templates(const machine::Function& functio
                 const auto gpr = [](unsigned id) {
                     return machine::Register::physical_register({id}, machine::i32);
                 };
-                const auto t0 = gpr(staging_gpr(function, 0).value);
-                const auto t1 = gpr(staging_gpr(function, 1).value);
-                const auto fp = [](unsigned id, machine::IntegerMode mode) {
-                    return machine::Register::physical_register({fpr_physical_base + id}, mode);
+                const auto t0 = gpr(staging_gpr(function, compare, 0).value);
+                const auto t1 = gpr(staging_gpr(function, compare, 1).value);
+                // MTC1 and the conversion can both write the destination.
+                // A double conversion also keeps the low bit separately.
+                const auto fp = [&](unsigned id, machine::IntegerMode mode) {
+                    machine::PhysicalRegisterId unit{fpr_physical_base + id};
+                    if (hir_.function(function.source).naked) {
+                        if (id == 4 && dst.mode.bits > 32)
+                            unit = *expansion_scratch(function, compare, machine::VirtualRegisterClass::Floating, 0);
+                        else unit = dst.kind == machine::RegisterKind::Physical ? machine::PhysicalRegisterId{dst.id}
+                            : *machine::storage_register(function, dst.id);
+                    }
+                    return machine::Register::physical_register(unit, mode);
                 };
                 const auto f0 = fp(0, machine::i32), f2 = fp(2, dst.mode), f4 = fp(4, dst.mode);
                 program.copy(0, t0, compare.uses.front());

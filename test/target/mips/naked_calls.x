@@ -373,6 +373,33 @@ global u32 reduce(in u32 x "a0") -> "v0" {
     goto exit;
 }
 
+global u32 samples[2] = {11u32, 31u32};
+[[naked, clobber("t5")]]
+global u32 load_first() -> "v0" {
+    register label exit "ra";
+    goto read;
+    register u32 *base "t5";
+    register u32 value "v0";
+read:
+    base = &samples[0];
+    value = *base;
+    goto exit;
+}
+
+[[naked, clobber("t6", "t7")]]
+global u32 jump_inside() -> "v0" {
+    register label target "t6";
+    register label back "ra";
+    target = jump_inside::write;
+    goto target;
+    register u32 tmp "t7";
+    register u32 answer "v0";
+write:
+    tmp = 45u32;
+    answer = tmp + 2u32;
+    goto back;
+}
+
 global volatile u32 seed = 37u32;
 
 global u32 test_entry() {
@@ -428,5 +455,7 @@ global u32 test_entry() {
     if (forward_label(alternate::resume) != 71u32) return 38u32;
     if (!check_registers((uptr)seed)) return 39u32;
     if (reduce(seed) != 37u32 + (40u32 ^ 42u32 ^ 44u32)) return 40u32;
+    if (load_first() != 11u32) return 41u32;
+    if (jump_inside() != 47u32) return 42u32;
     return 0u32;
 }

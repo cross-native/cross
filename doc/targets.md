@@ -991,9 +991,9 @@ entry independently because the loader can update it on first use. A
 
 Thread-local objects go to `.tdata` and `.tbss`. Optimized abicalls code can
 reuse the thread pointer across accesses while its register remains live.
-Code reads the thread
-pointer with `rdhwr $3,$29` (hardware register 29, UserLocal), which Release
-2 CPUs execute when the system allows it; earlier CPUs, such as the VR4300,
+Code reads the thread pointer with `rdhwr` from hardware register 29
+(UserLocal) into `$3` or, in a naked function, an available register. Release
+2 CPUs execute it when the system allows it. Earlier CPUs, such as the VR4300,
 trap on it, and the system must emulate it, as Linux does. For them the
 instruction is assembled as MIPS32 Release 2. The thread pointer lies 0x7000
 past the start of the thread's TLS block, a copy of the TLS segment.
@@ -1195,9 +1195,11 @@ literal, or a sign mask), use the registers of the `clobber` list other than
 function writes anyway while its object's value is not needed. A load of a
 global into a general register forms the address in that register. A constant,
 an address, or the result of an instruction without other effects is formed
-where the source writes it, again before each use. An atomic read-modify-write
-uses `t0` to `t3`, which the clobber list must name. A naked function has
-no frame: a value that needs another register, stack storage, a call, a
+where the source writes it, again before each use. A return through the
+unchanged incoming link can reuse a clobbered temporary after its last
+read. An atomic read-modify-write uses four scratch registers, or six for
+compare-exchange. A naked function has no frame. A value that needs
+another register, stack storage, a call, a
 `return`, or an instruction that writes a register outside its clobbers,
 interface, and bound registers (such as `hi` and `lo` for a multiply, which
 `clobber("hi", "lo")` permits) is an error. No `clobber` list can name `gp`,
