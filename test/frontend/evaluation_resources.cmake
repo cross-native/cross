@@ -129,6 +129,63 @@ compile_case("${OUTPUT}/loop_steps.x" "${OUTPUT}/loop_steps.s" pass -feval-step-
 compile_case("${OUTPUT}/loop_steps.x" "${OUTPUT}/loop_steps.s" pass
     -feval-step-limit=18446744073709551615 -feval-opportunistic-step-limit=18446744073709551615)
 
+# The same projections see writes through aliases in each generic instance.
+file(WRITE "${OUTPUT}/read_steps.x" [=[
+struct Pair<T> { u8 tag; T value; };
+static u32 read<T>(T first, T second) {
+    struct Pair<T> row = { 1, first };
+    T items[2] = { first, second };
+    T *link = &row.value;
+    u32 total = 0;
+    for (u32 i = 0; i < 4; ++i) {
+        u32 at = i & 1u32;
+        total += (u32)row.value + (u32)items[at];
+        *link = items[1];
+        items[0] = second;
+    }
+    return total;
+}
+static u32 check(in u8 *p) { return p == (u8 *)0; }
+static u32 run() {
+    u32 total = read<u16>(2, 5) + read<u64>(3, 7);
+    for (u32 i = 0; i < 3; ++i) {
+        total += check((u8 *)0);
+        total += check((u8 *)19uptr);
+    }
+    return total;
+}
+$::static_assert(run() == 85, "stale projection");
+]=])
+compile_case("${OUTPUT}/read_steps.x" "${OUTPUT}/read_steps.s"
+    "read_steps.x:7:30: error: translation-time instruction budget exceeded 153" -feval-step-limit=153)
+compile_case("${OUTPUT}/read_steps.x" "${OUTPUT}/read_steps.s" pass -feval-step-limit=154)
+
+# The array's trailing padding does not change its element stride.
+file(WRITE "${OUTPUT}/aligned_row.x" [=[
+typedef u8 Row[3] [[aligned(8)]];
+static u32 sum() {
+    Row row = {1, 2, 4};
+    u32 result = 0;
+    for (u32 i = 0; i < 3; ++i) result += row[i];
+    return result;
+}
+$::static_assert(sum() == 7, "stride");
+]=])
+compile_case("${OUTPUT}/aligned_row.x" "${OUTPUT}/aligned_row.s" pass)
+
+# An earlier successful read says nothing about the next element.
+file(WRITE "${OUTPUT}/incomplete.x" [=[
+static u32 incomplete() {
+    u32 data[2];
+    data[0] = 1;
+    u32 result = 0;
+    for (u32 i = 0; i < 2; ++i) result += data[i];
+    return result;
+}
+$::static_assert(incomplete(), "unassigned");
+]=])
+compile_case("${OUTPUT}/incomplete.x" "${OUTPUT}/incomplete.s" "read of unassigned buffer byte")
+
 # Automatic bounds are required proofs even when optional call folding is off.
 file(WRITE "${OUTPUT}/automatic.x" "static u32 bound() { return 4u32; } static void local() { u8 value[bound()]; } global u32 entry() { return 0u32; }\n")
 foreach(level O0 O2)

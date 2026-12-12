@@ -7439,10 +7439,12 @@ public:
         std::span<const std::pair<NameKey, TypePtr>>, const TypePtr&)>;
     SourceTypeValidator(Program& program, const FunctionDecl& function, Report report, Constant constant,
                         Probe probe, CaseValue case_value, InitializerValue initializer_value,
-                        StaticInitializer static_initializer, SourceValidationPhase phase)
+                        StaticInitializer static_initializer, SourceValidationPhase phase,
+                        std::function<void(const Expr&)> projection)
         : program_(program), function_(function), report_(std::move(report)),
           constant_(std::move(constant)), probe_(std::move(probe)), case_value_(std::move(case_value)),
-          initializer_value_(std::move(initializer_value)), static_initializer_(std::move(static_initializer)), phase_(phase) {}
+          initializer_value_(std::move(initializer_value)), static_initializer_(std::move(static_initializer)),
+          projection_(std::move(projection)), phase_(phase) {}
 
     EvaluationTask<bool> run_async() {
         for (const auto& attribute : function_.attributes)
@@ -7773,6 +7775,8 @@ private:
             source_left_use(node, use)));
         const bool member = node.kind == Expr::Kind::Binary &&
             (node.text == "member" || node.text == "pointer_member");
+        if (phase_ == SourceValidationPhase::Invocation &&
+            (member || (node.kind == Expr::Kind::Binary && node.text == "index"))) projection_(node);
         if (node.right && !member) (co_await expression_async(*node.right, evaluated_children, ordinary_name));
         if (node.third) (co_await expression_async(*node.third, evaluated_children, ordinary_name));
         std::vector<EvaluationInstructionOperand> instruction_operands(source_instruction_call(node) ? node.arguments.size() : 0);
@@ -8255,6 +8259,7 @@ private:
     CaseValue case_value_;
     InitializerValue initializer_value_;
     StaticInitializer static_initializer_;
+    std::function<void(const Expr&)> projection_;
     GenericExpansionState types_;
     SourceTypeMemo types_memo_;
     unsigned expression_depth_{};
@@ -8325,7 +8330,12 @@ public:
     // A [[checker]] evaluator serves every call of its checker. Between calls
     // it is suspended, so that other evaluators own the program's evaluation
     // queries; each call resumes it with that call's context and budgets.
-    void suspend() { uninstall(); }
+    void suspend() {
+        projections_.clear();
+        record_layouts_.clear();
+        plain_addresses_.reset();
+        uninstall();
+    }
     void resume(std::shared_ptr<const SyntaxContext> context) {
         install();
         macro_context_ = context;
@@ -8433,6 +8443,9 @@ public:
     }
 
     void reset_record_views() {
+        projections_.clear();
+        record_layouts_.clear();
+        plain_addresses_.reset();
         record_views_ = std::make_shared<RecordViews>();
         layout_scope_ = std::make_shared<EvaluationLayoutScopeIdentity>();
         program_.evaluation_layout_scope = layout_scope_;
@@ -10071,7 +10084,11 @@ public:
                 const TypePtr& destination) -> EvaluationTask<SourceInitializerProbe> {
                 co_return co_await probe_initializer_async(source, types, destination,
                     phase == SourceValidationPhase::Definition);
-            }, phase);
+            }, phase, [&](const Expr& node) {
+                // Only retain nodes in the concrete, validated function body.
+                // Temporary expressions used by probes can reuse addresses.
+                projections_.try_emplace(&node);
+            });
         const bool valid = co_await validator.run_async();
         if (valid && phase == SourceValidationPhase::Definition && !resource_exhausted_ && !context_unavailable_) {
             // Only context-free definition proofs may survive helper erasure.
@@ -10436,6 +10453,8 @@ public:
                 task.emplace(e.unary_async(expression));
                 break;
             case Expr::Kind::Binary:
+                if ((expression.text == "member" || expression.text == "index") &&
+                    e.read_local_projection(expression, value)) return true;
                 task.emplace(e.binary_async(expression, expression.text, *expression.left, *expression.right));
                 break;
             case Expr::Kind::Assign:
@@ -11208,6 +11227,7 @@ private:
                 co_return std::nullopt;
             }
             result.edit().null_address = null->evaluated_address->absolute;
+            null_addresses_[destination->address_space] = result.extra().null_address;
         }
         co_return result;
     }
@@ -12657,7 +12677,43 @@ private:
         return {};
     }
 
+    // A projection depends on its base's type, never on the index's
+    // value. Retain the exact cell type so a different specialization,
+    // shadowing declaration or VLA extent must classify afresh.
+    struct ProjectionType {
+        TypePtr owner;
+        TypePtr result[2];
+    };
+
     TypePtr expression_type(const Expr& expression, bool decay = true) {
+        if (expression.kind == Expr::Kind::Name && !expression.deferred_generic_signature &&
+            !(expression.name_context && expression.name_context->label_address)) {
+            if (const auto* cell = lookup_mutable(expression)) {
+                const auto& type = cell->value.type;
+                if (!decay || type->kind != Type::Kind::Array) return type;
+                return pointer_type(qualified_element_type(type));
+            }
+        }
+        if (expression.kind == Expr::Kind::Binary)
+            if (auto type = projection_type(expression, decay)) return type;
+        return classify_expression(expression, decay);
+    }
+
+    TypePtr projection_type(const Expr& expression, bool decay) {
+        if (!expression.left || expression.left->kind != Expr::Kind::Name ||
+            expression.left->deferred_generic_signature || work_ || program_.expansion_constant_reads) return {};
+        const auto found = projections_.find(&expression);
+        if (found == projections_.end()) return {};
+        const auto* cell = lookup_mutable(*expression.left);
+        if (!cell || cell->type_only) return {};
+        auto& cache = found->second.types;
+        if (cache.owner != cell->value.type) cache = {cell->value.type, {}};
+        auto& type = cache.result[decay];
+        if (!type) type = classify_expression(expression, decay);
+        return type;
+    }
+
+    TypePtr classify_expression(const Expr& expression, bool decay) {
         return classify_source_type(expression, decay,
             [&](const Expr& source, bool child_decay, const auto& type_of) {
                 return expression_type_step(source, child_decay, type_of);
@@ -13161,6 +13217,52 @@ private:
         co_return value;
     }
 
+    struct AddressContext {
+        std::optional<std::uint64_t> revision;
+        std::size_t records, objects, functions, views;
+        bool operator==(const AddressContext&) const = default;
+    };
+
+    // A constant context can also evaluate declaration attributes. Only
+    // bypass it after a plain conversion observed no such layout work in
+    // the current set of declarations and private record views.
+    AddressContext address_context() const {
+        return {program_.constant_address_layout_revision, program_.records.size(),
+                program_.objects.size(), program_.functions.size(), record_views_->size()};
+    }
+
+    // The resolver supplies the target null bits once per address space.
+    // Rebinding an absolute address within that space needs no symbol lookup.
+    // Keep the integer and null-representation probes' source steps. At the
+    // limit let the probes themselves issue their original diagnostics.
+    bool convert_plain_pointer(EvalValue& value, const TypePtr& type, bool explicit_cast) {
+        if (null_addresses_.empty() || program_.invalid_constant_address_context) return false;
+        const auto found = null_addresses_.find(type->address_space);
+        if (found == null_addresses_.end()) return false;
+        const auto null = found->second;
+        const bool integer = value.integer_scalar() && value.integer == UInt128{};
+        if (!integer) {
+            if (!plain_addresses_ || *plain_addresses_ != address_context()) return false;
+            if (!value.extra().address || value.extra().address->kind != AddressConstant::Kind::Absolute ||
+                !value.type || value.type->kind != Type::Kind::Pointer ||
+                value.type->address_space != type->address_space) return false;
+            if (value.extra().address->absolute != null &&
+                !same_type(value.type, type) &&
+                !(explicit_cast && value.type->pointee && type->pointee &&
+                  value.type->pointee->kind != Type::Kind::Function && type->pointee->kind != Type::Kind::Function))
+                return false;
+        }
+        // Each synthetic literal is validated and then evaluated.
+        const auto cost = integer ? 4U : 2U;
+        if (steps_ > step_limit() || step_limit() - steps_ < cost || resource_exhausted_) return false;
+        steps_ += cost;
+        if (work_) work_->reads.repeatable = false;
+        if (integer) value.edit().address = AddressConstant{AddressConstant::Kind::Absolute, null};
+        value.edit().null_address = null;
+        value.type = type;
+        return true;
+    }
+
     EvaluationTask<std::optional<EvalValue>> convert_async(EvalValue value, const TypePtr& type,
                                      SourceLocation location, bool explicit_cast = false) {
         if (!type || type->is_volatile || type->is_atomic) {
@@ -13427,6 +13529,7 @@ private:
             co_return value;
         }
         if (pointer_resolver_ && type->kind == Type::Kind::Pointer && !value.extra().string) {
+            if (convert_plain_pointer(value, type, explicit_cast)) co_return value;
             auto source = value_expression(value, location);
             if (!source) co_return std::nullopt;
             // Check a direct declaration against the destination signature,
@@ -13441,7 +13544,11 @@ private:
                 cast->left = std::move(source);
                 source = std::move(cast);
             }
+            const auto start = steps_;
+            const auto context = address_context();
             auto result = co_await resolve_pointer_async(std::move(source), type);
+            if (result && value.extra().address && value.extra().address->kind == AddressConstant::Kind::Absolute &&
+                steps_ - start == 2 && context == address_context()) plain_addresses_ = context;
             if (result && result->extra().address && result->extra().address->function) {
                 result->edit().entry_interface = value.extra().entry_interface;
                 if (value.extra().function_designator && type->pointee && type->pointee->function &&
@@ -14281,6 +14388,22 @@ private:
         return mask_to(value, type.bits);
     }
 
+    // Share completed natural layouts between projections and the
+    // effective-type walk. A proof recording source dependencies must
+    // still observe every lookup through the program.
+    struct RecordLayout {
+        std::size_t size, alignment;
+        bool may_alias;
+        std::unordered_map<MemberName, EvaluationMemberLayout, MemberNameHash> members;
+    };
+
+    const RecordLayout* record_layout(const TypePtr& type) const {
+        if (type->kind != Type::Kind::Record || work_ || program_.expansion_constant_reads ||
+            record_layouts_.empty()) return nullptr;
+        const auto found = record_layouts_.find(type->nominal_key());
+        return found == record_layouts_.end() ? nullptr : &found->second;
+    }
+
     EvaluationTask<std::optional<std::size_t>> meta_object_size_async(TypePtr type) const {
         // A typedef's requested alignment rounds the natural size up.
         if (type && type->alignment) {
@@ -14324,15 +14447,15 @@ private:
         if (type->kind == Type::Kind::Record ||
             type->kind == Type::Kind::Vector) {
             if (!size_of_) co_return std::nullopt;
+            if (const auto* layout = record_layout(type)) co_return layout->size;
             const auto size = co_await size_of_->async(type);
             if (!size || *size == 0 ||
                 *size > std::numeric_limits<std::size_t>::max())
                 co_return std::nullopt;
             co_return static_cast<std::size_t>(*size);
         }
-        EvalValue value;
-        value.type = pointer_type(type);
-        co_return meta_scalar_size(value);
+        co_return static_cast<std::size_t>(builtin_storage_size(type->builtin, program_.address_bits,
+            program_.evaluation_layout.f80_storage_bytes).value_or(0));
     }
 
     EvaluationTask<std::optional<std::size_t>> meta_object_alignment_async(TypePtr type) const {
@@ -14343,17 +14466,17 @@ private:
             if (type->kind != Type::Kind::Array) break;
         }
         if (!type) co_return std::nullopt;
-        const auto natural = type->alignment ? without_alignment(type) : type;
+        if (const auto* layout = record_layout(type)) co_return layout->alignment;
         std::optional<std::uint64_t> alignment;
         if (is_label_type(type) || type->kind == Type::Kind::Pointer ||
             type->kind == Type::Kind::Record || type->kind == Type::Kind::Vector) {
             if (align_of_) alignment = co_await align_of_->async(type);
             else if (type->kind == Type::Kind::Pointer) {
-                const auto size = co_await meta_object_size_async(natural);
+                const auto size = co_await meta_object_size_async(type);
                 if (size) alignment = natural_storage_alignment(*size, false,
                     program_.evaluation_layout.natural_alignment_limit, program_.evaluation_layout.f80_alignment);
             }
-        } else if (const auto size = co_await meta_object_size_async(natural)) {
+        } else if (const auto size = co_await meta_object_size_async(type)) {
             alignment = natural_storage_alignment(*size,
                 type->builtin == BuiltinType::F80, program_.evaluation_layout.natural_alignment_limit,
                 program_.evaluation_layout.f80_alignment);
@@ -14467,7 +14590,11 @@ private:
                 record_byte_order(*frame.record, frame.type));
             const auto member_name = member.member_name();
             std::optional<EvaluationMemberLayout> layout;
-            if (program_.evaluation_member_layout)
+            if (const auto* record = record_layout(frame.type)) {
+                if (const auto found = record->members.find(member_name); found != record->members.end())
+                    layout = found->second;
+            }
+            if (!layout && program_.evaluation_member_layout)
                 layout = co_await program_.evaluation_member_layout.async(frame.type, member_name);
             if (program_.evaluation_resource_errors != resource_epoch) co_return false;
             const auto member_size = (co_await meta_object_size_async(member_type));
@@ -14494,6 +14621,7 @@ private:
     bool may_alias(const TypePtr& type) const {
         if (type->may_alias) return true;
         if (type->kind != Type::Kind::Record) return false;
+        if (const auto* layout = record_layout(type)) return layout->may_alias;
         const auto definition = program_.record_definition(type->nominal_key());
         return definition && definition->attribute("may_alias");
     }
@@ -15055,6 +15183,16 @@ private:
         co_return base;
     }
 
+    // Prepared for one concrete record view. Never keep a pointer into
+    // the program's growable declaration vector, or a storage address.
+    struct MemberProjection {
+        TypePtr owner;
+        TypePtr pointer;
+        TypePtr declared;
+        EvaluationMemberLayout layout;
+        std::size_t record_size{}, record_alignment{}, size{}, alignment{};
+    };
+
     EvaluationTask<std::optional<EvalValue>> meta_member_pointer_async(
         const Expr& expression) {
         if (!expression.left || !expression.right ||
@@ -15065,20 +15203,37 @@ private:
         else base = co_await this->expression_async(*expression.left);
         if (base && base->extra().address)
             if (auto view = co_await constant_pointer_async(*base, expression.location)) base = std::move(view);
-        const auto record = base && base->type && base->type->kind == Type::Kind::Pointer &&
-            base->type->pointee && base->type->pointee->kind == Type::Kind::Record
-            ? program_.record_definition(base->type->pointee->nominal_key()) : nullptr;
+        const auto owner = base && base->type && base->type->kind == Type::Kind::Pointer
+            ? base->type->pointee : nullptr;
+        MemberProjection* projection{};
+        if (owner && owner->kind == Type::Kind::Record && !owner->is_union &&
+            !work_ && !program_.expansion_constant_reads) {
+            const auto found = projections_.find(&expression);
+            if (found != projections_.end()) projection = &found->second.member;
+            if (projection && projection->owner && projection->pointer->address_space == base->type->address_space &&
+                owner->may_alias == projection->owner->may_alias && same_type(owner, projection->owner))
+                co_return co_await meta_member_step_async(std::move(*base), nullptr, expression.location, projection);
+            if (projection) {
+                *projection = {};
+                found->second.local.reset();
+            }
+        }
+        const auto record = owner && owner->kind == Type::Kind::Record
+            ? program_.record_definition(owner->nominal_key()) : nullptr;
         const auto lookup = record ? find_record_member(program_, *record, member_name(*expression.right))
                                    : MemberLookup{};
         // A promoted member is reached through each embedded member in turn.
         for (std::size_t at = 0; base && at < std::max<std::size_t>(lookup.members.size(), 1); ++at)
             base = co_await meta_member_step_async(std::move(*base),
-                lookup.member() ? lookup.members[at] : nullptr, expression.location);
+                lookup.member() ? lookup.members[at] : nullptr, expression.location,
+                lookup.members.size() == 1 ? projection : nullptr);
         co_return base;
     }
 
     EvaluationTask<std::optional<EvalValue>> meta_member_step_async(
-        EvalValue base, const RecordMemberDecl* member, SourceLocation location) {
+        EvalValue base, const RecordMemberDecl* member, SourceLocation location,
+        MemberProjection* cached = nullptr) {
+        const auto start = steps_;
         bool sized = base.extra().meta_pointer.has_value();
         if (sized) sized = co_await sized_meta_pointer_async(base, location);
         if (!sized || base.type->pointee->kind != Type::Kind::Record) {
@@ -15088,6 +15243,8 @@ private:
         }
         if (!(co_await meta_record_effective_access_async(base, location)))
             co_return std::nullopt;
+        if (cached && cached->owner)
+            co_return project_member(std::move(base), *cached, location);
         std::optional<EvaluationMemberLayout> layout;
         if (member && program_.evaluation_member_layout)
             layout = co_await program_.evaluation_member_layout.async(
@@ -15115,45 +15272,6 @@ private:
             fail(location, "meta record alignment is unavailable");
             co_return std::nullopt;
         }
-        auto& pointer = *base.edit().meta_pointer;
-        if (pointer.position > pointer.view_length ||
-            *record_size > pointer.view_length - pointer.position) {
-            fail(location, "meta pointer read is outside its view");
-            co_return std::nullopt;
-        }
-        const auto record_offset = pointer.view_offset + pointer.position;
-        const auto effective_record_alignment = pointer.access_alignment
-            .value_or(*record_alignment);
-        if (record_offset % effective_record_alignment != 0) {
-            fail(location, "misaligned meta pointer access for target record type");
-            co_return std::nullopt;
-        }
-        pointer.access_alignment = std::min<std::size_t>(
-            effective_record_alignment,
-            std::min<std::size_t>(layout->alignment, *member_alignment));
-        if (base.type->pointee->is_union) {
-            pointer.union_member_view = true;
-            pointer.union_path.push_back({record_offset, *record_size, base.type->pointee, member->type});
-        }
-        if (layout->bit_width) {
-            const auto storage_bits = *member_size * 8U;
-            if (*layout->bit_width == 0 ||
-                *layout->bit_width > storage_bits ||
-                layout->bit_offset > storage_bits - *layout->bit_width) {
-                fail(location, "meta bit-field has invalid target layout");
-                co_return std::nullopt;
-            }
-            pointer.bit_field = EvalMetaPointer::BitField{
-                *layout->bit_width, layout->bit_offset,
-                clone_type(base.type->pointee), record_offset};
-        } else {
-            pointer.bit_field.reset();
-        }
-        pointer.view_offset = record_offset +
-            static_cast<std::size_t>(layout->offset);
-        pointer.view_length = *member_size;
-        pointer.position = 0;
-        if (meta_leaf_const(member->type)) pointer.protect_view();
         const auto definition = program_.record_definition(base.type->pointee->nominal_key());
         auto type = clone_type(member_storage_type(program_, member->type,
             record_byte_order(*definition, base.type->pointee)));
@@ -15163,8 +15281,61 @@ private:
         type->may_alias = type->may_alias || may_alias(base.type->pointee);
         auto pointer_type_value = pointer_type(type);
         pointer_type_value->address_space = base.type->address_space;
-        base.type = std::move(pointer_type_value);
-        co_return base;
+        MemberProjection projection{base.type->pointee, std::move(pointer_type_value), member->type, *layout,
+            *record_size, *record_alignment, *member_size, std::min<std::size_t>(layout->alignment, *member_alignment)};
+        if (cached && start == steps_) {
+            *cached = projection;
+            if (!projection.owner->alignment) {
+                auto& record = record_layouts_.try_emplace(projection.owner->nominal_key(), *record_size,
+                    *record_alignment, definition->attribute("may_alias") != nullptr).first->second;
+                record.members.try_emplace(member->member_name(), *layout);
+            }
+        }
+        co_return project_member(std::move(base), projection, location);
+    }
+
+    std::optional<EvalValue> project_member(EvalValue base, const MemberProjection& projection, SourceLocation location) {
+        auto& pointer = *base.edit().meta_pointer;
+        if (pointer.position > pointer.view_length ||
+            projection.record_size > pointer.view_length - pointer.position) {
+            fail(location, "meta pointer read is outside its view");
+            return std::nullopt;
+        }
+        const auto record_offset = pointer.view_offset + pointer.position;
+        const auto effective_record_alignment = pointer.access_alignment
+            .value_or(projection.record_alignment);
+        if (record_offset % effective_record_alignment != 0) {
+            fail(location, "misaligned meta pointer access for target record type");
+            return std::nullopt;
+        }
+        pointer.access_alignment = std::min<std::size_t>(
+            effective_record_alignment,
+            projection.alignment);
+        if (base.type->pointee->is_union) {
+            pointer.union_member_view = true;
+            pointer.union_path.push_back({record_offset, projection.record_size, base.type->pointee, projection.declared});
+        }
+        if (projection.layout.bit_width) {
+            const auto storage_bits = projection.size * 8U;
+            if (*projection.layout.bit_width == 0 ||
+                *projection.layout.bit_width > storage_bits ||
+                projection.layout.bit_offset > storage_bits - *projection.layout.bit_width) {
+                fail(location, "meta bit-field has invalid target layout");
+                return std::nullopt;
+            }
+            pointer.bit_field = EvalMetaPointer::BitField{
+                *projection.layout.bit_width, projection.layout.bit_offset,
+                clone_type(base.type->pointee), record_offset};
+        } else {
+            pointer.bit_field.reset();
+        }
+        pointer.view_offset = record_offset +
+            static_cast<std::size_t>(projection.layout.offset);
+        pointer.view_length = projection.size;
+        pointer.position = 0;
+        if (meta_leaf_const(projection.declared)) pointer.protect_view();
+        base.type = projection.pointer;
+        return base;
     }
 
     // A compound literal's type; an omitted bound that source preparation has
@@ -15769,6 +15940,110 @@ private:
         co_return EvalValue{UInt128{result}, builtin_type(BuiltinType::Bool)};
     }
 
+    // Only inspect leaves whose evaluation cannot run any other code.
+    // The caller charges both operands on success, or lets binary_async
+    // evaluate them in order (including diagnostics) on a miss.
+    std::optional<std::size_t> local_index(const Expr& index) {
+        if (index.runtime_staged) return {};
+        std::optional<EvalValue> literal;
+        const EvalValue* value{};
+        if (index.kind == Expr::Kind::Integer) {
+            literal = integer_literal(index);
+            if (literal) value = &*literal;
+        } else if (index.kind == Expr::Kind::Name) {
+            const auto* local = lookup_mutable(index);
+            if (local && !local->type_only && !local->storage && local->initialized &&
+                !meta_volatile_or_atomic(local->value.type)) value = &local->value;
+        }
+        if (!value || !value->integer_scalar() || value->integer.high ||
+            value->integer.low > std::numeric_limits<std::size_t>::max() ||
+            integer_negative(value->integer, integer_type(value->type))) return {};
+        return static_cast<std::size_t>(value->integer.low);
+    }
+
+    // Read fully initialized, directly typed integer storage. The caller
+    // proves the subobject relationship; byte tags, lifetime and bounds
+    // are properties of this particular access, never of the syntax node.
+    bool read_integer(const EvalBuffer& storage, std::size_t offset, const TypePtr& type,
+                      std::size_t size, std::optional<EvalValue>& result) const {
+        if (!storage.alive || storage.frozen || !storage.pointers.empty() ||
+            offset > storage.data.size() || size > storage.data.size() - offset) return false;
+        const auto order = type->byte_order.value_or(program_.evaluation_layout.byte_order);
+        UInt128 bits;
+        for (std::size_t byte = 0; byte < size; ++byte) {
+            const auto tag = storage.effective_type[offset + byte];
+            if (storage.assigned[offset + byte] != 0xff ||
+                (tag && !compatible_meta_type(static_cast<BuiltinType>(tag - 1), type->builtin))) return false;
+            const auto lane = order == EvaluationByteOrder::Little ? byte : size - 1 - byte;
+            const auto raw = static_cast<unsigned char>(storage.data[offset + byte]);
+            bits = bit_or(bits, shift_left(UInt128{raw}, static_cast<unsigned>(lane * 8)));
+        }
+        if (type->builtin == BuiltinType::Bool && bits != UInt128{} && bits != UInt128{1}) return false;
+        result.emplace(bits, type);
+        return true;
+    }
+
+    bool read_local_projection(const Expr& expression, std::optional<EvalValue>& result) {
+        const auto& base = *expression.left;
+        if (base.kind != Expr::Kind::Name || base.runtime_staged || work_ || program_.expansion_constant_reads)
+            return false;
+        const auto* cell = lookup_mutable(base);
+        if (!cell || cell->type_only || cell->storage) return false;
+        const auto& owner = cell->value.type;
+        const auto& object = cell->value.extra().object;
+        const auto found = projections_.find(&expression);
+        if (found == projections_.end() || meta_volatile_or_atomic(owner)) return false;
+        auto& site = found->second;
+        if (expression.text == "member") {
+            const auto& member = site.member;
+            if (!object || !member.owner || member.layout.bit_width || !is_integer(member.pointer->pointee) ||
+                member.pointer->pointee->alignment || object->data.size() != member.record_size ||
+                object->typed_objects.size() != 1) return false;
+            const auto& declared = object->typed_objects.front();
+            if (declared.offset || declared.length != member.record_size) return false;
+            if (site.local != owner || site.declared != declared.type) {
+                if (!same_type(owner, member.owner) || owner->may_alias != member.owner->may_alias ||
+                    !same_type(owner, declared.type) ||
+                    member.layout.offset % std::min(member.record_alignment, member.alignment)) return false;
+                site.local = owner;
+                site.declared = declared.type;
+            }
+            return read_integer(*object, member.layout.offset, member.pointer->pointee, member.size, result);
+        }
+        if (!cell->initialized) return false;
+        const auto index = local_index(*expression.right);
+        if (!index) return false;
+        if (object && owner->kind == Type::Kind::Array) {
+            if (*index >= owner->lanes || !is_integer(owner->element) ||
+                owner->element->alignment || !object->typed_objects.empty()) return false;
+            auto& types = site.types;
+            if (types.owner != owner) types = {owner, {}};
+            if (!types.result[true]) types.result[true] = qualified_element_type(owner);
+            const auto& type = types.result[true];
+            const auto stride = *builtin_storage_size(type->builtin, program_.address_bits,
+                                                      program_.evaluation_layout.f80_storage_bytes);
+            if (!read_integer(*object, *index * stride, type, stride, result)) return false;
+        } else if (cell->value.extra().meta_pointer && owner->kind == Type::Kind::Pointer) {
+            const auto& view = *cell->value.extra().meta_pointer;
+            const auto& type = owner->pointee;
+            if (!view.mutable_buffer || view.bit_field || view.union_member_view || view.indirect_unions ||
+                !is_integer(type) || type->alignment || meta_volatile_or_atomic(type) ||
+                !view.mutable_buffer->typed_objects.empty() || view.position > view.view_length) return false;
+            const auto stride = meta_scalar_size(cell->value);
+            if (*index >= (view.view_length - view.position) / stride) return false;
+            const auto offset = view.view_offset + view.position + *index * stride;
+            const auto alignment = view.access_alignment.value_or(natural_storage_alignment(stride, false,
+                program_.evaluation_layout.natural_alignment_limit, program_.evaluation_layout.f80_alignment));
+            if (offset % alignment || !read_integer(*view.mutable_buffer, offset, type, stride, result)) return false;
+        } else if (cell->value.extra().string) {
+            if (!step(base.location) || !step(expression.right->location)) return true;
+            result = read_string_byte(cell->value, UInt128{*index}, expression.location);
+            return true;
+        } else return false;
+        if (!step(base.location) || !step(expression.right->location)) result.reset();
+        return true;
+    }
+
     EvaluationTask<std::optional<EvalValue>> read_meta_pointer_async(const EvalValue& base,
         SourceLocation location, MetaObjectAccess access = MetaObjectAccess::CheckAggregate) {
         if (base.extra().meta_pointer && base.extra().meta_pointer->indirect_unions &&
@@ -16165,8 +16440,11 @@ private:
             if (depth && operand.left) return operand_shape(*operand.left, depth - 1);
             break;
         case Expr::Kind::Binary:
-            if (depth && operand.left && operand.right && operand.text != "member" &&
-                operand.text != "pointer_member" && operand.text != "index" &&
+            if (operand.text == "member" || operand.text == "pointer_member" || operand.text == "index") {
+                if (const auto type = projection_type(operand, true)) return operand_shape(type);
+                break;
+            }
+            if (depth && operand.left && operand.right &&
                 operand_shape(*operand.left, depth - 1) == OperandShape::Builtin &&
                 operand_shape(*operand.right, depth - 1) == OperandShape::Builtin)
                 return OperandShape::Builtin;
@@ -18605,6 +18883,15 @@ private:
     std::unordered_map<const ObjectDecl*, EvalValue> constant_values_;
     std::uint64_t constant_phase_{};
     EvaluationConstantValues::Work* work_{};
+    struct Projection {
+        ProjectionType types;
+        MemberProjection member;
+        TypePtr local, declared;
+    };
+    std::unordered_map<const Expr*, Projection> projections_;
+    std::unordered_map<NominalTypeKey, RecordLayout, NominalTypeKeyHash> record_layouts_;
+    std::optional<AddressContext> plain_addresses_;
+    std::unordered_map<std::uint32_t, UInt128> null_addresses_;
     std::unordered_map<std::string, std::optional<Expr::IntegerConstant>> integer_literals_;
     mutable std::array<IntegerType, static_cast<std::size_t>(BuiltinType::Uptr) + 1> integer_shapes_{};
     std::array<TypePtr, static_cast<std::size_t>(BuiltinType::Label) + 1> integer_value_types_{};

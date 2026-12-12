@@ -49,6 +49,23 @@ if(written)
     message(FATAL_ERROR "a script wrote ${written}")
 endif()
 
+# Converting an already typed null pointer can require declaration
+# alignment proofs. Each invocation pays for these and the target null.
+file(WRITE "${OUTPUT}/address_steps.x" [=[
+struct Entry [[aligned(16)]] { u8 x; };
+static struct Entry item [[aligned(32)]] = {0};
+static u32 is_null(in u8 *p) { return !p; }
+[[eval_only]] static void check() {
+    u32 count = 0;
+    for (i32 i = 0; i < 3; ++i) count += is_null((u8 *)0);
+    $::io::write("-", count == 3 ? "ok" : "bad");
+}
+$::eval(check());
+]=])
+run(address_limit 1 "" -feval-step-limit=97 "${OUTPUT}/address_steps.x")
+expect_error(address_limit "instruction budget exceeded 97")
+run(address_steps 0 "ok" -feval-step-limit=98 "${OUTPUT}/address_steps.x")
+
 # A declared output receives the bytes of each write in order; an output
 # that nothing writes is still written, empty.
 run(outputs 0 "stdout\n" "${SOURCE_DIR}/outputs.x"
