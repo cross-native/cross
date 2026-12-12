@@ -10157,6 +10157,28 @@ private:
         using mir::ValueKind;
         if (value.kind == ValueKind::Undefined)
             return machine::implicit_def(reg(value.id), value.location);
+        const bool address_result = value.kind == ValueKind::IndexedAddress || value.kind == ValueKind::Cast;
+        const bool indirect = value.kind == ValueKind::PointerLoad || value.kind == ValueKind::PointerStore;
+        if (options_.combine_addresses && (address_result || indirect || value.kind == ValueKind::IndexedLoad)) {
+            const auto id = indirect ? value.operands.front() : value.id;
+            const auto data = value.kind == ValueKind::PointerStore ? value.operands.back() : value.id;
+            const auto type = source_->values[data.value].type;
+            if (!is_aggregate(hir_, type) && !is_vector(hir_, type) && type_bits(hir_, type) <= 64) {
+                if (const auto path = mir::object_offset(*source_, hir_, subtarget_, id)) {
+                    auto folded = value;
+                    folded.object = path->object;
+                    folded.operands.clear();
+                    if (address_result) folded.kind = ValueKind::GlobalAddress;
+                    else if (value.kind == ValueKind::PointerStore) {
+                        folded.kind = ValueKind::GlobalStore;
+                        folded.operands.push_back(data);
+                    } else folded.kind = ValueKind::GlobalLoad;
+                    auto result = lower_value(folded, {}, before);
+                    std::get<machine::SymbolOperand>(result.operands.front()).addend = path->bytes;
+                    return result;
+                }
+            }
+        }
         if (software_float_returns_.contains(value.id.value)) {
             if (const auto words = select_composed_words(value, reg(value.id))) return *words;
         }

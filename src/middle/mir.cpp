@@ -14258,6 +14258,64 @@ std::optional<std::pair<ValueId, UInt128>> constant_address_offset(
     return constant_address_offset(function, module, target, id, nullptr);
 }
 
+} // namespace
+
+std::optional<ObjectOffset> object_offset(
+    const ManagedFunction& function, const hir::Module& module,
+    const Subtarget& subtarget, ValueId id) {
+    const auto& target = subtarget.target();
+    const auto& value = function.values[id.value];
+    std::uint64_t bytes = 0;
+    if (value.kind == ValueKind::IndexedLoad) {
+        if (module.type(value.type).kind == hir::Type::Kind::Vector) return {};
+        const auto index = folded_integer_constant(function, module, value.operands[1]);
+        if (!index) return {};
+        bytes = index->low * storage_size(module, value.type, target);
+        id = value.operands[0];
+    }
+    const auto bits = module.address_bits;
+    if ((bits != 32 && bits != 64) || type_bits(module, function.values[id.value].type) != bits)
+        return {};
+    auto path = constant_address_offset(function, module, target, id);
+    if (!path) return {};
+    bytes += path->second.low;
+    // Only interpret integer arithmetic as a byte displacement at a
+    // conversion back to the same pointer representation.
+    const auto& root = function.values[path->first.value];
+    if (root.kind == ValueKind::Cast && root.cast == CastOperation::Reinterpret) {
+        const auto& sum = function.values[root.operands.front().value];
+        if (sum.kind != ValueKind::Binary || type_bits(module, sum.type) != bits ||
+            (sum.binary != BinaryOperation::Add && sum.binary != BinaryOperation::Subtract))
+            return {};
+        auto base = sum.operands[0];
+        auto offset = folded_integer_constant(function, module, sum.operands[1]);
+        if (!offset && sum.binary == BinaryOperation::Add) {
+            base = sum.operands[1];
+            offset = folded_integer_constant(function, module, sum.operands[0]);
+        }
+        const auto& cast = function.values[base.value];
+        if (!offset || cast.kind != ValueKind::Cast || cast.cast != CastOperation::Reinterpret)
+            return {};
+        const auto pointer = cast.operands.front();
+        const auto type = function.values[pointer.value].type;
+        if (module.type(type).address_space != module.type(root.type).address_space ||
+            type_bits(module, type) != bits) return {};
+        path = constant_address_offset(function, module, target, pointer);
+        if (!path) return {};
+        bytes += path->second.low;
+        bytes += sum.binary == BinaryOperation::Subtract ? -offset->low : offset->low;
+    }
+    const auto& global = function.values[path->first.value];
+    if (global.kind != ValueKind::GlobalAddress) return {};
+    const auto& object = module.object(*global.object);
+    if (object.is_thread_local || object.fixed_address) return {};
+    const auto offset = bits == 32 ? static_cast<std::int32_t>(bytes) : static_cast<std::int64_t>(bytes);
+    if (!offset || !std::in_range<std::int32_t>(offset)) return {};
+    return ObjectOffset{*global.object, offset};
+}
+
+namespace {
+
 // Drop obsolete address paths before CFG cleanup. Other dead computations
 // keep the ordinary DCE position in the pipeline.
 void remove_dead_address_values(ManagedFunction& function,

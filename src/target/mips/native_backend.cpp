@@ -6108,6 +6108,20 @@ private:
             result.defs.push_back(reg(value.id));
             return result;
         }
+        if ((options_.combine_addresses || naked_) && pic_ == PicModel::None &&
+            (value.kind == ValueKind::IndexedAddress || value.kind == ValueKind::Cast) &&
+            private_address_path(value)) {
+            if (const auto address = mir::object_offset(*source_, hir_, subtarget_, value.id)) {
+                auto symbol = object_symbol(address->object);
+                if (!object_data_base(hir_, options_, symbol) || std::in_range<std::int16_t>(address->bytes)) {
+                    symbol.addend = address->bytes;
+                    auto result = target_instruction(Opcode::GlobalAddress, value.location);
+                    result.operands = {symbol};
+                    result.defs = {reg(value.id)};
+                    return result;
+                }
+            }
+        }
         if (value.kind == ValueKind::GlobalAddress) {
             auto result = target_instruction(Opcode::GlobalAddress,
                                              value.location);
@@ -13319,10 +13333,9 @@ private:
     bool fold_pointer_offsets(machine::Function& function) {
         if (!options_.combine_addresses && !naked_) return false;
         bool changed = false;
-        std::vector<std::optional<machine::ImmediateOperand>> constants(
-            function.virtual_registers.size());
-        for (const auto& block : function.blocks) {
-            for (const auto& instruction : block.instructions) {
+        std::vector<machine::ImmediateOperand*> constants(function.virtual_registers.size());
+        for (auto& block : function.blocks) {
+            for (auto& instruction : block.instructions) {
                 if (instruction.opcode != Opcode::Constant ||
                     instruction.defs.size() != 1 ||
                     instruction.defs.front().kind !=
@@ -13330,12 +13343,12 @@ private:
                     instruction.operands.empty()) {
                     continue;
                 }
-                const auto* immediate =
+                auto* immediate =
                     std::get_if<machine::ImmediateOperand>(
                         &instruction.operands.front());
                 if (immediate && instruction.defs.front().id <
                                      constants.size()) {
-                    constants[instruction.defs.front().id] = *immediate;
+                    constants[instruction.defs.front().id] = immediate;
                 }
             }
         }
@@ -13410,6 +13423,7 @@ private:
         changed = share_index_scales(function) || changed;
         changed = displace_indexed_offsets(function) || changed;
 
+        constants.assign(function.virtual_registers.size(), nullptr);
         std::vector<const machine::Instruction*> definitions(
             function.virtual_registers.size());
         // Keep an address already available across a call or CFG edge
@@ -13420,9 +13434,14 @@ private:
         std::vector<unsigned> definition_regions(definitions.size());
         const auto depths = native::loop_depths(function);
         unsigned region = 0;
-        for (const auto& block : function.blocks) {
+        for (auto& block : function.blocks) {
             ++region;
-            for (const auto& instruction : block.instructions) {
+            for (auto& instruction : block.instructions) {
+                if (instruction.opcode == Opcode::Constant && instruction.defs.size() == 1 &&
+                    instruction.defs.front().kind == machine::RegisterKind::Virtual &&
+                    !instruction.operands.empty())
+                    constants[instruction.defs.front().id] =
+                        std::get_if<machine::ImmediateOperand>(&instruction.operands.front());
                 if (instruction.kind == machine::InstructionKind::Call)
                     ++region;
                 for (const auto definition : instruction.defs) {
@@ -13507,6 +13526,12 @@ private:
         const auto& entity = hir_.function(function.source);
         const bool exact_clobbers = private_clobbers(entity) &&
             (inputs_ ? inputs_->called : group_ && group_->called.contains(entity.id.value));
+        struct ConstantAccess {
+            machine::Instruction* instruction;
+            std::uint64_t high;
+            std::int16_t low;
+        };
+        std::unordered_map<std::uint32_t, std::vector<ConstantAccess>> accesses;
         const auto live = native::virtual_liveness(function, phi_instruction);
         region = 0;
         for (auto& block : function.blocks) {
@@ -13598,6 +13623,20 @@ private:
                         displacement = bytes;
                     }
                 }
+                // Collect every access before changing a shared constant.
+                // The base must not also supply the stored data.
+                if (address.kind == machine::RegisterKind::Virtual && constants[address.id] &&
+                    std::ranges::count(instruction.uses, address) == 1) {
+                    const auto sum = constants[address.id]->value + bytes;
+                    const auto low = static_cast<std::int16_t>(sum);
+                    auto high = sum - static_cast<std::uint64_t>(low);
+                    if (address.mode.bits == 32) high = static_cast<std::uint32_t>(high);
+                    // LUI sign-extends on 64-bit MIPS. A split access
+                    // must also reach its last displacement.
+                    if (high && std::in_range<std::int16_t>(low + tail) &&
+                        (address.mode.bits == 32 || std::in_range<std::int32_t>(static_cast<std::int64_t>(high))))
+                        accesses[address.id].push_back({&instruction, high, low});
+                }
                 if (replacement == address) return;
                 instruction.uses.front() = replacement;
                 instruction.operands.front() = register_operand(replacement);
@@ -13606,6 +13645,20 @@ private:
                 else instruction.operands.push_back(immediate);
                 changed = true;
             });
+        }
+        for (const auto& [id, uses] : accesses) {
+            if (uses.size() != readers[id]) continue;
+            const auto high = uses.front().high;
+            auto& constant = *constants[id];
+            if (constant.value == high ||
+                !std::ranges::all_of(uses, [&](auto access) { return access.high == high; })) continue;
+            constant.value = high;
+            for (auto [op, base, low] : uses) {
+                const auto field = immediate_operand(static_cast<std::uint64_t>(low), 0, constant.mode, true);
+                if (op->operands.size() == op->uses.size()) op->operands.push_back(field);
+                else op->operands.back() = field;
+            }
+            changed = true;
         }
         return changed;
     }
@@ -14345,9 +14398,9 @@ private:
     }
 
     bool split_global_addresses(machine::Function& function) {
-        if (!options_.combine_addresses || naked_) return false;
+        if (!options_.combine_addresses && !naked_) return false;
         bool changed = fold_data_base_addresses(function);
-        changed = fold_pcrel_word_extensions(function) || changed;
+        if (!naked_) changed = fold_pcrel_word_extensions(function) || changed;
         changed = split_pic_addresses(function) || changed;
         if (hir_.address_bits > 32 &&
             options_.code_model == CodeModel::Large) {
@@ -27382,6 +27435,11 @@ private:
         current_ = {};
         forwarded_results_.clear();
         source_ = &source;
+        address_uses_.assign(source.values.size(), 0);
+        for (const auto& value : source.values) {
+            for (const auto input : value.operands) ++address_uses_[input.value];
+            for (const auto& incoming : value.incoming) ++address_uses_[incoming.value.value];
+        }
         dynamic_call_frame_ = std::any_of(
             source.values.begin(), source.values.end(),
             [](const mir::ManagedValue& value) {
@@ -27622,6 +27680,20 @@ private:
     AllocatedInterface allocated_interface_;
     LoweringGroup* group_{};
     machine::Function current_;
+    // An array base shared by several offsets is cheaper to form once.
+    // Leave these paths for the machine pass, which can share a high
+    // part when the object's alignment guarantees the same carry.
+    bool private_address_path(const mir::ManagedValue& value) const {
+        using mir::ValueKind;
+        const auto* current = &value;
+        while (current->kind == ValueKind::Cast || current->kind == ValueKind::IndexedAddress) {
+            current = &source_->values[current->operands.front().value];
+            if (address_uses_[current->id.value] > 1) return false;
+        }
+        return true;
+    }
+
+    std::vector<unsigned> address_uses_;
     const mir::ManagedFunction* source_{};
     mir::RecordResultCaptures record_captures_;
     std::unordered_set<std::uint32_t> forwarded_results_;

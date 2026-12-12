@@ -527,6 +527,16 @@ struct ManagedFunction {
     std::vector<DebugBinding> debug_bindings;
 };
 
+struct ObjectOffset {
+    hir::ObjectId object;
+    std::int64_t bytes;
+};
+
+// A constant byte offset from a symbol, at a pointer use or indexed load.
+[[nodiscard]] std::optional<ObjectOffset> object_offset(
+    const ManagedFunction& function, const hir::Module& module,
+    const Subtarget& subtarget, ValueId id);
+
 class FitCache;
 struct FitCacheVerificationFailure { hir::FunctionId function; };
 

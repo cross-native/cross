@@ -2517,6 +2517,21 @@ private:
             lower_vector(item);
             return;
         }
+        if (options_.combine_addresses && !options_.position_independent &&
+            (item.kind == ValueKind::IndexedAddress || item.kind == ValueKind::Cast ||
+             item.kind == ValueKind::IndexedLoad)) {
+            if (const auto path = mir::object_offset(*source_, hir_, subtarget_, item.id)) {
+                if (item.kind == ValueKind::IndexedLoad) {
+                    const auto bytes = (bits_of(item.id) + 7U) / 8U;
+                    const auto address = object_address(path->object, path->bytes, bytes);
+                    load(item, reg(item.id), address, bytes);
+                } else {
+                    const auto& object = hir_.object(path->object);
+                    symbol_address(reg(item.id), {object.link_symbol, path->bytes, false, path->object}, {});
+                }
+                return;
+            }
+        }
         switch (item.kind) {
         case ValueKind::Undefined: emit(machine::implicit_def(reg(item.id), item.location)); return;
         case ValueKind::Parameter: lower_parameter(item); return;
@@ -3633,6 +3648,10 @@ private:
     // The address an access of `bytes` through `pointer` uses, folding a
     // frame slot, a constant displacement, or a scaled index.
     Address address_of(mir::ValueId pointer, unsigned bytes) {
+        if (options_.combine_addresses && !options_.position_independent) {
+            if (const auto path = mir::object_offset(*source_, hir_, subtarget_, pointer))
+                return object_address(path->object, path->bytes, bytes);
+        }
         const auto& source = value(through_casts(pointer));
         if (source.kind == mir::ValueKind::SlotAddress) {
             return Address::in_slot({source.slot->value});
