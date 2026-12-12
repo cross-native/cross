@@ -6109,9 +6109,8 @@ private:
             return result;
         }
         if ((options_.combine_addresses || naked_) && pic_ == PicModel::None &&
-            (value.kind == ValueKind::IndexedAddress || value.kind == ValueKind::Cast) &&
-            private_address_path(value)) {
-            if (const auto address = mir::object_offset(*source_, hir_, subtarget_, value.id)) {
+            (value.kind == ValueKind::IndexedAddress || value.kind == ValueKind::Cast)) {
+            if (const auto address = mir::object_offset(*source_, hir_, subtarget_, value.id, address_uses_)) {
                 auto symbol = object_symbol(address->object);
                 if (!object_data_base(hir_, options_, symbol) || std::in_range<std::int16_t>(address->bytes)) {
                     symbol.addend = address->bytes;
@@ -27451,11 +27450,7 @@ private:
         current_ = {};
         forwarded_results_.clear();
         source_ = &source;
-        address_uses_.assign(source.values.size(), 0);
-        for (const auto& value : source.values) {
-            for (const auto input : value.operands) ++address_uses_[input.value];
-            for (const auto& incoming : value.incoming) ++address_uses_[incoming.value.value];
-        }
+        address_uses_ = mir::address_use_counts(source);
         dynamic_call_frame_ = std::any_of(
             source.values.begin(), source.values.end(),
             [](const mir::ManagedValue& value) {
@@ -27696,20 +27691,7 @@ private:
     AllocatedInterface allocated_interface_;
     LoweringGroup* group_{};
     machine::Function current_;
-    // An array base shared by several offsets is cheaper to form once.
-    // Leave these paths for the machine pass, which can share a high
-    // part when the object's alignment guarantees the same carry.
-    bool private_address_path(const mir::ManagedValue& value) const {
-        using mir::ValueKind;
-        const auto* current = &value;
-        while (current->kind == ValueKind::Cast || current->kind == ValueKind::IndexedAddress) {
-            current = &source_->values[current->operands.front().value];
-            if (address_uses_[current->id.value] > 1) return false;
-        }
-        return true;
-    }
-
-    std::vector<unsigned> address_uses_;
+    std::vector<std::uint32_t> address_uses_;
     const mir::ManagedFunction* source_{};
     mir::RecordResultCaptures record_captures_;
     std::unordered_set<std::uint32_t> forwarded_results_;

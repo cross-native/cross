@@ -2520,7 +2520,7 @@ private:
         if (options_.combine_addresses && !options_.position_independent &&
             (item.kind == ValueKind::IndexedAddress || item.kind == ValueKind::Cast ||
              item.kind == ValueKind::IndexedLoad)) {
-            if (const auto path = mir::object_offset(*source_, hir_, subtarget_, item.id)) {
+            if (const auto path = mir::object_offset(*source_, hir_, subtarget_, item.id, uses_)) {
                 if (item.kind == ValueKind::IndexedLoad) {
                     const auto bytes = (bits_of(item.id) + 7U) / 8U;
                     const auto address = object_address(path->object, path->bytes, bytes);
@@ -3649,7 +3649,7 @@ private:
     // frame slot, a constant displacement, or a scaled index.
     Address address_of(mir::ValueId pointer, unsigned bytes) {
         if (options_.combine_addresses && !options_.position_independent) {
-            if (const auto path = mir::object_offset(*source_, hir_, subtarget_, pointer))
+            if (const auto path = mir::object_offset(*source_, hir_, subtarget_, pointer, uses_))
                 return object_address(path->object, path->bytes, bytes);
         }
         const auto& source = value(through_casts(pointer));

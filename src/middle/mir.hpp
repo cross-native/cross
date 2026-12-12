@@ -533,10 +533,13 @@ struct ObjectOffset {
     std::int64_t bytes;
 };
 
+// Counts of ordinary operands and phi inputs for address selection.
+[[nodiscard]] std::vector<std::uint32_t> address_use_counts(const ManagedFunction& function);
+
 // A constant byte offset from a symbol, at a pointer use or indexed load.
 [[nodiscard]] std::optional<ObjectOffset> object_offset(
     const ManagedFunction& function, const hir::Module& module,
-    const Subtarget& subtarget, ValueId id);
+    const Subtarget& subtarget, ValueId id, const std::vector<std::uint32_t>& uses);
 
 class FitCache;
 struct FitCacheVerificationFailure { hir::FunctionId function; };

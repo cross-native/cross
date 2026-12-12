@@ -10164,7 +10164,7 @@ private:
             const auto data = value.kind == ValueKind::PointerStore ? value.operands.back() : value.id;
             const auto type = source_->values[data.value].type;
             if (!is_aggregate(hir_, type) && !is_vector(hir_, type) && type_bits(hir_, type) <= 64) {
-                if (const auto path = mir::object_offset(*source_, hir_, subtarget_, id)) {
+                if (const auto path = mir::object_offset(*source_, hir_, subtarget_, id, address_uses_)) {
                     auto folded = value;
                     folded.object = path->object;
                     folded.operands.clear();
@@ -23523,6 +23523,7 @@ private:
         shared_gpr_ranges_.clear();
         software_float_returns_.clear();
         source_ = &source;
+        address_uses_ = mir::address_use_counts(source);
         if (std::ranges::any_of(source.values, [&](const mir::ManagedValue& value) {
                 const auto& t = hir_.type(value.type);
                 return t.kind == hir::Type::Kind::Builtin && t.builtin == BuiltinType::F128;
@@ -23812,6 +23813,7 @@ private:
     };
     std::unordered_map<std::uint32_t, ImpliedMask> implied_masks_;
     std::vector<bool> shared_gpr_ranges_;
+    std::vector<std::uint32_t> address_uses_;
     const mir::ManagedFunction* source_{};
     // Gives the selected instructions what the variables hold, for -g.
     native::DebugBindingSelection* debug_selection_{};

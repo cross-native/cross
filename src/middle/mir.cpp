@@ -14381,9 +14381,18 @@ std::optional<std::pair<ValueId, UInt128>> constant_address_offset(
 
 } // namespace
 
+std::vector<std::uint32_t> address_use_counts(const ManagedFunction& function) {
+    std::vector<std::uint32_t> uses(function.values.size());
+    for (const auto& value : function.values) {
+        for (const auto input : value.operands) ++uses[input.value];
+        for (const auto& incoming : value.incoming) ++uses[incoming.value.value];
+    }
+    return uses;
+}
+
 std::optional<ObjectOffset> object_offset(
     const ManagedFunction& function, const hir::Module& module,
-    const Subtarget& subtarget, ValueId id) {
+    const Subtarget& subtarget, ValueId id, const std::vector<std::uint32_t>& uses) {
     const auto& target = subtarget.target();
     const auto& value = function.values[id.value];
     std::uint64_t bytes = 0;
@@ -14393,6 +14402,15 @@ std::optional<ObjectOffset> object_offset(
         if (!index) return {};
         bytes = index->low * storage_size(module, value.type, target);
         id = value.operands[0];
+        if (uses[id.value] > 1) return {};
+    }
+    // Keep shared bases available for indexed accesses, including
+    // vector lane pairs. Rebuilding each symbol reference separately
+    // can lose a combined access or duplicate the high part.
+    const auto* current = &function.values[id.value];
+    while (current->kind == ValueKind::Cast || current->kind == ValueKind::IndexedAddress) {
+        current = &function.values[current->operands.front().value];
+        if (uses[current->id.value] > 1) return {};
     }
     const auto bits = module.address_bits;
     if ((bits != 32 && bits != 64) || type_bits(module, function.values[id.value].type) != bits)
