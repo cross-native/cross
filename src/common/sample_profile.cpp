@@ -14,6 +14,69 @@
 
 namespace cross::sample {
 
+namespace {
+
+constexpr std::string_view hex = "0123456789ABCDEF";
+
+bool literal(unsigned char c) {
+    return (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') ||
+           (c >= '0' && c <= '9') || c == '_' || c == '.' || c == '-';
+}
+
+bool component(std::string_view token) {
+    if (token.empty()) return false;
+    while (!token.empty()) {
+        if (literal(static_cast<unsigned char>(token.front()))) {
+            token.remove_prefix(1);
+            continue;
+        }
+        if (token.front() != '%' || token.size() < 3) return false;
+        const auto hi = hex.find(token[1]);
+        const auto lo = hex.find(token[2]);
+        if (hi == hex.npos || lo == hex.npos || literal(static_cast<unsigned char>(hi * 16 + lo)))
+            return false;
+        token.remove_prefix(3);
+    }
+    return true;
+}
+
+bool line_identity(std::string_view id) {
+    if (!id.starts_with('@')) return component(id);
+    id.remove_prefix(1);
+    const auto slash = id.find('/');
+    return slash != id.npos && component(id.substr(0, slash)) && component(id.substr(slash + 1));
+}
+
+} // namespace
+
+// The wire identity uses tokens that survive both sample text and map dumps.
+std::string escape_token(std::string_view text) {
+    std::string result;
+    for (const char character : text) {
+        const auto c = static_cast<unsigned char>(character);
+        if (literal(c)) {
+            result += static_cast<char>(c);
+        } else {
+            result += '%';
+            result += hex[c >> 4];
+            result += hex[c & 15];
+        }
+    }
+    return result;
+}
+
+std::string_view local_symbol(std::string_view symbol) {
+    constexpr std::string_view prefix = "__cross_static_";
+    if (!symbol.starts_with(prefix)) return symbol;
+    const auto rest = symbol.substr(prefix.size());
+    const auto separator = rest.find('_');
+    if (separator == std::string_view::npos || separator == 0 ||
+        !std::ranges::all_of(rest.substr(0, separator),
+                             [](char c) { return c >= '0' && c <= '9'; }))
+        return symbol;
+    return rest.substr(separator + 1);
+}
+
 std::vector<std::uint64_t> conserve_block_counts(
     std::uint32_t entry, std::span<const std::vector<std::uint32_t>> successors,
     std::span<const BlockCount> samples) {
@@ -134,9 +197,9 @@ std::optional<std::uint64_t> Record::inlined_entries(std::uint32_t offset) const
     return count;
 }
 
-const Record* Record::inlined_at(Key at, std::string_view callee) const {
+const Record* Record::inlined_at(Key at, std::string_view callee, std::string_view callee_id) const {
     for (const auto& record : inlined) {
-        if (record.site == at && record.name == callee) return &record;
+        if (record.site == at && record.matches(callee, callee_id)) return &record;
     }
     return nullptr;
 }
@@ -156,7 +219,8 @@ bool BodyLines::stale(const Record& record) const {
     }
     for (const auto& child : record.inlined) {
         if (!child.entries()) continue;
-        if (calls.contains({child.site.offset, child.name})) return false;
+        if (child.identity.empty() ? calls.contains({child.site.offset, child.name})
+                                   : call_ids.contains({child.site.offset, child.identity})) return false;
         if (child.site.offset) offsets.insert(child.site.offset);
     }
 
@@ -184,7 +248,8 @@ std::uint64_t Record::entries() const {
     return count ? count : total != 0;
 }
 
-std::uint64_t Record::calls_on(std::uint32_t offset, std::string_view callee) const {
+std::uint64_t Record::calls_on(std::uint32_t offset, std::string_view callee,
+                               std::string_view callee_id) const {
     std::optional<std::uint64_t> targeted;
     for (auto line = calls.lower_bound(Key{offset, 0});
          line != calls.end() && line->first.offset == offset; ++line) {
@@ -197,7 +262,7 @@ std::uint64_t Record::calls_on(std::uint32_t offset, std::string_view callee) co
          line != lines.end() && line->first.offset == offset; ++line)
         count = std::max(count, line->second);
     for (const auto& record : inlined) {
-        if (record.site.offset == offset && record.name == callee)
+        if (record.site.offset == offset && record.matches(callee, callee_id))
             count = std::max(count, record.entries());
     }
     return count;
@@ -225,7 +290,11 @@ std::optional<std::uint64_t> Record::probe_call(std::uint32_t call, const ProbeF
     return count;
 }
 
-const Record* Profile::find(std::string_view name) const {
+const Record* Profile::find(std::string_view name, std::string_view id) const {
+    if (!identified.empty()) {
+        const auto found = identified.find(id);
+        if (found != identified.end()) return &found->second;
+    }
     const auto found = functions.find(name);
     return found == functions.end() ? nullptr : &found->second;
 }
@@ -250,6 +319,7 @@ void collect_counts(const Record& record, std::vector<std::uint64_t>& counts) {
 std::uint64_t Profile::working_set_count(unsigned permille) const {
     std::vector<std::uint64_t> counts;
     for (const auto& [name, record] : functions) collect_counts(record, counts);
+    for (const auto& [id, record] : identified) collect_counts(record, counts);
     return sample::working_set_count(std::move(counts), permille);
 }
 
@@ -303,6 +373,7 @@ struct Occurrence {
     std::optional<std::uint32_t> version;
     std::optional<std::uint64_t> checksum;
     unsigned line{};
+    unsigned identity_line{};
     bool checksum_seen{};
     bool bad_checksum{};
     bool dotted{};
@@ -318,8 +389,8 @@ bool merge(Record& to, Record from) {
     for (auto& child : from.inlined) {
         const auto found = std::ranges::find_if(to.inlined, [&](const Record& old) {
             if (child.site != old.site) return false;
-            return child.identity.empty() ? child.name == old.name
-                : child.identity == old.identity && child.checksum == old.checksum;
+            if (child.identity != old.identity) return false;
+            return child.identity.empty() ? child.name == old.name : child.checksum == old.checksum;
         });
         if (found == to.inlined.end()) to.inlined.push_back(std::move(child));
         else if (!merge(*found, std::move(child))) return false;
@@ -391,7 +462,7 @@ std::uint64_t probe_signature(const Profile& profile) {
 } // namespace
 
 std::optional<Profile> parse(std::string_view text, std::string_view path,
-                             Diagnostics& diagnostics) {
+                             Diagnostics& diagnostics, LineMatching matching) {
     Profile profile;
     bool valid = true;
     // The records that a line may belong to, by depth: a body line indented
@@ -477,9 +548,11 @@ std::optional<Profile> parse(std::string_view text, std::string_view path,
                     fail("expected one top-level '!CrossProbeVersion: 1'");
                 else occurrence.version = probe_version;
             } else if (key == "!CrossFunctionId") {
-                if (!parent.identity.empty() || !probe_token(value))
-                    fail("expected one '!CrossFunctionId: ID' per probe record");
-                else parent.identity = value;
+                if (occurrence.identity_line) fail("duplicate '!CrossFunctionId' in one record");
+                else {
+                    occurrence.identity_line = number_of_line;
+                    parent.identity = value;
+                }
             } else if (key == "!CFGChecksum") {
                 occurrence.checksum = number<std::uint64_t>(value);
                 occurrence.bad_checksum |= occurrence.checksum_seen || !occurrence.checksum;
@@ -548,6 +621,12 @@ std::optional<Profile> parse(std::string_view text, std::string_view path,
 
     const auto finish = [&](auto&& self, Occurrence& item, bool probed) -> void {
         auto& record = item.record;
+        // A trailing version on the root determines the grammar of the whole tree.
+        if (item.identity_line && !(probed ? probe_token(record.identity) : line_identity(record.identity))) {
+            number_of_line = item.identity_line;
+            fail(probed ? "expected a probe token in '!CrossFunctionId: ID'"
+                        : "expected a symbol or '@FILE/NAME' with %HH escapes in '!CrossFunctionId: ID'");
+        }
         number_of_line = item.line;
         if (probed) {
             if (record.identity.empty() || !item.checksum || item.bad_checksum)
@@ -562,9 +641,7 @@ std::optional<Profile> parse(std::string_view text, std::string_view path,
                     });
                 })) fail("invalid function or target token in probe record");
             record.checksum = item.checksum.value_or(0);
-        } else if (!record.identity.empty()) {
-            fail("a Cross function identity requires a probe version on the root");
-        }
+        } else if (matching == LineMatching::LinkName) record.identity.clear();
         for (auto& child : item.children) {
             self(self, child, probed);
             Record occurrence;
@@ -577,7 +654,7 @@ std::optional<Profile> parse(std::string_view text, std::string_view path,
         finish(finish, root, root.version.has_value());
         auto& record = root.record;
         auto& destination = root.version ? profile.probes[record.identity][record.checksum]
-                                         : profile.functions[record.name];
+            : record.identity.empty() ? profile.functions[record.name] : profile.identified[record.identity];
         number_of_line = root.line;
         if (destination.name.empty()) destination = std::move(record);
         else if (!merge(destination, std::move(record))) fail("a count overflows 64 bits");
@@ -589,10 +666,11 @@ std::optional<Profile> parse(std::string_view text, std::string_view path,
     return profile;
 }
 
-std::optional<Profile> read(const std::filesystem::path& path, Diagnostics& diagnostics) {
+std::optional<Profile> read(const std::filesystem::path& path, Diagnostics& diagnostics,
+                            LineMatching matching) {
     const auto text = read_input_file(path, "sample profile", diagnostics);
     if (!text) return std::nullopt;
-    return parse(*text, path.string(), diagnostics);
+    return parse(*text, path.string(), diagnostics, matching);
 }
 
 } // namespace cross::sample

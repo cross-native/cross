@@ -2161,7 +2161,6 @@ int run_cc(int argc, char** argv, Diagnostics& diagnostics, CompilerOptions& opt
         if (group_options.profile_sample_capture || (sample_profile && !sample_profile->probes.empty()))
             mir::assign_sample_probes(managed_mir, hir_module, *subtarget, group_options);
         managed_mir.sample_profile = sample_profile;
-        mir::discard_stale_sample_lines(managed_mir, hir_module, diagnostics);
         mir::validate_sample_probes(managed_mir, diagnostics, group_options.verbose);
         group.lowered.emplace(LoweredGroup{std::move(data_module), std::move(raw_mir),
                                            std::move(managed_mir)});
@@ -2855,6 +2854,8 @@ int run_cc(int argc, char** argv, Diagnostics& diagnostics, CompilerOptions& opt
     for (std::size_t index = 0; index < groups.size(); ++index) {
         if (!options.whole_program && !lower(*groups[index])) return 1;
         if (diagnostics.failed()) continue;
+        auto& group = *groups[index];
+        mir::prepare_sample_lines(group.lowered->managed, *group.hir, group.options, diagnostics);
         GroupAssembly output;
         if (!emit_group(*groups[index], output)) return 1;
         groups[index]->hir.reset();

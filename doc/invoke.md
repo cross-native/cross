@@ -478,17 +478,44 @@ NAME:TOTAL:HEAD
   on that line that the function inlined: its lines follow, indented by one
   more space, with offsets from `CALLEE`'s declaration line. They count only
   where the compilation inlines `CALLEE` at that call too.
-- Items on a line are separated by single spaces; empty lines, and lines that
-  begin with `!` after their indentation are ignored in line records. Cross
-  reserves `!CrossProbeVersion` and `!CrossFunctionId` for probe records.
-  Multiple line records for one function add up.
+- Separate items by single spaces. Empty lines and unrecognized metadata
+  lines (beginning with `!` after indentation) are ignored. A top-level
+  `!CrossProbeVersion` selects [probe sample text](#probe-sample-text)
+  for that record and its children.
 
-Line records match functions and inlined callees by link name. When a model
-numbers repeated local names in a compilation group, adding a header to
-one source unit can shift the suffixes of later copies of its helpers.
-An old profile can then attribute a count to a different copy or miss the
-inlined callee. Collecting the profile with the new group restores the
-correspondence.
+By default, `cc` matches line records by link name. When a model numbers
+repeated local names, adding a header to an earlier source unit can change
+which copy of a helper has a given name. To match by identity instead,
+write one `!CrossFunctionId: ID` anywhere in the record, indented like its
+body lines. Each nested record can independently supply its own identity.
+
+```text
+update:300:100
+ 2: io::put.4:200
+  1: 100
+  2: 100
+  !CrossFunctionId: @inc%2Fio.x/io%3A%3Aput
+ !CrossFunctionId: update
+```
+
+A local function's ID is `@FILE/NAME`. Use the declaration file
+(`DW_AT_decl_file`), as given on the command line or found by inclusion,
+after `-ffile-prefix-map`. Normalize the path lexically relative to the
+compilation directory `.`, removing redundant `./` components. Use the
+link name before the mangling's `local` rule adds a numeric suffix and
+omit the default static mangling's `__cross_static_HASH_` prefix.
+A global function's ID is its link symbol. Escape each component, including
+a global symbol, exactly as for probes. Write each byte outside ASCII
+letters, digits, dot, underscore and hyphen as `%HH` with uppercase hex
+digits. Compiler-generated copies, including constant specializations and
+cold parts, share their origin's ID. These IDs are independent of `-g`.
+
+A top-level ID selects every definition with that identity, including
+out-of-line copies of a header definition. A nested ID selects the callee
+at the specified call site within its parent's record. Repeated records
+with the same key add up, with nested records counted separately per parent
+and call site. `TARGET:COUNT` always uses a link name. For line profiles,
+`ld` uses the printed link names of the functions in its input objects.
 
 Before optimization, `cc` ignores a stale line record with a note naming
 the function (`-Wno-profile-mismatch` silences the note). Count each

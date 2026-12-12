@@ -178,7 +178,7 @@ void layout_facts(KeyWriter& out, const hir::Module& hir) {
 
 void function_facts(KeyWriter& out, const hir::Function& f) {
     out(f.location, f.source_name, f.source_unit, f.unit_index, f.unit_ordinal, f.link_symbol,
-        f.linkage, f.result_type, f.parameters, f.result_location, f.abi, f.abi_contract,
+        f.line_identity, f.linkage, f.result_type, f.parameters, f.result_location, f.abi, f.abi_contract,
         f.abi_explicit, f.address_taken, f.section, f.minimum_alignment, f.visibility, f.weak,
         f.mergeable, f.alias_target, f.weakref_target, f.fixed_address, f.temperature, f.used,
         f.retain, f.no_stack_protector, f.no_sanitize, f.clobbers, f.dynamic_registered_abi,
@@ -351,6 +351,8 @@ void disk_context(KeyWriter& out, const CompilerOptions& opt, const Subtarget& t
     if (profile) {
         out(profile->functions.size());
         for (const auto& [name, record] : profile->functions) out(name, record);
+        out(profile->identified.size());
+        for (const auto& [id, record] : profile->identified) out(id, record);
     }
 }
 

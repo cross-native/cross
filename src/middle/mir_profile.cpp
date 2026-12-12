@@ -21,36 +21,6 @@ namespace cross::mir {
 
 namespace {
 
-// The wire identity uses tokens that survive both sample text and map dumps.
-std::string probe_token(std::string_view text) {
-    constexpr std::string_view hex = "0123456789ABCDEF";
-    std::string result;
-    for (const char character : text) {
-        const auto c = static_cast<unsigned char>(character);
-        if ((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') ||
-            (c >= '0' && c <= '9') || c == '_' || c == '.' || c == '-') {
-            result += static_cast<char>(c);
-        } else {
-            result += '%';
-            result += hex[c >> 4];
-            result += hex[c & 15];
-        }
-    }
-    return result;
-}
-
-std::string_view local_probe_name(std::string_view symbol) {
-    constexpr std::string_view prefix = "__cross_static_";
-    if (!symbol.starts_with(prefix)) return symbol;
-    const auto rest = symbol.substr(prefix.size());
-    const auto separator = rest.find('_');
-    if (separator == std::string_view::npos || separator == 0 ||
-        !std::ranges::all_of(rest.substr(0, separator),
-                             [](char c) { return c >= '0' && c <= '9'; }))
-        return symbol;
-    return rest.substr(separator + 1);
-}
-
 class ProbeHash {
 public:
     void add(std::uint64_t value) {
@@ -87,21 +57,21 @@ void assign_sample_probes(ManagedModule& module, const hir::Module& hir_module,
                 const auto relative = path.lexically_relative(cwd);
                 path = relative.empty() || *relative.begin() == ".." ? path.filename() : relative;
             }
-            at->second = probe_token(options.profile_sample_module.empty()
+            at->second = sample::escape_token(options.profile_sample_module.empty()
                 ? path.generic_string() : options.profile_sample_module);
-            if (!options.group.empty()) at->second += '@' + probe_token(options.group);
+            if (!options.group.empty()) at->second += '@' + sample::escape_token(options.group);
         }
         return at->second;
     };
     const auto identity = [&](const auto& entity) {
-        if (entity.linkage == Linkage::Global) return probe_token(entity.link_symbol);
+        if (entity.linkage == Linkage::Global) return sample::escape_token(entity.link_symbol);
         return '@' + module_id(entity.source_unit) + '/' +
-               probe_token(local_probe_name(entity.link_symbol));
+               sample::escape_token(sample::local_symbol(entity.link_symbol));
     };
     module.probe_functions.resize(hir_module.functions.size());
     for (const auto& function : hir_module.functions) {
         module.probe_functions[function.id.value] = {
-            probe_token(function.link_symbol), identity(function), 0, false};
+            sample::escape_token(function.link_symbol), identity(function), 0, false};
     }
 
     // Dense numbers are local to this reachable graph, in entry-first
@@ -219,7 +189,10 @@ const sample::Record* sample_record(const ManagedModule& module, const ManagedFu
                                     const hir::Module& hir_module) {
     const auto* profile = module.sample_profile.get();
     if (!profile) return nullptr;
-    if (profile->probes.empty()) return profile->find(hir_module.function(function.source).link_symbol);
+    if (profile->probes.empty()) {
+        const auto& entity = hir_module.function(function.source);
+        return profile->find(entity.link_symbol, entity.line_identity);
+    }
     if (function.source.value >= module.probe_functions.size()) return nullptr;
     return profile->find_probe(module.probe_functions[function.source.value]);
 }
@@ -272,11 +245,26 @@ void validate_sample_probes(const ManagedModule& module, Diagnostics& diagnostic
     }
 }
 
-void discard_stale_sample_lines(ManagedModule& module, const hir::Module& hir_module,
-                                Diagnostics& diagnostics) {
+void prepare_sample_lines(ManagedModule& module, hir::Module& hir_module,
+                          const CompilerOptions& options, Diagnostics& diagnostics) {
     const auto* profile = module.sample_profile.get();
     if (!profile || !profile->probes.empty()) return;
+    // HIR saved the token before numbering. DWARF uses the final linkage
+    // and the written location of the definition, including in headers.
+    for (auto& function : hir_module.functions) {
+        if (function.linkage == Linkage::Global) continue;
+        const auto place = written_location(function.location);
+        if (!place.valid()) {
+            function.line_identity.clear();
+            continue;
+        }
+        const std::filesystem::path file(mapped_source_path(options, *place.file));
+        function.line_identity = '@' + sample::escape_token(file.lexically_normal().generic_string()) +
+                                 '/' + function.line_identity;
+    }
+
     std::map<std::string_view, sample::BodyLines> bodies;
+    std::map<std::string_view, std::vector<const sample::BodyLines*>> by_id;
     for (const auto& function : module.functions) {
         const auto& entity = hir_module.function(function.source);
         if (!entity.definition || !entity.definition->body) continue;
@@ -285,13 +273,18 @@ void discard_stale_sample_lines(ManagedModule& module, const hir::Module& hir_mo
         if (!first.valid() || !last.valid() || !first.line || last.line < first.line ||
             first.file->filename() != last.file->filename()) continue;
         auto& body = bodies[entity.link_symbol];
+        if (!entity.line_identity.empty()) by_id[entity.line_identity].push_back(&body);
         body.end = last.line - first.line;
         const auto add = [&](SourceLocation location, std::optional<hir::FunctionId> callee = {}) {
             const auto place = written_location(location);
             if (!place.valid() || place.line < first.line) return;
             const auto offset = place.line - first.line;
             if (offset) body.code.insert(offset);
-            if (callee) body.calls.emplace(offset, hir_module.function(*callee).link_symbol);
+            if (callee) {
+                const auto& target = hir_module.function(*callee);
+                body.calls.emplace(offset, target.link_symbol);
+                if (!target.line_identity.empty()) body.call_ids.emplace(offset, target.line_identity);
+            }
         };
         for (const auto& block : function.blocks) {
             for (const auto id : block.values) {
@@ -310,10 +303,18 @@ void discard_stale_sample_lines(ManagedModule& module, const hir::Module& hir_mo
     // and size trials, leaving records for other groups alone.
     std::set<std::string> reported;
     const auto stale = [&](const sample::Record& record) {
-        const auto body = bodies.find(record.name);
-        if (body == bodies.end() || !body->second.stale(record)) return false;
-        if (diagnostics.enabled(Warning::ProfileMismatch) && reported.insert(record.name).second)
-            diagnostics.command_note("stale sample record for " + record.name +
+        if (record.identity.empty()) {
+            const auto body = bodies.find(record.name);
+            if (body == bodies.end() || !body->second.stale(record)) return false;
+        } else {
+            // A shared header record can be confirmed by any copy of the definition.
+            const auto copies = by_id.find(record.identity);
+            if (copies == by_id.end() || std::ranges::any_of(copies->second,
+                [&](const auto* body) { return !body->stale(record); })) return false;
+        }
+        const auto& key = record.identity.empty() ? record.name : record.identity;
+        if (diagnostics.enabled(Warning::ProfileMismatch) && reported.insert(key).second)
+            diagnostics.command_note("stale sample record for " + key +
                                      " ignored [-Wprofile-mismatch]");
         return true;
     };
@@ -321,9 +322,9 @@ void discard_stale_sample_lines(ManagedModule& module, const hir::Module& hir_mo
         return stale(record) || std::ranges::any_of(record.inlined,
             [&](const auto& child) { return self(self, child); });
     };
-    if (std::ranges::none_of(profile->functions, [&](const auto& item) {
-            return contains_stale(contains_stale, item.second);
-        })) return;
+    const auto stale_tree = [&](const auto& item) { return contains_stale(contains_stale, item.second); };
+    if (std::ranges::none_of(profile->functions, stale_tree) &&
+        std::ranges::none_of(profile->identified, stale_tree)) return;
 
     auto filtered = std::make_shared<sample::Profile>(*profile);
     const auto filter = [&](auto&& self, sample::Record& record) -> void {
@@ -335,11 +336,13 @@ void discard_stale_sample_lines(ManagedModule& module, const hir::Module& hir_mo
         });
         for (auto& child : record.inlined) self(self, child);
     };
-    for (auto it = filtered->functions.begin(); it != filtered->functions.end();) {
-        if (stale(it->second)) it = filtered->functions.erase(it);
-        else {
-            filter(filter, it->second);
-            ++it;
+    for (auto* roots : {&filtered->functions, &filtered->identified}) {
+        for (auto it = roots->begin(); it != roots->end();) {
+            if (stale(it->second)) it = roots->erase(it);
+            else {
+                filter(filter, it->second);
+                ++it;
+            }
         }
     }
     module.sample_profile = std::move(filtered);
@@ -472,14 +475,14 @@ private:
     // Only recover an adjacent record whose callee and discriminator agree
     // and whose site has no competing caller within the same window.
     const sample::Record* adjacent_inline(const Scope& parent, const InlineSite& call,
-                                          sample::Key at, std::string_view callee) const {
+                                          sample::Key at, const hir::Function& callee) const {
         const auto nearby = [](sample::Key a, sample::Key b) {
             const auto [lo, hi] = std::minmax(a.offset, b.offset);
             return hi - lo <= 1 && a.discriminator == b.discriminator;
         };
         const sample::Record* match = nullptr;
         for (const auto& child : parent.record->inlined) {
-            if (child.name != callee || !nearby(at, child.site)) continue;
+            if (!child.matches(callee.link_symbol, callee.line_identity) || !nearby(at, child.site)) continue;
             if (match) return nullptr;
             match = &child;
         }
@@ -505,7 +508,7 @@ private:
     std::optional<Scope> resolve(const InlineSite& call) {
         const auto parent = (*this)(call.parent);
         if (!parent) return std::nullopt;
-        if (!parent->record->identity.empty()) {
+        if (!module_.sample_profile->probes.empty()) {
             if (!call.call_probe || call.callee.value >= module_.probe_functions.size()) return std::nullopt;
             const auto& callee = module_.probe_functions[call.callee.value];
             if (const auto* inlined = parent->record->inline_probe(call.call_probe, callee))
@@ -517,8 +520,8 @@ private:
         }
         const auto at = profile_key(call.location, parent->declaration);
         if (!at) return std::nullopt;
-        const auto& callee = hir_module_.function(call.callee).link_symbol;
-        if (const auto* inlined = parent->record->inlined_at(*at, callee))
+        const auto& callee = hir_module_.function(call.callee);
+        if (const auto* inlined = parent->record->inlined_at(*at, callee.link_symbol, callee.line_identity))
             return Scope{inlined, declared(call.callee), parent->calls, parent->entries};
         if (recover_inline_lines_) {
             if (const auto* inlined = adjacent_inline(*parent, call, *at, callee))
@@ -527,11 +530,10 @@ private:
         }
         // The profiled program called the callee here: its own record
         // counts all of its calls, and this one takes its share.
-        const auto* own = module_.sample_profile->find(callee);
+        const auto* own = module_.sample_profile->find(callee.link_symbol, callee.line_identity);
         if (!own || own->entries() == 0) return std::nullopt;
-        return Scope{own, declared(call.callee),
-                     parent->scaled(parent->record->calls_on(at->offset, callee)),
-                     own->entries()};
+        const auto calls = parent->record->calls_on(at->offset, callee.link_symbol, callee.line_identity);
+        return Scope{own, declared(call.callee), parent->scaled(calls), own->entries()};
     }
 
     const ManagedModule& module_;
@@ -589,15 +591,15 @@ std::optional<std::uint64_t> sampled_call_count(const ManagedModule& module,
     Scopes scopes(module, function, hir_module);
     const auto code = scopes(call.inline_site);
     if (!code) return std::nullopt;
-    if (!code->record->identity.empty()) {
+    if (!module.sample_profile->probes.empty()) {
         if (call.callee->value >= module.probe_functions.size()) return std::nullopt;
         const auto count = code->record->probe_call(call.call_probe, module.probe_functions[call.callee->value]);
         return count ? std::optional(code->scaled(*count)) : std::nullopt;
     }
     const auto at = profile_key(call.location, code->declaration);
     if (!at) return std::nullopt;
-    return code->scaled(
-        code->record->calls_on(at->offset, hir_module.function(*call.callee).link_symbol));
+    const auto& callee = hir_module.function(*call.callee);
+    return code->scaled(code->record->calls_on(at->offset, callee.link_symbol, callee.line_identity));
 }
 
 std::vector<sample::BlockCount> sample_block_counts(const ManagedModule& module,
@@ -614,7 +616,7 @@ std::vector<sample::BlockCount> sample_block_counts(const ManagedModule& module,
     std::vector<std::uint64_t> partition_hints;
     std::optional<Scopes> recovered;
     std::vector<bool> shared;
-    if (!scope.root().identity.empty()) {
+    if (!module.sample_profile->probes.empty()) {
         using Origin = std::pair<std::uint32_t, std::uint32_t>;
         std::map<Origin, std::vector<std::size_t>> copies;
         for (std::size_t block = 0; block < count; ++block) {
@@ -742,7 +744,7 @@ std::vector<sample::BlockCount> sample_block_counts(const ManagedModule& module,
         }
         observe(value.terminator.location, value.terminator.inline_site);
     }
-    if (scope.root().identity.empty()) reconcile_diamond_counts(function, known);
+    if (module.sample_profile->probes.empty()) reconcile_diamond_counts(function, known);
     const auto counts = infer_block_counts(
         count,
         [&](std::uint32_t block) -> const std::vector<BlockId>& {

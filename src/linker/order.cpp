@@ -1729,7 +1729,9 @@ bool Link::order_sections(std::function<bool()>& finish) {
         diagnostics_.command_error("cannot read section order seed '" + stable.seed->string() + "'");
         return false;
     }
-    auto profile = options_.sample_profile ? sample::read(*options_.sample_profile, diagnostics_) : sample::Profile{};
+    auto profile = options_.sample_profile
+        ? sample::read(*options_.sample_profile, diagnostics_, sample::LineMatching::LinkName)
+        : sample::Profile{};
     if (!profile) return false;
     std::optional<InstructionCache> cache;
     if (options_.instruction_cache && !options_.instruction_cache(object_.machine, cache, diagnostics_)) return false;

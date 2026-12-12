@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "middle/hir.hpp"
 
+#include "common/sample_profile.hpp"
 #include "frontend/semantic.hpp"
 #include "frontend/record_constraints.hpp"
 #include "middle/initializer.hpp"
@@ -2917,8 +2918,17 @@ private:
                 if (ordinal) entity.link_symbol += '.' + std::to_string(ordinal);
             }
         };
-        for (auto& function : module_.functions)
-            if (function_ruled(function)) number_entity(function);
+        for (auto& function : module_.functions) {
+            const bool local = function_ruled(function);
+            if (!options_.profile_sample_use.empty()) {
+                // The file component depends on linkage after whole-program internalization.
+                std::string_view name = function.link_symbol;
+                if (local && !number_links && function.linkage == Linkage::Static)
+                    name = sample::local_symbol(name);
+                function.line_identity = sample::escape_token(name);
+            }
+            if (local) number_entity(function);
+        }
         for (auto& object : module_.objects)
             if (object_ruled(object)) number_entity(object);
     }

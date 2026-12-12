@@ -277,6 +277,8 @@ struct Function {
     // A compiler specialization of this function, emitted right after it.
     std::optional<FunctionId> clone_of;
     std::string link_symbol;
+    // Recorded before local numbering and inherited by specializations.
+    std::string line_identity{};
     Linkage linkage{Linkage::Group};
     TypeId result_type;
     std::vector<Parameter> parameters;

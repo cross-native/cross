@@ -23,6 +23,9 @@
 
 namespace cross::sample {
 
+[[nodiscard]] std::string escape_token(std::string_view text);
+[[nodiscard]] std::string_view local_symbol(std::string_view symbol);
+
 // A line relative to its function's declaration line, and the path
 // discriminator that tells blocks on that line apart.
 struct Key {
@@ -53,7 +56,11 @@ struct Record {
     // of them.
     [[nodiscard]] std::optional<std::uint64_t> inlined_entries(std::uint32_t offset) const;
     // The record of `callee` inlined at `site`, if any.
-    [[nodiscard]] const Record* inlined_at(Key site, std::string_view callee) const;
+    [[nodiscard]] const Record* inlined_at(Key site, std::string_view callee,
+                                           std::string_view callee_id = {}) const;
+    [[nodiscard]] bool matches(std::string_view symbol, std::string_view id) const {
+        return identity.empty() ? name == symbol : identity == id;
+    }
     // How often the record's code was entered: its head count, or, for an
     // inlined call, which has none, the count of its first line (or of
     // the inlined call that comes first), as LLVM estimates it; at least
@@ -63,7 +70,8 @@ struct Record {
     // targets give the callee, or else the line's largest count, an
     // inlined call of the callee there counting its entries. Zero when
     // the line never ran.
-    [[nodiscard]] std::uint64_t calls_on(std::uint32_t offset, std::string_view callee) const;
+    [[nodiscard]] std::uint64_t calls_on(std::uint32_t offset, std::string_view callee,
+                                         std::string_view callee_id = {}) const;
     [[nodiscard]] const Record* inline_probe(std::uint32_t call, const ProbeFunction& callee) const;
     [[nodiscard]] std::optional<std::uint64_t> probe_call(std::uint32_t call,
                                                          const ProbeFunction& callee) const;
@@ -74,6 +82,7 @@ struct BodyLines {
     std::uint32_t end{};
     std::set<std::uint32_t> code;
     std::set<std::pair<std::uint32_t, std::string_view>> calls;
+    std::set<std::pair<std::uint32_t, std::string_view>> call_ids{};
 
     [[nodiscard]] bool stale(const Record& record) const;
 };
@@ -93,11 +102,12 @@ struct BlockCount {
 
 struct Profile {
     std::map<std::string, Record, std::less<>> functions;
+    std::map<std::string, Record, std::less<>> identified;
     std::map<std::string, std::map<std::uint64_t, Record>, std::less<>> probes;
     std::map<unsigned, std::uint64_t> probe_working_set;
     std::uint64_t probe_signature{};
 
-    [[nodiscard]] const Record* find(std::string_view name) const;
+    [[nodiscard]] const Record* find(std::string_view name, std::string_view id = {}) const;
     [[nodiscard]] const Record* find_probe(const ProbeFunction& function) const;
     // The smallest of the largest line counts that together hold
     // `permille` thousandths of all counts (LLVM's and GCC's working set,
@@ -107,14 +117,19 @@ struct Profile {
 
 [[nodiscard]] std::uint64_t working_set_count(std::vector<std::uint64_t> counts, unsigned permille);
 
+// Ordinary object symbols give the linker only the link name.
+enum class LineMatching { FunctionId, LinkName };
+
 // Parses `text`, read from `path`; reports malformed lines at path:line and
 // returns nullopt when there are any. Records of one function that occurs
 // more than once add up.
 [[nodiscard]] std::optional<Profile> parse(std::string_view text, std::string_view path,
-                                           Diagnostics& diagnostics);
+                                           Diagnostics& diagnostics,
+                                           LineMatching matching = LineMatching::FunctionId);
 
 // Reads and parses the file at `path`.
 [[nodiscard]] std::optional<Profile> read(const std::filesystem::path& path,
-                                          Diagnostics& diagnostics);
+                                          Diagnostics& diagnostics,
+                                          LineMatching matching = LineMatching::FunctionId);
 
 } // namespace cross::sample

@@ -10378,6 +10378,12 @@ if(BUILD_TESTING)
     set(inline_profile ${CMAKE_SOURCE_DIR}/test/middle/inline_profile.prof)
     foreach(inline_target IN ITEMS x86_64-unknown-linux-gnu mips-unknown-elf aarch64-none-elf)
         string(REGEX MATCH "^[^-]+" inline_arch "${inline_target}")
+        add_test(NAME cross_line_profile_ids_${inline_arch}
+            COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/test/middle/line_profile_ids.py"
+                    $<TARGET_FILE:cross_cc> "${inline_target}"
+                    "${CMAKE_CURRENT_BINARY_DIR}/line-profile-ids-${inline_arch}")
+        set_tests_properties(cross_line_profile_ids_${inline_arch} PROPERTIES
+            LABELS "check.compile;arch.${inline_arch};middle;feature.calls;feature.profile;feature.sample_profile;opt.O2")
         add_test(NAME cross_inline_report_${inline_arch}
             COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/test/middle/inline_report.py"
                     $<TARGET_FILE:cross_cc> "${inline_target}"

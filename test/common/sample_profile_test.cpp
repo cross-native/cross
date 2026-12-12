@@ -26,10 +26,10 @@ struct Parsed {
     std::string messages;
 };
 
-Parsed parse(std::string_view text) {
+Parsed parse(std::string_view text, sample::LineMatching matching = sample::LineMatching::FunctionId) {
     std::ostringstream stream;
     Diagnostics diagnostics(stream);
-    auto profile = sample::parse(text, "test.prof", diagnostics);
+    auto profile = sample::parse(text, "test.prof", diagnostics, matching);
     return {std::move(profile), stream.str()};
 }
 
@@ -89,6 +89,11 @@ int main() {
         child.site = {2, 1};
         child.total = 9;
         ok = expect(!body.stale(record), "matching inline call") && ok;
+        child.identity = "@inc%2Fio.x/emit";
+        ok = expect(body.stale(record), "an identified child cannot confirm a stale link name") && ok;
+        body.call_ids.emplace(2, child.identity);
+        child.name = "emit.4";
+        ok = expect(!body.stale(record), "matching inline identity") && ok;
     }
 
     {
@@ -100,6 +105,52 @@ int main() {
                     read->calls_on(2, "space::helper") == 7 &&
                     read->calls_on(2, "space::fallback") == 4,
                     "qualified names in headers and call targets") && ok;
+    }
+
+    {
+        const auto parsed = parse(
+            "old.4:9:4\n 1: 4 helper.1:3\n 2.1: helper.1:5\n  0: 5\n"
+            "  !CrossFunctionId: @inc%2Fio.x/io%3A%3Aput\n !CrossFunctionId: @unit.x/run\n"
+            "new.8:6:2\n !CrossFunctionId: @unit.x/run\n 2.1: helper.6:4\n"
+            "  !CrossFunctionId: @inc%2Fio.x/io%3A%3Aput\n  0: 4\n 1: 2\n"
+            " 2.1: helper.1:7\n  0: 7\n"
+            "another:11:11\n 0: 11\n !CrossFunctionId: entry\n");
+        ok = expect(parsed.profile.has_value(), parsed.messages) && ok;
+        if (parsed.profile) {
+            const auto& profile = *parsed.profile;
+            const auto* root = profile.find("new.9", "@unit.x/run");
+            constexpr auto id = "@inc%2Fio.x/io%3A%3Aput";
+            ok = expect(root && root->total == 15 && root->head == 6 && root->count({1, 0}) == 6 &&
+                            !profile.find("old.4") && !profile.find("new.8", "@other.x/run") &&
+                            profile.find("entry", "entry") && profile.working_set_count(1) == 11,
+                        "identified roots merge independently of the display name") && ok;
+            const auto* child = root ? root->inlined_at({2, 1}, "helper.7", id) : nullptr;
+            ok = expect(child && child->count({0, 0}) == 9 && root->inlined.size() == 2 &&
+                            !root->inlined_at({2, 0}, "helper.7", id) &&
+                            !root->inlined_at({2, 1}, "helper.6") &&
+                            root->calls_on(2, "helper.7", id) == 9 &&
+                            root->calls_on(2, "helper.1") == 7 &&
+                            root->calls_on(1, "helper.1") == 3 && root->calls_on(1, "helper.7", id) == 6,
+                        "line identities select inline records, targets still use link names") && ok;
+        }
+        ok = expect(sample::escape_token("Az_0-./:% \xc3\xa9") == "Az_0-.%2F%3A%25%20%C3%A9",
+                    "escape each byte of a token") && ok;
+        for (const auto* bad : {"", "@", "@file", "@/f", "@file/", "@a/b/c", "a/b", "a b", "a::b",
+                                "@file/x%", "@file/%2", "@file/%2f", "%GG", "%41"}) {
+            const auto text = std::string("f:1:1\n 1: g:1\n  0: 1\n  !CrossFunctionId: ") + bad + "\n";
+            ok = expect(rejects(text, "test.prof:4"), "malformed line identity") && ok;
+        }
+        ok = expect(rejects("f:1:1\n !CrossFunctionId: f\n 1: g:2\n  !CrossFunctionId: g\n"
+                            " !CrossFunctionId: f\n", "test.prof:5"),
+                    "duplicate identity after nested records") && ok;
+        ok = expect(parse("f:1:1\n 1: 1\n !CrossFunctionId: @unit@group/f\n"
+                          " !CFGChecksum: 3\n !CrossProbeVersion: 1\n").profile.has_value(),
+                    "a trailing version selects the probe grammar") && ok;
+        const auto linked = parse("f.1:1:1\n 1: g.2:1\n  !CrossFunctionId: @h/g\n !CrossFunctionId: @h/f\n"
+                                  "f.2:2:2\n !CrossFunctionId: @h/f\n", sample::LineMatching::LinkName);
+        const auto* f = linked.profile ? linked.profile->find("f.1") : nullptr;
+        ok = expect(f && f->head == 1 && f->inlined_at({1, 0}, "g.2") && linked.profile->find("f.2"),
+                    "linker keeps separate line records for ordinary object symbols") && ok;
     }
 
     // Bodies, discriminators, call targets, nested inlined calls, metadata,

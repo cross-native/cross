@@ -16,8 +16,9 @@ namespace cross::mir {
 
 void assign_sample_probes(ManagedModule& module, const hir::Module& hir_module,
                           const Subtarget& subtarget, const CompilerOptions& options);
-void discard_stale_sample_lines(ManagedModule& module, const hir::Module& hir_module,
-                                Diagnostics& diagnostics);
+// Complete line IDs after internalization and discard stale line records.
+void prepare_sample_lines(ManagedModule& module, hir::Module& hir_module,
+                          const CompilerOptions& options, Diagnostics& diagnostics);
 void validate_sample_probes(const ManagedModule& module, Diagnostics& diagnostics, bool verbose);
 
 [[nodiscard]] const sample::Record* sample_record(const ManagedModule& module,
