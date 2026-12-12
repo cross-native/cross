@@ -16,6 +16,22 @@ struct route {
     return at;
 }
 
+// The loop-carried sum can put a comparison input in the tied CMOV
+// destination, requiring a separate address copy before the select.
+[[noinline]] global u32 visits(in struct route *map, in u16 start, in u32 input, in u32 initial) {
+    u32 total = 0;
+    for (u32 i = 0; i < 7; ++i) {
+        u16 at = start;
+        while (at != 0 && map[at].threshold != input) {
+            if (input < map[at].threshold) at = map[at].below;
+            else at = map[at].above;
+        }
+        total += at;
+        input += 3;
+    }
+    return total + initial;
+}
+
 [[noinline]] global u16 *slot(in struct route *map, in u16 *link, in u32 input) {
     while (*link != 0) {
         u16 at = *link;
@@ -57,6 +73,8 @@ global u32 test_entry() {
         slot(map, &first, 0) != &map[1].below ||
         slot(map, &first, 0xffffffffu32) != &map[1].above ||
         slot(map, &first, 9) != &map[4].above) return 5;
+    if (visits(map, 1, 1, 11) != 15 || visits(map, 1, 0xffffffffu32, 3) != 6 ||
+        visits(map, 1, 0x80000000u32, 6) != 7) return 6;
     u32 values[5] = {9, 2, 2, 5, 1};
     if (choose(values, 0, 5) != 65538 || choose(values, 1, 5) != 65538 ||
         choose(values, 2, 5) != 131074 || choose(values, 3, 5) != 262145 ||

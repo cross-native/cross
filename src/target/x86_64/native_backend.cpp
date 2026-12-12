@@ -26765,12 +26765,11 @@ private:
         for (auto& block : function.blocks) {
             auto& code = block.instructions;
             if (block.id == function.entry || block.predecessors.size() != 1 ||
-                (code.size() != 5 && code.size() != 6) || !block.edge_programs.empty() ||
+                code.size() < 5 || code.size() > 7 || !block.edge_programs.empty() ||
                 code.back().kind != machine::InstructionKind::Branch ||
                 code[0].opcode != Opcode::FrameLea ||
                 (code[1].opcode != Opcode::SimdAddq && code[1].opcode != Opcode::FrameLea) ||
                 (code[2].opcode != Opcode::SimdCmpl && code[2].opcode != Opcode::SimdCmpq) ||
-                code[3].opcode != Opcode::ScalarCmovq ||
                 std::ranges::any_of(code, [](const auto& op) { return op.patch || op.frame_effect; })) continue;
             auto& pred = function.blocks[block.predecessors.front().value];
             if (pred.instructions.size() < 2 || !pred.edge_programs.empty()) continue;
@@ -26808,26 +26807,46 @@ private:
                 if (!addend || other != base || code[1].uses.front() != base) continue;
                 high = static_cast<std::int64_t>(addend->value);
             }
-            auto& select = code[3];
+            // The two-address CMOV can require a copy into its tied
+            // destination when that register held a comparison input.
+            const bool copied = code.size() == 7;
+            const auto& select = code[copied ? 4 : 3];
+            if (select.opcode != Opcode::ScalarCmovq || select.uses.size() != 3 ||
+                select.defs.front() != select.uses[1]) continue;
             const bool inverted = select.condition_predicate == Opcode::FlagsUge;
-            if ((!inverted && select.condition_predicate != Opcode::FlagsUlt) ||
-                select.uses.size() != 3 || select.uses[inverted ? 1 : 0] != index ||
-                select.uses[inverted ? 0 : 1] != other || select.defs.front() != select.uses[1]) continue;
+            if (!inverted && select.condition_predicate != Opcode::FlagsUlt) continue;
+            const auto source = inverted ? other : index;
+            const auto tied = inverted ? index : other;
+            if (select.uses[0] != source) continue;
+            if (copied) {
+                const auto& copy = code[3];
+                if (copy.opcode != Opcode::SimdMovq || copy.uses.size() != 1 ||
+                    copy.uses.front() != tied || copy.defs.front() != select.uses[1] ||
+                    copy.defs.front() == source) continue;
+            } else if (select.uses[1] != tied) continue;
             if (!std::in_range<std::int32_t>(high) || high <= address->offset) continue;
             const auto scale = static_cast<std::uint64_t>(high - address->offset);
             if (!subtarget_.target().cost_model.indexed_displacement(scale, high)) continue;
 
             if (!live) live = native::unit_liveness(function, flags_storage.value + 1, phi_instruction, true);
             const auto& out = live->blocks[live->index(block.id)].out;
-            if (out.contains(flags.id) || out.contains(select.uses[0].id) ||
+            if (out.contains(flags.id) || out.contains(source.id) ||
+                (copied && out.contains(tied.id)) ||
                 (swap && live->blocks[live->index(pred.id)].out.contains(flags.id))) continue;
-            const bool load = code.size() == 6;
+            const bool load = code.size() > 5;
             if (!load && code[1].opcode == Opcode::SimdAddq &&
                 subtarget_.latency(Instruction::Leaq) > subtarget_.latency(Instruction::Addq) +
                     subtarget_.latency(Instruction::Cmpq)) continue;
-            if (load && (!use_index || code[4].opcode != Opcode::ScalarPointerLoad || code[4].uses.size() != 1 ||
-                         code[4].operands.size() != 1 || out.contains(select.defs.front().id) ||
-                         register_unit(function, code[4].uses.front()) != select.defs.front().id)) continue;
+            auto& result = code[code.size() - 2];
+            if (load) {
+                if (!use_index || result.opcode != Opcode::ScalarPointerLoad || result.uses.size() != 1 ||
+                    result.operands.size() != 1 || result.defs.size() != 1 ||
+                    register_unit(function, result.uses.front()) != select.defs.front().id) continue;
+                // Even byte and word loads write a full dword. A live
+                // destination can therefore hold the read itself.
+                if (out.contains(select.defs.front().id) &&
+                    register_unit(function, result.defs.front()) != select.defs.front().id) continue;
+            }
 
             if (swap) {
                 std::swap(cmp.operands[0], cmp.operands[1]);
@@ -26853,13 +26872,12 @@ private:
             mask.operands = {register_operand(index), register_operand(index)};
             mask.ties = {{0, 1}};
             mask.debug_definition.reset();
-            auto& result = code[4];
             result.opcode = Opcode::ScalarIndexedLoad;
             result.uses = {base, index};
             result.operands = {register_operand(base), register_operand(index),
                                machine::ImmediateOperand{scale, 0, machine::i64},
                                machine::ImmediateOperand{static_cast<std::uint64_t>(high), 0, machine::i64, true}};
-            code.erase(code.begin() + 1, code.begin() + 4);
+            code.erase(code.begin() + 1, code.end() - 2);
         }
     }
 

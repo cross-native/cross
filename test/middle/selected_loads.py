@@ -41,6 +41,7 @@ def check(target, *flags):
     if target == "x86":
         assert re.search(r"sbbq\s+(%\w+), \1\n\s+movzwl\s+6\(%\w+,\1,2\)", follow), flags
         assert follow.count("cmpl") == 1 and follow.count("movzwl\t6(") == 1, flags
+        assert "sbbq" in asm("visits") and "cmov" not in asm("visits"), flags
         assert asm("slot").count("cmpl") == 1 and "cmov" in asm("slot"), flags
         assert asm("choose").count("cmov") == 2, flags
         off, _ = compile_case(*flags, "-fno-compare-select-fusion")
