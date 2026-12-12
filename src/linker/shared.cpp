@@ -64,6 +64,15 @@ bool arm_direct_reference(unsigned type) {
     }
 }
 
+// Direct references that can use a copy, plus absolute fields that
+// don't induce copies. GOT and PLT slots still allow runtime lookup.
+bool direct_address(bool arm, unsigned type) {
+    if (arm)
+        return arm_direct_reference(type) || type == r_aarch64_abs64 || type == r_aarch64_abs16 ||
+               (type >= r_aarch64_movw_uabs_g0 && type <= r_aarch64_movw_sabs_g2);
+    return direct_reference(type) || type == r_x86_64_64 || type == r_x86_64_16 || type == r_x86_64_8;
+}
+
 enum class ArmGot { Address, InitialExec, Descriptor, GlobalDynamic, LocalDynamic };
 
 struct ArmGotReference {
@@ -568,6 +577,8 @@ bool Link::plan_runtime_relocations() {
             const bool imported = symbol && !symbol->defined() &&
                                   (symbol->other & 3u) == elf::stv_default &&
                                   (found || options_.shared || symbol->weak) && !symbol->hidden;
+            if (imported && !found && !position_independent() && direct_address(arm, reloc.type))
+                continue; // The static relocation uses zero for this undefined weak symbol.
             const bool dynamic = imported || preemptible;
             const auto type = found ? found.symbol->type : symbol && symbol->defined() ? symbol->type :
                               index ? section->file->symbols[index].type : elf::stt_notype;

@@ -14953,6 +14953,14 @@ if(BUILD_TESTING)
                 "${CMAKE_CURRENT_BINARY_DIR}/linker-tls-defaults")
     set_tests_properties(cross_linker_tls_defaults PROPERTIES
         LABELS "check.runtime;arch.x86_64;arch.aarch64;arch.mips;feature.linker;feature.pic;feature.tls")
+    foreach(arch x86_64 aarch64 mips)
+        add_test(NAME cross_${arch}_linker_undefined_weak
+            COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/test/linker/undefined_weak.py"
+                ${arch} $<TARGET_FILE:cross_as> $<TARGET_FILE:cross_ld>
+                "${CMAKE_CURRENT_BINARY_DIR}/${arch}-undefined-weak")
+        set_tests_properties(cross_${arch}_linker_undefined_weak PROPERTIES SKIP_RETURN_CODE 77
+            LABELS "check.compile;arch.${arch};feature.linker;feature.pic;feature.object")
+    endforeach()
     add_test(NAME cross_aarch64_linker_dynamic
         COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/test/linker/aarch64_dynamic.py"
                 $<TARGET_FILE:cross_cc> $<TARGET_FILE:cross_as> $<TARGET_FILE:cross_ld>

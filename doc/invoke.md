@@ -2196,7 +2196,12 @@ declared nodes as parents after its closing brace. An anonymous node
 controls visibility without assigning versions. A versioned import
 can request a specific version. The loader
 resolves callable imports through the PLT and resolves imported addresses
-through the GOT or a dynamic relocation. Direct references to shared data
+through the GOT or a dynamic relocation. In a non-PIE executable, a direct
+reference to a weak symbol that no object or retained library defines uses
+zero for its address. An absolute relocation keeps its addend and needs
+no dynamic relocation. GOT and PLT slots still allow runtime lookup.
+Dynamic PIEs and shared libraries leave default-visible weak imports for
+the loader to resolve. Direct references to shared data
 in an executable can allocate a copy initialized by the loader. The
 linker passes initializer and finalizer arrays to the loader. For PIC
 objects it supports initial-exec, global-dynamic, local-dynamic,

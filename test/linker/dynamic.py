@@ -63,6 +63,27 @@ def headers(file):
     return [struct.unpack_from("<II6Q", data, phoff + i * stride) for i in range(count)]
 
 
+source("weak.s", """
+.weak optional_hook
+.globl main
+.text
+main:
+    movl $optional_hook, %eax
+    ret
+.section .note.GNU-stack,"",@progbits
+""")
+run(gcc, "-c", "weak.s", "-o", "weak.o")
+begin, end = host_file("crtbegin.o"), host_file("crtend.o")
+for name, objects in (("weak", ["weak.o"]), ("startup", [begin, "weak.o", end])):
+    if name == "startup" and not (begin.is_file() and end.is_file()):
+        continue
+    run(ld, "-dynamic-linker", loader, crt["crt1"], crt["crti"], *objects,
+        libc_script, crt["crtn"], "-o", name)
+    records = tags(name, "-r")
+    assert "optional_hook" not in records and "_ITM_" not in records, records
+    assert run("./" + name) == ""
+
+
 source("library.x", """
 [[link_name("shared_value")]] global i32 shared_value = 7;
 [[thread_local, tls_model("initial-exec"), link_name("cross_tls")]]
