@@ -101,6 +101,48 @@ global u32 classify(in const u8 *data, in u32 n) {
     return total;
 }
 
+[[noinline, link_name("prefixes")]]
+global u32 prefixes(in const u8 *values, in u32 running, in u32 total) {
+    for (u32 i = 0; i < 64u32; ++i) {
+        running += values[i];
+        total += running;
+    }
+    return running ^ total;
+}
+
+[[noinline, link_name("prefixes_wide")]]
+global u64 prefixes_wide(in const u8 *values, in u64 running, in u64 total) {
+    for (u32 i = 0; i < 64u32; ++i) {
+        running += values[i];
+        total += running;
+    }
+    return running ^ total;
+}
+
+[[noinline, link_name("visible")]]
+global u32 visible(in const u8 *values, in u32 *output, in u32 running, in u32 total) {
+    for (u32 i = 0; i < 64u32; ++i) {
+        running += values[i];
+        output[i] = running;
+        total += running;
+    }
+    return running ^ total;
+}
+
+[[noinline, link_name("backward")]]
+global u32 backward(in const u8 *values, in u32 base, in u32 threshold) {
+    u32 best = 0;
+    for (u32 i = 3u32; i < 35u32; ++i) {
+        u32 index = base - i;
+        u32 value = values[index & 63u32];
+        if (value < threshold) continue;
+        if (value == 255u32) return i;
+        best = i;
+        threshold = value + 1u32;
+    }
+    return best;
+}
+
 [[abi("sysv_abi")]]
 global i32 test_entry() {
     for (u32 i = 0; i < 128u32; ++i) {
@@ -144,5 +186,24 @@ global i32 test_entry() {
     }
     u8 sequence[6] = {15u8, 64u8, 80u8, 94u8, 95u8, 128u8};
     if (classify(sequence, 6u32) != 1333u32) return 11;
+    u8 samples[64];
+    u32 history[64];
+    for (u32 i = 0; i < 64u32; ++i) samples[i] = (u8)(i * 33u32 + 53u32);
+    samples[60] = 255u8;
+    if (prefixes(samples, 0xffffffecu32, 0xfffffffcu32) != 255598u32) return 12;
+    if (prefixes_wide(samples, 0xffffffffffffffecu64, 0xfffffffffffffffcu64) !=
+        255598u64) return 13;
+    if (visible(samples, history, 0xffffffecu32, 0xfffffffcu32) != 255598u32) return 14;
+    u32 sum = 0xffffffecu32;
+    for (u32 i = 0; i < 64u32; ++i) {
+        sum += samples[i];
+        if (history[i] != sum) return 15;
+    }
+    if (backward(samples, 0u32, 200u32) != 4u32) return 16;
+    if (backward(samples, 3u32, 7u32) != 7u32) return 17;
+    if (backward(samples, 63u32, 24u32) != 3u32) return 18;
+    if (backward(samples, 48u32, 0u32) != 11u32) return 19;
+    if (backward(samples, 44u32, 256u32) != 0u32) return 20;
+    if (backward(samples, 4294967295u32, 20u32) != 3u32) return 21;
     return 0;
 }

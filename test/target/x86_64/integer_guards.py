@@ -27,7 +27,8 @@ def offsets(text):
 for flags in (["-O2"], ["-O3"], ["-O3", "-fno-machine-combine"],
               ["-O3", "-fno-compare-branch-fusion"], ["-O3", "-fno-tree-slsr"],
               ["-O3", "-fif-conversion-limit=12"], ["-O3", "-fno-peel-loops"],
-              ["-O3", "-fno-peephole2"], ["-Os"], ["-Oz"]):
+              ["-O3", "-fno-peephole2"], ["-O3", "-fno-tree-reassoc"],
+              ["-O3", "-fno-ivopts"], ["-Os"], ["-Oz"]):
     code = subprocess.check_output([*args, *flags, "-S", source, "-o", "-"], text=True)
     speed = flags[0] in ("-O2", "-O3")
     combine = speed and "-fno-machine-combine" not in flags
@@ -49,9 +50,23 @@ for flags in (["-O2"], ["-O3"], ["-O3", "-fno-machine-combine"],
             before, after = body(code, "classify").split("testb\t$64,", 1)
             move = re.search(r"(movl\s+%\w+, %\w+)\s*$", before)
             assert move and (move[1] in after) == ("-fno-peephole2" in flags), (abi, flags)
-    folded = combine and "-fno-tree-slsr" not in flags
+    if flags in (["-O2"], ["-O3"], ["-O3", "-fno-ivopts"]):
+        scan = body(code, "backward")
+        if "-fno-ivopts" in flags:
+            assert "cmpl\t$35," in scan, (abi, flags)
+        else:
+            assert all(op in scan for op in ("-3(", "-35(", "subl\t$1,")), (abi, flags)
+    folded = combine and "-fno-tree-slsr" not in flags and "-fno-ivopts" not in flags
     assert sorted(offsets(body(code, "scatter"))) == (["1", "1", "2"] if folded else []), (abi, flags)
     assert not offsets(body(code, "wrap_index")), (abi, flags)
+    for symbol, width in (("prefixes", "l"), ("prefixes_wide", "q")):
+        group = body(code, symbol)
+        balanced = combine and "-fno-tree-reassoc" not in flags
+        assert bool(re.search(rf"lea{width}\s+\(%\w+,%\w+,4\)", group)) == balanced, (abi, flags)
+        if balanced:
+            assert "sub" + width in group and ",2)" in group, (abi, flags)
+    assert ",4)" not in "\n".join(line for line in body(code, "visible").splitlines()
+                                  if "leal" in line), (abi, flags)
     obj, exe = directory / "probe.o", directory / "probe"
     subprocess.run([*args, *flags, "-c", source, "-o", obj], check=True)
     subprocess.run([cxx, "-DCROSS_ENTRY=test_entry", runner, obj, "-o", exe], check=True)
