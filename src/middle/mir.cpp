@@ -19872,7 +19872,17 @@ bool if_convert_one_diamond(ManagedFunction& function,
     // against the removed branch, and keep the ordinary speculation budget.
     // A boolean-valued increment pays for one predicate operation even
     // on targets without an explicit branch latency in the model.
-    const auto shared_join_budget = steps_only ? std::max(1U, branch_cost) : branch_cost;
+    // Selecting a compared value and its index can share one test and
+    // replace both a transfer and an incoming copy at the join.
+    const bool pair = shared_join && options.compare_select_fusion && selections.size() == 2 &&
+        condition_value.kind == ValueKind::Binary && comparison(condition_value.binary) &&
+        std::ranges::any_of(selections, [&](const Selection& s) {
+            return s.truth == condition_value.operands[0] && s.falsity == condition_value.operands[1] &&
+                   function.values[s.truth.value].kind == ValueKind::PointerLoad &&
+                   function.values[s.falsity.value].kind == ValueKind::PointerLoad;
+        });
+    const auto shared_join_budget = pair ? std::max(1U, branch_cost) + 1 :
+                                    steps_only ? std::max(1U, branch_cost) : branch_cost;
     if (shared_join && (selects_branch || shared_join_budget == 0 ||
         selections_cost > shared_join_budget * cost_scale)) return false;
 
@@ -24552,6 +24562,123 @@ std::vector<std::optional<BlockId>> value_definition_blocks(
         }
     }
     return result;
+}
+
+// Translate the index of a join's first load through its phi. A comparison
+// may have read both elements before choosing the index. Keep the read on
+// an uncovered edge there, after the guard that reaches it.
+bool forward_indexed_phi_loads(ManagedFunction& function, const hir::Module& module,
+                               const Subtarget& subtarget, const CompilerOptions& options) {
+    if (options.optimize_for != OptimizationGoal::Speed || !options.tree_fre ||
+        !options.tree_dce || !function.labels.empty()) return false;
+    const auto definitions = value_definition_blocks(function);
+    const auto original = function.blocks.size();
+    std::unordered_set<std::uint32_t> owners;
+    ValueReplacements replacements;
+    std::unordered_set<std::uint32_t> removed;
+    for (std::size_t i = 0; i < original; ++i) {
+        const auto& join = function.blocks[i];
+        if (join.predecessors.size() < 2 || join.id == function.entry) continue;
+        const auto first = std::ranges::find_if(join.values, [&](ValueId id) {
+            const auto& op = function.values[id.value];
+            return op.kind != ValueKind::Phi && op.kind != ValueKind::IndexedAddress &&
+                op.kind != ValueKind::ConstantInteger &&
+                !(op.kind == ValueKind::Cast && (op.cast == CastOperation::ZeroExtend ||
+                    op.cast == CastOperation::SignExtend || op.cast == CastOperation::Reinterpret));
+        });
+        if (first == join.values.end()) continue;
+        const auto& load = function.values[first->value];
+        if (load.kind != ValueKind::PointerLoad || load.is_volatile_access ||
+            !integer_type(module, load.type) || load.effect_input != join.effect ||
+            type_bits(module, load.type) > subtarget.selected_integer_bits()) continue;
+        const auto& address = function.values[load.operands.front().value];
+        if (address.kind != ValueKind::IndexedAddress ||
+            definitions[address.operands[0].value] == join.id) continue;
+        const auto& index = function.values[address.operands[1].value];
+        const bool extend = index.kind == ValueKind::Cast &&
+            (index.cast == CastOperation::ZeroExtend || index.cast == CastOperation::SignExtend);
+        const auto& phi = extend ? function.values[index.operands[0].value] : index;
+        if (phi.kind != ValueKind::Phi || definitions[phi.id.value] != join.id) continue;
+
+        // Exact SSA base, scale, extension and edge index. Stop at any
+        // other effect, including stores through a different pointer.
+        const auto available = [&](PhiIncoming edge) -> std::optional<ValueId> {
+            const auto* block = &function.blocks[edge.predecessor.value];
+            if (block->effect == block->terminator.effect && block->predecessors.size() == 1)
+                block = &function.blocks[block->predecessors.front().value];
+            if (block->id == join.id) return {};
+            for (auto at = block->values.rbegin(); at != block->values.rend(); ++at) {
+                const auto& prior = function.values[at->value];
+                if (!prior.effect_input && !prior.effect_output) continue;
+                if (prior.kind != ValueKind::PointerLoad || prior.is_volatile_access) break;
+                if (prior.type != load.type) continue;
+                const auto& pointer = function.values[prior.operands.front().value];
+                if (pointer.kind != address.kind || pointer.type != address.type ||
+                    pointer.operands[0] != address.operands[0]) continue;
+                const auto& offset = function.values[pointer.operands[1].value];
+                if (extend ? offset.kind == ValueKind::Cast && offset.cast == index.cast &&
+                                 offset.type == index.type && offset.operands.front() == edge.value
+                           : offset.id == edge.value)
+                    return prior.id;
+            }
+            return {};
+        };
+        ManagedValue result;
+        result.kind = ValueKind::Phi;
+        result.location = load.location;
+        result.inline_site = load.inline_site;
+        result.type = load.type;
+        std::optional<PhiIncoming> missing;
+        for (const auto edge : phi.incoming) {
+            if (const auto value = available(edge))
+                result.incoming.push_back({edge.predecessor, *value});
+            else if (missing) break;
+            else missing = edge;
+        }
+        if (result.incoming.size() < 2 ||
+            result.incoming.size() + missing.has_value() != phi.incoming.size()) continue;
+        if (options.if_conversion && options.compare_select_fusion &&
+            subtarget.select_cost({type_bits(module, load.type), false, false})) {
+            for (const auto& edge : result.incoming)
+                owners.insert(edge.predecessor.value);
+        }
+        const auto id = join.id;
+        const auto old = load.id;
+        if (missing) {
+            const auto& term = function.blocks[missing->predecessor.value].terminator;
+            if (term.kind != TerminatorKind::ConditionalBranch ||
+                term.successors[0] == term.successors[1]) continue;
+            const auto edge = insert_edge_block(function, missing->predecessor, id);
+            const auto append = [&](ManagedValue copy, ValueId input) {
+                copy.id = {static_cast<std::uint32_t>(function.values.size())};
+                copy.operands.back() = input;
+                function.blocks[edge.value].values.push_back(copy.id);
+                function.values.push_back(std::move(copy));
+                return function.values.back().id;
+            };
+            auto reload = load;
+            auto pointer = address;
+            auto translated = missing->value;
+            if (extend) translated = append(index, translated);
+            reload.operands.front() = append(std::move(pointer), translated);
+            const auto read = append_effectful_value(function, edge, std::move(reload));
+            result.incoming.push_back({edge, read});
+        }
+        result.id = {static_cast<std::uint32_t>(function.values.size())};
+        replacements.add(old, result.id);
+        removed.insert(old.value);
+        auto& values = function.blocks[id.value].values;
+        const auto end = std::ranges::find_if(values, [&](ValueId value) {
+            return function.values[value.value].kind != ValueKind::Phi;
+        });
+        values.insert(end, result.id);
+        function.values.push_back(std::move(result));
+    }
+    if (removed.empty()) return false;
+    replacements.apply(function);
+    remove_effectful_values(function, removed);
+    if (!owners.empty()) if_convert_diamonds(function, module, subtarget, options, &owners);
+    return true;
 }
 
 bool select_unit_induction_exits(
@@ -38811,8 +38938,9 @@ void optimize_after_inlining(ManagedModule& module, hir::Module& hir_context,
         pipeline.add(
             PassId::PartialRedundancyElimination,
             [&](ManagedFunction& function, FunctionAnalysisManager&) {
+                const bool changed = forward_indexed_phi_loads(function, hir_module, subtarget, options);
                 return promote_loop_loads(function, module, hir_module, subtarget, options,
-                                          group_effects)
+                                          group_effects) || changed
                     ? PassResult::changed_cfg()
                     : PassResult::unchanged();
             });
