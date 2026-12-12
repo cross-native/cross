@@ -147,15 +147,27 @@ void install_evaluation_layout_queries(Program& current, const TargetInfo* targe
         const auto* view = find_register(*target, name);
         return view && view->managed_read_only();
     };
-    current.instruction_ends_control = [target, &subtarget](std::string_view name, std::size_t count) {
-        bool found = false;
+    current.register_storage = [target](std::string_view name) {
+        const auto* view = find_register(*target, name);
+        return view ? view->storage : name;
+    };
+    current.instruction_flow = [target, &subtarget](std::string_view name, std::size_t count) {
+        using Control = InstructionControlEffect;
+        Program::InstructionFlow flow{};
+        bool found = false, falls = false;
         for (const auto* form : find_instruction_forms(*target, name)) {
             if (form->operands.size() != count || subtarget.form_conflict(*form)) continue;
-            if (form->control == InstructionControlEffect::None ||
-                form->control == InstructionControlEffect::ConditionalBranch) return false;
             found = true;
+            falls |= form->control == Control::None || form->control == Control::ConditionalBranch;
+            if (form->control == Control::RawReturn) flow.exits = true;
+            if (form->control != Control::ConditionalBranch && form->control != Control::UnconditionalBranch)
+                continue;
+            const auto label = std::ranges::find(form->operands, true, &InstructionOperandEntry::allow_label);
+            if (label == form->operands.end()) flow.exits = true;
+            else flow.label = static_cast<std::size_t>(label - form->operands.begin());
         }
-        return found;
+        flow.stops = found && !falls;
+        return flow;
     };
     current.evaluation_member_layout = [layout_for](
         const TypePtr& owner, const MemberName& name)

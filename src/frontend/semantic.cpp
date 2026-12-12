@@ -20752,8 +20752,8 @@ bool noreturn_call(const Expr& expression, Program& program, const FunctionDecl*
         return false;
     if (name->text == "$::unreachable" || name->text == "$::trap") return true;
     if (name->text.starts_with("$::_"))
-        return program.instruction_ends_control &&
-            program.instruction_ends_control(name->text, call->arguments.size());
+        return program.instruction_flow &&
+            program.instruction_flow(name->text, call->arguments.size()).stops;
     const auto* callee = resolve_function(program, function, *name,
         [](const FunctionDecl&) { return true; });
     return callee && function_entity_attribute(program, *callee, "noreturn");
@@ -20780,13 +20780,35 @@ public:
             selector_types_[&selector] = evaluation_integer_type(type, program_.address_bits);
     }
 
+    // A write can reach a raw exit after the name has gone out of scope.
+    // A later binding of the same register can overwrite it on the way.
+    struct RegisterFlow {
+        struct Write {
+            std::string_view reg;
+            std::size_t local;
+        };
+        std::unordered_map<const Expr*, Write> writes;
+        std::unordered_set<std::size_t> observed;
+    };
+
     // Build statement successors backwards from the closing brace. Labels
     // remain entries even when the preceding statement cannot fall through.
-    bool reaches_end(const Statement& body) {
+    bool reaches_end(const Statement& body, RegisterFlow* registers = nullptr) {
         using Kind = Statement::Kind;
         using Point = std::size_t;
         constexpr Point end = 0;
         std::vector<std::vector<Point>> edges(1);
+        std::vector<Point> exits;
+        std::unordered_map<Point, RegisterFlow::Write> stores;
+        const auto store = [&](const Expr* expr, Point next) {
+            if (!registers || !expr) return next;
+            const auto it = registers->writes.find(expr);
+            if (it == registers->writes.end()) return next;
+            const auto point = edges.size();
+            edges.push_back({next});
+            stores.emplace(point, it->second);
+            return point;
+        };
         struct Cases {
             std::vector<Point> targets;
             std::optional<UInt128> selector;
@@ -20795,7 +20817,8 @@ public:
             std::optional<IntegerType> domain;
             std::size_t covered{};
         };
-        std::vector<std::pair<const Statement*, Point>> labels, jumps;
+        std::vector<std::pair<const Statement*, Point>> labels;
+        std::vector<std::pair<const Expr*, Point>> jumps;
         const auto build = [&](const auto& self, const Statement* node, Point next, Point leave,
                                Point again, Cases* cases) -> Point {
             if (!node) return next;
@@ -20815,8 +20838,10 @@ public:
                 for (auto it = node->statements.rbegin(); it != node->statements.rend(); ++it)
                     next = child(it->get(), next);
                 return next;
-            case Kind::Return: return point;
-            case Kind::Goto: jumps.emplace_back(node, point); return point;
+            case Kind::Return:
+                if (registers) exits.push_back(point);
+                return point;
+            case Kind::Goto: jumps.emplace_back(node->expression.get(), point); return point;
             case Kind::Break: return leave;
             case Kind::Continue: return again;
             case Kind::If: {
@@ -20833,6 +20858,9 @@ public:
                     repeat = edges.size();
                     edges.emplace_back();
                 }
+                if (registers && counted)
+                    for (auto it = node->increments.rbegin(); it != node->increments.rend(); ++it)
+                        repeat = store(it->get(), repeat);
                 const auto loop = self(self, counted ? node->second.get() : node->first.get(),
                                        repeat, next, repeat, cases);
                 branch(loop, next);
@@ -20875,15 +20903,27 @@ public:
                 return target;
             }
             default:
-                if (stops(node->expression.get()) || (node->declaration &&
-                    (stops(node->declaration->initializer.get()) || stops(node->declaration->dynamic_array_bound.get()))))
-                    return point;
-                return next;
+                if (registers && program_.instruction_flow && node->expression) {
+                    const auto* expr = node->expression.get();
+                    while (expr && expr->kind == Expr::Kind::Parenthesized) expr = expr->left.get();
+                    if (expr && expr->kind == Expr::Kind::Call && expr->left && expr->left->text.starts_with("$::_")) {
+                        const auto flow = program_.instruction_flow(expr->left->text, expr->arguments.size());
+                        if (flow.exits) exits.push_back(point);
+                        if (flow.label) jumps.emplace_back(expr->arguments[*flow.label].get(), point);
+                        if (flow.exits || flow.label) {
+                            if (!flow.stops) edges[point].push_back(next);
+                            return point;
+                        }
+                    }
+                }
+                if (stops(node->expression.get())) return point;
+                if (node->declaration && (stops(node->declaration->initializer.get()) ||
+                    stops(node->declaration->dynamic_array_bound.get()))) return point;
+                return store(node->declaration ? node->declaration->initializer.get() : node->expression.get(), next);
             }
         };
         const auto entry = build(build, &body, end, end, end, nullptr);
-        for (const auto& [jump, point] : jumps) {
-            const auto* target = jump->expression.get();
+        for (const auto& [target, point] : jumps) {
             if (!target) continue;
             if (target->kind == Expr::Kind::Name) {
                 const auto binding = resolved_label_binding(NameUse(*target));
@@ -20903,18 +20943,47 @@ public:
             for (const auto& [label, destination] : labels)
                 if (address ? address->definition == label : indirect_target(*label))
                     edges[point].push_back(destination);
+            if (registers && (!address || edges[point].empty())) exits.push_back(point);
         }
         std::vector<Point> pending{entry};
+        if (registers)
+            for (const auto& [label, destination] : labels)
+                if (label->global_label) pending.push_back(destination);
         std::vector<bool> seen(edges.size());
         while (!pending.empty()) {
             const auto point = pending.back();
             pending.pop_back();
-            if (point == end) return true;
+            if (point == end && !registers) return true;
             if (seen[point]) continue;
             seen[point] = true;
             pending.insert(pending.end(), edges[point].begin(), edges[point].end());
         }
-        return false;
+        const bool reaches = seen[end];
+        if (registers) {
+            std::vector<std::vector<Point>> predecessors(edges.size());
+            for (Point from = 0; from < edges.size(); ++from)
+                if (seen[from])
+                    for (auto to : edges[from]) predecessors[to].push_back(from);
+            std::unordered_set<std::string_view> checked;
+            for (const auto& [expr, write] : registers->writes) {
+                if (!checked.insert(write.reg).second) continue;
+                pending = exits;
+                std::fill(seen.begin(), seen.end(), false);
+                while (!pending.empty()) {
+                    const auto point = pending.back();
+                    pending.pop_back();
+                    if (seen[point]) continue;
+                    seen[point] = true;
+                    if (const auto it = stores.find(point); it != stores.end() && it->second.reg == write.reg) {
+                        registers->observed.insert(it->second.local);
+                        continue;
+                    }
+                    const auto& incoming = predecessors[point];
+                    pending.insert(pending.end(), incoming.begin(), incoming.end());
+                }
+            }
+        }
+        return reaches;
     }
 
 private:
@@ -21240,6 +21309,7 @@ private:
         bool exempt{};
         bool used{};
         bool assigned{};
+        std::string_view reg{};
     };
 
     void declare(Local local, const TypePtr& type) {
@@ -21250,7 +21320,7 @@ private:
 
     // Marks the innermost local that `use` names, or else records the
     // names it may give a function.
-    void use(const Expr& expression, bool write_only) {
+    void use(const Expr& expression, const Expr* write) {
         if (expression.kind != Expr::Kind::Name || expression.text.starts_with("$::") ||
             (expression.name_context && expression.name_context->label_address)) return;
         const auto key = name_key(expression);
@@ -21258,8 +21328,10 @@ private:
             for (auto index = scope->rbegin(); index != scope->rend(); ++index)
                 if (locals_[*index].key == key) {
                     auto& local = locals_[*index];
-                    if (write_only && !local.parameter) local.assigned = true;
-                    else local.used = true;
+                    if (write && !local.parameter) {
+                        local.assigned = true;
+                        if (!local.reg.empty()) registers_.writes[write] = {local.reg, *index};
+                    } else local.used = true;
                     return;
                 }
         namespace_shadow(expression, function_);
@@ -21334,7 +21406,7 @@ private:
                             writes.insert(written_name(expression.arguments[i].get(), false));
                 }
             }
-            use(expression, writes.contains(&expression));
+            use(expression, writes.contains(&expression) ? root : nullptr);
         });
     }
 
@@ -21350,8 +21422,17 @@ private:
     }
 
     void close_scope() {
-        for (const auto index : scopes_.back()) {
-            const auto& local = locals_[index];
+        types_.local_types.resize(types_.local_types.size() - scopes_.back().size());
+        scopes_.pop_back();
+    }
+
+    void check_locals(const FunctionDecl& function) {
+        if (!registers_.writes.empty()) {
+            FunctionEnd(program_, function).reaches_end(*function.body, &registers_);
+            for (auto index : registers_.observed) locals_[index].used = true;
+            registers_ = {};
+        }
+        for (const auto& local : locals_) {
             if (local.used || local.exempt) continue;
             if (local.parameter)
                 warn(local.location, Warning::UnusedParameter, "unused parameter '" + local.name + "'");
@@ -21361,8 +21442,6 @@ private:
             else
                 warn(local.location, Warning::UnusedVariable, "unused variable '" + local.name + "'");
         }
-        types_.local_types.resize(types_.local_types.size() - scopes_.back().size());
-        scopes_.pop_back();
     }
 
     void statement(const Statement& node) {
@@ -21374,6 +21453,13 @@ private:
             declare({name_key(declaration), declaration.location, declaration.name, false,
                      declaration.name.starts_with('$') ||
                          has_attribute(declaration.attributes, "maybe_unused")}, declaration.type);
+            if (declaration.location_name && function_->attribute("naked") &&
+                diagnostics_.enabled(Warning::UnusedButSetVariable)) {
+                locals_.back().reg = program_.register_storage
+                    ? program_.register_storage(*declaration.location_name) : std::string_view(*declaration.location_name);
+                if (declaration.initializer)
+                    registers_.writes[declaration.initializer.get()] = {locals_.back().reg, locals_.size() - 1};
+            }
             expressions(declaration.dynamic_array_bound.get());
             expressions(declaration.initializer.get());
             for (const auto& attribute : declaration.attributes)
@@ -21408,6 +21494,7 @@ private:
         }
         statement(*function.body);
         close_scope();
+        check_locals(function);
     }
 
     // Every name outside function bodies that may refer to a function: in
@@ -21525,6 +21612,7 @@ private:
     std::vector<const Statement*> fallthroughs_;
     std::unordered_set<const Statement*> valid_fallthroughs_;
     std::vector<Local> locals_;
+    FunctionEnd::RegisterFlow registers_;
     GenericExpansionState types_;
     std::vector<std::vector<std::size_t>> scopes_;
     std::set<std::tuple<std::string, std::string, const FreshIdentifier*>> referenced_;

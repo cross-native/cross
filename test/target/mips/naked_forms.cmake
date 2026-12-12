@@ -257,3 +257,50 @@ if(NOT status EQUAL 0 OR NOT count EQUAL 1 OR
    NOT errors MATCHES "unreachable[.]x:6:5: note: control does not continue past this statement")
     message(FATAL_ERROR "expected one unreachable statement after the raw return\n${errors}")
 endif()
+
+# Raw transfers export the last value written, including one written in a
+# nested scope. Overwritten writes and paths with no exit are still unused.
+file(WRITE "${OUTPUT}-observed.x" [=[
+[[naked, clobber("t4", "t5")]]
+global void resume() {
+    { register u32 replaced "t4"; replaced = 1u32; }
+    { register u32 restored "t4"; restored = 2u32; }
+    $::_eret();
+}
+[[naked, clobber("t4", "t5")]]
+global void enter() {
+    register u32 payload "t5";
+    payload = 3u32;
+    goto resume;
+}
+[[naked, clobber("t4")]]
+global void conditional(in u32 flag "a0") {
+    { register u32 before "t4"; before = 3u32; }
+    $::_beqz(flag, finish);
+    { register u32 after "t4"; after = 4u32; }
+finish:
+    $::_eret();
+}
+[[naked, clobber("t4")]]
+global void wait_loop(in u32 choice "a0") {
+    if (choice == 0u32) {
+        register u32 discarded "t4";
+        discarded = 4u32;
+        for (;;) {}
+    }
+    register label destination "ra";
+    register u32 outgoing "t4";
+    outgoing = 7u32;
+    goto destination;
+}
+]=])
+execute_process(COMMAND "${CC}" -S -mprofile=vr4300-o32 -O2 -Wall
+                        "${OUTPUT}-observed.x" -o "${OUTPUT}-observed.s"
+    RESULT_VARIABLE status ERROR_VARIABLE errors)
+string(REGEX MATCHALL "set but not used" reports "${errors}")
+list(LENGTH reports count)
+if(NOT status EQUAL 0 OR NOT count EQUAL 2 OR
+   NOT errors MATCHES "'replaced' set but not used" OR
+   NOT errors MATCHES "'discarded' set but not used")
+    message(FATAL_ERROR "incorrect naked register warnings\n${errors}")
+endif()

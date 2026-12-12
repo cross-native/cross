@@ -684,6 +684,17 @@ expect_clean(but_set_off "${but_set}" -Wno-unused-but-set-variable -Wall)
 expect_error(but_set_promote "${but_set}"
     "but_set_promote.x:4:9: error: variable 'assigned' set but not used \\[-Werror=unused-but-set-variable\\]" -Werror=unused-but-set-variable)
 
+# Register views with the same storage name overwrite each other.
+expect(raw_register [=[
+[[naked, clobber("rax")]]
+global void send_word() {
+    { register u64 discarded "rax"; discarded = 4u64; }
+    { register u32 delivered "eax"; delivered = 7u32; }
+    $::_ret();
+}
+]=] "'discarded' set but not used" -Wunused-but-set-variable)
+expect_count(raw_register 1)
+
 set(fields [=[
 struct pair { u32 x; u32 : 3; u32 y; u32 z; };
 struct box { struct pair p; u32 tag; };
