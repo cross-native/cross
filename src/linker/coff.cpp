@@ -545,7 +545,8 @@ bool Link::add_import(std::span<const std::uint8_t> bytes, const std::string& pa
 // first field: live code keeps its record and that record's unwind info.
 void Link::index_pdata(Pdata& tables) {
     for (auto* section : included_sections()) {
-        if (section->name != ".pdata" && !section->name.starts_with(".pdata$")) continue;
+        if (section->name != ".pdata" && !section->name.starts_with(".pdata$") &&
+            !section->name.starts_with(".pdata.")) continue;
         if (section->nobits() || section->size % 12) {
             diagnostics_.command_error(section->location(0) + ": invalid AMD64 .pdata size");
             continue;

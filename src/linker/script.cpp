@@ -1651,6 +1651,10 @@ private:
             emit.name = image_identifier();
             if (emit.kind == Kind::Sections) {
                 while (consume(",")) emit.patterns.push_back(output_string());
+            } else if (consume(",")) {
+                auto value = expression();
+                if (!value) return false;
+                emit.args.push_back(std::move(value));
             }
             if (failed_ || !expect(")")) return false;
         } else {
@@ -1730,6 +1734,8 @@ private:
                     if (!section.entry_size || !expect(",")) return false;
                     section.sort_key = expression();
                     if (!section.sort_key || !expect(")")) return false;
+                } else if (keyword("readonly")) {
+                    section.readonly = true;
                 } else if (keyword("noload")) {
                     section.kind = OutputSection::Kind::NoLoad;
                 } else if (keyword("keep")) {

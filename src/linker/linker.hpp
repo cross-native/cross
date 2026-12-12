@@ -441,6 +441,7 @@ struct StableSectionOrder {
 
 struct Options {
     std::string shipped_formats;
+    std::string windows_layout;
     std::vector<Input> inputs;
     std::vector<std::filesystem::path> library_paths;
     std::optional<std::filesystem::path> script;
@@ -453,7 +454,8 @@ struct Options {
     bool executable_output{true};
     std::vector<std::pair<std::string, std::filesystem::path>> image_outputs;
     // The driver supplies the in-process script preprocessor.
-    std::function<const SourceFile*(const std::filesystem::path&, SourceManager&, Diagnostics&)> process_script;
+    std::function<const SourceFile*(const std::filesystem::path&, SourceManager&, Diagnostics&,
+                                    std::optional<std::string>)> process_script;
     std::optional<std::string> entry;
     std::optional<std::filesystem::path> map;
     std::vector<std::pair<std::string, std::filesystem::path>> link_maps;

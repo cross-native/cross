@@ -343,16 +343,19 @@ std::filesystem::path Preprocessor::find_include(
     return {};
 }
 
-SourceFile* Preprocessor::load_file(const std::filesystem::path& path, std::vector<PreprocessingLine>& lines) {
+SourceFile* Preprocessor::load_file(const std::filesystem::path& path, std::vector<PreprocessingLine>& lines,
+                                    std::optional<std::string> text) {
     std::string error;
-    auto* file = sources_.load(path, error);
+    auto* file = text ? sources_.add(path, std::move(*text)) : sources_.load(path, error);
     if (!file) {
         diagnostics_.command_error(error);
         return nullptr;
     }
-    const auto& identity = sources_.identity(path);
-    already_included_.insert(identity);
-    if (dependency_identities_.insert(identity).second) dependencies_.push_back(path);
+    if (!text) {
+        const auto& identity = sources_.identity(path);
+        already_included_.insert(identity);
+        if (dependency_identities_.insert(identity).second) dependencies_.push_back(path);
+    }
     auto loaded = preprocessing_lines(*file, unterminated_comments_);
     lines.insert(lines.end(), std::make_move_iterator(loaded.begin()),
                  std::make_move_iterator(loaded.end()));
@@ -1276,7 +1279,7 @@ std::string Preprocessor::expand_macros(std::vector<PreprocessingLine> lines) {
     return output.str();
 }
 
-std::string Preprocessor::process(const std::filesystem::path& input) {
+std::string Preprocessor::process(const std::filesystem::path& input, std::optional<std::string> text) {
     unterminated_comments_.clear();
     output_line_locations_.clear();
     output_column_origins_.clear();
@@ -1299,7 +1302,7 @@ std::string Preprocessor::process(const std::filesystem::path& input) {
     }
     std::vector<PreprocessingLine> lines;
     for (const auto& name : options_.forced_includes) forced(name, lines);
-    const auto* primary = load_file(input, lines);
+    const auto* primary = load_file(input, lines, std::move(text));
     if (diagnostics_.errors() != 0) return {};
     auto result = expand_macros(std::move(lines));
     if (primary && !primary->line_directives.empty()) {

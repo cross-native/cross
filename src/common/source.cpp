@@ -255,7 +255,7 @@ void SourceManager::retain_files(SourceManager& worker) {
     worker.loaded_.clear();
 }
 
-const SourceFile* SourceManager::add(
+SourceFile* SourceManager::add(
     std::filesystem::path path, std::string text,
     std::vector<SourceExpansion> expansions,
     std::vector<SourceTokenOrigin> token_origins,

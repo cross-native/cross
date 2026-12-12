@@ -394,8 +394,12 @@ cross_tool(cross_as)
 function(cross_linker_formats target path)
     set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${path}")
     cross_model_text(formats "${path}")
+    set(layout "${CMAKE_CURRENT_SOURCE_DIR}/model/windows.ld")
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${layout}")
+    cross_model_text(windows "${layout}")
     set(dir "${CMAKE_CURRENT_BINARY_DIR}/generated/${target}")
     file(GENERATE OUTPUT "${dir}/shipped_formats.inc" CONTENT "${formats}")
+    file(GENERATE OUTPUT "${dir}/windows_layout.inc" CONTENT "${windows}")
     target_include_directories(${target} PRIVATE "${dir}")
 endfunction()
 
@@ -15158,6 +15162,15 @@ if(BUILD_TESTING)
                 "${CMAKE_CURRENT_BINARY_DIR}/aarch64-dynamic")
     set_tests_properties(cross_aarch64_linker_dynamic PROPERTIES SKIP_RETURN_CODE 77
         LABELS "check.compile;arch.aarch64;feature.linker;feature.pic;feature.tls;feature.interop")
+    foreach(family format imports runtime)
+        add_test(NAME cross_x86_64_linker_pe_${family}
+            COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/test/linker/pe.py"
+                    $<TARGET_FILE:cross_cc> $<TARGET_FILE:cross_as> $<TARGET_FILE:cross_ld> "${CROSS_LLVM_MC}"
+                    ${family} "${CMAKE_CURRENT_BINARY_DIR}/x86-64-linker-pe-${family}")
+        set_tests_properties(cross_x86_64_linker_pe_${family} PROPERTIES SKIP_RETURN_CODE 77
+            LABELS "check.compile;arch.x86_64;feature.linker;feature.object;feature.images;feature.interop")
+    endforeach()
+    set_property(TEST cross_x86_64_linker_pe_runtime APPEND PROPERTY LABELS "check.runtime")
     foreach(family cross objects short long mingw)
         add_test(NAME cross_x86_64_linker_coff_${family}
             COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/test/linker/coff.py"

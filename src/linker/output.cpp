@@ -152,7 +152,19 @@ void Link::relocate_contents(const Placement& placement, bool preview) {
 
 bool Link::write_contents() {
     // COFF SECTION fields need the final one-based output section indices.
-    if (input_machine_ == coff_amd64) emitted_sections();
+    if (input_machine_ == coff_amd64) {
+        emitted_sections();
+        // Defined formats number their nonempty sections per image.
+        for (const auto& command : script_.commands) {
+            const auto* image = std::get_if<script::Image>(&command);
+            if (!image || !image->definition || image->end) continue;
+            std::uint32_t index = 0;
+            for (const auto& step : steps_) {
+                auto* output = step.placement ? step.placement->output : nullptr;
+                if (output && output->image == image->name) output->index = output->size ? ++index : 0;
+            }
+        }
+    }
     relatives_.clear();
     target_->fill_sections(included_sections(),
                            [this](const InputSection& section) { return context(section); });

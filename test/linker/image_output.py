@@ -206,7 +206,7 @@ output joined { sections(child, ".payload"); }''')
 run(linker, '-T', 'settings.ld', 'child=setting.o', '-o', 'joined=settings.bin')
 assert data('settings.bin') == struct.pack(endian + 'I', 9)
 
-for format_name in ('pe', 'coff', 'macho', 'other'):
+for format_name in ('coff', 'macho', 'other'):
     layout('unsupported.ld', f'image missing [[format({format_name})]] (.v = 0) {{}}')
     run(linker, '-T', 'unsupported.ld', 'part.o', '-o', 'missing=unsupported.bin',
         fail=f"output format '{format_name}' is not supported by the image language yet")

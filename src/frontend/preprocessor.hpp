@@ -38,7 +38,7 @@ public:
     enum class Dialect { Cross, LinkerScript };
     Preprocessor(SourceManager& sources, Diagnostics& diagnostics,
                  const CompilerOptions& options, Dialect dialect = Dialect::Cross);
-    std::string process(const std::filesystem::path& input);
+    std::string process(const std::filesystem::path& input, std::optional<std::string> text = {});
     const std::vector<std::filesystem::path>& dependencies() const { return dependencies_; }
     std::vector<SourceLocation>& output_line_locations() {
         return output_line_locations_;
@@ -67,7 +67,8 @@ private:
 
     // Appends the file's lines, with their positions, and records it as
     // included.
-    SourceFile* load_file(const std::filesystem::path& path, std::vector<PreprocessingLine>& lines);
+    SourceFile* load_file(const std::filesystem::path& path, std::vector<PreprocessingLine>& lines,
+                          std::optional<std::string> text = {});
     // Evaluates conditionals, inserts the files that active #include
     // directives name, and expands macros.
     std::string expand_macros(std::vector<PreprocessingLine> lines);

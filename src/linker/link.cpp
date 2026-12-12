@@ -724,7 +724,7 @@ bool Link::read_inputs(const std::set<std::string_view>& scopes) {
             // A file that is neither an object nor an archive is an
             // implicit linker script, which augments the main one.
             std::string text(bytes->begin(), bytes->end());
-            const auto* source = options_.process_script ? options_.process_script(path, sources_, diagnostics_)
+            const auto* source = options_.process_script ? options_.process_script(path, sources_, diagnostics_, {})
                                                          : sources_.add(path, std::move(text));
             if (!source) { ok = false; continue; }
             const auto first_input = script_.inputs.size();
@@ -767,9 +767,7 @@ bool Link::read_inputs(const std::set<std::string_view>& scopes) {
         if (item.input.kind == Input::Kind::Binary) continue;
         const auto identify = [&](std::span<const std::uint8_t> bytes) {
             if (is_elf(bytes) && bytes.size() >= 20) first = elf_object_info(bytes);
-            // The ELF writer and target registry use EM_X86_64. Input
-            // objects retain their original COFF Machine for image formats.
-            else if (is_coff(bytes)) first = assembler::ObjectInfo{true, false, em_x86_64, true};
+            else if (is_coff(bytes)) first = assembler::ObjectInfo{true, false, coff_amd64, true};
         };
         if (is_archive(item.bytes)) {
             auto archive = read_archive(item.bytes, item.path, diagnostics_);
@@ -809,6 +807,28 @@ bool Link::read_inputs(const std::set<std::string_view>& scopes) {
     }
     object_ = *first;
     if (options_.machine) object_.machine = *options_.machine;
+    // Select the image layout before archive extraction, so the entry
+    // and script definitions participate in ordinary symbol resolution.
+    if (object_.machine == coff_amd64) {
+        if (first->machine != coff_amd64) {
+            diagnostics_.command_error("i386pep requires AMD64 COFF input");
+            return false;
+        }
+        object_.machine = em_x86_64; // Target registry and ELF writer.
+        if (!options_.script && !script_.images && !options_.binary_output && !options_.relocatable &&
+            !options_.pie && !options_.shared && !options_.windows_layout.empty()) {
+            const auto* source = options_.process_script
+                ? options_.process_script("<default script>", sources_, diagnostics_, std::move(options_.windows_layout))
+                : sources_.add("<default script>", std::move(options_.windows_layout));
+            if (!source || !script::parse(*source, script_, {}, sources_, diagnostics_) ||
+                !script::resolve_formats(script_, options_.shipped_formats, sources_, diagnostics_)) return false;
+            define_script_symbols();
+            if (!options_.entry && !script_.entry) {
+                script_.entry = "mainCRTStartup";
+                require(*script_.entry);
+            }
+        }
+    }
     if (options_.elf64) object_.elf64 = *options_.elf64;
     if (options_.big_endian) object_.big_endian = *options_.big_endian;
     const auto factory = lookup_(object_.machine);
@@ -1392,7 +1412,7 @@ bool Link::run(std::span<const std::string> scope_definitions) {
     script_.generated = options_.section_order;
     if (options_.script) {
         std::string message;
-        const auto* source = options_.process_script ? options_.process_script(*options_.script, sources_, diagnostics_)
+        const auto* source = options_.process_script ? options_.process_script(*options_.script, sources_, diagnostics_, {})
                                                      : sources_.load(*options_.script, message);
         if (!source) {
             if (!message.empty()) diagnostics_.command_error(message);

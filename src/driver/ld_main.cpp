@@ -28,6 +28,7 @@ using linker::Format;
 // GNU ld's target emulations.
 constexpr std::array emulations{
     Format{"elf_x86_64", true, false, 0x1000, false, 62},
+    Format{"i386pep", true, false, 0x1000, false, linker::coff_amd64},
     Format{"elf32btsmip", false, true, 0x10000, true}, Format{"elf32ltsmip", false, false, 0x10000, true},
     Format{"elf32ebmip", false, true, 0x1000, false},  Format{"elf32elmip", false, false, 0x1000, false},
     Format{"elf64btsmip", true, true, 0x10000, true},  Format{"elf64ltsmip", true, false, 0x10000, true},
@@ -90,7 +91,17 @@ void print_help() {
                           write Cross link names used by outside inputs
   -m EMULATION            select the output: elf32btsmip, elf32ltsmip,
                           elf32ebmip, elf32elmip, elf64btsmip, elf64ltsmip,
-                          aarch64linux, aarch64elf, elf_x86_64
+                          aarch64linux, aarch64elf, elf_x86_64, i386pep
+  --subsystem NAME[:MAJOR[.MINOR]], --image-base ADDRESS
+                          set the PE subsystem and preferred load address
+  --dynamicbase, --high-entropy-va, --nxcompat
+                          set PE loader flags (--disable-... to clear)
+  --stack SIZE[,COMMIT], --heap SIZE[,COMMIT]
+                          set PE stack and heap sizes
+  --major-subsystem-version N, --minor-subsystem-version N
+  --major-os-version N, --minor-os-version N
+                          set PE version fields
+  --no-insert-timestamp   set the PE timestamp to zero (default)
   --oformat=FORMAT        select the output by BFD name, such as elf32-bigmips or binary
                           or elf64-x86-64
   -G N                    set the MIPS small common size limit (default 8)
@@ -214,6 +225,8 @@ public:
                 help = true;
             } else if (argument == "--version" || argument == "-v" || argument == "-V") {
                 version = true;
+            } else if (argument.starts_with("--") && pe_option(argument)) {
+                if (failed_) return false;
             } else if (argument == "-EB" || argument == "-EL") {
                 options.big_endian = argument == "-EB";
             } else if (argument == "-r" || argument == "-i" || argument == "--relocatable") {
@@ -447,13 +460,13 @@ public:
         }
         options.process_script = [macros = macros_, includes = include_paths_](
                                      const std::filesystem::path& path, SourceManager& sources,
-                                     Diagnostics& diagnostics) {
+                                     Diagnostics& diagnostics, std::optional<std::string> embedded) -> const SourceFile* {
             CompilerOptions preprocessing;
             preprocessing.macro_options = macros;
             preprocessing.include_paths = includes;
             Preprocessor cpp(sources, diagnostics, preprocessing, Preprocessor::Dialect::LinkerScript);
-            auto text = cpp.process(path);
-            if (diagnostics.errors() != 0) return static_cast<const SourceFile*>(nullptr);
+            auto text = cpp.process(path, std::move(embedded));
+            if (diagnostics.errors() != 0) return nullptr;
             return sources.add(path, std::move(text), {}, {}, cpp.output_line_locations(), {},
                                std::move(cpp.output_column_origins()));
         };
@@ -483,6 +496,70 @@ private:
             return std::string(argv_[++index_]);
         }
         return std::nullopt;
+    }
+
+    // Translate PE switches at their command-line position, like -D.
+    bool pe_option(std::string_view argument) {
+        const auto define = [&](std::string_view name, std::uint64_t value) {
+            macros_.push_back({std::string(name) + "=" + std::to_string(value), false});
+        };
+        if (argument == "--no-insert-timestamp") {
+            define("PE_TIMESTAMP", 0);
+            return true;
+        }
+        const bool disable = argument.starts_with("--disable-");
+        const auto flag = argument.substr(disable ? 10 : 2);
+        if (flag == "dynamicbase") define("PE_DYNAMIC_BASE", !disable);
+        else if (flag == "high-entropy-va") define("PE_HIGH_ENTROPY_VA", !disable);
+        else if (flag == "nxcompat") define("PE_NX_COMPAT", !disable);
+        else {
+            const auto option = argument.substr(0, argument.find('='));
+            if (option != "--image-base" && option != "--subsystem" && option != "--stack" &&
+                option != "--heap" && option != "--major-subsystem-version" &&
+                option != "--minor-subsystem-version" && option != "--major-os-version" &&
+                option != "--minor-os-version") return false;
+            const auto value = take(argument, option, {});
+            if (failed_) return true;
+            const auto number = [&](std::string_view name, std::string_view text, std::uint64_t limit = UINT64_MAX) {
+                const bool hex = text.starts_with("0x") || text.starts_with("0X");
+                if (hex) text.remove_prefix(2);
+                std::uint64_t n{};
+                const auto end = text.data() + text.size();
+                const auto result = std::from_chars(text.data(), end, n, hex ? 16 : 10);
+                if (result.ec != std::errc{} || result.ptr != end || n > limit) {
+                    if (!failed_) diagnostics_.command_error("invalid value for " + std::string(option) + ": " + *value);
+                    failed_ = true;
+                } else define(name, n);
+            };
+            const std::string_view arg = *value;
+            if (option == "--image-base") number("PE_IMAGE_BASE", arg);
+            else if (option == "--stack" || option == "--heap") {
+                const bool stack = option == "--stack";
+                const auto comma = arg.find(',');
+                number(stack ? "PE_STACK_RESERVE" : "PE_HEAP_RESERVE", arg.substr(0, comma));
+                if (comma != arg.npos)
+                    number(stack ? "PE_STACK_COMMIT" : "PE_HEAP_COMMIT", arg.substr(comma + 1));
+            } else if (option == "--subsystem") {
+                const auto colon = arg.find(':');
+                const auto name = arg.substr(0, colon);
+                if (name == "native") define("PE_SUBSYSTEM", 1);
+                else if (name == "windows") define("PE_SUBSYSTEM", 2);
+                else if (name == "console") define("PE_SUBSYSTEM", 3);
+                else if (name == "posix") define("PE_SUBSYSTEM", 7);
+                else number("PE_SUBSYSTEM", name, UINT16_MAX);
+                if (colon != arg.npos) {
+                    const auto version = arg.substr(colon + 1);
+                    const auto dot = version.find('.');
+                    number("PE_MAJOR_SUBSYSTEM_VERSION", version.substr(0, dot), UINT16_MAX);
+                    if (dot != version.npos)
+                        number("PE_MINOR_SUBSYSTEM_VERSION", version.substr(dot + 1), UINT16_MAX);
+                }
+            } else if (option == "--major-os-version") number("PE_MAJOR_OS_VERSION", arg, UINT16_MAX);
+            else if (option == "--minor-os-version") number("PE_MINOR_OS_VERSION", arg, UINT16_MAX);
+            else if (option == "--major-subsystem-version") number("PE_MAJOR_SUBSYSTEM_VERSION", arg, UINT16_MAX);
+            else number("PE_MINOR_SUBSYSTEM_VERSION", arg, UINT16_MAX);
+        }
+        return true;
     }
 
     bool section_start(linker::Options& options, std::string_view name, std::string_view text) {
@@ -542,6 +619,9 @@ int link_main(int argc, char** argv) {
     for (const auto part : {
 #include "shipped_formats.inc"
     }) options.shipped_formats += part;
+    for (const auto part : {
+#include "windows_layout.inc"
+    }) options.windows_layout += part;
     bool help = false;
     bool version = false;
     CommandLine command(argc, argv, diagnostics);

@@ -730,7 +730,7 @@ std::optional<Link::Value> Link::format_field(const script::Image& image, const 
     if (parameters == parameters_.end()) return {};
     if (const auto it = parameters->second.find(expr.name); it != parameters->second.end()) return it->second;
     if (!expr.name.starts_with("image.")) return {};
-    if (expr.name == "image.machine") return Value{object_.machine};
+    if (expr.name == "image.machine") return Value{input_machine_.value_or(object_.machine)};
     if (expr.name == "image.entry") {
         if (!image.entry) return Value{entry_address()};
         auto* saved = active_format_;

@@ -402,7 +402,7 @@ public:
     const std::string& identity(const std::filesystem::path& path);
     bool regular_file(const std::filesystem::path& path);
     const SourceFile* line_filename(const std::string& name);
-    const SourceFile* add(std::filesystem::path path, std::string text,
+    SourceFile* add(std::filesystem::path path, std::string text,
                           std::vector<SourceExpansion> expansions = {},
                           std::vector<SourceTokenOrigin> token_origins = {},
                           std::vector<SourceLocation> line_origins = {},

@@ -779,7 +779,12 @@ struct Link::OutputState {
                 continue;
             }
             if (emit.kind == Kind::Mark) {
-                const auto address = base() + position;
+                auto address = base() + position;
+                if (!emit.args.empty()) {
+                    const auto value = eval(*emit.args.front());
+                    if (!value) return false;
+                    address = value->value;
+                }
                 const bool inserted = cursor.rows ? indexed_labels[emit.name].emplace(cursor.ordinal(), address).second
                                                   : labels.emplace(emit.name, address).second;
                 if (!inserted) return fail(emit.location, "duplicate output label '" + emit.name + "'");
