@@ -289,21 +289,42 @@ for change, message in [
 link('format catalog(x, x) {}\n' + catalog, fail='duplicate format parameter')
 link('format catalog() {} format catalog() {}\n' + catalog, fail='duplicate format')
 
-if arch == 'mips':
-    target, options = 'mips-unknown-elf', ['-march=vr4300', '-mabi=32']
-    assemble('o32', '''
-.section .part,"a",@progbits
-.globl launch
-launch: .long launch+7
-''')
-    link('''
-format address() {
-    fixups list [[from(image)]];
-    records(list) { u32le(target); u8(kind == abs32); u8(width); }
+# Equal keys on opposite sides of a different key form distinct groups.
+# The group cursor survives both an inner sum and a records(group) loop.
+link('''
+image app (.v = 0x100) {
+    code { *(.start) };
+    empty {};
+    [[noload]] space { . += 1; };
+    data { u8(3); };
 }
-image app [[format(address)]] (.v = 0x80000000) { part { *(.part) }; }
-''', inputs=('o32.o',))
-    assert data() == struct.pack('<IBB', 0x80000007, 1, 4)
+sections runs [[from("app")]];
+output groups {
+    records(runs, group(loaded)) {
+        u8(index); u8(sum(runs, loaded)); u8(group.count);
+        records(group) { u8(index); }
+        u16be(address);
+    }
+}
+''', '-o', 'groups=file')
+assert data() == bytes.fromhex('00 03 02 00 01 0100  01 03 01 02 0104  02 03 01 03 0105')
+
+# The same table is valid after all of its contributors have been placed.
+link('''
+symbols names [[from("app"), name("launch")]];
+image app (.v = 0x80) {
+    code { *(.start) };
+    names { records(names) { text(name); u32be(address); } };
+}
+''', '-o', 'app=file')
+assert data() == start + b'launch' + struct.pack('>I', 0x80)
+link('''
+symbols names [[from("app"), name("launch")]];
+image app (.v = 0x80) {
+    names { records(names) { text(name); } };
+    code { *(.start) };
+}
+''', fail="later section 'app.code'")
 
 # Copy previously linked sections into a generated one in declaration order.
 link('''
@@ -332,3 +353,31 @@ image app [[format(elf), entry(launch)]] (.v = 0x8000) {
 ''', '-o', 'app=single.elf', '-o', 'combined.elf')
 assert b'.code\0' in data('single.elf') and b'app.code\0' not in data('single.elf')
 assert b'app.code\0' in data('combined.elf')
+
+# Defaults that measure input selections belong to each application.
+assemble('byte', '.section .start,"ax",@progbits\n.byte 3\n')
+link('''
+format incoming(n = size(*(.start))) {
+    part { *(.start) };
+    u8(n); sections(image);
+}
+image a [[format(incoming)]] (.v = 0) {}
+image b [[format(incoming)]] (.v = 0) {}
+''', '-o', 'a=a', '-o', 'b=b', inputs=('a=start.o', 'b=byte.o'))
+assert data('a') == b'\4' + start and data('b') == b'\1\3'
+
+if arch == 'mips':
+    target, options = 'mips-unknown-elf', ['-march=vr4300', '-mabi=32']
+    assemble('o32', '''
+.section .part,"a",@progbits
+.globl launch
+launch: .long launch+7
+''')
+    link('''
+format address() {
+    fixups list [[from(image)]];
+    records(list) { u32le(target); u8(kind == abs32); u8(width); }
+}
+image app [[format(address)]] (.v = 0x80000000) { part { *(.part) }; }
+''', inputs=('o32.o',))
+    assert data() == struct.pack('<IBB', 0x80000007, 1, 4)

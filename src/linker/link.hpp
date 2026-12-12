@@ -506,7 +506,9 @@ private:
         };
         std::vector<Exact> exact;
     };
-    std::unordered_map<const script::Expression*, MeasuredSize> measured_;
+    // A shared format expression measures a different input set at
+    // each application.
+    std::unordered_map<const script::Expression*, std::map<std::string, MeasuredSize>> measured_;
     std::unordered_set<std::string> assigned_;
     // Memory regions in MEMORY order, then the default region: each one's
     // next address and the address, load address, and size of the last

@@ -208,7 +208,7 @@ bool Link::place_sections() {
             std::vector<InputSection*> found, eligible;
             const bool check_gc = options_.gc_sections && std::ranges::any_of(description.sections, required_exact);
             if (!select(description, image, found, check_gc ? &eligible : nullptr)) return false;
-            auto& measurement = measured_[expression];
+            auto& measurement = measured_[expression][image];
             for (auto* section : found) {
                 if (std::find(measurement.sections.begin(), measurement.sections.end(), section) ==
                     measurement.sections.end())
@@ -726,8 +726,9 @@ std::optional<Link::Value> Link::combine(std::string_view op, const Value& left,
 }
 
 std::optional<Link::Value> Link::format_field(const script::Image& image, const script::Expression& expr) {
-    const auto& parameters = parameters_.at(&image);
-    if (const auto it = parameters.find(expr.name); it != parameters.end()) return it->second;
+    const auto parameters = parameters_.find(&image);
+    if (parameters == parameters_.end()) return {};
+    if (const auto it = parameters->second.find(expr.name); it != parameters->second.end()) return it->second;
     if (!expr.name.starts_with("image.")) return {};
     if (expr.name == "image.machine") return Value{object_.machine};
     if (expr.name == "image.entry") {
@@ -932,13 +933,15 @@ std::optional<Link::Value> Link::evaluate(const script::Expression& expression) 
         // Laid out from an address aligned to the largest of their alignments.
         std::uint64_t size = 0;
         if (const auto found = measured_.find(&expression); found != measured_.end()) {
-            for (const auto& exact : found->second.exact) {
+            const auto& measurement = active_format_ ? found->second.at(active_format_->name)
+                                                     : found->second.begin()->second;
+            for (const auto& exact : measurement.exact) {
                 if (exact.sections.empty() || !std::ranges::all_of(exact.sections, &InputSection::collected)) continue;
                 collected_reference(expression, exact.name->source ? "source name" : "input section",
                                     exact.name->pattern);
                 return std::nullopt;
             }
-            for (const auto* input : found->second.sections) {
+            for (const auto* input : measurement.sections) {
                 if (input->included()) size = align_up(size, input->alignment) + input->size;
             }
         }
@@ -1941,13 +1944,14 @@ bool Link::layout_images(bool final) {
                 }
             } else if (std::holds_alternative<script::ApplyFormat>(*step.command)) {
                 publish();
-                auto& parameters = parameters_[enclosing];
+                active_format_ = enclosing;
+                std::map<std::string, Value> parameters;
                 for (const auto& [name, expr] : enclosing->arguments) {
                     const auto value = evaluate(*expr);
                     if (!value) return false;
                     parameters.emplace(name, *value);
                 }
-                active_format_ = enclosing;
+                parameters_.emplace(enclosing, std::move(parameters));
             } else if (const auto* assignment = std::get_if<script::Assignment>(step.command)) {
                 if (assignment->symbol == ".v" || assignment->symbol == ".p") {
                     const auto value = evaluate_assignment(*assignment);
