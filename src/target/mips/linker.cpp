@@ -1584,6 +1584,8 @@ void MipsLinker::relocate(const linker::RelocationContext& context,
                             type == r_micromips_pc7_s1 || type == r_micromips_pc10_s1 ||
                             type == r_micromips_pc16_s1 || type == r_micromips_pc21_s1 ||
                             type == r_micromips_pc26_s1;
+        if (scaled_pc_field(type) || standard == r_mips_pchi16 || standard == r_mips_pclo16 ||
+            standard == r_mips_pc16 || standard == r_mips_pc32) context.pc_relative(offset);
         // For an actual transfer, use the address without the ISA tag.
         std::uint64_t value = jump || branch
             ? (symbol.merge ? context.merged(*symbol.merge, a) : symbol.value + a)
@@ -1760,6 +1762,8 @@ void MipsLinker::relocate(const linker::RelocationContext& context,
             break;
         }
         if (store_type != type && standard_relocation(second) == r_mips_sub) value = ~value + 1;
+        if ((type == r_mips_32 || type == r_mips_64) && (store_type == r_mips_32 || store_type == r_mips_64))
+            context.absolute(offset, store_size, symbol, value);
         if (!wide && store_type != r_mips_64) value &= 0xffffffffU;
         const auto signed_value = wide || store_type == r_mips_64 ? static_cast<std::int64_t>(value)
                                                                   : sign_extend(value, 32);

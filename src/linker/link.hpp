@@ -61,6 +61,8 @@ struct Placement {
     // the last layout pass.
     bool created{};
     bool emitted{};
+    bool generates{};
+    const script::Image* format{};
     // An assignment to a symbol, which keeps an empty section's address,
     // and what keeps an empty section (GNU ld's SEC_KEEP and early sizing):
     // a KEEP input section, an assignment to `.`, or contents before
@@ -375,6 +377,7 @@ private:
     [[nodiscard]] bool contributes(const InputFile& file) const;
     void partition_image_groups();
     void copy_contents(const Placement& placement);
+    void relocate_contents(const Placement& placement, bool preview);
     bool write_contents();
     struct ExecutableSymbol {
         std::string name;
@@ -404,6 +407,15 @@ private:
     bool scoped_{};
     struct OutputState;
     OutputState* output_state_{};
+    std::shared_ptr<OutputState> sizing_;
+    bool size_statement(Placement::Item& item, const script::Emit& emit);
+    bool generate_section(Placement& placement);
+    bool sort_entries(Placement& placement);
+    const script::Image* active_format_{};
+    std::map<const script::Image*, std::map<std::string, Value>> parameters_;
+    std::optional<Value> format_field(const script::Image& image, const script::Expression& expr);
+    std::span<const std::uint8_t> sort_entry_;
+    std::uint64_t sort_address_{};
     std::optional<Value> evaluate_output(const script::Expression& expression);
     bool write_raw_image(const std::filesystem::path& path, std::optional<std::string_view> image);
     bool layout_images(bool final);
@@ -479,11 +491,9 @@ private:
     OutputSection* image_run_section_{};
     std::unordered_map<std::string, Value> image_values_;
     struct ImageWord {
-        Placement* placement;
-        Placement::Item* item;
         std::unordered_map<std::string_view, Value> earlier;
     };
-    std::vector<ImageWord> image_words_;
+    std::map<const Placement::Item*, ImageWord> image_words_;
     const ImageWord* image_word_{};
     std::unordered_set<std::string> image_groups_;
     struct MeasuredSize {

@@ -1185,6 +1185,7 @@ SymbolValue Link::symbol_value(const InputFile& file, std::uint32_t index) const
                 return result;
             }
             result.output = target.section->output;
+            result.unplaced = !target.section->output;
             result.value = section_address(*target.section, target.value);
         } else {
             // A script symbol of an output section moves with it.
@@ -1211,6 +1212,7 @@ SymbolValue Link::symbol_value(const InputFile& file, std::uint32_t index) const
         result.removed = true;
         return result;
     }
+    result.unplaced = !section->output || (section->merged && !section->merged->output);
     if (section->merged && result.section) {
         result.merge = section;
         return result;
@@ -1413,6 +1415,8 @@ bool Link::run(std::span<const std::string> scope_definitions) {
                         script_.commands.end());
         }
     }
+    if (script_.images && !script::resolve_formats(script_, options_.shipped_formats, sources_, diagnostics_))
+        return false;
     const bool has_layout = std::ranges::any_of(script_.commands, [](const auto& command) {
         return std::holds_alternative<script::Image>(command);
     });
@@ -1672,6 +1676,19 @@ bool Link::run(std::span<const std::string> scope_definitions) {
         (options_.fatal_warnings && diagnostics_.warnings())) return false;
     if (options_.print_icache_map && !options_.profile_link && !write_icache_map()) return false;
     if (scoped_) return !finish_section_order || finish_section_order();
+    if (script_.images && options_.executable_output && !options_.binary_output) {
+        const script::Image* only = nullptr;
+        for (const auto& command : script_.commands) {
+            const auto* image = std::get_if<script::Image>(&command);
+            if (!image || image->end) continue;
+            if (only) { only = nullptr; break; }
+            only = image;
+        }
+        if (only && only->definition) {
+            options_.image_outputs.emplace_back(only->name, options_.output);
+            options_.executable_output = false;
+        }
+    }
     if ((!scopes.empty() || !options_.image_outputs.empty()) && !run_output_script(true)) return false;
     if (options_.executable_output) {
         if (options_.binary_output) {

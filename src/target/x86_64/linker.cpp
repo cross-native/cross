@@ -442,6 +442,7 @@ void X86Linker::relocate(const RelocationContext& view, std::span<std::uint8_t> 
             break;
         case r_x86_64_64:
             size = 8;
+            view.absolute(at, size, symbol, value);
             if (pie && moves(symbol)) view.relative(at, value, "R_X86_64_64");
             break;
         case r_x86_64_32:
@@ -455,12 +456,14 @@ void X86Linker::relocate(const RelocationContext& view, std::span<std::uint8_t> 
             signed_field = rel.type == r_x86_64_32s;
             if (rel.type == r_x86_64_16) size = 2;
             if (rel.type == r_x86_64_8) size = 1;
+            if (size == 4) view.absolute(at, size, symbol, value);
             break;
         case r_x86_64_pc64:
         case r_x86_64_pc32:
         case r_x86_64_plt32:
         case r_x86_64_pc16:
         case r_x86_64_pc8:
+            view.pc_relative(at);
             if (pie && !moves(symbol) && !symbol.removed && !(symbol.undefined && rel.type == r_x86_64_plt32)) {
                 view.error(at, "PC-relative reference to a fixed address in a position-independent executable");
                 continue;
@@ -505,6 +508,7 @@ void X86Linker::relocate(const RelocationContext& view, std::span<std::uint8_t> 
         }
         case r_x86_64_gotpc32:
         case r_x86_64_gotpc64:
+            view.pc_relative(at);
             value = got + addend - place;
             signed_field = true;
             size = rel.type == r_x86_64_gotpc64 ? 8 : 4;
@@ -524,6 +528,7 @@ void X86Linker::relocate(const RelocationContext& view, std::span<std::uint8_t> 
         case r_x86_64_gotpcrel:
         case r_x86_64_gotpcrelx:
         case r_x86_64_rex_gotpcrelx: {
+            if (rel.type != r_x86_64_got32 && rel.type != r_x86_64_got64) view.pc_relative(at);
             const auto form = direct_form(view, rel, symbol);
             signed_field = true;
             if (form != Direct::None) {
@@ -545,6 +550,7 @@ void X86Linker::relocate(const RelocationContext& view, std::span<std::uint8_t> 
                     bytes[at - 2] = op == 0x85 ? 0xf7 : 0x81;
                     bytes[at - 1] = 0xc0 | ((bytes[at - 1] >> 3) & 7) | (op == 0x85 ? 0 : op & 0x38);
                     value = symbol.value;
+                    view.absolute(at, size, symbol, value);
                 }
             } else {
                 const auto slot = slots_.find(symbol_key(section, rel.symbol.value));

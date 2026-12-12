@@ -538,6 +538,10 @@ int link_main(int argc, char** argv) {
         return linker::dump_sample_probes(argv[2], std::cout, diagnostics) ? 0 : 1;
     }
     linker::Options options;
+    using namespace std::string_view_literals;
+    for (const auto part : {
+#include "shipped_formats.inc"
+    }) options.shipped_formats += part;
     bool help = false;
     bool version = false;
     CommandLine command(argc, argv, diagnostics);

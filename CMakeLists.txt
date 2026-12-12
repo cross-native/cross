@@ -390,7 +390,16 @@ target_link_libraries(cross_as PRIVATE cross_targets)
 set_target_properties(cross_as PROPERTIES OUTPUT_NAME as)
 cross_tool(cross_as)
 
+function(cross_linker_formats target path)
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${path}")
+    cross_model_text(formats "${path}")
+    set(dir "${CMAKE_CURRENT_BINARY_DIR}/generated/${target}")
+    file(GENERATE OUTPUT "${dir}/shipped_formats.inc" CONTENT "${formats}")
+    target_include_directories(${target} PRIVATE "${dir}")
+endfunction()
+
 add_executable(cross_ld src/driver/ld_main.cpp)
+cross_linker_formats(cross_ld "${CMAKE_CURRENT_SOURCE_DIR}/model/formats.ld")
 target_link_libraries(cross_ld PRIVATE cross_frontend)
 set_target_properties(cross_ld PROPERTIES OUTPUT_NAME ld)
 cross_tool(cross_ld)
@@ -3404,12 +3413,21 @@ if(BUILD_TESTING)
         endforeach()
     endif()
     if(Python3_Interpreter_FOUND)
+        add_executable(cross_ld_formats_test src/driver/ld_main.cpp)
+        target_link_libraries(cross_ld_formats_test PRIVATE cross_frontend)
+        cross_linker_formats(cross_ld_formats_test "${CMAKE_CURRENT_SOURCE_DIR}/test/linker/formats.ld")
         add_test(NAME cross_mips_assembler_local_alias
             COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/test/target/mips/assembler/local_alias.py"
                     $<TARGET_FILE:cross_as> "${CMAKE_CURRENT_BINARY_DIR}/mips-assembler/local-alias")
         set_tests_properties(cross_mips_assembler_local_alias PROPERTIES SKIP_RETURN_CODE 77
             LABELS "feature.assembler;feature.relocation;arch.mips;endian.big;check.compile")
         foreach(arch mips aarch64 x86_64)
+            add_test(NAME cross_${arch}_linker_formats
+                COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/test/linker/formats.py"
+                        ${arch} $<TARGET_FILE:cross_as> $<TARGET_FILE:cross_ld> $<TARGET_FILE:cross_ld_formats_test>
+                        "${CMAKE_CURRENT_BINARY_DIR}/${arch}-linker/formats")
+            set_tests_properties(cross_${arch}_linker_formats PROPERTIES
+                LABELS "feature.linker;feature.images;feature.relocation;arch.${arch};check.compile;diagnostics")
             add_test(NAME cross_${arch}_linker_image_output
                 COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/test/linker/image_output.py"
                         ${arch} $<TARGET_FILE:cross_as> $<TARGET_FILE:cross_ld>

@@ -42,7 +42,8 @@ struct InputPattern {
 };
 
 struct Expression;
-using ExpressionPtr = std::unique_ptr<Expression>;
+// A format's expressions are shared by all its applications.
+using ExpressionPtr = std::shared_ptr<Expression>;
 
 struct Expression {
     enum class Kind : std::uint8_t { Number, Symbol, Dot, Unary, Binary, Conditional, Function, String, Index };
@@ -92,11 +93,30 @@ struct Fill {
     SourceLocation location;
 };
 
-using SectionItem = std::variant<Assignment, InputPattern, Data, Assert, Fill>;
+struct Emit {
+    enum class Kind : std::uint8_t {
+        Integer, Text, Decimal, Hex, Fill, Pad, Sections,
+        Records, Mark, Suffix, Assert, Contents
+    };
+    Kind kind{};
+    std::string name;
+    std::vector<ExpressionPtr> args;
+    std::vector<std::string> patterns;
+    std::vector<Emit> body;
+    unsigned width{};
+    bool big_endian{};
+    bool grouped{};
+    SourceLocation location;
+};
+
+using SectionItem = std::variant<Assignment, InputPattern, Data, Assert, Fill, Emit>;
 
 struct OutputSection {
     std::string name;
     std::string image;
+    std::optional<std::string> format_name;
+    ExpressionPtr entry_size;
+    ExpressionPtr sort_key;
     ExpressionPtr address;
     ExpressionPtr load_address;
     ExpressionPtr alignment;
@@ -132,12 +152,18 @@ struct Insert {
     SourceLocation location;
 };
 
+struct FormatDefinition;
+using Arguments = std::vector<std::pair<std::string, ExpressionPtr>>;
+
 struct Image {
-    enum class Format : std::uint8_t { Binary, Elf, Text };
+    enum class Format : std::uint8_t { Binary, Elf, Text, Defined };
     std::string name;
     ExpressionPtr address;
     ExpressionPtr load_address;
     Format format{Format::Binary};
+    std::string format_name;
+    Arguments arguments;
+    const FormatDefinition* definition{};
     ExpressionPtr entry;
     ExpressionPtr flags;
     bool end{};
@@ -156,6 +182,9 @@ struct LinkScope {
 };
 
 struct SymbolTable {
+    enum class Kind : std::uint8_t { Symbols, Sections, Fixups };
+    Kind kind{};
+    bool from_image{};
     enum class Order : std::uint8_t { Input, Name, Address };
     std::string name;
     std::vector<std::string> from;
@@ -175,21 +204,6 @@ struct SymbolTable {
     SourceLocation location;
 };
 
-struct Emit {
-    enum class Kind : std::uint8_t {
-        Integer, Text, Decimal, Hex, Fill, Pad, Sections,
-        Records, Mark, Suffix, Assert
-    };
-    Kind kind{};
-    std::string name;
-    std::vector<ExpressionPtr> args;
-    std::vector<std::string> patterns;
-    std::vector<Emit> body;
-    unsigned width{};
-    bool big_endian{};
-    SourceLocation location;
-};
-
 struct Output {
     std::string name;
     Image::Format format{Image::Format::Binary};
@@ -197,7 +211,21 @@ struct Output {
     SourceLocation location;
 };
 
-using Command = std::variant<Assignment, OutputSection, Assert, Insert, Image, LinkScope, SymbolTable, Output>;
+struct FormatDefinition {
+    std::string name;
+    bool replaces{};
+    Arguments parameters;
+    std::vector<SymbolTable> tables;
+    std::vector<OutputSection> sections;
+    std::vector<Emit> body;
+    SourceLocation location;
+};
+
+// Between the layout's last statement and any appended sections.
+struct ApplyFormat {};
+
+using Command = std::variant<Assignment, OutputSection, Assert, Insert, Image, ApplyFormat,
+                             LinkScope, SymbolTable, Output>;
 
 struct Phdr {
     std::string name;
@@ -250,6 +278,7 @@ struct CrossReferences {
 
 struct Script {
     bool images{};
+    std::vector<FormatDefinition> formats;
     std::optional<std::string> entry;
     std::optional<std::string> output;
     bool has_startup{};
@@ -277,6 +306,10 @@ struct Script {
 [[nodiscard]] bool parse(const SourceFile& file, Script& script,
                          const std::vector<std::filesystem::path>& search,
                          SourceManager& manager, Diagnostics& diagnostics);
+
+// Bind format uses and insert each application's sections into the layout.
+[[nodiscard]] bool resolve_formats(Script& script, std::string_view shipped,
+                                    SourceManager& manager, Diagnostics& diagnostics);
 
 // Parses `NAME=EXPRESSION` (from --defsym) as an assignment.
 [[nodiscard]] bool parse_definition(const SourceFile& file, Script& script,

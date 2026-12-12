@@ -20,7 +20,9 @@ constexpr std::uint16_t et_dyn = 3;
 
 class SectionContext final : public RelocationContext {
 public:
-    SectionContext(Link& link, const InputSection& section) : link_(link), section_(section) {}
+    SectionContext(Link& link, const InputSection& section, bool record = false,
+                   bool sorted = false, bool preview = false)
+        : link_(link), section_(section), record_(record), sorted_(sorted), preview_(preview) {}
 
     [[nodiscard]] SymbolValue symbol(std::uint32_t index) const override {
         return link_.symbol_value(*section_.file, index);
@@ -37,7 +39,18 @@ public:
     [[nodiscard]] std::uint64_t tls_end() const override { return link_.tls_end(); }
     [[nodiscard]] bool position_independent() const override { return link_.position_independent(); }
     void relative(std::uint64_t offset, std::uint64_t value, std::string_view what) const override {
-        link_.add_relative(section_, offset, value, what);
+        if (!preview_) link_.add_relative(section_, offset, value, what);
+    }
+    void absolute(std::uint64_t offset, unsigned width, const SymbolValue& symbol,
+                  std::uint64_t value) const override {
+        if (!record_ || symbol.absolute || symbol.undefined || symbol.removed) return;
+        auto& fixup = section_.output->fixups.emplace_back();
+        fixup.offset = section_.offset + offset;
+        fixup.width = width;
+        if (!symbol.unplaced) fixup.target = width == 4 ? value & UINT32_MAX : value;
+    }
+    void pc_relative(std::uint64_t offset) const override {
+        if (sorted_) error(offset, "PC-relative relocation in sorted section '" + section_.output->name + "'");
     }
     [[nodiscard]] std::uint64_t merged(const InputSection& section,
                                        std::uint64_t offset) const override {
@@ -45,15 +58,20 @@ public:
     }
     [[nodiscard]] const InputSection& section() const override { return section_; }
     void error(std::uint64_t offset, std::string_view message) const override {
+        if (preview_) return;
         link_.diagnostics().command_error(section_.location(offset) + ": " + std::string(message));
     }
     void warning(std::uint64_t offset, std::string_view message) const override {
+        if (preview_) return;
         link_.diagnostics().warning({}, section_.location(offset) + ": " + std::string(message));
     }
 
 private:
     Link& link_;
     const InputSection& section_;
+    bool record_;
+    bool sorted_;
+    bool preview_;
 };
 
 // The name GNU ld gives the FILE symbol of an input without one.
@@ -121,6 +139,17 @@ void Link::copy_contents(const Placement& placement) {
     }
 }
 
+void Link::relocate_contents(const Placement& placement, bool preview) {
+    auto& output = *placement.output;
+    output.fixups.clear();
+    for (const auto* section : output.sections) {
+        if (section->relocations.empty() || section->nobits()) continue;
+        const SectionContext view(*this, *section, script_.images || scoped_,
+                                  placement.statement && placement.statement->sort_key, preview);
+        target_->relocate(view, std::span<std::uint8_t>(output.data).subspan(section->offset, section->size));
+    }
+}
+
 bool Link::write_contents() {
     // COFF SECTION fields need the final one-based output section indices.
     if (input_machine_ == coff_amd64) emitted_sections();
@@ -134,12 +163,16 @@ bool Link::write_contents() {
         if (output.nobits()) continue;
         copy_contents(*placement);
         if (output.name == ".eh_frame") patch_frame_pointers(output);
-        for (const auto* section : output.sections) {
-            if (section->relocations.empty() || section->nobits()) continue;
-            const SectionContext view(*this, *section);
-            target_->relocate(view, std::span<std::uint8_t>(output.data).subspan(section->offset,
-                                                                               section->size));
-        }
+        relocate_contents(*placement, false);
+    }
+    if (diagnostics_.errors()) return false;
+    for (const auto& step : steps_) {
+        auto* placement = step.placement;
+        if (!placement || !placement->statement || !placement->output || placement->output->nobits()) continue;
+        active_format_ = placement->format;
+        if (placement->generates && !generate_section(*placement)) return false;
+        if (placement->statement->sort_key && !sort_entries(*placement)) return false;
+        active_format_ = nullptr;
     }
     // The .eh_frame_hdr table reads the relocated FDEs.
     if (auto* frames = output_named(".eh_frame"); frames && frame_header_) write_frame_header(*frames);

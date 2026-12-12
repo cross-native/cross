@@ -183,9 +183,17 @@ struct Symbol {
     }
 };
 
+struct Fixup {
+    std::uint64_t offset{};
+    unsigned width{};
+    std::optional<std::uint64_t> target;
+};
+
 struct OutputSection {
     std::string name;
     std::string image;
+    std::string format_name;
+    std::vector<Fixup> fixups;
     std::uint32_t type{elf::sht_progbits};
     std::uint64_t flags{};
     std::uint64_t alignment{1};
@@ -216,6 +224,7 @@ struct SymbolValue {
     // A defined symbol whose value does not move with the image (SHN_ABS in
     // the output).
     bool absolute{};
+    bool unplaced{};
     // A section symbol of a merged section, whose addend RelocationContext::
     // merged maps.
     const InputSection* merge{};
@@ -245,6 +254,11 @@ public:
     // an offset in the section, which holds `value` at the linked addresses;
     // `what` names the relocation for a diagnostic.
     virtual void relative(std::uint64_t offset, std::uint64_t value, std::string_view what) const = 0;
+    // Report fields whose values depend on the image base or on the
+    // address of the field itself.
+    virtual void absolute(std::uint64_t offset, unsigned width, const SymbolValue& symbol,
+                          std::uint64_t value) const = 0;
+    virtual void pc_relative(std::uint64_t offset) const = 0;
     // The address of an offset within a merged section.
     [[nodiscard]] virtual std::uint64_t merged(const InputSection& section,
                                                std::uint64_t offset) const = 0;
@@ -423,6 +437,7 @@ struct StableSectionOrder {
 };
 
 struct Options {
+    std::string shipped_formats;
     std::vector<Input> inputs;
     std::vector<std::filesystem::path> library_paths;
     std::optional<std::filesystem::path> script;

@@ -6,6 +6,7 @@
 #include <array>
 #include <cctype>
 #include <charconv>
+#include <map>
 #include <utility>
 
 namespace cross::linker::script {
@@ -67,7 +68,8 @@ public:
             if (consume("}")) { if (braces) --braces; continue; }
             if (symbol_start(peek())) {
                 const auto name = symbol_name();
-                if (braces == 0 && (name == "image" || name == "link" || name == "symbols" || name == "output")) {
+                if (braces == 0 && (name == "image" || name == "link" || name == "symbols" || name == "output" ||
+                                    name == "format" || name == "sections" || name == "fixups")) {
                     if (image_name_start(peek())) {
                         image_ = true;
                         break;
@@ -1068,13 +1070,31 @@ private:
                 items.emplace_back(std::move(*check));
                 continue;
             }
+            constexpr std::array statements{"records", "sections", "contents", "text", "decimal", "hex",
+                                            "mark", "fill", "pad", "suffix", "u16le", "u16be",
+                                            "u32le", "u32be", "u64le", "u64be"};
+            if (std::ranges::any_of(statements, [&](auto name) { return input_keyword(name); })) {
+                if (section.kind == OutputSection::Kind::NoLoad) {
+                    error(start, "output statements require a loadable section");
+                    return false;
+                }
+                pos_ = start;
+                output_expression_ = true;
+                Emit emit;
+                if (!emit_statement(emit)) return false;
+                output_expression_ = false;
+                items.emplace_back(std::move(emit));
+                continue;
+            }
             const auto data = std::ranges::find_if(widths, [&](auto name) { return input_keyword(name); });
             if (data != widths.end()) {
                 if (section.kind == OutputSection::Kind::NoLoad) {
                     error(start, "data statements require a loadable section");
                     return false;
                 }
+                output_expression_ = true;
                 auto item = section_data(start, 1U << (data - widths.begin()));
+                output_expression_ = false;
                 if (!item) return false;
                 items.emplace_back(std::move(*item));
                 continue;
@@ -1398,14 +1418,28 @@ private:
         return text_.substr(start, pos_ - start);
     }
 
-    bool output_format(Image::Format& format) {
+    bool output_format(Image::Format& format, Image* image = nullptr) {
         if (!expect("(")) return false;
         const auto name = image_identifier();
         using F = Image::Format;
         if (name == "binary") format = F::Binary;
         else if (name == "elf") format = F::Elf;
         else if (name == "text") format = F::Text;
-        else {
+        else if (image) {
+            format = F::Defined;
+            image->format_name = name;
+            while (consume(",")) {
+                auto arg = image_identifier();
+                if (std::ranges::any_of(image->arguments, [&](const auto& a) { return a.first == arg; })) {
+                    error(pos_, "duplicate format argument '" + arg + "'");
+                    return false;
+                }
+                if (!expect("=")) return false;
+                auto value = expression();
+                if (!value) return false;
+                image->arguments.emplace_back(std::move(arg), std::move(value));
+            }
+        } else {
             error(pos_, "output format '" + name + "' is not supported by the image language yet");
             return false;
         }
@@ -1506,18 +1540,40 @@ private:
         return true;
     }
 
-    bool symbol_table(std::size_t start) {
+    std::optional<SymbolTable::Kind> table_declaration() {
+        if (declaration("symbols")) return SymbolTable::Kind::Symbols;
+        if (declaration("sections")) return SymbolTable::Kind::Sections;
+        if (declaration("fixups")) return SymbolTable::Kind::Fixups;
+        return {};
+    }
+
+    bool symbol_table(std::size_t start, SymbolTable::Kind kind, FormatDefinition* format = nullptr) {
         SymbolTable table;
+        table.kind = kind;
         table.location = location(start);
         table.name = image_identifier();
         while (consume("[[")) {
             do {
-                if (keyword("inputs")) table.inputs = true;
+                if (keyword("from")) {
+                    if (!expect("(")) return false;
+                    do {
+                        if (format && keyword("image")) table.from_image = true;
+                        else table.from.push_back(output_string());
+                    } while (!failed_ && consume(","));
+                    if (!expect(")")) return false;
+                } else if (keyword("section")) {
+                    if (!string_list(table.sections)) return false;
+                } else if (kind != SymbolTable::Kind::Symbols) {
+                    if (!keyword("where")) { error(pos_, "unknown table attribute"); return false; }
+                    if (!expect("(")) return false;
+                    output_expression_ = true;
+                    table.where = expression();
+                    output_expression_ = false;
+                    if (!table.where || !expect(")")) return false;
+                } else if (keyword("inputs")) table.inputs = true;
                 else if (keyword("undefined")) table.undefined = true;
                 else if (keyword("defined")) table.undefined = false;
                 else if (keyword("code")) table.code = true;
-                else if (keyword("from")) { if (!string_list(table.from)) return false; }
-                else if (keyword("section")) { if (!string_list(table.sections)) return false; }
                 else if (keyword("name")) { if (!string_list(table.include)) return false; }
                 else if (keyword("exclude")) { if (!string_list(table.exclude)) return false; }
                 else {
@@ -1557,65 +1613,75 @@ private:
             if (!expect("]]")) return false;
         }
         if (!expect(";")) return false;
-        script_.commands.push_back(std::move(table));
+        if (format) format->tables.push_back(std::move(table));
+        else script_.commands.push_back(std::move(table));
         return true;
     }
 
-    bool emit_statements(std::vector<Emit>& body, bool in_records = false) {
+    enum class Nest { Top, Row, Group };
+
+    bool emit_statement(Emit& emit, Nest nest = Nest::Top) {
         using Kind = Emit::Kind;
+        const auto start = pos_;
+        const auto op = image_identifier();
+        if (failed_) return false;
+        emit.location = location(start);
+        if (op == "records") {
+            emit.kind = Kind::Records;
+            if (!expect("(")) return false;
+            emit.name = image_identifier();
+            if (nest != Nest::Top && (nest != Nest::Group || emit.name != "group" || peek() != ')')) {
+                error(start, "only records(group) can be nested in grouped records");
+                return false;
+            }
+            if (consume(",")) {
+                emit.grouped = input_keyword("group");
+                if (emit.grouped && !expect("(")) return false;
+                auto key = expression();
+                if (!key || (emit.grouped && !expect(")"))) return false;
+                emit.args.push_back(std::move(key));
+            }
+            return expect(")") && expect("{") &&
+                   emit_statements(emit.body, emit.grouped ? Nest::Group : Nest::Row);
+        }
+        if (op == "sections" || op == "mark") {
+            emit.kind = op == "sections" ? Kind::Sections : Kind::Mark;
+            if (!expect("(")) return false;
+            emit.name = image_identifier();
+            if (emit.kind == Kind::Sections) {
+                while (consume(",")) emit.patterns.push_back(output_string());
+            }
+            if (failed_ || !expect(")")) return false;
+        } else {
+            unsigned min = 1, max = 1;
+            if (op == "contents") { emit.kind = Kind::Contents; min = max = 0; }
+            else if (op == "text") { emit.kind = Kind::Text; max = 2; }
+            else if (op == "decimal") emit.kind = Kind::Decimal;
+            else if (op == "hex") { emit.kind = Kind::Hex; max = 2; }
+            else if (op == "fill") { emit.kind = Kind::Fill; max = 2; }
+            else if (op == "pad") { emit.kind = Kind::Pad; max = 2; }
+            else if (op == "suffix") { emit.kind = Kind::Suffix; min = max = 2; }
+            else if (op == "assert") { emit.kind = Kind::Assert; min = max = 2; }
+            else {
+                constexpr std::array names{"u8", "u16le", "u16be", "u32le", "u32be", "u64le", "u64be"};
+                const auto it = std::ranges::find(names, op);
+                if (it == names.end()) { error(start, "unknown output statement '" + op + "'"); return false; }
+                emit.kind = Kind::Integer;
+                emit.width = 1U << ((it - names.begin() + 1) / 2);
+                emit.big_endian = op.ends_with("be");
+            }
+            if (!output_arguments(emit.args, min, max)) return false;
+        }
+        if (!expect(";")) return false;
+        return true;
+    }
+
+    bool emit_statements(std::vector<Emit>& body, Nest nest = Nest::Top) {
         while (!failed_ && !at_end()) {
             if (consume("}")) return true;
-            const auto start = pos_;
-            const auto op = image_identifier();
-            if (failed_) return false;
-            Emit emit;
-            emit.location = location(start);
-            if (op == "records") {
-                if (in_records) { error(start, "records cannot be nested"); return false; }
-                emit.kind = Kind::Records;
-                if (!expect("(")) return false;
-                emit.name = image_identifier();
-                if (consume(",")) {
-                    auto stride = expression();
-                    if (!stride) return false;
-                    emit.args.push_back(std::move(stride));
-                }
-                if (!expect(")") || !expect("{") || !emit_statements(emit.body, true)) return false;
-                body.push_back(std::move(emit));
-                continue;
-            }
-            if (op == "sections" || op == "mark") {
-                emit.kind = op == "sections" ? Kind::Sections : Kind::Mark;
-                if (!expect("(")) return false;
-                emit.name = image_identifier();
-                if (emit.kind == Kind::Sections) {
-                    while (consume(",")) emit.patterns.push_back(output_string());
-                }
-                if (failed_ || !expect(")")) return false;
-            } else {
-                unsigned min = 1, max = 1;
-                if (op == "text") { emit.kind = Kind::Text; max = 2; }
-                else if (op == "decimal") emit.kind = Kind::Decimal;
-                else if (op == "hex") { emit.kind = Kind::Hex; max = 2; }
-                else if (op == "fill") { emit.kind = Kind::Fill; max = 2; }
-                else if (op == "pad") { emit.kind = Kind::Pad; max = 2; }
-                else if (op == "suffix") { emit.kind = Kind::Suffix; min = max = 2; }
-                else if (op == "assert") { emit.kind = Kind::Assert; min = max = 2; }
-                else {
-                    constexpr std::array names{"u8", "u16le", "u16be", "u32le", "u32be", "u64le", "u64be"};
-                    const auto it = std::ranges::find(names, op);
-                    if (it == names.end()) { error(start, "unknown output statement '" + op + "'"); return false; }
-                    emit.kind = Kind::Integer;
-                    emit.width = 1U << ((it - names.begin() + 1) / 2);
-                    emit.big_endian = op.ends_with("be");
-                }
-                if (!output_arguments(emit.args, min, max)) return false;
-            }
-            if (!expect(";")) return false;
-            body.push_back(std::move(emit));
+            if (!emit_statement(body.emplace_back(), nest)) return false;
         }
-        if (failed_) return false;
-        error(pos_, "expected '}'");
+        if (!failed_) error(pos_, "expected '}'");
         return false;
     }
 
@@ -1648,6 +1714,106 @@ private:
         return false;
     }
 
+    bool image_section_attributes(OutputSection& section, bool& keep, std::size_t start) {
+        while (consume("[[")) {
+            do {
+                if (keyword("name")) {
+                    if (section.format_name) { error(start, "duplicate name attribute"); return false; }
+                    if (!expect("(")) return false;
+                    section.format_name = output_string(true);
+                    if (!expect(")")) return false;
+                } else if (keyword("sort_entries")) {
+                    if (section.sort_key) { error(start, "duplicate sort_entries attribute"); return false; }
+                    if (!expect("(")) return false;
+                    section.entry_size = expression();
+                    if (!section.entry_size || !expect(",")) return false;
+                    section.sort_key = expression();
+                    if (!section.sort_key || !expect(")")) return false;
+                } else if (keyword("noload")) {
+                    section.kind = OutputSection::Kind::NoLoad;
+                } else if (keyword("keep")) {
+                    keep = true;
+                } else if (keyword("end_at")) {
+                    if (section.end_at) { error(start, "duplicate end_at attribute"); return false; }
+                    if (!expect("(")) return false;
+                    section.end_at = expression();
+                    if (!section.end_at || !expect(")")) return false;
+                } else if (keyword("align")) {
+                    if (!expect("(")) return false;
+                    section.alignment = expression();
+                    if (!section.alignment || !expect(")")) return false;
+                } else {
+                    error(pos_, "unknown output section attribute");
+                    return false;
+                }
+            } while (consume(","));
+            if (!expect("]]")) return false;
+        }
+        if (section.sort_key && section.kind == OutputSection::Kind::NoLoad) {
+            error(start, "sort_entries requires a loadable section");
+            return false;
+        }
+        return true;
+    }
+
+    bool format_definition(std::size_t start) {
+        auto& format = script_.formats.emplace_back();
+        format.location = location(start);
+        format.name = image_identifier();
+        const auto replaces = [&] {
+            if (!consume("[[")) return true;
+            if (format.replaces || !keyword("replaces")) {
+                error(pos_, "expected a single replaces attribute");
+                return false;
+            }
+            format.replaces = true;
+            return expect("]]");
+        };
+        if (!replaces() || !expect("(")) return false;
+        if (!consume(")")) {
+            do {
+                auto name = image_identifier();
+                if (std::ranges::any_of(format.parameters, [&](const auto& p) { return p.first == name; })) {
+                    error(pos_, "duplicate format parameter '" + name + "'");
+                    return false;
+                }
+                ExpressionPtr value;
+                if (consume("=")) {
+                    value = expression();
+                    if (!value) return false;
+                }
+                format.parameters.emplace_back(std::move(name), std::move(value));
+            } while (consume(","));
+            if (!expect(")")) return false;
+        }
+        if (!replaces() || !expect("{")) return false;
+        while (!failed_ && !consume("}")) {
+            const auto at = pos_;
+            if (const auto kind = table_declaration()) {
+                if (!symbol_table(at, *kind, &format)) return false;
+                continue;
+            }
+            auto& sections = format.sections;
+            OutputSection section;
+            bool keep = false;
+            section.location = location(at);
+            if (!image_section_attributes(section, keep, at)) return false;
+            auto name = image_identifier();
+            if (peek() == '{') {
+                ++pos_;
+                section.name = std::move(name);
+                if (!image_section_items(section, keep) || !expect(";")) return false;
+                sections.push_back(std::move(section));
+            } else {
+                pos_ = at;
+                output_expression_ = true;
+                if (!emit_statement(format.body.emplace_back())) return false;
+                output_expression_ = false;
+            }
+        }
+        return !failed_;
+    }
+
     bool image_commands(const std::string& image = {}, bool included = false) {
         while (!failed_ && !at_end()) {
             skip();
@@ -1669,9 +1835,15 @@ private:
                 if (!link_scope(start)) return false;
                 continue;
             }
-            if (image.empty() && declaration("symbols")) {
-                if (!symbol_table(start)) return false;
+            if (image.empty() && declaration("format")) {
+                if (!format_definition(start)) return false;
                 continue;
+            }
+            if (image.empty()) {
+                if (const auto kind = table_declaration()) {
+                    if (!symbol_table(start, *kind)) return false;
+                    continue;
+                }
             }
             if (image.empty() && declaration("output")) {
                 if (!output_block(start)) return false;
@@ -1688,10 +1860,13 @@ private:
                         return false;
                     }
                 }
+                bool formatted = false;
                 while (consume("[[")) {
                     do {
                         if (keyword("format")) {
-                            if (!output_format(begin.format)) return false;
+                            if (formatted) { error(start, "duplicate format attribute"); return false; }
+                            formatted = true;
+                            if (!output_format(begin.format, &begin)) return false;
                         } else {
                             ExpressionPtr* field = nullptr;
                             if (keyword("entry")) field = &begin.entry;
@@ -1706,7 +1881,8 @@ private:
                 }
                 using Format = Image::Format;
                 if (begin.format == Format::Text ||
-                    ((begin.entry || begin.flags) && begin.format != Format::Elf)) {
+                    (begin.entry && begin.format == Format::Binary) ||
+                    (begin.flags && begin.format != Format::Elf)) {
                     error(start, "image attributes do not apply to this format");
                     return false;
                 }
@@ -1743,30 +1919,8 @@ private:
             section.image = image;
             section.location = location(start);
             bool keep = false;
-            bool attributes = false;
-            while (!defines_symbol && consume("[[")) {
-                attributes = true;
-                do {
-                    if (keyword("noload")) {
-                        section.kind = OutputSection::Kind::NoLoad;
-                    } else if (keyword("keep")) {
-                        keep = true;
-                    } else if (keyword("end_at")) {
-                        if (section.end_at) { error(start, "duplicate end_at attribute"); return false; }
-                        if (!expect("(")) return false;
-                        section.end_at = expression();
-                        if (!section.end_at || !expect(")")) return false;
-                    } else if (keyword("align")) {
-                        if (!expect("(")) return false;
-                        section.alignment = expression();
-                        if (!section.alignment || !expect(")")) return false;
-                    } else {
-                        error(pos_, "unknown output section attribute");
-                        return false;
-                    }
-                } while (consume(","));
-                if (!expect("]]")) return false;
-            }
+            const bool attributes = !defines_symbol && peek() == '[';
+            if (attributes && !image_section_attributes(section, keep, start)) return false;
             std::string name;
             if (consume(".v")) name = ".v";
             else if (consume(".p")) name = ".p";
@@ -1952,9 +2106,13 @@ private:
         auto result = make(Expression::Kind::Function, start);
         result->name = std::move(name);
         const auto& fn = result->name;
+        if (image_ && (fn == "read16" || fn == "read32" || fn == "read64")) {
+            if (!output_arguments(result->operands, 1, 1)) return nullptr;
+            return result;
+        }
         if (output_expression_) {
             unsigned count = 0;
-            if (fn == "align" || fn == "prefix") count = 2;
+            if (fn == "align" || fn == "prefix" || fn == "sum") count = 2;
             else if (fn == "matches") count = 1;
             else if (fn == "checksum") count = 3;
             if (count != 0) {
@@ -2136,6 +2294,88 @@ bool parse(const SourceFile& file, Script& script,
            Diagnostics& diagnostics) {
     Parser parser(file, script, search, manager, diagnostics, 0);
     return parser.run(false);
+}
+
+bool resolve_formats(Script& script, std::string_view shipped, SourceManager& manager, Diagnostics& diagnostics) {
+    const auto local = script.formats.size();
+    if (!local && !std::ranges::any_of(script.commands, [](const Command& command) {
+            const auto* image = std::get_if<Image>(&command);
+            return image && image->format == Image::Format::Defined;
+        })) return true;
+    if (!shipped.empty()) {
+        Script library;
+        const auto* source = manager.add("<shipped formats>", std::string(shipped));
+        if (!parse(*source, library, {}, manager, diagnostics)) return false;
+        for (auto& format : library.formats) script.formats.push_back(std::move(format));
+    }
+    std::map<std::string, const FormatDefinition*> formats;
+    for (std::size_t i = local; i < script.formats.size(); ++i) {
+        const auto& format = script.formats[i];
+        if (!formats.emplace(format.name, &format).second)
+            diagnostics.error(format.location, "duplicate shipped format '" + format.name + "'");
+    }
+    for (std::size_t i = 0; i < local; ++i) {
+        const auto& format = script.formats[i];
+        const auto& name = format.name;
+        if (name == "binary" || name == "elf" || name == "text") {
+            diagnostics.error(format.location, "cannot redeclare built-in format '" + name + "'");
+            return false;
+        }
+        auto& previous = formats[name];
+        if (previous && previous < script.formats.data() + local) {
+            diagnostics.error(format.location, "duplicate format '" + name + "'");
+            return false;
+        }
+        if (format.replaces != (previous != nullptr)) {
+            diagnostics.error(format.location, previous ? "replacing shipped format '" + name + "' requires [[replaces]]"
+                                                       : "no shipped format '" + name + "' to replace");
+            return false;
+        }
+        previous = &format;
+    }
+    std::vector<Command> expanded;
+    const FormatDefinition* applied = nullptr;
+    for (auto& command : script.commands) {
+        if (auto* image = std::get_if<Image>(&command)) {
+            if (image->end && applied) {
+                expanded.emplace_back(ApplyFormat{});
+                for (const auto& section : applied->sections) {
+                    auto& copy = std::get<OutputSection>(expanded.emplace_back(section));
+                    copy.image = image->name;
+                    copy.name = image->name + "." + section.name;
+                }
+                applied = nullptr;
+            } else if (image->format == Image::Format::Defined) {
+                applied = formats[image->format_name];
+                if (!applied) {
+                    diagnostics.error(image->location, "output format '" + image->format_name +
+                                                       "' is not supported by the image language yet");
+                    return false;
+                }
+                image->definition = applied;
+                const auto named = [](const Arguments& list, std::string_view name) {
+                    return std::ranges::any_of(list, [&](const auto& arg) { return arg.first == name; });
+                };
+                for (const auto& [name, value] : image->arguments) {
+                    if (!named(applied->parameters, name)) {
+                        diagnostics.error(value->location, "unknown format parameter '" + name + "'");
+                        return false;
+                    }
+                }
+                for (const auto& [name, value] : applied->parameters) {
+                    if (named(image->arguments, name)) continue;
+                    if (!value) {
+                        diagnostics.error(image->location, "missing format parameter '" + name + "'");
+                        return false;
+                    }
+                    image->arguments.emplace_back(name, value);
+                }
+            }
+        }
+        expanded.push_back(std::move(command));
+    }
+    script.commands = std::move(expanded);
+    return diagnostics.errors() == 0;
 }
 
 bool parse_definition(const SourceFile& file, Script& script, SourceManager& manager,

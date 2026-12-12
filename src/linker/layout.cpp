@@ -201,6 +201,7 @@ bool Link::place_sections() {
     // Each `size` measures what a section of its descriptions would take
     // where it stands.
     std::string image;
+    const script::Image* application = nullptr;
     const auto measure = [&](const auto& self, const script::Expression* expression) -> bool {
         if (!expression) return true;
         for (const auto& description : expression->descriptions) {
@@ -228,8 +229,12 @@ bool Link::place_sections() {
     for (const auto& command : script_.commands) {
         if (const auto* bound = std::get_if<script::Image>(&command)) {
             image = bound->end ? "" : bound->name;
+            application = bound->end ? nullptr : bound;
             if (!measure(measure, bound->address.get()) || !measure(measure, bound->load_address.get()))
                 return false;
+        } else if (std::holds_alternative<script::ApplyFormat>(command)) {
+            for (const auto& [name, value] : application->arguments)
+                if (!measure(measure, value.get())) return false;
         } else if (const auto* assignment = std::get_if<script::Assignment>(&command)) {
             if (!measure(measure, assignment->value.get())) return false;
         } else if (const auto* check = std::get_if<script::Assert>(&command)) {
@@ -268,6 +273,8 @@ bool Link::place_sections() {
             auto output = std::make_unique<OutputSection>();
             output->name = statement->name;
             output->image = statement->image;
+            output->format_name = statement->format_name.value_or(
+                statement->image.empty() ? statement->name : statement->name.substr(statement->image.size() + 1));
             placement->output = output.get();
             outputs_.push_back(std::move(output));
         }
@@ -317,7 +324,16 @@ bool Link::place_sections() {
             if (script_.images) {
                 if (const auto* assignment = std::get_if<script::Assignment>(&item)) {
                     if (!measure(measure, assignment->value.get())) return false;
+                } else if (const auto* emit = std::get_if<script::Emit>(&item)) {
+                    placement->generates = true;
+                    const auto measure_body = [&](const auto& self, const script::Emit& field) -> bool {
+                        for (const auto& arg : field.args) if (!measure(measure, arg.get())) return false;
+                        for (const auto& child : field.body) if (!self(self, child)) return false;
+                        return true;
+                    };
+                    if (!measure_body(measure_body, *emit)) return false;
                 } else if (const auto* data = std::get_if<script::Data>(&item)) {
+                    placement->generates = true;
                     if (!measure(measure, data->value.get())) return false;
                 } else if (const auto* check = std::get_if<script::Assert>(&item)) {
                     if (!measure(measure, check->condition.get())) return false;
@@ -710,8 +726,30 @@ std::optional<Link::Value> Link::combine(std::string_view op, const Value& left,
     return std::nullopt;
 }
 
+std::optional<Link::Value> Link::format_field(const script::Image& image, const script::Expression& expr) {
+    const auto& parameters = parameters_.at(&image);
+    if (const auto it = parameters.find(expr.name); it != parameters.end()) return it->second;
+    if (!expr.name.starts_with("image.")) return {};
+    if (expr.name == "image.machine") return Value{object_.machine};
+    if (expr.name == "image.entry") {
+        if (!image.entry) return Value{entry_address()};
+        auto* saved = active_format_;
+        active_format_ = nullptr;
+        const auto value = evaluate(*image.entry);
+        active_format_ = saved;
+        if (!value) return {};
+        return Value{mask(value->value)};
+    }
+    if (const auto field = image_values_.find(image.name + expr.name.substr(5)); field != image_values_.end())
+        return field->second;
+    return {};
+}
+
 std::optional<Link::Value> Link::image_symbol(const script::Expression& expression) {
     using V = Value::Kind;
+    if (active_format_) {
+        if (auto value = format_field(*active_format_, expression)) return value;
+    }
     if (image_word_) {
         const auto earlier = image_word_->earlier.find(expression.name);
         if (earlier != image_word_->earlier.end()) return earlier->second;
@@ -738,10 +776,11 @@ std::optional<Link::Value> Link::image_symbol(const script::Expression& expressi
 std::optional<Link::Value> Link::evaluate(const script::Expression& expression) {
     using Kind = script::Expression::Kind;
     using V = Value::Kind;
-    if (output_state_ && (expression.kind == Kind::Symbol || expression.kind == Kind::String ||
+    if (!sort_entry_.empty() && expression.kind == Kind::Dot) return Value{sort_address_};
+    if (output_state_ && (expression.kind == Kind::Symbol || expression.kind == Kind::Dot || expression.kind == Kind::String ||
                           expression.kind == Kind::Index ||
                           (expression.kind == Kind::Function && expression.name != "align" &&
-                           expression.name != "DEFINED"))) {
+                           expression.name != "DEFINED" && expression.name != "size"))) {
         return evaluate_output(expression);
     }
     switch (expression.kind) {
@@ -853,6 +892,20 @@ std::optional<Link::Value> Link::evaluate(const script::Expression& expression) 
         }
         return output;
     };
+    if (script_.images && (name == "read16" || name == "read32" || name == "read64")) {
+        const auto at = argument(0);
+        if (!at) return {};
+        const unsigned width = name == "read16" ? 2 : name == "read32" ? 4 : 8;
+        if (sort_entry_.empty() || at->value > sort_entry_.size() || width > sort_entry_.size() - at->value) {
+            expression_error(expression, sort_entry_.empty() ? "entry read requires a sort_entries key" :
+                                                               "read outside sort_entries entry");
+            return {};
+        }
+        std::uint64_t value = 0;
+        for (unsigned i = 0; i < width; ++i)
+            value |= std::uint64_t{sort_entry_[at->value + i]} << (8 * (object_.big_endian ? width - 1 - i : i));
+        return Value{value};
+    }
     if (name == "ALIGN" || name == "NEXT" || name == "BLOCK" || (script_.images && name == "align")) {
         if (expression.operands.size() == 2) {
             const auto value = argument(0);
@@ -1309,6 +1362,7 @@ void Link::lay_out_body(Placement& placement, std::uint64_t start, std::optional
     dot_ = start;
     section_base_ = start;
     current_ = &placement;
+    sizing_.reset();
     const script::Fill* fill = statement && statement->fill ? &*statement->fill : nullptr;
     const auto pad = [&](std::uint64_t from) {
         if (final && dot_ > from) placement.padding.push_back({from - start, dot_ - from, fill});
@@ -1324,6 +1378,26 @@ void Link::lay_out_body(Placement& placement, std::uint64_t start, std::optional
         pad(from);
     };
     for (auto& item : placement.items) {
+        if (image && final && item.item && (std::holds_alternative<script::Emit>(*item.item) ||
+                                           std::holds_alternative<script::Data>(*item.item))) {
+            // Replay fixed fields with the values in scope at this statement.
+            auto& word = image_words_[&item];
+            const auto capture = [&](const auto& self, const script::Expression& expression) -> void {
+                if (expression.kind == script::Expression::Kind::Symbol) {
+                    if (const auto found = image_values_.find(expression.name); found != image_values_.end())
+                        word.earlier.try_emplace(expression.name, found->second);
+                }
+                for (const auto& operand : expression.operands) self(self, *operand);
+            };
+            if (const auto* data = std::get_if<script::Data>(item.item)) capture(capture, *data->value);
+            else {
+                const auto record = [&](const auto& self, const script::Emit& emit) -> void {
+                    for (const auto& arg : emit.args) capture(capture, *arg);
+                    for (const auto& child : emit.body) self(self, child);
+                };
+                record(record, std::get<script::Emit>(*item.item));
+            }
+        }
         if (!item.item || std::holds_alternative<script::InputPattern>(*item.item)) {
             item.offset = dot_ - start;
             item.order_offset = 0;
@@ -1369,21 +1443,12 @@ void Link::lay_out_body(Placement& placement, std::uint64_t start, std::optional
                 dot_ += section->size;
             }
             if (reserved_end) order_pad(*reserved_end, item.order_offset);
+        } else if (const auto* emit = std::get_if<script::Emit>(item.item)) {
+            item.offset = dot_ - start;
+            if (!size_statement(item, *emit)) break;
         } else if (const auto* data = std::get_if<script::Data>(item.item)) {
             item.offset = dot_ - start;
-            if (image && final) {
-                // Fixed-width data cannot affect layout. Keep the values it
-                // already sees, and read forward addresses after placement.
-                auto& word = image_words_.emplace_back(ImageWord{&placement, &item, {}});
-                const auto capture = [&](const auto& self, const script::Expression& expression) -> void {
-                    if (expression.kind == script::Expression::Kind::Symbol) {
-                        if (const auto found = image_values_.find(expression.name); found != image_values_.end())
-                            word.earlier.try_emplace(expression.name, found->second);
-                    }
-                    for (const auto& operand : expression.operands) self(self, *operand);
-                };
-                capture(capture, *data->value);
-            } else if (!image) {
+            if (!image) {
                 // GNU data operands use the absolute section, with `.` at the field.
                 if (const auto value = evaluate_outside_section(*data->value)) item.value = value->value;
             }
@@ -1718,7 +1783,8 @@ void Link::compute_output_attributes() {
             if (item.order_end) placement->created = placement->keep = true;
             if (item.item && !std::holds_alternative<script::InputPattern>(*item.item)) {
                 placement->created = true;
-                if (std::holds_alternative<script::Data>(*item.item)) data = true;
+                if (std::holds_alternative<script::Data>(*item.item) ||
+                    std::holds_alternative<script::Emit>(*item.item)) data = true;
                 if (const auto* assignment = std::get_if<script::Assignment>(item.item)) {
                     if (assignment->symbol != ".") {
                         placement->symbols = true;
@@ -1817,6 +1883,10 @@ bool Link::layout_images(bool final) {
     image_run_section_ = nullptr;
     image_values_.clear();
     image_words_.clear();
+    parameters_.clear();
+    active_format_ = nullptr;
+    const script::Image* enclosing = nullptr;
+    for (auto& placement : placements_) placement->emitted = false;
     for (const auto& placement : placements_) {
         for (const auto& item : placement->items) {
             for (auto* input : item.sections) input->output = nullptr;
@@ -1828,6 +1898,7 @@ bool Link::layout_images(bool final) {
         if (step.placement) {
             const auto run = dot_;
             const auto load = physical_;
+            step.placement->format = active_format_;
             lay_out_section(*step.placement, final);
             if (step.placement->output) step.placement->output->explicit_image_load = explicit_load;
             if (!step.placement->statement) {
@@ -1837,12 +1908,14 @@ bool Link::layout_images(bool final) {
         } else if (step.command) {
             if (const auto* image = std::get_if<script::Image>(step.command)) {
                 if (image->end) {
+                    active_format_ = nullptr;
                     image_values_[image->name + ".v"] = image_run_section_
                         ? Value{dot_, Value::Kind::Relative, image_run_section_} : Value{dot_};
                     image_values_[image->name + ".p"] = Value{physical_};
                     image_values_[image->name + ".size"] =
                         Value{mask(physical_ - image_values_.at(image->name + ".start_p").value)};
                 } else {
+                    enclosing = image;
                     const auto address = evaluate(*image->address);
                     if (!address) return false;
                     dot_ = mask(address->value);
@@ -1857,6 +1930,18 @@ bool Link::layout_images(bool final) {
                     image_values_[image->name + ".start_v"] = Value{dot_};
                     image_values_[image->name + ".start_p"] = Value{physical_};
                 }
+            } else if (std::holds_alternative<script::ApplyFormat>(*step.command)) {
+                image_values_[enclosing->name + ".v"] = Value{dot_};
+                image_values_[enclosing->name + ".p"] = Value{physical_};
+                image_values_[enclosing->name + ".size"] =
+                    Value{mask(physical_ - image_values_.at(enclosing->name + ".start_p").value)};
+                auto& parameters = parameters_[enclosing];
+                for (const auto& [name, expr] : enclosing->arguments) {
+                    const auto value = evaluate(*expr);
+                    if (!value) return false;
+                    parameters.emplace(name, *value);
+                }
+                active_format_ = enclosing;
             } else if (const auto* assignment = std::get_if<script::Assignment>(step.command)) {
                 if (assignment->symbol == ".v" || assignment->symbol == ".p") {
                     const auto value = evaluate_assignment(*assignment);
@@ -1881,22 +1966,7 @@ bool Link::layout_images(bool final) {
         }
         if (expression_failed_ || diagnostics_.errors() != 0) return false;
     }
-    const auto run = dot_;
-    const auto load = physical_;
-    for (const auto& word : image_words_) {
-        const auto& data = std::get<script::Data>(*word.item->item);
-        current_ = word.placement;
-        section_base_ = current_->output->address;
-        dot_ = section_base_ + word.item->offset;
-        physical_ = current_->output->load_address;
-        image_word_ = &word;
-        if (const auto value = evaluate(*data.value)) word.item->value = value->value;
-    }
-    current_ = nullptr;
-    image_word_ = nullptr;
-    dot_ = run;
-    physical_ = load;
-    if (expression_failed_ || diagnostics_.errors() != 0) return false;
+    sizing_.reset();
     return true;
 }
 

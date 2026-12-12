@@ -728,6 +728,7 @@ void Aarch64Linker::relocate(const linker::RelocationContext& context, std::span
             return true;
         };
         const auto relative_to_absolute = [&] {
+            context.pc_relative(offset);
             if (!pie || !section.alloc() || !symbol.absolute) return false;
             context.error(offset, what + " refers to an absolute symbol, which a position-independent "
                                          "executable cannot reach PC-relatively");
@@ -768,10 +769,12 @@ void Aarch64Linker::relocate(const linker::RelocationContext& context, std::span
             context.error(offset, "unsupported " + what);
             break;
         case r_aarch64_abs64:
+            context.absolute(offset, 8, symbol, s_a);
             write_bytes(bytes, offset, s_a, 8);
             if (pie && section.alloc() && moves(symbol)) context.relative(offset, s_a, what);
             break;
         case r_aarch64_abs32:
+            context.absolute(offset, 4, symbol, s_a);
             if (absolute_in_pie() || !check_either(s_a, 32)) continue;
             write_bytes(bytes, offset, s_a, 4);
             break;
@@ -887,6 +890,8 @@ void Aarch64Linker::relocate(const linker::RelocationContext& context, std::span
         case ld64_gotpage_lo15: case gotpcrel32:
         case r_aarch64_adr_got_page:
         case r_aarch64_ld64_got_lo12_nc: {
+            if (type == r_aarch64_adr_got_page || type == gotpcrel32 || type == got_ld_prel19 ||
+                type == tlsie_ld_gottprel_prel19 || type == tlsld_ld_prel19) context.pc_relative(offset);
             const auto found = got_index_.find(destination(section, relocation));
             if (!got_ || found == got_index_.end()) {
                 context.error(offset, "internal error: " + what + " has no GOT entry");

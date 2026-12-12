@@ -68,6 +68,9 @@ struct Link::OutputState {
         std::uint64_t size{};
         unsigned binding{};
         unsigned type{};
+        const OutputSection* section{};
+        const Fixup* fixup{};
+        bool later{};
     };
     using Rows = std::vector<Row>;
     struct Cursor {
@@ -75,11 +78,19 @@ struct Link::OutputState {
         std::size_t index{};
         std::size_t offset{};
         const Row* candidate{};
+        std::size_t group_start{};
+        std::size_t group_count{};
+        std::optional<std::size_t> group_index;
+        const ImageWord* word{};
+        std::size_t ordinal() const { return group_index.value_or(index); }
         const Row* row() const { return rows ? &(*rows)[index] : candidate; }
     };
     struct Patch {
-        const script::Emit* field;
+        const Expr* expression;
+        unsigned width;
+        bool big_endian;
         Cursor cursor;
+        Placement::Item* native{};
     };
 
     explicit OutputState(Link& link) : link(link) {}
@@ -88,6 +99,13 @@ struct Link::OutputState {
     std::map<std::string, std::unique_ptr<Link>> scopes;
     std::set<std::string_view> images;
     std::map<std::string, Rows> tables;
+    std::set<std::string> building;
+    std::set<Placement*> previewed;
+    OutputState* outer{};
+    Placement* section{};
+    bool sizing{};
+    std::size_t position{};
+    std::uint64_t base() const { return section ? section->output->address : 0; }
     std::map<std::string, std::uint64_t> labels;
     std::map<std::string, std::map<std::size_t, std::uint64_t>> indexed_labels;
     Bytes bytes;
@@ -107,17 +125,21 @@ struct Link::OutputState {
 
     std::optional<Value> eval(const Expr& expression) {
         // Evaluate with the same integer operators as layout expressions.
+        auto* saved = link.output_state_;
+        const auto* previous = link.image_word_;
         link.output_state_ = this;
+        link.image_word_ = cursor.word;
         link.final_ = true;
         const auto value = link.evaluate(expression);
-        link.output_state_ = nullptr;
+        link.image_word_ = previous;
+        link.output_state_ = saved;
         return value;
     }
 
     std::optional<std::string_view> string(const Expr& expression) {
         if (expression.kind == Expr::Kind::String) return expression.name;
         if (expression.kind == Expr::Kind::Symbol && expression.name == "name") {
-            if (const auto* row = cursor.row()) return row->name;
+            if (const auto* row = cursor.row(); row && !row->fixup) return row->name;
         }
         bad(expression, "expected a string or symbol name");
         return {};
@@ -151,9 +173,9 @@ struct Link::OutputState {
         const auto lo = link.evaluate(*expression.operands[1]);
         const auto hi = link.evaluate(*expression.operands[2]);
         if (!lo || !hi) return {};
-        if (lo->value > hi->value || hi->value > bytes.size())
+        if (lo->value < base() || lo->value > hi->value || hi->value - base() > bytes.size())
             return bad(expression, "checksum range is outside the output");
-        const auto data = std::span<const std::uint8_t>(bytes).subspan(lo->value, hi->value - lo->value);
+        const auto data = std::span<const std::uint8_t>(bytes).subspan(lo->value - base(), hi->value - lo->value);
         if (algorithm.name == "sum32") {
             return Value{std::accumulate(data.begin(), data.end(), std::uint32_t{})};
         }
@@ -178,6 +200,23 @@ struct Link::OutputState {
         const auto& name = expr.name;
         if (expr.kind == Expr::Kind::Function) {
             if (name == "checksum") return checksum(expr);
+            if (name == "sum") {
+                const auto& table = *expr.operands[0];
+                if (table.kind != Expr::Kind::Symbol) return bad(table, "sum requires a table name");
+                const auto* rows = lookup(table.name, table.location);
+                if (!rows) return {};
+                const auto saved = cursor;
+                cursor.rows = rows;
+                cursor.group_index.reset();
+                std::uint64_t total = 0;
+                for (cursor.index = 0; cursor.index < rows->size(); ++cursor.index) {
+                    const auto value = link.evaluate(*expr.operands[1]);
+                    if (!value) { cursor = saved; return {}; }
+                    total += value->value;
+                }
+                cursor = saved;
+                return Value{total};
+            }
             if (name == "matches") {
                 const auto pattern = string(*expr.operands[0]);
                 if (!pattern) return {};
@@ -202,32 +241,173 @@ struct Link::OutputState {
             }
             return bad(expr, "unknown indexed output label '" + name + "'");
         }
+        if (expr.kind == Expr::Kind::Dot) {
+            if (!section) return bad(expr, "'.' requires a section body");
+            return Value{base() + cursor.offset};
+        }
         if (expr.kind != Expr::Kind::Symbol) return bad(expr, "expected an integer expression");
-        if (name == ".p") return Value{cursor.offset};
+        if (name == ".p") return Value{(section ? section->output->load_address : 0) + cursor.offset};
+        if (name == ".v" && section) return Value{base() + cursor.offset};
+        if (name == "group.count" && cursor.group_count) return Value{cursor.group_count};
         if (const auto* row = cursor.row()) {
             if (name == "address") return Value{row->address};
-            if (name == "size") return Value{row->size};
-            if (name == "binding") return Value{row->binding};
-            if (name == "type") return Value{row->type};
-            if (name == "index" && cursor.rows) return Value{cursor.index};
-        }
-        if (const auto label = labels.find(name); label != labels.end()) return Value{label->second};
-        if (const auto value = link.image_values_.find(name); value != link.image_values_.end()) return Value{value->second.value};
-        if (const auto split = name.find('.'); split != std::string::npos) {
-            if (const auto table = tables.find(name.substr(0, split)); table != tables.end()) {
-                const auto field = std::string_view(name).substr(split + 1);
-                const auto& rows = table->second;
-                if (field == "count") return Value{rows.size()};
-                if (field == "first") return Value{rows.empty() ? 0 : rows.front().address};
-                if (field == "last") return Value{rows.empty() ? 0 : rows.back().address};
+            if (name == "index") return Value{cursor.ordinal()};
+            if (row->fixup) {
+                if (name == "width") return Value{row->fixup->width};
+                if (name == "kind") return Value{row->fixup->width * 8U};
+                if (name == "target") {
+                    if (!row->fixup->target) return bad(expr, "fixup target has not been placed");
+                    return Value{*row->fixup->target};
+                }
+            } else {
+                if (name == "size") return Value{row->size};
+                if (const auto* output = row->section) {
+                    if (name == "load") return Value{output->load_address};
+                    if (name == "align") return Value{output->alignment};
+                    if (name == "loaded") return Value{!output->nobits()};
+                    if (name == "writable") return Value{(output->flags & elf::shf_write) != 0};
+                    if (name == "executable") return Value{(output->flags & elf::shf_execinstr) != 0};
+                } else {
+                    if (name == "binding") return Value{row->binding};
+                    if (name == "type") return Value{row->type};
+                }
             }
         }
-        if (const auto* symbol = link.find(name); symbol && symbol->defined()) return link.image_symbol(expr);
+        if (const auto label = labels.find(name); label != labels.end()) return Value{label->second};
+        if (link.active_format_) {
+            if (const auto value = link.format_field(*link.active_format_, expr)) return Value{value->value};
+        }
+        if (const auto split = name.find('.'); split != std::string::npos) {
+            const auto field = std::string_view(name).substr(split + 1);
+            if (field == "count" || field == "first" || field == "last") {
+                const auto* rows = lookup(name.substr(0, split), expr.location);
+                if (!rows) return {};
+                if (field == "count") return Value{rows->size()};
+                if (field == "first") return Value{rows->empty() ? 0 : rows->front().address};
+                return Value{rows->empty() ? 0 : rows->back().address};
+            }
+        }
+        if (name == "abs32") return Value{32};
+        if (name == "abs64") return Value{64};
+        if (section || link.image_values_.contains(name) || link.find(name)) {
+            if (const auto value = link.image_symbol(expr)) return Value{value->value};
+            return {};
+        }
         return bad(expr, "unknown output value '" + name + "'");
+    }
+
+    bool from(const script::SymbolTable& table, std::string_view source, bool scope = false) const {
+        if (!table.from_image) return selected(table.from, source);
+        return (!scope && link.active_format_ && source == link.active_format_->name) ||
+               matches_any(table.from, source);
+    }
+
+    bool make_image_table(const script::SymbolTable& table) {
+        Rows rows;
+        const bool fixups = table.kind == script::SymbolTable::Kind::Fixups;
+        const auto collect = [&](Link& source, bool scope) {
+            bool later = false;
+            for (const auto& step : source.steps_) {
+                auto* placement = step.placement;
+                if (!placement || !placement->output) continue;
+                if (placement == section) {
+                    if (sizing) break;
+                    later = true;
+                    continue;
+                }
+                auto& output = *placement->output;
+                if (output.image.empty() && (!scope || source.script_.images || !placement->emitted)) continue;
+                if ((!scope && !from(table, output.image)) || !selected(table.sections, output.name)) continue;
+                if (fixups) {
+                    if (output.nobits() || !placement->emitted) continue;
+                    // Layout needs the field positions before all targets have
+                    // addresses. Only the final relocation reports errors.
+                    if (sizing && !scope && previewed.insert(placement).second) {
+                        source.copy_contents(*placement);
+                        source.relocate_contents(*placement, true);
+                        if (placement->statement->sort_key && !source.sort_entries(*placement)) return false;
+                    }
+                    for (const auto& fixup : output.fixups) {
+                        auto& row = rows.emplace_back();
+                        row.address = output.address + fixup.offset;
+                        row.fixup = &fixup;
+                        row.section = &output;
+                        row.later = later;
+                    }
+                } else {
+                    auto& row = rows.emplace_back();
+                    row.name = placement->statement ? output.format_name : output.name;
+                    row.address = output.address;
+                    row.size = output.size;
+                    row.section = &output;
+                    row.later = later;
+                }
+            }
+            return true;
+        };
+        if (!collect(link, false)) return false;
+        for (const auto& [name, source] : scopes) {
+            if (from(table, name, true) && !collect(*source, true)) return false;
+        }
+        if (fixups) std::stable_sort(rows.begin(), rows.end(), [](const Row& a, const Row& b) {
+            return a.address < b.address;
+        });
+        Rows filtered;
+        for (auto& row : rows) {
+            if (table.where) {
+                cursor.candidate = &row;
+                cursor.index = filtered.size();
+                const auto include = eval(*table.where);
+                cursor.candidate = nullptr;
+                if (!include) return false;
+                if (!include->value) continue;
+            }
+            if (row.later)
+                return fail(table.location, "table '" + table.name + "' includes later section '" +
+                                            row.section->name + "'");
+            filtered.push_back(std::move(row));
+        }
+        tables.emplace(table.name, std::move(filtered));
+        return true;
+    }
+
+    const Rows* lookup(const std::string& name, SourceLocation at) {
+        if (const auto found = tables.find(name); found != tables.end()) return &found->second;
+        const script::SymbolTable* declaration = nullptr;
+        if (link.active_format_) {
+            for (const auto& table : link.active_format_->definition->tables)
+                if (table.name == name) declaration = &table;
+        }
+        if (!declaration && outer) {
+            const auto found = outer->tables.find(name);
+            if (found != outer->tables.end()) return &found->second;
+        }
+        if (!declaration && section) {
+            for (const auto& command : link.script_.commands) {
+                if (std::get_if<script::OutputSection>(&command) == section->statement) break;
+                if (const auto* table = std::get_if<script::SymbolTable>(&command); table && table->name == name)
+                    declaration = table;
+            }
+        }
+        if (!declaration) {
+            fail(at, "unknown symbol table '" + name + "'");
+            return nullptr;
+        }
+        if (!building.insert(name).second) {
+            fail(at, "recursive table '" + name + "'");
+            return nullptr;
+        }
+        const auto saved = cursor;
+        cursor = {};
+        const bool ok = make_table(*declaration);
+        cursor = saved;
+        building.erase(name);
+        return ok ? &tables.at(name) : nullptr;
     }
 
     bool make_table(const script::SymbolTable& table) {
         if (tables.contains(table.name)) return fail(table.location, "duplicate symbol table '" + table.name + "'");
+        if (table.kind != script::SymbolTable::Kind::Symbols) return make_image_table(table);
         const auto low = table.low ? eval(*table.low) : std::optional<Value>{Value{0}};
         const auto high = table.high ? eval(*table.high) : std::optional<Value>{Value{UINT64_MAX}};
         if (!low || !high) return false;
@@ -262,7 +442,7 @@ struct Link::OutputState {
                 for (const auto& entry : source.executable_symbols(sections, first_global)) {
                     const auto* section = entry.section > 0 && entry.section <= sections.size() ?
                                           sections[entry.section - 1] : nullptr;
-                    if (select_image && !selected(table.from, section ? std::string_view(section->image) :
+                    if (select_image && !from(table, section ? std::string_view(section->image) :
                                                                         std::string_view{})) continue;
                     add(entry.name, entry.value, entry.size, entry.binding, entry.type, entry.section == 0,
                         section ? std::string_view(section->name) : std::string_view{}, section ? section->flags : 0);
@@ -270,7 +450,7 @@ struct Link::OutputState {
             };
             if (link.target_) linked(link, true);
             for (const auto& [name, source] : scopes) {
-                if (selected(table.from, name)) linked(*source, false);
+                if (from(table, name, true)) linked(*source, false);
             }
         }
         if (link.diagnostics_.errors()) return false;
@@ -415,9 +595,15 @@ struct Link::OutputState {
     }
 
     bool grow(std::uint64_t count, std::uint8_t byte, SourceLocation at) {
-        if (count > bytes.max_size() - bytes.size()) return fail(at, "output size overflows");
+        if (position > bytes.max_size() || count > bytes.max_size() - position)
+            return fail(at, "output size overflows");
+        const auto begin = position;
+        position += count;
+        if (sizing) return true;
+        if (section && position > bytes.size()) return fail(at, "section output grew after placement");
         try {
-            bytes.resize(bytes.size() + static_cast<std::size_t>(count), byte);
+            if (section) std::fill_n(bytes.data() + begin, count, byte);
+            else bytes.resize(position, byte);
         } catch (const std::bad_alloc&) {
             return fail(at, "cannot allocate output contents");
         }
@@ -426,22 +612,31 @@ struct Link::OutputState {
 
     bool append(std::string_view text, SourceLocation at) {
         if (text.empty()) return true;
-        const auto offset = bytes.size();
+        const auto offset = position;
         if (!grow(text.size(), 0, at)) return false;
+        if (sizing) return true;
         std::copy(text.begin(), text.end(), bytes.begin() + static_cast<std::ptrdiff_t>(offset));
         return true;
     }
 
+    bool contents(const OutputSection& output, SourceLocation at) {
+        if (output.nobits() || !output.size) return true;
+        if (sizing) return grow(output.size, 0, at);
+        return append(std::string_view(reinterpret_cast<const char*>(output.data.data()), output.data.size()), at);
+    }
+
     bool append_sections(const script::Emit& emit) {
-        const auto scope = scopes.find(emit.name);
-        const auto image = scope == scopes.end() ? std::optional<std::string_view>{emit.name} : std::nullopt;
-        if (image && !link.image_values_.contains(emit.name + ".start_p"))
+        const auto& name = link.active_format_ && emit.name == "image" ? link.active_format_->name : emit.name;
+        const auto& links = outer ? outer->scopes : scopes;
+        const auto scope = links.find(name);
+        const auto image = scope == links.end() ? std::optional<std::string_view>{name} : std::nullopt;
+        if (image && !link.image_values_.contains(name + ".start_p"))
             return fail(emit.location, "unknown image or link '" + emit.name + "'");
-        auto& source = scope == scopes.end() ? link : *scope->second;
+        auto& source = scope == links.end() ? link : *scope->second;
         auto sections = source.emitted_sections(image);
         std::erase_if(sections, [&](auto* section) {
             return section->nobits() || !section->alloc() || section->size == 0 ||
-                   !selected(emit.patterns, section->name);
+                   (this->section && section == this->section->output) || !selected(emit.patterns, section->name);
         });
         std::stable_sort(sections.begin(), sections.end(), [](auto* a, auto* b) {
             return a->load_address < b->load_address;
@@ -451,25 +646,72 @@ struct Link::OutputState {
             if (section->load_address < end || section->size > UINT64_MAX - section->load_address)
                 return fail(emit.location, "overlapping or overflowing section '" + section->name + "'");
             if (!grow(section->load_address - end, 0, emit.location) ||
-                !append(std::string_view(reinterpret_cast<const char*>(section->data.data()), section->data.size()),
-                        emit.location)) return false;
+                !contents(*section, emit.location)) return false;
             end = section->load_address + section->size;
         }
         return true;
     }
 
-    bool emit_body(const std::vector<script::Emit>& body) {
+    bool records(const script::Emit& emit) {
+        const auto saved = cursor;
+        if (emit.name == "group" && saved.group_index) {
+            cursor.group_index.reset();
+            for (std::size_t i = 0; i < saved.group_count; ++i) {
+                cursor.index = saved.group_start + i;
+                if (!emit_body(emit.body)) return false;
+            }
+        } else {
+            const auto* rows = lookup(emit.name, emit.location);
+            if (!rows) return false;
+            if (emit.grouped) {
+                cursor.rows = rows;
+                // Evaluate each key once, at the start of its run.
+                std::vector<std::uint64_t> keys;
+                for (cursor.index = 0; cursor.index < rows->size(); ++cursor.index) {
+                    const auto key = eval(*emit.args[0]);
+                    if (!key) return false;
+                    keys.push_back(key->value);
+                }
+                std::size_t group = 0;
+                for (std::size_t i = 0; i < rows->size();) {
+                    auto end = i + 1;
+                    while (end < rows->size() && keys[i] == keys[end]) ++end;
+                    cursor.index = cursor.group_start = i;
+                    cursor.group_count = end - i;
+                    cursor.group_index = group++;
+                    if (!emit_body(emit.body)) return false;
+                    i = end;
+                }
+            } else {
+                const auto stride = emit.args.empty() ? std::optional<Value>{Value{1}} : eval(*emit.args[0]);
+                if (!stride) return false;
+                if (stride->value == 0) return fail(emit.location, "record stride must be positive");
+                cursor.rows = rows;
+                for (std::size_t i = 0; i < rows->size();) {
+                    cursor.index = i;
+                    if (!emit_body(emit.body)) return false;
+                    if (stride->value >= rows->size() - i) break;
+                    i += stride->value;
+                }
+            }
+        }
+        cursor = saved;
+        return true;
+    }
+
+    bool emit_body(std::span<const script::Emit> body) {
         using Kind = script::Emit::Kind;
         for (const auto& emit : body) {
-            cursor.offset = bytes.size();
+            cursor.offset = position;
             if (emit.kind == Kind::Integer) {
-                patches.push_back({&emit, cursor});
+                if (!sizing) patches.push_back({emit.args.front().get(), emit.width, emit.big_endian, cursor});
                 if (!grow(emit.width, 0, emit.location)) return false;
                 continue;
             }
             if (emit.kind == Kind::Mark) {
-                const bool inserted = cursor.rows ? indexed_labels[emit.name].emplace(cursor.index, bytes.size()).second
-                                                  : labels.emplace(emit.name, bytes.size()).second;
+                const auto address = base() + position;
+                const bool inserted = cursor.rows ? indexed_labels[emit.name].emplace(cursor.ordinal(), address).second
+                                                  : labels.emplace(emit.name, address).second;
                 if (!inserted) return fail(emit.location, "duplicate output label '" + emit.name + "'");
                 continue;
             }
@@ -478,21 +720,16 @@ struct Link::OutputState {
                 continue;
             }
             if (emit.kind == Kind::Records) {
-                const auto table = tables.find(emit.name);
-                if (table == tables.end()) return fail(emit.location, "unknown symbol table '" + emit.name + "'");
-                const auto stride = emit.args.empty() ? std::optional<Value>{Value{1}} : eval(*emit.args[0]);
-                if (!stride) return false;
-                if (stride->value == 0) return fail(emit.location, "record stride must be positive");
-                cursor.rows = &table->second;
-                for (std::size_t i = 0; i < cursor.rows->size();) {
-                    cursor.index = i;
-                    if (!emit_body(emit.body)) return false;
-                    if (stride->value >= cursor.rows->size() - i) break;
-                    i += stride->value;
-                }
-                cursor.rows = nullptr;
+                if (!records(emit)) return false;
                 continue;
             }
+            if (emit.kind == Kind::Contents) {
+                const auto* row = cursor.row();
+                if (!row || !row->section || row->fixup) return fail(emit.location, "contents requires a section row");
+                if (!contents(*row->section, emit.location)) return false;
+                continue;
+            }
+            if (sizing && emit.kind == Kind::Assert) continue;
             if (emit.kind == Kind::Text) {
                 const auto value = string(*emit.args[0]);
                 if (!value) return false;
@@ -520,8 +757,8 @@ struct Link::OutputState {
             } else if (emit.kind == Kind::Fill || emit.kind == Kind::Pad) {
                 auto size = value->value;
                 if (emit.kind == Kind::Pad) {
-                    if (size < bytes.size()) return fail(emit.location, "padding target is behind the output position");
-                    size -= bytes.size();
+                    if (size < base() + position) return fail(emit.location, "padding target is behind the output position");
+                    size -= base() + position;
                 }
                 if (extra > UINT8_MAX) return fail(emit.location, "fill byte does not fit in 8 bits");
                 if (!grow(size, static_cast<std::uint8_t>(extra), emit.location)) return false;
@@ -542,35 +779,124 @@ struct Link::OutputState {
         return true;
     }
 
-    bool render(const script::Output& output, const std::filesystem::path& path) {
-        bytes.clear();
-        patches.clear();
-        labels.clear();
-        indexed_labels.clear();
-        cursor = {};
-        if (!emit_body(output.body)) return false;
+    bool patch_fields() {
         for (bool checksum : {false, true}) {
             checksumming = checksum;
             for (const auto& patch : patches) {
-                const auto& emit = *patch.field;
-                if (uses_checksum(*emit.args[0]) != checksum) continue;
+                const auto& expr = *patch.expression;
+                if (uses_checksum(expr) != checksum) continue;
                 cursor = patch.cursor;
-                const auto value = eval(*emit.args[0]);
+                const auto value = eval(expr);
                 if (!value) return false;
-                const auto bits = emit.width * 8U;
-                if (bits != 64 && value->value >> bits != 0)
-                    return fail(emit.location, "integer does not fit in output field");
-                for (unsigned i = 0; i < emit.width; ++i) {
-                    const auto shift = (emit.big_endian ? emit.width - 1 - i : i) * 8U;
+                const auto bits = patch.width * 8U;
+                if (patch.native) patch.native->value = value->value;
+                else if (bits != 64 && value->value >> bits != 0)
+                    return fail(expr.location, "integer does not fit in output field");
+                for (unsigned i = 0; i < patch.width; ++i) {
+                    const auto shift = (patch.big_endian ? patch.width - 1 - i : i) * 8U;
                     bytes[cursor.offset + i] = static_cast<std::uint8_t>(value->value >> shift);
                 }
             }
         }
         checksumming = false;
         cursor = {};
-        return write_bytes(path, bytes, link.diagnostics_);
+        return true;
+    }
+
+    bool render(const std::vector<script::Emit>& body, const std::filesystem::path& path) {
+        bytes.clear();
+        position = 0;
+        patches.clear();
+        labels.clear();
+        indexed_labels.clear();
+        cursor = {};
+        return emit_body(body) && patch_fields() && write_bytes(path, bytes, link.diagnostics_);
     }
 };
+
+bool Link::size_statement(Placement::Item& item, const script::Emit& emit) {
+    if (!sizing_) {
+        sizing_ = std::make_shared<OutputState>(*this);
+        sizing_->section = current_;
+        sizing_->sizing = true;
+    }
+    sizing_->position = item.offset;
+    if (!sizing_->emit_body({&emit, 1})) return false;
+    item.value = sizing_->position - item.offset;
+    if (item.value > mask(UINT64_MAX) - dot_)
+        return sizing_->fail(emit.location, "section output exceeds the address space");
+    dot_ += item.value;
+    return true;
+}
+
+bool Link::generate_section(Placement& placement) {
+    OutputState state(*this);
+    state.section = &placement;
+    auto& output = *placement.output;
+    state.bytes.swap(output.data);
+    for (auto& item : placement.items) {
+        if (!item.item) continue;
+        state.position = item.offset;
+        if (const auto* data = std::get_if<script::Data>(item.item)) {
+            state.cursor.word = &image_words_.at(&item);
+            state.cursor.offset = item.offset;
+            state.patches.push_back({data->value.get(), data->size, object_.big_endian, state.cursor, &item});
+        } else if (const auto* emit = std::get_if<script::Emit>(item.item)) {
+            state.cursor.word = &image_words_.at(&item);
+            if (!state.emit_body({emit, 1})) return false;
+            if (state.position - item.offset != item.value)
+                return state.fail(emit->location, "section output changed size after placement");
+        }
+    }
+    if (!state.patch_fields()) return false;
+    output.data.swap(state.bytes);
+    return true;
+}
+
+bool Link::sort_entries(Placement& placement) {
+    auto& output = *placement.output;
+    const auto& statement = *placement.statement;
+    const auto size = evaluate(*statement.entry_size);
+    if (!size) return false;
+    const auto width = size->value;
+    if (!width || output.size % width != 0) {
+        diagnostics_.error(statement.location, "sort_entries needs a positive size dividing section '" +
+                                               output.name + "'");
+        return false;
+    }
+    struct Entry {
+        std::uint64_t offset;
+        std::uint64_t key;
+    };
+    std::vector<Entry> order;
+    for (std::uint64_t at = 0; at < output.size; at += width) {
+        sort_address_ = output.address + at;
+        sort_entry_ = std::span<const std::uint8_t>(output.data).subspan(at, width);
+        const auto key = evaluate(*statement.sort_key);
+        sort_entry_ = {};
+        if (!key) return false;
+        order.push_back({at, key->value});
+    }
+    std::stable_sort(order.begin(), order.end(), [](auto a, auto b) { return a.key < b.key; });
+    Bytes sorted(output.size);
+    std::vector<std::uint64_t> destination(order.size());
+    std::uint64_t next = 0;
+    for (const auto& entry : order) {
+        destination[entry.offset / width] = next;
+        std::copy_n(output.data.data() + entry.offset, width, sorted.data() + next);
+        next += width;
+    }
+    for (auto& fixup : output.fixups) {
+        const auto within = fixup.offset % width;
+        if (fixup.offset >= output.size || fixup.width > width - within) {
+            diagnostics_.error(statement.location, "fixup crosses a sort_entries boundary in '" + output.name + "'");
+            return false;
+        }
+        fixup.offset = destination[fixup.offset / width] + within;
+    }
+    output.data.swap(sorted);
+    return true;
+}
 
 std::optional<Link::Value> Link::evaluate_output(const script::Expression& expression) {
     return output_state_->expression(expression);
@@ -703,7 +1029,7 @@ bool Link::run_output_script(bool linked) {
         } else if (const auto* output = std::get_if<script::Output>(&command)) {
             if (const auto paths = requested.find(output->name); paths != requested.end()) {
                 for (const auto* path : paths->second) {
-                    if (!state.render(*output, *path)) return false;
+                    if (!state.render(output->body, *path)) return false;
                 }
             }
         } else if (const auto* image = std::get_if<script::Image>(&command)) {
@@ -713,7 +1039,13 @@ bool Link::run_output_script(bool linked) {
             }
             if (const auto paths = requested.find(image->name); paths != requested.end()) {
                 for (const auto* path : paths->second) {
-                    if (!write_sectioned_image(*path, *image)) return false;
+                    if (image->definition) {
+                        OutputState format(*this);
+                        format.outer = &state;
+                        active_format_ = image;
+                        if (!format.render(image->definition->body, *path)) return false;
+                        active_format_ = nullptr;
+                    } else if (!write_sectioned_image(*path, *image)) return false;
                 }
             }
         } else if (!linked) {
