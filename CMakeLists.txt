@@ -2304,6 +2304,12 @@ if(BUILD_TESTING)
             LABELS "check.runtime;arch.mips;backend.native;feature.delay_slots;feature.memory;profile.o32;isa.vr4300;endian.big;endian.little;opt.O2"
             SKIP_REGULAR_EXPRESSION "skipping MIPS")
     endforeach()
+    set(slot_comparisons ${CMAKE_SOURCE_DIR}/test/target/mips/slot_comparisons.x)
+    add_test(NAME cross_mips_slot_comparisons_codegen
+        COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/test/target/mips/slot_comparisons.py"
+            $<TARGET_FILE:cross_cc> "${slot_comparisons}")
+    set_tests_properties(cross_mips_slot_comparisons_codegen PROPERTIES
+        LABELS "check.codegen;arch.mips;backend.native;feature.delay_slots;profile.o32;isa.r3000;isa.vr4300;isa.mips32r2;endian.big;endian.little;opt.O2")
     set(slot_proof_source ${CMAKE_SOURCE_DIR}/test/target/mips/slot_address_proofs.x)
     foreach(cpu r3000 vr4300 mips32r2)
         foreach(endian b l)
@@ -2314,6 +2320,19 @@ if(BUILD_TESTING)
                 set(order little)
                 set(target mipsel-unknown-elf)
             endif()
+            set(name cross_mips_slot_comparisons_${cpu}_${endian})
+            set(qemu_cpu R4000)
+            if(cpu STREQUAL "mips32r2")
+                set(qemu_cpu MIPS64R2-generic)
+            endif()
+            add_test(NAME ${name} COMMAND "${CMAKE_COMMAND}" -DCC=$<TARGET_FILE:cross_cc>
+                -DSOURCE=${slot_comparisons} -DSTARTUP=${CMAKE_SOURCE_DIR}/test/support/mips_entry_start.s
+                -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/${name} -DMIPS_CPUS=${cpu}
+                -DMIPS_ENDIANS=${endian} -DMIPS_SINGLE_CASE=ON -DQEMU_CPU=${qemu_cpu}
+                -DEXPECTED=P -DCC_FLAGS=-fno-eval-calls
+                -P "${CMAKE_SOURCE_DIR}/test/language/semantics/mips.cmake")
+            set_tests_properties(${name} PROPERTIES SKIP_REGULAR_EXPRESSION "skipping MIPS"
+                LABELS "check.runtime;arch.mips;backend.native;feature.delay_slots;profile.o32;isa.${cpu};endian.${order};opt.O2")
             set(slot_modes ordinary)
             if(NOT cpu STREQUAL "r3000")
                 list(APPEND slot_modes likely)
