@@ -433,8 +433,7 @@ void summarize_body(const ManagedFunction& function, const hir::Module& hir_modu
                     if (!callee->read_objects) effects.read_objects.reset();
                     else for (const auto object : *callee->read_objects)
                         add_effect_object(effects.read_objects, object);
-                    effects.memory_barrier |= callee->memory_barrier ||
-                        returns_twice(hir_module.function(*value.callee));
+                    effects.memory_barrier |= callee->memory_barrier;
                 }
                 for (std::size_t index = 0; index < value.call_arguments.size(); ++index) {
                     const auto& passed = value.call_arguments[index];
@@ -529,12 +528,12 @@ GroupEffects infer_group_effects(const ManagedModule& module,
             !interposable(object.linkage, object.visibility, options));
     for (const auto& function : module.functions) {
         const auto& entity = hir_module.function(function.source);
-        // A definition that the link or loader can replace is unknown, and
-        // so is a naked one, whose parameters are registers, not arguments.
+        // A replaceable definition cannot bound effects. Naked parameters
+        // denote registers and a second return can bypass the visible body.
         const bool preemptible = interposable(entity.linkage, entity.visibility, options);
         auto& effects = group.functions[function.source.value];
         effects.known = !entity.weak && !entity.alias_target && !entity.weakref_target &&
-                        !preemptible && !entity.naked;
+                        !preemptible && !entity.naked && !entity.returns_twice();
         // An argument beyond the named parameters stays unknown.
         std::size_t arity = entity.parameters.size();
         for (const auto parameter : function.parameters) {
@@ -858,15 +857,10 @@ void AccessAnalysis::analyze_captures() {
                 if (component[successor.value] != part) entering[component[successor.value]] |= out;
     }
     // Nonlocal re-entry can bypass the first return of a capture.
-    const auto marked = [](const FunctionDecl* declaration) {
-        return declaration && declaration->attribute("returns_twice");
-    };
     const bool reentry = std::any_of(function_.values.begin(), function_.values.end(),
         [&](const ManagedValue& value) {
-            if (value.kind != ValueKind::Call || !value.callee) return false;
-            const auto& callee = module_.function(*value.callee);
-            return marked(callee.definition) ||
-                   std::any_of(callee.declarations.begin(), callee.declarations.end(), marked);
+            return value.kind == ValueKind::Call && value.callee &&
+                   module_.function(*value.callee).returns_twice();
         });
     if (reentry || !function_.labels.empty()) {
         std::fill(entering.begin(), entering.end(), ~std::uint64_t{});
@@ -1123,8 +1117,7 @@ bool AccessAnalysis::call_may_read(const ManagedValue& call,
 bool AccessAnalysis::call_preserves(const ManagedValue& call,
                                     const MemoryAccess& access) const {
     const auto* effects = callee_effects(call);
-    if (!effects || effects->memory_barrier ||
-        returns_twice(module_.function(*call.callee)) || call_may_write(call, access)) {
+    if (!effects || effects->memory_barrier || call_may_write(call, access)) {
         return false;
     }
     const auto& at = access.address;

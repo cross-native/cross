@@ -2913,7 +2913,7 @@ ABI information. Placing additional variadic arguments can overwrite more
 registers at an individual call.
 
 The fixed reasons are `disabled` for a disabled private-interface option,
-`weak`, `variadic`, `explicit-abi`, `global`, `naked`, `address-taken`,
+`weak`, `variadic`, `explicit-abi`, `global`, `naked`, `returns-twice`, `address-taken`,
 `retained`, `manual`, `target-unsupported` when the target has no private
 interface for the signature, and `base-layout` when the planner keeps the
 base layout. Disabling private ABIs gives `disabled` for every function.

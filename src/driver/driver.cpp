@@ -1693,7 +1693,7 @@ void internalize_whole_program(
                 continue;
             function.linkage = Linkage::Group;
             function.mergeable = false;
-            if (!function.variadic && !function.address_taken)
+            if (!function.variadic && !function.address_taken && !function.returns_twice())
                 function.abi_contract = hir::AbiContract::Dynamic;
         }
         for (auto& storage : lowered.data.objects) {

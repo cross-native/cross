@@ -897,6 +897,7 @@ bool eligible_function(const hir::Module& module, const hir::Function& function,
             attribute.name != "no_sanitize" &&
             attribute.name != "noinline" &&
             attribute.name != "noreturn" &&
+            attribute.name != "returns_twice" &&
             attribute.name != "variadic" &&
             attribute.name != "stack_cleanup" &&
             attribute.name != "clobber" &&
@@ -11603,6 +11604,7 @@ std::optional<std::string> inline_blocker(const ManagedFunction& function,
         return "its floating exception behavior is stricter than the caller's";
     }
     if (entity.naked) return "the callee is naked";
+    if (entity.returns_twice()) return "the callee may return twice";
     for (const auto& parameter : entity.parameters) {
         if (parameter.physical_location &&
             *parameter.physical_location != "auto") {
@@ -21498,7 +21500,7 @@ bool sink_partially_dead_stores(ManagedFunction& function, const hir::Module& hi
     const auto count = function.blocks.size();
     if (std::any_of(function.values.begin(), function.values.end(), [&](const ManagedValue& value) {
             return value.kind == ValueKind::Call && value.callee &&
-                   returns_twice(hir_module.function(*value.callee));
+                   hir_module.function(*value.callee).returns_twice();
         })) {
         return false;
     }
@@ -23181,7 +23183,7 @@ bool promote_loop_stores(const ManagedModule& module, ManagedFunction& function,
                                 return true;
                             }
                             if (value.kind == ValueKind::Call &&
-                                (!value.callee || !returns_twice(hir_module.function(*value.callee))) &&
+                                (!value.callee || !hir_module.function(*value.callee).returns_twice()) &&
                                 !analysis.call_may_read(value, access)) {
                                 continue;
                             }

@@ -318,10 +318,6 @@ private:
     std::vector<bool> local_derived_;
 };
 
-// Whether a declaration of the function marks it returns_twice: a call of
-// it may return again after the function that made the call went on.
-[[nodiscard]] bool returns_twice(const hir::Function& function);
-
 // Which slots may share frame storage under -fstack-reuse. Each slot of a
 // function that may share has a `conflicts` list of the others it may not
 // share with: those live at one point with it. A slot is live from each

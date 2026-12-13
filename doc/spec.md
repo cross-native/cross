@@ -4066,8 +4066,12 @@ non-returning transfer is marked `[[noreturn]]`. Both require a stable
 or complete manual ABI, and a raw implementation normally uses target
 control-transfer `$::_mnemonic` forms.
 
-A call to a `returns_twice` declaration tells the compiler that execution may
-resume after that call again. A non-volatile automatic object modified after
+A call to a `returns_twice` function may resume its caller again. A naked
+definition may carry this attribute. Every return uses the stable interface,
+even when the definition is visible in the compilation group. In addition
+to the interface registers and declared clobbers, the call may change every
+register or part of a register that the ABI does not require a second return
+to restore. A non-volatile automatic object modified after
 the first return has an indeterminate value on a later resumption unless the
 declared facility specifies a stronger user contract. A non-local transfer is
 not a normal Cross return and performs no parameter copy-out or lexical stack
@@ -4094,7 +4098,9 @@ such as the extension of a narrow integer: an `out` or `inout` parameter then
 travels as its channel's address. The unnamed arguments of a variadic naked
 function also travel where the ABI places them. Callers follow this interface
 and the ABI's stack contract, and a call keeps every register outside the
-interface and the `clobber` contract. In the body, a parameter that one
+interface and the `clobber` contract, except for the additional clobbers of
+a [second return](#user-defined-non-local-control-and-frame-inspection).
+In the body, a parameter that one
 register holds in a mode of its type's width names that register like a
 hard-bound register object. Any other parameter, such as a record, a channel
 address, a value on the stack or in several registers, or a value that its
@@ -4850,6 +4856,10 @@ The following function and statement attributes are normative:
 | `check(name)` | Runs the call checker `name` at each direct call of the function; see [Call checkers](#call-checkers). |
 | `fp_exceptions(behavior)` | On a function definition: the floating exception behavior of its operations, `ignore`, `maytrap`, or `strict`; see [Types and object model](#types-and-object-model). |
 | `checker`, `checker("warning")` | Defines a call checker, controlled by the named warning when one is given; implies `eval_only`. |
+
+Compatible function attributes accumulate over the declarations and definition
+of a function. In particular, `returns_twice` and `noreturn` each apply to the
+function if any declaration or its definition specifies the attribute.
 
 `[[noreturn]]` is the sole no-return declaration spelling. Its calls perform
 no copy-out. Output-capable parameters are permitted but warned as unobservable.

@@ -48,6 +48,7 @@ std::string_view fixed_reason(const hir::Function& entity, bool private_abi,
     if (entity.abi_explicit) return "explicit-abi";
     if (entity.linkage == Linkage::Global) return "global";
     if (entity.naked) return "naked";
+    if (entity.returns_twice()) return "returns-twice";
     if (entity.abi_contract == hir::AbiContract::Registered) return "address-taken";
     if (entity.used || entity.retain) return "retained";
     return entry.fallback;

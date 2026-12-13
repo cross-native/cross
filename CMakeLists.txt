@@ -1949,6 +1949,18 @@ if(BUILD_TESTING)
             SKIP_REGULAR_EXPRESSION "skipping MIPS"
             LABELS "check.runtime;arch.mips;backend.native;feature.frame;feature.raw;feature.abi;isa.vr4300;profile.o32;endian.big;endian.little;opt.O2")
     endforeach()
+    foreach(mode declaration definition)
+        set(name cross_mips_naked_returns_twice_${mode})
+        add_test(NAME ${name} COMMAND "${CMAKE_COMMAND}"
+            -DCC=$<TARGET_FILE:cross_cc>
+            -DSTARTUP=${CMAKE_SOURCE_DIR}/test/support/mips_entry_start.s
+            -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/twice-${mode}
+            -DMARK_DEFINITION=$<STREQUAL:${mode},definition>
+            -P "${CMAKE_SOURCE_DIR}/test/backend/noreturn/twice.cmake")
+        set_tests_properties(${name} PROPERTIES
+            SKIP_REGULAR_EXPRESSION "skipping MIPS"
+            LABELS "check.runtime;arch.mips;backend.native;feature.calls;feature.abi;feature.raw;isa.vr4300;profile.o32;endian.big;endian.little;opt.O2")
+    endforeach()
     add_test(NAME cross_noreturn_frames COMMAND "${CMAKE_COMMAND}"
         -DCC=$<TARGET_FILE:cross_cc> -DHOST_CXX=${CMAKE_CXX_COMPILER}
         -DSOURCE=${CMAKE_SOURCE_DIR}/test/backend/noreturn/noreturn.x

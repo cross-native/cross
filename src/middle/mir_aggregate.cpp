@@ -1393,7 +1393,7 @@ public:
                 positions_[block.values[index].value] = Position{block.id, index};
         for (const auto& value : function_.values) {
             if (value.kind == ValueKind::Call && value.callee &&
-                returns_twice(module_.function(*value.callee)))
+                module_.function(*value.callee).returns_twice())
                 returns_twice_ = true;
         }
         deliver_results(uses, analysis);
@@ -1416,14 +1416,6 @@ private:
         ValueId load;
         std::vector<ValueId> casts;
     };
-
-    static bool returns_twice(const hir::Function& function) {
-        const auto marked = [](const FunctionDecl* declaration) {
-            return declaration && declaration->attribute("returns_twice");
-        };
-        return marked(function.definition) ||
-               std::any_of(function.declarations.begin(), function.declarations.end(), marked);
-    }
 
     bool same_record(hir::TypeId left, hir::TypeId right) const {
         return copied_record(module_, left) && copied_record(module_, right) &&

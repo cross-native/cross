@@ -2180,8 +2180,7 @@ ManagedSignatureClassification classify_signature_layout(
 // A naked function's interface. When every endpoint has a location, each
 // parameter, which is `in`, and the result travel in the register that it
 // names, and nothing travels on the stack; otherwise the ABI places the
-// automatic endpoints and the unnamed arguments. The function keeps every
-// register outside its interface and clobber contract.
+// automatic endpoints and the unnamed arguments.
 std::optional<SignatureLayout> naked_signature_layout(
     const hir::Module& module, const Subtarget& subtarget,
     const AbiEntry& abi, const hir::FunctionSignature& signature,
@@ -6612,9 +6611,21 @@ private:
                                 physical, machine::i64));
                     }
                 };
+            const auto* abi = entity
+                ? managed_abi_model(hir_, *entity, subtarget_, options_)
+                : abi_model(callee.abi);
+            const auto append_abi_clobbers = [&] {
+                if (abi->call_preserved_views.empty()) {
+                    append_clobbers(abi->call_clobbers);
+                } else {
+                    for (const auto& name : abi->call_clobbers)
+                        if (abi_clobbers(*abi, name, false)) append_clobbers({name});
+                }
+            };
             if (entity && entity->naked) {
-                // A naked callee writes its clobbers and its interface.
-                const auto* abi = managed_abi_model(hir_, *entity, subtarget_, options_);
+                // The naked body describes the first return only. A second
+                // return can also destroy every volatile register of its ABI.
+                if (abi && entity->returns_twice()) append_abi_clobbers();
                 if (const auto layout = abi ? naked_signature_layout(hir_, subtarget_, *abi, callee,
                                                                      result.call_argument_types)
                                             : std::nullopt) {
@@ -6628,9 +6639,7 @@ private:
                             if (piece.location.kind == LocationKind::Register)
                                 append_clobbers({piece.location.reg});
                 }
-            } else if (const auto* abi =
-                    entity ? managed_abi_model(hir_, *entity, subtarget_, options_)
-                           : abi_model(callee.abi)) {
+            } else if (abi) {
                 const auto* exact = entity && !(value.must_tail && managed_fully_custom(hir_, *entity))
                     ? earlier_summary(*entity) : nullptr;
                 if (exact) {
@@ -6650,13 +6659,7 @@ private:
                     }
                     append_clobbers(everything);
                 } else if (!entity || !managed_fully_custom(hir_, *entity)) {
-                    if (abi->call_preserved_views.empty()) {
-                        append_clobbers(abi->call_clobbers);
-                    } else {
-                        for (const auto& name : abi->call_clobbers) {
-                            if (abi_clobbers(*abi, name, false)) append_clobbers({name});
-                        }
-                    }
+                    append_abi_clobbers();
                 }
                 auto classified = classify_signature_layout(
                     hir_, subtarget_, callee, *abi, result.call_argument_types);
@@ -6697,9 +6700,6 @@ private:
             append_clobbers(callee.clobbers);
             const unsigned register_bits =
                 subtarget_.has_feature(Feature::Mips3) ? 64U : 32U;
-            const auto* abi = entity
-                ? managed_abi_model(hir_, *entity, subtarget_, options_)
-                : abi_model(callee.abi);
             auto preserved_bits = abi && (!entity || !managed_fully_custom(hir_, *entity))
                 ? preserved_integer_bits(*abi, register_bits) : register_bits;
             // A planned callee keeps the GPRs outside its summary only as
@@ -28835,15 +28835,13 @@ bool plan_dynamic_interfaces(const mir::ManagedModule& managed, hir::Module& mod
         for (std::size_t block = 0; block < function.blocks.size(); ++block) {
             block_index.emplace(function.blocks[block].id.value, block);
         }
-        // A call changes only what its exact summary names when it reaches
-        // a naked callee or one that the lowering summarizes, which it
-        // finishes first; other calls change every register their ABI does
-        // not preserve.
+        // Only a single-return naked interface or an exact summary
+        // can keep volatile registers across a call.
         const auto opaque_call = [&](const mir::ManagedValue& value) {
             if (value.kind != mir::ValueKind::Call) return false;
             if (!value.callee || !managed.owns(*value.callee)) return true;
             const auto& callee = module.function(*value.callee);
-            return !summarized(callee, false) && !callee.naked;
+            return !summarized(callee, false) && (!callee.naked || callee.returns_twice());
         };
         std::vector<bool> calls(function.blocks.size());
         bool compare_exchange = false;

@@ -318,9 +318,12 @@ bool FunctionPlanner::got_call(const machine::Instruction& call) const {
 }
 
 // Whether a call may change $gp: the callee's ABI may, also through its
-// pic_call_clobbers; a naked callee keeps it.
+// pic_call_clobbers. A single-return naked callee keeps it.
 bool FunctionPlanner::call_clobbers_gp(const machine::Instruction& call) const {
-    if (call.direct_callee && hir_.function(*call.direct_callee).naked) return false;
+    if (call.direct_callee) {
+        const auto& callee = hir_.function(*call.direct_callee);
+        if (callee.naked && !callee.returns_twice()) return false;
+    }
     const auto site = classify_call_site(hir_, subtarget_, options_, call);
     return !site || abi_clobbers(*site->first, "gp", true);
 }

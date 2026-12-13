@@ -49,3 +49,12 @@ if arch == "mips":
         assert re.search(r"\bj\s+(?:__cross_group_)?advance\b", text), text
     compile_unit("context.x", "-DWRONG_REGISTER", error="the naked interface in 'a0'")
     compile_unit("context.x", "-DWRONG_RESOURCE", error="unknown target resource in clobber")
+
+compile_unit("stable.x", "-DBAD_OUTPUT", error="returns_twice requires only 'in' parameters")
+
+# Both a generic instance and a global internalized by whole-program
+# compilation keep their declared interface, even with their bodies visible.
+result = subprocess.run([cc, "-S", "-O2", *flags, "-fwhole-program", "-fno-eval-calls",
+                         "--print-call-interfaces", source / "stable.x", "-o", "-"],
+                        text=True, capture_output=True, check=True)
+assert result.stderr.count("\tfixed\treason=returns-twice\t") == 2, result.stderr

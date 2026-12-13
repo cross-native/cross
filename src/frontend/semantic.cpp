@@ -3038,11 +3038,12 @@ std::unique_ptr<FunctionDecl> instantiate(
         result->attributes.push_back(std::move(copy));
     }
     // Concrete instances have a new entity name and templates disappear before
-    // evaluation/lowering. Keep a no-return contract supplied by a redeclaration
-    // as well as one written directly on the selected definition.
-    if (!result->attribute("noreturn"))
-        if (const auto* attribute = function_entity_attribute(program, source, "noreturn"))
-            result->attributes.push_back(*attribute);
+    // evaluation/lowering. Keep return contracts supplied by redeclarations.
+    for (const auto name : {"noreturn", "returns_twice"}) {
+        if (!result->attribute(name))
+            if (const auto* attribute = function_entity_attribute(program, source, name))
+                result->attributes.push_back(*attribute);
+    }
     result->result_location = source.result_location;
     // Preserve each deferred declaration promise on the concrete instance.
     // Required-type preparation resolves these private graphs using the target

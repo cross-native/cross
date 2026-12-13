@@ -302,14 +302,6 @@ private:
 
 } // namespace
 
-bool returns_twice(const hir::Function& function) {
-    const auto marked = [](const FunctionDecl* declaration) {
-        return declaration && declaration->attribute("returns_twice");
-    };
-    return marked(function.definition) ||
-           std::any_of(function.declarations.begin(), function.declarations.end(), marked);
-}
-
 SlotConflicts slot_conflicts(const ManagedFunction& function, const hir::Module& module,
                              StackReuse reuse) {
     SlotConflicts result;
@@ -318,7 +310,7 @@ SlotConflicts slot_conflicts(const ManagedFunction& function, const hir::Module&
     if (reuse == StackReuse::None) return result;
     for (const auto& value : function.values) {
         if (value.kind == ValueKind::Call && value.callee &&
-            returns_twice(module.function(*value.callee)))
+            module.function(*value.callee).returns_twice())
             return result;
     }
     // The slots that may share, and each one's position among them.

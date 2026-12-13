@@ -21,12 +21,15 @@
 
 namespace cross::hir {
 
-bool Function::noreturn() const {
-    return (definition && definition->attribute("noreturn")) ||
-        std::ranges::any_of(declarations, [](const FunctionDecl* decl) {
-            return decl->attribute("noreturn") != nullptr;
+static bool marked(const Function& function, std::string_view name) {
+    return (function.definition && function.definition->attribute(name)) ||
+        std::ranges::any_of(function.declarations, [name](const FunctionDecl* decl) {
+            return decl->attribute(name) != nullptr;
         });
 }
+
+bool Function::noreturn() const { return marked(*this, "noreturn"); }
+bool Function::returns_twice() const { return marked(*this, "returns_twice"); }
 
 namespace {
 
@@ -2009,11 +2012,17 @@ private:
             const auto abi_text = decode_attribute_string(representative->attribute("abi"));
             const auto selected = abi_text.empty() ? options_.abi : abi_text;
             function.abi_explicit = !abi_text.empty();
-            // A naked interface is fixed by its manual locations.
+            const bool twice = function.returns_twice();
+            if (twice) {
+                for (const auto& parameter : function.parameters)
+                    if (parameter.mode != ParameterMode::In)
+                        diagnostics_.error(parameter.location, "returns_twice requires only 'in' parameters");
+            }
+            // A naked entry and a second return both need a fixed interface.
             function.abi_contract =
                 !function.variadic && !function.abi_explicit && function.definition &&
                         function.linkage != Linkage::Global &&
-                        !representative->attribute("naked")
+                        !representative->attribute("naked") && !twice
                     ? AbiContract::Dynamic
                     : AbiContract::Registered;
             const auto* selected_abi =

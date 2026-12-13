@@ -331,6 +331,7 @@ struct Function {
     std::vector<VariadicBinding> variadic_bindings;
     bool naked{};
     [[nodiscard]] bool noreturn() const;
+    [[nodiscard]] bool returns_twice() const;
     // The definition's [[fp_exceptions]] behavior; none takes the options'.
     std::optional<floating::ExceptionBehavior> exception_behavior;
     BodyOwnership ownership{BodyOwnership::None};
