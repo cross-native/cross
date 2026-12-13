@@ -17871,6 +17871,35 @@ private:
                 });
             }
         }
+        // A hard-bound read is observable. Fuse it only with its
+        // immediately following store, keeping the physical use there.
+        if (!naked_ && !hard_slots_.empty()) {
+            for (auto& block : function.blocks) {
+                auto& code = block.instructions;
+                for (std::size_t i = 1; i < code.size(); ++i) {
+                    const auto& read = code[i - 1];
+                    auto& store = code[i];
+                    if (read.kind != machine::InstructionKind::Copy || !read.has_side_effects ||
+                        read.uses.size() != 1 || read.defs.size() != 1 ||
+                        store.kind != machine::InstructionKind::Target || store.patch ||
+                        (store.opcode != Opcode::Store && store.opcode != Opcode::PointerStore &&
+                         store.opcode != Opcode::GlobalStore) || store.uses.empty()) continue;
+                    const auto reg = read.uses.front();
+                    const auto value = read.defs.front();
+                    if (reg.kind != machine::RegisterKind::Physical || (reg.id != 29 && reg.id != 30) ||
+                        value.kind != machine::RegisterKind::Virtual || reg.mode != value.mode ||
+                        reads[value.id] != 1 || store.uses.back() != value) continue;
+                    store.uses.back() = reg;
+                    for (auto& operand : store.operands) {
+                        auto* source = std::get_if<machine::RegisterOperand>(&operand);
+                        if (source && source->value == value) source->value = reg;
+                    }
+                    store.has_side_effects = true;
+                    code.erase(code.begin() + static_cast<std::ptrdiff_t>(i - 1));
+                    changed = true;
+                }
+            }
+        }
         return changed || !folded.empty() || !widened_truths.empty();
     }
 
