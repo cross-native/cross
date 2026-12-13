@@ -27042,9 +27042,9 @@ private:
             function.frame.elide_incoming_saves) return;
         const auto paths = machine::save_paths(function);
         const auto written = clobbered_registers(function, true, true, paths);
-        // Allocation and the earlier preservation plan already price
-        // colors used in this body. The late choice only intercepts
-        // clobbers whose costs would otherwise pass on through it.
+        // Leave the existing transitive pricing in charge of colors
+        // clobbered only by calls. It accounts for sibling exits and
+        // narrower views that can pass through this function.
         const auto local = clobbered_registers(function, true, false, paths);
         for (const auto& name : entity.dynamic_save_if_written) {
             const auto reg = *gpr_id(name);
@@ -27059,7 +27059,7 @@ private:
         for (const auto& [name, budget] : entity.dynamic_save_budget) {
             const auto reg = *physical_register_id(name);
             const bool pair = reg.value >= fpr_physical_base && paired_fprs(subtarget_);
-            if ((!written.contains(reg.value) && !(pair && written.contains(reg.value + 1))) ||
+            if ((!local.contains(reg.value) && !(pair && local.contains(reg.value + 1))) ||
                 (pair && split_fpr_save(reg)) ||
                 std::ranges::find(function.callee_saved_registers, reg) !=
                     function.callee_saved_registers.end()) continue;
@@ -27070,7 +27070,9 @@ private:
                           options_.optimize_for == OptimizationGoal::MinimumSize;
         std::array<std::uint64_t, 64> costs{};
         costs.fill(branch_certain);
-        std::uint64_t setup = 0;
+        const bool new_frame = function.callee_saved_registers.empty() && !function.frame.local_size &&
+                               !function.frame.outgoing_argument_size;
+        std::uint64_t frame_runs = branch_certain;
         if (!size && options_.shrink_wrap) {
             auto trial = function;
             for (const auto& [reg, budget] : candidates) save_register(trial, reg);
@@ -27089,15 +27091,27 @@ private:
                         costs[piece.reg.id] += weight[block.id.value];
                 }
             }
-            if (function.callee_saved_registers.empty() && !function.frame.local_size &&
-                !function.frame.outgoing_argument_size) setup = weight[entry.value];
+            frame_runs = weight[entry.value];
         }
         // The first save in a frameless leaf also pays for stack adjustment.
-        // Amortize it over all profitable saves together.
-        std::uint64_t saving = 0;
-        for (const auto& [reg, budget] : candidates)
-            if (budget > costs[reg.value]) saving += budget - costs[reg.value];
-        if (saving <= setup) return;
+        // Price memory transfers against those two ALU instructions
+        // using the same reload and store costs as register homes.
+        if (new_frame) {
+            unsigned __int128 saving = 0;
+            for (const auto& [reg, budget] : candidates) {
+                if (budget <= costs[reg.value]) continue;
+                const bool fp = reg.value >= fpr_physical_base;
+                const auto store = fp ? (subtarget_.has_feature(Feature::SingleFloat)
+                                              ? Instruction::Swc1 : Instruction::Sdc1)
+                    : kept_register_bits(hir_, subtarget_, options_, function, reg) > 32
+                        ? Instruction::Sd : Instruction::Sw;
+                const auto transfer = size ? 2 : frame_access_cycles + store_cycles(store);
+                saving += static_cast<unsigned __int128>(budget - costs[reg.value]) * transfer;
+            }
+            const auto adjust = hir_.address_bits > 32 ? Instruction::Daddiu : Instruction::Addiu;
+            const auto issue = size ? 1 : subtarget_.instruction_cost(adjust).issue;
+            if (saving <= 2 * frame_runs * issue) return;
+        }
         for (const auto& [reg, budget] : candidates)
             if (budget > costs[reg.value]) save_register(function, reg);
     }

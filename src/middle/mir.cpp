@@ -21924,6 +21924,7 @@ struct PressureJoin {
     std::optional<ValueId> first;
     std::span<const ValueId> moved;
     std::array<unsigned, 2> entry{};
+    bool immediate_zero{};
 };
 
 LoopPressure loop_pressure(const ManagedFunction& function, const RegisterBudget& budget,
@@ -21938,6 +21939,13 @@ LoopPressure loop_pressure(const ManagedFunction& function, const RegisterBudget
         std::array<unsigned, 2> pressure{};
         for (const auto id : live) {
             if (count_register_units && function.values[id].kind == ValueKind::ConstantInteger) continue;
+            // The private retry can rematerialize positive floating zero
+            // at a store instead of keeping it alive through the join.
+            if (join && join->immediate_zero) {
+                const auto& value = function.values[id];
+                if (value.kind == ValueKind::ConstantFloating && !value.integer &&
+                    !value.integer_high) continue;
+            }
             const auto units = budget.weight(ValueId{id});
             for (unsigned bank = 0; bank < pressure.size(); ++bank)
                 pressure[bank] += count_register_units ? units[bank] : static_cast<unsigned>(units[bank] == 1);
@@ -24777,6 +24785,7 @@ bool floating_placement_fits(const ManagedFunction& function, const hir::Module&
     const auto live = block_liveness(function);
     const std::unordered_set<std::uint32_t> blocks{owner.value};
     PressureJoin original{join.first, {}};
+    original.immediate_zero = join.immediate_zero = keep_floating && options.machine_combine;
     const auto before = loop_pressure(function, budget, live, blocks, {}, true, &original);
     const auto after = loop_pressure(function, budget, live, blocks, {}, true, &join);
     const auto capacity = budget.capacity();
