@@ -308,6 +308,16 @@ operation. Calls and stores stay shared. A computed goto can jump through
 its allocated register directly. When the allocator compares spill costs,
 it gives extra weight to addresses that feed loads across a dispatch.
 
+With `-fcompare-branch-fusion`, testing an integer comparison's sole result
+against zero can branch on the original flags. With
+`-ffold-memory-operands`, an immediate comparison can read memory directly
+when the preceding load is nonvolatile, has the same width and its result
+is dead on both paths. For speed, `-fmachine-combine` can form a stride such
+as 24 with two scaled addresses when `lea` has lower latency than `imul`.
+With `-fschedule-insns2`, the scheduler weighs the issue cost of the whole
+prefix it would move above a conditional branch against the probability
+that execution takes that path.
+
 | Triple | Format | Default ABI |
 | --- | --- | --- |
 | `x86_64-w64-windows-gnu` | COFF | `x` |

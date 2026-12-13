@@ -3281,6 +3281,17 @@ private:
             }
             if (scale != 1 && scale != 2 && scale != 4 && scale != 8) {
                 const auto rcx = gpr("rcx", 64);
+                // Form the odd factor in the IMUL scratch. The final LEA
+                // absorbs any power of two that fits an address scale.
+                const auto shift = std::countr_zero(scale);
+                if (options_.machine_combine && options_.optimize_for == OptimizationGoal::Speed &&
+                    shift <= 3 && (scale >> shift) <= 9 && std::has_single_bit((scale >> shift) - 1) &&
+                    subtarget_.latency(Instruction::Leaq) < subtarget_.latency(Instruction::Imulq)) {
+                    lea(index, index, (scale >> shift) - 1, 0, rcx);
+                    lea(base, rcx, 1ULL << shift, 0, dest);
+                    store_integer(target, dest);
+                    return;
+                }
                 if (std::has_single_bit(scale)) {
                     move(Op::SimdMovq, index, rcx);
                     wide_form(Op::SimdShlq, {imm(static_cast<unsigned>(std::countr_zero(scale)))}, r(rcx), true);
@@ -14394,11 +14405,10 @@ private:
                     continue;
                 }
             }
-            if ((base == Opcode::CmpEq || base == Opcode::CmpNe) &&
-                has_property(definition->opcode,
-                             OpcodeProperty::Immediate) &&
-                definition->uses.size() == 1 &&
-                definition->operands.size() >= 2) {
+            const bool equality = (base == Opcode::CmpEq || base == Opcode::CmpNe) &&
+                has_property(definition->opcode, OpcodeProperty::Immediate) &&
+                definition->operands.size() >= 2;
+            if ((iszero || equality) && definition->uses.size() == 1) {
                 const auto* zero = std::get_if<machine::ImmediateOperand>(
                     &definition->operands.back());
                 const auto masked = definition->uses.front();
@@ -14408,15 +14418,37 @@ private:
                         return instruction.defs.size() == 1 &&
                                instruction.defs.front() == masked;
                     });
-                if (zero && zero->value == 0 && zero->high == 0 &&
-                    masked.kind == machine::RegisterKind::Virtual &&
-                    uses[masked.id] == 1 &&
-                    mask_definition != definition &&
-                    mask_definition->opcode == Opcode::AndImm &&
+                const bool single_use = (iszero || (zero && !zero->value && !zero->high)) &&
+                    masked.kind == machine::RegisterKind::Virtual && uses[masked.id] == 1 &&
+                    mask_definition != definition && !mask_definition->patch &&
+                    !mask_definition->has_side_effects;
+                // A comparison produces zero or one. Testing that byte
+                // against zero can use the original integer flags directly.
+                if (single_use && mask_definition->kind == machine::InstructionKind::Target &&
+                    !mask_definition->may_load && !mask_definition->uses.empty() &&
+                    mask_definition->uses.front().mode.bits <= 64) {
+                    const auto pred = binary_base_opcode(mask_definition->opcode);
+                    if ((has_property(pred, OpcodeProperty::Comparison) ||
+                         has_property(pred, OpcodeProperty::Test)) &&
+                        !has_property(pred, OpcodeProperty::Floating) &&
+                        !has_property(pred, OpcodeProperty::Vector)) {
+                        terminator.condition_predicate = mask_definition->opcode;
+                        terminator.uses = mask_definition->uses;
+                        terminator.operands = {mask_definition->operands.front(), truth, falsity};
+                        terminator.operands.insert(terminator.operands.end(),
+                            mask_definition->operands.begin() + 1, mask_definition->operands.end());
+                        if (iszero || base == Opcode::CmpEq) {
+                            std::swap(terminator.operands[1], terminator.operands[2]);
+                            std::swap(block.successors[0], block.successors[1]);
+                        }
+                        block.instructions.erase(definition);
+                        block.instructions.erase(mask_definition);
+                        continue;
+                    }
+                }
+                if (!iszero && single_use && mask_definition->opcode == Opcode::AndImm &&
                     mask_definition->uses.size() == 1 &&
-                    mask_definition->operands.size() >= 2 &&
-                    !mask_definition->patch &&
-                    !mask_definition->has_side_effects) {
+                    mask_definition->operands.size() >= 2) {
                     terminator.condition_predicate =
                         base == Opcode::CmpEq ? Opcode::TestEqImm
                                              : Opcode::TestNeImm;
@@ -17992,24 +18024,22 @@ private:
             const auto id = find_instruction_cost(subtarget_.target(), mnemonic);
             return id ? subtarget_.instruction_cost(*id).issue : 1U;
         };
-        const auto comparison_fits = [&](const machine::Instruction& compare,
-                                         machine::BlockId from, machine::BlockId to) {
-            const auto opcode = compare.opcode;
+        const auto prefix_cost = [&](const machine::Instruction& op) {
+            const auto opcode = binary_base_opcode(op.opcode);
+            if (opcode == Opcode::Expect || opcode == Opcode::IntrinsicNoop ||
+                opcode == Opcode::Reinterpret || opcode == Opcode::Trunc) return 0U;
             const bool test = has_property(opcode, OpcodeProperty::Test);
-            if ((!test && !has_property(opcode, OpcodeProperty::Comparison)) ||
-                has_property(opcode, OpcodeProperty::Floating) ||
-                has_property(opcode, OpcodeProperty::Vector) ||
-                compare.uses.empty()) return true;
-            if (!probabilities) probabilities = native::estimated_edge_probabilities(current_);
-            const auto chance = native::edge_probability(*probabilities, from.value, to.value);
-            const auto bits = compare.uses.front().mode.bits;
-            const auto compare_issue = test
-                ? issue(bits == 8 ? "testb" : bits == 16 ? "testw" : bits == 32 ? "testl" : "testq")
-                : issue(bits == 8 ? "cmpb" : bits == 16 ? "cmpw" : bits == 32 ? "cmpl" : "cmpq");
-            // The preceding branch offers one issue slot of overlap.
-            // A materialized predicate also pays for SETcc on the bypass.
-            return (branch_certain - chance) * (compare_issue + issue("setne")) <
-                chance * issue("jne");
+            if ((test || has_property(opcode, OpcodeProperty::Comparison)) && !op.uses.empty()) {
+                const auto bits = op.uses.front().mode.bits;
+                const auto compare = test
+                    ? issue(bits == 8 ? "testb" : bits == 16 ? "testw" : bits == 32 ? "testl" : "testq")
+                    : issue(bits == 8 ? "cmpb" : bits == 16 ? "cmpw" : bits == 32 ? "cmpl" : "cmpq");
+                return compare + issue("setne");
+            }
+            if (opcode == Opcode::Mul) return issue("imulq");
+            if (opcode == Opcode::IndexedAddress || opcode == Opcode::GlobalAddress ||
+                opcode == Opcode::StackAddress || opcode == Opcode::LabelAddress) return issue("leaq");
+            return issue("addq");
         };
         // Walk traces backward so a pure prefix pulled across a linear edge
         // can immediately become the candidate prefix for its predecessor.
@@ -18042,6 +18072,16 @@ private:
                 depths[successor.id.value] >= depths[predecessor.id.value];
             if (!linear && !speculate) continue;
 
+            // One branch can hide at most one branch issue slot. Charge
+            // the entire speculative prefix on the path that bypasses it.
+            std::uint64_t cost = 0;
+            const auto fits = [&](const machine::Instruction& op) {
+                cost += prefix_cost(op);
+                if (!cost) return true;
+                if (!probabilities) probabilities = native::estimated_edge_probabilities(current_);
+                const auto chance = native::edge_probability(*probabilities, predecessor.id.value, successor.id.value);
+                return (branch_certain - chance) * cost < chance * issue("jne");
+            };
             std::vector<std::size_t> candidates;
             for (std::size_t scan = 0;
                  scan < successor.instructions.size(); ++scan) {
@@ -18056,7 +18096,7 @@ private:
                 if (scheduling_barrier(candidate) ||
                     (speculate &&
                      (!safely_speculatable_across_branch(candidate) ||
-                      !comparison_fits(candidate, predecessor.id, successor.id) ||
+                      !fits(candidate) ||
                       std::ranges::any_of(candidate.defs, [&](auto reg) {
                           return reg.kind == machine::RegisterKind::Virtual && speculated.contains(reg.id);
                       })))) {
@@ -24970,6 +25010,7 @@ public:
             select_integer_arithmetic(function);
             select_storage(function);
             select_residual_scalars(function);
+            if (options_.fold_memory_operands) fold_immediate_compares(function);
             if (options_.machine_combine && options_.compare_select_fusion &&
                 options_.optimize_for == OptimizationGoal::Speed)
                 fold_carry_addresses(function);
@@ -26738,6 +26779,42 @@ private:
         for (auto& block : function.blocks) {
             select(block.instructions);
             for (auto& edge : block.edge_programs) select(edge.instructions);
+        }
+    }
+
+    // CMP imm, [base+disp] reads the same bytes as the adjacent load.
+    // The register holding those bytes must be dead on both outgoing edges.
+    static void fold_immediate_compares(machine::Function& function) {
+        std::optional<native::MachineLiveness> live;
+        for (auto& block : function.blocks) {
+            auto& code = block.instructions;
+            if (code.size() < 3 || code.back().kind != machine::InstructionKind::ConditionalBranch ||
+                !block.edge_programs.empty()) continue;
+            auto& cmp = code[code.size() - 2];
+            const auto& load = code[code.size() - 3];
+            if (load.opcode != Opcode::ScalarPointerLoad || load.patch || load.has_side_effects || load.debug_definition ||
+                load.uses.size() != 1 || load.defs.size() != 1 || load.operands.size() > 2 ||
+                cmp.operands.size() != 2 || cmp.uses.size() != 1 || cmp.patch ||
+                !std::holds_alternative<machine::ImmediateOperand>(cmp.operands.front())) continue;
+            const auto bits = load.defs.front().mode.bits;
+            if (!((bits == 8 && cmp.opcode == Opcode::SimdCmpb) ||
+                  (bits == 16 && cmp.opcode == Opcode::SimdCmpw) ||
+                  (bits == 32 && cmp.opcode == Opcode::SimdCmpl) ||
+                  (bits == 64 && cmp.opcode == Opcode::SimdCmpq))) continue;
+            const auto result = register_unit(function, load.defs.front());
+            const auto base = register_unit(function, load.uses.front());
+            if (!base || !result || result != register_unit(function, cmp.uses.front())) continue;
+            if (!live) live = native::unit_liveness(function, flags_storage.value + 1, phi_instruction, true);
+            if (live->blocks[live->index(block.id)].out.contains(*result)) continue;
+            const auto address = machine::Register::physical_register(
+                {static_cast<std::uint32_t>(*base)}, machine::i64);
+            cmp.operands.back() = machine::FrameAddressOperand{
+                address, static_cast<std::int32_t>(pointer_displacement(load, 1))};
+            cmp.uses = {address};
+            cmp.may_load = true;
+            cmp.may_trap = load.may_trap;
+            cmp.memory = load.memory;
+            code.erase(code.end() - 3);
         }
     }
 

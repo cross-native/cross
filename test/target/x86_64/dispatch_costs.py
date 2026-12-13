@@ -1,0 +1,43 @@
+# Copyright (C) 2026 Cross contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
+
+"""Check indexed address costs, branch predicates and guarded computation."""
+from pathlib import Path
+import re
+import subprocess
+import sys
+
+cc, cxx, output, abi = sys.argv[1:]
+source = Path(__file__).with_suffix(".x")
+runner = source.parents[2] / "support/native_entry.cpp"
+directory = Path(output)
+directory.mkdir(parents=True, exist_ok=True)
+args = [cc, "-target", "x86_64-unknown-linux-gnu", "-mabi=" + abi,
+        "-fno-eval-calls", "-fcheck-machine-writes"]
+
+for flags in (["-O2"], ["-O3"], ["-O3", "-fno-schedule-insns2"],
+              ["-O2", "-fno-machine-combine"], ["-O2", "-fno-fold-memory-operands"],
+              ["-O2", "-fno-compare-branch-fusion"], ["-Os"], ["-Oz"]):
+    asm = subprocess.check_output([*args, *flags, "-S", source, "-o", "-"], text=True)
+
+    def body(name):
+        return asm.split("\n" + name + ":\n", 1)[1].split(".size " + name + ",", 1)[0]
+
+    if len(flags) == 1 and flags[0] in ("-O2", "-O3"):
+        assert "imul" not in body("offset") and body("offset").count("leaq") == 2, body("offset")
+        assert not re.search(r"\bset\w+", body("lookup")), body("lookup")
+        assert re.search(r"cmpb\s+\$29, 16\(", body("lookup")), body("lookup")
+        assert "movzbl" in body("observed"), body("observed")
+        assert "movzbl" in body("retain"), body("retain")
+    if "-fno-machine-combine" in flags:
+        assert "imul" in body("offset"), body("offset")
+    if "-fno-fold-memory-operands" in flags:
+        assert "movzbl" in body("lookup"), body("lookup")
+    if flags[0] == "-O3":
+        entry = body("choose").split("cmpl", 1)[0]
+        assert "andl" not in entry and "leaq" not in entry, body("choose")
+
+    obj, exe = directory / "probe.o", directory / "probe"
+    subprocess.run([*args, *flags, "-c", source, "-o", obj], check=True)
+    subprocess.run([cxx, "-DCROSS_ENTRY=test_entry", runner, obj, "-o", exe], check=True)
+    subprocess.run([exe], check=True)
