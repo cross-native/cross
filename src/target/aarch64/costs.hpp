@@ -11,11 +11,14 @@
 
 namespace cross::aarch64 {
 
-// Native forms for legalization; scalar optimization costs remain undescribed.
+// Legalization requests native forms. Constant division also needs the
+// selected divide and high product, including the high word of a long multiply.
 inline std::vector<InstructionCostId> integer_operation_instructions(
-    const Subtarget&, CostedIntegerOperation operation,
+    const Subtarget& subtarget, CostedIntegerOperation operation,
     const IntegerOperationCostQuery& query) {
-    if (!query.native_only || (query.bits != 32 && query.bits != 64)) return {};
+    if (query.bits != 32 && query.bits != 64) return {};
+    if (!query.native_only && operation != CostedIntegerOperation::Divide &&
+        operation != CostedIntegerOperation::MultiplyHigh) return {};
     using I = Instruction;
     switch (operation) {
     case CostedIntegerOperation::Add: return {I::Add};
@@ -26,11 +29,19 @@ inline std::vector<InstructionCostId> integer_operation_instructions(
     case CostedIntegerOperation::Multiply: return {I::Mul};
     case CostedIntegerOperation::MultiplyHigh:
         if (query.bits == 64) return {query.is_signed ? I::Smulh : I::Umulh};
-        return {};
+        return {query.is_signed ? I::Smull : I::Umull, I::Lsr};
     case CostedIntegerOperation::CompareLess: return {I::Cmp};
     case CostedIntegerOperation::CompareGreaterEqualResult: return {I::Cmp, I::Cset};
-    case CostedIntegerOperation::Divide:
-        return {query.is_signed ? I::Sdiv : I::Udiv};
+    case CostedIntegerOperation::Divide: {
+        // Some tunes refine the mnemonic price by register width.
+        const auto divide = query.is_signed ? I::Sdiv : I::Udiv;
+        if (query.native_only || !subtarget.has_instruction(divide)) return {divide};
+        const auto name = query.is_signed ? (query.bits == 32 ? "sdiv/w" : "sdiv/x")
+                                          : (query.bits == 32 ? "udiv/w" : "udiv/x");
+        const auto form = find_instruction_cost(subtarget.target(), name);
+        if (form && subtarget.latency(*form)) return {*form};
+        return {divide};
+    }
     }
     return {};
 }

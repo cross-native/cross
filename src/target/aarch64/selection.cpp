@@ -2182,6 +2182,7 @@ private:
             return std::nullopt;
         case BinaryOperation::ShiftRightLogical:
         case BinaryOperation::ShiftRightArithmetic:
+            if (known && *known < 32 && high_word(left) && foldable(left, item)) return left;
             if (shifted_field(item)) return left;
             return std::nullopt;
         default: return std::nullopt;
@@ -4321,6 +4322,23 @@ private:
         return finish(Opcode::Ccmp, holds, {a, b}, std::nullopt);
     }
 
+    bool high_word(mir::ValueId id) const {
+        return bits_of(id) == 32 && (binary_is(id, mir::BinaryOperation::UnsignedMultiplyHigh) ||
+                                     binary_is(id, mir::BinaryOperation::SignedMultiplyHigh));
+    }
+
+    // Extract the high word and any following right shift in one X shift.
+    // Its low word is the result, even for a negative signed product.
+    void extract_high_word(Register to, const mir::ManagedValue& product,
+                           bool arithmetic, unsigned shift) {
+        const bool sign = product.binary == mir::BinaryOperation::SignedMultiplyHigh;
+        const auto wide = compute(sign ? Opcode::Smull : Opcode::Umull, 64,
+                                  {reg(product.operands[0]), reg(product.operands[1])});
+        const auto shifted = compute(arithmetic ? Opcode::AsrImmediate : Opcode::LsrImmediate,
+                                     64, {wide}, {32U + shift});
+        copy(to, shifted);
+    }
+
     void lower_binary(const mir::ManagedValue& item) {
         using mir::BinaryOperation;
         const auto to = reg(item.id);
@@ -4417,6 +4435,10 @@ private:
             return;
         case BinaryOperation::SignedMultiplyHigh:
         case BinaryOperation::UnsignedMultiplyHigh:
+            if (bits == 32) {
+                extract_high_word(to, item, false, 0);
+                return;
+            }
             if (bits != 64) {
                 unsupported(item.location, "a multiply-high at this width");
                 return;
@@ -4482,6 +4504,10 @@ private:
         case BinaryOperation::ShiftRightArithmetic: {
             const bool left_shift = item.binary == BinaryOperation::ShiftLeft;
             const bool arithmetic = item.binary == BinaryOperation::ShiftRightArithmetic;
+            if (folded && high_word(left)) {
+                extract_high_word(to, value(left), arithmetic, static_cast<unsigned>(*known));
+                return;
+            }
             if (folded) {
                 const auto field = *shifted_field(item);
                 extract(field.sign ? Opcode::Sbfx : Opcode::Ubfx, to, field);

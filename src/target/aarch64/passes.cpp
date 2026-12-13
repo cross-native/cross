@@ -329,16 +329,16 @@ std::optional<std::uint64_t> word_reciprocal(std::uint32_t divisor, unsigned pre
 // A known word fits the exact reciprocal interval with one UMULH. Keep
 // the same number of operations in the quotient and in its MSUB users.
 bool reduce_constant_divides(machine::Function& function, const Subtarget& subtarget,
-                             const std::vector<KnownBits>& known) {
+                             std::vector<KnownBits>& known) {
     struct Constant {
         std::optional<std::uint64_t> value;
         unsigned definitions{};
         unsigned reads{};
     };
-    // Most functions have no unsigned divider to price.
+    // MIR may already have replaced the division with a high word.
     const bool has_divide = std::ranges::any_of(function.blocks, [](const machine::Block& block) {
         return std::ranges::any_of(block.instructions, [](const Instruction& i) {
-            return i.opcode == Opcode::Udiv;
+            return i.opcode == Opcode::Udiv || i.opcode == Opcode::Umull;
         });
     });
     if (!has_divide) return false;
@@ -366,6 +366,61 @@ bool reduce_constant_divides(machine::Function& function, const Subtarget& subta
         }
     }
 
+    // A word remainder x - ((x*m) >> k)*d can share a packed multiplier.
+    // The long product may have come from arbitrary arithmetic. Require
+    // 0 <= (m*d - 2^k) * limit < 2^k, as for word_reciprocal above.
+    const auto pack = [&](Instruction& product, Instruction& shift, const Instruction& low,
+                          Instruction& rem) {
+        if (shift.opcode != Opcode::LsrImmediate || !plain_copy(low) || rem.opcode != Opcode::Msub ||
+            product.patch || shift.patch || low.patch || rem.patch ||
+            product.uses.size() != 2 || shift.uses.size() != 1 || rem.uses.size() != 3 ||
+            low.defs[0].mode.bits != 32 || rem.defs.front().mode.bits != 32 ||
+            !std::ranges::all_of(product.uses, virtual_register) || !virtual_register(rem.uses[1]) ||
+            shift.uses[0] != product.defs[0] || low.uses[0] != shift.defs[0] ||
+            rem.uses[0] != low.defs[0] || rem.uses[2] != product.uses[0]) return false;
+        const auto x = product.uses[0], literal = product.defs[0];
+        const auto precision = known[x.id].zero;
+        const auto amount = std::get<machine::ImmediateOperand>(shift.operands[1]).value;
+        if (precision == 0 || precision > 32 || amount < 32 || amount >= 64 ||
+            !virtual_register(literal) || constants[literal.id].definitions != 1 ||
+            constants[literal.id].reads != 1) return false;
+        const auto& m = constants[product.uses[1].id];
+        const auto& d = constants[rem.uses[1].id];
+        if (m.definitions != 1 || d.definitions != 1 || m.reads != 1 || d.reads != 1 ||
+            !m.value || !d.value || *m.value > 0xffffffffU || *d.value < 2 ||
+            bit_width(*d.value) > precision) return false;
+        const auto scale = std::uint64_t{1} << amount;
+        const auto limit = (std::uint64_t{1} << precision) - 1;
+        const auto scaled = *m.value * *d.value;
+        if (scaled < scale || scaled - scale > (scale - 1) / limit) return false;
+        const auto packed = word_reciprocal(static_cast<std::uint32_t>(*d.value), precision, true);
+        if (!packed) return false;
+        // As for UDIV below, budget another formation for the extra live
+        // multiplier. On a tie prefer the version without a shift.
+        const auto setup = constant_instructions(*m.value, 32);
+        const auto separate = setup + constant_instructions(*d.value, 32);
+        const auto combined = constant_instructions(*packed, 64);
+        const auto word_cost = subtarget.integer_operation_cost(CostedIntegerOperation::MultiplyHigh,
+                                                                 {32, false});
+        if (!word_cost || combined > separate ||
+            std::max(multiply.latency, multiply.issue) + combined > *word_cost + separate + setup)
+            return false;
+        product.opcode = machine_opcode(Opcode::MovImmediate);
+        product.uses.clear();
+        product.operands = {machine::ImmediateOperand{*packed, 0, machine::i64, false}};
+        shift.opcode = machine_opcode(Opcode::Umulh);
+        shift.uses = {x, literal};
+        shift.operands = {machine::RegisterOperand{x}, machine::RegisterOperand{literal}};
+        rem.uses[1] = literal;
+        rem.operands[1] = machine::RegisterOperand{literal};
+        // The remainder is below d. A following extension can use this bound.
+        if (virtual_register(rem.defs[0]) && constants[rem.defs[0].id].definitions == 1) {
+            const auto bits = bit_width(*d.value - 1);
+            known[rem.defs[0].id] = {bits, bits < 32 ? bits + 1 : 64U};
+        }
+        return true;
+    };
+
     const auto new_multiplier = [&] {
         const machine::VirtualRegisterId id{static_cast<std::uint32_t>(function.virtual_registers.size())};
         function.virtual_registers.push_back(machine::i64);
@@ -379,6 +434,11 @@ bool reduce_constant_divides(machine::Function& function, const Subtarget& subta
         auto& instructions = block.instructions;
         for (std::size_t index = 0; index < instructions.size(); ++index) {
             auto& divide = instructions[index];
+            if (divide.opcode == Opcode::Umull && index + 3 < instructions.size() &&
+                pack(divide, instructions[index + 1], instructions[index + 2], instructions[index + 3])) {
+                changed = true;
+                continue;
+            }
             if (divide.opcode != Opcode::Udiv || divide.patch || divide.defs.size() != 1 ||
                 divide.uses.size() != 2 || !std::ranges::all_of(divide.uses, virtual_register)) continue;
             const auto dividend = divide.uses[0];
@@ -547,6 +607,11 @@ bool eliminate_redundant_extensions(machine::Function& function, const ResultWid
                 instruction.opcode = machine_opcode(Opcode::Udiv);
                 changed = true;
             }
+        }
+    }
+    if (division_tune) changed |= reduce_constant_divides(function, *division_tune, known);
+    for (auto& block : function.blocks) {
+        for (auto& instruction : block.instructions) {
             if (instruction.kind != machine::InstructionKind::Target || instruction.defs.size() != 1 ||
                 instruction.uses.size() != 1 || !integer(instruction.uses.front()) ||
                 !integer(instruction.defs.front())) {
@@ -588,7 +653,6 @@ bool eliminate_redundant_extensions(machine::Function& function, const ResultWid
             changed = true;
         }
     }
-    if (division_tune) changed |= reduce_constant_divides(function, *division_tune, known);
     // An immediate mask can itself discard the extended bits. Rewrite the
     // use after simplifying redundant masks, so the two proofs cannot
     // remove both an extension and the mask that made it unnecessary.

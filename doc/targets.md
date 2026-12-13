@@ -1660,14 +1660,22 @@ priority for those registers. A loop with direct private calls can also
 keep a multi-instruction integer constant in a spare volatile register
 that those calls leave intact under `-fipa-ra`.
 
-At speed goals, `-fdiv-by-constant` and `-fmachine-combine` can replace
-an unsigned divide of a value known to fit 32 bits with an `umulh` by
-an exact reciprocal. The selected tuning CPU supplies the divide's
-width-specific latency and occupancy. The estimate accounts for early
-termination when the dividend has known leading zeros. It charges for
-forming the reciprocal and holding it when a remainder still needs
-the divisor. When the exact reciprocal interval permits it, a 32-bit
-`msub` for the remainder reads the divisor from the reciprocal's low word.
+At speed goals, `-fdiv-by-constant` compares the cost of signed and
+unsigned 32- and 64-bit division and remainder by a constant with that
+of an exact reciprocal sequence. The tuning CPU's divide latency for
+the operand width takes precedence over its general divide latency.
+The high half of a product uses `smull` or `umull` and a shift for
+32-bit operands, and `smulh` or `umulh` for 64-bit operands.
+`-fmachine-combine` can include the next right shift in the extraction
+of the high word. At `-Os` and `-Oz`, the compiler keeps the divide
+when a reciprocal would require a multiplication.
+
+For unsigned dividends known to fit 32 bits, `-fmachine-combine` can
+also select an exact reciprocal with a single `umulh`. When replacing
+a hardware divide, it accounts for width-specific latency, occupancy
+and early termination from known leading zeros. When the reciprocal
+interval permits it, a 32-bit `msub` reads the divisor from the low
+word of the same multiplier, saving a register.
 
 The vectorizers (`-ftree-loop-vectorize`,
 `-ftree-slp-vectorize`, `-ftree-early-exit-vectorize`) form 128-bit vectors

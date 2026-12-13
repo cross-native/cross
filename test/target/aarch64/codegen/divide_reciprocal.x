@@ -16,6 +16,14 @@ global u64 remainder_wide(in u32 value) {
     return (u64)value % 7u64;
 }
 
+// A high word followed by MSUB need not compute a remainder.
+[[noinline, runtime_only]]
+global u32 different_factors(in u32 value) {
+    u32 x = value & 65535u32;
+    u32 d = 99u32;
+    return x - (x / 100u32) * d;
+}
+
 [[noinline, runtime_only]]
 global u32 remainder_variable(in u32 value, in u32 divisor) {
     return value % divisor;
@@ -36,5 +44,6 @@ global u32 test_main() {
     }
     if (quotient_word(1914175956u32) != 116080197u32) return 4u32;
     if (remainder_wide(4294967295u32) != 3u64) return 5u32;
+    if (different_factors(99u32) != 99u32) return 6u32;
     return 0u32;
 }
