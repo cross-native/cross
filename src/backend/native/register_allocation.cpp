@@ -252,7 +252,14 @@ AllocationProblem build_allocation_problem(const machine::Function& function,
                         auto& value = result.values[reg.id];
                         value.active = true;
                         if (weighted) value.weight += loop.weights[b];
-                        if (policy.prioritize_spill_cost) value.spill_cost += loop.weights[b];
+                        if (policy.prioritize_spill_cost) {
+                            value.spill_cost += loop.weights[b];
+                            // A reload on the path to a branch or a load
+                            // also delays resolving the branch or address.
+                            if (!policy.copy_move_bytes && operands == &instruction.uses &&
+                                (instruction.kind == InstructionKind::ConditionalBranch || instruction.may_load))
+                                value.spill_cost += loop.weights[b];
+                        }
                         if (operands == &instruction.uses) {
                             ++value.uses;
                             if (weighted) {
@@ -458,9 +465,11 @@ AllocationProblem build_allocation_problem(const machine::Function& function,
 }
 
 namespace {
+enum class DegreeOrder { Endpoints, Density, Traffic };
+
 std::size_t color_degree(machine::Function& function, const RegisterFile& file,
     const CallPreservation& own, const AllocationPolicy& policy,
-    const AllocationProblem& problem, bool spill_density = false) {
+    const AllocationProblem& problem, DegreeOrder priority = DegreeOrder::Endpoints) {
     const auto count = problem.values.size();
     auto& assignments = function.virtual_register_assignments;
     // Naked functions may already have proven hard-register assignments.
@@ -618,10 +627,12 @@ std::size_t color_degree(machine::Function& function, const RegisterFile& file,
         const auto& x = problem.values[a]; const auto& y = problem.values[b];
         if (x.active != y.active) return x.active;
         if (x.unspillable != y.unspillable) return x.unspillable;
+        if (priority == DegreeOrder::Traffic && x.spill_cost != y.spill_cost)
+            return x.spill_cost > y.spill_cost;
         if (endpoint_rank(x) != endpoint_rank(y)) return endpoint_rank(x) > endpoint_rank(y);
         if (x.rematerializable != y.rematerializable) return !x.rematerializable;
         if (endpoint(a) != endpoint(b)) return endpoint(a);
-        if (spill_density) {
+        if (priority == DegreeOrder::Density) {
             const auto left = static_cast<long double>(x.spill_cost) / static_cast<long double>(x.length + 1);
             const auto right = static_cast<long double>(y.spill_cost) / static_cast<long double>(y.length + 1);
             if (left != right) return left > right;
@@ -1372,22 +1383,37 @@ std::size_t color_registers(machine::Function& function, const RegisterFile& fil
             }
             return costs;
         };
-        const auto before = cost();
-        auto ordinary = std::exchange(assignments, initial);
-        (void)color_degree(function, file, own, policy, problem, true);
-        const auto after = cost();
         const auto price = [&](const SpillCost& cost) {
             const auto unit = policy.frame_cost_unit;
             return cost.weighted + (unit ? (cost.frame_bytes + unit - 1) / unit : 0);
         };
+        auto best = cost();
+        const auto retry = [&](DegreeOrder order) {
+            auto previous = std::exchange(assignments, initial);
+            (void)color_degree(function, file, own, policy, problem, order);
+            auto trial = cost();
+            for (std::size_t bank = 0; bank < best.size(); ++bank) {
+                const auto& old = best[bank];
+                const auto& next = trial[bank];
+                if (price(next) < price(old) && next.saves <= old.saves &&
+                    (order == DegreeOrder::Traffic || next.accesses <= old.accesses)) {
+                    best[bank] = next;
+                } else {
+                    for (std::size_t id = 0; id < banks.size(); ++id)
+                        if (banks[id] == bank) assignments[id] = previous[id];
+                }
+            }
+        };
+        retry(DegreeOrder::Density);
+        // ABI affinities can keep cold values in registers across a whole
+        // loop. At speed, try paying more cold accesses to remove hot ones.
+        if (!policy.copy_move_bytes && std::ranges::any_of(best, [](const auto& bank) {
+                return bank.weighted > bank.accesses;
+            }))
+            retry(DegreeOrder::Traffic);
         std::size_t remaining = 0;
-        for (std::uint32_t id = 0; id < problem.values.size(); ++id) {
-            const auto& old = before[banks[id]];
-            const auto& next = after[banks[id]];
-            if (price(next) >= price(old) || next.accesses > old.accesses || next.saves > old.saves)
-                assignments[id] = ordinary[id];
+        for (std::size_t id = 0; id < assignments.size(); ++id)
             remaining += problem.values[id].active && !assignments[id];
-        }
         return remaining;
     }
     const auto count = problem.values.size();

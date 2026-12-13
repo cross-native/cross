@@ -19998,17 +19998,9 @@ private:
                 (cls != machine::VirtualRegisterClass::Vector ||
                  current_.virtual_registers[id].bits <= allocatable_vector_bits);
         }
-        std::vector<bool> narrow_integer_views(count);
         std::vector<std::pair<std::uint32_t, std::size_t>> parameter_definitions;
         for (auto& block : current_.blocks) {
             for (auto& instruction : block.instructions) {
-                if (instruction.opcode == Opcode::Trunc && !instruction.patch &&
-                    instruction.defs.size() == 1 && instruction.uses.size() == 1) {
-                    const auto result = instruction.defs.front();
-                    if (result.kind == machine::RegisterKind::Virtual && result.mode.bits < 32 &&
-                        instruction.uses.front().mode.bits > result.mode.bits)
-                        narrow_integer_views[result.id] = true;
-                }
                 const bool parameter =
                     instruction.source_parameter ||
                     instruction.opcode == Opcode::Parameter ||
@@ -20343,6 +20335,7 @@ private:
                 return false;
             };
         std::vector<machine::Instruction*> deferred_compare_scratch;
+        std::vector<machine::Instruction*> deferred_store_scratch;
         const auto stages_integer = [&](machine::Register reg) {
             return reg.kind == machine::RegisterKind::Virtual &&
                 current_.virtual_register_classes[reg.id] == machine::VirtualRegisterClass::Integer;
@@ -20436,18 +20429,23 @@ private:
                 }
                 if (rax && rcx && rdx && folded_compare(*item) && stages_integer(item->uses.front())) {
                     item->home_register_effects.push_back({{{rdx->storage_id}}, {{item->uses.front().id}}});
-                    // A truncation can share its source register. Let this
-                    // input keep DL or DX without making RDX generally
-                    // available to other ranges across the comparison.
                     if (options_.optimize_for == OptimizationGoal::Speed &&
-                        item->kind == machine::InstructionKind::ConditionalBranch &&
-                        narrow_integer_views[item->uses.front().id]) {
+                        item->kind == machine::InstructionKind::ConditionalBranch) {
                         const auto scratch = machine::Register::physical_register({rdx->storage_id}, machine::i64);
-                        if (std::erase(item->clobbers, scratch)) {
-                            reserve(*item, {rdx->storage_id}, {Scope::Across, Scope::Uses},
-                                    machine::VirtualRegisterId{item->uses.front().id});
-                            deferred_compare_scratch.push_back(item);
-                        }
+                        if (std::erase(item->clobbers, scratch)) deferred_compare_scratch.push_back(item);
+                    }
+                }
+                // Scalar indexed stores stage only a spilled data operand
+                // through R10. The second scratch is for the high word.
+                bool scalar_store = false;
+                if (r10 && !wide_form && item->opcode == Opcode::IndexedStore &&
+                    item->uses.size() == 3 && stages_integer(item->uses.back()) &&
+                    options_.optimize_for == OptimizationGoal::Speed) {
+                    const auto scratch = machine::Register::physical_register({r10->storage_id}, machine::i64);
+                    if (std::erase(item->clobbers, scratch)) {
+                        scalar_store = true;
+                        item->home_register_effects.push_back({{{r10->storage_id}}, {{item->uses.back().id}}});
+                        deferred_store_scratch.push_back(item);
                     }
                 }
                 if (!conditional && rax && rcx) {
@@ -20456,7 +20454,7 @@ private:
                         if (phi) reserve(*item, {scratch->storage_id}, {Scope::PhiDefs});
                     }
                 }
-                if (!safe_without_extra_integer_scratch(*item)) {
+                if (!scalar_store && !safe_without_extra_integer_scratch(*item)) {
                     if (wide_form && r8 && r9) {
                         for (const auto* scratch : {r8, r9})
                             reserve(*item, {scratch->storage_id}, {Scope::Across});
@@ -21733,6 +21731,8 @@ private:
             return problem;
         }();
 
+        for (auto* store : deferred_store_scratch)
+            if (!assigned(store->uses.back())) append_fixed_clobber(*store, "r10", machine::i64);
         for (auto* branch : deferred_compare_scratch)
             if (!assigned(branch->uses.front())) append_fixed_clobber(*branch, "rdx", machine::i64);
         for (auto& block : current_.blocks) {
