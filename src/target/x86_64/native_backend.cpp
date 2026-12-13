@@ -213,14 +213,25 @@ enum class LoweringPass : std::uint16_t {
     FinalizeFrame,
 };
 
-bool prefer_direct_dense_dispatch(const CompilerOptions& options,
-                                  std::size_t explicit_cases) {
-    const auto balance = std::min(options.risc_cisc_balance, 100U);
-    const auto maximum_direct_destinations =
-        std::size_t{2} + (std::size_t{6} * balance + 50U) / 100U;
-    return options.jump_tables && options.expensive_optimizations &&
-        options.optimize_for == OptimizationGoal::Speed &&
-        explicit_cases + 1U <= maximum_direct_destinations;
+native::JumpTableCosts jump_table_costs(const Subtarget& subtarget) {
+    const auto latency = [&](std::string_view name) {
+        const auto id = find_instruction_cost(subtarget.target(), name);
+        return id ? subtarget.latency(*id) : 1U;
+    };
+    const auto check = subtarget.latency(Instruction::Cmpq) + latency("ja");
+    const auto jump = latency("jmp");
+    // Compare with an imm8 and a mix of short and near branches. The
+    // table uses a RIP-relative LEA and signed word displacements.
+    native::JumpTableCosts costs;
+    costs.step = {subtarget.latency(Instruction::Cmpl) + latency("je"), 6};
+    costs.range_check = {check, 6};
+    costs.dispatch = {check + subtarget.latency(Instruction::Leaq) + latency("movslq") +
+                      subtarget.latency(Instruction::Addq) + jump, 6 + 7 + 4 + 3 + 2};
+    costs.rebase = {subtarget.latency(Instruction::Subq), 4};
+    costs.landing = {jump, 2};
+    costs.entry_bytes = 4;
+    costs.duplicated_copy_bytes = 3;
+    return costs;
 }
 
 bool same_fused_select_condition(const machine::Instruction& left,
@@ -1941,37 +1952,33 @@ public:
         form(compare_form(input.mode.bits, true), {r(work), r(work)}).defs = {flags()};
     }
 
-    template<class EdgeTarget>
-    void layout_dispatch(const machine::JumpTable& table, std::uint32_t table_index,
-                         EdgeTarget edge, std::optional<machine::BlockId> next) {
-        const auto count = table.entries.size() - (table.bounded ? 0U : 1U);
+    void layout_dispatch(const machine::JumpTable& table, std::uint32_t table_index) {
         const auto input = value_.uses.front();
         const auto bits = input.mode.bits;
-        const auto selector = color(input).value_or(gpr("rax", bits));
+        const auto base = value_.clobbers.front();
+        const bool destructive = value_.clobbers.size() == 1;
+        // Rebase in the comparison width, preserving the original selector
+        // on every edge when it has other users.
+        const auto selector = table.base && !destructive ? view(value_.clobbers.back(), bits)
+            : color(input).value_or(gpr("rax", bits));
         load_integer(input, selector);
-        const auto branch = [&](Op predicate, machine::BlockId target) {
-            code_.push_back(layout_branch(value_, machine::BlockOperand{edge(target)}, predicate));
-        };
-        if (prefer_direct_dense_dispatch(options_, count)) {
-            for (std::size_t index = 0; index < count; ++index) {
-                form(compare_form(bits, false), {imm(index), r(selector)}).defs = {flags()};
-                branch(Op::FlagsEq, table.entries[index]);
+        if (table.base) {
+            const auto bias = static_cast<std::int64_t>(table.base);
+            if (bits == 64 && bias != static_cast<std::int32_t>(bias)) {
+                form(Op::SimdMovabsq, {imm(table.base)}, r(base));
+                wide_form(Op::SimdSubq, {r(base)}, r(selector), true);
+            } else {
+                wide_form(alu_form(Op::Sub, bits), {imm(table.base, true)}, r(selector), true);
             }
-            const auto fallback = edge(table.fallback);
-            if (fallback != next)
-                code_.push_back(layout_branch(value_, machine::BlockOperand{fallback}));
-            return;
         }
-
-        if (bits < 64)
+        if (bits < 32 || (bits == 32 && !table.base))
             form(extension(bits, 32, false), {r(selector)}, r(view(selector, 32)));
         const auto wide = view(selector, 64);
         if (table.bounded) {
-            form(Op::SimdCmpq, {imm(count - 1), r(wide)}).defs = {flags()};
-            branch(Op::FlagsUgt, table.fallback);
+            form(Op::SimdCmpq, {imm(table.entries.size() - 1), r(wide)}).defs = {flags()};
+            code_.push_back(layout_branch(value_, machine::BlockOperand{table.fallback}, Op::FlagsUgt));
         }
-        const auto base = gpr("rbx", 64);
-        const auto offset = value_.clobbers.size() == 1 ? wide : gpr("rsi", 64);
+        const auto offset = destructive ? wide : value_.clobbers.back();
         auto& address = form(Op::LayoutTableAddress,
             {machine::SymbolOperand{"jump.table." + std::to_string(table_index),
                                     0, false, {}, {}, {}, table_index}}, r(base));
@@ -14829,26 +14836,57 @@ private:
             options_.code_model != CodeModel::Small) {
             return;
         }
-        const auto* table_base = find_register_view("rbx");
-        const auto* table_offset = find_register_view("rsi");
-        if (!table_base || !table_offset) return;
+        // Prefer scratch registers that do not displace values kept
+        // across calls or require new saves in the enclosing function.
+        const auto* abi = abi_model(current_.abi);
+        std::array<const RegisterView*, 2> scratch{};
+        std::size_t count = 0;
+        for (const bool clobbered : {true, false}) {
+            for (const auto name : ordinary_integer_names) {
+                const auto* view = find_register_view(name);
+                if (!view || current_function_may_clobber(*view) != clobbered ||
+                    (abi && register_reserved(subtarget_.target(), options_, *abi, name))) continue;
+                scratch[count++] = view;
+                if (count == scratch.size()) break;
+            }
+            if (count == scratch.size()) break;
+        }
+        if (count < scratch.size()) return;
         native::JumpTablePolicy policy;
         policy.equality_branch = [](const machine::Block& block)
             -> std::optional<native::EqualityBranch> {
             const auto& terminator = block.instructions.back();
             if (terminator.kind !=
                     machine::InstructionKind::ConditionalBranch ||
-                terminator.condition_predicate != Opcode::CmpEqImm ||
-                terminator.uses.size() != 1 ||
-                terminator.operands.size() < 4) {
+                terminator.operands.size() < 4 || terminator.patch) {
                 return std::nullopt;
             }
             const auto* truth = std::get_if<machine::BlockOperand>(
                 &terminator.operands[1]);
             const auto* falsity = std::get_if<machine::BlockOperand>(
                 &terminator.operands[2]);
-            const auto* constant = std::get_if<machine::ImmediateOperand>(
-                &terminator.operands.back());
+            const machine::ImmediateOperand* constant = nullptr;
+            std::vector<std::size_t> test;
+            if (terminator.condition_predicate == Opcode::CmpEqImm &&
+                terminator.uses.size() == 1) {
+                constant = std::get_if<machine::ImmediateOperand>(&terminator.operands.back());
+            } else if (terminator.condition_predicate == Opcode::CmpEq &&
+                       terminator.uses.size() == 2 && block.instructions.size() >= 2) {
+                // The compare has no imm64 form. Include the materialized
+                // right operand in the test. The planner checks its users
+                // before removing it.
+                const auto index = block.instructions.size() - 2;
+                const auto& value = block.instructions[index];
+                const auto right = terminator.uses.back();
+                if (value.opcode == Opcode::Constant && !value.patch &&
+                    !value.has_side_effects && value.defs.size() == 1 &&
+                    right.kind == machine::RegisterKind::Virtual &&
+                    value.defs.front() == right && right != terminator.uses.front() &&
+                    right.mode.bits == 64 && value.operands.size() == 1) {
+                    constant = std::get_if<machine::ImmediateOperand>(&value.operands.front());
+                    test.push_back(index);
+                }
+            }
             if (!truth || !falsity || !constant || constant->high != 0) {
                 return std::nullopt;
             }
@@ -14859,7 +14897,7 @@ private:
                 bits >= 64 ? constant->value
                            : constant->value &
                                  ((std::uint64_t{1} << bits) - 1U),
-                truth->target, falsity->target, {}};
+                truth->target, falsity->target, std::move(test)};
         };
         policy.emits_nothing = [](const machine::Instruction& instruction) {
             return instruction.kind == machine::InstructionKind::Target &&
@@ -14900,50 +14938,28 @@ private:
             return mask->value;
         };
         policy.goal = options_.optimize_for;
-        // The benchmarked x86-64 dispatch policy (OPTIMIZATIONS.md).
-        policy.benchmarked_minimum = 4;
+        policy.costs = jump_table_costs(subtarget_);
         if (!native::form_jump_tables(current_, policy)) return;
 
-        // Indexed dispatch addresses the table through RBX and an offset
-        // register: the selector's own when nothing else reads it, RSI
-        // otherwise. A direct compare chain needs neither.
+        // A selector used only by this jump may still be live around
+        // a backedge. Only a dead selector can hold the table offset.
         const auto paths = machine::save_paths(current_);
-        std::unordered_map<std::uint32_t, std::size_t> selector_uses;
-        for (const auto& block : current_.blocks) {
-            for (const auto& instruction : block.instructions) {
-                for (const auto use : instruction.uses) {
-                    if (use.kind == machine::RegisterKind::Virtual) {
-                        ++selector_uses[use.id];
-                    }
-                }
-            }
-        }
+        const auto live = native::virtual_liveness(current_, policy.is_phi);
         for (auto& block : current_.blocks) {
             if (block.instructions.empty()) continue;
             auto& jump = block.instructions.back();
-            const auto index = native::jump_table_index(jump);
-            if (!index || !jump.clobbers.empty()) continue;
-            const auto& table = current_.jump_tables[*index];
-            const auto cases =
-                table.entries.size() - (table.bounded ? 0U : 1U);
-            if (prefer_direct_dense_dispatch(options_, cases)) continue;
+            if (!native::jump_table_index(jump) || !jump.clobbers.empty()) continue;
             const auto selector = jump.uses.front();
-            const bool destructive_offset =
-                selector.kind == machine::RegisterKind::Virtual &&
-                selector_uses[selector.id] == 1;
-            jump.clobbers = {machine::Register::physical_register(
-                machine::PhysicalRegisterId{table_base->storage_id},
-                machine::i64)};
-            if (!destructive_offset) {
+            const auto clobber = [&](const RegisterView& view) {
                 jump.clobbers.push_back(machine::Register::physical_register(
-                    machine::PhysicalRegisterId{table_offset->storage_id},
-                    machine::i64));
-            }
-            if (!paths.contains(block.id)) continue;
-            add_preserved_storage(table_base->storage_id);
-            if (!destructive_offset) {
-                add_preserved_storage(table_offset->storage_id);
-            }
+                    {view.storage_id}, machine::i64));
+                if (paths.contains(block.id) && !current_function_may_clobber(view))
+                    add_preserved_storage(view.storage_id);
+            };
+            clobber(*scratch[0]);
+            if (selector.kind != machine::RegisterKind::Virtual ||
+                live.blocks[live.index(block.id)].out.contains(selector.id))
+                clobber(*scratch[1]);
         }
     }
 
@@ -29133,13 +29149,10 @@ private:
                 const auto edge_target = [&](machine::BlockId target) {
                     return edge_requires_copies(function, owner.id, target) ? stub(target) : target;
                 };
+                for (auto& target : table.entries) target = edge_target(target);
+                if (table.bounded) table.fallback = edge_target(table.fallback);
                 SimdSelection(function, subtarget_, options_, homes, transfer, code)
-                    .layout_dispatch(table, static_cast<std::uint32_t>(*index), edge_target, next);
-                const auto count = table.entries.size() - (table.bounded ? 0U : 1U);
-                if (!prefer_direct_dense_dispatch(options_, count)) {
-                    for (auto& target : table.entries) target = edge_target(target);
-                    table.fallback = edge_target(table.fallback);
-                }
+                    .layout_dispatch(table, static_cast<std::uint32_t>(*index));
             } else {
                 auto& indirect = code.emplace_back(layout_step(transfer, Opcode::LayoutJumpIndirect));
                 const auto address = machine::Register::physical_register(

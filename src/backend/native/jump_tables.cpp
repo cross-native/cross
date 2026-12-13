@@ -70,7 +70,7 @@ public:
                 forced_.insert(next);
                 heads.push_back(next);
             }
-            const auto plan = best_plan(ladder);
+            const auto plan = costed_plan(ladder);
             if (!plan) continue;
             rewrite(ladder, *plan);
             changed = true;
@@ -246,24 +246,6 @@ private:
         return ladder;
     }
 
-    std::optional<Plan> best_plan(const Ladder& ladder) const {
-        if (policy_.benchmarked_minimum) {
-            std::optional<Plan> best;
-            for (std::size_t first = 0; first < ladder.tests.size(); ++first) {
-                if (ladder.tests[first].value != 0) continue;
-                auto last = first;
-                while (last + 1 < ladder.tests.size() &&
-                       ladder.tests[last + 1].value == ladder.tests[last].value + 1) {
-                    ++last;
-                }
-                auto plan = benchmarked_plan(ladder, first, last);
-                if (plan && (!best || plan->cases > best->cases)) best = std::move(plan);
-            }
-            return best;
-        }
-        return costed_plan(ladder);
-    }
-
     // Whether no destination of the run is one of the blocks it removes.
     bool leaves_run(const Ladder& ladder, std::size_t first, std::size_t last) const {
         const std::unordered_set<std::size_t> removed(
@@ -282,30 +264,6 @@ private:
         if (!policy_.selector_maximum) return std::nullopt;
         return policy_.selector_maximum(function_.blocks[ladder.blocks[first]],
                                         ladder.tests[first].selector);
-    }
-
-    std::optional<Plan> benchmarked_plan(const Ladder& ladder, std::size_t first,
-                                         std::size_t last) const {
-        const auto count = last - first + 1;
-        if (count < *policy_.benchmarked_minimum || !leaves_run(ladder, first, last)) {
-            return std::nullopt;
-        }
-        const auto fallback = ladder.tests[last].falsity;
-        std::unordered_set<std::uint32_t> destinations;
-        for (auto at = first; at <= last; ++at) {
-            const auto truth = ladder.tests[at].truth;
-            if (!destinations.insert(truth.value).second || has_phi(truth)) return std::nullopt;
-        }
-        if (!destinations.insert(fallback.value).second || has_phi(fallback)) return std::nullopt;
-        Plan plan;
-        plan.first = first;
-        plan.last = last;
-        plan.cases = count;
-        for (auto at = first; at <= last; ++at) plan.entries.push_back(at);
-        const auto bound = maximum(ladder, first);
-        plan.bounded = !unreachable(fallback) && !(bound && *bound <= count);
-        if (!plan.bounded) plan.entries.push_back(no_case);
-        return plan;
     }
 
     // The run and layout whose table saves the most over its tests. Each

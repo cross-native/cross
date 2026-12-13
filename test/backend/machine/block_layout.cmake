@@ -101,10 +101,10 @@ string(REGEX MATCHALL "cmpq[\t ]+[$][0-6]"
     o3_dense_compares "${o3_dense_body}")
 list(LENGTH o3_dense_compares o3_dense_compare_count)
 if(o3_dense_body STREQUAL "" OR
-   NOT o3_dense_compare_count EQUAL 7 OR
-   o3_dense_body MATCHES "jmp[q]?[\t ]+[*]%")
+   NOT o3_dense_compare_count EQUAL 0 OR
+   NOT o3_dense_body MATCHES "jmp[q]?[\t ]+[*]%")
     message(FATAL_ERROR
-        "O3 small dense choice did not select direct compare dispatch\n"
+        "O3 masked dense choice did not select unchecked table dispatch\n"
         "${o3_dense_body}")
 endif()
 string(REGEX MATCH

@@ -77,11 +77,6 @@ struct JumpTablePolicy {
     std::function<unsigned(machine::Register)> selector_copy_bytes;
     OptimizationGoal goal{OptimizationGoal::Speed};
     JumpTableCosts costs;
-    // A target that keeps a benchmarked rule instead of comparing costs
-    // takes only runs of at least this many tests of 0, 1, 2, ... in ladder
-    // order whose destinations, the fallback included, are distinct blocks
-    // without PHIs.
-    std::optional<unsigned> benchmarked_minimum;
 };
 
 // A ladder is a chain of equality branches on one selector, each reached by

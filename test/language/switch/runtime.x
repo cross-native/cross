@@ -48,6 +48,64 @@ global i32 dense(in i32 op) {
     return result;
 }
 
+// Keep the selector live on both routes to the default.
+global i32 reordered(in i32 op) {
+    i32 result;
+    switch (op) {
+    case 0: result = 10; break;
+    case 1: result = 13; break;
+    case 2: result = 9; break;
+    case 3: result = 5; break;
+    case 4: result = 8; break;
+    case 5: result = 19; break;
+    case 7: result = 11; break;
+    case 6: result = 14; break;
+    case 8:
+    case -4: result = 15; break;
+    case -1: result = 3; break;
+    case -2: result = 6; break;
+    default: result = 21; break;
+    }
+    return result ^ op;
+}
+
+// The compare and the table bias both need a full-width constant.
+global u64 wide_range(in u64 op) {
+    switch (op) {
+    case 0xf000000000000001u64: return op + 11u64;
+    case 0xf000000000000002u64: return op + 3u64;
+    case 0xf000000000000003u64: return op + 8u64;
+    case 0xf000000000000004u64: return op + 9u64;
+    case 0xf000000000000005u64: return op + 2u64;
+    case 0xf000000000000006u64: return op + 7u64;
+    case 0xf000000000000007u64: return op + 6u64;
+    case 0xf000000000000008u64: return op + 1u64;
+    case 0xf000000000000009u64: return op + 4u64;
+    case 0xf00000000000000au64: return op + 5u64;
+    default: return op;
+    }
+}
+
+// With loop motion disabled the only use of op is the dispatch itself.
+global u32 roll(in u32 op, u32 x, u32 n) {
+    while (n--) {
+        switch (op) {
+        case 0: x ^= 21u32; break;
+        case 1: x += 16u32; break;
+        case 2: x *= 5u32; break;
+        case 3: x += 29u32; break;
+        case 4: x >>= 2u32; break;
+        case 5: x ^= 1u32; break;
+        case 6: x += 7u32; break;
+        case 7: x *= 2u32; break;
+        case 8: x -= 5u32; break;
+        case 9: x += 10u32; break;
+        default: x++; break;
+        }
+    }
+    return x;
+}
+
 global i32 dense_unreachable(in i32 op) {
     switch (op) {
     case 0: return case_value(op);
