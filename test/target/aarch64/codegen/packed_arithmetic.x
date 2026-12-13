@@ -85,7 +85,7 @@ typedef f32 f32x4 [[vector_size(16)]];
     a[1] = p[2];
     f32x2 b = (f32x2)p[1];
     b[1] = p[3];
-    return (a * (f32x2)1.0f32 + b * (f32x2)2.0f32);
+    return (a * (f32x2)5.0f32 + b * (f32x2)2.0f32);
 }
 
 [[noinline]] static f32x2 columns3(in const f32 *p) {
@@ -95,7 +95,7 @@ typedef f32 f32x4 [[vector_size(16)]];
     b[1] = p[4];
     f32x2 c = (f32x2)p[2];
     c[1] = p[5];
-    return (a * (f32x2)1.0f32 + b * (f32x2)2.0f32 + c * (f32x2)3.0f32);
+    return (a * (f32x2)5.0f32 + b * (f32x2)2.0f32 + c * (f32x2)3.0f32);
 }
 
 [[noinline]] static f32x2 columns4(in const f32 *p) {
@@ -107,7 +107,7 @@ typedef f32 f32x4 [[vector_size(16)]];
     c[1] = p[6];
     f32x2 d = (f32x2)p[3];
     d[1] = p[7];
-    return (a * (f32x2)1.0f32 + b * (f32x2)2.0f32 + c * (f32x2)3.0f32 + d * (f32x2)4.0f32);
+    return (a * (f32x2)5.0f32 + b * (f32x2)2.0f32 + c * (f32x2)3.0f32 + d * (f32x2)4.0f32);
 }
 
 [[noinline]] static f32x2 separate_rows(in const f32 *p, in const f32 *q) {
@@ -239,8 +239,8 @@ global i32 test_main() {
     f32x2 r2 = columns2(data);
     f32x2 r3 = columns3(data);
     f32x2 r4 = columns4(data);
-    if (r2[0] != 5.0f32 || r2[1] != 11.0f32 || r3[0] != 14.0f32 || r3[1] != 32.0f32 ||
-        r4[0] != 30.0f32 || r4[1] != 70.0f32) return 15;
+    if (r2[0] != 9.0f32 || r2[1] != 23.0f32 || r3[0] != 18.0f32 || r3[1] != 48.0f32 ||
+        r4[0] != 34.0f32 || r4[1] != 90.0f32) return 15;
     f32x4 v = visible_high(-0.0f32, 4.0f32);
     w.f = v[3];
     if (w.u != 0x80000000u32 || v[1] != 4.0f32 || v[2] != 8.0f32) return 16;
