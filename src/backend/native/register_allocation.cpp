@@ -1,7 +1,6 @@
 // Copyright (C) 2026 Cross contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "backend/native/register_allocation.hpp"
-#include "backend/native/jump_tables.hpp"
 #include "backend/native/machine_transform.hpp"
 #include "backend/native/register_verifier.hpp"
 #include "common/control_flow.hpp"
@@ -464,7 +463,8 @@ enum class DegreeOrder { Endpoints, Density, Traffic };
 std::size_t color_degree(machine::Function& function, const RegisterFile& file,
     const CallPreservation& own, const AllocationPolicy& policy,
     const AllocationProblem& problem, DegreeOrder priority = DegreeOrder::Endpoints,
-    std::span<const std::uint64_t> traffic = {}) {
+    std::span<const std::uint64_t> traffic = {},
+    std::span<const std::uint64_t> preserved_benefit = {}) {
     const auto count = problem.values.size();
     auto& assignments = function.virtual_register_assignments;
     // Naked functions may already have proven hard-register assignments.
@@ -622,6 +622,8 @@ std::size_t color_degree(machine::Function& function, const RegisterFile& file,
         const auto& x = problem.values[a]; const auto& y = problem.values[b];
         if (x.active != y.active) return x.active;
         if (x.unspillable != y.unspillable) return x.unspillable;
+        if (!preserved_benefit.empty() && preserved_benefit[a] != preserved_benefit[b])
+            return preserved_benefit[a] > preserved_benefit[b];
         if (!traffic.empty() && traffic[a] != traffic[b]) return traffic[a] > traffic[b];
         if (endpoint_rank(x) != endpoint_rank(y)) return endpoint_rank(x) > endpoint_rank(y);
         if (x.rematerializable != y.rematerializable) return !x.rematerializable;
@@ -1388,9 +1390,9 @@ std::size_t color_registers(machine::Function& function, const RegisterFile& fil
         };
         auto best = cost();
         std::vector<bool> memory_bank(best.size());
-        const auto retry = [&](DegreeOrder order) {
+        const auto retry = [&](DegreeOrder order, std::span<const std::uint64_t> benefit = {}) {
             auto previous = std::exchange(assignments, initial);
-            (void)color_degree(function, file, own, policy, problem, order, traffic);
+            (void)color_degree(function, file, own, policy, problem, order, traffic, benefit);
             auto trial = cost();
             for (std::size_t bank = 0; bank < best.size(); ++bank) {
                 const auto& old = best[bank];
@@ -1417,25 +1419,24 @@ std::size_t color_registers(machine::Function& function, const RegisterFile& fil
             for (std::size_t b = 0; b < function.blocks.size(); ++b) {
                 const auto& block = function.blocks[b];
                 if (block.successors.size() < 2 || block.instructions.empty() ||
-                    block.instructions.back().kind != InstructionKind::IndirectBranch ||
-                    jump_table_index(block.instructions.back())) continue;
+                    block.instructions.back().kind != InstructionKind::IndirectBranch) continue;
                 dispatch.unite(problem.live.blocks[b].out);
-                // A spilled dispatch phi needs a store on each incoming
-                // edge that changes it. The ordinary spill price counts
-                // just one definition at the join.
-                for (const auto& phi : block.instructions) {
-                    if (!policy.is_phi(phi) || phi.defs.size() != 1 || !virtual_reg(phi.defs[0])) continue;
-                    const auto dest = phi.defs[0];
-                    bool first = true;
-                    for (const auto source : phi.uses) {
-                        if (source == dest) continue;
-                        if (!first) traffic[dest.id] += loop.weights[b];
-                        first = false;
-                    }
-                }
             }
             for (std::size_t b = 0; b < function.blocks.size(); ++b) {
                 for (const auto& instruction : function.blocks[b].instructions) {
+                    // A dispatch value may merge before the block that
+                    // jumps. Charge a store for each changing incoming
+                    // edge. The ordinary price includes one definition.
+                    if (policy.is_phi(instruction) && instruction.defs.size() == 1 &&
+                        virtual_reg(instruction.defs[0]) && dispatch.contains(instruction.defs[0].id)) {
+                        const auto dest = instruction.defs[0];
+                        bool first = true;
+                        for (const auto source : instruction.uses) {
+                            if (source == dest) continue;
+                            if (!first) traffic[dest.id] += loop.weights[b];
+                            first = false;
+                        }
+                    }
                     if (!instruction.may_load && instruction.kind != InstructionKind::ConditionalBranch) continue;
                     for (auto reg : instruction.uses) {
                         if (!virtual_reg(reg) || function.virtual_register_classes[reg.id] !=
@@ -1454,6 +1455,34 @@ std::size_t color_registers(machine::Function& function, const RegisterFile& fil
             if (std::ranges::any_of(memory_bank, [](bool enabled) { return enabled; })) {
                 best = cost();
                 retry(DegreeOrder::Traffic);
+                // Values live through a dispatch compete for registers
+                // preserved by calls in the handlers. The benefit of
+                // keeping one in a preserved register is capped by its
+                // cheapest legal split. Try that order before coloring
+                // shorter ranges. Still score the complete allocation
+                // at its actual spill and split prices.
+                bool spilled = false;
+                dispatch.each([&](std::size_t id) {
+                    if (!assignments[id] && !problem.values[id].calls.empty()) spilled = true;
+                });
+                if (spilled && policy.split_cost) {
+                    std::vector<std::uint64_t> benefit(traffic.size());
+                    bool cheaper_split = false;
+                    dispatch.each([&](std::size_t index) {
+                        const auto id = static_cast<std::uint32_t>(index);
+                        const auto& value = problem.values[id];
+                        if (value.calls.empty()) return;
+                        auto& saving = benefit[id];
+                        saving = traffic[id];
+                        for (auto color : value.candidates) {
+                            if (!file.available(color) || file.intersects(value.forbidden, color) ||
+                                !problem.needs_call_split(id, color, function.virtual_registers[id].bits)) continue;
+                            saving = std::min(saving, policy.split_cost(id, color));
+                        }
+                        if (saving < traffic[id]) cheaper_split = true;
+                    });
+                    if (cheaper_split) retry(DegreeOrder::Traffic, benefit);
+                }
             }
         }
         std::size_t remaining = 0;

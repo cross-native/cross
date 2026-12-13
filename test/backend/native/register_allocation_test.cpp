@@ -648,6 +648,55 @@ bool loop_split_test() {
                   "keep cold values in their homes across a repeated call");
 }
 
+bool dispatch_split_test() {
+    const auto file = tiny_file(2);
+    auto function = pressure_function(2, true);
+    function.layout = {{0}, {1}, {2}};
+    function.blocks.resize(3);
+    auto& entry = function.blocks[0];
+    auto& loop = function.blocks[1];
+    auto& exit = function.blocks[2];
+    entry.successors = {{1}};
+    loop.id = {1};
+    loop.predecessors = {{0}, {1}};
+    loop.successors = {{1}, {2}};
+    exit.id = {2};
+    exit.predecessors = {{1}};
+
+    machine::Instruction load;
+    load.opcode = 5;
+    load.may_load = true;
+    load.uses = {reg(0)};
+    loop.instructions.assign(3, load);
+    load.uses = {reg(1)};
+    loop.instructions.push_back(load);
+    auto call = entry.instructions[2];
+    call.clobbers = {phys(0)};
+    loop.instructions.push_back(call);
+    machine::Instruction dispatch;
+    dispatch.kind = machine::InstructionKind::IndirectBranch;
+    dispatch.uses = {reg(0)};
+    loop.instructions.push_back(dispatch);
+    exit.instructions.assign(entry.instructions.begin() + 3, entry.instructions.end());
+    entry.instructions.resize(2);
+
+    // Only the first value can split around the call. Saving that value
+    // twice per iteration is cheaper than spilling the second address.
+    native::AllocationPolicy policy;
+    policy.is_phi = is_phi;
+    policy.priority = native::AllocationPriority::Degree;
+    policy.prioritize_spill_cost = true;
+    policy.call_split = [](const native::CallSplitCosts&) { return true; };
+    policy.split_cost = [](std::uint32_t, native::RegisterCandidate) { return 32; };
+    auto problem = native::build_allocation_problem(function, file, policy);
+    problem.values[1].forbidden.insert(0);
+    (void)native::color_registers(function, file, {{0, 0}}, policy, problem);
+    const auto& colors = function.virtual_register_assignments;
+    return expect(colors[0] == machine::PhysicalRegisterId{0} &&
+                  colors[1] == machine::PhysicalRegisterId{1},
+                  "split the cheaper dispatch value around the call");
+}
+
 bool spill_footprint_test() {
     auto file = tiny_file(1);
     file.units[0].bits = 512;
@@ -1256,4 +1305,4 @@ bool preservation_test() {
                   p.preserves({1}, 32) && !p.preserves({2}, 64), "preserved view widths");
 }
 }
-int main() { return liveness_test() && allocation_operands_test() && home_register_effect_test() && fixed_operands_test() && fixed_boundary_verifier_test() && reservation_test() && preservation_test() && register_file_test() && pair_candidate_test() && verifier_test() && phi_value_test() && dead_phi_test() && allocation_test() && constraint_test() && degree_eviction_test() && selection_inputs_test() && edge_program_cost_test() && common_copy_color_test() && endpoint_backedge_test() && shared_save_cost_test() && spill_priority_test() && loop_split_test() && spill_footprint_test() && split_eviction_test() && phi_cycle_test(false) && phi_cycle_test(true) && mixed_phi_cycle_test(false) && mixed_phi_cycle_test(true) && unswappable_phi_cycle_test() && parallel_verifier_test() && home_verifier_test() && spill_contract_test() && home_color_test() ? 0 : 1; }
+int main() { return liveness_test() && allocation_operands_test() && home_register_effect_test() && fixed_operands_test() && fixed_boundary_verifier_test() && reservation_test() && preservation_test() && register_file_test() && pair_candidate_test() && verifier_test() && phi_value_test() && dead_phi_test() && allocation_test() && constraint_test() && degree_eviction_test() && selection_inputs_test() && edge_program_cost_test() && common_copy_color_test() && endpoint_backedge_test() && shared_save_cost_test() && spill_priority_test() && loop_split_test() && dispatch_split_test() && spill_footprint_test() && split_eviction_test() && phi_cycle_test(false) && phi_cycle_test(true) && mixed_phi_cycle_test(false) && mixed_phi_cycle_test(true) && unswappable_phi_cycle_test() && parallel_verifier_test() && home_verifier_test() && spill_contract_test() && home_color_test() ? 0 : 1; }
