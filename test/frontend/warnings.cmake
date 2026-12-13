@@ -583,7 +583,7 @@ global i32 cursor(in const u8 *format, ...) {
 }
 ]=])
 expect(varargs_default "${varargs}"
-    "varargs_default.x:6:34: warning: variadic binding 'arguments' may have been advanced by an earlier call; restart it with \\$::variadic_start \\[-Wvarargs\\]")
+    "varargs_default.x:6:34: warning: variadic binding 'arguments' designates unspecified arguments if an earlier callee read through it. Use \\$::variadic_start\\(arguments\\) to restart at the first argument \\[-Wvarargs\\]")
 expect_count(varargs_default 1)
 if(NOT err MATCHES "varargs_default.x:2:35: note: 'arguments' was bound here")
     message(FATAL_ERROR "varargs_default: no note at the binding\n${err}")

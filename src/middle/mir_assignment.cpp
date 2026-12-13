@@ -1096,8 +1096,8 @@ void check_variadic_reuse(const ManagedFunction& function, const hir::Module& mo
         const auto& binding = bindings[binding_of[cell]];
         const auto name = spelling(binding.name, binding.location);
         diagnostics.warning(Warning::Varargs, location,
-            "variadic binding '" + name + "' may have been advanced by an earlier call; "
-            "restart it with $::variadic_start");
+            "variadic binding '" + name + "' designates unspecified arguments if an earlier "
+            "callee read through it. Use $::variadic_start(" + name + ") to restart at the first argument");
         diagnostics.note(source_position(binding.location), "'" + name + "' was bound here");
     }
 }
