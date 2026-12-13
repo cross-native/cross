@@ -22,7 +22,8 @@ struct UnmodeledCacheRead {};
 struct PrivateCallSummary {
     std::vector<machine::PhysicalRegisterId> clobbers;
     std::uint16_t kept_bits{};
-    // Bits at and above this width are zero in the first integer result register.
+    // Known extension width of the first integer result register.
+    // Zero extension on AArch64, the result type's extension on MIPS.
     std::uint16_t result_width{64};
     friend bool operator==(const PrivateCallSummary&, const PrivateCallSummary&) = default;
 };

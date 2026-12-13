@@ -1581,6 +1581,12 @@ void apply_dynamic_plan(const hir::Module& module, const hir::Function& entity,
         if (index < planned.size() && !planned[index].empty()) {
             piece.location.reg = planned[index];
         }
+        if (index < entity.dynamic_promoted.size() && entity.dynamic_promoted[index] &&
+            piece.promotion == AbiExtensionKind::None && piece.carrier_bits == 64 &&
+            piece.value_bit_offset == 0 && piece.value_bits < 32) {
+            piece.promotion = is_signed_integer(module, entity.parameters[index].type)
+                ? AbiExtensionKind::Sign : AbiExtensionKind::Zero;
+        }
         // An out or inout parameter passes the address of its channel,
         // which its caller computes from its frame base, or a returned
         // inout cell's initial word.
@@ -4604,7 +4610,7 @@ private:
                                           is_address_value(hir_, callee->result_type);
                         const auto destination = call.defs[definitions++];
                         const auto* entity = call.direct_callee ? &hir_.function(*call.direct_callee) : nullptr;
-                        const auto* summary = entity && !sign &&
+                        const auto* summary = entity && callee->result_type == entity->result_type &&
                                 (destination.mode.bits == 8 || destination.mode.bits == 16) &&
                                 pieces.size() == 1 && pieces.front().location.kind == LocationKind::Register &&
                                 pieces.front().location.reg == "v0" &&
@@ -16964,6 +16970,26 @@ private:
             }
             return known_extension(*definitions[value.id], definitions, depth + 1);
         };
+        // A remainder is smaller in magnitude than its divisor. A
+        // quotient already needed by another reader can leave the
+        // remainder expressed as x - (x / y) * y.
+        const auto remainder = [&](machine::Register divisor, bool sign) {
+            if (!mips3 || bits != 64 || divisor.kind != machine::RegisterKind::Virtual ||
+                divisor.id >= definitions.size() || !definitions[divisor.id]) return KnownExtension{};
+            const auto* producer = definitions[divisor.id];
+            auto bound = known_extension(*producer, definitions, depth + 1, true);
+            if (sign) return KnownExtension{65, bound.sign};
+            if (!producer->patch && producer->kind == machine::InstructionKind::Target &&
+                producer->opcode == Opcode::Sext && producer->uses.size() == 1) {
+                const auto narrow = producer->uses.front();
+                if (narrow.kind == machine::RegisterKind::Virtual && narrow.id < definitions.size() &&
+                    definitions[narrow.id]) {
+                    const auto before = known_extension(*definitions[narrow.id], definitions, depth + 2, true);
+                    if (before.zero < narrow.mode.bits) bound = before;
+                }
+            }
+            return KnownExtension{bound.zero, std::min(65U, bound.zero + 1)};
+        };
         // The width normalize_integer() extends from, if it extends.
         const auto normal_width = [&](unsigned width) -> unsigned {
             if (width <= 8) return 8;
@@ -17143,7 +17169,9 @@ private:
             // before claiming zeroes in the rest of its register.
             if (!definition.uses.empty() && (bits == 32 || (bits == 64 && mips3))) {
                 const auto dividend = input(0);
-                if (dividend.zero < bits) known.zero = dividend.zero;
+                if (definition.uses.size() == 2)
+                    known = remainder(definition.uses[1], definition.opcode == Opcode::Srem);
+                if (dividend.zero < bits) known.zero = std::min(known.zero, dividend.zero);
             }
             break;
         case Opcode::ShrU:
@@ -17182,8 +17210,36 @@ private:
                 known = KnownExtension::constant(held);
             }
             break;
+        case Opcode::GlobalAddress:
+        case Opcode::LabelAddress:
+        case Opcode::StackAddress:
+        case Opcode::IncomingAddress:
+        case Opcode::IndexedAddress:
+            if (bits == 32 && mips3 && hir_.address_bits == 32) known.sign = 32;
+            break;
+        case Opcode::Sub: {
+            if (bits == 32 && mips3) known.sign = 32;
+            if (bits != 64 || !mips3 || definition.uses.size() != 2) break;
+            const auto binary = [&](machine::Register reg) -> const machine::Instruction* {
+                if (reg.kind != machine::RegisterKind::Virtual || reg.mode.bits != bits ||
+                    reg.id >= definitions.size()) return nullptr;
+                const auto* op = definitions[reg.id];
+                return op && !op->patch && op->kind == machine::InstructionKind::Target &&
+                    op->uses.size() == 2 && op->defs.size() == 1 ? op : nullptr;
+            };
+            const auto* product = binary(definition.uses[1]);
+            if (!product || product->opcode != Opcode::Mul) break;
+            for (unsigned side : {0U, 1U}) {
+                const auto* quotient = binary(product->uses[side]);
+                if (!quotient || (quotient->opcode != Opcode::Sdiv && quotient->opcode != Opcode::Udiv) ||
+                    quotient->uses[0] != definition.uses[0] ||
+                    quotient->uses[1] != product->uses[1 - side]) continue;
+                known = remainder(quotient->uses[1], quotient->opcode == Opcode::Sdiv);
+                break;
+            }
+            break;
+        }
         case Opcode::Add:
-        case Opcode::Sub:
         case Opcode::Neg:
         case Opcode::Shl:
         case Opcode::Mul:
@@ -17206,14 +17262,15 @@ private:
         return known;
     }
 
-    // A resolved call can use the actual zero extension of an unsigned
-    // byte or halfword result. Publish it only when every normal return
+    // A resolved call can use the extension of a byte or halfword result
+    // matching its signedness. Publish it only when every normal return
     // places one proven value in v0 and there are no tail transfers.
     unsigned narrow_result_width(const machine::Function& function) const {
         const auto& entity = hir_.function(function.source);
         const auto& type = hir_.type(entity.result_type);
         if (type.kind != hir::Type::Kind::Builtin ||
-            (type.builtin != BuiltinType::U8 && type.builtin != BuiltinType::U16) ||
+            (type.builtin != BuiltinType::U8 && type.builtin != BuiltinType::U16 &&
+             type.builtin != BuiltinType::I8 && type.builtin != BuiltinType::I16) ||
             !private_clobbers(entity)) {
             return 64;
         }
@@ -17227,7 +17284,8 @@ private:
                 }
             }
         }
-        const auto mode = type.builtin == BuiltinType::U8 ? machine::i8 : machine::i16;
+        const auto mode = type_bits(hir_, entity.result_type) == 8 ? machine::i8 : machine::i16;
+        const bool sign = is_signed_integer(hir_, entity.result_type);
         const auto result = machine::Register::physical_register({2}, mode);
         unsigned widest = 0;
         bool returns = false;
@@ -17246,7 +17304,8 @@ private:
                 function.virtual_register_classes[source.id] != machine::VirtualRegisterClass::Integer) return 64;
             const auto* definition = definitions[source.id];
             if (!definition) return 64;
-            widest = std::max(widest, known_extension(*definition, definitions).zero);
+            const auto extension = known_extension(*definition, definitions);
+            widest = std::max(widest, sign ? extension.sign : extension.zero);
             if (widest > mode.bits) return 64;
             returns = true;
         }
@@ -17303,6 +17362,13 @@ private:
                 ? std::get_if<machine::ImmediateOperand>(&instruction.operands[1])
                 : nullptr;
             switch (opcode) {
+            case Opcode::Freinterpret:
+                // MTC1 reads only the low word of a GPR.
+                if (use.mode.bits == 32 && def.mode.bits == 32 &&
+                    def.kind == machine::RegisterKind::Virtual &&
+                    function.virtual_register_classes[def.id] == machine::VirtualRegisterClass::Floating)
+                    return low(32);
+                return all;
             case Opcode::Machine: {
                 // Word transfers ignore the high half. A memory operand
                 // still needs a canonical address, even in 32-bit mode.
@@ -28594,7 +28660,7 @@ bool plan_dynamic_interfaces(const mir::ManagedModule& managed, hir::Module& mod
         auto& entity = module.function(function.source);
         if (excluded[index] || entity.abi_contract != hir::AbiContract::Dynamic ||
             entity.naked || entity.variadic || entity.linkage == Linkage::Global ||
-            !function.labels.empty() ||
+            std::ranges::any_of(function.labels, &mir::ManagedLabel::external) ||
             entity.result_location ||
             std::any_of(entity.parameters.begin(), entity.parameters.end(),
                         [](const hir::Parameter& parameter) {
@@ -29076,6 +29142,35 @@ bool plan_dynamic_interfaces(const mir::ManagedModule& managed, hir::Module& mod
         if (std::any_of(unread.begin(), unread.end(), [](bool skipped) { return skipped; })) {
             entity.dynamic_unread = std::move(unread);
         }
+        // Prefer a promoted narrow input when every path into the
+        // callee already captures a promoted scalar. Put the promise in
+        // the shared layout so each call still enforces it after lowering.
+        for (std::size_t i = 0; i < parameters; ++i) {
+            const auto& formal = entity.parameters[i];
+            if (!movable[i] || formal.mode != ParameterMode::In || sites_of[index].empty()) continue;
+            const auto bits = type_bits(module, formal.type);
+            if (bits != 8 && bits != 16) continue;
+            if (!std::ranges::all_of(sites_of[index], [&](const CallSite& site) {
+                const auto& caller = managed.functions[site.caller];
+                const auto& args = caller.values[site.call.value].call_arguments;
+                if (i >= args.size() || !args[i].value) return false;
+                const auto* input = &caller.values[args[i].value->value];
+                if (input->type != formal.type) return false;
+                using enum mir::ValueKind;
+                // A load through a qualified pointer can have a cast
+                // removing the qualifier before the call.
+                if (input->kind == Cast && input->operands.size() == 1) {
+                    input = &caller.values[input->operands.front().value];
+                    const auto& type = module.type(input->type);
+                    if (type.kind != hir::Type::Kind::Builtin ||
+                        type.builtin != module.type(formal.type).builtin) return false;
+                }
+                return input->kind == Parameter || input->kind == Call || input->kind == Load ||
+                       input->kind == PointerLoad || input->kind == GlobalLoad || input->kind == IndexedLoad;
+            })) continue;
+            if (entity.dynamic_promoted.empty()) entity.dynamic_promoted.resize(parameters);
+            entity.dynamic_promoted[i] = true;
+        }
         entity.dynamic_registers = std::move(planned);
         entity.dynamic_free = std::move(free);
         interfaces.erase(function.source.value);
@@ -29209,6 +29304,7 @@ bool plan_dynamic_interfaces(const mir::ManagedModule& managed, hir::Module& mod
             entity.dynamic_free.clear();
             entity.dynamic_outputs.clear();
             entity.dynamic_unread.clear();
+            entity.dynamic_promoted.clear();
         }
         for (const auto index : order) {
             if (planned[index]) plan(index, true);

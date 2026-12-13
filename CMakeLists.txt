@@ -6187,7 +6187,7 @@ if(BUILD_TESTING)
             -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/mips-group-word
             -P "${group_word_dir}/group_word.cmake")
     set_tests_properties(cross_mips_group_word_codegen PROPERTIES
-        LABELS "check.compile;arch.mips;backend.native;feature.calls;feature.abi;feature.register_allocation;feature.model;isa.vr4300;endian.big;opt.O2")
+        LABELS "check.compile;arch.mips;backend.native;feature.calls;feature.abi;feature.register_allocation;feature.model;isa.r4000;isa.vr4300;endian.big;opt.O2")
     foreach(level O2 Os)
         add_test(NAME cross_mips_group_word_o32_${level}
             COMMAND "${CMAKE_COMMAND}"

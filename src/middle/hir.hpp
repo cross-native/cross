@@ -325,6 +325,8 @@ struct Function {
     // The `in` parameters, by parameter, that a planned dynamic function
     // does not read, which its callers then do not pass.
     std::vector<bool> dynamic_unread;
+    // Narrow integer inputs promoted by every caller of a private body.
+    std::vector<bool> dynamic_promoted;
     bool variadic{};
     std::vector<VariadicBinding> variadic_bindings;
     bool naked{};

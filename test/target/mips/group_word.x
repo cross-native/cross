@@ -88,7 +88,34 @@ global volatile u32 trace;
 global u32 keys[25];
 global u32 values[25];
 
+[[noinline, link_name("labeled")]] static i32 labeled(i32 index, const i32 *first, const i32 *last) {
+    if (index < 0) goto backward;
+    return first[index];
+backward:
+    return last[index];
+}
+
+[[noinline]] global i64 read_signed(i32 index, const i32 *p) {
+    return (i64)labeled(index, p, p + 2) + 1i64;
+}
+
+[[noinline, link_name("combine")]] static i16 combine(i16 a, u16 b) {
+    if (a < 0 && b > 32767) return a;
+    return 7;
+}
+
+[[noinline]] global i32 separate(const i16 *a, const u16 *b) {
+    return (i32)combine(*a, *b) - 1;
+}
+
 global i32 test_entry() {
+    i32 pair[2] = { -21, -39 };
+    i16 left = -32767;
+    u16 right = 65535;
+    if (read_signed(-1, pair) != -38i64 || read_signed(0, pair) != -20i64) return 9;
+    if (separate(&left, &right) != -32768) return 10;
+    right = 3;
+    if (separate(&left, &right) != 6) return 11;
     if (expand(-400, 6) != -398i64) return 1;
     if (expand(22, -3) != -1i64) return 2;
     if (convert(0x12345678fffffff0u64, 4) != -19i64) return 3;

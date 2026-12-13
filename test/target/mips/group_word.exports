@@ -6,3 +6,5 @@ convert
 short_test
 long_test
 test_entry
+read_signed
+separate

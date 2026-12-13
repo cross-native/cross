@@ -67,3 +67,40 @@ foreach(abi wordbank widebank)
         message(FATAL_ERROR "Parameter copies remain at a loop join\n${sample}")
     endif()
 endforeach()
+
+foreach(cpu vr4300 r4000)
+    set(flags -S -target mips-unknown-elf -mabi=o32 -march=${cpu} -O2 -fno-eval-calls)
+    execute_process(COMMAND "${CC}" ${flags} -fwhole-program
+        "-fwhole-program-exports=${CMAKE_CURRENT_LIST_DIR}/group_word.exports"
+        "${CMAKE_CURRENT_LIST_DIR}/group_word.x" -o "${OUTPUT}.${cpu}.s"
+        COMMAND_ERROR_IS_FATAL ANY)
+    file(READ "${OUTPUT}.${cpu}.s" asm)
+    body(labeled)
+    body(read_signed)
+    body(combine)
+    body(separate)
+    # The low return word of the i64 sum itself still needs the o32
+    # normalization after DADDIU. Check the argument and result of labeled.
+    if(labeled MATCHES "\tsll\t[^\n]*,0\n" OR
+       NOT read_signed MATCHES "\tjal\tlabeled\n\t[^\n]*\n\tdaddiu\t[^\n]*,[$]v0,1" OR
+       "${combine}${separate}" MATCHES "\t(andi|sll|sra)\t" OR
+       NOT separate MATCHES "\tlh\t" OR NOT separate MATCHES "\tlhu\t")
+        message(FATAL_ERROR "${cpu}: redundant extension at private call\n${labeled}${read_signed}${combine}${separate}")
+    endif()
+    execute_process(COMMAND "${CC}" ${flags} "${CMAKE_CURRENT_LIST_DIR}/extension_sources.x"
+        -o "${OUTPUT}.${cpu}.sources.s" COMMAND_ERROR_IS_FATAL ANY)
+    file(READ "${OUTPUT}.${cpu}.sources.s" asm)
+    body(widen)
+    body(bucket)
+    body(large)
+    body(blend)
+    if(blend MATCHES "\tsll\t" OR NOT blend MATCHES "\tmtc1\t")
+        message(FATAL_ERROR "${cpu}: MTC1 reads only the low word\n${blend}")
+    endif()
+    if(widen MATCHES "\tsll\t" OR NOT widen MATCHES "\taddiu\t" OR
+       NOT bucket MATCHES "\tddivu\t" OR NOT bucket MATCHES "\tdsubu\t" OR
+       bucket MATCHES "\t(mfhi|dsubu)\t[^\n]*\n([.]L[^\n]*\n)*\tsll\t[^\n]*,0\n" OR
+       NOT large MATCHES "\tmfhi\t[^\n]*\n\tsll\t[^\n]*,0\n")
+        message(FATAL_ERROR "${cpu}: unexpected extension of address or remainder\n${asm}")
+    endif()
+endforeach()
