@@ -6191,6 +6191,20 @@ if(BUILD_TESTING)
         LABELS "check.runtime;arch.mips;backend.native;feature.abi;feature.register_allocation;isa.vr4300;endian.big;opt.Os"
         SKIP_REGULAR_EXPRESSION "skipping MIPS")
 
+    foreach(width 32 64)
+        set(name cross_mips_group_bindings_${width})
+        add_test(NAME ${name} COMMAND "${CMAKE_COMMAND}"
+            -DCC=$<TARGET_FILE:cross_cc>
+            -DSOURCE=${CMAKE_SOURCE_DIR}/test/target/mips/group_bindings.x
+            -DSTARTUP=${CMAKE_SOURCE_DIR}/test/support/mips_entry_start.s
+            -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/group-bindings-${width}
+            -DWORD_VIEWS=$<STREQUAL:${width},32>
+            -P "${CMAKE_SOURCE_DIR}/test/target/mips/group_bindings.cmake")
+        set_tests_properties(${name} PROPERTIES
+            SKIP_REGULAR_EXPRESSION "skipping MIPS"
+            LABELS "check.runtime;arch.mips;backend.native;feature.raw;feature.calls;feature.abi;isa.vr4300;profile.o32;endian.big;endian.little;opt.O2")
+    endforeach()
+
     set(group_word_dir "${CMAKE_SOURCE_DIR}/test/target/mips")
     set(group_word_exports "-fwhole-program-exports=${group_word_dir}/group_word.exports")
     add_test(NAME cross_mips_group_word_codegen

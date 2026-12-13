@@ -530,6 +530,12 @@ addresses, for `fp`. It can instead preserve a whole s-register when its
 callers need the high bits. Callers keep across a call only what the
 compiled body leaves unchanged.
 
+A hard-bound local constrains register placement for the function's own
+interface and for calls it makes. It does not reserve that register for
+unrelated interfaces in the compilation group. A binding in a naked body
+therefore imposes no preservation requirement on unrelated private calls.
+Model and command-line register reservations still apply throughout.
+
 `natural_alignment_limit`, a power of two, is the largest alignment in bytes
 that a scalar type has by its size in compilations with the entry as their
 ABI; records, arrays, and alignment requests follow from it. Without it the

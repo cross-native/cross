@@ -28457,11 +28457,11 @@ bool plan_dynamic_interfaces(const mir::ManagedModule& managed, hir::Module& mod
     // layout. Hard-bound objects and data bases keep their registers.
     std::vector<std::vector<std::size_t>> callees(count);
     std::vector<bool> excluded(count);
-    std::unordered_set<std::string> bound;
-    for (const auto& base : options.data_bases) bound.insert(base.base);
+    std::unordered_set<std::string> fixed_registers;
+    for (const auto& base : options.data_bases) fixed_registers.insert(base.base);
     for (const auto name : gpr_names) {
         if (register_reserved(subtarget.target(), options, subtarget.abi_info(), name)) {
-            bound.emplace(name);
+            fixed_registers.emplace(name);
         }
     }
     // So does a function that code outside the group's direct calls may
@@ -28485,9 +28485,6 @@ bool plan_dynamic_interfaces(const mir::ManagedModule& managed, hir::Module& mod
     }
     for (std::size_t index = 0; index < count; ++index) {
         const auto& function = managed.functions[index];
-        for (const auto& slot : function.slots) {
-            if (slot.physical_location) bound.insert(*slot.physical_location);
-        }
         for (const auto& value : function.values) {
             // Ordinary registry operands are SSA reads and writes. Only a
             // transfer or a fixed register can observe a changed interface.
@@ -28600,8 +28597,18 @@ bool plan_dynamic_interfaces(const mir::ManagedModule& managed, hir::Module& mod
     }
     static constexpr std::array<std::string_view, 8> preserved_registers{
         "s0", "s1", "s2", "s3", "s4", "s5", "s6", "s7"};
+    // Only the entry and its direct callers have to place this interface.
+    // A local binding, including one in a naked body, reserves no register
+    // in other functions. Keep model and data-base reservations everywhere.
+    std::vector<std::unordered_set<std::string>> bound(count, fixed_registers);
     std::vector<std::vector<std::size_t>> callers(count);
     for (std::size_t index = 0; index < count; ++index) {
+        for (const auto& slot : managed.functions[index].slots) {
+            if (!slot.physical_location) continue;
+            bound[index].insert(*slot.physical_location);
+            for (const auto callee : callees[index])
+                bound[callee].insert(*slot.physical_location);
+        }
         for (const auto callee : callees[index]) {
             if (callers[callee].empty() || callers[callee].back() != index) {
                 callers[callee].push_back(index);
@@ -28735,7 +28742,7 @@ bool plan_dynamic_interfaces(const mir::ManagedModule& managed, hir::Module& mod
         // Each parameter that travels whole in one GPR may move; the others
         // keep their pieces, and so do indirect results.
         const auto& base_abi = *managed_abi_model(module, entity, subtarget, options);
-        auto reserved = bound;
+        auto reserved = bound[index];
         reserved.insert(base_abi.reserved_registers.begin(), base_abi.reserved_registers.end());
         auto taken = reserved;
         const auto take = [&](const std::vector<ValuePiece>& pieces) {
@@ -29495,7 +29502,7 @@ bool plan_dynamic_interfaces(const mir::ManagedModule& managed, hir::Module& mod
             const bool kept = planned_preserves(entity, name);
             const auto cost = kept ? width_costs[index][reg] : caller_costs[index][reg];
             if (cost.bytes == 0 || (kept && bits <= 32) ||
-                bound.contains(std::string(name)) ||
+                bound[index].contains(std::string(name)) ||
                 std::ranges::find(abi->reserved_registers, name) != abi->reserved_registers.end() ||
                 layout_uses_register(*layout, name) ||
                 std::ranges::find(entity.clobbers, name) != entity.clobbers.end()) continue;
