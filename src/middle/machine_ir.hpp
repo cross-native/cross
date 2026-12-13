@@ -647,7 +647,7 @@ struct Block {
     // How often the block ran, from a sample profile (-fprofile-sample-use).
     std::optional<sample::BlockCount> count;
     [[nodiscard]] std::optional<std::uint64_t> sampled_executions() const {
-        if (!count) return std::nullopt;
+        if (!count || count->unprofiled) return std::nullopt;
         return count->executions;
     }
     // In the function's cold part (-freorder-blocks-and-partition), which

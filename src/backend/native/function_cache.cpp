@@ -198,8 +198,8 @@ public:
         fields(state, type, offset);
     }
     void put(const sample::BlockCount& node) {
-        const auto& [executions, observed, partition_hint] = node;
-        fields(executions, observed, partition_hint);
+        const auto& [executions, observed, partition_hint, unprofiled] = node;
+        fields(executions, observed, partition_hint, unprofiled);
     }
     void put(const mir::FunctionEffects& node) {
         const auto& [known, writes_other, other_kinds, other_objects, writes_through, captures,

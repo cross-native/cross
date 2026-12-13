@@ -10503,7 +10503,7 @@ if(BUILD_TESTING)
                 -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/inline-profile
                 -P "${CMAKE_SOURCE_DIR}/test/middle/inline_profile.cmake")
     set_tests_properties(cross_inline_profile_codegen PROPERTIES
-        LABELS "check.compile;arch.x86_64;arch.mips;arch.aarch64;middle;feature.optimization;feature.calls;feature.profile;profile.o32;profile.n64;isa.vr4300;isa.mips64;opt.O2;opt.Os")
+        LABELS "check.compile;arch.x86_64;arch.mips;arch.aarch64;middle;feature.optimization;feature.calls;feature.profile;profile.o32;profile.n64;isa.r4000;isa.vr4300;isa.mips64;opt.O2;opt.Os")
     foreach(mode O2 O3 O2-budget)
         set(level ${mode})
         set(inline_profile_budget "")

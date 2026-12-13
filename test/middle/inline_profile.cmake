@@ -125,6 +125,23 @@ foreach(config "x86_64|call|jmp|-target;x86_64-unknown-linux-gnu"
           INLINED rare_loop:pick)
 endforeach()
 
+# A sampled line without a nested record does not make the inlined
+# loop cold. If there is a standalone record, take 20/100 of its 700 runs.
+file(READ "${PROFILE}" missing)
+file(WRITE "${OUTPUT}.own.prof" "${missing}accumulate:1500:100\n 0: 100\n 1: 100\n 3: 700\n 4: 700\n 5: 700\n 6: 100\n")
+foreach(cpu vr4300 r4000)
+    set(flags -target mips-unknown-elf -march=${cpu} -mabi=o32 -O2 -ffunction-sections)
+    check(${cpu}-missing "jal|j" FLAGS ${flags} ${profile}
+          INLINED walk_buffer:accumulate WHOLE walk_buffer)
+    execute_process(COMMAND "${CC}" -S ${flags} "-fprofile-sample-use=${OUTPUT}.own.prof"
+                    --print-machine-after=selection "${SOURCE}" -o "${OUTPUT}.${cpu}-own.s"
+                    ERROR_VARIABLE listing COMMAND_ERROR_IS_FATAL ANY)
+    string(REGEX MATCH "function walk_buffer[^#]*" walk "${listing}")
+    if(NOT walk MATCHES " count 140\n")
+        message(FATAL_ERROR "${cpu}: missing scaled loop count\n${walk}")
+    endif()
+endforeach()
+
 # A zstd-compressed profile reads the same.
 file(ARCHIVE_CREATE OUTPUT "${OUTPUT}.profile.zst" PATHS "${PROFILE}" FORMAT raw COMPRESSION Zstd)
 check(mips-hot-zstd "jal|j" FLAGS -O2 -mprofile=vr4300-o32 "-fprofile-sample-use=${OUTPUT}.profile.zst"

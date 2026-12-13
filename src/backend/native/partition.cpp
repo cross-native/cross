@@ -46,6 +46,8 @@ bool partition_cold_blocks(machine::Function& function, const PartitionPolicy& p
     constexpr std::uint64_t precision_denominator = 100000;
     const auto entry_precision = counts[function.entry.value] / precision_denominator;
     const auto is_cold = [&](std::uint32_t id) {
+        const auto& sample = function.blocks[id].count;
+        if (sample && sample->unprofiled) return false;
         const auto executions = counts[id];
         if (executions == 0) return true;
         const auto& block = function.blocks[id];

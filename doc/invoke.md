@@ -554,6 +554,9 @@ never ran. Code that a compilation inlines where the profiled program called
 its function counts by the function's own record, in proportion to the
 call's count over the record's `HEAD`, and code on a line without a count of
 its own, where the profiled program inlined calls, as often as they ran.
+If the call has a positive count and neither an inline record nor a
+usable record of the callee exists, the inlined body stays unprofiled.
+The absence of those samples alone cannot move it to a cold section.
 
 ### Probe sample text
 

@@ -132,7 +132,27 @@ global u32 cold_once(in u32 value) {
     return mix_word(value) + 1u32;
 }
 
+[[always_inline]] global u32 accumulate(in volatile u32 *it, in u32 size) {
+    u32 result = 0;
+    do {
+        result += *it++;
+        result ^= 1u32;
+    } while (--size != 0u32);
+    return result;
+}
+
+[[noinline]] global u32 walk_buffer(in volatile u32 *it, in u32 size) {
+    u32 total = 17;
+    if (size != 0u32) {
+        total = accumulate(it, size);
+    }
+    return total;
+}
+
 global u32 test_entry() {
+    u32 items[3] = { 2, 4, 8 };
+    if (walk_buffer(items, $::runtime(3u32)) != 15u32) return 12u32;
+    if (walk_buffer(items, $::runtime(0u32)) != 17u32) return 13u32;
     if (hot_once($::runtime(5u32), $::runtime(7u32)) != 2202847813u32) return 1u32;
     if (warm_once($::runtime(5u32), $::runtime(7u32)) != 2202847814u32) return 2u32;
     if (rare_loop($::runtime(5u32), $::runtime(6u32)) != 20u32) return 3u32;

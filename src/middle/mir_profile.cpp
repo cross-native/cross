@@ -467,6 +467,24 @@ public:
         return *memo_[site->value];
     }
 
+    // Missing records do not measure zero executions. Nested frames
+    // without a recorded parent inherit the same uncertainty.
+    bool entered_without_record(InlineSiteId site) {
+        while (site.value < function_.inline_sites.size()) {
+            const auto& call = function_.inline_sites[site.value];
+            if (const auto parent = (*this)(call.parent)) {
+                const auto at = profile_key(call.location, parent->declaration);
+                if (!at) return false;
+                const auto& callee = hir_module_.function(call.callee);
+                return parent->scaled(parent->record->calls_on(
+                    at->offset, callee.link_symbol, callee.line_identity)) != 0;
+            }
+            if (!call.parent) break;
+            site = *call.parent;
+        }
+        return false;
+    }
+
 private:
     [[nodiscard]] unsigned declared(hir::FunctionId id) const {
         return written_location(hir_module_.function(id).location).line;
@@ -548,7 +566,7 @@ private:
 // Recover its share when both ends corroborate that count and the other
 // arm has an independent, smaller count. Without a sample on that arm,
 // a residual within the same tolerance counts as zero.
-void reconcile_diamond_counts(const ManagedFunction& function,
+void reconcile_diamond_counts(const ManagedFunction& function, const std::vector<bool>& unprofiled,
                               std::vector<std::optional<std::uint64_t>>& known) {
     const auto agrees = [](std::uint64_t a, std::uint64_t b) {
         const auto [lo, hi] = std::minmax(a, b);
@@ -574,7 +592,8 @@ void reconcile_diamond_counts(const ManagedFunction& function,
         auto& inclusive = whole_a ? *a : *b;
         auto& other = whole_a ? b : a;
         if (!other) {
-            other = 0;
+            const auto missing = whole_a ? right.id : left.id;
+            if (unprofiled.empty() || !unprofiled[missing.value]) other = 0;
         } else if (*other && *other < std::min(total, *end)) {
             inclusive = std::min(inclusive, total - *other);
         }
@@ -615,7 +634,7 @@ std::vector<sample::BlockCount> sample_block_counts(const ManagedModule& module,
     std::vector<std::optional<std::uint64_t>> known(count);
     std::vector<std::uint64_t> partition_hints;
     std::optional<Scopes> recovered;
-    std::vector<bool> shared;
+    std::vector<bool> shared, unprofiled;
     if (!module.sample_profile->probes.empty()) {
         using Origin = std::pair<std::uint32_t, std::uint32_t>;
         std::map<Origin, std::vector<std::size_t>> copies;
@@ -704,6 +723,10 @@ std::vector<sample::BlockCount> sample_block_counts(const ManagedModule& module,
             if (!code) {
                 if (!site) return;
                 if (!recovered) recovered.emplace(module, function, hir_module, true);
+                if (scope.entered_without_record(*site)) {
+                    if (unprofiled.empty()) unprofiled.resize(count);
+                    unprofiled[block] = true;
+                }
                 const auto adjacent = (*recovered)(site);
                 if (!adjacent) return;
                 const auto at = profile_key(location, adjacent->declaration);
@@ -744,7 +767,7 @@ std::vector<sample::BlockCount> sample_block_counts(const ManagedModule& module,
         }
         observe(value.terminator.location, value.terminator.inline_site);
     }
-    if (module.sample_profile->probes.empty()) reconcile_diamond_counts(function, known);
+    if (module.sample_profile->probes.empty()) reconcile_diamond_counts(function, unprofiled, known);
     const auto counts = infer_block_counts(
         count,
         [&](std::uint32_t block) -> const std::vector<BlockId>& {
@@ -755,7 +778,8 @@ std::vector<sample::BlockCount> sample_block_counts(const ManagedModule& module,
     result.reserve(count);
     for (std::size_t block = 0; block < count; ++block) {
         result.push_back({counts[block], known[block].has_value() && (shared.empty() || !shared[block]),
-                          partition_hints.empty() ? 0 : partition_hints[block]});
+                          partition_hints.empty() ? 0 : partition_hints[block],
+                          !known[block] && !unprofiled.empty() && unprofiled[block]});
     }
     return result;
 }

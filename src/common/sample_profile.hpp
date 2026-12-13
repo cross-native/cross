@@ -93,6 +93,8 @@ struct BlockCount {
     bool observed{};
     // A recovered inline sample used only by cold partitioning.
     std::uint64_t partition_hint{};
+    // A sampled call entered an inline body without a profile.
+    bool unprofiled{};
 };
 
 // Fit block counts on the reachable CFG for hot/cold partitioning.
