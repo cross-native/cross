@@ -77,17 +77,31 @@ bool barrier(const Instruction& insn) {
            (insn.kind != machine::InstructionKind::Target && insn.kind != machine::InstructionKind::Copy);
 }
 
+struct LaneRead {
+    Instruction* user{};
+    unsigned operand{}, lane{};
+
+    void replace(Register source) const {
+        if (user->opcode == Opcode::VectorExtract || user->opcode == Opcode::VectorExtractLane) {
+            user->kind = machine::InstructionKind::Copy;
+            user->opcode = {};
+            user->operands.clear();
+        }
+        user->uses[operand] = source;
+        if (user->kind == machine::InstructionKind::Copy) return;
+        user->operands[operand] = machine::RegisterOperand{source};
+        // A standalone scalar is always in lane zero.
+        if (user->opcode == Opcode::VectorFmulElement || user->opcode == Opcode::VectorFmlaElement ||
+            user->opcode == Opcode::VectorFmlsElement) user->operands[operand + 1] = imm(0);
+    }
+};
+
 // A column is a private splat of the first word with the second
 // inserted in lane one. Both integer and floating lanes have this form.
 struct Column {
     unsigned splat, insert;
     unsigned low, high;
-    Instruction* extract;
-
-    bool explicit_extract() const {
-        return extract->opcode == Opcode::VectorExtractLane || extract->opcode == Opcode::VectorExtract;
-    }
-    unsigned extracted_lane() const { return explicit_extract() ? immediate(*extract, 1) : 0; }
+    LaneRead scalar;
 };
 
 void select_columns(Code& code, std::span<const Column> columns, const Subtarget& subtarget,
@@ -109,14 +123,14 @@ void select_columns(Code& code, std::span<const Column> columns, const Subtarget
     unsigned scalar = 0, extracts = 0, live = 0;
     for (unsigned k = 0; k < n; ++k) {
         const auto& c = columns[k];
-        if (!c.extract) {
+        if (!c.scalar.user) {
             live |= (1U << k) | (1U << (n + k));
             scalar += code[c.insert].opcode == Opcode::VectorInsert ?
                 cost(I::VectorDup) + cost(I::VectorIns) : cost(I::VectorZip1);
         } else {
-            live |= 1U << (c.extracted_lane() * n + k);
-            if (c.extract->opcode == Opcode::VectorExtract) extracts += cost(I::VectorUmov);
-            if (c.extract->opcode == Opcode::VectorExtractLane) extracts += cost(I::VectorDup);
+            live |= 1U << (c.scalar.lane * n + k);
+            if (c.scalar.user->opcode == Opcode::VectorExtract) extracts += cost(I::VectorUmov);
+            if (c.scalar.user->opcode == Opcode::VectorExtractLane) extracts += cost(I::VectorDup);
         }
     }
     while (live) {
@@ -137,22 +151,9 @@ void select_columns(Code& code, std::span<const Column> columns, const Subtarget
     const bool prefer_structure = subtarget.has_instruction(structure) && cost(structure) <= rows;
     if (!can_shuffle || (prefer_structure ? cost(structure) : rows) + extracts >= scalar) {
         for (const auto& c : columns) {
-            if (!c.extract) continue;
-            auto& use = *c.extract;
-            const bool high = c.extracted_lane() == 1;
-            const auto source = code[high ? c.high : c.low].defs[0];
-            if (c.explicit_extract() || use.kind == machine::InstructionKind::Copy) {
-                use.kind = machine::InstructionKind::Copy;
-                use.opcode = {};
-                use.operands.clear();
-                use.uses = {source};
-            } else {
-                for (unsigned k = 0; k < use.uses.size(); ++k) {
-                    if (use.uses[k] != code[c.insert].defs[0]) continue;
-                    use.uses[k] = source;
-                    use.operands[k] = machine::RegisterOperand{source};
-                }
-            }
+            if (!c.scalar.user) continue;
+            const bool high = c.scalar.lane == 1;
+            c.scalar.replace(code[high ? c.high : c.low].defs[0]);
             remove[c.splat] = remove[c.insert] = remove[high ? c.low : c.high] = true;
         }
         return;
@@ -182,16 +183,24 @@ void load_columns(Code& code, const std::map<unsigned, unsigned>& pairs,
     std::map<unsigned, Field> fields;
     struct Group { std::array<Column, 4> columns{}; unsigned mask{}; };
     std::map<std::pair<unsigned, unsigned>, Group> groups;
-    std::map<unsigned, Instruction*> extracts;
+    std::map<unsigned, LaneRead> scalar;
     for (auto& i : code) {
-        if (i.defs.size() != 1 || i.defs[0].mode.bits != 32 || barrier(i) || i.may_load || i.patch) continue;
+        if (i.defs.size() != 1 || barrier(i) || i.may_load || i.patch) continue;
         for (unsigned k = 0; k < i.uses.size(); ++k) {
             const auto r = i.uses[k];
             if (!is_virtual(r) || r.mode.bits < 64 || reads[r.id] != 1) continue;
-            if (can_read_lane(i, k, 0) ||
-                (i.kind == machine::InstructionKind::Copy && i.operands.empty() && i.uses.size() == 1) ||
-                ((i.opcode == Opcode::VectorExtractLane || i.opcode == Opcode::VectorExtract) &&
-                 immediate(i, 2) == 32 && immediate(i, 1) < 2)) extracts.emplace(r.id, &i);
+            if (i.opcode == Opcode::VectorFmulElement || i.opcode == Opcode::VectorFmlaElement ||
+                i.opcode == Opcode::VectorFmlsElement) {
+                if (k + 1 == i.uses.size() && immediate(i, k + 2) < 6 && immediate(i, k + 1) < 2)
+                    scalar[r.id] = {&i, k, immediate(i, k + 1)};
+            } else if (i.defs[0].mode.bits == 32) {
+                if (can_read_lane(i, k, 0) ||
+                    (i.kind == machine::InstructionKind::Copy && i.operands.empty() && i.uses.size() == 1))
+                    scalar[r.id] = {&i, k, 0};
+                else if ((i.opcode == Opcode::VectorExtractLane || i.opcode == Opcode::VectorExtract) &&
+                         immediate(i, 2) == 32 && immediate(i, 1) < 2)
+                    scalar[r.id] = {&i, k, immediate(i, 1)};
+            }
         }
     }
     for (unsigned at = 0; at < code.size(); ++at) {
@@ -213,7 +222,7 @@ void load_columns(Code& code, const std::map<unsigned, unsigned>& pairs,
         const auto n = (b.offset - a.offset) / 4;
         if (n < 2 || n > 4 || n > colors || a.offset / 4 >= n) continue;
         auto& group = groups[{a.base.id, n}];
-        group.columns[a.offset / 4] = {pair->second, at, a.at, b.at, extracts[i.defs[0].id]};
+        group.columns[a.offset / 4] = {pair->second, at, a.at, b.at, scalar[i.defs[0].id]};
         group.mask |= 1U << (a.offset / 4);
         if (group.mask != (1U << n) - 1) continue;
         select_columns(code, std::span{group.columns}.first(n), subtarget, remove);
