@@ -21924,7 +21924,6 @@ struct PressureJoin {
     std::optional<ValueId> first;
     std::span<const ValueId> moved;
     std::array<unsigned, 2> entry{};
-    bool immediate_zero{};
 };
 
 LoopPressure loop_pressure(const ManagedFunction& function, const RegisterBudget& budget,
@@ -21939,13 +21938,6 @@ LoopPressure loop_pressure(const ManagedFunction& function, const RegisterBudget
         std::array<unsigned, 2> pressure{};
         for (const auto id : live) {
             if (count_register_units && function.values[id].kind == ValueKind::ConstantInteger) continue;
-            // The private retry can rematerialize positive floating zero
-            // at a store instead of keeping it alive through the join.
-            if (join && join->immediate_zero) {
-                const auto& value = function.values[id];
-                if (value.kind == ValueKind::ConstantFloating && !value.integer &&
-                    !value.integer_high) continue;
-            }
             const auto units = budget.weight(ValueId{id});
             for (unsigned bank = 0; bank < pressure.size(); ++bank)
                 pressure[bank] += count_register_units ? units[bank] : static_cast<unsigned>(units[bank] == 1);
@@ -24779,22 +24771,34 @@ BlockId branch_for_select(detail::LoopBuilder& builder, BlockId head, ValueId fi
 // A target can retry with a price for keeping additional FP colors.
 bool floating_placement_fits(const ManagedFunction& function, const hir::Module& module,
                              const Subtarget& subtarget, const CompilerOptions& options,
-                             BlockId owner, PressureJoin join, bool keep_floating) {
+                             BlockId owner, PressureJoin join,
+                             std::optional<unsigned __int128> spill_budget) {
     const RegisterBudget budget(function, module, subtarget, options, 0, std::nullopt, true);
     if (!budget.modeled()) return false;
     const auto live = block_liveness(function);
     const std::unordered_set<std::uint32_t> blocks{owner.value};
     PressureJoin original{join.first, {}};
-    original.immediate_zero = join.immediate_zero = keep_floating && options.machine_combine;
     const auto before = loop_pressure(function, budget, live, blocks, {}, true, &original);
     const auto after = loop_pressure(function, budget, live, blocks, {}, true, &join);
     const auto capacity = budget.capacity();
     const auto calls = loop_call_abis(function, module, subtarget.target(), blocks);
     const auto preserved = budget.capacity(calls);
     for (unsigned bank = 0; bank < capacity.size(); ++bank) {
+        if (bank == 1 && spill_budget) {
+            // The join results have to fit, and no new value can span a
+            // call. A transient peak before scheduling is less certain.
+            // Charge a store, reload and load delay for each excess color.
+            if (join.entry[bank] > std::max(original.entry[bank], capacity[bank]) ||
+                after.across[bank] > before.across[bank]) return false;
+            const auto limit = std::max(before.peak[bank], capacity[bank]);
+            if (after.peak[bank] > limit &&
+                (after.peak[bank] - limit) * (2 + budget.loop_load_interlock(bank)) >
+                    *spill_budget) return false;
+            continue;
+        }
         if (after.across[bank] > std::max(before.across[bank], preserved[bank]) ||
             after.peak[bank] > std::max(before.peak[bank], capacity[bank])) return false;
-        if (options.ipa_ra && options.private_abi && !(bank == 1 && keep_floating) &&
+        if (options.ipa_ra && options.private_abi &&
             (join.entry[bank] > original.entry[bank] || after.peak[bank] > before.peak[bank] ||
              after.across[bank] > before.across[bank])) return false;
     }
@@ -24961,13 +24965,17 @@ bool distribute_floating_operations(ManagedFunction& function, const ManagedModu
         const auto split = select ? std::optional{operations.front()} : std::nullopt;
         if (added >= saved) continue;
         // A separately wrapped save can run at the join's frequency.
-        // Keep the capacity checks even when the callee can pay for it.
         if (save_budget && save_budget <= branch_certain &&
             (select || !options.shrink_wrap_separate ||
              Cost{frequency[owner->value]} * branch_certain >=
                  Cost{frequency[function.entry.value]} * save_budget)) continue;
+        std::optional<Cost> spill_budget;
+        if (save_budget) {
+            const auto visits = select ? branch_certain : frequency[owner->value];
+            spill_budget = (saved - added - 1) / std::max<std::uint64_t>(1, visits);
+        }
         if (!floating_placement_fits(function, module, subtarget, options,
-                                     *owner, {split, translated}, save_budget != 0)) continue;
+                                     *owner, {split, translated}, spill_budget)) continue;
 
         detail::LoopBuilder builder{function, module, source.location};
         auto join = *owner;
