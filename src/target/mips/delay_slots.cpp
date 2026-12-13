@@ -1239,7 +1239,7 @@ std::optional<DelayPlan> FunctionPlanner::scan_local_slot(
         const auto incoming_slot = [&](std::size_t slot) {
             if (!sequence[slot]->may_load || block.predecessors.size() != 1 ||
                 function.frame.prologue_block == block.id ||
-                !std::all_of(sequence.begin(), sequence.begin() + slot,
+                !std::ranges::all_of(std::span(sequence).first(slot),
                     [&](const auto* op) { return no_output_prefix(function, *op); })) return false;
             const auto& from = function.blocks[block.predecessors.front().value];
             if (from.instructions.empty() || from.cold != block.cold ||
@@ -2053,10 +2053,14 @@ void FunctionPlanner::plan_fallthrough_delays(const machine::Function& function,
         }
         const bool exits = depths[taken.value] < depths[block.id.value] &&
             depths[next->value] >= depths[block.id.value];
+        // A private fallthrough cannot run more often than its
+        // predecessor. Disregard contradictory samples.
+        const auto count = block.sampled_executions();
         const bool rarely_taken = options_.optimize_for == OptimizationGoal::Speed &&
+            (!count || fallthrough->sampled_executions().value_or(0) <= *count) &&
             edge_probability(plan_.profile_edges, block, taken) <= 0.25;
-        if (const auto edge = slots.edges.find(edge_key(block.id, taken));
-            edge != slots.edges.end() && !rarely_taken &&
+        const auto edge = slots.edges.find(edge_key(block.id, taken));
+        if (edge != slots.edges.end() && !rarely_taken &&
             (!exits || move_bridge(function, block.id, taken))) {
             // At size goals try a direct donor before duplicating a
             // word beyond an empty jump. Threading already bypasses
@@ -2114,12 +2118,11 @@ void FunctionPlanner::plan_fallthrough_delays(const machine::Function& function,
                 (physical_registers(function, candidate.defs.front()) & live_taken).any()) {
                 continue;
             }
-            // Replacing a taken fill with a speculative load loses
-            // that fill and issues an extra request on the bypass.
-            if (candidate.may_load && slots.edges.contains(edge_key(block.id, taken)) &&
-                probability <= (1 - probability) * (2 + load_gap(subtarget_, candidate, &function))) {
-                continue;
-            }
+            // Keep the loop continuation preference. Elsewhere an
+            // address proof alone does not pay for a new dynamic
+            // memory request in place of useful annulled work.
+            if (!exits && edge != slots.edges.end() && !edge->second.speculative &&
+                candidate.may_load && !nonfaulting_load(candidate)) continue;
             const bool existing = !prologue &&
                 (index == first || may_lead(function, instructions, first, index)) &&
                 profitable_edge_fill(function, block, *next, *fallthrough, index);
