@@ -25,8 +25,9 @@ for mode, flags in (("colored", []), ("spilled", ["-fno-register-allocation"])):
         assert re.search(r"\bvpandn\s", code), code
     if mode == "spilled" and lanes > 4:
         machine = result.stderr.split("function vector_edges\n")[1].split("\nfunction ")[0]
-        homes = re.findall(rf"spill size {lanes*4} align (\d+) offset (-?\d+) spill-for", machine)
+        homes = re.findall(rf"spill size {lanes*4} align (\d+) offset (-?\d+)(?: color \d+)? spill-for", machine)
         assert homes and all(int(a) == lanes*4 and int(o) % int(a) == 0 for a, o in homes), homes
+        assert len({offset for _, offset in homes}) < len(homes), homes
     obj, exe = directory / (mode + ".o"), directory / mode
     subprocess.run([*args, "-c", fixture, "-o", obj], check=True)
     if required <= host:
