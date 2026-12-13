@@ -12595,6 +12595,10 @@ if(BUILD_TESTING)
         "${CMAKE_SOURCE_DIR}/test/middle/selected_loads.py" $<TARGET_FILE:cross_cc>)
     set_tests_properties(cross_selected_loads_codegen PROPERTIES LABELS
         "check.codegen;arch.x86_64;arch.mips;arch.aarch64;middle;backend.native;feature.optimization;isa.vr4300;endian.big;endian.little;opt.O2;opt.O3")
+    add_test(NAME cross_link_walks_codegen COMMAND "${Python3_EXECUTABLE}"
+        "${CMAKE_SOURCE_DIR}/test/middle/link_walks.py" $<TARGET_FILE:cross_cc>)
+    set_tests_properties(cross_link_walks_codegen PROPERTIES LABELS
+        "check.codegen;arch.x86_64;arch.mips;arch.aarch64;middle;backend.native;feature.optimization;isa.vr4300;isa.r3000;isa.mips32r2;endian.big;endian.little;opt.O2;opt.O3")
     function(add_mir_scalar_runtime fixture level)
         set(source "${CMAKE_SOURCE_DIR}/test/middle/${fixture}.x")
         set(labels "check.runtime;middle;backend.native;feature.optimization;opt.${level}")
@@ -12628,8 +12632,22 @@ if(BUILD_TESTING)
     endfunction()
     foreach(level O2 O3)
         add_mir_scalar_runtime(selected_loads ${level})
+        add_mir_scalar_runtime(link_walks ${level})
         add_mir_scalar_runtime(peel_values ${level})
     endforeach()
+    function(add_link_walk_runtime cpu emulator)
+        set(name cross_link_walks_${cpu}_scheduled)
+        add_test(NAME ${name} COMMAND "${CMAKE_COMMAND}"
+            -DCC=$<TARGET_FILE:cross_cc> -DSOURCE=${CMAKE_SOURCE_DIR}/test/middle/link_walks.x
+            -DSTARTUP=${CMAKE_SOURCE_DIR}/test/support/mips_entry_start.s
+            -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/${name}
+            -DMIPS_CPUS=${cpu} -DQEMU_CPU=${emulator} -DEXPECTED=P "-DCC_FLAGS=-O3;-fno-eval-calls;${ARGN}"
+            -P "${CMAKE_SOURCE_DIR}/test/language/semantics/mips.cmake")
+        set_tests_properties(${name} PROPERTIES SKIP_REGULAR_EXPRESSION "skipping MIPS"
+            LABELS "check.runtime;middle;backend.native;feature.optimization;arch.mips;isa.${cpu};endian.big;endian.little;opt.O3")
+    endfunction()
+    add_link_walk_runtime(r3000 R4000 -fno-tree-fre -fno-move-loop-invariants)
+    add_link_walk_runtime(mips32r2 MIPS64R2-generic)
     set(nested_source "${CMAKE_SOURCE_DIR}/test/middle/nested_loops.x")
     add_test(NAME cross_runtime_nested_loops_x86_64
         COMMAND "${CMAKE_COMMAND}"
