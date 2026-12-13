@@ -404,6 +404,11 @@ TargetInfo with_target_properties(TargetInfo info) {
         return std::has_single_bit(scale) && scale <= 8 && std::in_range<std::int32_t>(bytes);
     };
     info.cost_model.scalar_select_mask = true;
+    info.cost_model.floating_instructions = [](unsigned) {
+        // The scheduling models price SSE arithmetic by its packed forms.
+        using I = x86_64::Instruction;
+        return TargetCostModel::FloatingInstructions{I::Addps, I::Addps, I::Mulps, I::Divps, I::Movsd};
+    };
     info.cost_model.indexed_double_literal_select = true;
     info.expand_wide_integer_vector_lanes = true;
     info.software_float_expansion = [](const Subtarget&, bool native_output) {

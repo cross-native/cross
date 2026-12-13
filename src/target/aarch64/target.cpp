@@ -231,6 +231,10 @@ TargetInfo make_target() {
     result.cost_model.bit_operation = &aarch64::bit_operation_instructions;
     result.cost_model.integer_register_bits = &aarch64::integer_register_bits;
     result.cost_model.select = &aarch64::select_instructions;
+    result.cost_model.floating_instructions = [](unsigned) {
+        using I = aarch64::Instruction;
+        return TargetCostModel::FloatingInstructions{I::Fadd, I::Fsub, I::Fmul, I::Fdiv, I::Fmov};
+    };
     result.cost_model.select_size_delta = &aarch64::select_size_delta;
     result.cost_model.cheaper_zero_branch = true;
     result.cost_model.bit_test_branch = aarch64::Instruction::Tbz;

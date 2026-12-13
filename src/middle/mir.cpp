@@ -13,6 +13,7 @@
 #include "middle/data_ir.hpp"
 #include "middle/initializer.hpp"
 #include "middle/mir_analysis.hpp"
+#include "middle/mir_loop_builder.hpp"
 #include "middle/mir_pass.hpp"
 #include "middle/mir_profile.hpp"
 #include "middle/patch_sink.hpp"
@@ -17952,9 +17953,67 @@ bool floating_one(const ManagedValue& value, unsigned bits) {
     return false;
 }
 
+// These operations are exact, but a subnormal input can still trap or
+// flush, and even a quiet NaN can raise Unimplemented on a legacy FPU.
+bool permits_floating_identity(const ManagedFunction& function, const hir::Module& module,
+                               hir::TypeId element, const floating::Environment& environment,
+                               const floating::NanEncoding& encoding) {
+    using floating::Exception;
+    const auto operand = floating::exception_set(Exception::DenormalOperand);
+    if (environment.flush_denormal_results && !(environment.traps & operand)) return false;
+    if (exception_behavior(function, module, environment) == floating::ExceptionBehavior::Ignore)
+        return true;
+    const auto format = *floating_format(module, element);
+    return !(environment.traps & (operand | floating::exception_set(Exception::Invalid) |
+                                  floating::exception_set(Exception::Underflow))) &&
+           encoding.propagation[static_cast<unsigned>(format)] != floating::NanPropagation::Unimplemented;
+}
+
+bool floating_identity(BinaryOperation operation, unsigned position,
+                       const ManagedValue& constant, unsigned bits) {
+    switch (operation) {
+    case BinaryOperation::Add:
+    case BinaryOperation::Subtract:
+        return (position || operation == BinaryOperation::Add) && floating_zero(constant, bits) &&
+               bit({constant.integer, constant.integer_high}, bits - 1) == (operation == BinaryOperation::Add);
+    case BinaryOperation::Multiply:
+    case BinaryOperation::SignedDivide:
+        return (position || operation == BinaryOperation::Multiply) && floating_one(constant, bits);
+    default: return false;
+    }
+}
+
+bool fold_floating_identities(ManagedFunction& function, const hir::Module& module,
+                              const floating::Environment& environment,
+                              const floating::NanEncoding& encoding) {
+    ValueReplacements replacements;
+    std::unordered_set<std::uint32_t> removed;
+    for (auto& value : function.values) {
+        if (value.kind != ValueKind::Binary || value.operands.size() != 2) continue;
+        const bool packed = vector_floating_type(module, value.type);
+        if (!packed && !floating_type(module, value.type)) continue;
+        const auto element = packed ? *module.type(value.type).element : value.type;
+        replacements.rewrite(value);
+        for (unsigned i : {1U, 0U}) {
+            const auto& operand = function.values[value.operands[i].value];
+            if (!floating_identity(value.binary, i, scalar_or_splat_lane(function, operand),
+                                   type_bits(module, element)) ||
+                !permits_floating_identity(function, module, element, environment, encoding)) continue;
+            replacements.add(value.id, value.operands[1 - i]);
+            removed.insert(value.id.value);
+            break;
+        }
+    }
+    if (removed.empty()) return false;
+    replacements.apply(function);
+    remove_replaced_values(function, removed);
+    return true;
+}
+
 void simplify_floating_math(ManagedFunction& function,
                             const hir::Module& hir_module,
-                            const CompilerOptions& options) {
+                            const CompilerOptions& options,
+                            const floating::NanEncoding& encoding) {
     std::unordered_set<std::uint32_t> removed;
     ValueReplacements replacements;
     for (auto& value : function.values) {
@@ -18002,6 +18061,8 @@ void simplify_floating_math(ManagedFunction& function,
         if (packed ? !vector_floating_type(hir_module, value.type)
                    : !floating_type(hir_module, value.type)) continue;
         const auto element = packed ? *hir_module.type(value.type).element : value.type;
+        if (!permits_floating_identity(function, hir_module, element,
+                                       options.floating_environment, encoding)) continue;
         const auto bits = type_bits(hir_module, element);
         const auto& left_constant = scalar_or_splat_lane(function, left);
         const auto& right_constant = scalar_or_splat_lane(function, right);
@@ -18019,21 +18080,12 @@ void simplify_floating_math(ManagedFunction& function,
             }
             break;
         case BinaryOperation::Multiply:
-            if (options.fast_math && floating_one(left_constant, bits)) {
-                replacement = right_id;
-            } else if (options.fast_math && floating_one(right_constant, bits)) {
-                replacement = left_id;
-            } else if (options.finite_math_only && !options.signed_zeros &&
+            if (options.finite_math_only && !options.signed_zeros &&
                        floating_zero(left_constant, bits)) {
                 replacement = left_id;
             } else if (options.finite_math_only && !options.signed_zeros &&
                        floating_zero(right_constant, bits)) {
                 replacement = right_id;
-            }
-            break;
-        case BinaryOperation::SignedDivide:
-            if (options.fast_math && floating_one(right_constant, bits)) {
-                replacement = left_id;
             }
             break;
         default: break;
@@ -24653,6 +24705,228 @@ std::vector<std::optional<BlockId>> value_definition_blocks(
         }
     }
     return result;
+}
+
+// Give a scalar select real edges immediately before the first operation
+// that uses it. Keep the condition and both operands in the original block.
+BlockId branch_for_select(detail::LoopBuilder& builder, BlockId head, ValueId first,
+                          ValueId condition, bool work_on_true) {
+    auto& function = builder.function;
+    const auto work = builder.block();
+    const auto tail = builder.block();
+    auto& before = function.blocks[head.value];
+    auto& after = function.blocks[tail.value];
+    const auto at = std::ranges::find(before.values, first);
+    after.values.assign(at, before.values.end());
+    before.values.erase(at, before.values.end());
+    after.terminator = std::move(before.terminator);
+    const auto site = after.terminator.inline_site;
+    auto current = before.effect;
+    for (const auto id : before.values)
+        if (const auto effect = function.values[id.value].effect_output) current = *effect;
+    for (const auto id : after.values) {
+        auto& value = function.values[id.value];
+        if (value.effect_input != current) continue;
+        value.effect_input = after.effect;
+        if (value.effect_output) function.effects[value.effect_output->value].input = after.effect;
+    }
+    if (after.terminator.effect == current) after.terminator.effect = after.effect;
+    for (const auto target : after.terminator.successors) {
+        auto& block = function.blocks[target.value];
+        std::ranges::replace(block.predecessors, head, tail);
+        for (auto& edge : function.effects[block.effect.value].incoming)
+            if (edge.predecessor == head) edge = {tail, after.terminator.effect};
+        for (const auto id : block.values)
+            for (auto& edge : function.values[id.value].incoming)
+                if (edge.predecessor == head) edge.predecessor = tail;
+    }
+    before.terminator = {};
+    builder.branch(head, {work_on_true ? work : tail, work_on_true ? tail : work}, current, condition);
+    before.terminator.inline_site = site;
+    builder.branch(work, {tail}, function.blocks[work.value].effect);
+    return tail;
+}
+
+// Translate the operands of each operation through the join. A dominating
+// value is available unchanged, a sibling phi supplies its edge value. A
+// short load/store prefix can follow the same edges in its original order.
+bool distribute_floating_operations(ManagedFunction& function, const hir::Module& module,
+                                    const Subtarget& subtarget, const CompilerOptions& options) {
+    const auto& costs = subtarget.target().cost_model;
+    if (!costs.floating_instructions || !options.tree_dce || !function.labels.empty() ||
+        options.optimize_for != OptimizationGoal::Speed) return false;
+    const auto encoding = subtarget.nan_encoding();
+    const auto& environment = options.floating_environment;
+    std::optional<UseLists> uses;
+    bool changed = false;
+    const auto original = function.values.size();
+    for (std::uint32_t index = 0; index < original; ++index) {
+        const auto& source = function.values[index];
+        const bool select = source.kind == ValueKind::Select;
+        if (!select && source.kind != ValueKind::Phi) continue;
+        const auto type = source.type;
+        const auto element = vector_floating_type(module, type) && !select
+            ? *module.type(type).element : type;
+        if (!floating_type(module, element) ||
+            !permits_floating_identity(function, module, element, environment, encoding)) continue;
+        const auto choice = source.id;
+        std::vector<PhiIncoming> edges = source.incoming;
+        if (select) edges = {{{}, source.operands[1]}, {{}, source.operands[2]}};
+        const auto lane = [&](ValueId id) -> const ManagedValue& {
+            return scalar_or_splat_lane(function, function.values[id.value]);
+        };
+        const auto bits = type_bits(module, element);
+        if (std::ranges::none_of(edges, [&](PhiIncoming edge) {
+                return floating_one(lane(edge.value), bits) || floating_zero(lane(edge.value), bits);
+            })) continue;
+        if (!uses) uses.emplace(function);
+        const auto owner = uses->definition_block(choice);
+        if (!owner || (!select && (*owner == function.entry || edges.size() < 2 ||
+            std::ranges::any_of(edges, [&](PhiIncoming edge) {
+                const auto& term = function.blocks[edge.predecessor.value].terminator;
+                return edge.predecessor == *owner || (term.kind != TerminatorKind::Branch &&
+                    (term.kind != TerminatorKind::ConditionalBranch || term.successors[0] == term.successors[1]));
+            })))) continue;
+
+        // Usual arithmetic conversions can requalify one side of the
+        // operation to match the other (for instance, a const load).
+        const auto matches = [&](ValueId id) {
+            const auto& view = function.values[id.value];
+            return id == choice || (view.kind == ValueKind::Cast &&
+                view.cast == CastOperation::Reinterpret && view.operands.front() == choice &&
+                unqualified_representation_compatible(module, view.type, type));
+        };
+        const auto instructions = costs.floating_instructions(bits);
+        const auto move = subtarget.latency(instructions.move);
+        std::vector<ValueId> operations;
+        std::vector<ValueId> prefix;
+        std::vector<ValueId> translated;
+        std::vector<bool> skip;
+        std::uint64_t saved = 0, added = 0;
+        bool copyable = !select && edges.size() == 2;
+        bool needs_prefix = false;
+        const auto& values = function.blocks[owner->value].values;
+        for (const auto id : values) {
+            const auto& op = function.values[id.value];
+            if (op.kind == ValueKind::Phi) continue;
+            const bool binary = op.kind == ValueKind::Binary &&
+                                (matches(op.operands[0]) || matches(op.operands[1]));
+            if (binary) {
+                const unsigned side = matches(op.operands[1]);
+                const auto other = op.operands[1 - side];
+                std::vector<bool> identities;
+                for (const auto edge : edges)
+                    identities.push_back(floating_identity(op.binary, side, lane(edge.value), bits));
+                const auto copies = std::ranges::count(identities, false);
+                const bool local = uses->definition_block(other) == owner &&
+                    function.values[other.value].kind != ValueKind::Phi &&
+                    (!select || (!operations.empty() &&
+                        std::ranges::find(prefix, other) != prefix.end()));
+                if (function.values[other.value].type == op.type && copies &&
+                    static_cast<std::size_t>(copies) < edges.size() &&
+                    (skip.empty() || skip == identities) && (!local || copyable) &&
+                    !traps_where_speculated(op, function, module, environment)) {
+                    skip = std::move(identities);
+                    const auto instruction = op.binary == BinaryOperation::Multiply ? instructions.multiply
+                        : op.binary == BinaryOperation::SignedDivide ? instructions.divide
+                        : op.binary == BinaryOperation::Add ? instructions.add : instructions.subtract;
+                    // Charge extra static copies and an edge move if the
+                    // bypassed operand must keep its own register.
+                    saved += subtarget.latency(instruction);
+                    added += static_cast<std::size_t>(copies - 1);
+                    if (uses->uses(other).size() > 1) added += move;
+                    operations.push_back(id);
+                    prefix.push_back(id);
+                    if (local) {
+                        translated = prefix;
+                        needs_prefix = true;
+                    } else translated.push_back(id);
+                    continue;
+                }
+            }
+            if (select && operations.empty()) continue;
+            prefix.push_back(id);
+            if (op.is_volatile_access || (op.kind != ValueKind::PointerLoad &&
+                op.kind != ValueKind::PointerStore && op.kind != ValueKind::IndexedAddress &&
+                op.kind != ValueKind::ConstantInteger && op.kind != ValueKind::ConstantFloating &&
+                !(op.kind == ValueKind::Cast && op.cast == CastOperation::Reinterpret)))
+                copyable = false;
+        }
+        if (operations.empty()) continue;
+        for (const auto id : translated) {
+            const auto kind = function.values[id.value].kind;
+            if (kind != ValueKind::Binary && kind != ValueKind::Cast) ++added;
+        }
+        if (uses->uses(choice).size() == operations.size()) {
+            ++saved; // Materialization of the identity.
+            if (select) saved += 2 * subtarget.select_cost({bits, true, false}).value_or(1);
+        }
+        if (select) added += 2 * (costs.conditional_branch ? subtarget.latency(*costs.conditional_branch) : 1);
+        if (added >= saved) continue;
+
+        detail::LoopBuilder builder{function, module, source.location};
+        auto join = *owner;
+        if (select) {
+            join = branch_for_select(builder, join, operations.front(), source.operands.front(), !skip[0]);
+            const auto& successors = function.blocks[owner->value].terminator.successors;
+            for (unsigned i : {0U, 1U}) edges[i].predecessor = skip[i] ? *owner : successors[i];
+        }
+        std::vector<std::vector<PhiIncoming>> results(translated.size());
+        for (std::size_t i = 0; i < edges.size(); ++i) {
+            auto from = edges[i].predecessor;
+            if ((!skip[i] || needs_prefix) &&
+                function.blocks[from.value].terminator.successors.size() != 1)
+                from = insert_edge_block(function, from, join);
+            std::unordered_map<std::uint32_t, ValueId> mapped{{choice.value, edges[i].value}};
+            for (std::size_t n = 0; n < translated.size(); ++n) {
+                const auto id = translated[n];
+                auto op = function.values[id.value];
+                const bool fold = skip[i] && op.kind == ValueKind::Binary;
+                const unsigned other = fold && matches(op.operands[0]);
+                for (auto& input : op.operands) {
+                    if (auto found = mapped.find(input.value); found != mapped.end()) input = found->second;
+                    else if (matches(input)) {
+                        input = builder.cast(from, function.values[input.value].type,
+                                             CastOperation::Reinterpret, edges[i].value);
+                    } else if (!select && uses->definition_block(input) == owner)
+                        input = *phi_value_from(function.values[input.value], from);
+                }
+                const auto value = fold ? op.operands[other] : op.effect_input
+                    ? append_effectful_value(function, from, std::move(op))
+                    : builder.append(from, std::move(op));
+                mapped.emplace(id.value, value);
+                results[n].push_back({from, value});
+            }
+        }
+        std::vector<ValueId> phis;
+        for (std::size_t n = 0; n < translated.size(); ++n) {
+            const auto id = translated[n];
+            take_from_block(function, id, join);
+            auto& op = function.values[id.value];
+            if (void_type(module, op.type)) {
+                op.operands.clear();
+                continue;
+            }
+            ManagedValue phi;
+            phi.kind = ValueKind::Phi;
+            phi.id = id;
+            phi.type = op.type;
+            phi.location = op.location;
+            phi.inline_site = op.inline_site;
+            phi.incoming = std::move(results[n]);
+            op = std::move(phi);
+            phis.push_back(id);
+        }
+        auto& body = function.blocks[join.value].values;
+        body.insert(body.begin(), phis.begin(), phis.end());
+        uses.reset();
+        changed = true;
+    }
+    if (changed) {
+        compact_effects(function);
+        compact_managed_values(function);
+    }
+    return changed;
 }
 
 // Translate the index of a join's first load through its phi. A comparison
@@ -38524,8 +38798,22 @@ void optimize_after_inlining(ManagedModule& module, hir::Module& hir_context,
         }
         if (native && subtarget.target().expand_wide_integer_vector_lanes)
             expand_wide_vector_lanes(function, hir_context, subtarget.target().data_layout.byte_order);
+        const bool soft_scalar = float_expansion == SoftwareFloatExpansion::Binary32_64_128;
+        if (float_expansion != SoftwareFloatExpansion::None && (options.tree_ccp || options.tree_pre) &&
+            std::ranges::any_of(function.values, [&](const ManagedValue& value) {
+                return value.kind == ValueKind::Binary && floating_type(hir_context, value.type) &&
+                       (soft_scalar || type_bits(hir_context, value.type) == 128);
+            })) {
+            if (options.tree_ccp) {
+                (void)propagate_constants(function);
+                fold_floating_identities(function, hir_context, options.floating_environment,
+                                         subtarget.nan_encoding());
+            }
+            if (options.tree_pre)
+                distribute_floating_operations(function, hir_context, subtarget, options);
+        }
         const bool software_float = float_expansion != SoftwareFloatExpansion::None &&
-            expand_software_floating(function, hir_context, float_expansion == SoftwareFloatExpansion::Binary32_64_128,
+            expand_software_floating(function, hir_context, soft_scalar,
                                      options.floating_environment, subtarget.nan_encoding(),
                                      options.tree_ccp, diagnostics);
         (void)expand_wide_integers(function, hir_context, subtarget, diagnostics, options, software_float);
@@ -39121,7 +39409,8 @@ void optimize_after_inlining(ManagedModule& module, hir::Module& hir_context,
         pipeline.add(
             PassId::PartialRedundancyElimination,
             [&](ManagedFunction& function, FunctionAnalysisManager&) {
-                const bool changed = forward_indexed_phi_loads(function, hir_module, subtarget, options);
+                bool changed = forward_indexed_phi_loads(function, hir_module, subtarget, options);
+                changed |= distribute_floating_operations(function, hir_module, subtarget, options);
                 return promote_loop_loads(function, module, hir_module, subtarget, options,
                                           group_effects) || changed
                     ? PassResult::changed_cfg()
@@ -39432,12 +39721,15 @@ void optimize_after_inlining(ManagedModule& module, hir::Module& hir_context,
                                         : PassResult::unchanged();
             });
     }
-    if (options.fast_math || options.finite_math_only ||
-        !options.signed_zeros) {
+    if (options.tree_ccp || options.finite_math_only || !options.signed_zeros) {
         pipeline.add(
             PassId::FloatingSimplification,
             [&](ManagedFunction& function, FunctionAnalysisManager&) {
-                simplify_floating_math(function, hir_module, options);
+                const auto encoding = subtarget.nan_encoding();
+                if (options.tree_ccp)
+                    fold_floating_identities(function, hir_module, options.floating_environment, encoding);
+                if (options.finite_math_only || !options.signed_zeros)
+                    simplify_floating_math(function, hir_module, options, encoding);
                 return PassResult::changed_values();
             });
     }

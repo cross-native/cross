@@ -829,6 +829,12 @@ TargetInfo make_target(ByteOrder order, std::vector<TriplePrefix> prefixes) {
         return std::in_range<std::int16_t>(bytes);
     };
     result.cost_model.floating_copy_access = floating_copy_access;
+    result.cost_model.floating_instructions = [](unsigned bits) {
+        using I = mips::Instruction;
+        using F = TargetCostModel::FloatingInstructions;
+        return bits == 32 ? F{I::AddS, I::SubS, I::MulS, I::DivS, I::MovS}
+                          : F{I::AddD, I::SubD, I::MulD, I::DivD, I::MovD};
+    };
     result.cost_model.integer_reload_latency = integer_reload_latency;
     result.cost_model.scalar_conversion_instructions = mips::scalar_conversion_instructions;
     // Allocate the frame, save and restore the link, release the frame, and return.

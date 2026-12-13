@@ -974,6 +974,11 @@ struct TargetCostModel {
     // Keep forward byte copy and fill as native operations where the target
     // has a more compact form than the portable loop.
     bool (*select_memory_intrinsics)(const CompilerOptions&){};
+    // Representative arithmetic and edge copies of one floating width.
+    struct FloatingInstructions {
+        InstructionCostId add, subtract, multiply, divide, move;
+    };
+    FloatingInstructions (*floating_instructions)(unsigned bits){};
     // Estimated bytes per instruction of growth before instruction selection.
     unsigned inline_instruction_bytes{4};
     // Entry and return instructions for a wrapper that makes a returning call.
