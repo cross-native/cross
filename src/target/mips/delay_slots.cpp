@@ -2124,7 +2124,10 @@ void FunctionPlanner::plan_fallthrough_delays(const machine::Function& function,
         for (auto index = first; index + 1 < instructions.size();
              ++index) {
             const auto& candidate = instructions[index];
-            unsigned bypass = 0;
+            // An ordinary slot also executes on the edge where the
+            // likely form would already have issued useful work. Budget
+            // that extra execution, including traffic for a proven load.
+            unsigned bypass = compete ? 1 : 0;
             if (!speculative_delay_instruction(function, candidate, &block, *next,
                                                 compete ? &bypass : nullptr) ||
                 (split_hilo_start(decode_opcode(candidate.opcode)) &&
@@ -2203,6 +2206,9 @@ void FunctionPlanner::plan_fallthrough_delays(const machine::Function& function,
                 best = cost;
                 slots.fallthrough.insert_or_assign(block.id.value, FallthroughDelay{*next, index});
             }
+            // Compare against the normal donor, preserving the scan's
+            // preference for a direct fill over reordering the block.
+            if (existing) break;
         }
     }
 }
