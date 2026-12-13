@@ -19878,6 +19878,31 @@ private:
         if (implicit) native::erase_implicit_defs(current_);
     }
 
+    void share_temporary_homes() {
+        // A second return can revisit a home after its last ordinary use.
+        for (const auto& value : source_->values)
+            if (value.kind == mir::ValueKind::Call && value.callee &&
+                hir_.function(*value.callee).returns_twice()) return;
+
+        auto homes = spill_homes();
+        const auto required = native::required_allocation_homes(current_);
+        for (std::size_t id = 0; id < homes.size(); ++id)
+            if (required.contains(id) || current_.virtual_register_assignments[id] ||
+                current_.virtual_register_classes[id] == machine::VirtualRegisterClass::Memory)
+                homes[id].reset();
+        // The debugger describes parameter homes for the whole function.
+        for (const auto& op : current_.blocks[current_.entry.value].instructions)
+            if (parameter_instruction(op)) for (auto def : op.defs)
+                if (def.kind == machine::RegisterKind::Virtual) homes[def.id].reset();
+        std::vector<bool> used(current_.stack_slots.size());
+        for (const auto slot : homes) if (slot) used[slot->value] = true;
+        native::color_home_slots(current_, current_, used, phi_instruction, false,
+            [&](machine::Register reg) -> std::optional<std::size_t> {
+                if (reg.kind != machine::RegisterKind::Virtual || !homes[reg.id]) return {};
+                return homes[reg.id]->value;
+            });
+    }
+
     void allocate_values() {
         if (!allocates_registers()) {
             // An implicit input has no slot to stage from. Its scratch
@@ -19890,6 +19915,7 @@ private:
                 const auto* view = find_register_view(integer ? "rax" : "xmm0");
                 current_.virtual_register_assignments[id] = machine::PhysicalRegisterId{view->storage_id};
             });
+            if (!options_.register_allocation) share_temporary_homes();
             return;
         }
         auto candidates = loop_address_candidates();

@@ -188,12 +188,14 @@ struct HomeRegisterPolicy {
 std::size_t color_home_registers(machine::Function& function, const RegisterFile& file,
     const AllocationProblem& problem, const HomeRegisterPolicy& policy);
 
+// The memory view names slots by virtual register ID unless home maps
+// the target's virtual registers directly to their spill slots.
 // With `phi_copies_by_value`, the target orders the PHI copies of each edge
 // by value, so that a PHI's result shares no cell with a value that another
 // PHI of its block takes.
 void color_home_slots(machine::Function& function, const machine::Function& memory,
     const std::vector<bool>& used, const InstructionPredicate& is_phi,
-    bool phi_copies_by_value = false);
+    bool phi_copies_by_value = false, const LivenessIdentity& home = {});
 
 void add_callee_save(machine::Function& function, machine::Register saved,
     std::string name = {});

@@ -1562,15 +1562,18 @@ std::size_t color_home_registers(machine::Function& function, const RegisterFile
 }
 
 void color_home_slots(machine::Function& function, const machine::Function& memory,
-    const std::vector<bool>& used, const InstructionPredicate& is_phi, bool phi_copies_by_value) {
-    const auto live = virtual_liveness(memory, is_phi);
+    const std::vector<bool>& used, const InstructionPredicate& is_phi, bool phi_copies_by_value,
+    const LivenessIdentity& home) {
+    const LivenessIdentity slot_of = home ? home : virtual_identity;
+    const auto live = compute_liveness(memory, used.size(), slot_of, is_phi);
     std::vector<std::vector<std::size_t>> neighbors(used.size());
     for (std::size_t b = 0; b < memory.blocks.size(); ++b) {
         // Every incoming edge writes all of a block's PHI results at once,
         // so they interfere even when one of them is never read.
         std::vector<std::size_t> joined;
         for (const auto& instruction : memory.blocks[b].instructions) {
-            if (is_phi(instruction)) for (auto def : instruction.defs) joined.push_back(def.id);
+            if (is_phi(instruction)) for (auto def : instruction.defs)
+                if (auto id = slot_of(def)) joined.push_back(*id);
         }
         for (auto a : joined) for (auto c : joined) if (a != c) neighbors[a].push_back(c);
         // The copies of each edge form one parallel copy. Ordered by value,
@@ -1581,9 +1584,10 @@ void color_home_slots(machine::Function& function, const machine::Function& memo
         for (const auto& instruction : memory.blocks[b].instructions) {
             if (!phi_copies_by_value || !is_phi(instruction)) continue;
             auto& [defs, sources] = phis.emplace_back();
-            for (auto def : instruction.defs) defs.push_back(def.id);
+            for (auto def : instruction.defs) if (auto id = slot_of(def)) defs.push_back(*id);
             for (const auto& operand : instruction.operands) {
-                if (const auto* reg = std::get_if<machine::RegisterOperand>(&operand)) sources.push_back(reg->value.id);
+                if (const auto* reg = std::get_if<machine::RegisterOperand>(&operand))
+                    if (auto id = slot_of(reg->value)) sources.push_back(*id);
             }
         }
         for (std::size_t i = 0; i < phis.size(); ++i) for (std::size_t j = 0; j < phis.size(); ++j) {
@@ -1592,21 +1596,22 @@ void color_home_slots(machine::Function& function, const machine::Function& memo
                 if (def != source) { neighbors[def].push_back(source); neighbors[source].push_back(def); }
             }
         }
-        walk_liveness(memory.blocks[b], live.blocks[b], virtual_identity, is_phi,
+        std::vector<std::size_t> operands;
+        walk_liveness(memory.blocks[b], live.blocks[b], slot_of, is_phi,
             [&](std::size_t i, const LiveSet&, const LiveSet& after) {
                 const auto& instruction = memory.blocks[b].instructions[i];
-                for (const auto* values : {&instruction.defs, &instruction.uses}) {
-                    if (is_phi(instruction) && values == &instruction.uses) continue;
-                    for (auto a : *values) for (auto c : *values) if (a.id != c.id) neighbors[a.id].push_back(c.id);
+                operands.clear();
+                for (auto def : instruction.defs) if (auto id = slot_of(def)) {
+                    operands.push_back(*id);
+                    after.each([&](std::size_t other) {
+                        if (other != *id) { neighbors[*id].push_back(other); neighbors[other].push_back(*id); }
+                    });
                 }
                 // An instruction may still read an operand's home while it
                 // writes a result's, as a call given both addresses does.
-                if (!is_phi(instruction)) for (auto def : instruction.defs) for (auto use : instruction.uses) {
-                    if (def.id != use.id) { neighbors[def.id].push_back(use.id); neighbors[use.id].push_back(def.id); }
-                }
-                for (auto def : instruction.defs) after.each([&](std::size_t other) {
-                    if (other != def.id) { neighbors[def.id].push_back(other); neighbors[other].push_back(def.id); }
-                });
+                if (!is_phi(instruction)) for (auto use : instruction.uses)
+                    if (auto id = slot_of(use)) operands.push_back(*id);
+                for (auto a : operands) for (auto c : operands) if (a != c) neighbors[a].push_back(c);
             });
     }
     for (auto& adjacent : neighbors) {

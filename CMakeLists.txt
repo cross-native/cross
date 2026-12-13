@@ -4164,6 +4164,15 @@ if(BUILD_TESTING)
             LABELS "check.runtime;arch.mips;backend.native;middle;feature.frame;isa.mips64;profile.n64;endian.${reuse_endian};opt.O2"
             SKIP_REGULAR_EXPRESSION "skipping MIPS")
     endforeach()
+    add_test(NAME cross_runtime_temporary_homes
+        COMMAND "${CMAKE_COMMAND}"
+            -DCC=$<TARGET_FILE:cross_cc> -DHOST_CXX=${CMAKE_CXX_COMPILER}
+            -DSOURCE=${CMAKE_SOURCE_DIR}/test/middle/temporary_homes.x
+            -DRUNNER=${CMAKE_SOURCE_DIR}/test/support/native_entry.cpp
+            -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/runtime-temporary-homes
+            -P "${CMAKE_SOURCE_DIR}/test/middle/temporary_homes.cmake")
+    set_tests_properties(cross_runtime_temporary_homes PROPERTIES
+        LABELS "check.runtime;check.codegen;arch.x86_64;backend.native;feature.frame;opt.O0")
     # Which object pairs share frame storage under each -fstack-reuse mode
     # and preset, per target.
     foreach(reuse_target mips_o32 mips_n64 x86_64 aarch64)
