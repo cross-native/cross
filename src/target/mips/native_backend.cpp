@@ -20861,7 +20861,7 @@ private:
                 const auto entry = header.predecessors[header.predecessors.front() == latch];
                 const auto& incoming = blocks[entry.value];
                 if (incoming.instructions.empty()) continue;
-                const bool guarded = incoming.successors.size() == 2 &&
+                bool guarded = incoming.successors.size() == 2 &&
                     incoming.instructions.back().kind == K::ConditionalBranch;
                 if (!guarded && (incoming.successors.size() != 1 ||
                     incoming.instructions.back().kind != K::Branch)) continue;
@@ -20909,10 +20909,30 @@ private:
                 if (!valid || !exit || (test != header.id && test != latch) ||
                     claimed[entry.value] || claimed[exit->value]) continue;
                 const auto& outgoing = blocks[exit->value];
+                // The enter edge can have a private chain of blocks that
+                // form the starting addresses. Seed before its guard only
+                // when that whole chain leaves HI/LO alone.
+                auto start = entry;
+                std::vector<machine::BlockId> setup;
+                if (!guarded && outgoing.predecessors.size() == 2) {
+                    while (!claimed[start.value] && !in_loop(start)) {
+                        const auto& node = blocks[start.value];
+                        if (node.instructions.empty()) break;
+                        if (node.successors.size() == 2) {
+                            guarded = node.instructions.back().kind == K::ConditionalBranch;
+                            break;
+                        }
+                        if (node.predecessors.size() != 1 || node.successors.size() != 1 ||
+                            node.instructions.back().kind != K::Branch || setup.size() >= blocks.size()) break;
+                        setup.push_back(start);
+                        start = node.predecessors.front();
+                    }
+                }
                 if (guarded) {
-                    if (outgoing.predecessors.size() != 2 ||
-                        std::ranges::find(outgoing.predecessors, entry) == outgoing.predecessors.end() ||
-                        std::ranges::find(incoming.successors, *exit) == incoming.successors.end()) continue;
+                    const auto& guard = blocks[start.value];
+                    if (start == *exit || outgoing.predecessors.size() != 2 ||
+                        std::ranges::find(outgoing.predecessors, start) == outgoing.predecessors.end() ||
+                        std::ranges::find(guard.successors, *exit) == guard.successors.end()) continue;
                 } else if (outgoing.predecessors.size() != 1) {
                     continue;
                 }
@@ -20930,7 +20950,7 @@ private:
                     };
                     const bool first_is_entry = edge(0) == entry;
                     if (edge(first_is_entry ? 2 : 0) != latch) continue;
-                    const auto seed = input(first_is_entry ? 1 : 3);
+                    auto seed = input(first_is_entry ? 1 : 3);
                     const auto update_reg = input(first_is_entry ? 3 : 1);
                     const auto update = definition(update_reg);
                     if (!update || !in_loop(update->block)) continue;
@@ -20964,10 +20984,24 @@ private:
                             if (merge.operands.size() != 4) continue;
                             const auto first = std::get<machine::BlockOperand>(merge.operands[0]).target;
                             const auto skipped = std::get<machine::RegisterOperand>(
-                                merge.operands[first == entry ? 1 : 3]).value;
+                                merge.operands[first == start ? 1 : 3]).value;
                             const auto taken = std::get<machine::RegisterOperand>(
-                                merge.operands[first == entry ? 3 : 1]).value;
-                            if (skipped != seed || taken != result) continue;
+                                merge.operands[first == start ? 3 : 1]).value;
+                            if (taken != result) continue;
+                            if (skipped != seed) {
+                                // Rematerialized equal constants have different
+                                // names. Only the skipped one must reach start.
+                                const auto literal = [&](R reg) -> const machine::ImmediateOperand* {
+                                    const auto site = definition(reg);
+                                    if (!site || at(*site).opcode != Opcode::Constant ||
+                                        at(*site).operands.size() != 1) return nullptr;
+                                    return std::get_if<machine::ImmediateOperand>(&at(*site).operands.front());
+                                };
+                                const auto* a = literal(skipped);
+                                const auto* b = literal(seed);
+                                if (!a || !b || a->value != b->value) continue;
+                                seed = skipped;
+                            }
                             final_register = merge.defs.front();
                             exit_phi = Site{*exit, j};
                             break;
@@ -21002,7 +21036,8 @@ private:
                         }
                         return false;
                     };
-                    if (std::ranges::any_of(path, conflicts)) continue;
+                    if (std::ranges::any_of(path, conflicts) ||
+                        std::ranges::any_of(setup, conflicts)) continue;
                     const auto word = subtract ? *msub : *madd;
                     if (!subtarget_.has_instruction(word)) continue;
                     const auto add = subtract ? I::Subu : I::Addu;
@@ -21011,15 +21046,16 @@ private:
                     const auto before = std::max(ordinary_product + issue(add), subtarget_.latency(add));
                     const auto after = cost(word);
                     if (before <= after) continue;
-                    const auto visits = std::max<std::uint64_t>(1, frequencies[entry.value]);
+                    const auto visits = std::max<std::uint64_t>(1, frequencies[start.value]);
                     const auto iterations = frequencies[update->block.value] / visits;
                     if (boundary / (before - after) >= iterations) continue;
 
                     reductions.push_back({{header.id, i}, *product, *update, exit_phi,
-                                          entry, *exit, seed, final_register,
+                                          start, *exit, seed, final_register,
                                           subtract ? Opcode::WordProductSubtract
                                                    : Opcode::WordProductAccumulate});
-                    claimed[entry.value] = claimed[exit->value] = true;
+                    claimed[start.value] = claimed[exit->value] = true;
+                    for (const auto block : setup) claimed[block.value] = true;
                     for (const auto block : path) claimed[block.value] = true;
                     break;
                 }

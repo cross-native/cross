@@ -25484,7 +25484,7 @@ bool reduce_affine_address_inductions(
         return left.blocks.size() < right.blocks.size();
     });
     auto definition_blocks = value_definition_blocks(function);
-    const DominatorTree dominators(function);
+    DominatorTree dominators(function);
     const auto append = [&](ManagedValue value) {
         value.id = ValueId{static_cast<std::uint32_t>(
             function.values.size())};
@@ -26267,7 +26267,7 @@ bool reduce_affine_address_inductions(
         }
     }
 
-    for (const auto& loop : loops) {
+    for (auto& loop : loops) {
         if (loop.header.value >= function.blocks.size() ||
             loop.preheader.value >= function.blocks.size()) {
             continue;
@@ -26331,7 +26331,7 @@ bool reduce_affine_address_inductions(
             const auto index_location = index_phi.location;
             const auto start = integer_constant(initial_id);
             const auto end = bounds ? integer_constant(bounds->bound) : std::nullopt;
-            const bool guaranteed_entry = entered || (start && end &&
+            bool guaranteed_entry = entered || (start && end &&
                 (step_elements > 0 ? *start < *end : *start > *end));
             // For an unsigned zero-to-bound walk, bound - 1 - i traverses
             // exactly the same index range in reverse. Use the one-past
@@ -27162,6 +27162,40 @@ bool reduce_affine_address_inductions(
 
             filter_setup();
             if (std::none_of(selected.begin(), selected.end(), [](bool take) { return take; })) continue;
+            // A single guard can replace the selects for several
+            // streams and skip address formation on an empty range.
+            const auto pays_for_guard = [&] {
+                unsigned starts = 0;
+                for (std::size_t i = 0; i < groups.size(); ++i) {
+                    const auto& group = groups[i];
+                    if (selected[i] && !group.header_access && !group.start_address &&
+                        !base_on_empty_walk(group)) ++starts;
+                }
+                const auto branch = target.cost_model.conditional_branch;
+                const auto issue = branch ? subtarget.instruction_cost(*branch).issue : 1U;
+                const auto select = subtarget.select_cost({hir_module.address_bits, false, false});
+                return starts > 1 && starts * select.value_or(3U) > issue;
+            };
+            if (!edge_entry && !guaranteed_entry && !start && !end && bounds &&
+                !tests_update && single_exit && options.tree_loop_rotate &&
+                maximum_passes && unsigned_integer_type(hir_module, index_type) &&
+                options.optimize_for == OptimizationGoal::Speed && pays_for_guard() &&
+                counting_bound(index_phi_id, update_id, tests_update, loop,
+                               latch, groups, selected, base_endpoint)) {
+                const auto guard = guard_loop_entry(function, hir_module, options.floating_environment,
+                                                    loop, dominators);
+                if (guard) {
+                    entry = *guard;
+                    for (auto& outer : loops) {
+                        if (outer.blocks.contains(loop.preheader.value) && outer.blocks.contains(loop.header.value))
+                            outer.blocks.insert(entry.value);
+                    }
+                    loop.preheader = entry;
+                    guaranteed_entry = true;
+                    definition_blocks = value_definition_blocks(function);
+                    dominators = DominatorTree(function);
+                }
+            }
             if (edge_entry) {
                 entry = insert_edge_block(function, loop.preheader, loop.header);
                 for (auto& outer : loops) {

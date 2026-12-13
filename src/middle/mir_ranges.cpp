@@ -663,6 +663,30 @@ public:
         chosen_[phi.value] = incoming;
     }
 
+    // The first comparison of two addresses based on one array can
+    // use an ordering of their indices when the byte offsets cannot wrap.
+    bool distinct_elements(ValueId a, ValueId b) {
+        const auto initial = [&](ValueId id) -> const ManagedValue& {
+            const auto found = chosen_.find(id.value);
+            return function_.values[found == chosen_.end() ? id.value : found->second.value];
+        };
+        const auto& x = initial(a);
+        const auto& y = initial(b);
+        if (x.kind != ValueKind::IndexedAddress || y.kind != ValueKind::IndexedAddress ||
+            x.type != y.type || x.operands.front() != y.operands.front()) return false;
+        const auto& pointer = module_.type(x.type);
+        if (!pointer.pointee) return false;
+        const auto bits = range_integer_bits(module_, *pointer.pointee);
+        if (!bits || !module_.address_bits || module_.address_bits > 64) return false;
+        const auto left = x.operands[1];
+        const auto right = y.operands[1];
+        const auto l = bounds(left);
+        const auto r = bounds(right);
+        const auto limit = unsigned_max(module_.address_bits) / (bits / 8);
+        return l && r && l->umax <= limit && r->umax <= limit &&
+               related(BinaryOperation::NotEqual, left, right) == true;
+    }
+
     // Whether the facts contradict each other: the path cannot run.
     [[nodiscard]] bool infeasible() const { return infeasible_; }
 
@@ -3954,7 +3978,12 @@ bool first_test_continues(const ManagedFunction& function,
         }
     }
     const auto decided = context.decide(test);
-    return decided && !context.infeasible() && *decided != exit_on_true;
+    if (decided) return !context.infeasible() && *decided != exit_on_true;
+    const auto& condition = function.values[test.value];
+    return condition.kind == ValueKind::Binary &&
+           condition.binary == (exit_on_true ? BinaryOperation::Equal : BinaryOperation::NotEqual) &&
+           context.distinct_elements(condition.operands[0], condition.operands[1]) &&
+           !context.infeasible();
 }
 
 } // namespace cross::mir

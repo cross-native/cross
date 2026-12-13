@@ -17,6 +17,32 @@ global f32 totals[19];
     }
 }
 
+[[noinline]] global u32 paired_ranges(in const u16 *edges, in u32 rows,
+                                     in const u32 *left, in const u16 *right) {
+    u32 result = 0;
+    for (u32 row = 0; row < rows; ++row) {
+        u32 total = 0;
+        for (u32 i = edges[row]; i < edges[row + 1u32]; ++i) {
+            total += left[i] * right[i];
+        }
+        result = (result << 1) ^ total;
+    }
+    return result;
+}
+
+// A product on the nonempty edge also writes HI/LO on Release 2.
+[[noinline]] global u32 scaled_sum(in u32 size, in u32 seed, in u32 x, in const u32 *p) {
+    u32 result = seed;
+    if (size != 0u32) {
+        u32 factor = x * seed;
+        u32 i = 0;
+        do {
+            result += p[i++] * factor;
+        } while (i < size);
+    }
+    return result;
+}
+
 global u32 test_entry() {
     for (u32 k = 0; k < opaque(20u32); ++k) {
         weights[k] = (f32)(k + 1u32);
@@ -28,6 +54,15 @@ global u32 test_entry() {
     for (u32 col = 0; col < opaque(19u32); ++col) {
         if (totals[col] != 2660.0f32 - 210.0f32 * (f32)col) return 38u32;
     }
+    const u16 edges[6] = {1, 3, 3, 0, 1, 4};
+    const u32 left[4] = {2, 3, 5, 7};
+    const u16 right[4] = {1, 4, 6, 8};
+    if ($::runtime(paired_ranges(edges, 5u32, left, right)) !=
+        ((42u32 << 4) ^ (2u32 << 1) ^ 98u32)) return 39u32;
+    if ($::runtime(paired_ranges(edges, 0u32, left, right)) != 0u32) return 40u32;
+
+    if ($::runtime(scaled_sum(4u32, 3u32, 5u32, left)) != 258u32) return 42u32;
+    if ($::runtime(scaled_sum(0u32, 3u32, 5u32, left)) != 3u32) return 43u32;
     return 0u32;
 }
 
