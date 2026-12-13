@@ -39006,6 +39006,11 @@ void optimize_after_inlining(ManagedModule& module, hir::Module& hir_context,
         if (options.tree_copy_prop) propagate_trivial_copies(function, hir_module);
         // The passes form one straight-line chain of blocks.
         (void)merge_block_chains(function);
+        if (options.tree_ccp && options.tree_dce && options.optimize_for == OptimizationGoal::Speed &&
+            fold_tested_joins(function, hir_module, subtarget)) {
+            (void)fold_constants(function, hir_module, options.floating_environment, subtarget.nan_encoding());
+            if (fold_constant_branches(function)) (void)merge_block_chains(function);
+        }
         return PassResult::changed_cfg();
     };
     if (options.peel_loops) {

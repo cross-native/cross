@@ -43,6 +43,19 @@ global f32 totals[19];
     return result;
 }
 
+// The last loop starts with n == 2 on both paths out of the padding loop.
+[[noinline]] global u32 fill_pair(in u8 *buf, in u32 value) {
+    u32 n = 0;
+    do {
+        buf[n++] = (u8)(value & 7u32);
+        value = (value & 63u32) >> 3;
+    } while (value != 0u32);
+    while (n < 2u32) buf[n++] = 0u8;
+    u32 result = 0u32;
+    while (n != 0u32) result = result * 11u32 + (u32)buf[--n];
+    return result;
+}
+
 global u32 test_entry() {
     for (u32 k = 0; k < opaque(20u32); ++k) {
         weights[k] = (f32)(k + 1u32);
@@ -63,6 +76,11 @@ global u32 test_entry() {
 
     if ($::runtime(scaled_sum(4u32, 3u32, 5u32, left)) != 258u32) return 42u32;
     if ($::runtime(scaled_sum(0u32, 3u32, 5u32, left)) != 3u32) return 43u32;
+    for (u32 v = 0; v < opaque(128u32); ++v) {
+        u8 buf[2] = {99, 99};
+        if ($::runtime(fill_pair(buf, v)) != (v & 7u32) + 11u32 * ((v >> 3) & 7u32))
+            return 41u32;
+    }
     return 0u32;
 }
 

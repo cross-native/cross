@@ -3841,6 +3841,40 @@ bool simplify_relational_ranges(ManagedFunction& function, const hir::Module& mo
     return !tests.empty() || !divisions.empty();
 }
 
+// A peeled exit can get the same count from different computations.
+// Use each predecessor's own edge facts before folding a following test.
+bool fold_tested_joins(ManagedFunction& function, const hir::Module& module,
+                       const Subtarget& subtarget) {
+    const DominatorTree dom(function);
+    RangeContext ranges(function, module, dom, true);
+    bool changed = false;
+    for (const auto& block : function.blocks) {
+        if (!dom.reachable(block.id) || block.predecessors.size() < 2 ||
+            block.terminator.kind != TerminatorKind::ConditionalBranch) continue;
+        const auto& test = function.values[block.terminator.value->value];
+        if (test.kind != ValueKind::Binary || !comparison(test.binary)) continue;
+        for (unsigned i = 0; i < 2; ++i) {
+            auto& phi = function.values[test.operands[i].value];
+            if (phi.kind != ValueKind::Phi ||
+                function.values[test.operands[1 - i].value].kind != ValueKind::ConstantInteger ||
+                std::ranges::find(block.values, phi.id) == block.values.end() ||
+                std::ranges::any_of(phi.incoming, [&](const auto& input) {
+                    return dom.dominates(block.id, input.predecessor);
+                })) continue;
+            const auto count = ranges.bounds(phi.id);
+            if (!count || ranges.infeasible() || !exact(*count) ||
+                subtarget.integer_constant_materialization_cost({count->bits, count->umin, 0, false}) > 1)
+                continue;
+            phi.kind = ValueKind::ConstantInteger;
+            phi.integer = count->umin;
+            phi.integer_high = 0;
+            phi.incoming.clear();
+            changed = true;
+        }
+    }
+    return changed;
+}
+
 bool fold_integer_ranges(ManagedFunction& function, const hir::Module& hir_module,
                          const DominatorTree& dom, bool fold_conditions) {
     ValueReplacements replacements;

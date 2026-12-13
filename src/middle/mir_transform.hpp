@@ -166,6 +166,9 @@ using DominatingEdgeIndex = std::unordered_map<std::uint32_t, std::optional<Bloc
 // Seed the group's ordinary range queries from direct private calls.
 void seed_private_call_ranges(ManagedModule& module, const hir::Module& hir_module);
 
+bool fold_tested_joins(ManagedFunction& function, const hir::Module& module,
+                       const Subtarget& subtarget);
+
 // Simplify scalar operations decided by the range analysis.
 [[nodiscard]] bool fold_integer_ranges(ManagedFunction& function, const hir::Module& hir_module,
                                        const DominatorTree& dominators, bool fold_conditions);
