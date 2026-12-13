@@ -27,6 +27,7 @@
 #include "target/subtarget.hpp"
 
 #include <algorithm>
+#include <array>
 #include <functional>
 #include <optional>
 #include <string>
@@ -673,6 +674,28 @@ private:
                 options.cprop_registers && options.schedule_insns && !entity.naked) {
                 prefer_call_recurrences(body, endpoints);
             }
+            // A structure load needs its results in memory order. Prefer
+            // disjoint volatile runs from the far end of the palette:
+            // short-lived operands get first pick from the near end.
+            if (options.register_allocation && options.tree_slp_vectorize) {
+                for (const auto& block : body.blocks) for (const auto& i : block.instructions) {
+                    if (i.opcode != Opcode::VectorLoadColumns) continue;
+                    std::array<std::uint16_t, 4> run;
+                    unsigned length = 0, priority = 0;
+                    for (auto color : file.classes[1].order) {
+                        if (!file.available(color) || own.preserved_bits[color.first]) {
+                            length = 0;
+                            continue;
+                        }
+                        run[length++] = color.first;
+                        if (length != i.defs.size()) continue;
+                        ++priority;
+                        for (unsigned k = 0; k < length; ++k)
+                            endpoints[i.defs[k].id].push_back({run[k], priority});
+                        length = 0;
+                    }
+                }
+            }
             if (!endpoints.empty())
                 policy.ranked_endpoints = [&](std::uint32_t id) {
                     const auto found = endpoints.find(id);
@@ -979,7 +1002,7 @@ private:
                 if (index != tie.use)
                     result.distinct.emplace_back(instruction.defs[tie.definition], instruction.uses[index]);
             }
-        } else if (opcode == Opcode::VectorLoadColumns) {
+        } else if (opcode == Opcode::VectorLoadColumns || opcode == Opcode::VectorLoadRows) {
             for (unsigned j = 1; j < instruction.defs.size(); ++j)
                 for (unsigned k = 0; k < j; ++k)
                     result.distinct.emplace_back(instruction.defs[j], instruction.defs[k]);

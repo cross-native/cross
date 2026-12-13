@@ -344,6 +344,7 @@ X(VectorMls, "aarch64.vector.mls")
 // factors' registers, the accumulator's first for fmla and fmls, then the
 // lane and the arrangement.
 X(VectorLoadColumns, "aarch64.vector.load.columns")
+X(VectorLoadRows, "aarch64.vector.load.rows")
 X(VectorLoadStructure, "aarch64.vector.ld.structure")
 X(VectorLoadThree, "aarch64.vector.load.three")
 X(VectorLoadThreeOverlap, "aarch64.vector.load.three.overlap")

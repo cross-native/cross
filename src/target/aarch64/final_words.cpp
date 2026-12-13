@@ -507,6 +507,7 @@ private:
             instruction.operands[0] = reg(to);
             return;
         }
+        case Opcode::VectorLoadRows:
         case Opcode::VectorLoadColumns: {
             const auto& dst = instruction.defs;
             const auto n = static_cast<unsigned>(dst.size());
@@ -514,11 +515,11 @@ private:
             bool consecutive = true;
             for (unsigned k = 1; k < n; ++k)
                 consecutive &= dst[k].id == first_vector + (dst[0].id - first_vector + k) % 32;
-            if (consecutive) {
+            if (consecutive && instruction.opcode == Opcode::VectorLoadColumns) {
                 instruction.opcode = Opcode::VectorLoadStructure;
                 return;
             }
-            // ZIP a pair of complete rows when allocation split the tuple.
+            // ZIP complete rows when cheaper or allocation split the tuple.
             // The upper half of each result is dead. Use it to retain the
             // odd column until EXT, without imposing a scratch register.
             debug_anchor();

@@ -2782,7 +2782,7 @@ unsigned optimize_selected(machine::Function& function, const hir::Module& modul
         const bool packed = options.tree_slp_vectorize && options.machine_combine &&
             options.optimize_for == OptimizationGoal::Speed && subtarget.has_feature("simd") &&
             options.floating_environment.behavior == floating::ExceptionBehavior::Ignore &&
-            pack_floating_lanes(target, strict, colors.second);
+            pack_lanes(target, subtarget, strict, colors.second);
         if ((options.machine_combine && !strict && store_packed_lanes(target)) || packed) {
             (void)eliminate_dead_definitions(target);
             return true;

@@ -3,7 +3,9 @@
 #include "target/aarch64/passes.hpp"
 
 #include "target/aarch64/final_words.hpp"
+#include "target/aarch64/instructions.hpp"
 #include "target/aarch64/machine.hpp"
+#include "target/subtarget.hpp"
 
 #include <algorithm>
 #include <array>
@@ -57,13 +59,176 @@ unsigned immediate(const Instruction& insn, std::size_t index) {
     return static_cast<unsigned>(std::get<machine::ImmediateOperand>(insn.operands[index]).value);
 }
 
+bool can_read_lane(const Instruction& insn, unsigned operand, unsigned lane) {
+    if (insn.kind != machine::InstructionKind::Target) return false;
+    switch (decode_opcode(insn.opcode)) {
+    case Opcode::Fmul: return operand == 1 || lane == 0;
+    case Opcode::Fadd: case Opcode::Fsub: case Opcode::Fdiv:
+    case Opcode::Fneg: case Opcode::Fabs: case Opcode::Fsqrt: return lane == 0;
+    case Opcode::VectorFmulElement: return operand == 1 &&
+        std::get<machine::ImmediateOperand>(insn.operands[2]).value == 0;
+    default: return false;
+    }
+}
+
+bool barrier(const Instruction& insn) {
+    return insn.has_side_effects || insn.may_trap || insn.may_store || !insn.clobbers.empty() ||
+           insn.opcode == Opcode::Phi ||
+           (insn.kind != machine::InstructionKind::Target && insn.kind != machine::InstructionKind::Copy);
+}
+
+// A column is a private splat of the first word with the second
+// inserted in lane one. Both integer and floating lanes have this form.
+struct Column {
+    unsigned splat, insert;
+    unsigned low, high;
+    Instruction* extract;
+
+    bool explicit_extract() const {
+        return extract->opcode == Opcode::VectorExtractLane || extract->opcode == Opcode::VectorExtract;
+    }
+    unsigned extracted_lane() const { return explicit_extract() ? immediate(*extract, 1) : 0; }
+};
+
+void select_columns(Code& code, std::span<const Column> columns, const Subtarget& subtarget,
+                    std::vector<bool>& remove) {
+    using I = aarch64::Instruction;
+    const auto cost = [&](I op) {
+        const auto& c = subtarget.instruction_cost(op);
+        return std::max(c.latency, c.issue);
+    };
+    const auto n = static_cast<unsigned>(columns.size());
+    const auto structure = n == 2 ? I::VectorLd2 : n == 3 ? I::VectorLd3 : I::VectorLd4;
+    // Price the exact expansion in final_words, including the two
+    // separate words at the ends of three-field records.
+    const auto shuffle = cost(I::VectorZip1) + cost(I::VectorExt);
+    const auto rows = n == 3 ? 3 * cost(I::Ldr) + cost(I::Ldur) + shuffle + cost(I::VectorIns) :
+        cost(I::Ldp) + shuffle + (n == 4 ? cost(I::VectorZip2) + cost(I::VectorExt) : 0);
+    // Scalar loads can pair adjacent live words and bypass the vector
+    // construction altogether at a lone lane read.
+    unsigned scalar = 0, extracts = 0, live = 0;
+    for (unsigned k = 0; k < n; ++k) {
+        const auto& c = columns[k];
+        if (!c.extract) {
+            live |= (1U << k) | (1U << (n + k));
+            scalar += code[c.insert].opcode == Opcode::VectorInsert ?
+                cost(I::VectorDup) + cost(I::VectorIns) : cost(I::VectorZip1);
+        } else {
+            live |= 1U << (c.extracted_lane() * n + k);
+            if (c.extract->opcode == Opcode::VectorExtract) extracts += cost(I::VectorUmov);
+            if (c.extract->opcode == Opcode::VectorExtractLane) extracts += cost(I::VectorDup);
+        }
+    }
+    while (live) {
+        if ((live & 3) == 3) {
+            scalar += std::min(cost(I::Ldp), 2 * cost(I::Ldr));
+            live >>= 2;
+        } else {
+            if (live & 1) scalar += cost(I::Ldr);
+            live >>= 1;
+        }
+    }
+    // Even a preferred structure needs a legal expansion if allocation
+    // cannot place the results consecutively.
+    const bool can_shuffle = subtarget.has_instruction(I::VectorZip1) && subtarget.has_instruction(I::VectorExt) &&
+        (n != 4 || subtarget.has_instruction(I::VectorZip2)) &&
+        (n == 3 ? subtarget.has_instruction(I::Ldur) && subtarget.has_instruction(I::VectorIns) :
+                  subtarget.has_instruction(I::Ldp));
+    const bool prefer_structure = subtarget.has_instruction(structure) && cost(structure) <= rows;
+    if (!can_shuffle || (prefer_structure ? cost(structure) : rows) + extracts >= scalar) {
+        for (const auto& c : columns) {
+            if (!c.extract) continue;
+            auto& use = *c.extract;
+            const bool high = c.extracted_lane() == 1;
+            const auto source = code[high ? c.high : c.low].defs[0];
+            if (c.explicit_extract() || use.kind == machine::InstructionKind::Copy) {
+                use.kind = machine::InstructionKind::Copy;
+                use.opcode = {};
+                use.operands.clear();
+                use.uses = {source};
+            } else {
+                for (unsigned k = 0; k < use.uses.size(); ++k) {
+                    if (use.uses[k] != code[c.insert].defs[0]) continue;
+                    use.uses[k] = source;
+                    use.operands[k] = machine::RegisterOperand{source};
+                }
+            }
+            remove[c.splat] = remove[c.insert] = remove[high ? c.low : c.high] = true;
+        }
+        return;
+    }
+    auto first = columns.front().low;
+    std::vector<Register> outputs;
+    for (const auto& c : columns) {
+        outputs.push_back(code[c.insert].defs[0]);
+        remove[c.splat] = remove[c.insert] = remove[c.low] = remove[c.high] = true;
+        first = std::min({first, c.low, c.high});
+    }
+    auto& load = code[first];
+    load.opcode = machine_opcode(prefer_structure ? Opcode::VectorLoadColumns : Opcode::VectorLoadRows);
+    load.defs = std::move(outputs);
+    load.operands.resize(1);
+    load.memory.reset();
+    load.debug_definition.reset();
+    remove[first] = false;
+}
+
+// Require the exact footprint of both records, even if a lane is dead.
+// No store, trap or other barrier may separate any of the loads.
+void load_columns(Code& code, const std::map<unsigned, unsigned>& pairs,
+                  const std::vector<unsigned>& defs, const std::vector<unsigned>& reads,
+                  const Subtarget& subtarget, unsigned colors, std::vector<bool>& remove) {
+    struct Field { unsigned at; unsigned offset; Register base; };
+    std::map<unsigned, Field> fields;
+    struct Group { std::array<Column, 4> columns{}; unsigned mask{}; };
+    std::map<std::pair<unsigned, unsigned>, Group> groups;
+    std::map<unsigned, Instruction*> extracts;
+    for (auto& i : code) {
+        if (i.defs.size() != 1 || i.defs[0].mode.bits != 32 || barrier(i) || i.may_load || i.patch) continue;
+        for (unsigned k = 0; k < i.uses.size(); ++k) {
+            const auto r = i.uses[k];
+            if (!is_virtual(r) || r.mode.bits < 64 || reads[r.id] != 1) continue;
+            if (can_read_lane(i, k, 0) ||
+                (i.kind == machine::InstructionKind::Copy && i.operands.empty() && i.uses.size() == 1) ||
+                ((i.opcode == Opcode::VectorExtractLane || i.opcode == Opcode::VectorExtract) &&
+                 immediate(i, 2) == 32 && immediate(i, 1) < 2)) extracts.emplace(r.id, &i);
+        }
+    }
+    for (unsigned at = 0; at < code.size(); ++at) {
+        auto& i = code[at];
+        if (barrier(i) || i.patch) { fields.clear(); groups.clear(); continue; }
+        if (i.opcode == Opcode::Load32 && i.defs.size() == 1 && i.uses.size() == 1 &&
+            i.operands.size() == 2 && is_virtual(i.defs[0]) && is_virtual(i.uses[0]) &&
+            defs[i.defs[0].id] == 1 && defs[i.uses[0].id] == 1 && reads[i.defs[0].id] == 1) {
+            const auto* off = std::get_if<machine::ImmediateOperand>(&i.operands[1]);
+            if (off && off->value < 32 && off->value % 4 == 0)
+                fields.emplace(i.defs[0].id, Field{at, static_cast<unsigned>(off->value), i.uses[0]});
+        }
+        const auto pair = pairs.find(at);
+        if (pair == pairs.end() || defs[i.defs[0].id] != 1 || !is_virtual(i.uses[1])) continue;
+        const auto low = fields.find(code[pair->second].uses[0].id), high = fields.find(i.uses[1].id);
+        if (low == fields.end() || high == fields.end()) continue;
+        const auto a = low->second, b = high->second;
+        if (a.base != b.base || b.offset <= a.offset) continue;
+        const auto n = (b.offset - a.offset) / 4;
+        if (n < 2 || n > 4 || n > colors || a.offset / 4 >= n) continue;
+        auto& group = groups[{a.base.id, n}];
+        group.columns[a.offset / 4] = {pair->second, at, a.at, b.at, extracts[i.defs[0].id]};
+        group.mask |= 1U << (a.offset / 4);
+        if (group.mask != (1U << n) - 1) continue;
+        select_columns(code, std::span{group.columns}.first(n), subtarget, remove);
+        groups.erase({a.base.id, n});
+    }
+}
+
 // SLP uses Q temporaries for some two-lane groups. Propagate demand for
 // their upper D through lane-wise arithmetic. A use we cannot describe
 // observes the entire register, including across a control-flow edge.
-bool fold_pair_construction(machine::Function& fn) {
+bool fold_pair_construction(machine::Function& fn, const Subtarget& subtarget, bool strict, unsigned colors) {
     bool candidate = false;
     for (const auto& block : fn.blocks)
-        for (const auto& i : block.instructions) candidate |= i.opcode == Opcode::VectorInsertLane;
+        for (const auto& i : block.instructions)
+            candidate |= i.opcode == Opcode::VectorInsertLane || (!strict && i.opcode == Opcode::VectorInsert);
     if (!candidate) return false;
     // Bits 0 and 1 name 32-bit lanes 2 and 3 of a Q register.
     std::vector<unsigned> upper(fn.virtual_registers.size());
@@ -137,110 +302,41 @@ bool fold_pair_construction(machine::Function& fn) {
     bool changed = false;
     for (auto& block : fn.blocks) {
         auto& code = block.instructions;
-        std::map<unsigned, unsigned> splats;
-        std::vector<bool> remove(code.size());
+        std::map<unsigned, unsigned> splats, pairs;
         for (unsigned at = 0; at < code.size(); ++at) {
-            auto& i = code[at];
+            const auto& i = code[at];
             if (i.kind == machine::InstructionKind::Call || !i.clobbers.empty()) splats.clear();
-            if (i.opcode == Opcode::VectorDupLane && is_virtual(i.defs[0]) && defs[i.defs[0].id] == 1 &&
-                is_virtual(i.uses[0]) && defs[i.uses[0].id] == 1 && uses[i.defs[0].id] == 1 &&
-                immediate(i, 1) == 0 && (immediate(i, 2) == 4 || immediate(i, 2) == 5)) {
+            const bool floating = i.opcode == Opcode::VectorDupLane && immediate(i, 1) == 0 &&
+                (immediate(i, 2) == 4 || immediate(i, 2) == 5);
+            const bool integer = !strict && i.opcode == Opcode::VectorDup && immediate(i, 1) == 4;
+            if ((floating || integer) && is_virtual(i.defs[0]) && defs[i.defs[0].id] == 1 &&
+                is_virtual(i.uses[0]) && defs[i.uses[0].id] == 1 && uses[i.defs[0].id] == 1)
                 splats.emplace(i.defs[0].id, at);
-            }
-            if (i.opcode != Opcode::VectorInsertLane || !is_virtual(i.uses[0]) ||
-                !splats.contains(i.uses[0].id) || !is_virtual(i.defs[0]) || upper[i.defs[0].id] ||
-                immediate(i, 2) != 1 || immediate(i, 3) != 0 || immediate(i, 4) != 32) continue;
-            const auto pos = splats.at(i.uses[0].id);
+            if ((i.opcode != Opcode::VectorInsertLane && i.opcode != Opcode::VectorInsert) ||
+                !is_virtual(i.uses[0]) || !is_virtual(i.defs[0]) || upper[i.defs[0].id] ||
+                immediate(i, 2) != 1) continue;
+            const auto pos = splats.find(i.uses[0].id);
+            if (pos == splats.end()) continue;
+            const auto op = code[pos->second].opcode;
+            if (i.opcode == Opcode::VectorInsertLane ?
+                op == Opcode::VectorDupLane && immediate(i, 3) == 0 && immediate(i, 4) == 32 :
+                op == Opcode::VectorDup && immediate(i, 3) == 32)
+                pairs.emplace(at, pos->second);
+        }
+        if (pairs.empty()) continue;
+        std::vector<bool> remove(code.size());
+        if (!strict) load_columns(code, pairs, defs, uses, subtarget, colors, remove);
+        for (auto [at, pos] : pairs) {
+            auto& i = code[at];
+            if (remove[at] || i.opcode != Opcode::VectorInsertLane ||
+                !subtarget.has_instruction(aarch64::Instruction::VectorZip1)) continue;
             i.opcode = machine_opcode(Opcode::VectorZip1);
             i.uses[0] = code[pos].uses[0];
             i.operands = {machine::RegisterOperand{i.uses[0]}, machine::RegisterOperand{i.uses[1]}, imm(4)};
             remove[pos] = true;
-            changed = true;
         }
         unsigned pos = 0;
-        std::erase_if(code, [&](const Instruction&) { return remove[pos++]; });
-    }
-    return changed;
-}
-
-bool can_read_lane(const Instruction& insn, unsigned operand, unsigned lane) {
-    if (insn.kind != machine::InstructionKind::Target) return false;
-    switch (decode_opcode(insn.opcode)) {
-    case Opcode::Fmul: return operand == 1 || lane == 0;
-    case Opcode::Fadd: case Opcode::Fsub: case Opcode::Fdiv:
-    case Opcode::Fneg: case Opcode::Fabs: case Opcode::Fsqrt: return lane == 0;
-    case Opcode::VectorFmulElement: return operand == 1 &&
-        std::get<machine::ImmediateOperand>(insn.operands[2]).value == 0;
-    default: return false;
-    }
-}
-
-bool barrier(const Instruction& insn) {
-    return insn.has_side_effects || insn.may_trap || insn.may_store || !insn.clobbers.empty() ||
-           insn.opcode == Opcode::Phi ||
-           (insn.kind != machine::InstructionKind::Target && insn.kind != machine::InstructionKind::Copy);
-}
-
-// Each ZIP builds a column from two records. When every field in both
-// records is read once, the loads have exactly the footprint of LD2/3/4.
-bool load_columns(machine::Function& fn, unsigned colors) {
-    struct Field { unsigned at; unsigned offset; Register base; };
-    std::vector<unsigned> reads(fn.virtual_registers.size()), defs(reads.size());
-    for (const auto& block : fn.blocks) for (const auto& i : block.instructions) {
-        for (auto r : i.defs) if (is_virtual(r)) ++defs[r.id];
-        for (auto r : i.uses) if (is_virtual(r)) ++reads[r.id];
-        for (auto r : i.live_across_call) if (is_virtual(r)) ++reads[r.id];
-    }
-    bool changed = false;
-    for (auto& block : fn.blocks) {
-        auto& code = block.instructions;
-        std::map<unsigned, Field> fields;
-        using Columns = std::array<std::optional<unsigned>, 4>;
-        std::map<std::pair<unsigned, unsigned>, Columns> groups;
-        std::vector<bool> remove(code.size());
-        for (unsigned at = 0; at < code.size(); ++at) {
-            auto& i = code[at];
-            if (barrier(i)) { fields.clear(); groups.clear(); continue; }
-            if (i.opcode == Opcode::Load32 && i.defs.size() == 1 && i.uses.size() == 1 &&
-                i.operands.size() == 2 && is_virtual(i.defs[0]) && is_virtual(i.uses[0]) &&
-                defs[i.defs[0].id] == 1 && defs[i.uses[0].id] == 1 && reads[i.defs[0].id] == 1) {
-                const auto* off = std::get_if<machine::ImmediateOperand>(&i.operands[1]);
-                if (off && off->value < 32 && off->value % 4 == 0)
-                    fields.emplace(i.defs[0].id, Field{at, static_cast<unsigned>(off->value), i.uses[0]});
-            }
-            if (i.opcode != Opcode::VectorZip1 || !is_virtual(i.uses[0]) || !is_virtual(i.uses[1]) ||
-                !fields.contains(i.uses[0].id) || !fields.contains(i.uses[1].id)) continue;
-            const auto a = fields.at(i.uses[0].id), b = fields.at(i.uses[1].id);
-            if (a.base != b.base || b.offset <= a.offset) continue;
-            const auto n = (b.offset - a.offset) / 4;
-            if (n < 2 || n > 4 || n > colors || a.offset / 4 >= n) continue;
-            auto& group = groups[{a.base.id, n}];
-            group[a.offset / 4] = at;
-            if (!std::all_of(group.begin(), group.begin() + n, [](auto item) { return item.has_value(); })) continue;
-            auto first = at;
-            std::vector<Register> outputs;
-            for (unsigned k = 0; k < n; ++k) {
-                const auto& zip = code[*group[k]];
-                outputs.push_back(zip.defs[0]);
-                remove[*group[k]] = true;
-                for (auto r : zip.uses) {
-                    const auto at_load = fields.at(r.id).at;
-                    first = std::min(first, at_load);
-                    remove[at_load] = true;
-                }
-            }
-            auto& load = code[first];
-            load.opcode = machine_opcode(Opcode::VectorLoadColumns);
-            load.defs = std::move(outputs);
-            load.operands.resize(1);
-            load.memory.reset();
-            load.debug_definition.reset();
-            remove[first] = false;
-            groups.erase({a.base.id, n});
-            changed = true;
-        }
-        unsigned at = 0;
-        std::erase_if(code, [&](const Instruction&) { return remove[at++]; });
+        changed |= std::erase_if(code, [&](const Instruction&) { return remove[pos++]; }) != 0;
     }
     return changed;
 }
@@ -708,9 +804,8 @@ bool pack_region(machine::Function& fn, Code& code, unsigned begin, unsigned end
 }
 } // namespace
 
-bool pack_floating_lanes(machine::Function& function, bool strict, unsigned colors) {
-    bool changed = fold_pair_construction(function);
-    if (changed && !strict) (void)load_columns(function, colors);
+bool pack_lanes(machine::Function& function, const Subtarget& subtarget, bool strict, unsigned colors) {
+    bool changed = fold_pair_construction(function, subtarget, strict, colors);
     std::vector<unsigned> defs(function.virtual_registers.size()), uses(defs.size());
     for (const auto& block : function.blocks) {
         for (const auto& insn : block.instructions) {

@@ -981,3 +981,16 @@ X(VectorMls, "mls",
   "rd:v8h, rn:v8h, rm:v8h | reads=rd,rn,rm writes=rd",
   "rd:v2s, rn:v2s, rm:v2s | reads=rd,rn,rm writes=rd",
   "rd:v4s, rn:v4s, rm:v4s | reads=rd,rn,rm writes=rd")
+X(VectorLd2, "ld2",
+  "rt:list_v2s_2, address:mem_base | reads=memory writes=rt")
+X(VectorLd3, "ld3",
+  "rt:list_v2s_3, address:mem_base | reads=memory writes=rt")
+X(VectorLd4, "ld4",
+  "rt:list_v2s_4, address:mem_base | reads=memory writes=rt")
+X(VectorZip1, "zip1",
+  "rd:v2s, rn:v2s, rm:v2s | reads=rn,rm writes=rd",
+  "rd:v4s, rn:v4s, rm:v4s | reads=rn,rm writes=rd")
+X(VectorZip2, "zip2",
+  "rd:v4s, rn:v4s, rm:v4s | reads=rn,rm writes=rd")
+X(VectorExt, "ext",
+  "rd:v16b, rn:v16b, rm:v16b, index:0..15 | reads=rn,rm writes=rd")
