@@ -63,6 +63,24 @@
     return 51;
 }
 
+struct item {
+    u32 gate;
+    u8 first;
+    u8 second;
+    u32 flag;
+};
+
+[[noinline]] global u32 incoming(in struct item *p, in u32 *q) {
+    if (!p->gate) return 0;
+    u32 x = p->first;
+    if (p->flag) {
+        u32 y = p->second;
+        if (y < 25) *q = y;
+    }
+    if (x >= 24) return *q;
+    return q[x] ^ x;
+}
+
 global u32 test_entry() {
     u32 data[3] = {65, 1024, 42};
     if (reg_s(0, -1, 0, data) != 27 || reg_s(1, -1, 0, data) != 65 ||
@@ -84,5 +102,12 @@ global u32 test_entry() {
         guarded(1, 1, data) != 1033) return 8;
     if (wide_sum(0, 255, data) != 27 || data[0] != 65 ||
         wide_sum(1, 255, data) != 9 || data[0] != 262) return 9;
+    struct item value = {0, 2, 11, 0};
+    if (incoming(&value, data) != 0) return 10;
+    value.gate = 1;
+    if (incoming(&value, data) != 40) return 11;
+    value.first = 24;
+    value.flag = 1;
+    if (incoming(&value, data) != 11 || data[0] != 11) return 12;
     return 0;
 }

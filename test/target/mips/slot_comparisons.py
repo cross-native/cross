@@ -37,6 +37,9 @@ def check(target, cpu, mode):
     expect("other_edge", r"\tlw\t\$v0,[^\n]+\n" + branch + r"\tnop\n")
     expect("guarded", guard + r"\tsll\t\$\w+,\$a1,2\n")
     expect("wide_sum", branch + r"\taddiu\t\$\w+,\$a1,7\n")
+    if mode == "-mbranch-likely":
+        # The later branch would put the load just before a consumer.
+        expect("incoming", r"\tbnel\t[^\n]+\n\tlbu\t\$\w+,4\(\$a0\)\n")
     if cpu == "r3000":
         expect("limit", r"\tlw\t(\$\w+),[^\n]+\n" + branch + r"\tsltu\t\$at,\1,\$a2\n")
 

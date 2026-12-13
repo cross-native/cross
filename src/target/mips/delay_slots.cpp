@@ -1233,6 +1233,24 @@ std::optional<DelayPlan> FunctionPlanner::scan_local_slot(
                 own ? std::optional{own->candidate} : std::nullopt),
                 edge_probability(plan_.profile_edges, block, to)});
         }
+        // Moving the first load to the end can leave its incoming
+        // slot empty. If that also creates a load-use wait, charge
+        // the lost issue cycle when comparing local candidates.
+        const auto incoming_slot = [&](std::size_t slot) {
+            if (!sequence[slot]->may_load || block.predecessors.size() != 1 ||
+                function.frame.prologue_block == block.id ||
+                !std::all_of(sequence.begin(), sequence.begin() + slot,
+                    [&](const auto* op) { return no_output_prefix(function, *op); })) return false;
+            const auto& from = function.blocks[block.predecessors.front().value];
+            if (from.instructions.empty() || from.cold != block.cold ||
+                layout_successor(function, from.id) == block.id ||
+                edge_has_phi_copies(function, from.id, block.id)) return false;
+            const auto kind = from.instructions.back().kind;
+            return (kind == machine::InstructionKind::Branch ||
+                    (kind == machine::InstructionKind::ConditionalBranch && selects_branch_likely())) &&
+                !scan_local_slot(function, from, false, false) &&
+                profitable_edge_fill(function, from, block.id, block, slot);
+        };
         // A one-operation bridge can donate its instruction to an
         // unconditional jump's slot and the jump can skip the bridge.
         const machine::Instruction* forwarded = nullptr;
@@ -1262,7 +1280,8 @@ std::optional<DelayPlan> FunctionPlanner::scan_local_slot(
             timing.issue(&terminator);
             if (slot < sequence.size()) {
                 timing.issue(sequence[slot]);
-                return timing.stalls() + successor_load_wait(timing, followers);
+                const auto wait = successor_load_wait(timing, followers);
+                return timing.stalls() + wait + (wait > 0 && incoming_slot(slot));
             }
             if (forwarded) {
                 timing.issue(forwarded);
@@ -2093,6 +2112,12 @@ void FunctionPlanner::plan_fallthrough_delays(const machine::Function& function,
                 (split_hilo_start(decode_opcode(candidate.opcode)) &&
                  !hilo_writer_fits_slot(function, block.id)) ||
                 (physical_registers(function, candidate.defs.front()) & live_taken).any()) {
+                continue;
+            }
+            // Replacing a taken fill with a speculative load loses
+            // that fill and issues an extra request on the bypass.
+            if (candidate.may_load && slots.edges.contains(edge_key(block.id, taken)) &&
+                probability <= (1 - probability) * (2 + load_gap(subtarget_, candidate, &function))) {
                 continue;
             }
             const bool existing = !prologue &&
