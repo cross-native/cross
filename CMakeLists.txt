@@ -4101,6 +4101,40 @@ if(BUILD_TESTING)
             LABELS "check.runtime;arch.mips;backend.native;middle;feature.pointer;isa.vr4300;isa.r3000;endian.big;endian.little;opt.${level}"
             SKIP_REGULAR_EXPRESSION "skipping MIPS")
     endforeach()
+    foreach(form array_parameters)
+        foreach(level O0 O2 O3)
+            add_test(NAME cross_runtime_${form}_${level}
+                COMMAND "${CMAKE_COMMAND}"
+                    -DCC=$<TARGET_FILE:cross_cc> -DHOST_CXX=${CMAKE_CXX_COMPILER}
+                    -DSOURCE=${CMAKE_SOURCE_DIR}/test/language/${form}.x
+                    -DRUNNER=${CMAKE_SOURCE_DIR}/test/support/native_entry.cpp
+                    -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/runtime-${form}-${level}
+                    -DENTRY=test_entry -DEXPECTED=0 "-DCC_FLAGS=-${level};-fno-eval-calls"
+                    -P "${CMAKE_SOURCE_DIR}/test/support/run_native.cmake")
+            set_tests_properties(cross_runtime_${form}_${level} PROPERTIES
+                LABELS "check.runtime;arch.x86_64;backend.native;middle;feature.${form};opt.${level}")
+            add_test(NAME cross_runtime_${form}_aarch64_${level}
+                COMMAND "${CMAKE_COMMAND}"
+                    -DCC=$<TARGET_FILE:cross_cc> -DAS=$<TARGET_FILE:cross_as> -DLD=$<TARGET_FILE:cross_ld>
+                    -DSOURCE=${CMAKE_SOURCE_DIR}/test/language/${form}.x
+                    -DOPT_LEVEL=-${level} "-DFLAGS=-fno-eval-calls -mstrict-align"
+                    -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/runtime-${form}-aarch64-${level}
+                    -P "${CMAKE_SOURCE_DIR}/test/target/aarch64/codegen/runtime.cmake")
+            set_tests_properties(cross_runtime_${form}_aarch64_${level} PROPERTIES
+                LABELS "check.runtime;arch.aarch64;backend.native;middle;feature.${form};endian.little;opt.${level}")
+            add_test(NAME cross_runtime_${form}_mips_${level}
+                COMMAND "${CMAKE_COMMAND}"
+                    -DCC=$<TARGET_FILE:cross_cc>
+                    -DSOURCE=${CMAKE_SOURCE_DIR}/test/language/${form}.x
+                    -DSTARTUP=${CMAKE_SOURCE_DIR}/test/support/mips_entry_start.s
+                    -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/runtime-${form}-mips-${level}
+                    -DEXPECTED=P "-DCC_FLAGS=-${level};-fno-eval-calls"
+                    -P "${CMAKE_SOURCE_DIR}/test/language/semantics/mips.cmake")
+            set_tests_properties(cross_runtime_${form}_mips_${level} PROPERTIES
+                LABELS "check.runtime;arch.mips;backend.native;middle;feature.${form};isa.vr4300;isa.r3000;endian.big;endian.little;opt.${level}"
+                SKIP_REGULAR_EXPRESSION "skipping MIPS")
+        endforeach()
+    endforeach()
     # Objects with disjoint lifetimes share frame storage (-fstack-reuse):
     # inlined copies, escaped addresses, nested and sibling blocks, loops,
     # goto, dynamic stack regions, and switch cases keep their bytes.

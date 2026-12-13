@@ -2162,6 +2162,8 @@ const char* source_array_element_error(const TypePtr& type) {
         return "array element type cannot be void";
     if (element->kind == Type::Kind::Vector && element->scalable)
         return "array element type cannot be a scalable vector";
+    if (element->kind == Type::Kind::Array && !element->lanes && !element->array_bound)
+        return "only the first array bound may be omitted";
     if (element->is_atomic) return "an array element type cannot be atomic-qualified";
     if (is_meta_type(element)) return "opaque meta values cannot appear inside runtime pointer, array, or function types";
     return nullptr;

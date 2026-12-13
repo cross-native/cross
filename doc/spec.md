@@ -1141,6 +1141,15 @@ parameter names are excluded. Differences are incompatible after ABI aliases
 are canonicalized. `()` and `(void)` both mean a zero-parameter prototype;
 unprototyped and identifier-list functions do not exist.
 
+After its complete declarator is formed, a parameter of array type adjusts
+to a pointer to its element type. The first bound may be omitted. Written
+bounds must be positive integer translation-time values, including the
+first bound, which does not become part of the function type or constrain
+the number of elements passed. Thus `T a[]`, `T a[4]`, and `T *a` declare
+the same parameter type, and `T a[][4]` declares a pointer to an array
+of four `T`. A parameter of function type adjusts to a pointer to that
+function type.
+
 A named ordinary parameter becomes visible after its declarator, including in
 later parameters, following result-declarator suffixes and header attributes,
 and the body of a definition. Each function declarator has its own parameter

@@ -1713,7 +1713,9 @@ private:
             }
             validate_atomic_type(*type.element, location);
         } else if (type.kind == Type::Kind::Pointer && type.pointee) {
-            validate_atomic_type(*type.pointee, location);
+            // A pointer can name an incomplete array. Its elements must
+            // still be valid, just as for an external array declaration.
+            validate_atomic_type(*type.pointee, location, true);
         }
     }
 

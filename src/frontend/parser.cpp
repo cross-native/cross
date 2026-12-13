@@ -4776,7 +4776,6 @@ EvaluationTask<TypePtr> Parser::parse_declarator_async(TypePtr base, std::option
                                  std::vector<Attribute>* entity_suffix_attributes,
                                  bool parenthesized_component) {
     PrototypeScopeFrame prototype_frame(*this, share_prototype_scope);
-    const bool parameter = context == DeclaratorContext::Parameter;
     const bool abstract_only = context == DeclaratorContext::TypePrefix;
     (co_await expand_inline_macro_fragments_async());
     const auto next_token = co_await current_async();
@@ -4896,7 +4895,7 @@ EvaluationTask<TypePtr> Parser::parse_declarator_async(TypePtr base, std::option
     }
     (co_await expand_inline_macro_fragments_async());
     if ((co_await current_async()).is("[")) {
-        base = co_await parse_array_suffix_async(std::move(base), parameter, dynamic_outer_bound);
+        base = co_await parse_array_suffix_async(std::move(base), dynamic_outer_bound);
     }
     (co_await expand_inline_macro_fragments_async());
     if ((co_await current_async()).is("(")) {
@@ -5085,8 +5084,7 @@ void Parser::apply_callable_attributes(
 }
 
 EvaluationTask<TypePtr> Parser::parse_array_suffix_async(
-    TypePtr element, bool parameter,
-    std::unique_ptr<Expr>* dynamic_outer_bound) {
+    TypePtr element, std::unique_ptr<Expr>* dynamic_outer_bound) {
     struct Bound { std::uint32_t count; std::shared_ptr<const Expr> expression{}; };
     std::vector<Bound> bounds;
     while ((co_await current_async()).is("[")) {
@@ -5095,14 +5093,7 @@ EvaluationTask<TypePtr> Parser::parse_array_suffix_async(
                 ? bounded_group_end(index_) : std::nullopt, [&]() -> EvaluationTask<void> {
         (co_await consume_async("["));
         if ((co_await consume_async("]"))) {
-            if (parameter) {
-                diagnostics_.error(
-                    (co_await current_async()).location,
-                    "an array parameter requires a positive fixed bound in the bootstrap compiler");
-                bounds.push_back({1});
-            } else {
-                bounds.push_back({0});
-            }
+            bounds.push_back({0});
             co_return;
         }
         const auto location = (co_await current_async()).location;

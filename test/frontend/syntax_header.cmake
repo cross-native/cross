@@ -155,6 +155,25 @@ $::static_assert(generated(17u32, (void *)0uptr) == 4u32,
 check(header_parameter_value_is_not_constant [=[
 static u32 invalid(in u32 input, in u8 (*value)[input]) { return 0u32; }
 ]=] 1 "error: runtime local or parameter is not a translation-time value")
+check(array_parameter_inner_bound [=[
+global i32 invalid(i32 values[][]) { return 1; }
+]=] 1 "error: only the first array bound may be omitted")
+check(array_parameter_element [=[
+global i32 invalid(void values[]) { return 1; }
+]=] 1 "error: array element type cannot be void")
+check(pointer_to_incomplete_array [=[
+global i32 first(i32 (*row)[]) { return (*row)[0]; }
+]=] 0)
+check(array_parameter_adjustment [=[
+global i32 read(const i32 []);
+global i32 read(const i32 *values) { return values[0]; }
+static i32 first<T>(T values[]) { return read(values); }
+static i32 use() {
+    i32 values[2] = { 7, 9 };
+    return first(values);
+}
+$::static_assert(use() == 7, "array parameter adjustment");
+]=] 0)
 check(header_parameter_forward_name [=[
 static u32 invalid(in u8 (*value)[sizeof(input)], in u32 input) { return 0u32; }
 ]=] 1 "error: unresolved name 'input'")
@@ -218,7 +237,7 @@ global u32 invalid<uptr N>(in u8 (*values)[0uptr]) { return 0u32; }
 check(generic_incomplete_extent [=[
 global u32 invalid<uptr N>(in u8 (*values)[N]);
 global u32 invalid<uptr N>(in u8 (*values)[]) { return 0u32; }
-]=] 1 "error: an array parameter requires a positive fixed bound")
+]=] 1 "error: generic declarations")
 
 check(generic_known_extent_mismatch [=[
 global u32 mismatch<T>(in u8 (*values)[4uptr]);

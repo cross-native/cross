@@ -342,8 +342,7 @@ private:
     void apply_callable_attributes(TypePtr& type,
                                    const std::vector<Attribute>& attributes);
     EvaluationTask<TypePtr> parse_array_suffix_async(
-        TypePtr element, bool parameter = false,
-        std::unique_ptr<Expr>* dynamic_outer_bound = nullptr);
+        TypePtr element, std::unique_ptr<Expr>* dynamic_outer_bound);
     enum class TypeProbe {
         Required, ExpressionAlternative, GenericArgumentAlternative,
         GenericTypeArgumentAlternative,
