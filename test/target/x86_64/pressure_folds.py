@@ -23,6 +23,23 @@ for fixture in (tests / "backend/native/scratch_colors.x",
                       '\n[[abi("sysv_abi")]] global u32 check_pressure() { return (u32)test_entry(); }\n')
     flags = {"scratch_colors": ["-g"], "loop_operand_folds": ["-march=x86-64-v3"],
              "memory_intrinsics": ["-g", "-I", str(fixture.parent)], "pressure_folds": ["-fno-register-allocation"]}[fixture.stem]
+    if fixture.stem == "memory_intrinsics":
+        # With the normal palette the array address now stays in the
+        # same preserved register across the call and both loops.
+        normal = subprocess.check_output([*args, *flags, "-S", source, "-o", "-"], text=True)
+        symbol = re.search(r"^(__cross_static_\d+_check_copy):$", normal, re.M).group(1)
+        normal = normal.split("\n" + symbol + ":\n", 1)[1].split("\n.size " + symbol + ",", 1)[0]
+        base, = re.findall(r"\tleaq\s+actual\(%rip\), (%\w+)", normal)
+        assert len(re.findall(r"\tmovb\s+%\w+, [123]?\(" + base + ",", normal)) == 4, normal
+        assert re.search(r"\tcmpb\s+\(" + base + r",%\w+\), %dl", normal), normal
+
+        # Force an actual home for the reload and rematerialization tests.
+        # Reserve the preserved GPRs and add zero-length copies so that
+        # splitting across calls costs more than a home.
+        flags += ["-ffixed-" + reg for reg in ("rbx", "r12", "r13", "r14", "r15", "rbp", "rdi", "rsi")]
+        start = "if (copy(d, s, actual + 16uptr + di, from, n,"
+        empty = "copy(d, s, actual + 16uptr + di, from, 0uptr, (bool)op);\n        "
+        source.write_text(source.read_text().replace(start, empty * 4 + start))
     for folded in (True, False):
         disable = "-fno-peephole2" if fixture.stem == "memory_intrinsics" else "-fno-fold-memory-operands"
         mode = [] if folded else [disable]

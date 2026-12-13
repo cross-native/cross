@@ -37,11 +37,17 @@ for flags in (["-O2"], ["-O3"], ["-O3", "-fno-machine-combine"],
     assert ("xorq\t$63," in body(code, "reflect_wide")) == combine, (abi, flags)
     assert "subl" in body(code, "borrow"), (abi, flags)
     if speed:
-        fused = combine and "-fno-compare-branch-fusion" not in flags
+        # With separate MIR exits the comparisons can fuse even when
+        # the machine combiner cannot split a boolean conjunction.
+        fused = "-fno-compare-branch-fusion" not in flags
         stop = body(code, "find_stop")
         assert ("setne" not in stop) == fused, (abi, flags)
         if fused:
             assert "\tje\t" in stop and "\tjne\t" in stop, (abi, flags)
+        if not combine:
+            combined = subprocess.check_output([*args, *flags, "-fif-conversion-limit=12",
+                                                "-S", source, "-o", "-"], text=True)
+            assert body(combined, "find_stop").count("setne") == 2, (abi, flags)
         explicit = "-fif-conversion-limit=12" in flags
         assert body(code, "bounds").count("cmov") == (3 if explicit else 0), (abi, flags)
         if flags[0] == "-O3":

@@ -39,7 +39,14 @@ for flags, guard, shift in (
     (["-Oz"], False, False),
 ):
     scan = function(machine_pass(flags, "fuse-compare-branches"), "scan")
-    assert ('"guard.continue"' in scan) == guard, (abi, flags)
+    # MIR keeps both bounds as branches by default. Also exercise the
+    # machine splitter by explicitly budgeting the boolean combination.
+    assert scan.count("conditional-branch") == 3 and '"guard.continue"' not in scan, (abi, flags)
+    if flags[0] in ("-O2", "-O3"):
+        combined = function(machine_pass([*flags, "-fif-conversion-limit=12"],
+                                         "fuse-compare-branches"), "scan")
+        assert ('"guard.continue"' in combined) == guard, (abi, flags)
+        assert combined.count("conditional-branch") == (3 if guard else 2), (abi, flags)
     words = function(machine_pass(flags, "fold-shifted-truncations"), "carry_words")
     assert has_shifted_carrier(words) == shift, (abi, flags)
 
