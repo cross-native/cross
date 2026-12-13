@@ -104,10 +104,12 @@ struct Column {
     LaneRead scalar;
 };
 
-void select_columns(Code& code, std::span<const Column> columns, const Subtarget& subtarget,
+void select_columns(Code& code, std::span<const Column> columns, const LanePacking& policy,
                     std::vector<bool>& remove) {
     using I = aarch64::Instruction;
+    const auto& subtarget = policy.subtarget;
     const auto cost = [&](I op) {
+        if (policy.size_goal) return 1U;
         const auto& c = subtarget.instruction_cost(op);
         return std::max(c.latency, c.issue);
     };
@@ -125,7 +127,7 @@ void select_columns(Code& code, std::span<const Column> columns, const Subtarget
         const auto& c = columns[k];
         if (!c.scalar.user) {
             live |= (1U << k) | (1U << (n + k));
-            scalar += code[c.insert].opcode == Opcode::VectorInsert ?
+            scalar += policy.size_goal || code[c.insert].opcode == Opcode::VectorInsert ?
                 cost(I::VectorDup) + cost(I::VectorIns) : cost(I::VectorZip1);
         } else {
             live |= 1U << (c.scalar.lane * n + k);
@@ -178,7 +180,7 @@ void select_columns(Code& code, std::span<const Column> columns, const Subtarget
 // No store, trap or other barrier may separate any of the loads.
 void load_columns(Code& code, const std::map<unsigned, unsigned>& pairs,
                   const std::vector<unsigned>& defs, const std::vector<unsigned>& reads,
-                  const Subtarget& subtarget, unsigned colors, std::vector<bool>& remove) {
+                  const LanePacking& policy, std::vector<bool>& remove) {
     struct Field { unsigned at; unsigned offset; Register base; };
     std::map<unsigned, Field> fields;
     struct Group { std::array<Column, 4> columns{}; unsigned mask{}; };
@@ -220,12 +222,12 @@ void load_columns(Code& code, const std::map<unsigned, unsigned>& pairs,
         const auto a = low->second, b = high->second;
         if (a.base != b.base || b.offset <= a.offset) continue;
         const auto n = (b.offset - a.offset) / 4;
-        if (n < 2 || n > 4 || n > colors || a.offset / 4 >= n) continue;
+        if (n < 2 || n > 4 || n > policy.colors || a.offset / 4 >= n) continue;
         auto& group = groups[{a.base.id, n}];
         group.columns[a.offset / 4] = {pair->second, at, a.at, b.at, scalar[i.defs[0].id]};
         group.mask |= 1U << (a.offset / 4);
         if (group.mask != (1U << n) - 1) continue;
-        select_columns(code, std::span{group.columns}.first(n), subtarget, remove);
+        select_columns(code, std::span{group.columns}.first(n), policy, remove);
         groups.erase({a.base.id, n});
     }
 }
@@ -233,11 +235,11 @@ void load_columns(Code& code, const std::map<unsigned, unsigned>& pairs,
 // SLP uses Q temporaries for some two-lane groups. Propagate demand for
 // their upper D through lane-wise arithmetic. A use we cannot describe
 // observes the entire register, including across a control-flow edge.
-bool fold_pair_construction(machine::Function& fn, const Subtarget& subtarget, bool strict, unsigned colors) {
+bool fold_pair_construction(machine::Function& fn, const LanePacking& policy) {
     bool candidate = false;
     for (const auto& block : fn.blocks)
         for (const auto& i : block.instructions)
-            candidate |= i.opcode == Opcode::VectorInsertLane || (!strict && i.opcode == Opcode::VectorInsert);
+            candidate |= i.opcode == Opcode::VectorInsertLane || (!policy.strict && i.opcode == Opcode::VectorInsert);
     if (!candidate) return false;
     // Bits 0 and 1 name 32-bit lanes 2 and 3 of a Q register.
     std::vector<unsigned> upper(fn.virtual_registers.size());
@@ -317,7 +319,7 @@ bool fold_pair_construction(machine::Function& fn, const Subtarget& subtarget, b
             if (i.kind == machine::InstructionKind::Call || !i.clobbers.empty()) splats.clear();
             const bool floating = i.opcode == Opcode::VectorDupLane && immediate(i, 1) == 0 &&
                 (immediate(i, 2) == 4 || immediate(i, 2) == 5);
-            const bool integer = !strict && i.opcode == Opcode::VectorDup && immediate(i, 1) == 4;
+            const bool integer = !policy.strict && i.opcode == Opcode::VectorDup && immediate(i, 1) == 4;
             if ((floating || integer) && is_virtual(i.defs[0]) && defs[i.defs[0].id] == 1 &&
                 is_virtual(i.uses[0]) && defs[i.uses[0].id] == 1 && uses[i.defs[0].id] == 1)
                 splats.emplace(i.defs[0].id, at);
@@ -334,15 +336,16 @@ bool fold_pair_construction(machine::Function& fn, const Subtarget& subtarget, b
         }
         if (pairs.empty()) continue;
         std::vector<bool> remove(code.size());
-        if (!strict) load_columns(code, pairs, defs, uses, subtarget, colors, remove);
-        for (auto [at, pos] : pairs) {
-            auto& i = code[at];
-            if (remove[at] || i.opcode != Opcode::VectorInsertLane ||
-                !subtarget.has_instruction(aarch64::Instruction::VectorZip1)) continue;
-            i.opcode = machine_opcode(Opcode::VectorZip1);
-            i.uses[0] = code[pos].uses[0];
-            i.operands = {machine::RegisterOperand{i.uses[0]}, machine::RegisterOperand{i.uses[1]}, imm(4)};
-            remove[pos] = true;
+        if (!policy.strict) load_columns(code, pairs, defs, uses, policy, remove);
+        if (!policy.size_goal && policy.subtarget.has_instruction(aarch64::Instruction::VectorZip1)) {
+            for (auto [at, pos] : pairs) {
+                auto& i = code[at];
+                if (remove[at] || i.opcode != Opcode::VectorInsertLane) continue;
+                i.opcode = machine_opcode(Opcode::VectorZip1);
+                i.uses[0] = code[pos].uses[0];
+                i.operands = {machine::RegisterOperand{i.uses[0]}, machine::RegisterOperand{i.uses[1]}, imm(4)};
+                remove[pos] = true;
+            }
         }
         unsigned pos = 0;
         changed |= std::erase_if(code, [&](const Instruction&) { return remove[pos++]; }) != 0;
@@ -813,8 +816,11 @@ bool pack_region(machine::Function& fn, Code& code, unsigned begin, unsigned end
 }
 } // namespace
 
-bool pack_lanes(machine::Function& function, const Subtarget& subtarget, bool strict, unsigned colors) {
-    bool changed = fold_pair_construction(function, subtarget, strict, colors);
+bool pack_lanes(machine::Function& function, const LanePacking& policy) {
+    bool changed = fold_pair_construction(function, policy);
+    // A size goal can combine explicit columns without creating new
+    // arithmetic packs or changing the rest of the block's lane order.
+    if (policy.size_goal) return changed;
     std::vector<unsigned> defs(function.virtual_registers.size()), uses(defs.size());
     for (const auto& block : function.blocks) {
         for (const auto& insn : block.instructions) {
@@ -829,7 +835,7 @@ bool pack_lanes(machine::Function& function, const Subtarget& subtarget, bool st
         while (end > 0) {
             auto begin = end;
             while (begin && !barrier(code[begin - 1])) --begin;
-            changed = pack_region(function, code, begin, end, defs, uses, strict) || changed;
+            changed = pack_region(function, code, begin, end, defs, uses, policy.strict) || changed;
             end = begin ? begin - 1 : 0;
         }
     }

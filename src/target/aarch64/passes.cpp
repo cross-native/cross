@@ -2780,9 +2780,10 @@ unsigned optimize_selected(machine::Function& function, const hir::Module& modul
         const bool flags_folded = options.machine_combine && fold_arithmetic_flags(target);
         const auto strict = resolved_bool(options, "m.strict-align");
         const bool packed = options.tree_slp_vectorize && options.machine_combine &&
-            options.optimize_for == OptimizationGoal::Speed && subtarget.has_feature("simd") &&
+            (options.optimize_for == OptimizationGoal::Speed || (size_goal && !strict)) &&
+            subtarget.has_feature("simd") &&
             options.floating_environment.behavior == floating::ExceptionBehavior::Ignore &&
-            pack_lanes(target, subtarget, strict, colors.second);
+            pack_lanes(target, {subtarget, colors.second, strict, size_goal});
         if ((options.machine_combine && !strict && store_packed_lanes(target)) || packed) {
             (void)eliminate_dead_definitions(target);
             return true;

@@ -8542,7 +8542,7 @@ if(BUILD_TESTING)
                 -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/aarch64-codegen/arithmetic-and-frame-forms
                 -P "${aarch64_codegen}/arithmetic_forms.cmake")
     set_tests_properties(cross_aarch64_arithmetic_and_frame_forms PROPERTIES
-        LABELS "check.compile;arch.aarch64;backend.native;feature.codegen;feature.vector;feature.optimization;feature.model;opt.O2;opt.Oz")
+        LABELS "check.compile;arch.aarch64;backend.native;feature.codegen;feature.vector;feature.optimization;feature.model;opt.O2;opt.O3;opt.Os;opt.Oz")
     foreach(vector_case
             "vectors|O0|O0|" "vectors|O2|O2|" "vectors|O3|O3|" "vectors|strict|O2|-mstrict-align"
             "packed_arithmetic|O2|O2|-fno-eval-calls -ffp-contract=off -fcheck-machine-writes"
@@ -8551,6 +8551,8 @@ if(BUILD_TESTING)
             "packed_arithmetic|O3|O3|-fno-eval-calls -ffp-contract=off -fcheck-machine-writes"
             "interleaved_columns|O2|O2|-fno-eval-calls -ffp-contract=off -fcheck-machine-writes"
             "interleaved_columns|O3|O3|-fno-eval-calls -ffp-contract=off -fcheck-machine-writes"
+            "interleaved_columns|Os|Os|-fno-eval-calls -ffp-contract=off -fcheck-machine-writes"
+            "interleaved_columns|Oz|Oz|-fno-eval-calls -ffp-contract=off -fcheck-machine-writes"
             "interleaved_columns|strict|O2|-mstrict-align -fno-eval-calls -fcheck-machine-writes"
             "interleaved_columns|few|O2|--model=${aarch64_codegen}/vector_abi.xm -mprofile=vector-few -fno-eval-calls -fcheck-machine-writes"
             "interleaved_columns|costs|O2|--model=${aarch64_codegen}/column_costs.xm -march=slow-columns -fno-eval-calls -fcheck-machine-writes"
