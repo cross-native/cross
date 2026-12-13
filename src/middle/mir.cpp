@@ -29869,10 +29869,11 @@ bool free_peel_cast(const ManagedFunction& function, const hir::Module& module,
 // and no reachable copy may write them.
 std::pair<std::size_t, std::size_t> kept_operations(
     const ManagedFunction& function, const hir::Module& hir_module,
-    const TargetInfo& target, const ConstantObjects* objects,
+    const Subtarget& subtarget, const CompilerOptions& options, const ConstantObjects* objects,
     bool folds, bool forwards, bool specialize, const CanonicalLoop& loop, const CompletePeel& peel,
     const DominatorTree& dominators,
     const std::vector<std::optional<BlockId>>& definitions, bool reuse_within_copy = false) {
+    const auto& target = subtarget.target();
     std::vector<ValueId> phis;
     std::unordered_map<std::uint32_t, UInt128> state;
     if (folds)
@@ -29994,9 +29995,20 @@ std::pair<std::size_t, std::size_t> kept_operations(
                 if (found == reads.end()) {
                     reads.push_back({*access, carried ? std::optional{copy} : std::nullopt});
                 } else if (found->first_carried) {
-                    // Two reads on every path to this copy's latch
-                    // are ordered even when they belong to the same copy.
-                    if (*found->first_carried < copy || (reuse_within_copy && carried)) ++found->repeats;
+                    if (*found->first_carried < copy) {
+                        ++found->repeats;
+                    } else if (reuse_within_copy && carried) {
+                        // Both reads dominate the latch and are ordered.
+                        // Only credit a full instruction when the rolled
+                        // loop cannot already issue two loads as a pair.
+                        const auto alignment = value.memory_alignment ? value.memory_alignment
+                            : access_alignment(hir_module, value.type, target);
+                        MemoryAccessCostQuery query{static_cast<unsigned>(access->size), alignment, false};
+                        const auto single = subtarget.memory_access_instructions(options, query);
+                        query.count = 2;
+                        const auto pair = subtarget.memory_access_instructions(options, query);
+                        if (single && pair >= 2 * single) ++found->repeats;
+                    }
                 } else if (carried) {
                     found->first_carried = copy;
                 }
@@ -30031,13 +30043,15 @@ std::pair<std::size_t, std::size_t> kept_operations(
 // passes is bounded, with separate limits on the raw and kept copies.
 std::optional<CompletePeel> plan_complete_peel(
     const ManagedFunction& function, const hir::Module& hir_module,
-    const TargetInfo& target, const floating::Environment& environment,
+    const Subtarget& subtarget, const CompilerOptions& options,
     const ConstantObjects* objects, bool folds, bool forwards,
     const DominatorTree& dominators,
     const std::vector<std::optional<BlockId>>& definitions,
     const CanonicalLoop& loop, unsigned limit, unsigned times,
     bool extent_bounds, DominatingEdgeIndex& edges, bool specialize = false,
     bool exact_linear = false, bool nested = false) {
+    const auto& target = subtarget.target();
+    const auto& environment = options.floating_environment;
     if (function.blocks[loop.header.value].copies_priced) return {};
     if (std::any_of(function.labels.begin(), function.labels.end(),
                     [&](const ManagedLabel& label) {
@@ -30115,7 +30129,7 @@ std::optional<CompletePeel> plan_complete_peel(
         const auto budget = calls ? std::min<std::size_t>(size, limit) : limit;
         if (copies * size <= budget) return true;
         const auto [kept, before_discounts] = kept_operations(
-            function, hir_module, target, objects, folds, forwards, specialize,
+            function, hir_module, subtarget, options, objects, folds, forwards, specialize,
             loop, peel, dominators, definitions,
             specialize && nested && !peel.bounded && peel.early.empty());
         peel.discounted = before_discounts > budget;
@@ -31197,7 +31211,7 @@ bool try_nested_complete_peel(
     const auto times = options.peel_times * (explicitly_set("f.peel-times") ? 1U : 2U);
     if (!times || (limit == options.peel_limit && times == options.peel_times)) return false;
     const auto candidate = plan_complete_peel(
-        function, module, subtarget.target(), options.floating_environment, objects,
+        function, module, subtarget, options, objects,
         true, options.tree_fre, dom, definitions, loop, limit, times, false, edges, false, true);
     if (!candidate || candidate->backedges <= options.unroll_factor) return false;
 
@@ -31217,7 +31231,7 @@ bool try_nested_complete_peel(
     const auto tests = std::uint64_t{groups - 1U} * visits;
     if (!tests) return false;
     const auto kept = kept_operations(
-        function, module, subtarget.target(), objects, true, options.tree_fre, false,
+        function, module, subtarget, options, objects, true, options.tree_fre, false,
         loop, *candidate, dom, definitions).first;
     if (pairs) {
         const auto [loads, stores] = complete_peel_pairs(function, module, subtarget, options,
@@ -31295,7 +31309,7 @@ bool peel_loops_completely(ManagedFunction& function, const ManagedModule& manag
                           !dominators.dominates(*previous_exit, loop.preheader))) break;
             const auto inner = forest.innermost_loop(loop.header);
             auto peel = plan_complete_peel(
-                function, hir_module, subtarget.target(), options.floating_environment,
+                function, hir_module, subtarget, options,
                 objects, options.tree_ccp, options.tree_fre, dominators, definitions, loop,
                 options.peel_limit, options.peel_times,
                 options.loop_bounds_from_extents, edges, options.optimize_for == OptimizationGoal::Speed,
@@ -35536,8 +35550,8 @@ bool peel_packed_loop(ManagedFunction& function, hir::Module& module,
     for (const auto& loop : forest.canonical_loops()) {
         const auto lanes = packed_peel_lanes(function, module, loop, *width);
         if (lanes < 2) continue;
-        const auto peel = plan_complete_peel(function, module, subtarget.target(),
-            options.floating_environment, objects, true, options.tree_fre, dominators, definitions, loop,
+        const auto peel = plan_complete_peel(function, module, subtarget, options,
+            objects, true, options.tree_fre, dominators, definitions, loop,
             options.peel_limit * lanes, std::min(lanes, options.peel_times), false, edges);
         if (!peel || !packed_peel_shape(function, *peel)) continue;
 
@@ -35867,8 +35881,8 @@ bool prefer_peeled_reduction(
     if (loop == loops.end()) return false;
     const auto trial_definitions = value_definition_blocks(trial);
     DominatingEdgeIndex edges;
-    const auto peel = plan_complete_peel(trial, module, subtarget.target(),
-        options.floating_environment, nullptr, options.tree_ccp, options.tree_fre, dom, trial_definitions,
+    const auto peel = plan_complete_peel(trial, module, subtarget, options,
+        nullptr, options.tree_ccp, options.tree_fre, dom, trial_definitions,
         *loop, options.peel_limit, options.peel_times, options.loop_bounds_from_extents, edges);
     if (!peel || peel->bounded || !peel->early.empty()) return false;
     function = std::move(trial);
@@ -39009,7 +39023,7 @@ void optimize_after_inlining(ManagedModule& module, hir::Module& hir_context,
         if (options.tree_ccp && options.tree_dce && options.optimize_for == OptimizationGoal::Speed &&
             fold_tested_joins(function, hir_module, subtarget)) {
             (void)fold_constants(function, hir_module, options.floating_environment, subtarget.nan_encoding());
-            if (fold_constant_branches(function)) (void)merge_block_chains(function);
+            (void)fold_constant_branches(function);
         }
         return PassResult::changed_cfg();
     };

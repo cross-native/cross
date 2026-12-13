@@ -3847,6 +3847,7 @@ bool fold_tested_joins(ManagedFunction& function, const hir::Module& module,
                        const Subtarget& subtarget) {
     const DominatorTree dom(function);
     RangeContext ranges(function, module, dom, true);
+    std::optional<UseLists> uses;
     bool changed = false;
     for (const auto& block : function.blocks) {
         if (!dom.reachable(block.id) || block.predecessors.size() < 2 ||
@@ -3865,6 +3866,10 @@ bool fold_tested_joins(ManagedFunction& function, const hir::Module& module,
             if (!count || ranges.infeasible() || !exact(*count) ||
                 subtarget.integer_constant_materialization_cost({count->bits, count->umin, 0, false}) > 1)
                 continue;
+            // Branch simplification already handles a lone test. The
+            // extra fold pays when the count itself is still needed.
+            if (!uses) uses.emplace(function);
+            if (uses->uses(phi.id).size() < 2) continue;
             phi.kind = ValueKind::ConstantInteger;
             phi.integer = count->umin;
             phi.integer_high = 0;
