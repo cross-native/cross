@@ -11,6 +11,13 @@ global u32 pick(in const struct Sample *s, in const u32 *alt) {
 }
 
 [[noinline, runtime_only]]
+global u32 write_low(in u32 gate, in u32 x, in u32 *dst) {
+    if (gate >= 8) return (x >> 3) ^ gate;
+    *dst = x + 13;
+    return x ^ gate;
+}
+
+[[noinline, runtime_only]]
 global u32 filter(in const struct Sample *s, in const struct Sample *key, in u32 limit) {
     if (s->tag != key->tag ||
         s->data != key->data ||
@@ -42,5 +49,8 @@ global i32 test_entry() {
     key.tag = 0;
     if (filter(&item, &key, 6) != 6) return 5;
     if (pick(&key, &item.pad[1]) != 21) return 6;
+    u32 dst = 1;
+    if (write_low(8, 16, &dst) != 10 || dst != 1) return 7;
+    if (write_low(5, 16, &dst) != 21 || dst != 29) return 8;
     return 0;
 }

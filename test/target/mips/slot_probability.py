@@ -13,17 +13,25 @@ profile = Path(source).with_suffix(".prof")
 for target in ("mips-unknown-elf", "mipsel-unknown-elf"):
     for layout in ("-freorder-blocks", "-fno-reorder-blocks"):
         flags = ["-target", target, "-march=vr4300", "-mabi=o32", "-O2",
-                 "-fno-if-conversion", "-fno-reorder-blocks-and-partition",
-                 f"-fprofile-sample-use={profile}", layout]
-        asm = subprocess.check_output([cc, "-S", *flags, source, "-o", "-"], text=True)
+                 "-fno-if-conversion", "-fno-reorder-blocks-and-partition", layout]
+
+        def compile_asm(*extra):
+            return subprocess.check_output([cc, "-S", *flags, *extra, source, "-o", "-"], text=True)
 
         def expect(name, pattern):
             body = asm.split(f"\n{name}:\n")[1].split(f".end {name}")[0]
             if not re.search(pattern, body):
                 raise AssertionError(f"{flags} {name}\n{body}")
 
+        asm = compile_asm(f"-fprofile-sample-use={profile}")
         if layout == "-fno-reorder-blocks":
             expect("pick", r"\tbeq\t[^\n]+\n\tlw\t\$\w+,16\(\$a0\)")
+            # A measured 70% outweighs the taken fill and the extra
+            # execution. A weak static preference for avoiding a store
+            # does not.
+            expect("write_low", r"\tbne\t[^\n]+\n\tsrl\t")
+            asm = compile_asm()
+            expect("write_low", r"\tbnel\t[^\n]+\n\taddiu\t[^\n]+,13\n")
         else:
             # Layout makes the same load hot on the taken path.
             expect("pick", r"\tbnel\t[^\n]+\n\tlw\t\$\w+,16\(\$a0\)")
