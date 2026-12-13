@@ -1749,6 +1749,9 @@ bool forward_memory_values(ManagedFunction& function,
     };
     std::unordered_set<std::uint32_t> removed;
     std::vector<View> views;
+    bool compact_views = false;
+    bool duplicate_view = false;
+    bool overflow = false;
     const auto transfer = [&](const ManagedBlock& block, MemoryState& state,
                               bool rewrite) {
         for (const auto id : block.values) {
@@ -1792,10 +1795,19 @@ bool forward_memory_values(ManagedFunction& function,
                     replacements.add(id, zero);
                     removed.insert(id.value);
                 }
-                // A location already held moves to the end, which the limit
-                // trims last, instead of taking a second entry.
-                if (found != state.end()) {
-                    std::rotate(found, found + 1, state.end());
+                // Reuse the reaching store for another scalar view of a
+                // fixed location too. Keeping both the store and each
+                // view can evict the store and lose it at the backedge
+                // meet. Keep its original type and path restrictions.
+                auto held = found;
+                if (held == state.end() && view != state.end() && view->access.point &&
+                    view->access.address.base != Address::Base::Value && !view->access.address.index &&
+                    store_kind(function.values[view->access.point->value].kind)) {
+                    duplicate_view = true;
+                    if (compact_views) held = view;
+                }
+                if (held != state.end()) {
+                    std::rotate(held, held + 1, state.end());
                 } else {
                     state.push_back({*access, id});
                 }
@@ -1875,7 +1887,10 @@ bool forward_memory_values(ManagedFunction& function,
                 // other effects may change any memory.
                 state.clear();
             }
-            if (state.size() > maximum_available) state.erase(state.begin());
+            if (state.size() > maximum_available) {
+                overflow = true;
+                state.erase(state.begin());
+            }
         }
     };
 
@@ -1940,6 +1955,15 @@ bool forward_memory_values(ManagedFunction& function,
         return false;
     };
     if (!solve()) return false;
+    // Keep exact-typed load results when the table fits. Under pressure,
+    // solve again from the entry, before inserting any phis or replacing
+    // any loads. A store lost on a backedge cannot be recovered by merely
+    // changing the eviction order during the rewrite.
+    if (overflow && duplicate_view) {
+        compact_views = true;
+        std::ranges::fill(exits, std::nullopt);
+        if (!solve()) return false;
+    }
     // Only locations that some load reads are worth a phi.
     std::vector<Access> read;
     for (const auto& value : function.values) {
