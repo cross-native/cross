@@ -789,7 +789,11 @@ static u32 check_bounded() {
     return 0u32;
 }
 
+#include "peel_values.x"
+
 global u32 test_entry() {
+    const u32 prices = check_peel_values();
+    if (prices != 0) return prices;
     const u32 extent = check_extent_prices();
     if (extent != 0u32) return extent;
     if (check_bounded() != 0u32) return check_bounded();

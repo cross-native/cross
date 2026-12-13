@@ -28,6 +28,11 @@ function(compile label)
     if(NOT status EQUAL 0)
         message(FATAL_ERROR "${label} failed to compile\n${stdout}\n${stderr}")
     endif()
+    read_function(${label})
+    set(text "${text}" PARENT_SCOPE)
+endfunction()
+
+function(read_function label)
     file(READ "${OUTPUT}/${label}.s" assembly)
     string(REPLACE ";" "," assembly "${assembly}")
     string(FIND "${assembly}" "\n${function}:\n" start)
@@ -220,21 +225,9 @@ set(SOURCE "${codegen_source}")
 # Copies read what other copies stored. The copies of `forwarded_product`
 # multiply view entries by forwarded constants. Each of the four entries
 # keeps one product by zero after merging and loses its product by one.
-# With every loop of `forwarded_transform` peeled, the vertices' reads of the
-# product and the product's reads of the model forward on AArch64, leaving
-# at most the view rows that each pass reads.
 set(function forwarded_product)
 compile(x86-forwarded-O3 -O3 ${x86})
 expect_count(x86-forwarded-O3 "\tmulss\t" 4)
-set(function forwarded_transform)
-compile(aarch64-forwarded-peeled -O3 -fpeel-limit=4096 ${aarch64})
-string(REGEX MATCHALL "\tldr s[0-9]+, " loads "${text}")
-list(LENGTH loads count)
-if(count GREATER 16)
-    message(FATAL_ERROR
-        "aarch64-forwarded-peeled: forwarded_transform makes ${count} floating loads\n${text}")
-endif()
-
 # Digit loops bounded by the values they divide: two copies of the minutes'
 # loop at -O2 and ten of a u32's at both speed presets when the extent also
 # bounds it. Each copy stores its digit.
@@ -368,6 +361,104 @@ foreach(target x86 aarch64 mips mipsel)
             expect(${label} "_primes" TRUE)
         endif()
     endforeach()
+endforeach()
+
+# Price decided conversions, distinct wide literals and offsets that do not
+# fit in a memory operand. Disable grouping and packing to isolate the limit.
+set(sysv ${x86} -mabi=sysv_abi)
+set(ms ${x86} -mabi=ms_abi)
+set(cross_x ${x86} -mabi=x)
+foreach(target cross_x sysv ms aarch64 mips mipsel)
+    set(weighted_steps_limit 10)
+    set(pointer_steps_limit 7)
+    set(literal_steps_limit 8)
+    set(distant_steps_limit 15)
+    if(target MATCHES "^mips")
+        set(loop_branch "${mips_branch}")
+        set(literal_steps_limit 16)
+    elseif(target STREQUAL "aarch64")
+        set(loop_branch "\tb[.][a-z]+ ")
+    else()
+        set(loop_branch "${x86_branch}")
+        set(distant_steps_limit 12)
+    endif()
+    set(SOURCE "${directory}/peel_values.x")
+    foreach(function weighted_steps literal_steps distant_steps pointer_steps)
+        set(label "${target}-${function}")
+        set(flags -O2 -ffp-contract=off -fno-unroll-loops -fno-tree-slp-vectorize ${${target}})
+        set(limit ${${function}_limit})
+        math(EXPR below "${limit} - 1")
+        compile(${label}-below ${flags} -fpeel-limit=${below})
+        expect(${label}-below "${loop_branch}" TRUE)
+        compile(${label}-fits ${flags} -fpeel-limit=${limit})
+        expect(${label}-fits "${loop_branch}" FALSE)
+    endforeach()
+
+    # Distinct fields of the same object cannot overlap. Reading through
+    # another pointer must still observe an overlapping write, including
+    # a may_alias view or an object backed by storage.
+    if(target MATCHES "^mips")
+        set(word_read "\tlw\t")
+    elseif(target STREQUAL "aarch64")
+        set(word_read "\tld[pr] w")
+    else()
+        set(word_read "\t(mov|add)l\t[^,\n]*[(][^\n]*[)], %")
+    endif()
+    set(function disjoint_sum)
+    compile(${target}-alias-rows -O3 -fpeel-limit=4096 ${${target}})
+    expect(${target}-alias-rows "${word_read}" FALSE)
+    foreach(function row_sum loose_sum storage_sum)
+        read_function(${target}-alias-rows)
+        expect(${target}-alias-rows "${word_read}" TRUE)
+    endforeach()
+
+    # Only the preset trial can use the eliminated work to pay for
+    # the stores and their literals beyond the default pass count.
+    set(function fill_keys)
+    compile(${target}-keys -O3 ${${target}})
+    expect(${target}-keys "${loop_branch}" FALSE)
+    compile(${target}-keys-limit -O3 -fpeel-times=16 ${${target}})
+    expect(${target}-keys-limit "${loop_branch}" TRUE)
+
+    # A grouped integer stream in a runtime parent must pay for the
+    # extra groups and fit the unchanged operation budget. One element
+    # of this stream is supplied by the store in the parent.
+    if(target MATCHES "^mips")
+        set(function stream_hash)
+        read_function(${target}-keys)
+        expect_count(${target}-keys "\tlhu\t" 39)
+        read_function(${target}-keys-limit)
+        expect_count(${target}-keys-limit "\tlhu\t" 4)
+        compile(${target}-stream-below -O3 -fpeel-limit=159 ${${target}})
+        expect_count(${target}-stream-below "\tlhu\t" 4)
+        compile(${target}-stream-fits -O3 -fpeel-limit=160 ${${target}})
+        expect_count(${target}-stream-fits "\tlhu\t" 39)
+
+        # Address setup takes the price from 66 to 82. The 30 redundant
+        # reads pay for it under the preset, even with fetch charged.
+        set(function copy_rows)
+        set(flags -O2 -fno-unroll-loops ${${target}})
+        compile(${target}-copy-rows ${flags})
+        expect(${target}-copy-rows "${mips_branch}" FALSE)
+        foreach(limit 72 81 82)
+            compile(${target}-copy-rows-${limit} ${flags} -fpeel-limit=${limit})
+            if(limit LESS 82)
+                expect(${target}-copy-rows-${limit} "${mips_branch}" TRUE)
+            else()
+                expect(${target}-copy-rows-${limit} "${mips_branch}" FALSE)
+            endif()
+        endforeach()
+    endif()
+
+    # A frame reload can have the same opcode as a view read. Check
+    # directly that no reference to the internal backing object remains.
+    set(SOURCE "${codegen_source}")
+    set(function forwarded_transform)
+    set(flags -O3 -ffp-contract=off -fpeel-limit=4096 ${${target}})
+    compile(${target}-views ${flags})
+    expect(${target}-views "view_matrix" FALSE)
+    compile(${target}-views-no-fre ${flags} -fno-tree-fre)
+    expect(${target}-views-no-fre "view_matrix" TRUE)
 endforeach()
 
 # Copying six live recurrences can consume the available text and registers.

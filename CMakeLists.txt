@@ -12466,10 +12466,12 @@ if(BUILD_TESTING)
     endforeach()
     # Complete peeling of loops with a constant trip count, or bounded by
     # the extent of an array they search, on x86-64, MIPS, and AArch64.
-    foreach(peel_mode O0 O1-peel-loops O2 O3 Os O2-no-peel-loops O2-peel-limit
+    foreach(peel_mode O0 O1-peel-loops O2 O3 O3-x O3-ms_abi O3-sysv_abi Os O2-no-peel-loops O2-peel-limit
                       O2-peel-times O2-no-loop-bounds)
         string(REGEX MATCH "^O[0-9s]" peel_level "${peel_mode}")
-        if(peel_mode STREQUAL "O1-peel-loops")
+        if(peel_mode MATCHES "^O3-(x|ms_abi|sysv_abi)$")
+            set(peel_flags "-O3;-mabi=${CMAKE_MATCH_1}")
+        elseif(peel_mode STREQUAL "O1-peel-loops")
             set(peel_flags "-O1;-fpeel-loops;-fpeel-limit=96")
         elseif(peel_mode STREQUAL "O2-no-peel-loops")
             set(peel_flags "-O2;-fno-peel-loops")
