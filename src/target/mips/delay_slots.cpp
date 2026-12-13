@@ -2053,8 +2053,9 @@ void FunctionPlanner::plan_fallthrough_delays(const machine::Function& function,
         }
         const bool exits = depths[taken.value] < depths[block.id.value] &&
             depths[next->value] >= depths[block.id.value];
+        constexpr double rare = 0.25;
         const bool rarely_taken = options_.optimize_for == OptimizationGoal::Speed &&
-            edge_probability(plan_.profile_edges, block, taken) <= 0.25;
+            edge_probability(plan_.profile_edges, block, taken) <= rare;
         const auto edge = slots.edges.find(edge_key(block.id, taken));
         if (edge != slots.edges.end() && !rarely_taken &&
             (!exits || move_bridge(function, block.id, taken))) {
@@ -2114,14 +2115,28 @@ void FunctionPlanner::plan_fallthrough_delays(const machine::Function& function,
                 (physical_registers(function, candidate.defs.front()) & live_taken).any()) {
                 continue;
             }
-            // A direct fill avoids an annul on the hot path. Reordering
-            // that path to displace useful taken work needs reliable
-            // counts and must not add a speculative dynamic request.
+            // A direct fill avoids an annul on the hot path. To reorder
+            // that path at the expense of useful taken work, the source
+            // must account for at least the same hot fraction of its
+            // private successor's samples. Allow small sampling errors.
             if (index != first && rarely_taken && !exits && edge != slots.edges.end() &&
                 !edge->second.speculative) {
                 const auto count = block.sampled_executions();
-                if ((count && fallthrough->sampled_executions().value_or(0) > *count) ||
-                    (candidate.may_load && !nonfaulting_load(candidate))) continue;
+                const auto visits = fallthrough->sampled_executions().value_or(0);
+                if (count && static_cast<double>(*count) <
+                    (1 - rare) * static_cast<double>(visits)) continue;
+                // A load between a producer and its reader is already
+                // covering latency. Keep that separation when moving
+                // it would also add a speculative memory request.
+                if (candidate.may_load && !nonfaulting_load(candidate)) {
+                    auto before = index - 1;
+                    auto after = index + 1;
+                    while (before > first && no_output_prefix(function, instructions[before])) --before;
+                    while (after + 1 < instructions.size() &&
+                           no_output_prefix(function, instructions[after])) ++after;
+                    if ((register_units(subtarget_, function, instructions[before].defs) &
+                         register_units(subtarget_, function, instructions[after].uses)).any()) continue;
+                }
             }
             const bool existing = !prologue &&
                 (index == first || may_lead(function, instructions, first, index)) &&
