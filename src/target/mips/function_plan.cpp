@@ -211,8 +211,9 @@ std::optional<mir::FunctionAssembly> FunctionPlanner::emit_function(
                 if (call.kind != machine::InstructionKind::Call) continue;
                 const auto signature = hir::call_signature(hir_, call.direct_callee, call.call_signature);
                 const auto* callee = call.direct_callee ? &hir_.function(*call.direct_callee) : nullptr;
-                const auto* abi = !callee || (!callee->naked && !managed_fully_custom(hir_, *callee))
-                    ? abi_model(signature->abi) : nullptr;
+                const bool uses_abi = !callee || (callee->naked
+                    ? callee->returns_twice() : !managed_fully_custom(hir_, *callee));
+                const auto* abi = uses_abi ? abi_model(signature->abi) : nullptr;
                 for (const std::string_view name : {"hi", "lo", "flags"}) {
                     if (special(name) || (name != "flags" && release6(subtarget_))) continue;
                     const auto changes = [&](const auto& names) {

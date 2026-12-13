@@ -34,6 +34,13 @@ global u32 f(in u32 x "t4") -> "t5" { return peer(x) + 1u32; }
 #elif defined(SPECIAL_CALL)
 [[noinline]] global u32 inner(in u32 a) { return a * a; }
 global u32 f(in u32 x "t4") -> "t5" { return inner(x) + 1u32; }
+#elif defined(TWICE_CALL)
+[[returns_twice]] global u32 peer(in u32 x);
+[[naked]] global u32 peer(in u32 x "a0") {
+    register uptr link "ra";
+    goto (label)link;
+}
+global u32 f(in u32 x "t4") -> "t5" { return peer(x) + 1u32; }
 #elif defined(SPECIAL)
 global u32 f(in u32 x "t7", in u32 y "t6") -> "v0" { return x * y; }
 #endif
