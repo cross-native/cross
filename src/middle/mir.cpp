@@ -13261,13 +13261,15 @@ public:
             if (const auto slot = function.debug_variables[index].slot)
                 variables_[slot->value] = DebugVariableId{index};
         }
-        // Where a computed goto or code outside the function enters a block,
-        // no edge of its own carries phi copies; the block of a direct label
-        // is an ordinary one.
-        const bool entered_by_address = std::any_of(
-            function.labels.begin(), function.labels.end(), [&](const ManagedLabel& label) {
-                return computed_goto_target(hir_module.label(label.label));
-            });
+        // An indirect edge cannot carry phi copies. A local target
+        // reached only through a single dispatch never needs any.
+        const bool entered_by_address = std::ranges::any_of(function.labels, [&](const ManagedLabel& label) {
+            const auto& source = hir_module.label(label.label);
+            if (!computed_goto_target(source)) return false;
+            const auto& preds = function.blocks[label.block.value].predecessors;
+            return label.external || source.is_global || label.block == function.entry || preds.size() != 1 ||
+                function.blocks[preds.front().value].terminator.kind != TerminatorKind::IndirectBranch;
+        });
         for (std::uint32_t index = 0; index < function.slots.size(); ++index) {
             candidates_[index] = !entered_by_address &&
                 (promotable_scalar_slot(function.slots[index], hir_module) ||
@@ -39404,6 +39406,11 @@ void optimize_after_inlining(ManagedModule& module, hir::Module& hir_context,
     // passes so loops, the allocator, and target selection see their values.
     if (options.tree_copy_prop || options.tree_sra) {
         FunctionPassManager promotion;
+        if (options.register_allocation && options.tree_copy_prop)
+            promotion.add(PassId::TailMerging, [&](ManagedFunction& function, FunctionAnalysisManager&) {
+                return join_indirect_branches(function, hir_context, options)
+                    ? PassResult::changed_cfg() : PassResult::unchanged();
+            });
         promotion.add(
             PassId::PromoteScalarSlots,
             [&](ManagedFunction& function, FunctionAnalysisManager&) {

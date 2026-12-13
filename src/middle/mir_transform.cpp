@@ -2289,6 +2289,168 @@ void compact_managed_values(ManagedFunction& function) {
     remap_debug_values(function, remap);
 }
 
+// Compare complete blocks before promotion, allowing only block-local
+// renaming. A cell has the same identity on every path, even if different
+// definitions reach it. A value defined outside must be the same SSA value.
+static bool same_dispatch_block(const ManagedFunction& f, const hir::Module& module,
+                                const UseLists& uses, const ManagedBlock& a, const ManagedBlock& b) {
+    if (a.values.size() != b.values.size() || a.terminator.kind != b.terminator.kind ||
+        a.terminator.successors != b.terminator.successors || !a.probes.empty() ||
+        !b.probes.empty() || b.id == f.entry || a.id == f.entry ||
+        a.terminator.inline_site != b.terminator.inline_site) return false;
+    std::unordered_map<std::uint32_t, ValueId> renamed;
+    const auto same = [&](ValueId left, ValueId right) {
+        const auto it = renamed.find(left.value);
+        return it == renamed.end() ? left == right && uses.definition_block(left) != a.id &&
+                                     uses.definition_block(right) != b.id
+                                   : it->second == right;
+    };
+    for (std::size_t i = 0; i < a.values.size(); ++i) {
+        const auto& x = f.values[a.values[i].value];
+        const auto& y = f.values[b.values[i].value];
+        if (x.kind != y.kind || x.type != y.type || x.slot != y.slot ||
+            x.object != y.object || x.integer != y.integer || x.integer_high != y.integer_high ||
+            x.cast != y.cast || x.unary != y.unary || x.binary != y.binary ||
+            x.memory_alignment != y.memory_alignment || x.type_classes != y.type_classes ||
+            x.access_record != y.access_record || x.access_offset != y.access_offset ||
+            x.patch_sink || y.patch_sink || x.patch_id || y.patch_id || x.call_probe || y.call_probe ||
+            x.is_volatile_access || y.is_volatile_access || x.bit_field_region || y.bit_field_region ||
+            x.lane_access || y.lane_access || x.inline_site != y.inline_site ||
+            !std::ranges::equal(x.operands, y.operands, same) ||
+            std::ranges::any_of(uses.uses(x.id), [&](const ValueUse& use) {
+                return use.block != a.id || use.kind == UseKind::PhiIncoming;
+            }) || std::ranges::any_of(uses.uses(y.id), [&](const ValueUse& use) {
+                return use.block != b.id || use.kind == UseKind::PhiIncoming;
+            })) return false;
+        switch (x.kind) {
+        case ValueKind::ConstantInteger: case ValueKind::GlobalAddress:
+        case ValueKind::IndexedAddress: case ValueKind::IndexedLoad:
+        case ValueKind::Unary: case ValueKind::Binary: case ValueKind::Cast:
+        case ValueKind::Load: case ValueKind::Store: case ValueKind::PointerLoad:
+            break;
+        case ValueKind::Call:
+            if (!x.callee || x.callee != y.callee || x.must_tail || y.must_tail ||
+                module.function(*x.callee).returns_twice() ||
+                !std::ranges::equal(x.call_arguments, y.call_arguments,
+                    [&](const CallArgument& l, const CallArgument& r) {
+                        return l.type == r.type && l.value && r.value && !l.cell && !r.cell &&
+                            !l.unnamed && !r.unnamed && !l.in_memory && !r.in_memory &&
+                            !l.native_piece_count && !r.native_piece_count && same(*l.value, *r.value);
+                    })) return false;
+            break;
+        default:
+            return false;
+        }
+        renamed.emplace(x.id.value, y.id);
+    }
+    return !a.terminator.value || same(*a.terminator.value, *b.terminator.value);
+}
+
+// Share a common fetch, then the identical call arms leading to it. Leave
+// labeled blocks and joins requiring different incoming values alone.
+static bool merge_dispatch_tails(ManagedFunction& f, const hir::Module& module,
+                                 std::span<const BlockId> branches) {
+    const UseLists uses(f);
+    std::vector<bool> labeled(f.blocks.size());
+    for (const auto& label : f.labels) labeled[label.block.value] = true;
+    const auto mergeable = [&](const ManagedBlock& into, const ManagedBlock& from) {
+        return !labeled[into.id.value] && !labeled[from.id.value] &&
+            same_dispatch_block(f, module, uses, into, from);
+    };
+    auto& dispatch = f.blocks[branches.front().value];
+    for (const auto id : branches.subspan(1))
+        if (!mergeable(dispatch, f.blocks[id.value])) return false;
+    const auto redirect = [&](ManagedBlock& into, const ManagedBlock& from) {
+        for (const auto pred : from.predecessors) {
+            auto& term = f.blocks[pred.value].terminator;
+            std::ranges::replace(term.successors, from.id, into.id);
+            if (std::ranges::find(into.predecessors, pred) != into.predecessors.end()) continue;
+            into.predecessors.push_back(pred);
+            f.effects[into.effect.value].incoming.push_back({pred, term.effect});
+        }
+    };
+    for (const auto id : branches.subspan(1)) redirect(dispatch, f.blocks[id.value]);
+    std::optional<BlockId> call;
+    for (const auto pred : dispatch.predecessors) {
+        const auto& arm = f.blocks[pred.value];
+        if (arm.terminator.kind != TerminatorKind::Branch ||
+            !std::ranges::any_of(arm.values, [&](ValueId id) {
+                return f.values[id.value].kind == ValueKind::Call;
+            })) continue;
+        if (!call) call = pred;
+        else if (mergeable(f.blocks[call->value], arm)) redirect(f.blocks[call->value], arm);
+    }
+    prune_unreachable_blocks(f);
+    return true;
+}
+
+// The value of a local label names the instruction at the target, so the
+// indirect edges cannot run different phi copies. Join the dispatches while
+// locals still have cells. Promotion can then put copies on the direct edges.
+bool join_indirect_branches(ManagedFunction& function, const hir::Module& module,
+                            const CompilerOptions& options) {
+    if (function.labels.empty() || module.function(function.source).naked ||
+        std::ranges::any_of(function.labels, [&](const ManagedLabel& label) {
+            return label.external || module.label(label.label).is_global;
+        })) return false;
+    std::vector<BlockId> branches;
+    for (const auto& block : function.blocks)
+        if (block.terminator.kind == TerminatorKind::IndirectBranch)
+            branches.push_back(block.id);
+    if (branches.size() < 2) return false;
+    const auto& first = function.blocks[branches.front().value];
+    const auto& targets = first.terminator.successors;
+    if (targets.empty() || std::ranges::any_of(branches, [&](auto id) {
+            return function.blocks[id.value].terminator.successors != targets;
+        })) return false;
+    for (const auto id : targets) {
+        const auto& target = function.blocks[id.value];
+        if (id == function.entry || target.predecessors.size() != branches.size() ||
+            std::ranges::any_of(target.values, [&](ValueId v) {
+                return function.values[v.value].kind == ValueKind::Phi;
+            })) return false;
+    }
+    if (options.tree_tail_merge) {
+        if (options.tree_dce) remove_dead_values(function, module, options.floating_environment);
+        if (merge_dispatch_tails(function, module, branches)) return true;
+    }
+
+    ManagedBlock join;
+    join.id = {static_cast<std::uint32_t>(function.blocks.size())};
+    join.location = first.terminator.location;
+    join.predecessors = branches;
+    join.terminator = first.terminator;
+    ManagedValue address;
+    address.id = {static_cast<std::uint32_t>(function.values.size())};
+    address.kind = ValueKind::Phi;
+    address.type = function.values[first.terminator.value->value].type;
+    address.location = join.location;
+    join.values = {address.id};
+    join.terminator.value = address.id;
+    ManagedEffect effect;
+    effect.id = {static_cast<std::uint32_t>(function.effects.size())};
+    effect.kind = EffectKind::Phi;
+    effect.location = join.location;
+    join.effect = join.terminator.effect = effect.id;
+    for (const auto id : branches) {
+        auto& term = function.blocks[id.value].terminator;
+        address.incoming.push_back({id, *term.value});
+        effect.incoming.push_back({id, term.effect});
+        term.kind = TerminatorKind::Branch;
+        term.value.reset();
+        term.successors = {join.id};
+    }
+    for (const auto id : join.terminator.successors) {
+        auto& target = function.blocks[id.value];
+        target.predecessors = {join.id};
+        function.effects[target.effect.value].incoming = {{join.id, effect.id}};
+    }
+    function.blocks.push_back(std::move(join));
+    function.effects.push_back(std::move(effect));
+    function.values.push_back(std::move(address));
+    return true;
+}
+
 bool factor_common_phi_tails(ManagedFunction& function,
                              const hir::Module& hir_module) {
     const auto plans = collect_phi_tail_plans(function, hir_module);

@@ -52,6 +52,10 @@ canonicalize_bitwise_operations(ManagedFunction& function,
 // preserves exact bitwise semantics while shortening wide XOR/OR/AND chains.
 [[nodiscard]] bool factor_zero_extended_bitwise_chains(
     ManagedFunction& function, const hir::Module& hir_module);
+// Collect local computed gotos before constructing scalar SSA.
+[[nodiscard]] bool join_indirect_branches(ManagedFunction& function, const hir::Module& module,
+                                          const CompilerOptions& options);
+
 // Split a single successor edge and update the destination's phi inputs.
 BlockId insert_edge_block(ManagedFunction& function, BlockId from, BlockId to);
 

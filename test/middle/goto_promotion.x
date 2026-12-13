@@ -4,7 +4,7 @@
 // Locals of a function with direct goto labels live in registers: walk's
 // loop leaves through a goto, and its sum and counter reach the label from
 // the loop and from after it. dispatch takes the addresses of its labels,
-// whose blocks a computed goto enters, and keeps its locals in memory.
+// which have a single indirect predecessor.
 // test_entry returns zero when every result matches the C reference in
 // the comments, or the number of the first that differs; AArch64 calls it
 // through test_main.
@@ -41,6 +41,98 @@ even:
     goto next;
 }
 
+global u32 visits;
+
+[[noinline]]
+global u32 advance(u32 state) {
+    visits += 1u32;
+    return state + 5u32;
+}
+
+// Each indirect jump carries both the input word and the accumulated
+// result. Only the flagged paths call advance.
+#define STEP \
+    if ($::expect(poll != 0u32, 0)) state = advance(state); \
+    word = *stream++; \
+    goto targets[word & 3u32]
+
+[[noinline]]
+global u32 interpret(const u32 *stream, u32 poll) {
+    static const label targets[4] = {
+        interpret::add, interpret::combine, interpret::scale, interpret::done
+    };
+    u32 word;
+    u32 state = 1u32;
+    STEP;
+add:
+    state += word;
+    STEP;
+combine:
+    state ^= word;
+    STEP;
+scale:
+    state *= word;
+    STEP;
+done:
+    return state + word;
+}
+#undef STEP
+
+// The first two arms have different call inputs. Sharing a call between
+// them would lose which edge was taken.
+[[noinline]]
+global u32 routes(u32 a, u32 b, u32 flag) {
+    static const label actions[2] = {routes::left, routes::right};
+    u32 result = 42u32;
+    if (flag == 0u32) {
+        if (a) result = advance(a);
+        goto actions[b & 1u32];
+    }
+    if (a) result = advance(b);
+    goto actions[b & 1u32];
+left:
+    return result * 2u32;
+right:
+    return result + 1u32;
+}
+
+// Same machine state on every incoming edge, no conditional slow path.
+// A speed build can put this small indirect jump in each handler.
+[[noinline]]
+global u32 process(const u32 *stream) {
+    static const label steps[4] = {
+        process::one, process::two, process::three, process::exit
+    };
+    u32 n = 0u32;
+    goto steps[*stream++ & 3u32];
+one:
+    n += 1u32;
+    goto steps[*stream++ & 3u32];
+two:
+    n *= 3u32;
+    goto steps[*stream++ & 3u32];
+three:
+    n ^= 5u32;
+    goto steps[*stream++ & 3u32];
+exit:
+    return n;
+}
+
+// An addressed target can also have a direct predecessor.
+[[noinline]]
+global u32 mixed(u32 v) {
+    static const label targets[2] = {mixed::first, mixed::last};
+    if (v > 10u32) {
+        v += 5u32;
+        goto last;
+    }
+    goto targets[v & 1u32];
+first:
+    return v * 2u32;
+last:
+    return v + 1u32;
+}
+
 global u32 test_entry() {
     // walk(values, 10) stops at index 4: ((4*3+9)*3+2)*3+7, plus 4.
     if (walk(values, 10u32) != 206u32) return 1u32;
@@ -48,6 +140,15 @@ global u32 test_entry() {
     if (walk(values, 4u32) != 163u32) return 2u32;
     if (walk(values, 0u32) != 85u32) return 3u32;
     if (dispatch(values, 10u32) != 0x0000aefau32) return 4u32;
+    u32 words[5] = {8u32, 5u32, 6u32, 4u32, 3u32};
+    // Apply +8, xor 5, *6, +4, +3 to 1, adding 5 before each step when polling.
+    if (interpret(words, 0u32) != 79u32 || visits != 0u32) return 5u32;
+    if (interpret(words, 1u32) != 179u32 || visits != 5u32) return 6u32;
+    if (routes(3u32, 2u32, 0u32) != 16u32) return 7u32;
+    if (routes(3u32, 2u32, 1u32) != 14u32) return 8u32;
+    if (routes(0u32, 1u32, 1u32) != 43u32 || visits != 7u32) return 9u32;
+    if (process(words) != 7u32) return 10u32;
+    if (mixed(11u32) != 17u32 || mixed(5u32) != 6u32 || mixed(8u32) != 16u32) return 11u32;
     return 0u32;
 }
 
