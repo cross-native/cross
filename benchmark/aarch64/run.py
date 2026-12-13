@@ -63,7 +63,7 @@ def mca_instruction(instruction: str, label: str) -> str:
     """
 
     instruction = instruction.split("//", 1)[0].rstrip()
-    return re.sub(r"(?<![#\w])0x[0-9a-fA-F]+$", label, instruction)
+    return re.sub(r"(?<![#\w+-])0x[0-9a-fA-F]+$", label, instruction)
 
 
 async def assemble_startup(config: driver.Configuration, output: Path) -> None:

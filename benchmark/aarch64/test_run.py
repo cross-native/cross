@@ -110,6 +110,7 @@ pc, tcount, icount, ecount
         ("ldr\tx0, 0x400801c0", "ldr\tx0, .L"),
         ("add\tw14, w8, #0x100, lsl #12 // =0x100000", "add\tw14, w8, #0x100, lsl #12"),
         ("ldr\tx9, [x10, #0x8]", "ldr\tx9, [x10, #0x8]"),
+        ("str\tx14, [x4], #-0x8", "str\tx14, [x4], #-0x8"),
         ("and\tx11, x1, #0xfffffffffffffffe", "and\tx11, x1, #0xfffffffffffffffe"),
         ("ret", "ret"),
     ),
