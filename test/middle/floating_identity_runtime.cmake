@@ -1,0 +1,35 @@
+# Copyright (C) 2026 Cross contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
+cmake_minimum_required(VERSION 3.20)
+file(MAKE_DIRECTORY "${OUTPUT}")
+
+function(run)
+    execute_process(COMMAND ${ARGV} RESULT_VARIABLE status ERROR_VARIABLE errors)
+    if(NOT status EQUAL 0)
+        message(FATAL_ERROR "${ARGV} failed (${status})\n${errors}")
+    endif()
+endfunction()
+
+run("${HOST_CXX}" -c "${CMAKE_CURRENT_LIST_DIR}/floating_identity_main.cpp" -o "${OUTPUT}/main.o")
+foreach(behavior ignore maytrap strict)
+    foreach(mode 0 1 2)
+        set(flags "")
+        if(mode EQUAL 1)
+            set(flags -mprofile=flush-fp)
+        elseif(mode EQUAL 2)
+            set(flags -mprofile=trapping-fp)
+        endif()
+        set(exe "${OUTPUT}/${behavior}-${mode}")
+        run("${CC}" -O2 -fno-eval-calls "-mabi=${ABI}" "-DHOST_ABI=\"sysv_abi\""
+            "--model=${MODEL}" "-ffp-exception-behavior=${behavior}" ${flags}
+            -c "${SOURCE}" -o "${exe}.o")
+        run("${HOST_CXX}" "${OUTPUT}/main.o" "${exe}.o" -o "${exe}")
+        run("${exe}" ${mode})
+        if(mode EQUAL 2 AND NOT behavior STREQUAL "ignore")
+            foreach(op RANGE 9)
+                run("${exe}" 2 ${op} 0)
+                run("${exe}" 2 ${op} 1)
+            endforeach()
+        endif()
+    endforeach()
+endforeach()

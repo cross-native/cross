@@ -25,7 +25,7 @@ if(integer_identities_strict MATCHES "[\t](mul|add|and|sdiv|udiv)[\t ]" OR
    NOT integer_zero_strict MATCHES "observed")
     message(FATAL_ERROR "integer identity or volatile load was selected incorrectly")
 endif()
-if(NOT floating_identity_strict MATCHES "[\t]fmul[\t ]" OR
+if(floating_identity_strict MATCHES "[\t]fmul[\t ]" OR
    floating_identity_fast MATCHES "[\t]fmul[\t ]")
-    message(FATAL_ERROR "floating identity did not follow the active FP mode")
+    message(FATAL_ERROR "multiplication by one survived vector identity folding")
 endif()

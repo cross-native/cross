@@ -467,7 +467,12 @@ a signaling one, then the larger significand, then the positive one; `f128`
 operations and `f32` and `f64` subtraction and division take the left one,
 and `f32` and `f64` `+` and `*` either one, because the compiler may swap
 their operands. Compile-time evaluation produces the same NaNs, taking the
-left operand of `+` and `*`. Under a flush profile, x87 arithmetic and
+left operand of `+` and `*`. At run time, multiplication or division by
+one, addition of negative zero, and subtraction of positive zero may
+instead return the NaN operand unchanged, even a signaling NaN, when the
+floating environment and exception behavior allow the operation to be
+omitted ([invoke.md](invoke.md)).
+Under a flush profile, x87 arithmetic and
 narrowing conversions replace denormal results with signed zero and raise
 underflow and inexact. MXCSR.FTZ controls the SSE instructions.
 The inline integer expansion of `f128` follows the profile's denormal-result
@@ -608,7 +613,11 @@ operation, so a constant expression that needs one is an error. With
 `-mnan2008`, an operation or conversion with a NaN operand produces the first
 signaling NaN operand, otherwise the first NaN operand, quieted, with its
 sign and the leading bits of its payload. Compile-time evaluation follows
-the selected encoding.
+the selected encoding. With either encoding, multiplication or division
+by one, addition of negative zero, and subtraction of positive zero may
+return a NaN operand unchanged at run time. Under `maytrap` or `strict`,
+the compiler keeps the operation if it may trap, including the unmaskable
+exception for a quiet NaN in the legacy encoding.
 
 Scalar integer conversions between `f32` or `f64` and integers through
 64 bits expand inline. The integer-to-floating conversion rounds once
@@ -1705,7 +1714,11 @@ produces the positive quiet NaN 0x7fc00000 for `f32` and
 produces that NaN, quieted, with its sign and the leading bits of its
 payload; of two NaN operands, the first signaling one, otherwise the first
 one, so `+` and `*`, whose operands the compiler may swap, give either one.
-Compile-time evaluation produces the same NaNs. Unary `-`, `$::fabs`, and
+Compile-time evaluation produces the same NaNs. At run time, multiplication
+or division by one, addition of negative zero, and subtraction of positive
+zero may return the NaN operand unchanged, even a signaling NaN, when the
+floating environment and exception behavior allow the operation to be
+omitted ([invoke.md](invoke.md)). Unary `-`, `$::fabs`, and
 `$::copysign` change only the sign bit (`fneg`, `fabs`, and for
 `$::copysign` a `tst` of the sign and `fcsel`), and `$::sqrt` on hardware
 `f32` and `f64` is `fsqrt`.

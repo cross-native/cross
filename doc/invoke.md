@@ -409,6 +409,20 @@ preset, profile, or command line), and whether it is `implemented` or only
 | `-fzero-init-in-data` | Put zero-valued static objects with the initialized data instead of zero-filled storage such as `.bss`, so that an image patcher can change them; reads of such an object keep reading memory even when it is `const`. |
 | `-ffile-prefix-map=OLD=NEW` | Spell source paths that start with `OLD` as `NEW` in `$::source::file`, internal symbol names, and debugging information; line markers and diagnostics show the unmapped presumed file name, and dependency files list the actual inputs. Repeatable; the last matching mapping applies. |
 
+With `-ftree-ccp`, the compiler may replace floating `x * 1`, `1 * x`,
+`x / 1`, `x + (-0.0)`, `-0.0 + x`, and `x - (+0.0)` with `x`. These
+identities preserve the sign of zero and may leave a NaN unchanged.
+They require no fast-math options. Under `maytrap` or `strict`, an
+operation that may trap stays. When the profile flushes denormal results,
+the replacement requires a denormal-operand trap and `ignore`, since
+a copy would otherwise preserve a subnormal that arithmetic flushes.
+
+With `-ftree-pre` under a speed goal, when a branch or conditional
+expression supplies such an identity operand on one path, the compiler
+can perform the arithmetic only on the other paths. It compares the
+target cost of the saved operations with the cost of branches and copies.
+The same floating environment and exception rules apply.
+
 With `-ftree-pre` under a speed goal, a loop may carry a loaded value
 when the loop preserves its address operands along some paths and
 leaves the location's bytes alone. The compiler reads the new address

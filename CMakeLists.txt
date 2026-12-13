@@ -11021,6 +11021,28 @@ if(BUILD_TESTING)
             LABELS "check.runtime;arch.aarch64;backend.native;middle;feature.optimization;feature.memory;feature.floating;opt.${level}")
     endforeach()
 
+    if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
+        foreach(abi x sysv_abi ms_abi)
+            add_test(NAME cross_runtime_floating_identities_${abi}
+                COMMAND "${CMAKE_COMMAND}"
+                        -DCC=$<TARGET_FILE:cross_cc> -DHOST_CXX=${CMAKE_CXX_COMPILER}
+                        -DABI=${abi} -DSOURCE=${CMAKE_SOURCE_DIR}/test/middle/floating_identities.x
+                        -DMODEL=${CMAKE_SOURCE_DIR}/test/middle/floating_environment/environments.xm
+                        -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/floating-identities-${abi}
+                        -P "${CMAKE_SOURCE_DIR}/test/middle/floating_identity_runtime.cmake")
+            set_tests_properties(cross_runtime_floating_identities_${abi} PROPERTIES
+                LABELS "check.runtime;arch.x86_64;middle;backend.native;feature.optimization;feature.floating;feature.model;feature.abi;opt.O2")
+        endforeach()
+    endif()
+    add_test(NAME cross_floating_identities_codegen
+        COMMAND "${CMAKE_COMMAND}"
+                -DCC=$<TARGET_FILE:cross_cc>
+                -DSOURCE=${CMAKE_SOURCE_DIR}/test/middle/floating_identities.x
+                -DMODEL=${CMAKE_SOURCE_DIR}/test/middle/floating_environment/environments.xm
+                -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/floating-identities-codegen
+                -P "${CMAKE_SOURCE_DIR}/test/middle/floating_identities.cmake")
+    set_tests_properties(cross_floating_identities_codegen PROPERTIES
+        LABELS "check.compile;arch.x86_64;arch.mips;arch.aarch64;middle;backend.native;feature.optimization;feature.floating;feature.model;isa.vr4300;isa.mips32r6;endian.big;endian.little;opt.O2")
     add_test(NAME cross_mir_folding_codegen
         COMMAND "${CMAKE_COMMAND}"
                 -DCC=$<TARGET_FILE:cross_cc>
@@ -11031,7 +11053,7 @@ if(BUILD_TESTING)
     set_tests_properties(cross_mir_folding_codegen PROPERTIES
         LABELS "check.compile;arch.x86_64;arch.mips;middle;backend.native;feature.optimization;feature.floating;feature.model;isa.vr4300;opt.O2")
     foreach(folding_test floating_folding floating_folding_wide memory_forwarding capture_availability constant_branch_folding join_availability
-                         conditional_replacement shared_conditions floating_guards)
+                         conditional_replacement shared_conditions floating_guards floating_identities)
         string(REPLACE "_" "-" folding_name "${folding_test}")
         set(folding_aarch64_modes "")
         if(folding_test STREQUAL "floating_folding_wide")
@@ -11062,6 +11084,12 @@ if(BUILD_TESTING)
             set(folding_aarch64_modes O1 O2 O2-no-tree-ccp)
             set(folding_cpus vr4300)
             set(folding_labels "feature.floating;feature.control")
+        elseif(folding_test STREQUAL "floating_identities")
+            set(folding_modes O2 O3)
+            set(folding_mips_modes ${folding_modes})
+            set(folding_aarch64_modes ${folding_modes})
+            set(folding_cpus vr4300)
+            set(folding_labels "feature.control;feature.floating")
         elseif(folding_test STREQUAL "floating_guards")
             set(folding_modes O2 O2-no-compare-branch-fusion)
             set(folding_mips_modes ${folding_modes})
