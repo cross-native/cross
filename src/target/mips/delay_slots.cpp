@@ -2199,8 +2199,11 @@ void FunctionPlanner::plan_fallthrough_delays(const machine::Function& function,
             const auto donor_cycles = finish(filled, index);
             if (donor_cycles > baseline) continue;
             const auto taken_cycles = filled.cycles() - at_branch->cycles() - 1;
-            const auto cost = (1 - probability) * (taken_cycles + bypass) -
-                probability * (baseline - donor_cycles);
+            // Price both ordinary and likely offers in useful issues.
+            // A direct fill still removes one issue if it exposes a
+            // load gap. Require a cycle saving for a deeper search.
+            const auto saved = existing ? 1U : baseline - donor_cycles;
+            const auto cost = (1 - probability) * (taken_cycles + bypass) - probability * saved;
             if (cost < best || (compete && cost == best && prefer_fallthrough &&
                                 !slots.fallthrough.contains(block.id.value))) {
                 best = cost;
