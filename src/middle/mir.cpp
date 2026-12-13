@@ -21914,11 +21914,21 @@ struct LoopPressure {
     std::array<unsigned, 2> across{};
 };
 
+// To price motion into predecessors, walk just the prospective join.
+// Results of the moved instructions are live at entry wherever the
+// remaining body uses them. Their inputs are read on the edges instead.
+struct PressureJoin {
+    std::optional<ValueId> first;
+    std::span<const ValueId> moved;
+    std::array<unsigned, 2> entry{};
+};
+
 LoopPressure loop_pressure(const ManagedFunction& function, const RegisterBudget& budget,
                            const BlockLiveness& liveness,
                            const std::unordered_set<std::uint32_t>& blocks,
                            std::span<std::array<unsigned, 2>> block_peaks = {},
-                           bool count_register_units = false) {
+                           bool count_register_units = false,
+                           PressureJoin* join = nullptr) {
     LoopPressure result;
     const auto count = [&](const std::unordered_set<std::uint32_t>& live,
                            std::array<unsigned, 2>& most) {
@@ -21941,18 +21951,24 @@ LoopPressure loop_pressure(const ManagedFunction& function, const RegisterBudget
         count(live, peak);
         for (auto id = block.values.rbegin(); id != block.values.rend(); ++id) {
             const auto& value = function.values[id->value];
-            live.erase(id->value);
             if (value.kind == ValueKind::Phi) {
-                live.insert(id->value);
+                if (!join) live.insert(id->value);
                 continue;
             }
+            if (join && std::ranges::find(join->moved, *id) != join->moved.end()) {
+                if (*id == join->first) break;
+                continue;
+            }
+            live.erase(id->value);
             if (value.kind == ValueKind::Call) count(live, result.across);
             for (const auto operand : value.operands) live.insert(operand.value);
             for (const auto& argument : value.call_arguments) {
                 if (argument.value) live.insert(argument.value->value);
             }
             count(live, peak);
+            if (join && *id == join->first) break;
         }
+        if (join) count(live, join->entry);
         for (unsigned bank = 0; bank < peak.size(); ++bank) {
             result.peak[bank] = std::max(result.peak[bank], peak[bank]);
         }
@@ -24747,10 +24763,55 @@ BlockId branch_for_select(detail::LoopBuilder& builder, BlockId head, ValueId fi
     return tail;
 }
 
+// MIR has no allocation yet. When callers use callee clobber summaries,
+// even an otherwise free color can cost a save in a hotter caller. Keep
+// the old placement if a bank needs more colors at the join or its peak.
+bool floating_placement_fits(const ManagedFunction& function, const hir::Module& module,
+                             const Subtarget& subtarget, const CompilerOptions& options,
+                             BlockId owner, PressureJoin join) {
+    const RegisterBudget budget(function, module, subtarget, options, 0, std::nullopt, true);
+    if (!budget.modeled()) return false;
+    const auto live = block_liveness(function);
+    const std::unordered_set<std::uint32_t> blocks{owner.value};
+    PressureJoin original{join.first, {}};
+    const auto before = loop_pressure(function, budget, live, blocks, {}, true, &original);
+    const auto after = loop_pressure(function, budget, live, blocks, {}, true, &join);
+    const auto capacity = budget.capacity();
+    const auto calls = loop_call_abis(function, module, subtarget.target(), blocks);
+    const auto preserved = budget.capacity(calls);
+    for (unsigned bank = 0; bank < capacity.size(); ++bank) {
+        if (after.across[bank] > std::max(before.across[bank], preserved[bank]) ||
+            after.peak[bank] > std::max(before.peak[bank], capacity[bank])) return false;
+        if (options.ipa_ra && options.private_abi &&
+            (join.entry[bank] > original.entry[bank] || after.peak[bank] > before.peak[bank] ||
+             after.across[bank] > before.across[bank])) return false;
+    }
+    return true;
+}
+
+// A split edge executes less often than its source. Subtract the other
+// arm when it has a single predecessor, including with sample counts.
+std::uint64_t floating_edge_frequency(const ManagedFunction& function,
+                                      std::span<const std::uint64_t> counts,
+                                      BlockId from, BlockId to) {
+    const auto& targets = function.blocks[from.value].terminator.successors;
+    if (targets.size() == 1) return counts[from.value];
+    const auto other = targets[targets.front() == to];
+    const auto upper = std::min(counts[from.value], counts[to.value]);
+    if (function.blocks[other.value].predecessors.size() == 1)
+        return std::min(upper, counts[from.value] - std::min(counts[from.value], counts[other.value]));
+    const auto prediction = predict_branches(function)[from.value];
+    if (!prediction) return upper / 2;
+    const auto odds = prediction->truth == to.value ? prediction->taken
+                                                    : branch_certain - prediction->taken;
+    return std::min(upper, apply_branch_probability(counts[from.value], odds));
+}
+
 // Translate the operands of each operation through the join. A dominating
 // value is available unchanged, a sibling phi supplies its edge value. A
 // short load/store prefix can follow the same edges in its original order.
-bool distribute_floating_operations(ManagedFunction& function, const hir::Module& module,
+bool distribute_floating_operations(ManagedFunction& function, const ManagedModule& managed,
+                                    const hir::Module& module,
                                     const Subtarget& subtarget, const CompilerOptions& options) {
     const auto& costs = subtarget.target().cost_model;
     if (!costs.floating_instructions || !options.tree_dce || !function.labels.empty() ||
@@ -24802,7 +24863,7 @@ bool distribute_floating_operations(ManagedFunction& function, const hir::Module
         std::vector<ValueId> prefix;
         std::vector<ValueId> translated;
         std::vector<bool> skip;
-        std::uint64_t saved = 0, added = 0;
+        std::uint64_t arithmetic = 0, bypass_moves = 0;
         bool copyable = !select && edges.size() == 2;
         bool needs_prefix = false;
         const auto& values = function.blocks[owner->value].values;
@@ -24830,11 +24891,8 @@ bool distribute_floating_operations(ManagedFunction& function, const hir::Module
                     const auto instruction = op.binary == BinaryOperation::Multiply ? instructions.multiply
                         : op.binary == BinaryOperation::SignedDivide ? instructions.divide
                         : op.binary == BinaryOperation::Add ? instructions.add : instructions.subtract;
-                    // Charge extra static copies and an edge move if the
-                    // bypassed operand must keep its own register.
-                    saved += subtarget.latency(instruction);
-                    added += static_cast<std::size_t>(copies - 1);
-                    if (uses->uses(other).size() > 1) added += move;
+                    arithmetic += subtarget.latency(instruction);
+                    if (uses->uses(other).size() > 1) bypass_moves += move;
                     operations.push_back(id);
                     prefix.push_back(id);
                     if (local) {
@@ -24853,16 +24911,43 @@ bool distribute_floating_operations(ManagedFunction& function, const hir::Module
                 copyable = false;
         }
         if (operations.empty()) continue;
-        for (const auto id : translated) {
+        // Only the bypass edges save arithmetic. A live factor still
+        // needs its merge, so budget a separate result copy on work
+        // edges too. A duplicated prefix runs once on each path.
+        const bool dies = std::ranges::all_of(uses->uses(choice), [&](const ValueUse& use) {
+            return use.user && std::ranges::find(translated, *use.user) != translated.end();
+        });
+        const auto prefix_cost = std::ranges::count_if(translated, [&](ValueId id) {
             const auto kind = function.values[id.value].kind;
-            if (kind != ValueKind::Binary && kind != ValueKind::Cast) ++added;
+            return kind != ValueKind::Binary && kind != ValueKind::Cast;
+        });
+        using Cost = unsigned __int128;
+        Cost saved = 0, added = 0;
+        const auto frequency = select ? std::vector<std::uint64_t>{}
+            : block_frequencies(managed, function, module, branch_certain);
+        const auto truth = select ? condition_probability(function, source.operands.front()) : 0;
+        Cost hottest_work = 0;
+        for (std::size_t i = 0; i < edges.size(); ++i) {
+            const Cost weight = select ? (i ? branch_certain - truth : truth)
+                : floating_edge_frequency(function, frequency, edges[i].predecessor, *owner);
+            if (skip[i]) {
+                saved += weight * (arithmetic + dies);
+                added += weight * (bypass_moves + static_cast<std::size_t>(prefix_cost));
+            } else {
+                if (!dies) added += weight * move * operations.size();
+                added += weight * operations.size();
+                hottest_work = std::max(hottest_work, weight);
+            }
+            if (select) {
+                if (dies) saved += weight * subtarget.select_cost({bits, true, false}).value_or(1);
+                added += weight * (costs.conditional_branch ? subtarget.latency(*costs.conditional_branch) : 1);
+            }
         }
-        if (uses->uses(choice).size() == operations.size()) {
-            ++saved; // Materialization of the identity.
-            if (select) saved += 2 * subtarget.select_cost({bits, true, false}).value_or(1);
-        }
-        if (select) added += 2 * (costs.conditional_branch ? subtarget.latency(*costs.conditional_branch) : 1);
-        if (added >= saved) continue;
+        // The hottest work edge inherits the original instructions.
+        added -= hottest_work * operations.size();
+        const auto split = select ? std::optional{operations.front()} : std::nullopt;
+        if (added >= saved || !floating_placement_fits(function, module, subtarget, options,
+                                                       *owner, {split, translated})) continue;
 
         detail::LoopBuilder builder{function, module, source.location};
         auto join = *owner;
@@ -38810,7 +38895,7 @@ void optimize_after_inlining(ManagedModule& module, hir::Module& hir_context,
                                          subtarget.nan_encoding());
             }
             if (options.tree_pre)
-                distribute_floating_operations(function, hir_context, subtarget, options);
+                distribute_floating_operations(function, module, hir_context, subtarget, options);
         }
         const bool software_float = float_expansion != SoftwareFloatExpansion::None &&
             expand_software_floating(function, hir_context, soft_scalar,
@@ -39410,7 +39495,7 @@ void optimize_after_inlining(ManagedModule& module, hir::Module& hir_context,
             PassId::PartialRedundancyElimination,
             [&](ManagedFunction& function, FunctionAnalysisManager&) {
                 bool changed = forward_indexed_phi_loads(function, hir_module, subtarget, options);
-                changed |= distribute_floating_operations(function, hir_module, subtarget, options);
+                changed |= distribute_floating_operations(function, module, hir_module, subtarget, options);
                 return promote_loop_loads(function, module, hir_module, subtarget, options,
                                           group_effects) || changed
                     ? PassResult::changed_cfg()

@@ -844,6 +844,14 @@ std::uint64_t comparison_probability(const ManagedFunction& function, ValueId co
 
 } // namespace
 
+std::uint64_t condition_probability(const ManagedFunction& function, ValueId condition) {
+    if (const auto expected = expected_condition(function, condition)) {
+        constexpr auto likely = 9 * branch_certain / 10;
+        return *expected ? likely : branch_certain - likely;
+    }
+    return comparison_probability(function, condition);
+}
+
 std::optional<std::uint64_t> loop_exit_retest_probability(
     const ManagedFunction& function, BlockId block) {
     const auto zero_test = [&](ValueId id) -> std::optional<std::pair<ValueId, bool>> {

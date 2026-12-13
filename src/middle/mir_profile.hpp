@@ -49,6 +49,10 @@ void assign_discriminators(ManagedModule& module, unsigned jobs = 1);
     const ManagedModule& module, const ManagedFunction& function,
     const hir::Module& hir_module);
 
+// Probability of a true scalar condition before a select becomes a branch.
+[[nodiscard]] std::uint64_t condition_probability(const ManagedFunction& function,
+                                                   ValueId condition);
+
 // Predictions for two-way branches, indexed by the source block.
 [[nodiscard]] std::vector<std::optional<BranchPrediction>> predict_branches(
     const ManagedFunction& function);

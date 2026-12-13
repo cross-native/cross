@@ -419,9 +419,13 @@ a copy would otherwise preserve a subnormal that arithmetic flushes.
 
 With `-ftree-pre` under a speed goal, when a branch or conditional
 expression supplies such an identity operand on one path, the compiler
-can perform the arithmetic only on the other paths. It compares the
-target cost of the saved operations with the cost of branches and copies.
-The same floating environment and exception rules apply.
+can perform the arithmetic only on the other paths. It weighs saved
+operations, branches and copies by how often their paths run, using
+sample counts where available and static estimates elsewhere. It also
+checks register demand at the join. When callers use the registers a
+callee leaves alone, the compiler keeps the original placement if the
+move could increase the callee's register needs. The same floating
+environment and exception rules apply.
 
 With `-ftree-pre` under a speed goal, a loop may carry a loaded value
 when the loop preserves its address operands along some paths and
