@@ -141,7 +141,7 @@ struct loose_row [[may_alias]] { u32 words[4]; };
 
 static u32 distant[49153];
 
-static u32 check_peel_values() {
+global u32 test_entry() {
     if (weighted_steps(2.0f32) != 57.0f32) return 61;
     u32 terms[2] = {5, 7};
     if (repeated_terms(terms, 2) != 322) return 72;
@@ -172,3 +172,5 @@ static u32 check_peel_values() {
     if (keys[39] != 53 || stream_hash(keys, 3) != 0xf26f5f17u32) return 69;
     return 0;
 }
+
+global u32 test_main() { return test_entry(); }

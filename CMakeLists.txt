@@ -12536,40 +12536,44 @@ if(BUILD_TESTING)
         set_tests_properties(cross_runtime_loop_peeling_aarch64_${peel_mode} PROPERTIES
             LABELS "check.runtime;arch.aarch64;backend.native;middle;feature.optimization;endian.little;opt.${peel_level}")
     endforeach()
-    set(selected_loads "${CMAKE_SOURCE_DIR}/test/middle/selected_loads.x")
     add_test(NAME cross_selected_loads_codegen COMMAND "${Python3_EXECUTABLE}"
         "${CMAKE_SOURCE_DIR}/test/middle/selected_loads.py" $<TARGET_FILE:cross_cc>)
     set_tests_properties(cross_selected_loads_codegen PROPERTIES LABELS
         "check.codegen;arch.x86_64;arch.mips;arch.aarch64;middle;backend.native;feature.optimization;isa.vr4300;endian.big;endian.little;opt.O2;opt.O3")
-    foreach(level O2 O3)
+    function(add_mir_scalar_runtime fixture level)
+        set(source "${CMAKE_SOURCE_DIR}/test/middle/${fixture}.x")
         set(labels "check.runtime;middle;backend.native;feature.optimization;opt.${level}")
         foreach(abi x sysv_abi ms_abi)
-            set(name cross_selected_loads_${abi}_${level})
+            set(name cross_${fixture}_${abi}_${level})
             add_test(NAME ${name} COMMAND "${CMAKE_COMMAND}"
                 -DCC=$<TARGET_FILE:cross_cc> -DHOST_CXX=${CMAKE_CXX_COMPILER}
-                -DSOURCE=${selected_loads} -DRUNNER=${CMAKE_SOURCE_DIR}/test/support/native_entry.cpp
+                -DSOURCE=${source} -DRUNNER=${CMAKE_SOURCE_DIR}/test/support/native_entry.cpp
                 -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/${name}
                 -DENTRY=test_entry -DEXPECTED=0 "-DCC_FLAGS=-${level};-fno-eval-calls;-mabi=${abi}"
                 -P "${CMAKE_SOURCE_DIR}/test/support/run_native.cmake")
             set_tests_properties(${name} PROPERTIES LABELS "${labels};arch.x86_64")
         endforeach()
-        set(name cross_selected_loads_mips_${level})
+        set(name cross_${fixture}_mips_${level})
         add_test(NAME ${name} COMMAND "${CMAKE_COMMAND}"
-            -DCC=$<TARGET_FILE:cross_cc> -DSOURCE=${selected_loads}
+            -DCC=$<TARGET_FILE:cross_cc> -DSOURCE=${source}
             -DSTARTUP=${CMAKE_SOURCE_DIR}/test/support/mips_entry_start.s
             -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/${name}
             -DEXPECTED=P "-DCC_FLAGS=-${level};-fno-eval-calls"
             -P "${CMAKE_SOURCE_DIR}/test/language/semantics/mips.cmake")
         set_tests_properties(${name} PROPERTIES SKIP_REGULAR_EXPRESSION "skipping MIPS"
             LABELS "${labels};arch.mips;isa.r3000;isa.vr4300;endian.big;endian.little")
-        set(name cross_selected_loads_aarch64_${level})
+        set(name cross_${fixture}_aarch64_${level})
         add_test(NAME ${name} COMMAND "${CMAKE_COMMAND}"
             -DCC=$<TARGET_FILE:cross_cc> -DAS=$<TARGET_FILE:cross_as> -DLD=$<TARGET_FILE:cross_ld>
-            -DSOURCE=${selected_loads} -DOPT_LEVEL=-${level} -DFLAGS=-fno-eval-calls
+            -DSOURCE=${source} -DOPT_LEVEL=-${level} -DFLAGS=-fno-eval-calls
             -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/${name}
             -P "${CMAKE_SOURCE_DIR}/test/target/aarch64/codegen/runtime.cmake")
         set_tests_properties(${name} PROPERTIES SKIP_REGULAR_EXPRESSION "skipping: qemu"
             LABELS "${labels};arch.aarch64;endian.little")
+    endfunction()
+    foreach(level O2 O3)
+        add_mir_scalar_runtime(selected_loads ${level})
+        add_mir_scalar_runtime(peel_values ${level})
     endforeach()
     set(nested_source "${CMAKE_SOURCE_DIR}/test/middle/nested_loops.x")
     add_test(NAME cross_runtime_nested_loops_x86_64
