@@ -302,7 +302,7 @@ public:
             managed_module, hir_module, manual_plans, subtarget, options, diagnostics);
         if (diagnostics.errors() != 0) return false;
         if (mir::specialize_surviving_calls(
-                managed_module, hir_module, options)) {
+                managed_module, hir_module, subtarget, options)) {
             CompilerOptions cleanup_options = options;
             cleanup_options.inline_functions = false;
             cleanup_options.inline_unit_limit = 0;

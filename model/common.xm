@@ -190,12 +190,15 @@ optimization "O3" {
     f.unroll-factor = 4;
     f.peel-limit = 192;
     f.vector-interleave = 4;
-    f.inline-limit = 80;
-    f.inline-growth-outside-loops = 80;
-    f.inline-callee-growth = 160;
+    f.inline-limit = 48;
+    f.inline-growth-outside-loops = 16;
+    f.inline-callee-growth = 32;
+    f.inline-unit-growth = 60;
     f.inline-hot-limit = 160;
-    f.inline-large-function = 2048;
+    f.large-unit-insns = 4096;
     f.ipa-cp-clone = true;
+    f.ipa-cp-unit-growth = 10;
+    f.ipa-cp-function-growth = 100;
     f.tree-early-exit-vectorize = true;
     f.unroll-loops = true;
 }

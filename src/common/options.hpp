@@ -323,6 +323,9 @@ struct CompilerOptions {
     bool ipa_reference_addressable{};
     bool private_abi{};
     bool ipa_cp_clone{};
+    unsigned ipa_cp_unit_growth{10};
+    unsigned ipa_cp_function_growth{100};
+    unsigned large_unit_insns{4096};
     unsigned inline_unit_limit{36};
     unsigned inline_growth_outside_loops{1048576};
     unsigned inline_callee_growth{};
@@ -330,6 +333,7 @@ struct CompilerOptions {
     unsigned inline_once_insns{2700};
     unsigned inline_once_growth{100};
     unsigned inline_hot_limit{};
+    std::optional<unsigned> inline_unit_growth;
     std::optional<std::uint64_t> inline_group_growth;
     std::optional<std::uint64_t> inline_group_allowance;
     unsigned inline_cold_ws_permille{};

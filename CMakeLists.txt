@@ -10529,6 +10529,44 @@ if(BUILD_TESTING)
         set_tests_properties(cross_inline_loops_runtime_aarch64_${mode} PROPERTIES
             LABELS "check.runtime;arch.aarch64;middle;backend.native;feature.optimization;feature.calls;endian.little;opt.${loops_level}")
     endforeach()
+    add_test(NAME cross_clone_cost_codegen
+        COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/test/middle/clone_cost.py"
+            $<TARGET_FILE:cross_cc> "${CMAKE_CURRENT_BINARY_DIR}/clone-cost")
+    set_tests_properties(cross_clone_cost_codegen PROPERTIES
+        LABELS "check.compile;arch.x86_64;middle;feature.optimization;feature.calls;opt.O3")
+    add_test(NAME cross_clone_cost_runtime_x86_64_O3
+        COMMAND "${CMAKE_COMMAND}"
+            -DCC=$<TARGET_FILE:cross_cc> -DHOST_CXX=${CMAKE_CXX_COMPILER}
+            -DSOURCE=${CMAKE_SOURCE_DIR}/test/middle/clone_cost.x
+            -DRUNNER=${CMAKE_SOURCE_DIR}/test/support/native_entry.cpp
+            -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/clone-cost-runtime-x86_64-O3
+            -DENTRY=test_entry -DEXPECTED=0 "-DCC_FLAGS=-O3;-fno-eval-calls"
+            -P "${CMAKE_SOURCE_DIR}/test/support/run_native.cmake")
+    set_tests_properties(cross_clone_cost_runtime_x86_64_O3 PROPERTIES
+        LABELS "check.runtime;arch.x86_64;middle;backend.native;feature.optimization;feature.calls;opt.O3")
+    add_test(NAME cross_clone_cost_runtime_mips_O3
+        COMMAND "${CMAKE_COMMAND}"
+            -DCC=$<TARGET_FILE:cross_cc>
+            -DSOURCE=${CMAKE_SOURCE_DIR}/test/middle/clone_cost.x
+            -DSTARTUP=${CMAKE_SOURCE_DIR}/test/support/mips_entry_start.s
+            -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/clone-cost-runtime-mips-O3
+            -DEXPECTED=P "-DCC_FLAGS=-O3;-fno-eval-calls"
+            -P "${CMAKE_SOURCE_DIR}/test/language/semantics/mips.cmake")
+    set_tests_properties(cross_clone_cost_runtime_mips_O3 PROPERTIES
+        LABELS "check.runtime;arch.mips;middle;backend.native;feature.optimization;feature.calls;isa.vr4300;isa.r3000;endian.big;endian.little;opt.O3"
+        SKIP_REGULAR_EXPRESSION "skipping MIPS")
+    string(REPLACE ";" " " clone_aarch64_flags "-O3;-fno-eval-calls")
+    add_test(NAME cross_clone_cost_runtime_aarch64_O3
+        COMMAND "${CMAKE_COMMAND}"
+            -DCC=$<TARGET_FILE:cross_cc>
+            -DAS=$<TARGET_FILE:cross_as>
+            -DLD=$<TARGET_FILE:cross_ld>
+            -DSOURCE=${CMAKE_SOURCE_DIR}/test/middle/clone_cost.x
+            -DOPT_LEVEL=-O3 "-DFLAGS=${clone_aarch64_flags}"
+            -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/clone-cost-runtime-aarch64-O3
+            -P "${CMAKE_SOURCE_DIR}/test/target/aarch64/codegen/runtime.cmake")
+    set_tests_properties(cross_clone_cost_runtime_aarch64_O3 PROPERTIES
+        LABELS "check.runtime;arch.aarch64;middle;backend.native;feature.optimization;feature.calls;endian.little;opt.O3")
     set(context_source "${CMAKE_SOURCE_DIR}/test/middle/inline_context.x")
     foreach(arch x86_64 aarch64 mips)
         if(arch STREQUAL "x86_64")

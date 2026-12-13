@@ -796,6 +796,14 @@ std::span<const OptionDefinition> common_option_definitions() {
          std::uint64_t{0}, {}, 0, 1048576, OptionCategory::Optimization, true,
          OptionImplementation::Implemented,
          "estimated instructions of a callee inlined at a call that a sample profile shows hot"},
+        {"f.large-unit-insns", {}, OptionValueKind::Unsigned,
+         std::uint64_t{4096}, {}, 0, 1048576, OptionCategory::Optimization, true,
+         OptionImplementation::Implemented,
+         "minimum group instruction estimate for percentage growth budgets"},
+        {"f.inline-unit-growth", {}, OptionValueKind::Unsigned,
+         false, {}, 0, 10000, OptionCategory::Optimization, true,
+         OptionImplementation::Implemented,
+         "estimated group growth percentage for ordinary and hot inlining"},
         {"f.inline-group-growth", {}, OptionValueKind::Unsigned,
          false, {}, 0, ~std::uint64_t{}, OptionCategory::Optimization, true,
          OptionImplementation::Implemented,
@@ -852,6 +860,14 @@ std::span<const OptionDefinition> common_option_definitions() {
         {"f.ipa-cp-clone", {}, OptionValueKind::Boolean, false, {}, 0, 0,
          OptionCategory::Optimization, true, OptionImplementation::Implemented,
          "constant-argument call specialization"},
+        {"f.ipa-cp-unit-growth", {}, OptionValueKind::Unsigned,
+         std::uint64_t{10}, {}, 0, 10000, OptionCategory::Optimization, true,
+         OptionImplementation::Implemented,
+         "estimated group growth percentage for constant specialization"},
+        {"f.ipa-cp-function-growth", {}, OptionValueKind::Unsigned,
+         std::uint64_t{100}, {}, 0, 10000, OptionCategory::Optimization, true,
+         OptionImplementation::Implemented,
+         "estimated growth percentage per function for constant specialization"},
         {"f.eval-calls", {}, OptionValueKind::Boolean, true, {}, 0, 0,
          OptionCategory::Semantic, false, OptionImplementation::Implemented,
          "opportunistic translation-time call evaluation"},
@@ -1361,6 +1377,12 @@ bool resolve_registered_options(
         resolved_unsigned(options, "f.inline-once-growth", 100));
     options.inline_hot_limit = static_cast<unsigned>(
         resolved_unsigned(options, "f.inline-hot-limit", 0));
+    options.large_unit_insns = static_cast<unsigned>(
+        resolved_unsigned(options, "f.large-unit-insns", 4096));
+    options.inline_unit_growth.reset();
+    if (const auto* growth = find_resolved_option(options, "f.inline-unit-growth"))
+        if (const auto* percent = std::get_if<std::uint64_t>(&growth->value))
+            options.inline_unit_growth = static_cast<unsigned>(*percent);
     options.inline_group_growth.reset();
     if (const auto* growth = find_resolved_option(options, "f.inline-group-growth"))
         if (const auto* bytes = std::get_if<std::uint64_t>(&growth->value))
@@ -1384,6 +1406,10 @@ bool resolve_registered_options(
         resolved_bool(options, "f.ipa-reference-addressable");
     options.private_abi = resolved_bool(options, "f.private-abi");
     options.ipa_cp_clone = resolved_bool(options, "f.ipa-cp-clone");
+    options.ipa_cp_unit_growth = static_cast<unsigned>(
+        resolved_unsigned(options, "f.ipa-cp-unit-growth", 10));
+    options.ipa_cp_function_growth = static_cast<unsigned>(
+        resolved_unsigned(options, "f.ipa-cp-function-growth", 100));
     options.evaluate_calls = resolved_bool(options, "f.eval-calls", true);
     options.eval_byte_limit = resolved_unsigned(options, "f.eval-byte-limit", 16 * 1024 * 1024);
     options.eval_memory_limit = resolved_unsigned(options, "f.eval-memory-limit", 64 * 1024 * 1024);

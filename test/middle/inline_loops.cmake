@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 
 # A call outside every loop of its caller is inlined only within
-# -finline-growth-outside-loops (8 at -O2, 80 at -O3) or, for its callee's
+# -finline-growth-outside-loops (8 at -O2, 16 at -O3) or, for its callee's
 # calls together, -finline-callee-growth, and a call in a loop within
 # -finline-limit.
 

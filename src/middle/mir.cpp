@@ -11090,7 +11090,8 @@ std::vector<KnownArgument> known_arguments(const ManagedFunction& caller,
 std::size_t estimated_instructions(const ManagedFunction& function, const hir::Module& hir_module,
                         const Subtarget& subtarget, const CompilerOptions& options,
                         std::span<const KnownArgument> arguments = {},
-                        std::span<const ValueId> sequence = {}) {
+                        std::span<const ValueId> sequence = {},
+                        std::span<std::optional<std::size_t>> block_costs = {}) {
     const auto& target = subtarget.target();
     const auto& values = function.values;
     const UseLists uses(function);
@@ -11478,6 +11479,7 @@ std::size_t estimated_instructions(const ManagedFunction& function, const hir::M
         });
         for (const auto child : children) visits.push_back({child, false});
         const auto& block = function.blocks[index];
+        const auto before = total;
         Flow state;
         const auto& from = reached_from[index];
         if (from.size() == 1 && dominators.immediate_dominator(BlockId{index}) == BlockId{from[0]} &&
@@ -11559,6 +11561,7 @@ std::size_t estimated_instructions(const ManagedFunction& function, const hir::M
             terminator.kind == TerminatorKind::Trap ||
             terminator.kind == TerminatorKind::IndirectBranch)
             ++total;
+        if (!block_costs.empty()) block_costs[index] = total - before;
         ends[index] = std::move(state);
     }
     return total;
@@ -12401,6 +12404,9 @@ std::vector<std::optional<std::size_t>> inline_managed_calls(ManagedModule& modu
         out << '\n';
     };
     auto& budget = spend.group;
+    const bool relative = data_module && options.inline_functions && !budget &&
+                          options.inline_unit_growth && revisit.empty();
+    if (relative) budget = 0;
     const auto visits = [&](hir::FunctionId caller) {
         return revisit.empty() || revisit[caller.value].has_value();
     };
@@ -12748,6 +12754,15 @@ std::vector<std::optional<std::size_t>> inline_managed_calls(ManagedModule& modu
         callers.push_back(std::move(state));
     }
     if (!options.inline_functions && !reporting) return body_costs;
+    if (relative) {
+        // Use the same queue and charges as an explicit byte allowance.
+        // Revisited calls spend what the first walk leaves.
+        std::uint64_t total = 0;
+        for (const auto& caller : callers)
+            if (caller.size > 0) total += static_cast<std::uint64_t>(caller.size);
+        const auto units = std::max<std::uint64_t>(total, options.large_unit_insns);
+        budget = units * instruction_bytes * *options.inline_unit_growth / 100;
+    }
 
     // Required inlining and pruning can erase calls along with dead blocks.
     // From here on refresh the reverse call graph as bodies change.
@@ -40557,75 +40572,139 @@ void share_immutable_aggregates(ManagedModule& module, hir::Module& hir_module,
 
 bool specialize_surviving_calls(ManagedModule& module,
                                 hir::Module& hir_module,
+                                const Subtarget& subtarget,
                                 const CompilerOptions& options) {
-    if (!options.ipa_cp_clone) return false;
+    if (!options.ipa_cp_clone || !options.ipa_cp_unit_growth ||
+        !options.ipa_cp_function_growth) return false;
 
-    struct Site {
-        hir::FunctionId caller;
-        ValueId call;
-        hir::FunctionId callee;
-        std::string key;
-        std::vector<std::optional<ManagedValue>> constants;
+    // Sum calls of the same variant before pricing it. A sampled call is
+    // relative to the hot working set. Otherwise compare visits with entries.
+    using Literal = std::tuple<std::size_t, ValueKind, std::uint32_t, std::uint64_t, std::uint64_t>;
+    struct Variant {
+        std::vector<std::pair<std::size_t, ValueId>> sites;
+        std::uint64_t calls{};
+        std::uint64_t size{};
+        std::uint64_t benefit{};
     };
-    std::vector<Site> sites;
-    for (const auto& caller : module.functions) {
+    struct Price {
+        std::vector<std::optional<std::size_t>> blocks;
+        std::vector<std::uint64_t> visits;
+        std::uint64_t remaining{};
+        unsigned copies{};
+    };
+    // Fixed-point weights, capped at 1024 entries per site.
+    constexpr std::uint64_t unit = 1024;
+    const auto frequency = [](std::uint64_t count, std::uint64_t base) {
+        const auto ratio = divide(multiply(UInt128{count}, UInt128{unit}), UInt128{base}).first;
+        return ratio.high ? unit * unit : std::min(unit * unit, ratio.low);
+    };
+    const auto hot = sample_working_set_count(module, 990);
+    std::vector<std::optional<std::size_t>> bodies(hir_module.functions.size());
+    for (std::size_t i = 0; i < module.functions.size(); ++i) {
+        const auto& body = module.functions[i];
+        const auto& entity = hir_module.function(body.source);
+        if (entity.abi_contract == hir::AbiContract::Dynamic &&
+            entity.linkage != Linkage::Global && body.labels.empty() &&
+            std::ranges::none_of(body.values, [](const ManagedValue& value) {
+                return value.kind == ValueKind::PatchValue;
+            })) bodies[body.source.value] = i;
+    }
+
+    using Key = std::pair<std::size_t, std::vector<Literal>>;
+    std::map<Key, Variant> groups;
+    std::vector<decltype(groups)::iterator> variants;
+    std::vector<Price> prices(module.functions.size());
+    for (std::size_t i = 0; i < module.functions.size(); ++i) {
+        const auto& caller = module.functions[i];
+        auto& visits = prices[i].visits;
         for (const auto& block : caller.blocks) {
             for (const auto id : block.values) {
                 const auto& call = caller.values[id.value];
-                if (call.kind != ValueKind::Call || call.must_tail ||
-                    !call.callee ||
-                    !module.owns(*call.callee)) {
-                    continue;
-                }
-                const auto& entity =
-                    hir_module.function(*call.callee);
-                const auto* body = module.find(*call.callee);
-                if (!body ||
-                    entity.abi_contract != hir::AbiContract::Dynamic ||
-                    entity.linkage == Linkage::Global ||
-                    !body->labels.empty() ||
-                    std::any_of(
-                        body->values.begin(), body->values.end(),
-                        [](const ManagedValue& value) {
-                            return value.kind == ValueKind::PatchValue;
-                        })) {
-                    continue;
-                }
-                bool any_constant = false;
-                Site site;
-                site.caller = caller.source;
-                site.call = id;
-                site.callee = *call.callee;
-                site.key = std::to_string(call.callee->value);
-                site.constants.resize(call.call_arguments.size());
-                for (std::size_t index = 0;
-                     index < call.call_arguments.size(); ++index) {
+                if (call.kind != ValueKind::Call || call.must_tail || !call.callee ||
+                    !bodies[call.callee->value]) continue;
+                const auto body = *bodies[call.callee->value];
+                const auto count = std::min(module.functions[body].parameters.size(),
+                                            call.call_arguments.size());
+                std::vector<Literal> literals;
+                for (std::size_t index = 0; index < count; ++index) {
                     const auto& argument = call.call_arguments[index];
-                    if (!argument.value) {
-                        site.key += "|_";
-                        continue;
-                    }
-                    const auto& value =
-                        caller.values[argument.value->value];
-                    if (value.kind != ValueKind::ConstantInteger &&
-                        value.kind != ValueKind::ConstantFloating) {
-                        site.key += "|_";
-                        continue;
-                    }
-                    any_constant = true;
-                    site.constants[index] = value;
-                    site.key +=
-                        "|" + std::to_string(index) + ":" +
-                        std::to_string(
-                            static_cast<unsigned>(value.kind)) +
-                        ":" + std::to_string(value.type.value) + ":" +
-                        std::to_string(value.integer) + ":" +
-                        std::to_string(value.integer_high);
+                    if (!argument.value) continue;
+                    const auto& value = caller.values[argument.value->value];
+                    if (value.kind == ValueKind::ConstantInteger ||
+                        value.kind == ValueKind::ConstantFloating)
+                        literals.emplace_back(index, value.kind, value.type.value,
+                                              value.integer, value.integer_high);
                 }
-                if (any_constant) sites.push_back(std::move(site));
+                if (literals.empty()) continue;
+                const auto sampled = sampled_call_count(module, caller, call, hir_module);
+                if (sampled && !*sampled) continue;
+                const auto [entry, fresh] = groups.try_emplace(Key{body, std::move(literals)});
+                if (fresh) {
+                    variants.push_back(entry);
+                    prices[body].blocks.resize(module.functions[body].blocks.size());
+                }
+                auto& variant = entry->second;
+                variant.sites.emplace_back(i, id);
+                if (sampled && hot) {
+                    variant.calls += frequency(*sampled, hot);
+                } else {
+                    if (visits.empty())
+                        visits = block_frequencies(module, caller, hir_module, branch_certain);
+                    variant.calls += frequency(visits[block.id.value], visits[caller.entry.value]);
+                }
             }
         }
     }
+    if (variants.empty()) return false;
+
+    // Charge the full surviving body, including a return. Unreachable
+    // arms shrink a copy, but never executed on these calls in the first
+    // place. Credit only work removed from blocks that still run.
+    std::uint64_t total = 0;
+    for (std::size_t i = 0; i < module.functions.size(); ++i) {
+        auto& price = prices[i];
+        const auto size = 1 + estimated_instructions(module.functions[i], hir_module,
+                                                     subtarget, options, {}, {}, price.blocks);
+        total += size;
+        price.remaining = size * options.ipa_cp_function_growth / 100;
+    }
+    auto remaining = std::max<std::uint64_t>(total, options.large_unit_insns) *
+                     options.ipa_cp_unit_growth / 100;
+    for (auto& [key, variant] : groups) {
+        auto& price = prices[key.first];
+        const auto& body = module.functions[key.first];
+        std::vector<KnownArgument> arguments(body.parameters.size());
+        for (const auto& [param, kind, type, low, high] : key.second) {
+            arguments[param].constant = true;
+            if (kind == ValueKind::ConstantInteger) arguments[param].integer = UInt128{low, high};
+        }
+        std::vector<std::optional<std::size_t>> blocks(body.blocks.size());
+        variant.size = 1 + estimated_instructions(body, hir_module, subtarget, options,
+                                                  arguments, {}, blocks);
+        if (variant.size > price.remaining || variant.size > remaining) continue;
+        if (price.visits.empty())
+            price.visits = block_frequencies(module, body, hir_module, branch_certain);
+        std::uint64_t before = 0, after = 0;
+        for (std::size_t b = 0; b < blocks.size(); ++b) {
+            if (!blocks[b]) continue;
+            const auto weight = frequency(price.visits[b], price.visits[body.entry.value]);
+            before += price.blocks[b].value_or(0) * weight;
+            after += *blocks[b] * weight;
+        }
+        if (before <= after) continue;
+        const auto work = multiply(UInt128{variant.calls}, UInt128{before - after});
+        const auto benefit = divide(work, UInt128{unit}).first;
+        variant.benefit = benefit.high ? UINT64_MAX : benefit.low;
+    }
+
+    // Spend scarce growth on the most work saved per instruction. Break
+    // ties in first-call order, independent of hash or worker order.
+    std::stable_sort(variants.begin(), variants.end(), [](auto left, auto right) {
+        const auto& a = left->second;
+        const auto& b = right->second;
+        return multiply(UInt128{b.benefit}, UInt128{a.size}) <
+               multiply(UInt128{a.benefit}, UInt128{b.size});
+    });
 
     // A clone takes the next label ordinal of its origin's unit.
     std::vector<std::uint32_t> next_ordinal;
@@ -40641,108 +40720,53 @@ bool specialize_surviving_calls(ManagedModule& module,
         const auto end = std::to_chars(digits, digits + 16, value, 16).ptr;
         return std::string(digits, end);
     };
-    std::unordered_map<std::string, hir::FunctionId> variants;
-    std::unordered_map<std::uint32_t, unsigned> per_callee;
     bool changed = false;
-    for (const auto& site : sites) {
-        auto variant = variants.find(site.key);
-        hir::FunctionId variant_id;
-        if (variant == variants.end()) {
-            // At most four specializations of each function.
-            if (per_callee[site.callee.value] >= 4) continue;
-            const auto* original_body = module.find(site.callee);
-            if (!original_body) continue;
-            const auto original_entity =
-                hir_module.function(site.callee);
-            variant_id = {
-                static_cast<std::uint32_t>(
-                    hir_module.functions.size())};
+    for (const auto entry : variants) {
+        const auto& [key, variant] = *entry;
+        auto& price = prices[key.first];
+        if (variant.benefit < variant.size * unit || price.copies >= 4 ||
+            variant.size > price.remaining || variant.size > remaining) continue;
+        ++price.copies;
+        price.remaining -= variant.size;
+        remaining -= variant.size;
 
-            auto entity = original_entity;
-            entity.id = variant_id;
-            entity.clone_of = site.callee;
-            entity.unit_ordinal = next_ordinal[entity.unit_index]++;
-            entity.source_name += "$const";
-            // Named by the origin and the constant of each specialized
-            // parameter: ORIGIN.const.INDEX_VALUE...
-            entity.link_symbol = original_entity.link_symbol + ".const";
-            for (std::size_t index = 0; index < site.constants.size(); ++index) {
-                if (!site.constants[index]) continue;
-                const auto& constant = *site.constants[index];
-                entity.link_symbol += '.' + std::to_string(index) + '_' +
-                    (constant.integer_high ? hex(constant.integer_high) + '_' : std::string{}) +
-                    hex(constant.integer);
-            }
-            entity.linkage = Linkage::Static;
-            entity.abi_contract = hir::AbiContract::Dynamic;
-            entity.abi_explicit = false;
-            entity.labels.clear();
-            hir_module.functions.push_back(std::move(entity));
-
-            auto clone = *original_body;
-            clone.source = variant_id;
-            clone.labels.clear();
-            auto& entry = clone.blocks[clone.entry.value].values;
-            auto insertion = std::find_if(
-                entry.begin(), entry.end(),
-                [&](ValueId id) {
-                    return clone.values[id.value].kind !=
-                           ValueKind::Parameter;
-                });
-            for (std::size_t index = 0;
-                 index < site.constants.size() &&
-                 index < clone.parameters.size(); ++index) {
-                if (!site.constants[index]) continue;
-                auto constant = *site.constants[index];
-                constant.id = {
-                    static_cast<std::uint32_t>(
-                        clone.values.size())};
-                constant.location =
-                    clone.values[clone.parameters[index].value]
-                        .location;
-                constant.parameter_index = 0;
-                constant.slot.reset();
-                constant.callee.reset();
-                constant.label.reset();
-                constant.object.reset();
-                constant.patch_sink.reset();
-                constant.patch_id = 0;
-                constant.is_volatile_access = false;
-                constant.effect_input.reset();
-                constant.effect_output.reset();
-                constant.operands.clear();
-                constant.call_arguments.clear();
-                constant.incoming.clear();
-                const auto id = constant.id;
-                clone.values.push_back(std::move(constant));
-                insertion = entry.insert(insertion, id);
-                ++insertion;
-                replace_value_uses(
-                    clone, clone.parameters[index], id);
-            }
-            module.definitions.insert(variant_id.value);
-            module.functions.push_back(std::move(clone));
-            variants.emplace(site.key, variant_id);
-            ++per_callee[site.callee.value];
-        } else {
-            variant_id = variant->second;
+        auto clone = module.functions[key.first];
+        auto entity = hir_module.function(clone.source);
+        const hir::FunctionId variant_id{static_cast<std::uint32_t>(hir_module.functions.size())};
+        entity.id = variant_id;
+        entity.clone_of = clone.source;
+        entity.unit_ordinal = next_ordinal[entity.unit_index]++;
+        entity.source_name += "$const";
+        entity.link_symbol += ".const";
+        entity.linkage = Linkage::Static;
+        entity.abi_contract = hir::AbiContract::Dynamic;
+        entity.abi_explicit = false;
+        entity.labels.clear();
+        clone.source = variant_id;
+        auto& values = clone.blocks[clone.entry.value].values;
+        auto insertion = std::find_if(values.begin(), values.end(), [&](ValueId id) {
+            return clone.values[id.value].kind != ValueKind::Parameter;
+        });
+        for (const auto& [index, kind, type, low, high] : key.second) {
+            entity.link_symbol += '.' + std::to_string(index) + '_' +
+                (high ? hex(high) + '_' : std::string{}) + hex(low);
+            const ValueId id{static_cast<std::uint32_t>(clone.values.size())};
+            ManagedValue constant;
+            constant.id = id;
+            constant.location = clone.values[clone.parameters[index].value].location;
+            constant.type = hir::TypeId{type};
+            constant.kind = kind;
+            constant.integer = low;
+            constant.integer_high = high;
+            clone.values.push_back(std::move(constant));
+            insertion = values.insert(insertion, id) + 1;
+            replace_value_uses(clone, clone.parameters[index], id);
         }
-
-        const auto caller = std::find_if(
-            module.functions.begin(), module.functions.end(),
-            [&](const ManagedFunction& function) {
-                return function.source == site.caller;
-            });
-        if (caller == module.functions.end() ||
-            site.call.value >= caller->values.size()) {
-            continue;
-        }
-        auto& call = caller->values[site.call.value];
-        if (call.kind != ValueKind::Call ||
-            call.callee != site.callee) {
-            continue;
-        }
-        call.callee = variant_id;
+        hir_module.functions.push_back(std::move(entity));
+        module.definitions.insert(variant_id.value);
+        module.functions.push_back(std::move(clone));
+        for (const auto& [index, id] : variant.sites)
+            module.functions[index].values[id.value].callee = variant_id;
         changed = true;
     }
     return changed;

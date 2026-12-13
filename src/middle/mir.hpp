@@ -648,6 +648,7 @@ bool promote_native_induction_views(ManagedModule& module,
 // variants are then included in the final boundary plan.
 bool specialize_surviving_calls(ManagedModule& module,
                                 hir::Module& hir_module,
+                                const Subtarget& subtarget,
                                 const CompilerOptions& options);
 
 // Replaces each `in` parameter of a dynamic function that only direct calls
