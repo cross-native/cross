@@ -315,7 +315,7 @@ void FunctionPlanner::lead_branch_targets(machine::Function& function) {
 // its header's branch-likely slot absorbs keeps the place before the
 // header that the layout gave it. No fallthrough is lost, since the
 // chain's last block and the jumping block both end in a transfer.
-bool FunctionPlanner::place_jump_targets(machine::Function& function) {
+bool FunctionPlanner::place_jump_targets(machine::Function& function, const SlotPlanning& slots) {
     if (!options_.reorder_blocks) return false;
     // Whether `block` ends with a branch that may fall into `next`.
     const auto falls_into = [&](machine::BlockId block,
@@ -333,6 +333,37 @@ bool FunctionPlanner::place_jump_targets(machine::Function& function) {
                             return target && target->target == next;
                         });
     };
+    const auto jump_target = [&](const machine::Block& block) -> std::optional<machine::BlockId> {
+        using Kind = machine::InstructionKind;
+        const auto& jump = block.instructions.back();
+        if (jump.kind == Kind::Branch && !jump.operands.empty()) {
+            if (const auto* to = std::get_if<machine::BlockOperand>(&jump.operands.front()))
+                return to->target;
+        }
+        if (jump.kind != Kind::ConditionalBranch || jump.condition_predicate == Opcode::Machine ||
+            jump.delay_slot || jump.operands.size() < 3 || !selects_branch_likely() ||
+            options_.optimize_for != OptimizationGoal::Speed) return {};
+        const auto yes = std::get<machine::BlockOperand>(jump.operands[1]).target;
+        const auto no = std::get<machine::BlockOperand>(jump.operands[2]).target;
+        const auto next = layout_successor(function, block.id);
+        if (next == yes || next == no || yes == no ||
+            edge_has_phi_copies(function, block.id, yes) ||
+            edge_has_phi_copies(function, block.id, no)) return {};
+        const auto primary = slots.edges.find(edge_key(block.id, yes));
+        const auto secondary = slots.edges.find(edge_key(block.id, no));
+        if (primary == slots.edges.end() ||
+            (secondary != slots.edges.end() && secondary->second.forward)) return {};
+        // A preferred fallthrough can already belong to another chain.
+        // The false path then pays for an annul and a jump with its own
+        // slot. Credit only the jump words left after returning its donor,
+        // and allow for losing the entire likely fill when replanning.
+        const auto& offer = primary->second;
+        const bool forwards = offer.forward && layout_successor(function, offer.successor) != offer.forward;
+        const auto probability = edge_probability(plan_.profile_edges, block, no);
+        const auto saved = secondary == slots.edges.end() ? 2 : 1;
+        if (probability * saved > (1 - probability) * (forwards ? 2 : 1)) return no;
+        return {};
+    };
     bool changed = false;
     for (bool moved = true; moved;) {
         moved = false;
@@ -340,18 +371,12 @@ bool FunctionPlanner::place_jump_targets(machine::Function& function) {
             const auto* block = find_block(function, source);
             if (!block || plan_.skipped_layout.contains(source.value) ||
                 labeled_block(function, source) ||
-                block->instructions.empty() ||
-                block->instructions.back().kind !=
-                    machine::InstructionKind::Branch) {
+                block->instructions.empty()) {
                 continue;
             }
-            const auto& jump = block->instructions.back();
-            const auto* operand = jump.operands.empty()
-                ? nullptr
-                : std::get_if<machine::BlockOperand>(
-                      &jump.operands.front());
-            if (!operand) continue;
-            const auto target = operand->target;
+            const auto to = jump_target(*block);
+            if (!to) continue;
+            const auto target = *to;
             const auto before = layout_predecessor(function, target);
             if (target == source || target == function.entry ||
                 find_block(function, target)->cold != block->cold ||

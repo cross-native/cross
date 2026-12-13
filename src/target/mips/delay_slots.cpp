@@ -1937,7 +1937,7 @@ std::optional<std::uint64_t> FunctionPlanner::previous_element_load(
 bool FunctionPlanner::speculative_delay_instruction(
     const machine::Function& function,
     const machine::Instruction& candidate, const machine::Block* source,
-    std::optional<machine::BlockId> donor) const {
+    std::optional<machine::BlockId> donor, unsigned* bypass_cost) const {
     if (!single_delay_slot_instruction(function, candidate) ||
         candidate.has_side_effects || candidate.may_store ||
         candidate.defs.size() != 1) {
@@ -1950,13 +1950,14 @@ bool FunctionPlanner::speculative_delay_instruction(
             candidate.memory->size == (candidate.defs.front().mode.bits + 7U) / 8U;
         const auto previous = indexed ? std::nullopt : previous_element_load(function, *source, candidate);
         if (!indexed && !previous) return false;
-        if (!source->sampled_executions().value_or(0)) return true;
+        if (!bypass_cost && !source->sampled_executions().value_or(0)) return true;
         // The donor path saves an issue cycle. The bypass path instead
         // issues an extra memory request: budget its issue and load gap
         // before the usual edge interlock checks price the fill.
         const auto probability = edge_probability(plan_.profile_edges, *source, *donor);
         const auto traffic = 1 + load_gap(subtarget_, candidate, &function);
-        if (probability <= (1 - probability) * traffic) return false;
+        if (bypass_cost) *bypass_cost = traffic;
+        else if (probability <= (1 - probability) * traffic) return false;
         // A witness in a definitely different line does not cover the
         // new request's cache cost on a path that did not read it.
         if (!previous || probability == 1) return true;
@@ -1964,7 +1965,12 @@ bool FunctionPlanner::speculative_delay_instruction(
         const auto data = std::ranges::find_if(caches, [](const auto& cache) {
             return cache.kind == CacheKind::Data || cache.kind == CacheKind::Unified;
         });
-        return data == caches.end() || !data->line || *previous < data->line;
+        if (data == caches.end() || !data->line || *previous < data->line) return true;
+        if (!bypass_cost) return false;
+        // A competing slot lets us price this risk on the bypass edge.
+        // Budget one extra line in units of the original access.
+        *bypass_cost += static_cast<unsigned>(data->line / candidate.memory->size);
+        return true;
     }
     if (candidate.kind == machine::InstructionKind::Copy) return true;
     switch (decode_opcode(candidate.opcode)) {
@@ -2005,8 +2011,8 @@ bool FunctionPlanner::speculative_delay_instruction(
 // A conditional branch whose delay slot nothing else fills runs the
 // first eligible operation of its uniquely entered fallthrough, or
 // searches past an ineligible head for a profitable independent donor.
-// The result must be dead on the taken edge. Keep a taken-edge slot
-// unless that edge leaves the loop and the fallthrough stays in it.
+// The result must be dead on the taken edge. At speed goals compare
+// the two useful fills, including any transfer the taken slot bypasses.
 void FunctionPlanner::plan_fallthrough_delays(const machine::Function& function, SlotPlanning& slots) {
     slots.fallthrough.clear();
     if (!options_.delayed_branch || plan_.live_in.empty()) return;
@@ -2057,8 +2063,10 @@ void FunctionPlanner::plan_fallthrough_delays(const machine::Function& function,
         const bool rarely_taken = options_.optimize_for == OptimizationGoal::Speed &&
             edge_probability(plan_.profile_edges, block, taken) <= rare;
         const auto edge = slots.edges.find(edge_key(block.id, taken));
-        if (edge != slots.edges.end() && !rarely_taken &&
-            (!exits || move_bridge(function, block.id, taken))) {
+        const bool compete = options_.optimize_for == OptimizationGoal::Speed &&
+            edge != slots.edges.end() && !edge->second.speculative;
+        const bool prefer_fallthrough = rarely_taken || (exits && !move_bridge(function, block.id, taken));
+        if (!compete && edge != slots.edges.end() && !prefer_fallthrough) {
             // At size goals try a direct donor before duplicating a
             // word beyond an empty jump. Threading already bypasses
             // that jump, so only the private donor saves a word.
@@ -2105,11 +2113,20 @@ void FunctionPlanner::plan_fallthrough_delays(const machine::Function& function,
             return timing.cycles();
         };
         const auto probability = edge_probability(plan_.profile_edges, block, *next);
+        // Both encodings pay for the delay word, even when annulled.
+        // Only an edge that uses the donor saves its separate issue.
         double best = 0;
+        if (compete) {
+            const auto& offer = edge->second;
+            const bool jump = offer.forward && layout_successor(function, offer.successor) != offer.forward;
+            best = -(1 - probability) * (jump ? 2 : 1);
+        }
         for (auto index = first; index + 1 < instructions.size();
              ++index) {
             const auto& candidate = instructions[index];
-            if (!speculative_delay_instruction(function, candidate, &block, *next) ||
+            unsigned bypass = 0;
+            if (!speculative_delay_instruction(function, candidate, &block, *next,
+                                                compete ? &bypass : nullptr) ||
                 (split_hilo_start(decode_opcode(candidate.opcode)) &&
                  !hilo_writer_fits_slot(function, block.id)) ||
                 (physical_registers(function, candidate.defs.front()) & live_taken).any()) {
@@ -2119,8 +2136,7 @@ void FunctionPlanner::plan_fallthrough_delays(const machine::Function& function,
             // that path at the expense of useful taken work, the source
             // must account for at least the same hot fraction of its
             // private successor's samples. Allow small sampling errors.
-            if (index != first && rarely_taken && !exits && edge != slots.edges.end() &&
-                !edge->second.speculative) {
+            if (index != first && compete && !exits) {
                 const auto count = block.sampled_executions();
                 const auto visits = fallthrough->sampled_executions().value_or(0);
                 if (count && static_cast<double>(*count) <
@@ -2164,7 +2180,7 @@ void FunctionPlanner::plan_fallthrough_delays(const machine::Function& function,
                     index) {
                 continue;
             }
-            if (existing) {
+            if (existing && !compete) {
                 slots.fallthrough.insert_or_assign(block.id.value, FallthroughDelay{*next, index});
                 break;
             }
@@ -2180,9 +2196,10 @@ void FunctionPlanner::plan_fallthrough_delays(const machine::Function& function,
             const auto donor_cycles = finish(filled, index);
             if (donor_cycles > baseline) continue;
             const auto taken_cycles = filled.cycles() - at_branch->cycles() - 1;
-            const auto cost = (1 - probability) * taken_cycles -
+            const auto cost = (1 - probability) * (taken_cycles + bypass) -
                 probability * (baseline - donor_cycles);
-            if (cost < best) {
+            if (cost < best || (compete && cost == best && prefer_fallthrough &&
+                                !slots.fallthrough.contains(block.id.value))) {
                 best = cost;
                 slots.fallthrough.insert_or_assign(block.id.value, FallthroughDelay{*next, index});
             }
@@ -3221,7 +3238,7 @@ BlockTransfers FunctionPlanner::plan_function(
             index_layout(function);
         }
         if (placement >= 2 ||
-            (!place_guarded_join_slots(function, slots) && !place_jump_targets(function))) break;
+            (!place_guarded_join_slots(function, slots) && !place_jump_targets(function, slots))) break;
     }
     plan_elided_returns(function, slots);
     settle_fallthrough_delays(function, slots);

@@ -919,7 +919,7 @@ private:
                               const machine::Block& target, std::size_t candidate,
                               bool require_saving = false) const;
     void lead_branch_targets(machine::Function& function);
-    bool place_jump_targets(machine::Function& function);
+    bool place_jump_targets(machine::Function& function, const SlotPlanning& slots);
     static const machine::Block* find_block(const machine::Function& function,
                                             machine::BlockId id);
     std::optional<mir::FunctionAssembly> emit_function(machine::Function& function,
@@ -1272,7 +1272,7 @@ private:
         const machine::Function& function,
         const machine::Instruction& candidate,
         const machine::Block* source = nullptr,
-        std::optional<machine::BlockId> donor = {}) const;
+        std::optional<machine::BlockId> donor = {}, unsigned* bypass_cost = nullptr) const;
     void plan_fallthrough_delays(const machine::Function& function, SlotPlanning& slots);
     void settle_fallthrough_delays(const machine::Function& function, SlotPlanning& slots);
     static std::optional<std::size_t> given_delay_instruction(
