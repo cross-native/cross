@@ -97,11 +97,12 @@ machine = run(cc, "-c", "-O2", "-mprofile=vr4300-x64", integer, "-o", scheduled,
 for opcode in ("sltu", "slt", "xori", "xor.word", "sltiu", "dsll32", "dsrl32"):
     assert re.search(rf"mips\.{re.escape(opcode)}[ \n]", machine), machine
 disassembly = run("llvm-objdump", "-d", "-r", scheduled).stdout
-for name, first, second in (
+for name, *words in (
         ("compare_unsigned", "sltu", "xori"),
         ("compare_signed", "slt", "xori"),
-        ("compare_equal", "xor", "sltiu"),
-        ("compare_immediate", "addiu", "sltiu"),
+        ("compare_equal", "xor", "jr", "sltiu"),
+        ("compare_immediate", "addiu", "jr", "sltiu"),
         ("extend_word", "dsll32", "dsrl32")):
     sequence = body(disassembly, name)
-    assert re.search(rf"\b{first}\b[^\n]*\n[^\n]*\b{second}\b", sequence), sequence
+    pattern = r"[^\n]*\n[^\n]*".join(rf"\b{word}\b" for word in words)
+    assert re.search(pattern, sequence), sequence
