@@ -252,14 +252,7 @@ AllocationProblem build_allocation_problem(const machine::Function& function,
                         auto& value = result.values[reg.id];
                         value.active = true;
                         if (weighted) value.weight += loop.weights[b];
-                        if (policy.prioritize_spill_cost) {
-                            value.spill_cost += loop.weights[b];
-                            // A reload on the path to a branch or a load
-                            // also delays resolving the branch or address.
-                            if (!policy.copy_move_bytes && operands == &instruction.uses &&
-                                (instruction.kind == InstructionKind::ConditionalBranch || instruction.may_load))
-                                value.spill_cost += loop.weights[b];
-                        }
+                        if (policy.prioritize_spill_cost) value.spill_cost += loop.weights[b];
                         if (operands == &instruction.uses) {
                             ++value.uses;
                             if (weighted) {
@@ -469,7 +462,8 @@ enum class DegreeOrder { Endpoints, Density, Traffic };
 
 std::size_t color_degree(machine::Function& function, const RegisterFile& file,
     const CallPreservation& own, const AllocationPolicy& policy,
-    const AllocationProblem& problem, DegreeOrder priority = DegreeOrder::Endpoints) {
+    const AllocationProblem& problem, DegreeOrder priority = DegreeOrder::Endpoints,
+    std::span<const std::uint64_t> traffic = {}) {
     const auto count = problem.values.size();
     auto& assignments = function.virtual_register_assignments;
     // Naked functions may already have proven hard-register assignments.
@@ -627,8 +621,7 @@ std::size_t color_degree(machine::Function& function, const RegisterFile& file,
         const auto& x = problem.values[a]; const auto& y = problem.values[b];
         if (x.active != y.active) return x.active;
         if (x.unspillable != y.unspillable) return x.unspillable;
-        if (priority == DegreeOrder::Traffic && x.spill_cost != y.spill_cost)
-            return x.spill_cost > y.spill_cost;
+        if (!traffic.empty() && traffic[a] != traffic[b]) return traffic[a] > traffic[b];
         if (endpoint_rank(x) != endpoint_rank(y)) return endpoint_rank(x) > endpoint_rank(y);
         if (x.rematerializable != y.rematerializable) return !x.rematerializable;
         if (endpoint(a) != endpoint(b)) return endpoint(a);
@@ -758,6 +751,10 @@ std::size_t color_degree(machine::Function& function, const RegisterFile& file,
             }
         }
         if (selected == preferred.end()) return;
+        // A cold value can span a hot call without being used in its loop.
+        // In the traffic trial, leave it in its home if saving and restoring
+        // the register at every call costs more than its actual accesses.
+        if (!traffic.empty() && !value.unspillable && split_cost(id, *selected) > traffic[id]) return;
         assign(id, *selected);
         // Reserve a selected endpoint for the connected part of its copy
         // web before an unrelated range can take it.
@@ -1339,6 +1336,7 @@ std::size_t color_registers(machine::Function& function, const RegisterFile& fil
             std::size_t saves{};
             std::uint64_t frame_bytes{};
         };
+        std::vector<std::uint64_t> traffic;
         const auto cost = [&] {
             std::vector<SpillCost> costs(disjoint ? file.classes.size() + 1 : 1);
             DenseSet saved(file.units.size());
@@ -1350,7 +1348,7 @@ std::size_t color_registers(machine::Function& function, const RegisterFile& fil
                 if (!assignments[id]) {
                     if (policy.frame_cost_unit && !value.rematerializable)
                         homes[banks[id]].push_back(id);
-                    weighted += value.spill_cost;
+                    weighted += traffic.empty() ? value.spill_cost : traffic[id];
                     accesses += value.uses + 1;
                     continue;
                 }
@@ -1388,15 +1386,16 @@ std::size_t color_registers(machine::Function& function, const RegisterFile& fil
             return cost.weighted + (unit ? (cost.frame_bytes + unit - 1) / unit : 0);
         };
         auto best = cost();
+        std::vector<bool> memory_bank(best.size());
         const auto retry = [&](DegreeOrder order) {
             auto previous = std::exchange(assignments, initial);
-            (void)color_degree(function, file, own, policy, problem, order);
+            (void)color_degree(function, file, own, policy, problem, order, traffic);
             auto trial = cost();
             for (std::size_t bank = 0; bank < best.size(); ++bank) {
                 const auto& old = best[bank];
                 const auto& next = trial[bank];
                 if (price(next) < price(old) && next.saves <= old.saves &&
-                    (order == DegreeOrder::Traffic || next.accesses <= old.accesses)) {
+                    (order == DegreeOrder::Traffic ? memory_bank[bank] : next.accesses <= old.accesses)) {
                     best[bank] = next;
                 } else {
                     for (std::size_t id = 0; id < banks.size(); ++id)
@@ -1407,10 +1406,29 @@ std::size_t color_registers(machine::Function& function, const RegisterFile& fil
         retry(DegreeOrder::Density);
         // ABI affinities can keep cold values in registers across a whole
         // loop. At speed, try paying more cold accesses to remove hot ones.
-        if (!policy.copy_move_bytes && std::ranges::any_of(best, [](const auto& bank) {
+        if (disjoint && !policy.copy_move_bytes && std::ranges::any_of(best, [](const auto& bank) {
                 return bank.weighted > bank.accesses;
-            }))
-            retry(DegreeOrder::Traffic);
+            })) {
+            traffic.reserve(problem.values.size());
+            for (const auto& value : problem.values) traffic.push_back(value.spill_cost);
+            const auto loop = loops(function, problem.live);
+            for (std::size_t b = 0; b < function.blocks.size(); ++b) {
+                for (const auto& instruction : function.blocks[b].instructions) {
+                    if (!instruction.may_load && instruction.kind != InstructionKind::ConditionalBranch) continue;
+                    for (auto reg : instruction.uses) {
+                        if (!virtual_reg(reg) || function.virtual_register_classes[reg.id] !=
+                            machine::VirtualRegisterClass::Integer) continue;
+                        // A reload here also delays resolving an address or branch.
+                        traffic[reg.id] += loop.weights[b];
+                        if (instruction.may_load && loop.weights[b] > 1) memory_bank[banks[reg.id]] = true;
+                    }
+                }
+            }
+            if (std::ranges::any_of(memory_bank, [](bool enabled) { return enabled; })) {
+                best = cost();
+                retry(DegreeOrder::Traffic);
+            }
+        }
         std::size_t remaining = 0;
         for (std::size_t id = 0; id < assignments.size(); ++id)
             remaining += problem.values[id].active && !assignments[id];

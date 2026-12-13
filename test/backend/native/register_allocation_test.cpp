@@ -610,6 +610,44 @@ bool spill_priority_test() {
     return expect(!color(false) && color(true), "a hot register-required use outweighs more cold uses");
 }
 
+bool loop_split_test() {
+    const auto file = tiny_file(2);
+    auto function = pressure_function(3, true);
+    function.layout = {{0}, {1}, {2}};
+    function.blocks.resize(3);
+    auto& entry = function.blocks[0];
+    auto& loop = function.blocks[1];
+    auto& exit = function.blocks[2];
+    entry.successors = {{1}};
+    loop.id = {1};
+    loop.predecessors = {{0}, {1}};
+    loop.successors = {{1}, {2}};
+    exit.id = {2};
+    exit.predecessors = {{1}};
+    machine::Instruction load;
+    load.opcode = 5;
+    load.may_load = true;
+    load.uses = {reg(2)};
+    loop.instructions = {load, entry.instructions[3]};
+    exit.instructions.assign(entry.instructions.begin() + 4, entry.instructions.end());
+    entry.instructions.resize(3);
+
+    // Both registers are clobbered on every iteration. The two cold
+    // inputs are only read after the loop. The address is used in it.
+    native::AllocationPolicy policy;
+    policy.is_phi = is_phi;
+    policy.priority = native::AllocationPriority::Degree;
+    policy.prioritize_spill_cost = true;
+    policy.split_cost = [](std::uint32_t, native::RegisterCandidate) { return 32; };
+    auto problem = native::build_allocation_problem(function, file, policy);
+    problem.values[0].ranked_endpoints = {{0, 1}};
+    problem.values[1].ranked_endpoints = {{1, 1}};
+    (void)native::color_registers(function, file, {{0, 0}}, policy, problem);
+    const auto& colors = function.virtual_register_assignments;
+    return expect(!colors[0] && !colors[1] && colors[2],
+                  "keep cold values in their homes across a repeated call");
+}
+
 bool spill_footprint_test() {
     auto file = tiny_file(1);
     file.units[0].bits = 512;
@@ -1218,4 +1256,4 @@ bool preservation_test() {
                   p.preserves({1}, 32) && !p.preserves({2}, 64), "preserved view widths");
 }
 }
-int main() { return liveness_test() && allocation_operands_test() && home_register_effect_test() && fixed_operands_test() && fixed_boundary_verifier_test() && reservation_test() && preservation_test() && register_file_test() && pair_candidate_test() && verifier_test() && phi_value_test() && dead_phi_test() && allocation_test() && constraint_test() && degree_eviction_test() && selection_inputs_test() && edge_program_cost_test() && common_copy_color_test() && endpoint_backedge_test() && shared_save_cost_test() && spill_priority_test() && spill_footprint_test() && split_eviction_test() && phi_cycle_test(false) && phi_cycle_test(true) && mixed_phi_cycle_test(false) && mixed_phi_cycle_test(true) && unswappable_phi_cycle_test() && parallel_verifier_test() && home_verifier_test() && spill_contract_test() && home_color_test() ? 0 : 1; }
+int main() { return liveness_test() && allocation_operands_test() && home_register_effect_test() && fixed_operands_test() && fixed_boundary_verifier_test() && reservation_test() && preservation_test() && register_file_test() && pair_candidate_test() && verifier_test() && phi_value_test() && dead_phi_test() && allocation_test() && constraint_test() && degree_eviction_test() && selection_inputs_test() && edge_program_cost_test() && common_copy_color_test() && endpoint_backedge_test() && shared_save_cost_test() && spill_priority_test() && loop_split_test() && spill_footprint_test() && split_eviction_test() && phi_cycle_test(false) && phi_cycle_test(true) && mixed_phi_cycle_test(false) && mixed_phi_cycle_test(true) && unswappable_phi_cycle_test() && parallel_verifier_test() && home_verifier_test() && spill_contract_test() && home_color_test() ? 0 : 1; }
