@@ -10,6 +10,24 @@
     return value;
 }
 
+// Two must-execute reads supply two distinct products in four copies.
+// A possibly aliasing write makes the later read and product live.
+[[noinline]] global u32 repeated_terms(in u32 *p, in u32 seed) {
+    u32 h = seed;
+    for (u32 i = 0; i < 4; ++i)
+        h = h * seed + p[i & 1u32] * (3u32 + (i & 1u32));
+    return h;
+}
+
+[[noinline]] global u32 changed_terms(in u32 *p, in u32 *q, in u32 seed) {
+    u32 h = seed;
+    for (u32 i = 0; i < 4; ++i) {
+        h = h * seed + p[i & 1u32] * (3u32 + (i & 1u32));
+        *q = h;
+    }
+    return h;
+}
+
 [[noinline]] global u32 literal_steps(in u32 base) {
     u32 h = base;
     for (u32 i = 0; i < 4; ++i)
@@ -125,6 +143,9 @@ static u32 distant[49153];
 
 static u32 check_peel_values() {
     if (weighted_steps(2.0f32) != 57.0f32) return 61;
+    u32 terms[2] = {5, 7};
+    if (repeated_terms(terms, 2) != 322) return 72;
+    if (changed_terms(terms, terms, 2) != 688 || terms[0] != 688) return 73;
     if (literal_steps(2) != 32u32 + 26u32 * 0x1234567u32) return 62;
     distant[0] = 1;
     distant[16384] = 2;
