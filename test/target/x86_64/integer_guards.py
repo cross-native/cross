@@ -56,7 +56,10 @@ for flags in (["-O2"], ["-O3"], ["-O3", "-fno-machine-combine"],
         if flags in (["-O3"], ["-O3", "-fno-peephole2"]):
             before, after = body(code, "classify").split("testb\t$64,", 1)
             move = re.search(r"(movl\s+%\w+, %\w+)\s*$", before)
-            assert move and (move[1] in after) == ("-fno-peephole2" in flags), (abi, flags)
+            # Only the copy into the range test can reuse this value.
+            # The test can overwrite that register before the division.
+            setup, _ = after.split("cmpl\t$14,", 1)
+            assert move and (move[1] in setup) == ("-fno-peephole2" in flags), (abi, flags)
     if flags in (["-O2"], ["-O3"], ["-O3", "-fno-ivopts"], ["-O3", "-fno-schedule-insns2"]):
         scan = body(code, "backward")
         if flags != ["-O3"]:

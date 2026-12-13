@@ -55,10 +55,28 @@ include("${CMAKE_CURRENT_LIST_DIR}/../../support/run_native.cmake")
 set(CC_FLAGS -O0 -ffold-memory-operands)
 include("${CMAKE_CURRENT_LIST_DIR}/../../support/run_native.cmake")
 
-# A spilled input reserves a scratch across a producer on the loop's second
-# arm. The other arm already has one register cycle.
+# With equally likely arms the scale must stay behind the guard.
 set(SOURCE "${CMAKE_CURRENT_LIST_DIR}/../mips/phi_homes.x")
 compile_body(branches -O3 -g -mabi=ms_abi)
+string(FIND "${body}" "\ttestb\t$1," guard)
+string(FIND "${body}" "\tshll\t" scale)
+if(guard LESS 0 OR scale LESS guard)
+    message(FATAL_ERROR "The loop speculated the scale across the guard\n${body}")
+endif()
+
+# Bias the branch to keep the speculative prefix that exercises scratch
+# conflicts during recoloring. A spilled input reserves a scratch across
+# a producer on one arm while the other already has a register cycle.
+file(READ "${SOURCE}" source)
+string(REPLACE "if ((t & 1u32) != 0u32)" "if ($::expect((t & 1u32) != 0u32, 0))" source "${source}")
+set(SOURCE "${OUTPUT}-predicted.x")
+file(WRITE "${SOURCE}" "${source}")
+compile_body(branches -O3 -g -mabi=ms_abi)
+string(FIND "${body}" "\ttestb\t$1," guard)
+string(FIND "${body}" "\tshll\t" scale)
+if(scale LESS 0 OR guard LESS scale)
+    message(FATAL_ERROR "The likely arm did not schedule across the guard\n${body}")
+endif()
 string(REGEX MATCHALL "[\t]movq[\t]%[a-z0-9]+, %xmm[0-9]+" parked "${body}")
 list(LENGTH parked parks)
 if(parks GREATER 1)
