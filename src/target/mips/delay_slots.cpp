@@ -3576,7 +3576,7 @@ void FunctionPlanner::fold_likely_slot_constants(machine::Function& function,
 void FunctionPlanner::exchange_branch_slots(machine::Function& function, BlockTransfers& layout) const {
     if (!options_.schedule_insns2 || !options_.register_allocation || !options_.delayed_branch ||
         options_.optimize_for != OptimizationGoal::Speed || release6(subtarget_) ||
-        !subtarget_.has_feature(Feature::LoadInterlocks) || subtarget_.has_feature(Feature::FixR5900) ||
+        subtarget_.has_feature(Feature::FixR5900) ||
         pic_ != PicModel::None || plan_.live_in.empty()) return;
     const auto integer = [&](const machine::Instruction& op) {
         return !op.may_load && !op.may_trap && !op.frame_effect && op.clobbers.empty() &&
@@ -3604,6 +3604,39 @@ void FunctionPlanner::exchange_branch_slots(machine::Function& function, BlockTr
         auto& branch = code.back();
         const auto* old = branch.delay_slot.get();
         if (!old || !integer(*old) || !crosses(*old, branch)) continue;
+
+        // A fallthrough load can leave its first reader at the head of
+        // a join. Advance the already unconditional slot to cover that
+        // delay, then speculate the next private word in its place.
+        if (!subtarget_.has_feature(Feature::LoadInterlocks)) {
+            const auto& arm = function.blocks[layout.emitted_blocks[b + 1].value];
+            if (!b || !plan.fallthrough || plan.edge_jump || !plan.taken_edge ||
+                plan.slot_source->block != arm.id || !plain_entry(arm) ||
+                arm.predecessors.size() != 1 || !plan.before_exit.empty() ||
+                !std::all_of(code.begin(), code.end() - 1, [&](const auto& op) {
+                    return no_output_prefix(function, op) && !op.frame_effect;
+                })) continue;
+            const auto& pred = function.blocks[layout.emitted_blocks[b - 1].value];
+            if (pred.instructions.size() < 2 || !layout.block(pred.id).fallthrough ||
+                pred.successors.size() != 1 || pred.successors.front() != id) continue;
+            const auto& load = pred.instructions[pred.instructions.size() - 2];
+            if (!load.may_load || (units(load.defs) & units(branch.uses)).none() ||
+                (units(load.defs) & units(old->uses)).any()) continue;
+            const auto& words = arm.instructions;
+            const auto first = std::ranges::find_if_not(words,
+                [&](const auto& op) { return no_output_prefix(function, op); });
+            if (first == words.end() || first - words.begin() !=
+                static_cast<std::ptrdiff_t>(plan.slot_source->index)) continue;
+            const auto next = plan.slot_source->index + 1;
+            auto& donor = layout.blocks[arm.id.value];
+            if (next >= words.size() || donor.moved.contains(next) || !integer(words[next]) ||
+                (units(words[next].defs) & live_on_edge(function, id, *plan.taken_edge)).any()) continue;
+            plan.advance_slot_before = code.size() - 1;
+            plan.before_exit.push_back(*old);
+            branch.delay_slot = std::make_shared<const machine::Instruction>(words[next]);
+            donor.moved.emplace(next, std::nullopt);
+            continue;
+        }
 
         // The allocated condition can include an XOR and a comparison word.
         auto reader = code.size() - 1;

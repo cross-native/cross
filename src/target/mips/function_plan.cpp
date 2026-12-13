@@ -613,8 +613,7 @@ void fill_issued_load_delays(HazardPass& hazards, const Subtarget& subtarget) {
         const auto* gap = get(i);
         const auto* load = get(i - 1);
         if (!gap || gap->padding != HazardGap::Load || !load || slots[i - 1] ||
-            !load->effects.in(HazardEvent::Load) || !load->effects.delayed_result ||
-            load->effects.delayed_result->value < fpr_physical_base) continue;
+            !load->effects.in(HazardEvent::Load) || !load->effects.delayed_result) continue;
         const auto offset = gap->directive_offset;
         if (load->directive_offset != offset) continue;
 
