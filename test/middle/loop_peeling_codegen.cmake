@@ -218,14 +218,14 @@ endforeach()
 set(SOURCE "${codegen_source}")
 
 # Copies read what other copies stored. The copies of `forwarded_product`
-# multiply view entries by forwarded constants, and the equal products
-# merge: eight multiplications on x86-64, whose backend would keep sixteen.
+# multiply view entries by forwarded constants. Each of the four entries
+# keeps one product by zero after merging and loses its product by one.
 # With every loop of `forwarded_transform` peeled, the vertices' reads of the
 # product and the product's reads of the model forward on AArch64, leaving
 # at most the view rows that each pass reads.
 set(function forwarded_product)
 compile(x86-forwarded-O3 -O3 ${x86})
-expect_count(x86-forwarded-O3 "\tmulss\t" 8)
+expect_count(x86-forwarded-O3 "\tmulss\t" 4)
 set(function forwarded_transform)
 compile(aarch64-forwarded-peeled -O3 -fpeel-limit=4096 ${aarch64})
 string(REGEX MATCHALL "\tldr s[0-9]+, " loads "${text}")

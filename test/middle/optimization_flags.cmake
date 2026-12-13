@@ -34,6 +34,11 @@ if(NOT ccp_status EQUAL 0)
     message(FATAL_ERROR "CCP compilation failed\n${ccp_error}")
 endif()
 file(READ "${OUTPUT}.ccp.s" ccp_assembly)
+if(NOT ccp_assembly MATCHES "addsd" OR ccp_assembly MATCHES "mulsd")
+    message(FATAL_ERROR
+        "CCP should fold multiplication by one and keep addition of positive zero\n"
+        "${ccp_assembly}")
+endif()
 string(REGEX MATCHALL "[\t ]j(e|ne)[\t ]" strict_branches
        "${strict_assembly}")
 string(REGEX MATCHALL "[\t ]j(e|ne)[\t ]" ccp_branches
@@ -166,9 +171,10 @@ if(NOT fast_status EQUAL 0)
     message(FATAL_ERROR "fast-math compilation failed\n${fast_error}")
 endif()
 file(READ "${OUTPUT}.fast.s" fast_assembly)
-if(fast_assembly MATCHES "addsd" OR fast_assembly MATCHES "mulsd")
+if(fast_assembly MATCHES "addsd" OR NOT fast_assembly MATCHES "mulsd")
     message(FATAL_ERROR
-        "fast-math identities reached native assembly\n${fast_assembly}")
+        "fast math at -O0 should relax signed zeros and leave CCP off\n"
+        "${fast_assembly}")
 endif()
 
 execute_process(
