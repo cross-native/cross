@@ -26,6 +26,7 @@
 #include <bit>
 #include <charconv>
 #include <cstdint>
+#include <deque>
 #include <functional>
 #include <iterator>
 #include <iostream>
@@ -29824,9 +29825,10 @@ public:
     IterationEvaluator(const ManagedFunction& function,
                        const hir::Module& hir_module,
                        const std::unordered_map<std::uint32_t, UInt128>& phis,
-                       const TargetInfo* target = nullptr, const ConstantObjects* objects = nullptr)
+                       const Subtarget* subtarget = nullptr, const ConstantObjects* objects = nullptr,
+                       const CompilerOptions* options = nullptr)
         : function_(function), hir_module_(hir_module), phis_(phis),
-          target_(target), objects_(objects) {}
+          subtarget_(subtarget), objects_(objects), options_(options) {}
 
     std::optional<UInt128> operator()(ValueId id, unsigned depth = 0) {
         if (const auto found = memo_.find(id.value); found != memo_.end()) {
@@ -29840,14 +29842,44 @@ public:
 private:
     std::optional<UInt128> evaluate(ValueId id, unsigned depth) {
         const auto& value = function_.values[id.value];
-        if (!iteration_integer(hir_module_, value.type)) return std::nullopt;
+        const bool integer = iteration_integer(hir_module_, value.type);
+        if (!integer && !(options_ && floating_type(hir_module_, value.type))) return std::nullopt;
         if (objects_ && (value.kind == ValueKind::IndexedLoad || value.kind == ValueKind::PointerLoad))
-            return decided_constant_read(function_, hir_module_, *target_, *objects_, *this, value, depth);
+            return decided_constant_read(function_, hir_module_, subtarget_->target(), *objects_, *this, value, depth);
         const auto bits = type_bits(hir_module_, value.type);
         const auto operand_bits = [&](std::size_t index) {
             return type_bits(hir_module_,
                              function_.values[value.operands[index].value].type);
         };
+        // Only the price, never the trip proof, follows floating values.
+        // Replay the ordinary folder on the decided inputs, including
+        // conversions that can raise a trapped exception.
+        if (options_ && value.kind == ValueKind::ConstantFloating)
+            return UInt128{value.integer, value.integer_high};
+        if (options_ && (value.kind == ValueKind::Cast || value.kind == ValueKind::Binary ||
+                         value.kind == ValueKind::Unary || value.kind == ValueKind::Intrinsic) &&
+            (!integer || (!value.operands.empty() &&
+                          floating_type(hir_module_, function_.values[value.operands[0].value].type)))) {
+            ManagedFunction trial;
+            for (const auto operand : value.operands) {
+                const auto input = (*this)(operand, depth + 1);
+                if (!input) return std::nullopt;
+                auto& literal = trial.values.emplace_back();
+                literal.type = function_.values[operand.value].type;
+                literal.kind = floating_type(hir_module_, literal.type)
+                    ? ValueKind::ConstantFloating : ValueKind::ConstantInteger;
+                literal.integer = input->low;
+                literal.integer_high = input->high;
+            }
+            auto& op = trial.values.emplace_back(value);
+            op.id = ValueId{static_cast<std::uint32_t>(op.operands.size())};
+            for (std::uint32_t i = 0; i < op.operands.size(); ++i) op.operands[i] = ValueId{i};
+            if (!fold_constants(trial, hir_module_, options_->floating_environment,
+                                subtarget_->nan_encoding()) ||
+                (op.kind != ValueKind::ConstantInteger && op.kind != ValueKind::ConstantFloating))
+                return std::nullopt;
+            return UInt128{op.integer, op.integer_high};
+        }
         std::vector<std::optional<UInt128>> operands;
         if (value.kind != ValueKind::Select) {
             for (const auto operand : value.operands) {
@@ -29897,8 +29929,9 @@ private:
     const ManagedFunction& function_;
     const hir::Module& hir_module_;
     const std::unordered_map<std::uint32_t, UInt128>& phis_;
-    const TargetInfo* target_;
+    const Subtarget* subtarget_;
     const ConstantObjects* objects_;
+    const CompilerOptions* options_;
     std::unordered_map<std::uint32_t, std::optional<UInt128>> memo_;
 };
 
@@ -30214,10 +30247,23 @@ bool free_peel_cast(const ManagedFunction& function, const hir::Module& module,
             type_bits(module, source) == type_bits(module, value.type));
 }
 
+bool preset_peel_limit(const CompilerOptions& options, std::string_view key) {
+    const auto* setting = find_resolved_option(options, key);
+    return !setting || (setting->origin != OptionOrigin::CommandLine &&
+                        setting->origin != OptionOrigin::Profile);
+}
+
+struct PeelCost {
+    std::size_t kept;
+    std::size_t before_discounts;
+    std::size_t setup;
+    bool pays_for_setup;
+};
+
 // Price reachable operations after folding each copy. A load pays once
 // along the continuing path if an earlier copy must have read those bytes
 // and no reachable copy may write them.
-std::pair<std::size_t, std::size_t> kept_operations(
+PeelCost kept_operations(
     const ManagedFunction& function, const hir::Module& hir_module,
     const Subtarget& subtarget, const CompilerOptions& options, const ConstantObjects* objects,
     bool folds, bool forwards, bool specialize, const CanonicalLoop& loop, const CompletePeel& peel,
@@ -30251,17 +30297,24 @@ std::pair<std::size_t, std::size_t> kept_operations(
         MemoryAccess access;
         std::optional<unsigned> first_carried;
         std::size_t repeats{};
+        std::set<std::tuple<std::uint32_t, std::uint64_t, std::uint64_t>> expressions{};
     };
     using Location = std::tuple<MemoryAddress::Base, std::uint32_t, std::int64_t,
                                 std::optional<std::uint32_t>, std::uint64_t, std::uint32_t>;
-    std::map<Location, std::vector<RepeatedLoad>> loads;
+    std::map<Location, std::deque<RepeatedLoad>> loads;
     std::vector<MemoryAccess> stores;
     std::optional<AccessAnalysis> analysis;
-    if (folds && forwards && peel.backedges) analysis.emplace(function, hir_module, target);
+    const bool price = specialize && folds && !peel.bounded && peel.early.empty();
+    if (price || (folds && forwards && peel.backedges)) analysis.emplace(function, hir_module, target);
+    bool reuse = folds && forwards && peel.backedges;
+    std::set<std::tuple<bool, unsigned, std::uint64_t, std::uint64_t>> literals;
+    std::set<std::tuple<MemoryAddress::Base, std::uint32_t, std::int64_t>> addresses;
     std::size_t kept = 0;
     std::size_t free_casts = 0;
+    std::size_t constant_stores = 0, materials = 0, folded_work = 0;
     for (unsigned copy = 0; copy <= peel.backedges; ++copy) {
-        IterationEvaluator evaluate(function, hir_module, state, &target, specialize ? objects : nullptr);
+        IterationEvaluator evaluate(function, hir_module, state, &subtarget, specialize ? objects : nullptr,
+                                    price ? &options : nullptr);
         const AccessAnalysis::IndexValue index_value = [&](ValueId id) {
             return decided_index(function, hir_module, target, evaluate, id);
         };
@@ -30307,6 +30360,7 @@ std::pair<std::size_t, std::size_t> kept_operations(
                     decided_constant_read(function, hir_module, target, *objects, evaluate, value));
         };
 
+        std::unordered_map<std::uint32_t, RepeatedLoad*> carried_loads;
         std::vector<BlockId> pending{loop.header};
         std::unordered_set<std::uint32_t> reached{loop.header.value};
         while (!pending.empty()) {
@@ -30317,18 +30371,86 @@ std::pair<std::size_t, std::size_t> kept_operations(
                 const auto& value = function.values[id.value];
                 if (value.kind == ValueKind::Phi || value.kind == ValueKind::ConstantInteger ||
                     value.kind == ValueKind::ConstantFloating) continue;
-                if (folds && (folded(folded, id, 0) || invariant(invariant, id, 0)))
+                if (folds && (folded(folded, id, 0) || invariant(invariant, id, 0))) {
+                    if (price && (ordinary_load_kind(value.kind) || value.kind == ValueKind::Binary) &&
+                        !invariant(invariant, id, 0) && block.terminator.value != id)
+                        ++folded_work;
                     continue;
+                }
                 if (folds && free_peel_cast(function, hir_module, value)) {
                     ++free_casts;
                     continue;
                 }
                 ++kept;
+                if (price) {
+                    // A binary expression of the same forwarded read and
+                    // the same folded operand is also available in later
+                    // copies. Apply its discount with the read's alias test.
+                    if (carried && reuse && value.kind == ValueKind::Binary &&
+                        !traps_in_place(value, function, hir_module, options.floating_environment)) {
+                        for (unsigned i = 0; i < 2; ++i) {
+                            const auto read = carried_loads.find(value.operands[i].value);
+                            if (read == carried_loads.end()) continue;
+                            const auto other = evaluate(value.operands[1U - i]);
+                            if (other && !read->second->expressions.emplace(id.value, other->low, other->high).second)
+                                ++read->second->repeats;
+                        }
+                    }
+                    // Charge only folded values that survive as operands.
+                    // A cheap integer ALU operand can be immediate.
+                    // Share materialized literals across the copies.
+                    for (const auto operand : value.operands) {
+                        if (value.kind == ValueKind::IndexedLoad && operand == value.operands[1]) continue;
+                        // An address passed on as a value needs its own
+                        // adjustment. For a memory operand charge only the
+                        // displacement that the access cannot absorb below.
+                        if (pointer(operand)) {
+                            if ((operand == value.operands.front() &&
+                                 (value.kind == ValueKind::PointerLoad || value.kind == ValueKind::PointerStore ||
+                                  value.kind == ValueKind::IndexedLoad || value.kind == ValueKind::IndexedAddress)) ||
+                                !folded(folded, operand, 0) || invariant(invariant, operand, 0)) continue;
+                            const auto at = analysis->decompose(operand, index_value);
+                            if (!at.index && at.offset && addresses.emplace(at.base, at.id, at.offset).second)
+                                materials += subtarget.integer_constant_materialization_cost(
+                                    {hir_module.address_bits, static_cast<std::uint64_t>(at.offset), 0, true});
+                            continue;
+                        }
+                        const auto& input = function.values[operand.value];
+                        if (input.kind == ValueKind::ConstantInteger || input.kind == ValueKind::ConstantFloating)
+                            continue;
+                        const auto number = evaluate(operand);
+                        if (!number) continue;
+                        const auto width = type_bits(hir_module, input.type);
+                        const bool fp = floating_type(hir_module, input.type);
+                        const auto cost = subtarget.integer_constant_materialization_cost(
+                            {width, number->low, number->high, !fp && signed_type(hir_module, input.type)});
+                        if (!fp && (value.kind == ValueKind::Binary || value.kind == ValueKind::Call) &&
+                            cost <= 1) continue;
+                        if (literals.emplace(fp, width, number->low, number->high).second)
+                            materials += cost;
+                    }
+                    if (value.kind == ValueKind::Cast && target.cost_model.scalar_conversion_instructions &&
+                        (floating_type(hir_module, value.type) ||
+                         floating_type(hir_module, function.values[value.operands[0].value].type))) {
+                        const auto cost = target.cost_model.scalar_conversion_instructions(
+                            subtarget, value.cast, type_bits(hir_module, function.values[value.operands[0].value].type),
+                            type_bits(hir_module, value.type));
+                        if (cost) kept += cost - 1;
+                    }
+                }
                 if (!analysis || !is_effectful_value(value)) continue;
                 const auto access = analysis->access(value, index_value);
+                if (price && access && target.cost_model.base_displacement &&
+                    !target.cost_model.base_displacement(access->size, access->address.offset)) {
+                    kept += subtarget.integer_constant_materialization_cost(
+                        {hir_module.address_bits, static_cast<std::uint64_t>(access->address.offset), 0, true});
+                }
+                if (price && access && value.kind == ValueKind::PointerStore &&
+                    !access->address.index && evaluate(value.operands.back())) ++constant_stores;
+                if (!reuse) continue;
                 if (!access) {
                     // Forwarding drops available loads at unmodeled effects.
-                    analysis.reset();
+                    reuse = false;
                     continue;
                 }
                 if (!ordinary_load_kind(value.kind)) {
@@ -30344,6 +30466,8 @@ std::pair<std::size_t, std::size_t> kept_operations(
                 const auto found = std::ranges::find(reads, *access, &RepeatedLoad::access);
                 if (found == reads.end()) {
                     reads.push_back({*access, carried ? std::optional{copy} : std::nullopt});
+                    if (price && carried) carried_loads.emplace(id.value, &reads.back());
+                    continue;
                 } else if (found->first_carried) {
                     if (*found->first_carried < copy) {
                         ++found->repeats;
@@ -30362,6 +30486,8 @@ std::pair<std::size_t, std::size_t> kept_operations(
                 } else if (carried) {
                     found->first_carried = copy;
                 }
+                if (price && carried)
+                    carried_loads.emplace(id.value, &*found);
             }
             if (block.id == peel.exiting && copy == peel.backedges && !peel.keep_last_test) continue;
             const auto& terminator = block.terminator;
@@ -30376,8 +30502,10 @@ std::pair<std::size_t, std::size_t> kept_operations(
         }
         if (copy != peel.backedges) advance_iteration(function, peel.latch, phis, evaluate, state);
     }
+    const bool decided_stores = constant_stores && kept == constant_stores;
+    kept += materials;
     const auto before_discounts = kept + free_casts;
-    if (analysis) {
+    if (reuse) {
         for (const auto& entry : loads) {
             for (const auto& read : entry.second) {
                 if (read.repeats && std::ranges::none_of(stores, [&](const MemoryAccess& store) {
@@ -30386,7 +30514,20 @@ std::pair<std::size_t, std::size_t> kept_operations(
             }
         }
     }
-    return {kept, before_discounts};
+    // For a store loop at the preset budget, eliminated work can pay
+    // for setup. Count repeated reads and expressions net of alias
+    // checks, without free casts. Only fully decided stores can pay
+    // for extra passes, out of folded work other than the induction.
+    const auto passes = peel.backedges + (peel.exiting != loop.header);
+    bool pays_for_setup = false;
+    if (price && kept - materials <= options.peel_limit &&
+        (decided_stores || passes <= options.peel_times)) {
+        const auto saved = decided_stores ? folded_work - std::min<std::size_t>(folded_work, passes)
+                                          : before_discounts - kept - free_casts;
+        const auto fetch = loop_instruction_budget(subtarget, options).fetch;
+        pays_for_setup = saved >= materials + (kept + fetch - 1) / fetch;
+    }
+    return {kept, before_discounts, materials, pays_for_setup};
 }
 
 // Plan a complete peel when the exit test is decided or the number of
@@ -30419,6 +30560,7 @@ std::optional<CompletePeel> plan_complete_peel(
     // A call costs a pass more than the loop's control, so a loop that makes
     // one is peeled only when its copies keep no more than the loop does.
     bool calls = false;
+    bool stores = false;
     CompletePeel peel{loop.header, loop.preheader, latch, {}, {}, {}, 0, false, false, {}};
     bool floating_work = false;
     for (const auto member : loop.blocks) peel.blocks.push_back(BlockId{member});
@@ -30455,6 +30597,7 @@ std::optional<CompletePeel> plan_complete_peel(
             case ValueKind::ConstantInteger:
             case ValueKind::ConstantFloating: break;
             case ValueKind::Call: calls = true; ++size; break;
+            case ValueKind::PointerStore: stores = true; ++size; break;
             default: ++size;
             }
         }
@@ -30474,16 +30617,25 @@ std::optional<CompletePeel> plan_complete_peel(
     }
     const bool exit_on_true = terminator.successors[0] == peel.exit;
 
+    const bool price_stores = specialize && folds && stores && !calls && peel.early.empty() && !exact_linear &&
+        !nested && preset_peel_limit(options, "f.peel-limit") && limit == options.peel_limit;
+    const bool price_more_passes = price_stores && options.expensive_optimizations &&
+                                   preset_peel_limit(options, "f.peel-times");
+    const auto scan_times = price_more_passes ? std::max(times, limit) : times;
     const auto fits = [&] {
         const auto copies = std::uint64_t{peel.backedges} + 1U;
-        const auto budget = calls ? std::min<std::size_t>(size, limit) : limit;
-        if (copies * size <= budget) return true;
-        const auto [kept, before_discounts] = kept_operations(
+        if (!(specialize && folds && !peel.bounded && peel.early.empty()) &&
+            copies * size <= limit && (!calls || copies == 1)) return true;
+        const auto [kept, before_discounts, setup, pays_for_setup] = kept_operations(
             function, hir_module, subtarget, options, objects, folds, forwards, specialize,
             loop, peel, dominators, definitions,
             specialize && nested && !peel.bounded && peel.early.empty());
-        peel.discounted = before_discounts > budget;
-        return kept <= budget;
+        // The no-growth test for calls compares MIR operations on
+        // both sides. The target budget also pays for literal setup.
+        if (calls && kept - setup > size) return false;
+        peel.discounted = before_discounts > limit;
+        const auto passes = peel.backedges + (peel.exiting != loop.header);
+        return (passes <= times && kept <= limit) || (price_stores && pays_for_setup);
     };
     if (exact_linear && (calls || !peel.early.empty() || peel.exiting != loop.header ||
                          std::ranges::any_of(peel.blocks, [&](BlockId block) {
@@ -30532,7 +30684,7 @@ std::optional<CompletePeel> plan_complete_peel(
         const auto condition = evaluate(*terminator.value);
         if (!condition) return std::nullopt;
         const bool leaves = (*condition != UInt128{}) == exit_on_true;
-        if (std::uint64_t{backedges} + (leaves ? 0U : 1U) + final_pass > times)
+        if (std::uint64_t{backedges} + (leaves ? 0U : 1U) + final_pass > scan_times)
             return std::nullopt;
         if (leaves) {
             peel.backedges = backedges;
@@ -31551,46 +31703,61 @@ bool try_nested_complete_peel(
                 function.blocks[id].terminator.successors,
                 [&](BlockId next) { return !parent.blocks.contains(next.value); })) return false;
     }
-    const auto explicitly_set = [&](std::string_view name) {
-        const auto* setting = find_resolved_option(options, name);
-        return setting && (setting->origin == OptionOrigin::Profile ||
-                           setting->origin == OptionOrigin::CommandLine);
-    };
     // Keep explicit limits hard. Cap the default trial before copying.
-    const auto limit = options.peel_limit * (explicitly_set("f.peel-limit") ? 1U : 2U);
-    const auto times = options.peel_times * (explicitly_set("f.peel-times") ? 1U : 2U);
+    const auto limit = options.peel_limit * (preset_peel_limit(options, "f.peel-limit") ? 2U : 1U);
+    // An integer recurrence over a read stream can also repay copies
+    // in a runtime parent. Bound the search by the ordinary operation
+    // budget, since each pass must keep at least its recurrence.
+    const auto pattern = pairs ? std::nullopt : find_unrollable_loop(function, module, loop, definitions);
+    if (!pairs && !pattern) return false;
+    const bool integer_stream = pattern && preset_peel_limit(options, "f.peel-times") &&
+        pattern->phis.size() == 2 && std::ranges::all_of(pattern->phis, [&](ValueId id) {
+            return integer_type(module, function.values[id.value].type);
+        }) && std::ranges::any_of(pattern->body_values, [&](ValueId id) {
+            return ordinary_load_kind(function.values[id.value].kind);
+        }) && std::ranges::none_of(pattern->body_values, [&](ValueId id) {
+            const auto& value = function.values[id.value];
+            return is_effectful_value(value) && !ordinary_load_kind(value.kind);
+        });
+    const auto times = integer_stream ? options.peel_limit :
+        options.peel_times * (preset_peel_limit(options, "f.peel-times") ? 2U : 1U);
     if (!times || (limit == options.peel_limit && times == options.peel_times)) return false;
     const auto candidate = plan_complete_peel(
         function, module, subtarget, options, objects,
-        true, options.tree_fre, dom, definitions, loop, limit, times, false, edges, false, true);
+        true, options.tree_fre, dom, definitions, loop, integer_stream ? options.peel_limit : limit,
+        times, false, edges, integer_stream, true);
     if (!candidate || candidate->backedges <= options.unroll_factor) return false;
 
     const auto latch = parent.latches.front();
     auto entry = iteration_state(function, module, definitions, *owner, latch, *term.value);
-    if (!entry) return false;
-    auto& [phis, state] = *entry;
-    unsigned visits = 0;
-    for (; visits < times; ++visits) {
-        IterationEvaluator evaluate(function, module, state);
-        const auto test = evaluate(*term.value);
-        if (!test || *test == UInt128{}) break;
-        advance_iteration(function, latch, phis, evaluate, state);
+    if (!entry && !integer_stream) return false;
+    unsigned visits = static_loop_iterations;
+    if (entry) {
+        auto& [phis, state] = *entry;
+        for (visits = 0; visits < times; ++visits) {
+            IterationEvaluator evaluate(function, module, state);
+            const auto test = evaluate(*term.value);
+            if (!test) {
+                if (integer_stream) visits = static_loop_iterations;
+                break;
+            }
+            if (*test == UInt128{}) break;
+            advance_iteration(function, latch, phis, evaluate, state);
+        }
     }
     const auto trips = candidate->backedges;
     const auto groups = (trips + options.unroll_factor - 1U) / options.unroll_factor;
     const auto tests = std::uint64_t{groups - 1U} * visits;
     if (!tests) return false;
     const auto kept = kept_operations(
-        function, module, subtarget, options, objects, true, options.tree_fre, false,
-        loop, *candidate, dom, definitions).first;
+        function, module, subtarget, options, objects, true, options.tree_fre, integer_stream,
+        loop, *candidate, dom, definitions).kept;
     if (pairs) {
         const auto [loads, stores] = complete_peel_pairs(function, module, subtarget, options,
                                                          loop, *candidate, definitions);
         if (!loads || !stores || kept > options.peel_limit + 2 * tests + loads + stores) return false;
     } else {
         if (trips <= options.peel_times || kept > options.peel_limit) return false;
-        const auto pattern = find_unrollable_loop(function, module, loop, definitions);
-        if (!pattern) return false;
         const auto sum = [&](ValueId id) {
             const auto& phi = function.values[id.value];
             if (!floating_type(module, phi.type)) return false;
@@ -31600,13 +31767,15 @@ bool try_nested_complete_peel(
                 (update.binary == BinaryOperation::Add || update.binary == BinaryOperation::Subtract) &&
                 std::ranges::find(update.operands, id) != update.operands.end();
         };
-        if (!std::ranges::any_of(pattern->phis, sum)) return false;
+        if (!integer_stream && !std::ranges::any_of(pattern->phis, sum)) return false;
         const auto price = price_unroll(function, module, subtarget, options, *pattern, {}, dom, true);
-        // Charge even the first group's code against saved control. A
-        // gather can overlap across groups, so keep its ordinary price.
+        // A direct integer stream already has one group's worth of
+        // operations in the grouped loop. Charge only the added groups
+        // against saved control. Keep the full price for floating sums.
+        const auto growth = integer_stream ? kept - kept / groups : kept;
         if (!price.exact || price.indirect || price.trips != trips ||
             kept >= std::uint64_t{price.body} * trips ||
-            kept > tests * price.control * price.fetch) return false;
+            growth > tests * price.control * price.fetch) return false;
     }
     auto expanded = function;
     const auto [first, count] = peel_completely(expanded, module, *candidate, nullptr, nullptr, true);

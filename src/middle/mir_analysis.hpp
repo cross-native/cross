@@ -229,6 +229,7 @@ public:
     // Slots whose address a variable index needs in a register.
     [[nodiscard]] std::vector<bool> indexed_frame_slots() const;
     [[nodiscard]] MemoryAddress decompose(ValueId id) const;
+    [[nodiscard]] MemoryAddress decompose(ValueId id, const IndexValue& index_value) const;
     [[nodiscard]] bool may_alias(const MemoryAccess& left,
                                  const MemoryAccess& right) const;
     [[nodiscard]] bool may_read_written(const MemoryAccess& store,
@@ -291,7 +292,6 @@ private:
     // constant or the address has no variable part yet.
     bool displace(MemoryAddress& address, ValueId index,
                   std::uint64_t scale, const IndexValue& index_value = {}) const;
-    MemoryAddress decompose(ValueId id, const IndexValue& index_value) const;
     std::optional<std::pair<MemoryAddress::Base, std::uint32_t>>
     pointer_origin(ValueId id) const;
 
