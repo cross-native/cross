@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 
 # Two tests of one integer that pass for one range of values compile to one
-# comparison; tests that pass for two separate values keep both.
+# comparison or one masked equality.
 
 cmake_minimum_required(VERSION 3.20)
 
@@ -41,6 +41,6 @@ foreach(function outside inside mirrored pair neither ends three shifted
                  around_sign extremes)
     comparisons(${function} 1)
 endforeach()
-comparisons(gap 2)
+comparisons(gap 1)
 comparisons(everything 0)
 comparisons(nothing 0)

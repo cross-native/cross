@@ -13668,6 +13668,50 @@ if(BUILD_TESTING)
                 -P "${CMAKE_SOURCE_DIR}/test/middle/branch_combining.cmake")
     set_tests_properties(cross_branch_combining_codegen PROPERTIES
         LABELS "check.compile;arch.x86_64;middle;backend.native;feature.optimization;opt.O3")
+    set(search_source ${CMAKE_SOURCE_DIR}/test/middle/indexed_search.x)
+    add_test(NAME cross_indexed_search_codegen
+        COMMAND "${CMAKE_COMMAND}"
+            -DCC=$<TARGET_FILE:cross_cc> -DSOURCE=${search_source}
+            -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/indexed-search-codegen
+            -P "${CMAKE_SOURCE_DIR}/test/middle/indexed_search.cmake")
+    set_tests_properties(cross_indexed_search_codegen PROPERTIES
+        LABELS "check.compile;arch.x86_64;middle;backend.native;feature.optimization;opt.O2")
+    foreach(mode O2 O3 controls)
+        if(mode STREQUAL "controls")
+            set(flags -O2 -fno-ivopts -fno-if-conversion -fno-tree-reassoc -fno-tree-loop-vectorize)
+        else()
+            set(flags -${mode})
+        endif()
+        add_test(NAME cross_indexed_search_host_${mode}
+            COMMAND "${CMAKE_COMMAND}"
+                -DCC=$<TARGET_FILE:cross_cc> -DHOST_CXX=${CMAKE_CXX_COMPILER}
+                -DSOURCE=${search_source}
+                -DRUNNER=${CMAKE_SOURCE_DIR}/test/support/native_entry.cpp
+                -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/indexed-search-host-${mode}
+                -DENTRY=test_entry -DEXPECTED=0 "-DCC_FLAGS=${flags};-fno-eval-calls"
+                -P "${CMAKE_SOURCE_DIR}/test/support/run_native.cmake")
+        set_tests_properties(cross_indexed_search_host_${mode} PROPERTIES
+            LABELS "check.runtime;arch.x86_64;middle;backend.native;feature.optimization;feature.register_allocation")
+    endforeach()
+    add_test(NAME cross_indexed_search_aarch64
+        COMMAND "${CMAKE_COMMAND}"
+            -DCC=$<TARGET_FILE:cross_cc> -DAS=$<TARGET_FILE:cross_as> -DLD=$<TARGET_FILE:cross_ld>
+            -DSOURCE=${search_source} -DFLAGS=-fno-eval-calls
+            -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/indexed-search-aarch64
+            -P "${CMAKE_SOURCE_DIR}/test/target/aarch64/codegen/runtime.cmake")
+    set_tests_properties(cross_indexed_search_aarch64 PROPERTIES
+        LABELS "check.runtime;arch.aarch64;middle;backend.native;feature.optimization;opt.O2")
+    add_test(NAME cross_indexed_search_vr4300
+        COMMAND "${CMAKE_COMMAND}"
+            -DCC=$<TARGET_FILE:cross_cc> -DSOURCE=${search_source}
+            -DSTARTUP=${CMAKE_SOURCE_DIR}/test/support/mips_entry_start.s
+            -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/indexed-search-vr4300
+            -DMIPS_CPUS=vr4300 -DMIPS_ENDIANS=b -DMIPS_SINGLE_CASE=ON
+            -DEXPECTED=P "-DCC_FLAGS=-O2;-fno-eval-calls"
+            -P "${CMAKE_SOURCE_DIR}/test/language/semantics/mips.cmake")
+    set_tests_properties(cross_indexed_search_vr4300 PROPERTIES
+        LABELS "check.runtime;arch.mips;middle;backend.native;feature.optimization;isa.vr4300;endian.big;opt.O2"
+        SKIP_REGULAR_EXPRESSION "skipping MIPS")
     # Integer sign/zero conditions and associative bitwise constants.
     foreach(combining_case O0 O2 O3 no-if no-ccp zero-budget no-reassoc)
         set(combining_flags -O2 -fno-eval-calls)

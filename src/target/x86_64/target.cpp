@@ -403,6 +403,9 @@ TargetInfo with_target_properties(TargetInfo info) {
     info.cost_model.indexed_displacement = [](std::uint64_t scale, std::int64_t bytes) {
         return std::has_single_bit(scale) && scale <= 8 && std::in_range<std::int32_t>(bytes);
     };
+    info.cost_model.immediate_mask_test = [](unsigned bits, std::uint64_t mask) {
+        return bits <= 32 || (bits == 64 && std::in_range<std::int32_t>(static_cast<std::int64_t>(mask)));
+    };
     info.cost_model.scalar_select_mask = true;
     info.cost_model.floating_instructions = [](unsigned) {
         // The scheduling models price SSE arithmetic by its packed forms.

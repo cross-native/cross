@@ -15027,8 +15027,8 @@ bool fold_literal_cast(ManagedValue& value, const hir::Module& module,
     return true;
 }
 
-void fold_range_tests(ManagedFunction& function,
-                      const hir::Module& hir_module);
+void fold_range_tests(ManagedFunction& function, const hir::Module& hir_module,
+                      const TargetCostModel& costs);
 void fold_quotient_comparisons(ManagedFunction& function,
                                const hir::Module& hir_module, bool size_goal,
                                bool removes_dead);
@@ -15817,7 +15817,117 @@ void simplify_integer_operations(ManagedFunction& function,
     simplify_demanded_bits(function, hir_module);
     fold_masked_thresholds(function, hir_module, removes_dead);
     fold_quotient_comparisons(function, hir_module, size_goal, removes_dead);
-    fold_range_tests(function, hir_module);
+    fold_range_tests(function, hir_module, target.cost_model);
+}
+
+// A complete OR tree of distinct, consecutive byte reads can use one
+// unaligned load, byte-swapped if the shifts describe the opposite order.
+// Keep the low address's effect edge. DCE forwards the other read edges.
+bool combine_byte_loads(ManagedFunction& function, hir::Module& module,
+                        const Subtarget& subtarget, const CompilerOptions& options) {
+    const auto& target = subtarget.target();
+    std::optional<UseLists> uses;
+    bool changed = false;
+    for (auto& block : function.blocks) {
+        for (std::size_t i = 0; i < block.values.size(); ++i) {
+            const auto root = block.values[i];
+            const auto& value = function.values[root.value];
+            if (value.kind != ValueKind::Binary || value.binary != BinaryOperation::BitOr ||
+                !unsigned_integer_type(module, value.type)) continue;
+            const auto type = value.type;
+            const auto bits = type_bits(module, type);
+            if (bits != 32 && bits != 64) continue;
+            const auto bytes = bits / 8;
+            if (subtarget.memory_access_instructions(options, {bytes, 1, false, false}) != 1) continue;
+            if (!uses) uses.emplace(function);
+            const auto sole = [&](ValueId id) {
+                return id.value < uses->value_count() && uses->uses(id).size() == 1 &&
+                       uses->definition_block(id) == block.id;
+            };
+            std::array<std::optional<ValueId>, 8> lanes;
+            std::array<std::uint64_t, 8> offsets{};
+            std::optional<ValueId> base;
+            unsigned count = 0;
+            const auto collect = [&](auto&& self, ValueId id, unsigned depth) -> bool {
+                if (depth > bytes || (id != root && !sole(id))) return false;
+                const auto& term = function.values[id.value];
+                if (term.kind == ValueKind::Binary && term.binary == BinaryOperation::BitOr)
+                    return self(self, term.operands.front(), depth + 1) &&
+                           self(self, term.operands.back(), depth + 1);
+                unsigned lane = 0;
+                if (term.kind == ValueKind::Binary && term.binary == BinaryOperation::ShiftLeft) {
+                    const auto shift = folded_integer_constant(function, module, term.operands.back());
+                    if (!shift || shift->high || shift->low >= bits || shift->low % 8) return false;
+                    lane = static_cast<unsigned>(shift->low / 8);
+                    id = term.operands.front();
+                    if (!sole(id)) return false;
+                }
+                const auto& extend = function.values[id.value];
+                if (lanes[lane] || extend.kind != ValueKind::Cast ||
+                    extend.cast != CastOperation::ZeroExtend || extend.type != type) return false;
+                const auto input = extend.operands.front();
+                const auto& read = function.values[input.value];
+                if (!sole(input) || read.kind != ValueKind::PointerLoad || read.is_volatile_access ||
+                    read.bit_field_region || read.partial_update_read || read.lane_access ||
+                    read.copy_out_read || read.patch_sink || type_bits(module, read.type) != 8 ||
+                    !unsigned_integer_type(module, read.type) ||
+                    module.type(read.type).builtin == BuiltinType::Bool) return false;
+                const auto addr = read.operands.front();
+                if (module.type(function.values[addr.value].type).address_space != 0) return false;
+                const auto location = constant_address_offset(function, module, target, addr);
+                if (!location || location->second.high || (base && location->first != *base)) return false;
+                base = location->first;
+                lanes[lane] = input;
+                offsets[lane] = location->second.low;
+                ++count;
+                return true;
+            };
+            if (!collect(collect, root, 0) || count != bytes) continue;
+            const bool little = offsets.front() < offsets[bytes - 1];
+            const auto first = little ? 0U : bytes - 1;
+            const bool swap = little != (target.data_layout.byte_order == ByteOrder::Little);
+            if (swap && !subtarget.bit_operation_cost(CostedBitOperation::ByteSwap, bits)) continue;
+            bool consecutive = true;
+            for (unsigned j = 1; j < bytes; ++j)
+                consecutive &= offsets[little ? j : first - j] == offsets[first] + j;
+            if (!consecutive) continue;
+            // No intervening store, call, volatile access or other effect.
+            const auto low = *lanes[first];
+            auto at = i;
+            unsigned seen = 0;
+            for (auto j = i; j-- && seen < bytes;) {
+                const auto id = block.values[j];
+                if (!is_effectful_value(function.values[id.value])) continue;
+                if (std::ranges::find(lanes, id) == lanes.end()) break;
+                if (id == low) at = j;
+                ++seen;
+            }
+            if (seen != bytes) continue;
+            const auto address = function.values[low.value].operands.front();
+            const auto pointer = module.pointer_to(type);
+            auto cast = make_cast(function, module, pointer, CastOperation::Reinterpret, address);
+            cast.id = {static_cast<std::uint32_t>(function.values.size())};
+            cast.location = value.location;
+            cast.inline_site = value.inline_site;
+            block.values.insert(block.values.begin() + static_cast<std::ptrdiff_t>(at), cast.id);
+            ++i;
+            auto& wide = function.values[low.value];
+            wide.operands = {cast.id};
+            wide.type = type;
+            wide.memory_alignment = 1;
+            wide.type_classes = 0;
+            wide.access_record.reset();
+            wide.access_offset.reset();
+            auto& result = function.values[root.value];
+            result.operands = {low};
+            result.kind = swap ? ValueKind::Intrinsic : ValueKind::Cast;
+            if (swap) result.intrinsic = IntrinsicOperation::Bswap;
+            else result.cast = CastOperation::Reinterpret;
+            function.values.push_back(std::move(cast));
+            changed = true;
+        }
+    }
+    return changed;
 }
 
 // The values for which a test of an integer holds, as the circular range
@@ -16034,6 +16144,77 @@ struct RangeComparison {
     ValueId span;
 };
 
+struct MaskedEquality {
+    ValueId tested;
+    UInt128 mask;
+    UInt128 expected;
+    BinaryOperation operation;
+};
+
+// Two singleton sets differing in one bit are exactly the preimage of
+// their common bits under AND. The complement handles a pair of exclusions.
+std::optional<MaskedEquality> masked_equality(
+    const ManagedFunction& function, const hir::Module& module,
+    const TargetCostModel& costs, ValueId left, ValueId right, bool conjunction) {
+    if (!costs.immediate_mask_test) return std::nullopt;
+    const auto singleton = [&](ValueId id) -> std::optional<IntegerRange> {
+        auto range = comparison_range(function, module, id);
+        if (!range) return std::nullopt;
+        if (conjunction) *range = complement_range(*range);
+        if (range->length != UInt128{1}) return std::nullopt;
+        // A promoted comparison can share its input with a narrow truth
+        // test even when the extension has other users.
+        while (const auto from = kept_integer(function, module, range->tested)) {
+            const auto type = function.values[from->value].type;
+            const auto bits = type_bits(module, type);
+            if (!bits || type == module.builtin(BuiltinType::Bool)) return std::nullopt;
+            const auto low = mask_to(range->low, bits);
+            if (fold_integer_cast(function.values[range->tested.value].cast,
+                                  low, bits, range->bits) != range->low) return std::nullopt;
+            range->tested = *from;
+            range->low = low;
+            range->bits = bits;
+        }
+        return range;
+    };
+    const auto a = singleton(left);
+    if (!a) return std::nullopt;
+    const auto b = singleton(right);
+    if (!b || a->tested != b->tested) return std::nullopt;
+    const auto difference = a->low.low ^ b->low.low;
+    if (!std::has_single_bit(difference)) return std::nullopt;
+    const auto mask = mask_to(UInt128{~difference}, a->bits);
+    if (!costs.immediate_mask_test(a->bits, mask.low)) return std::nullopt;
+    return MaskedEquality{a->tested, mask, bit_and(a->low, mask),
+        conjunction ? BinaryOperation::NotEqual : BinaryOperation::Equal};
+}
+
+RangeComparison emit_masked_equality(
+    ManagedFunction& function, const MaskedEquality& test, SourceLocation location,
+    std::optional<InlineSiteId> inline_site, std::vector<ValueId>& values) {
+    const auto type = function.values[test.tested.value].type;
+    const auto append = [&](ManagedValue value) {
+        value.id = {static_cast<std::uint32_t>(function.values.size())};
+        value.type = type;
+        value.location = location;
+        value.inline_site = inline_site;
+        values.push_back(value.id);
+        function.values.push_back(std::move(value));
+        return values.back();
+    };
+    ManagedValue mask;
+    make_integer_constant(mask, test.mask);
+    const auto constant = append(std::move(mask));
+    ManagedValue bits;
+    bits.kind = ValueKind::Binary;
+    bits.binary = BinaryOperation::BitAnd;
+    bits.operands = {test.tested, constant};
+    const auto masked = append(std::move(bits));
+    ManagedValue expected;
+    make_integer_constant(expected, test.expected);
+    return {test.operation, masked, append(std::move(expected))};
+}
+
 // The unsigned comparison that holds exactly for the values in RANGE,
 // which holds for some values but not all: the offset of the tested value
 // from the start of RANGE `<=u` its span or, when the complement is
@@ -16089,8 +16270,8 @@ std::optional<RangeComparison> emit_range_comparison(
 // circular range: `x < -C || x > C` becomes `(unsigned)(x + C) > 2C`.
 // Lineage: GCC fold_range_test and reassoc optimize_range_tests, LLVM
 // InstCombine foldAndOrOfICmpsUsingRanges.
-void fold_range_tests(ManagedFunction& function,
-                      const hir::Module& hir_module) {
+void fold_range_tests(ManagedFunction& function, const hir::Module& hir_module,
+                      const TargetCostModel& costs) {
     const auto boolean = hir_module.builtin(BuiltinType::Bool);
     if (!boolean) return;
     std::optional<UseLists> uses;
@@ -16111,7 +16292,10 @@ void fold_range_tests(ManagedFunction& function,
             const auto folded = combined_range(
                 function, hir_module, combine.operands[0], combine.operands[1],
                 combine.binary == BinaryOperation::BitAnd);
-            if (!folded) continue;
+            const auto masked = folded ? std::nullopt : masked_equality(
+                function, hir_module, costs, combine.operands[0], combine.operands[1],
+                combine.binary == BinaryOperation::BitAnd);
+            if (!folded && !masked) continue;
             // The tests become dead, so the fold adds no operation.
             if (!uses) uses.emplace(function);
             if (combine.operands[0].value >= uses->value_count() ||
@@ -16120,15 +16304,17 @@ void fold_range_tests(ManagedFunction& function,
                 uses->uses(combine.operands[1]).size() != 1) {
                 continue;
             }
-            if (folded->length == UInt128{} ||
-                folded->length == range_modulus(folded->bits)) {
+            if (folded && (folded->length == UInt128{} ||
+                           folded->length == range_modulus(folded->bits))) {
                 make_integer_constant(function.values[id.value],
                                       folded->length == UInt128{}
                                           ? UInt128{} : UInt128{1});
                 continue;
             }
             std::vector<ValueId> inserted;
-            const auto comparison = emit_range_comparison(
+            const auto comparison = masked ? emit_masked_equality(
+                function, *masked, combine.location, combine.inline_site, inserted)
+                : emit_range_comparison(
                 function, hir_module, *folded, combine.location,
                 combine.inline_site, inserted);
             if (!comparison) continue;
@@ -20207,7 +20393,8 @@ bool combine_branch_conditions(
     const Subtarget& subtarget, std::size_t owner_index,
     const CompilerOptions& options,
     std::unordered_map<std::uint32_t, EffectId>& forwarded,
-    bool conditions) {
+    std::optional<LoopForest>* loops) {
+    const bool conditions = loops != nullptr;
     const auto& owner = function.blocks[owner_index];
     const auto boolean = hir_module.builtin(BuiltinType::Bool);
     if (owner.terminator.kind != TerminatorKind::ConditionalBranch ||
@@ -20280,7 +20467,10 @@ bool combine_branch_conditions(
             range->length != range_modulus(range->bits) &&
             modular_multiply_type(hir_module,
                                   function.values[range->tested.value].type);
-        if (!conditions && !range_test) continue;
+        const auto masked = options.tree_reassoc && !range_test ? masked_equality(
+            function, hir_module, subtarget.target().cost_model,
+            *owner.terminator.value, *inner.terminator.value, side == 0) : std::nullopt;
+        if (!conditions && !range_test && !masked) continue;
         const auto first_test = bitwise_test(
             function, hir_module, *owner.terminator.value);
         const auto second_test = bitwise_test(
@@ -20350,7 +20540,24 @@ bool combine_branch_conditions(
         // operands need no extra work, after factoring a common mask.
         // Otherwise charge the entire combination to the normal budget.
         const bool cheap_bitwise = replaces_comparisons && other_cost == 0;
-        if (range_test ? other_cost > (conditions ? limit : 0U)
+        // At the fused compare/branch end of the cost scale a predictable
+        // loop exit buys no budget for materializing two flags and testing
+        // their combination. Keep single-test folds and explicit budgets.
+        const auto balance = std::min(100U, options.risc_cisc_balance);
+        if (conditions && balance && !range_test && !masked && !bitwise &&
+            !options.if_conversion_limit_explicit && !options.if_conversion_memory_limit_explicit &&
+            cost <= limit && limit <= options.if_conversion_limit * cost_scale) {
+            if (!*loops) {
+                if (!dominance) dominance.emplace(function);
+                loops->emplace(function, *dominance);
+            }
+            if (const auto loop = (*loops)->innermost_loop(owner_id)) {
+                const auto& members = (*loops)->loops()[*loop].blocks;
+                if (members.contains(common_id.value) != members.contains(target_id.value))
+                    limit = limit * (100U - balance) / 100U;
+            }
+        }
+        if (range_test || masked ? other_cost > (conditions ? limit : 0U)
                        : !cheap_bitwise && cost > limit) {
             continue;
         }
@@ -20359,8 +20566,10 @@ bool combine_branch_conditions(
         ManagedValue combined;
         combined.type = *boolean;
         combined.kind = ValueKind::Binary;
-        if (range_test) {
-            const auto comparison = emit_range_comparison(
+        if (range_test || masked) {
+            const auto comparison = masked ? emit_masked_equality(
+                function, *masked, inner.terminator.location, inner.terminator.inline_site, emitted)
+                : emit_range_comparison(
                 function, hir_module, *range, inner.terminator.location,
                 inner.terminator.inline_site, emitted);
             combined.binary = comparison->operation;
@@ -20476,6 +20685,7 @@ bool if_convert_diamonds(
     std::unordered_map<std::uint32_t, EffectId> forwarded;
     bool changed = false;
     std::optional<DominatorTree> dominance;
+    std::optional<LoopForest> loops;
     for (bool converted = true; converted;) {
         converted = false;
         for (std::size_t index = 0; index < function.blocks.size(); ++index) {
@@ -20486,7 +20696,8 @@ bool if_convert_diamonds(
                                           index, hoisted_constants, price_size,
                                           dominance, options, forwarded) ||
                    (!price_size && combine_branch_conditions(
-                       function, hir_module, subtarget, index, options, forwarded, true))) {
+                       function, hir_module, subtarget, index, options, forwarded, &loops))) {
+                loops.reset();
                 dominance.reset();
                 converted = changed = true;
             }
@@ -20508,7 +20719,7 @@ bool combine_range_tests(ManagedFunction& function,
     bool changed = false;
     for (std::size_t index = 0; index < function.blocks.size(); ++index) {
         while (combine_branch_conditions(function, hir_module, subtarget,
-                                         index, options, forwarded, false)) {
+                                         index, options, forwarded, nullptr)) {
             changed = true;
         }
     }
@@ -25856,6 +26067,24 @@ bool loop_pressure_fits(const ManagedFunction& function,
                         std::optional<unsigned> integer_bits = std::nullopt,
                         unsigned packed_piece_bits = 0, unsigned invariant_vectors = 0);
 
+std::vector<CanonicalLoop> loops_with_entry_edges(
+    const ManagedFunction& function, const LoopForest& forest) {
+    auto loops = forest.canonical_loops();
+    // An entry edge can hold the initial address even when its predecessor
+    // has another successor. Split it only for a selected recurrence.
+    for (const auto& natural : forest.loops()) {
+        const auto& preds = function.blocks[natural.header.value].predecessors;
+        if (natural.preheader || natural.latches.size() != 1 || preds.size() != 2) continue;
+        const auto outside = std::find_if(preds.begin(), preds.end(),
+            [&](BlockId pred) { return !natural.blocks.contains(pred.value); });
+        if (outside != preds.end() &&
+            function.blocks[outside->value].terminator.kind == TerminatorKind::ConditionalBranch) {
+            loops.push_back({natural.header, *outside, natural.blocks});
+        }
+    }
+    return loops;
+}
+
 bool reduce_affine_address_inductions(
     ManagedFunction& function, const hir::Module& hir_module,
     const Subtarget& subtarget, const CompilerOptions& options,
@@ -25895,19 +26124,7 @@ bool reduce_affine_address_inductions(
 
     bool changed = false;
     bool widened_indices = false;
-    auto loops = forest.canonical_loops();
-    // An entry edge can hold the initial address even when its predecessor
-    // has another successor. Split it only for a selected recurrence.
-    for (const auto& natural : forest.loops()) {
-        const auto& preds = function.blocks[natural.header.value].predecessors;
-        if (natural.preheader || natural.latches.size() != 1 || preds.size() != 2) continue;
-        const auto outside = std::find_if(preds.begin(), preds.end(),
-            [&](BlockId pred) { return !natural.blocks.contains(pred.value); });
-        if (outside != preds.end() &&
-            function.blocks[outside->value].terminator.kind == TerminatorKind::ConditionalBranch) {
-            loops.push_back({natural.header, *outside, natural.blocks});
-        }
-    }
+    auto loops = loops_with_entry_edges(function, forest);
     std::stable_sort(loops.begin(), loops.end(), [](const auto& left, const auto& right) {
         return left.blocks.size() < right.blocks.size();
     });
@@ -26667,6 +26884,94 @@ bool reduce_affine_address_inductions(
                 changed = true;
                 break;
             }
+        }
+    }
+    // An unknown call can change the base. Carry just the byte offset
+    // when both widening and scaling would otherwise recur. In particular
+    // the address still uses the load on this iteration, even after a call.
+    const auto indexed = target.cost_model.indexed_displacement;
+    if (indexed && options.optimize_for == OptimizationGoal::Speed &&
+        options.combine_addresses && options.tree_slsr && !options.wrapv) {
+        const auto word = *hir_module.builtin(BuiltinType::Uptr);
+        for (const auto& loop : forest.canonical_loops()) {
+            if (loop_call_abis(function, hir_module, target, loop.blocks).empty()) continue;
+            std::map<std::pair<std::uint32_t, std::uint64_t>, ValueId> offsets;
+            for (const auto block : loop.blocks) {
+                auto& values = function.blocks[block].values;
+                for (std::size_t i = 0; i < values.size(); ++i) {
+                    const auto id = values[i];
+                    const auto& address = function.values[id.value];
+                    if (address.kind != ValueKind::IndexedAddress || address.operands.size() != 2)
+                        continue;
+                    const auto base = address.operands.front();
+                    const auto& extension = function.values[address.operands.back().value];
+                    if (extension.kind != ValueKind::Cast || extension.cast != CastOperation::SignExtend ||
+                        extension.operands.size() != 1) continue;
+                    const auto index = extension.operands.front();
+                    const auto& counter = function.values[index.value];
+                    if (!signed_type(hir_module, counter.type) ||
+                        definition_blocks[index.value] != loop.header) continue;
+                    const auto induction = index_induction(loop, index);
+                    if (!induction || induction->step != 1 || integer_constant(induction->initial) != 0 ||
+                        function.values[induction->update.value].kind != ValueKind::Binary ||
+                        function.values[induction->update.value].type != counter.type ||
+                        !dominators.dominates({block}, induction->latch)) continue;
+                    const auto& ptr = hir_module.type(function.values[base.value].type);
+                    if (!ptr.pointee || !byte_pointers.contains(ptr.address_space)) continue;
+                    const auto stride = storage_size(hir_module, *ptr.pointee, target);
+                    if (!stride || indexed(stride, 0) || !indexed(1, 0) || stride > 32767) continue;
+                    const auto byte = byte_pointers.at(ptr.address_space);
+                    const auto location = address.location;
+                    const auto emit = [&](ManagedValue value) {
+                        value.location = location;
+                        return append(std::move(value));
+                    };
+                    auto [it, fresh] = offsets.try_emplace({index.value, stride});
+                    if (fresh) {
+                        ManagedValue constant;
+                        constant.type = word;
+                        constant.kind = ValueKind::ConstantInteger;
+                        auto& before = function.blocks[loop.preheader.value].values;
+                        const auto zero = emit(constant);
+                        before.push_back(zero);
+                        constant.integer = stride;
+                        const auto delta = emit(constant);
+                        before.push_back(delta);
+                        ManagedValue phi;
+                        phi.type = word;
+                        phi.kind = ValueKind::Phi;
+                        const auto offset = emit(std::move(phi));
+                        ManagedValue step;
+                        step.type = word;
+                        step.kind = ValueKind::Binary;
+                        step.binary = BinaryOperation::Add;
+                        step.operands = {offset, delta};
+                        const auto next = emit(std::move(step));
+                        function.blocks[induction->latch.value].values.push_back(next);
+                        function.values[offset.value].incoming = {
+                            {loop.preheader, zero}, {induction->latch, next}};
+                        auto& header = function.blocks[loop.header.value].values;
+                        header.insert(header.begin(), offset);
+                        if (block == loop.header.value) ++i;
+                        it->second = offset;
+                    }
+                    const auto bytes = emit(make_cast(function, hir_module, byte,
+                                                      CastOperation::Reinterpret, base));
+                    ManagedValue shifted;
+                    shifted.kind = ValueKind::IndexedAddress;
+                    shifted.type = byte;
+                    shifted.operands = {bytes, it->second};
+                    const auto position = emit(std::move(shifted));
+                    auto& result = function.values[id.value];
+                    result.kind = ValueKind::Cast;
+                    result.cast = CastOperation::Reinterpret;
+                    result.operands = {position};
+                    values.insert(values.begin() + static_cast<std::ptrdiff_t>(i), {bytes, position});
+                    i += 2;
+                    changed = true;
+                }
+            }
+            if (!offsets.empty()) definition_blocks = value_definition_blocks(function);
         }
     }
     struct ExitIndex {
@@ -29200,7 +29505,10 @@ bool factor_loop_address_bases(ManagedFunction& function,
     if (address_bits == 0 || address_bits > 64) return false;
     auto definitions = value_definition_blocks(function);
     bool changed = false;
-    for (const auto& loop : forest.canonical_loops()) {
+    const auto indexed = target.cost_model.indexed_displacement;
+    const bool byte_index = indexed && indexed(1, 0);
+    const auto loops = byte_index ? loops_with_entry_edges(function, forest) : forest.canonical_loops();
+    for (const auto& loop : loops) {
         const auto& header = function.blocks[loop.header.value];
         const auto& term = header.terminator;
         if (term.kind != TerminatorKind::ConditionalBranch || !term.value ||
@@ -29210,19 +29518,18 @@ bool factor_loop_address_bases(ManagedFunction& function,
         if (test.kind != ValueKind::Binary ||
             test.binary != BinaryOperation::UnsignedLess ||
             test.operands.size() != 2) continue;
-        // A fixed bound pays for the base only when there is no earlier
-        // exit. Search loops can leave before the first access.
-        if (std::ranges::any_of(loop.blocks, [&](std::uint32_t block) {
-                return block != loop.header.value && std::ranges::any_of(
-                    function.blocks[block].terminator.successors, [&](BlockId next) {
-                        return !loop.blocks.contains(next.value);
-                    });
-            })) continue;
+        const bool search = std::ranges::any_of(loop.blocks, [&](std::uint32_t block) {
+            return block != loop.header.value && std::ranges::any_of(
+                function.blocks[block].terminator.successors, [&](BlockId next) {
+                    return !loop.blocks.contains(next.value);
+                });
+        });
+        if (search && !byte_index) continue;
         const auto bound = folded_integer_constant(function, module, test.operands[1]);
         const auto& index = function.values[test.operands[0].value];
         const auto initial = phi_value_from(index, loop.preheader);
-        if (index.kind != ValueKind::Phi || !bound || bound->high != 0 ||
-            bound->low < 4 || !initial ||
+        if (index.kind != ValueKind::Phi || (!bound && !search) ||
+            (bound && (bound->high != 0 || bound->low < 4)) || !initial ||
             folded_integer_constant(function, module, *initial) != UInt128{}) continue;
         const auto update = std::ranges::find_if(index.incoming, [&](const PhiIncoming& edge) {
             return edge.predecessor != loop.preheader;
@@ -29239,7 +29546,9 @@ bool factor_loop_address_bases(ManagedFunction& function,
         const auto natural_index = forest.innermost_loop(loop.header);
         if (!natural_index) continue;
         const auto& natural = forest.loops()[*natural_index];
-        if (!natural.parent || !natural.children.empty()) continue;
+        if (!natural.parent || !natural.children.empty() ||
+            (!search && !natural.preheader) || dominators.root(loop.header)) continue;
+        const auto counter = index.id;
         const auto available = [&](ValueId id) {
             const auto definition = definitions[id.value];
             return definition && dominators.dominates(*definition, loop.preheader);
@@ -29307,21 +29616,28 @@ bool factor_loop_address_bases(ManagedFunction& function,
                 const auto& storage = function.values[root.value];
                 // A slot address has a fixed extent and cannot name storage
                 // supplied by a caller.
-                if (storage.kind != ValueKind::SlotAddress || !storage.slot) continue;
+                if (!search && (storage.kind != ValueKind::SlotAddress || !storage.slot)) continue;
                 const auto& pointer = module.type(function.values[base.value].type);
                 if (pointer.kind != hir::Type::Kind::Pointer || !pointer.pointee) continue;
                 const auto bytes = storage_size(module, *pointer.pointee, target);
                 if (bytes == 0 || bytes > 8 || !std::has_single_bit(bytes)) continue;
-                const auto extent = storage_size(
-                    module, function.slots[storage.slot->value].type, target);
-                const auto fixed = unsigned_bounds_on_entry(
-                    function, module, dominators, loop.preheader, invariant);
-                if (!fixed || fixed->second >= extent / bytes) continue;
-                const auto dynamic = unsigned_bounds_on_entry(
-                    function, module, dominators, block, varying);
-                const auto limit = (std::uint64_t{1} << std::min(bits, address_bits - 1)) - 1;
-                if (!dynamic || fixed->second > limit ||
-                    dynamic->second > limit - fixed->second) continue;
+                if (search) {
+                    // Bias only pointer-width sums. Narrow additions can
+                    // wrap before extension and usually cost just one LEA.
+                    if (bytes != 1 || bits != address_bits || pointer.address_space != 0 ||
+                        (varying != counter && kept_integer(function, module, varying) != counter)) continue;
+                } else {
+                    const auto extent = storage_size(
+                        module, function.slots[storage.slot->value].type, target);
+                    const auto fixed = unsigned_bounds_on_entry(
+                        function, module, dominators, loop.preheader, invariant);
+                    if (!fixed || fixed->second >= extent / bytes) continue;
+                    const auto dynamic = unsigned_bounds_on_entry(
+                        function, module, dominators, block, varying);
+                    const auto limit = (std::uint64_t{1} << std::min(bits, address_bits - 1)) - 1;
+                    if (!dynamic || fixed->second > limit ||
+                        dynamic->second > limit - fixed->second) continue;
+                }
 
                 const auto append = [&](ManagedValue value, BlockId where) {
                     value.id = ValueId{static_cast<std::uint32_t>(function.values.size())};
@@ -29346,7 +29662,7 @@ bool factor_loop_address_bases(ManagedFunction& function,
                     if (!has_calls) {
                         has_calls = !loop_call_abis(function, module, target, loop.blocks).empty();
                     }
-                    if (*has_calls || !row_base_fits()) continue;
+                    if (*has_calls || (!search && !row_base_fits())) continue;
                     const auto offset = widen(invariant, loop.preheader);
                     auto& preheader = function.blocks[loop.preheader.value].values;
                     if (offset != invariant) preheader.push_back(offset);
@@ -29356,6 +29672,24 @@ bool factor_loop_address_bases(ManagedFunction& function,
                     biased.location = address.location;
                     biased.inline_site = address.inline_site;
                     biased.operands = {base, offset};
+                    if (search) {
+                        // The entry edge may bypass the search altogether.
+                        // Do only modular integer arithmetic before entry.
+                        const auto word = *module.builtin(BuiltinType::Uptr);
+                        const auto bits_of = [&](ValueId operand) {
+                            if (function.values[operand.value].type == word) return operand;
+                            const auto bits = append(make_cast(function, module, word,
+                                CastOperation::Reinterpret, operand), loop.preheader);
+                            preheader.push_back(bits);
+                            return bits;
+                        };
+                        const auto origin = bits_of(base);
+                        const auto bias = bits_of(offset);
+                        biased.kind = ValueKind::Binary;
+                        biased.binary = BinaryOperation::Add;
+                        biased.type = word;
+                        biased.operands = {origin, bias};
+                    }
                     const auto row = append(std::move(biased), loop.preheader);
                     preheader.push_back(row);
                     found = bases.emplace(key, row).first;
@@ -29365,7 +29699,14 @@ bool factor_loop_address_bases(ManagedFunction& function,
                     values.insert(values.begin() + static_cast<std::ptrdiff_t>(position), offset);
                     ++position;
                 }
-                function.values[id.value].operands = {found->second, offset};
+                auto row = found->second;
+                if (search) {
+                    row = append(make_cast(function, module, function.values[base.value].type,
+                                           CastOperation::Reinterpret, row), block);
+                    values.insert(values.begin() + static_cast<std::ptrdiff_t>(position), row);
+                    ++position;
+                }
+                function.values[id.value].operands = {row, offset};
                 changed = true;
             }
         }
@@ -33045,7 +33386,7 @@ bool vector_lane_compatible(const hir::Module& hir_module, hir::TypeId left,
 
 std::optional<VectorLoopPattern> find_vector_loop(
     const ManagedFunction& function, const hir::Module& hir_module,
-    const CanonicalLoop& loop) {
+    const CanonicalLoop& loop, bool indexed_fill = false) {
     if (loop.blocks.size() < 2 || loop.blocks.size() > 3 ||
         std::any_of(function.labels.begin(), function.labels.end(),
                     [&](const ManagedLabel& label) {
@@ -33060,9 +33401,12 @@ std::optional<VectorLoopPattern> find_vector_loop(
         return std::nullopt;
     }
     const auto& condition = function.values[terminator.value->value];
+    // The zero start and unit step checked below reach every unsigned
+    // bound exactly, so != and < have the same iterations.
+    const bool exact = condition.binary == BinaryOperation::NotEqual && indexed_fill;
     if (condition.kind != ValueKind::Binary ||
         (condition.binary != BinaryOperation::UnsignedLess &&
-         condition.binary != BinaryOperation::SignedLess) ||
+         condition.binary != BinaryOperation::SignedLess && !exact) ||
         condition.operands.size() != 2) {
         return std::nullopt;
     }
@@ -33285,6 +33629,8 @@ std::optional<VectorLoopPattern> find_vector_loop(
             {id, address_id, address.operands[0], store.operands[1]});
     }
     if (!reduction && result.stores.empty()) return std::nullopt;
+    if (exact && (reduction || !unsigned_integer_type(hir_module, index.type) ||
+                  !loop_invariant(result.stores.front().value))) return std::nullopt;
     for (const auto& affine : result.affine_values) {
         if (!vector_element_compatible(
                 hir_module, function.values[affine.phi.value].type,
@@ -36349,7 +36695,7 @@ std::optional<ReductionVectorPlan> plan_reduction_vectorization(
         const auto& store = pattern->stores.front();
         const auto& access = function.values[store.store.value];
         const auto address_cost = subtarget.target().cost_model.indexed_address;
-        if (!address_cost || access.bit_field_region ||
+        if (access.bit_field_region ||
             !loop_invariant_value(*pattern, definitions, function, store.value)) return std::nullopt;
         const auto bytes = element_bits / 8;
         const auto alignment = access.memory_alignment ? access.memory_alignment : bytes;
@@ -36357,7 +36703,10 @@ std::optional<ReductionVectorPlan> plan_reduction_vectorization(
             options, {bytes, alignment, true, false, false, width / element_bits});
         const auto packed = subtarget.memory_access_instructions(
             options, {width / 8, alignment, true, true});
-        if (!packed || packed + address_cost(subtarget, bytes, width / 8) >= scalar) return std::nullopt;
+        const auto indexed = subtarget.target().cost_model.indexed_displacement;
+        if (!address_cost && (!indexed || !indexed(bytes, 0))) return std::nullopt;
+        const auto extra = address_cost ? address_cost(subtarget, bytes, width / 8) : 0U;
+        if (!packed || packed + extra >= scalar) return std::nullopt;
     }
     if ((ordered || !reduction) && std::any_of(required.begin(), required.end(),
             [&](std::uint32_t id) {
@@ -36537,7 +36886,8 @@ void vectorize_reduction_loops(ManagedFunction& function,
         return true;
     };
     for (const auto& loop : loops) {
-        auto shape = find_vector_loop(function, hir_module, loop);
+        auto shape = find_vector_loop(function, hir_module, loop,
+                                      subtarget.target().cost_model.indexed_displacement != nullptr);
         if (!shape) continue;
         if (!shape->reduction && type_bits(hir_module, shape->element_type) < 32) {
             auto trial = function;
@@ -40155,6 +40505,14 @@ void optimize_after_inlining(ManagedModule& module, hir::Module& hir_context,
     (void)pipeline.run(module, {}, options.jobs, reuse ? &*reuse : nullptr);
     if (options.ipa_vrp)
         for (auto& function : module.functions) function.private_call_ranges.reset();
+
+    if (native && options.tree_dce && options.tree_reassoc && options.risc_cisc_balance > 50) {
+        for (auto& function : module.functions) {
+            if (!combine_byte_loads(function, hir_context, subtarget, options)) continue;
+            eliminate_dead_values(function, hir_context, options.floating_environment);
+            refresh_debug_bindings(function);
+        }
+    }
 
     // Cost observations reuse the ordinary scalar passes. Only the
     // candidate gets the packs, independently of the scalar cache.
