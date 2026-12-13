@@ -1138,29 +1138,37 @@ ISA level lacks, such as Allegrex's `max`, `min`, `bitrev`, `wsbw`, `clz`,
 mnemonic in a comment, as the compiler writes its own Allegrex instructions,
 so that an assembler without the CPU takes it.
 
-Coprocessor 0 and the TLB are not interlocked. The compiler uses the R4000
-pipeline stages, which the VR4300 shares. The number of instructions needed
-between a write and a read is the write stage minus the read stage minus
-one. For example, `mtc0` needs two instructions before `mfc0` of the same
-register. Interrupt sampling needs three after a Status or Cause write,
-and a coprocessor use needs four after a Status write. A TLB write needs
-three before a load or store.
+The compiler separates accesses to CP0, TLB, Watch and cache resources
+that the hardware does not interlock. The processor selected by `-march`
+supplies the hazard stages. The distance in intervening instructions is
+the write stage minus the read stage minus one. On both the R4000 and
+VR4300, `mtc0` needs two instructions before `mfc0` of the same register.
+The VR4300 also needs one before `mfc0` of a different register.
+Interrupt sampling needs three after a Status or Cause write, and a
+coprocessor use needs four after a Status write. A TLB write needs three
+before a load or store. A Watch write needs two.
 
 The compiler counts issued instructions along each path. A branch-likely
 slot counts only on the taken path. At a transfer to unknown code, the
-jump and its executed slot count toward the distance to the earliest
-possible user. A return immediately after writing Status therefore needs
-two NOPs before the jump. Writing EntryHi needs one, since the caller can
-start with `tlbp`. A gap for a coprocessor or TLB write stays on the path
-that issued the write. Release 2 of MIPS32 and MIPS64 can use one EHB
-instead of NOPs.
+jump and its executed slot count toward the earliest possible user.
+A return immediately after writing Status therefore needs two NOPs before
+the jump. After an EntryHi write the R4000 needs one NOP before the jump
+because `tlbp` can be the first instruction at the destination. On the
+VR4300, `tlbp` needs only one intervening instruction and the return
+already covers the two needed for a load or `mfc0`. A gap for a CP0 or
+TLB write stays on the path that issued the write. Release 2 of MIPS32
+and MIPS64 can use one EHB instead of NOPs.
 
 A `cache` operation needs two instructions other than loads or cache
-operations after a store. The compiler pads at the cache operation,
-including at function entry or after a call when the incoming transfer
-could have a store in its slot. MIPS I `mfc0` results have a load delay.
-The compiler assumes instruction fetches run unmapped or through an
-unchanged mapping.
+operations after a store. For private calls in a compilation group, the
+compiler counts the separation guaranteed by every incoming call at
+function entry and by every return at a call continuation. An unknown
+caller or callee can store in the transfer's slot, so the full distance
+applies there. MIPS I `mfc0` results have a load delay. The compiler
+assumes instruction fetches run unmapped or through an unchanged mapping.
+
+In managed code a store can read a bound `sp` or `fp` directly when it
+immediately consumes the register's value.
 
 Managed MIPS functions can place a scalar in a general or floating-point
 register. A scalar or record can also use `"stack"`, `"stack+N"`, or

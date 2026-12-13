@@ -5,6 +5,7 @@
 
 #include "backend/native/function_jobs.hpp"
 #include "backend/native/machine_transform.hpp"
+#include "middle/mir_analysis.hpp"
 #include "middle/shrink_wrap.hpp"
 #include "target/mips/relaxation.hpp"
 
@@ -59,6 +60,36 @@ std::unordered_set<std::uint32_t> FunctionPlanner::probe_branch_bases(const mach
     return bases;
 }
 
+std::unordered_set<std::uint32_t> hazard_group(const mir::ManagedModule& module,
+                                                const Subtarget& subtarget) {
+    const auto& target = subtarget.target();
+    std::unordered_set<std::uint32_t> readers;
+    for (const auto& function : module.functions) {
+        for (const auto& value : function.values) {
+            if (value.kind != mir::ValueKind::MachineInstruction) continue;
+            const auto& form = instruction_form(target, value.instruction_form);
+            if (std::ranges::any_of(form.hazard_uses, [&](const HazardFact& use) {
+                return std::ranges::any_of(target.hazard_events, [&](const HazardEventEntry& event) {
+                    return event.writes && event.fact.resource == use.resource;
+                });
+            })) {
+                readers.insert(function.source.value);
+                break;
+            }
+        }
+    }
+    if (readers.empty()) return {};
+    auto group = readers;
+    for (const auto& function : module.functions) {
+        for (const auto& value : function.values) {
+            if (value.kind != mir::ValueKind::Call || !value.callee) continue;
+            if (readers.contains(value.callee->value)) group.insert(function.source.value);
+            if (readers.contains(function.source.value)) group.insert(value.callee->value);
+        }
+    }
+    return group;
+}
+
 mir::ManagedAssembly FunctionPlanner::run(
     machine::Module& module, const std::function<BoundScheduler(Diagnostics&)>& make_scheduler) {
     mir::ManagedAssembly result;
@@ -98,19 +129,52 @@ mir::ManagedAssembly FunctionPlanner::run(
         const auto [last, first] = previous.try_emplace(entity.unit_index, index);
         if (!first) work.depend(index, std::exchange(last->second, index));
     }
+    // Only direct neighbours of class readers can affect padding. Survey
+    // their scheduled bundles with conservative incoming state before
+    // parallel emission. An unresolved transfer contributes no credit.
+    HazardBoundaries boundaries;
+    const auto group = hazard_group(managed_, subtarget_);
+    if (!group.empty()) {
+        const auto aliases = mir::alias_targets(hir_);
+        DiagnosticBuffer messages;
+        Diagnostics local(diagnostics_, messages);
+        auto quiet = options_;
+        quiet.print_machine_after.clear();
+        for (const auto& original : module.functions) {
+            if (!group.contains(original.source.value)) continue;
+            auto copy = original;
+            FunctionPlan trial(subtarget_);
+            FunctionPlanner probe(managed_, hir_, subtarget_, quiet, local, trial);
+            trial.hazards.boundaries(nullptr, copy.source);
+            if (!probe.plan_function_code(copy, make_scheduler(local)) ||
+                local.errors() || !trial.hazards.survey(boundaries)) {
+                boundaries = {};
+                break;
+            }
+        }
+        const auto unknown = [&](const auto& item) {
+            const auto& entity = hir_.function({item.first});
+            return entity.naked || !mir::private_direct_entry(entity, aliases);
+        };
+        std::erase_if(boundaries.entries, unknown);
+        std::erase_if(boundaries.continuations, unknown);
+    }
     std::vector<std::optional<mir::FunctionAssembly>> emitted(order.size());
     work.run(jobs, diagnostics_, [&](std::size_t index, Diagnostics& local) {
         auto& function = module.functions[index];
         const auto scheduler = make_scheduler(local);
         if (&local == &diagnostics_) {
+            plan_.hazards.boundaries(&boundaries, function.source);
             emitted[index] = emit_function(function, scheduler);
         } else {
             FunctionPlan plan(subtarget_);
             FunctionPlanner planner(managed_, hir_, subtarget_, options_, local, plan);
             planner.parent_literals_ = &unit_literals_;
+            plan.hazards.boundaries(&boundaries, function.source);
             emitted[index] = planner.emit_function(function, scheduler);
         }
     });
+    plan_.hazards.boundaries(nullptr, {});
     for (auto& function : emitted)
         if (function) result.functions.push_back(std::move(*function));
     return result;

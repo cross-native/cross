@@ -611,7 +611,7 @@ void FunctionPlanner::resolve_form_accesses(WordEffects& effects, const Instruct
                 fact.when_values.end()) return;
         auto name = std::string(fact.resource);
         if (fact.operand) name += '.' + std::to_string(immediate(*fact.operand));
-        effects.resources.push_back({std::move(name), fact.stage, writes});
+        effects.resources.push_back({std::move(name), plan_.hazards.stage_of(fact), writes});
     };
     for (const auto& fact : form.hazard_uses) collect(fact, false);
     for (const auto& fact : form.hazard_writes) collect(fact, true);
@@ -1296,6 +1296,7 @@ void FunctionPlanner::emit_selected_call(const machine::Function& function, cons
         issue_target(function, word);
         plan_.probe_call = nullptr;
         if (!transfer) continue;
+        if (call.direct_callee) plan_.hazards.direct_call(*call.direct_callee);
 
         const auto& slot = *word.delay_slot;
         if (slot.frame_effect) {
@@ -1775,6 +1776,7 @@ void FunctionPlanner::select_compact_transfers() {
         }
         auto compact = issued_word(mnemonic, operands);
         compact.targets = word->targets;
+        compact.direct_callee = word->direct_callee;
         compact.effects = std::move(word->effects);
         compact.block = word->block;
         compact.directive_offset = word->directive_offset;

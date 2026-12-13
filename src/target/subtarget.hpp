@@ -80,6 +80,7 @@ public:
     [[nodiscard]] ObjectFormat object_format() const { return object_format_; }
     [[nodiscard]] std::string_view abi() const { return abi_->canonical_name; }
     [[nodiscard]] const AbiEntry& abi_info() const { return *abi_; }
+    [[nodiscard]] const HazardStages& hazard_stages() const { return hazard_stages_; }
     [[nodiscard]] std::string_view cpu() const { return cpu_; }
     [[nodiscard]] std::string_view tune() const { return tune_; }
     [[nodiscard]] bool has_feature(TargetFeatureId feature) const;
@@ -179,6 +180,7 @@ private:
     std::string tune_;
     std::vector<std::string> enabled_features_;
     std::vector<std::uint64_t> enabled_feature_words_;
+    HazardStages hazard_stages_;
     std::vector<InstructionCost> instruction_costs_;
     bool lacks_instructions_{};
     std::vector<CpuCache> caches_;

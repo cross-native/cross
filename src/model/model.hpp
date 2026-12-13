@@ -351,6 +351,7 @@ struct CpuEntry {
     std::optional<unsigned> issue_width;
     // Bytes, a power of two.
     std::optional<unsigned> function_alignment;
+    HazardStages hazard_stages;
     std::vector<CpuInstructionEntry> instructions;
     std::vector<CpuCache> caches;
     std::vector<CpuMemory> memories;
@@ -394,6 +395,7 @@ struct ResolvedCpu {
     std::optional<unsigned> function_alignment;
     // By InstructionCostId; instructions no entry describes keep the
     // target's defaults.
+    HazardStages hazard_stages;
     std::vector<InstructionCost> instructions;
     std::vector<CpuCache> caches;
     std::vector<CpuMemory> memories;

@@ -103,6 +103,7 @@ struct IssuedInstruction {
     std::string jalr_hint;
     std::optional<std::uint32_t> encoding;
     WordEffects effects;
+    std::optional<hir::FunctionId> direct_callee;
     std::streamoff directive_offset{};
     std::size_t debug_mark{};
     machine::BlockId block;
@@ -167,18 +168,44 @@ inline std::unordered_set<std::uint32_t> filled_short_loops(
     return filled;
 }
 
+// Minimum separation from an outstanding class write at each boundary.
+// Missing summaries give no credit. A complete path needs no padding.
+struct HazardBoundaries {
+    using Credits = std::unordered_map<std::uint32_t, unsigned>;
+    Credits entries, continuations;
+
+    static void meet(Credits& credits, hir::FunctionId id, unsigned count) {
+        auto [it, fresh] = credits.try_emplace(id.value, count);
+        if (!fresh) it->second = std::min(it->second, count);
+    }
+
+    static unsigned credit(const Credits& credits, hir::FunctionId id) {
+        const auto found = credits.find(id.value);
+        return found == credits.end() ? 0 : found->second;
+    }
+};
+
 class HazardPass {
 public:
-    explicit HazardPass(const TargetInfo& target, bool execution_barrier)
-        : target_(target), execution_barrier_(execution_barrier) {}
+    explicit HazardPass(const TargetInfo& target, bool execution_barrier,
+                        const HazardStages* stages = nullptr)
+        : target_(target), execution_barrier_(execution_barrier), stages_(stages) {}
+
+    unsigned stage_of(const HazardFact& fact) const {
+        if (stages_ && !fact.stage_name.empty()) {
+            const auto found = stages_->find(fact.stage_name);
+            if (found != stages_->end()) return found->second;
+        }
+        return fact.stage;
+    }
 
     void begin(std::span<const InstructionEntry* const> forms) {
         forms_ = forms;
         gap_limit_ = 2;
         for (const auto& event : target_.hazard_events)
-            if (event.writes) gap_limit_ = std::max(gap_limit_, event.fact.stage);
+            if (event.writes) gap_limit_ = std::max(gap_limit_, stage_of(event.fact));
         for (const auto* form : forms)
-            for (const auto& write : form->hazard_writes) gap_limit_ = std::max(gap_limit_, write.stage);
+            for (const auto& write : form->hazard_writes) gap_limit_ = std::max(gap_limit_, stage_of(write));
         invalid_.clear();
         code_.clear();
         state_ = {};
@@ -239,6 +266,15 @@ public:
     void place_label(std::string name, bool external_entry = false, std::streamoff offset = 0,
                      std::size_t debug_mark = 0) {
         code_.emplace_back(PlannedLabel{std::move(name), external_entry, offset, debug_mark});
+    }
+
+    void direct_call(hir::FunctionId callee) {
+        std::get<IssuedInstruction>(code_.back()).direct_callee = callee;
+    }
+
+    void boundaries(const HazardBoundaries* group, hir::FunctionId id) {
+        boundaries_ = group;
+        function_ = id;
     }
 
     void add_indirect_target(std::string target) {
@@ -313,13 +349,14 @@ private:
     unsigned requirement(std::string_view resource, unsigned stage, bool class_write) const {
         unsigned result = 0;
         const auto consider = [&](const HazardFact& use) {
-            if (resource_family(resource, use) && stage > use.stage + 1)
-                result = std::max(result, stage - use.stage - 1);
+            if (!resource_family(resource, use)) return;
+            const auto read = stage_of(use);
+            if (stage > read + 1) result = std::max(result, stage - read - 1);
         };
         for (const auto& event : target_.hazard_events) {
             if (!event.writes) consider(event.fact);
         }
-        if (class_write) {
+        if (class_write && !survey_) {
             for (const auto* form : forms_) {
                 for (const auto& use : form->hazard_uses) consider(use);
             }
@@ -345,11 +382,15 @@ private:
     }
 
     // A caller or callee can issue a store in the transfer's slot.
-    void seed_entry() {
+    void seed_entry(unsigned credit = 0) {
         state_.pending.clear();
         for (const auto& event : target_.hazard_events) {
-            if (event.writes) write(event.fact.resource, event.fact.stage, 0, &event);
+            if (event.writes) write(event.fact.resource, stage_of(event.fact), 0, &event);
         }
+        for (auto& pending : state_.pending) pending.separated = credit;
+        std::erase_if(state_.pending, [credit](const Pending& pending) {
+            return credit >= pending.required;
+        });
     }
 
     void separate(const WordEffects& effects) {
@@ -481,7 +522,7 @@ private:
                     // at the destination. Check its slot independently.
                     if (leaving && event.event == HazardEvent::Instruction) return false;
                     return !event.writes && effects.in(event.event) &&
-                        conflict(event.fact.resource, event.fact.stage);
+                        conflict(event.fact.resource, stage_of(event.fact));
                 };
                 const auto reads = [&](const HazardAccess& access) {
                     return !access.writes && conflict(access.resource, access.stage);
@@ -501,7 +542,7 @@ private:
             std::erase_if(state_.pending, [](const Pending& p) { return !p.class_write; });
         for (const auto& event : target_.hazard_events) {
             if (event.writes && effects.in(event.event))
-                write(event.fact.resource, event.fact.stage, position, &event);
+                write(event.fact.resource, stage_of(event.fact), position, &event);
         }
         for (const auto& access : effects.resources) {
             if (access.writes) write(access.resource, access.stage, position);
@@ -520,7 +561,7 @@ private:
 
     // Replay the issued bundles, including taken-only slots and call
     // continuations. Labels refer to positions before their padding.
-    std::optional<EdgeGap> edge_gap() const {
+    std::optional<EdgeGap> edge_gap(HazardBoundaries* survey = nullptr) const {
         std::vector<std::size_t> positions;
         std::unordered_map<std::string_view, std::size_t> labels;
         std::unordered_set<std::size_t> entries;
@@ -539,11 +580,29 @@ private:
             auto [i, fresh] = states.try_emplace(position, state);
             if (fresh || merge(i->second, state)) queue.push_back(position);
         };
-        HazardPass audit(target_, execution_barrier_);
+        HazardPass audit(target_, execution_barrier_, stages_);
         audit.begin(forms_);
-        audit.seed_entry();
+        audit.survey_ = survey != nullptr;
+        audit.seed_entry(boundaries_ ? HazardBoundaries::credit(boundaries_->entries, function_) : 0);
         enqueue(0, audit.state_);
+        audit.seed_entry();
         for (auto entry : external_entries) enqueue(entry, audit.state_);
+        const auto continuation = [&](const IssuedInstruction& word) {
+            audit.seed_entry(boundaries_ && word.direct_callee
+                ? HazardBoundaries::credit(boundaries_->continuations, *word.direct_callee) : 0);
+        };
+        const auto outgoing = [&](const IssuedInstruction& word) {
+            if (!survey) return;
+            unsigned credit = std::numeric_limits<unsigned>::max();
+            for (const auto& pending : audit.state_.pending)
+                if (pending.class_write) credit = std::min(credit, pending.separated);
+            if (word.direct_callee)
+                HazardBoundaries::meet(survey->entries, *word.direct_callee, credit);
+            if (word.flow == WordFlow::Call || word.flow == WordFlow::CompactCall) return;
+            // A tail transfer delegates the eventual return to another body.
+            const bool returns = word.effects.reads.test(31) && !word.direct_callee;
+            HazardBoundaries::meet(survey->continuations, function_, returns ? credit : 0);
+        };
         const auto destinations = [&](const IssuedInstruction& word) {
             for (const auto& target : word.targets) {
                 if (auto dest = labels.find(target); dest != labels.end()) enqueue(dest->second, audit.state_);
@@ -568,10 +627,11 @@ private:
                 if (!has_slot(word.flow)) {
                     if (leaving) {
                         if (auto gap = audit.exit_gap()) return gap;
+                        outgoing(word);
                     }
                     if (word.flow == WordFlow::CompactCall) {
                         destinations(word);
-                        audit.seed_entry();
+                        continuation(word);
                     }
                     if (word.flow == WordFlow::CompactConditional || word.flow == WordFlow::CompactCall)
                         enqueue(i + 1, audit.state_);
@@ -585,10 +645,11 @@ private:
                 if (auto gap = audit.issue(slot, positions[i + 1], positions[i])) return gap;
                 if (leaving) {
                     if (auto gap = audit.exit_gap()) return gap;
+                    outgoing(word);
                 }
                 if (word.flow == WordFlow::Call) {
                     destinations(word);
-                    audit.seed_entry();
+                    continuation(word);
                     enqueue(i + 2, audit.state_);
                 } else {
                     if (word.flow == WordFlow::Conditional) enqueue(i + 2, audit.state_);
@@ -601,6 +662,10 @@ private:
     }
 
 public:
+    bool survey(HazardBoundaries& group) const {
+        return !edge_gap(&group);
+    }
+
     void pad_edges() {
         while (const auto gap = edge_gap()) {
             unsigned paid = 0;
@@ -624,7 +689,7 @@ public:
     template<typename ValidOperands>
     std::string verify(ValidOperands valid_operands) const {
         if (!invalid_.empty()) return invalid_;
-        HazardPass audit(target_, execution_barrier_);
+        HazardPass audit(target_, execution_barrier_, stages_);
         audit.begin(forms_);
         WordFlow previous = WordFlow::Next;
         std::streamoff offset = 0;
@@ -661,6 +726,10 @@ public:
 private:
     const TargetInfo& target_;
     bool execution_barrier_;
+    const HazardStages* stages_;
+    const HazardBoundaries* boundaries_{};
+    hir::FunctionId function_{};
+    bool survey_{};
     std::span<const InstructionEntry* const> forms_;
     std::vector<PlannedCode> code_;
     unsigned gap_limit_{};

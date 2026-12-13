@@ -916,6 +916,7 @@ std::optional<Subtarget> resolve_subtarget(const TargetInfo& target,
     result.object_format_ = format;
     result.cpu_ = cpu->canonical_name;
     result.tune_ = tune->canonical_name;
+    result.hazard_stages_ = arch_model.hazard_stages;
     result.caches_ = arch_model.caches;
     result.memories_ = arch_model.memories;
     result.issue_width_ = tune_model.issue_width;

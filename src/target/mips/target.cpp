@@ -197,49 +197,20 @@ RegisterPressureModel register_pressure(
     return result;
 }
 
-// Coprocessor 0 register numbers.
-constexpr unsigned cp0_entry_hi = 10;
-constexpr unsigned cp0_status = 12;
-constexpr unsigned cp0_cause = 13;
-constexpr unsigned cp0_config = 16;
-constexpr unsigned cp0_watch_lo = 18;
-constexpr unsigned cp0_watch_hi = 19;
-
-// Resource names are static strings because registry entries hold views.
-constexpr std::string_view cp0_resource(unsigned number) {
-    constexpr std::array<std::string_view, 32> names{
-        "cp0.0", "cp0.1", "cp0.2", "cp0.3", "cp0.4", "cp0.5", "cp0.6",
-        "cp0.7", "cp0.8", "cp0.9", "cp0.10", "cp0.11", "cp0.12", "cp0.13",
-        "cp0.14", "cp0.15", "cp0.16", "cp0.17", "cp0.18", "cp0.19",
-        "cp0.20", "cp0.21", "cp0.22", "cp0.23", "cp0.24", "cp0.25",
-        "cp0.26", "cp0.27", "cp0.28", "cp0.29", "cp0.30", "cp0.31"};
-    return names[number];
-}
-
-HazardFact cp0_fact(unsigned number, unsigned stage) {
-    return {cp0_resource(number), stage};
-}
-
-// Pipeline stages follow the R4000 coprocessor 0 hazard table, which the
-// VR4300 keeps; the instruction table states those of the coprocessor 0
-// instructions.
+// Class events share the instruction forms' named CPU stages. The
+// fallback numbers describe the R4000.
 std::vector<HazardEventEntry> target_hazard_events() {
     std::vector<HazardEventEntry> result;
-    // Loads and stores translate through the TLB with the current ASID,
-    // mode, and kseg0 cacheability, and watch for WatchLo/WatchHi.
     for (const auto event : {HazardEvent::Load, HazardEvent::Store}) {
-        result.push_back({event, {"tlb", 4}});
-        for (const auto number : {cp0_entry_hi, cp0_status, cp0_config,
-                                  cp0_watch_lo, cp0_watch_hi}) {
-            result.push_back({event, cp0_fact(number, 4)});
-        }
+        for (const auto name : {"tlb", "cp0.10", "cp0.12", "cp0.16"})
+            result.push_back({event, {name, 4, {}, {}, {}, "translate"}});
+        for (const auto name : {"cp0.18", "cp0.19"})
+            result.push_back({event, {name, 4, {}, {}, {}, "watch"}});
     }
-    // Interrupts are sampled against Status and Cause for every
-    // instruction, and coprocessor usability is tested at stage 2.
-    result.push_back({HazardEvent::Instruction, cp0_fact(cp0_status, 3)});
-    result.push_back({HazardEvent::Instruction, cp0_fact(cp0_cause, 3)});
-    result.push_back({HazardEvent::Coprocessor, cp0_fact(cp0_status, 2)});
-    result.push_back({HazardEvent::Store, {"dcache.line", 6}, true,
+    for (const auto name : {"cp0.12", "cp0.13"})
+        result.push_back({HazardEvent::Instruction, {name, 3, {}, {}, {}, "interrupt"}});
+    result.push_back({HazardEvent::Coprocessor, {"cp0.12", 2, {}, {}, {}, "usable"}});
+    result.push_back({HazardEvent::Store, {"dcache.line", 6, {}, {}, {}, "store-line"}, true,
                       {HazardEvent::Load, HazardEvent::Cache}});
     return result;
 }

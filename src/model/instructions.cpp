@@ -1069,7 +1069,7 @@ public:
     bool hazard_facts() {
         // Resource names first, so that the facts can refer to them.
         std::vector<std::tuple<std::string, unsigned, std::optional<unsigned>,
-                               std::optional<unsigned>, std::vector<std::uint64_t>, bool>>
+                               std::optional<unsigned>, std::vector<std::uint64_t>, bool, std::string>>
             parsed;
         for (const bool writes : {false, true}) {
             const auto property = writes ? InstructionProperty("hazard_writes")
@@ -1080,9 +1080,14 @@ public:
                 const std::string_view main(item.data(),
                                             condition == std::string::npos ? item.size() : condition);
                 const auto at = main.rfind('@');
-                const auto stage = at == std::string_view::npos
-                                       ? std::nullopt
-                                       : integer_text(main.substr(at + 1));
+                auto timing = main.substr(at + 1);
+                std::string stage_name;
+                if (const auto colon = timing.find(':'); colon != timing.npos) {
+                    stage_name = timing.substr(0, colon);
+                    if (!resource_name(stage_name)) return fail(line, "invalid hazard stage name in '" + item + "'");
+                    timing.remove_prefix(colon + 1);
+                }
+                const auto stage = at == main.npos ? std::nullopt : integer_text(timing);
                 if (!stage || *stage < 0 || *stage > 255) {
                     return fail(line, "hazard fact '" + item +
                                           "' needs a stage, as in 'resource@4'");
@@ -1124,7 +1129,7 @@ public:
                     }
                 }
                 parsed.emplace_back(std::string(head), static_cast<unsigned>(*stage), operand, when,
-                                    std::move(values), writes);
+                                    std::move(values), writes, std::move(stage_name));
             }
         }
         for (const auto& item : parsed) {
@@ -1133,10 +1138,10 @@ public:
                 entry_.hazard_resources.push_back(std::get<0>(item));
             }
         }
-        for (auto& [resource, stage, operand, when, values, writes] : parsed) {
+        for (auto& [resource, stage, operand, when, values, writes, stage_name] : parsed) {
             const auto& stored = *std::find(entry_.hazard_resources.begin(),
                                             entry_.hazard_resources.end(), resource);
-            HazardFact fact{stored, stage, operand, when, std::move(values)};
+            HazardFact fact{stored, stage, operand, when, std::move(values), std::move(stage_name)};
             (writes ? entry_.hazard_writes : entry_.hazard_uses).push_back(std::move(fact));
         }
         return true;

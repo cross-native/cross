@@ -3824,7 +3824,7 @@ private:
         const std::vector<AbiNestedBlock>& blocks, unsigned line) {
         if (!known_properties(properties,
                               {"architecture", "inherits", "features",
-                               "issue_width", "function_alignment"})) {
+                               "issue_width", "function_alignment", "hazard_stages"})) {
             return std::nullopt;
         }
         CpuEntry result;
@@ -3846,6 +3846,25 @@ private:
                 return std::nullopt;
             }
             result.features = std::move(*features);
+        }
+        if (auto stages = list_property(properties, "hazard_stages")) {
+            for (const auto& text : *stages) {
+                const auto eq = text.find('=');
+                const auto key = text.substr(0, eq);
+                unsigned stage{};
+                const auto end = text.data() + text.size();
+                const auto [last, error] = std::from_chars(text.data() +
+                    (eq == text.npos ? text.size() : eq + 1), end, stage);
+                if (key.empty() || !std::isalpha(static_cast<unsigned char>(key.front())) ||
+                    !std::ranges::all_of(key, [](unsigned char c) {
+                        return std::isalnum(c) || c == '_' || c == '-' || c == '.';
+                    }) || error != std::errc{} || last != end || stage > 255 ||
+                    !result.hazard_stages.emplace(key, stage).second) {
+                    fail(properties.at("hazard_stages").line,
+                         "expected a distinct hazard stage 'NAME=0..255', got '" + text + "'");
+                    return std::nullopt;
+                }
+            }
         }
         result.issue_width = cost_property(properties, "issue_width", 1);
         result.function_alignment =
@@ -4771,6 +4790,7 @@ static ResolvedCpu resolve_cpu_properties(const ModelRegistry& registry, const C
     // rejected nearest entries that disagree, so deeper entries apply first.
     for (auto item = graph.rbegin(); item != graph.rend(); ++item) {
         const auto& cpu = *item->first;
+        for (const auto& [name, stage] : cpu.hazard_stages) result.hazard_stages[name] = stage;
         if (cpu.issue_width) result.issue_width = *cpu.issue_width;
         if (cpu.function_alignment) {
             result.function_alignment = cpu.function_alignment;
@@ -5166,6 +5186,8 @@ bool check_entries(const ModelRegistry& registry, Diagnostics& diagnostics,
         const auto graph = inheritance_graph(cpu, cpu_base);
         auto problem = inheritance_conflict(graph, [](const CpuEntry& entry) {
             std::map<std::string, unsigned> result;
+            for (const auto& [name, stage] : entry.hazard_stages)
+                result.emplace("hazard stage '" + name + "'", stage);
             if (entry.issue_width) result.emplace("'issue_width'", *entry.issue_width);
             if (entry.function_alignment) {
                 result.emplace("'function_alignment'", *entry.function_alignment);

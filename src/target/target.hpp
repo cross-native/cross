@@ -17,6 +17,7 @@
 #include <string>
 #include <string_view>
 #include <type_traits>
+#include <unordered_map>
 #include <utility>
 #include <vector>
 
@@ -424,7 +425,10 @@ struct HazardFact {
     // `when_operand` has one of `when_values`.
     std::optional<unsigned> when_operand{};
     std::vector<std::uint64_t> when_values{};
+    std::string stage_name{};
 };
+
+using HazardStages = std::unordered_map<std::string, unsigned>;
 
 // Classes of instructions that implicitly use or write hazard resources.
 enum class HazardEvent : std::uint8_t {

@@ -1772,6 +1772,16 @@ cpu "vr4181" {
 # through an interlock.
 cpu "vr4300" {
     architecture = "mips";
+    # NEC U10504EJ7V0UM00, tables 19-1 and 19-2. Use the earliest
+    # read in a range unless an explicit distance refines it. The
+    # one-word MFC0 gap for Index Load Tag is note beta on p. 622.
+    hazard_stages = [
+        "mtc0=7", "mfc0=4", "transfer=6", "eret=4", "eret-status=3",
+        "tlb-input=5", "tlb-output=8", "probe-mask=3", "probe-hi=5",
+        "probe-tlb=4", "probe-index=7", "translate=4", "watch=4",
+        "interrupt=3", "usable=2", "store-line=6", "cache-line=3",
+        "load-tag=6", "load-ecc=8", "store-tag=7", "hit=8"
+    ];
     # NEC VR4300 User's Manual, U10504EJ7V0UM00, 11.2.
     cache "l1i" { level = 1; kind = "instruction"; size = 16384; line = 32; ways = 1; }
     cache "l1d" { level = 1; kind = "data"; size = 8192; line = 16; ways = 1; }

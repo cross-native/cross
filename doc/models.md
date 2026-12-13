@@ -1658,6 +1658,13 @@ resource with an immediate operand's value: `cp0[rd]@7` names `cp0.12` for
 `rd` 12. A fact followed by ` if OPERAND=V|V...` applies only while the
 operand has one of those values.
 
+A stage can be a number from 0 to 255 or `NAME:DEFAULT`. In the second
+form, the architecture CPU's `hazard_stages` supplies the number for
+`NAME`, with `DEFAULT` as the fallback. For example, `cp0.10@probe-hi:3`
+reads EntryHi at stage 3 unless the CPU assigns another stage to
+`probe-hi`. A CPU inherits these settings by name and can replace them
+individually. Selecting another tuning CPU leaves them unchanged.
+
 ### Aliases and macros
 
 An entry with `alias` names an entry that is not an alias and takes only
@@ -2218,6 +2225,7 @@ cpu "vr4300" {
 | `architecture` | text | none | yes |
 | `inherits` | text or list | none | no |
 | `features` | list | `[]` | no |
+| `hazard_stages` | list of distinct `NAME=0..255` settings | `[]` | no |
 | `issue_width` | integer | `1` | no |
 | `function_alignment` | integer | the target's | no |
 

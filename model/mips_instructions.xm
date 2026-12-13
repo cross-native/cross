@@ -1979,7 +1979,7 @@ instruction "eret" {
     control = "exit";
     privileged = true;
     volatile = true;
-    hazard_uses = ["cp0.14@4", "cp0.30@4", "tlb@4", "cp0.12@3"];
+    hazard_uses = ["cp0.14@eret:4", "cp0.30@eret:4", "tlb@eret:4", "cp0.12@eret-status:3"];
     builtin = "eret";
 }
 
@@ -1993,8 +1993,11 @@ instruction "cache" {
     writes = ["memory", "cp0"];
     privileged = true;
     volatile = true;
-    hazard_uses = ["tlb@4", "dcache.line@3"];
-    hazard_writes = ["cp0.28@8 if op=4|5|6|7", "cp0.29@8 if op=4|5|6|7"];
+    hazard_uses = ["tlb@translate:4", "dcache.line@cache-line:3",
+                   "cp0.26@store-tag:255 if op=8|9", "cp0.28@store-tag:255 if op=8|9",
+                   "cp0.29@store-tag:255 if op=8|9"];
+    hazard_writes = ["cp0.28@load-tag:8 if op=4|5|6|7", "cp0.29@load-tag:8 if op=4|5|6|7",
+                     "cp0.26@load-ecc:0 if op=4|5", "cache-hit@hit:0 if op=16|17|20|21|25"];
     builtin = "cache";
 }
 
@@ -2277,7 +2280,7 @@ instruction "mfc0" {
     hazards = ["from-coprocessor", "coprocessor"];
     privileged = true;
     volatile = true;
-    hazard_uses = ["cp0[rd]@4"];
+    hazard_uses = ["cp0[rd]@mfc0:4", "cp-transfer@4", "cache-hit@4 if rd=12"];
     builtin = "mfc0";
 }
 
@@ -2292,7 +2295,7 @@ instruction "mfc0/select" {
     hazards = ["from-coprocessor", "coprocessor"];
     privileged = true;
     volatile = true;
-    hazard_uses = ["cp0[rd]@4"];
+    hazard_uses = ["cp0[rd]@mfc0:4", "cp-transfer@4", "cache-hit@4 if rd=12"];
     builtin = "mfc0";
 }
 
@@ -2305,7 +2308,7 @@ instruction "mtc0" {
     hazards = ["to-coprocessor", "coprocessor", "condition-write"];
     privileged = true;
     volatile = true;
-    hazard_writes = ["cp0[rd]@7"];
+    hazard_writes = ["cp0[rd]@mtc0:7", "cp-transfer@transfer:0"];
     builtin = "mtc0";
 }
 
@@ -2320,7 +2323,7 @@ instruction "mtc0/select" {
     hazards = ["to-coprocessor", "coprocessor", "condition-write"];
     privileged = true;
     volatile = true;
-    hazard_writes = ["cp0[rd]@7"];
+    hazard_writes = ["cp0[rd]@mtc0:7", "cp-transfer@transfer:0"];
     builtin = "mtc0";
 }
 
@@ -2334,7 +2337,7 @@ instruction "dmfc0" {
     hazards = ["from-coprocessor", "coprocessor"];
     privileged = true;
     volatile = true;
-    hazard_uses = ["cp0[rd]@4"];
+    hazard_uses = ["cp0[rd]@mfc0:4", "cp-transfer@4", "cache-hit@4 if rd=12"];
     builtin = "dmfc0";
 }
 
@@ -2349,7 +2352,7 @@ instruction "dmfc0/select" {
     hazards = ["from-coprocessor", "coprocessor"];
     privileged = true;
     volatile = true;
-    hazard_uses = ["cp0[rd]@4"];
+    hazard_uses = ["cp0[rd]@mfc0:4", "cp-transfer@4", "cache-hit@4 if rd=12"];
     builtin = "dmfc0";
 }
 
@@ -2363,7 +2366,7 @@ instruction "dmtc0" {
     hazards = ["to-coprocessor", "coprocessor", "condition-write"];
     privileged = true;
     volatile = true;
-    hazard_writes = ["cp0[rd]@7"];
+    hazard_writes = ["cp0[rd]@mtc0:7", "cp-transfer@transfer:0"];
     builtin = "dmtc0";
 }
 
@@ -2378,7 +2381,7 @@ instruction "dmtc0/select" {
     hazards = ["to-coprocessor", "coprocessor", "condition-write"];
     privileged = true;
     volatile = true;
-    hazard_writes = ["cp0[rd]@7"];
+    hazard_writes = ["cp0[rd]@mtc0:7", "cp-transfer@transfer:0"];
     builtin = "dmtc0";
 }
 
@@ -2389,8 +2392,8 @@ instruction "tlbp" {
     writes = ["cp0"];
     privileged = true;
     volatile = true;
-    hazard_uses = ["cp0.5@3", "cp0.10@3", "tlb@4"];
-    hazard_writes = ["cp0.0@7"];
+    hazard_uses = ["cp0.5@probe-mask:3", "cp0.10@probe-hi:3", "tlb@probe-tlb:4"];
+    hazard_writes = ["cp0.0@probe-index:7"];
     builtin = "tlbp";
 }
 
@@ -2401,8 +2404,8 @@ instruction "tlbr" {
     writes = ["cp0"];
     privileged = true;
     volatile = true;
-    hazard_uses = ["cp0.0@5", "tlb@5"];
-    hazard_writes = ["cp0.5@8", "cp0.10@8", "cp0.2@8", "cp0.3@8"];
+    hazard_uses = ["cp0.0@tlb-input:5", "tlb@tlb-input:5"];
+    hazard_writes = ["cp0.5@tlb-output:8", "cp0.10@tlb-output:8", "cp0.2@tlb-output:8", "cp0.3@tlb-output:8"];
     builtin = "tlbr";
 }
 
@@ -2413,8 +2416,8 @@ instruction "tlbwi" {
     writes = ["tlb"];
     privileged = true;
     volatile = true;
-    hazard_uses = ["cp0.0@5", "cp0.5@5", "cp0.10@5", "cp0.2@5", "cp0.3@5"];
-    hazard_writes = ["tlb@8"];
+    hazard_uses = ["cp0.0@tlb-input:5", "cp0.5@tlb-input:5", "cp0.10@tlb-input:5", "cp0.2@tlb-input:5", "cp0.3@tlb-input:5"];
+    hazard_writes = ["tlb@tlb-output:8"];
     builtin = "tlbwi";
 }
 
@@ -2425,8 +2428,8 @@ instruction "tlbwr" {
     writes = ["tlb"];
     privileged = true;
     volatile = true;
-    hazard_uses = ["cp0.1@5", "cp0.5@5", "cp0.10@5", "cp0.2@5", "cp0.3@5"];
-    hazard_writes = ["tlb@8"];
+    hazard_uses = ["cp0.1@tlb-input:5", "cp0.5@tlb-input:5", "cp0.10@tlb-input:5", "cp0.2@tlb-input:5", "cp0.3@tlb-input:5"];
+    hazard_writes = ["tlb@tlb-output:8"];
     builtin = "tlbwr";
 }
 
@@ -5320,8 +5323,11 @@ instruction "cache/r6" {
     writes = ["memory", "cp0"];
     privileged = true;
     volatile = true;
-    hazard_uses = ["tlb@4", "dcache.line@3"];
-    hazard_writes = ["cp0.28@8 if op=4|5|6|7", "cp0.29@8 if op=4|5|6|7"];
+    hazard_uses = ["tlb@translate:4", "dcache.line@cache-line:3",
+                   "cp0.26@store-tag:255 if op=8|9", "cp0.28@store-tag:255 if op=8|9",
+                   "cp0.29@store-tag:255 if op=8|9"];
+    hazard_writes = ["cp0.28@load-tag:8 if op=4|5|6|7", "cp0.29@load-tag:8 if op=4|5|6|7",
+                     "cp0.26@load-ecc:0 if op=4|5", "cache-hit@hit:0 if op=16|17|20|21|25"];
     builtin = "cache";
 }
 

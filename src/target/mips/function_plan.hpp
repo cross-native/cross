@@ -27,6 +27,9 @@ namespace cross::mips::detail {
 
 bool occupies_fpr_pair(const Subtarget&, unsigned);
 
+// Functions that must be emitted together for class hazard analysis.
+std::unordered_set<std::uint32_t> hazard_group(const mir::ManagedModule&, const Subtarget&);
+
 constexpr std::uint32_t fpr_physical_base = 32;
 
 inline machine::PhysicalRegisterId staging_gpr(const machine::Function& function,
@@ -731,7 +734,7 @@ struct DeferredLocations {
 // Working state for one function or one measurement of that function.
 struct FunctionPlan {
     explicit FunctionPlan(const Subtarget& subtarget)
-        : hazards(subtarget.target(), release2(subtarget)) {}
+        : hazards(subtarget.target(), release2(subtarget), &subtarget.hazard_stages()) {}
 
     DataPrograms data;
     // The source position of the instructions being printed, and the
@@ -1115,7 +1118,7 @@ private:
     void code_label(std::string_view name, bool external_entry = false);
     static bool issued_field_boundaries(IssuedInstruction& word);
     static bool issued_fields_match(const IssuedInstruction& word, const ModelInstruction& form);
-    static void resolve_form_accesses(WordEffects& effects, const InstructionEntry& form,
+    void resolve_form_accesses(WordEffects& effects, const InstructionEntry& form,
                                       std::span<const std::uint64_t> immediates);
     void mark_delayed_result(std::string_view name);
     WordEffects word_effects(const machine::Instruction& selected, std::string_view opcode,

@@ -2971,6 +2971,7 @@ struct CachedJobs {
     // Allocated functions that drew on their unit's literal pool, emitted
     // again together once every job has finished.
     std::vector<std::optional<machine::Function>> pooled;
+    std::unordered_set<std::uint32_t> hazard_members;
 };
 
 struct LoweringGroup {
@@ -3151,8 +3152,8 @@ private:
             key.labels.merge(trial_key.labels);
             key.signatures.merge(trial_key.signatures);
         }
-        auto result = jobs.cache.evaluate(key, hir_.function(body.source), local, jobs.hits[index],
-            [&](Diagnostics& fresh) -> std::optional<FunctionResult> {
+        const bool together = jobs.hazard_members.contains(id);
+        const auto lower = [&](Diagnostics& fresh) -> std::optional<FunctionResult> {
                 // Only this body is visible to frame planning and bound scheduling.
                 mir::ManagedModule single;
                 single.functions.push_back(body);
@@ -3181,6 +3182,12 @@ private:
                     }
                     if (fresh.errors()) return {};
                 }
+                // Class hazard summaries need the actual incoming and
+                // outgoing slots, which an isolated cache key cannot see.
+                if (together) {
+                    jobs.pooled[index] = std::move(function);
+                    return FunctionResult{{}, std::move(worker.summary_), std::move(worker.allocated_interface_)};
+                }
                 std::optional<machine::Function> pooled;
                 if (final_frames.shares_unit_literals(hir_.function(body.source))) pooled = function;
                 machine::Module module;
@@ -3192,7 +3199,9 @@ private:
                 if (assembly.functions.front().unit_literals) jobs.pooled[index] = std::move(pooled);
                 return FunctionResult{std::move(assembly.functions.front()), std::move(worker.summary_),
                                       std::move(worker.allocated_interface_)};
-            });
+            };
+        auto result = together ? lower(local)
+            : jobs.cache.evaluate(key, hir_.function(body.source), local, jobs.hits[index], lower);
         if (result) {
             group.summaries[id] = result->summary;
             jobs.functions[index] = std::move(*result);
@@ -29511,7 +29520,8 @@ std::optional<mir::ManagedAssembly> incremental_managed_assembly(
     if (!cache.active()) return {};
     const auto count = managed.functions.size();
     CachedJobs jobs{backend, cache, debug, std::vector<FunctionResult>(count),
-                    std::vector<unsigned char>(count), std::vector<std::optional<machine::Function>>(count)};
+                    std::vector<unsigned char>(count), std::vector<std::optional<machine::Function>>(count),
+                    hazard_group(managed, subtarget)};
     DiagnosticBuffer buffer;
     Diagnostics local(diagnostics, buffer);
     try {

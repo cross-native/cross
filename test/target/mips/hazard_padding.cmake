@@ -90,8 +90,13 @@ function(paths cpu target option)
         expect(${name} "\tmtc0\t[^\n]*,[$]12\n\tnop\n\tnop\n\tjr\t[$]ra\n\tnop\n")
     endforeach()
     # TLBP can be the first instruction in the caller.
-    expect(select_space "\tmtc0\t[^\n]*,[$]10\n\tnop\n\tjr\t[$]ra\n\tnop\n")
-    expect(probe_space "\tmtc0\t[^\n]*,[$]10\n\tnop\n\tnop\n\tnop\n\ttlbp\n")
+    if(cpu STREQUAL "vr4300")
+        expect(select_space "\tmtc0\t[^\n]*,[$]10\n\tjr\t[$]ra\n\tnop\n")
+        expect(probe_space "\tmtc0\t[^\n]*,[$]10\n\tnop\n\ttlbp\n")
+    else()
+        expect(select_space "\tmtc0\t[^\n]*,[$]10\n\tnop\n\tjr\t[$]ra\n\tnop\n")
+        expect(probe_space "\tmtc0\t[^\n]*,[$]10\n\tnop\n\tnop\n\tnop\n\ttlbp\n")
+    endif()
     set(calls publish install_watch)
     if(cpu STREQUAL "r3000")
         expect(enable_bits "\tmfc0\t[^\n]+\n\tnop\n\tor\t")
@@ -127,3 +132,52 @@ foreach(cpu r3000 r4000 vr4300)
         paths("${cpu}" "${target}" -fno-delayed-branch)
     endforeach()
 endforeach()
+
+# Only the architecture CPU selects the hazard table. A single store
+# in a caller's or a callee's slot cancels the corresponding credit.
+file(WRITE "${OUTPUT}/calls.exports"
+    "clean_edge\nclean_again\ndirty_edge\nafter_fence\nafter_save\npublic_line\nread_count\nrecord_stack\nrecord_frame\n")
+foreach(cpu vr4300 r4000)
+    if(cpu STREQUAL vr4300)
+        set(other r4000)
+    else()
+        set(other vr4300)
+    endif()
+    set(id "${cpu}-calls")
+    execute_process(COMMAND "${CC}" -S -target mips-unknown-elf -mabi=o32 -march=${cpu} -mtune=${other}
+                    -O2 -fwhole-program "-fwhole-program-exports=${OUTPUT}/calls.exports"
+                    "${CMAKE_CURRENT_LIST_DIR}/hazard_calls.x" -o "${OUTPUT}/${id}.s"
+                    COMMAND_ERROR_IS_FATAL ANY)
+    file(READ "${OUTPUT}/${id}.s" text)
+    expect(private_line "[.]bb[.]0:\n\tcache\t17,")
+    expect(dirty_edge "\tjal\tshared_line\n\tsw\t")
+    foreach(line shared_line public_line)
+        expect(${line} "[.]bb[.]0:\n\tnop\n\tnop\n\tcache\t17,")
+    endforeach()
+    expect(after_fence "\tjal\tfence\n\t[^\n]*\n\tcache\t")
+    expect(save_word "\tjr\t[$]ra\n\tsw\t")
+    expect(after_save "\tjal\tsave_word\n\t[^\n]*\n\tnop\n\tnop\n\tcache\t")
+    if(cpu STREQUAL vr4300)
+        expect(read_count "\tmtc0\t[^\n]*\n\tnop\n\tmfc0\t")
+    else()
+        expect(read_count "\tmtc0\t[^\n]*\n\tmfc0\t")
+    endif()
+    expect(record_stack "\tsw\t[$]sp,0[(][$]a0[)]")
+    expect(record_frame "\tsw\t[$]fp,0[(][$]a0[)]")
+endforeach()
+
+# Override just one inherited stage. The other VR4300 rules still apply.
+set(id probe-stage)
+file(WRITE "${OUTPUT}/probe.xm" [=[
+cpu "probe-test" {
+    architecture = "mips";
+    inherits = "vr4300";
+    hazard_stages = ["probe-hi=4"];
+}
+]=])
+execute_process(COMMAND "${CC}" -S -target mips-unknown-elf -mabi=o32 -march=probe-test
+                "--model=${OUTPUT}/probe.xm" -O2 "${CMAKE_CURRENT_LIST_DIR}/hazard_paths.x"
+                -o "${OUTPUT}/probe.s" COMMAND_ERROR_IS_FATAL ANY)
+file(READ "${OUTPUT}/probe.s" text)
+expect(probe_space "\tmtc0\t[^\n]*,[$]10\n\tnop\n\tnop\n\ttlbp\n")
+expect(select_space "\tmtc0\t[^\n]*,[$]10\n\tjr\t[$]ra\n")
