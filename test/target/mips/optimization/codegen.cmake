@@ -1532,8 +1532,9 @@ string(FIND "${range_loop_inside}" "%lo(mips_range_px)" range_access_inside)
 if(range_constant EQUAL -1 OR NOT range_constant LESS range_access OR
    range_constant_inside LESS range_access_inside OR
    range_save_count GREATER 1 OR
-   call_constants MATCHES "[\t ]li[\t ][^\n]*,24\n[\t ]+beql" OR
-   NOT call_constants_inside MATCHES "[\t ]li[\t ][^\n]*,24\n[\t ]+beql" OR
+   NOT call_constants MATCHES "[\t ]li[\t ][^\n]*,24\n" OR
+   call_constants MATCHES "[\t ]li[\t ][^\n]*,24\n[\t ]+beql?[\t ]" OR
+   NOT call_constants_inside MATCHES "[\t ]li[\t ][^\n]*,24\n[\t ]+beql?[\t ]" OR
    NOT call_save_count EQUAL call_save_count_inside)
     message(FATAL_ERROR
         "MIPS loop constants at a pressure peak or in a loop with calls "
