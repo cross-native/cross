@@ -1,6 +1,7 @@
 // Copyright (C) 2026 Cross contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "backend/native/register_allocation.hpp"
+#include "backend/native/jump_tables.hpp"
 #include "backend/native/machine_transform.hpp"
 #include "backend/native/register_verifier.hpp"
 #include "common/control_flow.hpp"
@@ -1412,6 +1413,27 @@ std::size_t color_registers(machine::Function& function, const RegisterFile& fil
             traffic.reserve(problem.values.size());
             for (const auto& value : problem.values) traffic.push_back(value.spill_cost);
             const auto loop = loops(function, problem.live);
+            LiveSet dispatch;
+            for (std::size_t b = 0; b < function.blocks.size(); ++b) {
+                const auto& block = function.blocks[b];
+                if (block.successors.size() < 2 || block.instructions.empty() ||
+                    block.instructions.back().kind != InstructionKind::IndirectBranch ||
+                    jump_table_index(block.instructions.back())) continue;
+                dispatch.unite(problem.live.blocks[b].out);
+                // A spilled dispatch phi needs a store on each incoming
+                // edge that changes it. The ordinary spill price counts
+                // just one definition at the join.
+                for (const auto& phi : block.instructions) {
+                    if (!policy.is_phi(phi) || phi.defs.size() != 1 || !virtual_reg(phi.defs[0])) continue;
+                    const auto dest = phi.defs[0];
+                    bool first = true;
+                    for (const auto source : phi.uses) {
+                        if (source == dest) continue;
+                        if (!first) traffic[dest.id] += loop.weights[b];
+                        first = false;
+                    }
+                }
+            }
             for (std::size_t b = 0; b < function.blocks.size(); ++b) {
                 for (const auto& instruction : function.blocks[b].instructions) {
                     if (!instruction.may_load && instruction.kind != InstructionKind::ConditionalBranch) continue;
@@ -1420,6 +1442,11 @@ std::size_t color_registers(machine::Function& function, const RegisterFile& fil
                             machine::VirtualRegisterClass::Integer) continue;
                         // A reload here also delays resolving an address or branch.
                         traffic[reg.id] += loop.weights[b];
+                        // A spilled address carried through an indirect
+                        // dispatch also serializes the handler's load.
+                        // Charge that dependency in the traffic trial.
+                        if (instruction.may_load && dispatch.contains(reg.id))
+                            traffic[reg.id] += loop.weights[b];
                         if (instruction.may_load && loop.weights[b] > 1) memory_bank[banks[reg.id]] = true;
                     }
                 }

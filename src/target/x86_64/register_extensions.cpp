@@ -133,7 +133,11 @@ void transfer(const machine::Function& fn, machine::Instruction& inst, Facts& fa
     if (op == Opcode::IntrinsicNoop || op == Opcode::Phi || op == Opcode::Fphi ||
         op == Opcode::Vphi || op == Opcode::LayoutStub || op == Opcode::LayoutAlign ||
         op == Opcode::LayoutVexEncoding) return;
-    if (inst.patch || inst.frame_effect || (!explicit_simd_form(inst.opcode) &&
+    // A symbol LEA between a masked index and its address calculation
+    // writes only its named destination. Other dword writes still extend.
+    const bool address = op == Opcode::RelocLeaq && !inst.defs.empty() &&
+                         inst.defs.front().kind == machine::RegisterKind::Physical;
+    if (inst.patch || inst.frame_effect || (!address && !explicit_simd_form(inst.opcode) &&
         op != Opcode::ScalarPointerLoad && op != Opcode::ScalarIndexedLoad &&
         op != Opcode::ScalarPointerStore && op != Opcode::ScalarIndexedStore && op != Opcode::PhiMove)) {
         facts = {};

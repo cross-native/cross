@@ -64,3 +64,23 @@ foreach(config
         endif()
     endforeach()
 endforeach()
+
+# The cheap backedges get separate prediction sites only at speed.
+foreach(policy speed size limited)
+    set(flags -O2)
+    set(expected 1)
+    if(policy STREQUAL speed)
+        set(expected 4)
+    elseif(policy STREQUAL size)
+        set(flags -Os)
+    else()
+        list(APPEND flags -fthread-jumps-limit=0)
+    endif()
+    function_body(${policy} process body ${flags} -target x86_64-unknown-linux-gnu
+                  -fcheck-machine-writes -fno-eval-calls)
+    string(REGEX MATCHALL "jmp[ \t]+[*]" jumps "${body}")
+    list(LENGTH jumps count)
+    if(NOT count EQUAL expected)
+        message(FATAL_ERROR "${policy} expected ${expected} indirect jumps\n${body}")
+    endif()
+endforeach()

@@ -300,6 +300,14 @@ build can reuse a 32- or 64-bit
 spill reload across operations that preserve its register and private
 stack slot, including stores through program pointers.
 
+With `-fthread-jumps` at speed, a hot loop edge can end in a copy of a
+shared computed goto. Each copy gives the indirect branch predictor a
+distinct jump site. The move and address operations leading to the jump
+must fit `-fthread-jumps-limit`, counting a register move as half an
+operation. Calls and stores stay shared. A computed goto can jump through
+its allocated register directly. When the allocator compares spill costs,
+it gives extra weight to addresses that feed loads across a dispatch.
+
 | Triple | Format | Default ABI |
 | --- | --- | --- |
 | `x86_64-w64-windows-gnu` | COFF | `x` |

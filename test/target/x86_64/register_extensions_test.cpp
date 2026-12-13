@@ -76,6 +76,10 @@ int main() {
              check("byte to another register", byte, byte, byte_again, O::SimdMovl) &&
              check("word on both arms", byte, word, word_again, O::SimdMovl) &&
              check("dword writes", signed_byte, dword, dword_self, O::IntrinsicNoop) &&
+             check("other address", dword, dword, dword_self, O::IntrinsicNoop,
+                   {move(O::RelocLeaq, 1, 64, 2, 64)}) &&
+             check("replaced by address", dword, dword, dword_self, O::SimdMovl,
+                   {move(O::RelocLeaq, 1, 64, 0, 64)}) &&
              check("unknown upper byte on one arm", byte, dword, byte_again, O::FrameMovzbl) &&
              check("partial word on backedge", byte, byte, byte_again, O::FrameMovzbl, {partial}) &&
              check("high byte on backedge", byte, byte, byte_again, O::FrameMovzbl, {high}) &&

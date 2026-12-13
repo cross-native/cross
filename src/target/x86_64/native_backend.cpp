@@ -22499,11 +22499,15 @@ private:
                 if (operation.kind == machine::InstructionKind::IndirectBranch &&
                     !native::jump_table_index(operation)) {
                     const auto target = operation.uses.front();
-                    const auto rax = fixed_gpr("rax", target.mode);
-                    if (assigned(target) != rax) {
-                        const auto* view = canonical_storage_view({rax.id});
-                        if (!current_function_may_clobber(*view)) add_preserved_storage(rax.id);
+                    if (const auto address = assigned(target)) {
+                        operation.uses.front() = *address;
+                        operation.operands.front() = register_operand(*address);
+                        code.push_back(std::move(operation));
+                        continue;
                     }
+                    const auto rax = fixed_gpr("rax", target.mode);
+                    const auto* view = canonical_storage_view({rax.id});
+                    if (!current_function_may_clobber(*view)) add_preserved_storage(rax.id);
                     operation.uses.front() = load_into(target, rax);
                     operation.operands.front() = register_operand(rax);
                     code.push_back(std::move(operation));
@@ -25054,6 +25058,60 @@ public:
         return homes;
     }
 
+    // Keep the common target during allocation. Once the incoming copies
+    // have fixed locations a hot backedge can fall through to a private
+    // indirect branch, giving the predictor a distinct site for that path.
+    void duplicate_dispatch(machine::Function& function) const {
+        using Kind = machine::InstructionKind;
+        if (!options_.thread_jumps || !options_.thread_jumps_limit ||
+            options_.optimize_for != OptimizationGoal::Speed || function.labels.empty()) return;
+        const auto candidate = [&](const machine::Block& tail) {
+            if (tail.cold || tail.id == function.entry || function.frame.prologue_block == tail.id ||
+                !tail.probes.empty() || !tail.edge_programs.empty() || tail.instructions.empty() ||
+                tail.instructions.back().kind != Kind::IndirectBranch ||
+                native::jump_table_index(tail.instructions.back()) ||
+                tail.predecessors.size() < 2 || tail.successors.size() < 2) return false;
+            // Charge register moves half an operation. Keep calls, stores,
+            // relocations with paired uses and frame operations shared.
+            std::uint64_t cost = 0;
+            for (const auto& op : tail.instructions) {
+                if (phi_instruction(op) || op.kind == Kind::IndirectBranch ||
+                    op.opcode == Opcode::LayoutAlign || op.opcode == Opcode::LayoutJumpIndirect) continue;
+                if (op.kind != Kind::Target || op.patch || op.has_side_effects || op.may_store ||
+                    op.frame_effect || !op.frame_unwind.empty()) return false;
+                if (op.opcode == Opcode::IntrinsicNoop) continue;
+                if (integer_move_form(op.opcode)) ++cost;
+                else if (lea_form(op.opcode) || op.opcode == Opcode::RelocLeaq ||
+                         op.opcode == Opcode::ScalarPointerLoad || op.opcode == Opcode::ScalarIndexedLoad ||
+                         op.opcode == Opcode::SimdAndl || op.opcode == Opcode::SimdAndq ||
+                         op.opcode == Opcode::SimdAddq) cost += 2;
+                else return false;
+            }
+            return cost <= 2ULL * options_.thread_jumps_limit;
+        };
+        std::optional<EdgeCounts> odds;
+        std::vector<unsigned> depth;
+        for (const auto& tail : function.blocks) {
+            if (!candidate(tail)) continue;
+            if (!odds) {
+                odds = native::estimated_edge_probabilities(function);
+                depth = native::loop_depths(function);
+            }
+            for (const auto pred : tail.predecessors) {
+                auto& from = function.blocks[pred.value];
+                if (from.cold || !depth[pred.value] || from.instructions.size() < 2 ||
+                    native::edge_probability(*odds, pred.value, tail.id.value) < branch_certain / 2)
+                    continue;
+                // Only replace the last direct jump. Its edge copies have
+                // already run, and no instruction follows on this path.
+                auto& jump = from.instructions[from.instructions.size() - 2];
+                if (jump.opcode != Opcode::LayoutJump) continue;
+                const auto* id = std::get_if<machine::BlockOperand>(&jump.operands.front());
+                if (id && id->target == tail.id) jump.opcode = Opcode::LayoutDispatch;
+            }
+        }
+    }
+
     void prepare_control() {
         for (auto& function : module_.functions) {
             index_storage(function);
@@ -25103,6 +25161,7 @@ public:
             place_edge_stubs(function, stubs);
             select_empty_body_trap(function);
             if (options_.peephole2) reuse_register_extensions(function);
+            duplicate_dispatch(function);
         }
     }
 
@@ -29208,6 +29267,17 @@ private:
             if (value.opcode == Opcode::LayoutLabel) output_ << label << ":\n";
             else instruction(value.opcode == Opcode::LayoutJump ? "jmp" :
                 "j" + std::string(flags_condition(value.condition_predicate)), label);
+            break;
+        }
+        case Opcode::LayoutDispatch: {
+            const auto target = std::get<machine::BlockOperand>(value.operands.front()).target;
+            for (const auto& op : block(function, target).instructions) {
+                if (op.kind != machine::InstructionKind::Target || phi_instruction(op) ||
+                    op.opcode == Opcode::LayoutAlign) continue;
+                pending_location_ = op.location;
+                pending_site_ = op.inline_site;
+                emit_target(function, op);
+            }
             break;
         }
         case Opcode::LayoutJumpIndirect:
