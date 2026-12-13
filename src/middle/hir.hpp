@@ -264,7 +264,13 @@ enum class AbiContract { Dynamic, Registered };
 enum class FunctionTemperature { Normal, Hot, Cold };
 enum class SymbolVisibility { Default, Hidden, Protected, Internal };
 
+enum class MemoryEffects { Unknown, None, Reads, ReadsArguments, ModifiesArguments };
+
 struct Function {
+    MemoryEffects effects{MemoryEffects::Unknown};
+    [[nodiscard]] bool read_only() const {
+        return effects != MemoryEffects::Unknown && effects != MemoryEffects::ModifiesArguments;
+    }
     FunctionId id;
     SourceLocation location;
     std::string source_name;

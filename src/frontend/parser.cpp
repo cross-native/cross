@@ -2491,7 +2491,8 @@ EvaluationTask<std::vector<Attribute>> Parser::parse_attributes_impl_async(bool 
                         if ((co_await current_async()).is(")")) {
                             --depth;
                             if (depth == 0) {
-                                if (!argument.empty()) attribute.arguments.push_back(argument);
+                                if (!argument.empty() || attribute.name == "effects" || attribute.name == "expand")
+                                    attribute.arguments.push_back(argument);
                                 ++index_;
                                 break;
                             }
@@ -2503,7 +2504,12 @@ EvaluationTask<std::vector<Attribute>> Parser::parse_attributes_impl_async(bool 
                             ++index_;
                             continue;
                         }
-                        argument += (co_await current_async()).text;
+                        const auto& token = co_await current_async();
+                        if ((attribute.name == "effects" || attribute.name == "expand") &&
+                            !argument.empty() && token.kind == TokenKind::Identifier &&
+                            tokens_[index_ - 1].kind == TokenKind::Identifier)
+                            argument += ' ';
+                        argument += token.text;
                         ++index_;
                     }
                 }
@@ -5739,7 +5745,7 @@ void Parser::apply_region_attributes(std::vector<Attribute>& attributes, const R
             if (among({"abi", "clobber", "stack_cleanup", "always_inline", "noinline", "hot",
                        "cold", "noreturn", "returns_twice", "interrupt", "naked", "raw_inline",
                        "runtime_only", "no_stack_protector", "no_sanitize", "section",
-                       "link_name", "check", "maybe_unused"})) return true;
+                       "link_name", "check", "expand", "effects", "maybe_unused"})) return true;
             if (among({"aligned", "used", "retain", "constructor", "destructor",
                        "fp_exceptions"}))
                 return target.definition;
@@ -7099,7 +7105,8 @@ EvaluationTask<ParameterDecl> Parser::parse_parameter_async(unsigned ordinal) {
                 diagnostics_.error(attribute.location, "unknown attribute '" + attribute.name + "'");
             else if (attribute.name == "aligned" || attribute.name == "packed" || attribute.name == "underlying" ||
                      attribute.name == "fallthrough" || attribute.name == "check" ||
-                     attribute.name == "checker" || attribute.name == "storage")
+                     attribute.name == "checker" || attribute.name == "storage" ||
+                     attribute.name == "effects" || attribute.name == "expand")
                 diagnostics_.error(attribute.location,
                     "attribute '" + attribute.name + "' is not valid on a parameter");
             else if (attribute.name == "maybe_unused") {

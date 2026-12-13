@@ -4865,6 +4865,8 @@ The following function and statement attributes are normative:
 | `no_sanitize("name")` | Suppresses the named optional instrumentation for this function. |
 | `musttail` | On a `return` statement, requires a tail transfer or a diagnostic. |
 | `fallthrough` | On an empty statement, `[[fallthrough]];`: control continues into the next label on purpose; see [Statements and control flow](#statements-and-control-flow). |
+| `effects(...)` | Declares the memory accesses and return behavior of a call. See [Declared effects](#declared-effects). |
+| `expand(name)` | Runs a [call expander](#call-expanders) at each direct call. |
 | `check(name)` | Runs the call checker `name` at each direct call of the function; see [Call checkers](#call-checkers). |
 | `fp_exceptions(behavior)` | On a function definition: the floating exception behavior of its operations, `ignore`, `maytrap`, or `strict`; see [Types and object model](#types-and-object-model). |
 | `checker`, `checker("warning")` | Defines a call checker, controlled by the named warning when one is given; implies `eval_only`. |
@@ -4938,6 +4940,65 @@ Target descriptions may add qualified contextual attributes and must document
 their contracts. Cross does not recognize `__attribute__`, `__declspec`, or
 vendor-qualified compatibility aliases.
 
+### Declared effects
+
+A function declaration or definition may carry one `effects` attribute.
+All declarations of the same function must either omit it or specify the
+same form. The attribute applies to the function, including calls through a
+pointer. It is independent of the ABI and of the function's spelling.
+Without the attribute a declaration makes no such guarantees.
+
+| Form | Memory the function may read | Memory it may write |
+| --- | --- | --- |
+| `effects(none)` | None | None |
+| `effects(reads)` | Any | None |
+| `effects(reads(arguments))` | Argument storage | None |
+| `effects(reads(arguments), writes(arguments))` | Argument storage | Argument storage |
+
+Argument storage consists of the objects into which the call's pointer
+argument values point, including their subobjects. A pointer loaded from
+one of these objects does not by itself add its destination to the set.
+The limits include accesses by callees. They exclude the invocation's
+private automatic storage, parameter cells and result transport. Evaluation
+of arguments and copy-out to the caller follow the ordinary call rules.
+
+Every form promises that the call returns normally exactly once and
+performs no volatile access, atomic operation or I/O. It is incompatible
+with `noreturn` and `returns_twice`. For a form without writes the result
+depends only on argument values and the permitted reads. In particular
+`effects(none)` makes the result a function of the argument values alone.
+An unused such result may be discarded and equal calls may share a result
+while their inputs remain unchanged. Accesses may move across a call when
+the declared effects cannot interfere with them.
+
+A call that violates its declaration has undefined behavior. A provable
+contradiction in a visible definition is diagnosed.
+
+### Call expanders
+
+`[[expand(name)]]` names a translation-only function resolved at the
+declaration like a call checker. It must be a static, nongeneric,
+nonvariadic definition with one `in $::meta::call` parameter and result
+`$::meta::tokens`. A declaration can name one expander. Declarations that
+name one must agree on its name.
+
+At each direct call, after validation of the original source and any call
+checkers, before translation-time folding of the call or its arguments,
+the expander receives the call. An empty token sequence leaves the call
+unchanged. Otherwise the complete sequence must parse as one expression
+of the call's result type. Failure of expansion or invalid output is an
+error. The replacement is checked as source and can itself make direct
+calls. An expander is inactive within its own replacement, including nested
+expansions. Taking a function's address does not expand it.
+
+At execution of the replacement all arguments are evaluated exactly once
+in the original left-to-right order, with the original parameter conversions
+and cell semantics. The expression then executes with those bindings.
+`$::meta::argument(call, i)` returns tokens naming the private binding of
+argument `i`. Repetition, omission and conditional use of these tokens have
+no effect on argument evaluation. They cannot be captured by a source name.
+Other tokens retain their quotation and splice contexts.
+
 ### Call checkers
 
 `[[check(name)]]` on a function declaration names a *call checker*, a
@@ -4972,13 +5033,20 @@ call:
 | `$::meta::argument_type(call, i)` | The type of argument `i`'s value: unqualified, with an array or function converted to a pointer, before conversion to a parameter type or variadic promotion. |
 | `$::meta::argument_span(call, i)` | The span of argument `i`. |
 | `$::meta::argument_string(call, i)` | The bytes of argument `i`, including the terminating zero, when it is a string literal, possibly parenthesized or cast; otherwise empty bytes. |
+| `$::meta::argument_is_constant(call, i)` | `bool`, whether argument `i` has a source arithmetic constant value after parameter conversion. |
+| `$::meta::argument_integer(call, i)`, `$::meta::argument_float(call, i)` | That integer value converted to `u128`, or floating value converted to `f128`, respectively. An absent value or wrong kind is an error. |
+| `$::meta::argument(call, i)` | In a call expander, the argument binding as `$::meta::tokens`. |
 | `$::meta::parameter_count(call)`, `$::meta::parameter_type(call, i)` | The number of the callee's named parameters, as `uptr`, and the adjusted type of parameter `i`. |
 | `$::meta::is_variadic(call)` | `bool`: whether the callee takes unnamed arguments. |
 | `$::meta::call_span(call)` | The span of the call. |
 | `$::meta::abi_type(call, name)` | The scalar type that the callee's ABI model names `name` with a `type.name` property ([models.md](models.md#entry-properties)), or `void` when the model names none. |
 
-Indices follow the index rules of “Embedded assets and translation-time
-bytes”; an index out of range is an error.
+Source arithmetic constants include evaluable numeric and character
+literals, enumerators and constant layout queries, and their arithmetic,
+logical, conditional and cast expressions. A call, variable or object read
+does not qualify. A failed constant probe yields false. Indices follow
+the index rules of “Embedded assets and translation-time bytes”. An index
+out of range is an error.
 
 `$::format::printf` and `$::format::scanf` check a call's format string
 against its arguments as the C printf and scanf functions read them, with the

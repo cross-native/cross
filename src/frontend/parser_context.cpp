@@ -1660,6 +1660,53 @@ EvaluationTask<std::shared_ptr<const SyntaxNode>> Parser::parse_syntax_tokens_as
     co_return co_await parser.parse_syntax_tokens_async(category, std::move(input));
 }
 
+EvaluationTask<std::unique_ptr<Expr>> Parser::parse_call_expression_async(
+    const TokenSequence& input, const SyntaxContext& context, FunctionDecl& owner,
+    SourceManager& sources, Diagnostics& diagnostics) {
+    std::string text;
+    std::vector<SourceTokenOrigin> origins;
+    for (const auto& token : input) {
+        const auto begin = text.size();
+        text += token.text;
+        origins.push_back({begin, text.size(), token.origin, token.splice});
+        text += ' ';
+    }
+    const auto end = text.size();
+    const auto lines = static_cast<std::size_t>(std::count(text.begin(), text.end(), '\n')) + 1;
+    const auto* file = sources.add("<call expansion>", std::move(text),
+        {{0, end, owner.name, context.invocation, context.definition}}, std::move(origins),
+        {}, {{lines, owner.source_unit}});
+    auto tokens = Lexer(*file, diagnostics).lex();
+    if (tokens.size() != input.size() + 1) co_return nullptr;
+    for (std::size_t i = 0; i < input.size(); ++i) {
+        auto& token = tokens[i];
+        if (token.text != input[i].text || token.kind != input[i].kind) co_return nullptr;
+        token.split_source = input[i].split_source;
+        token.split_offset = input[i].split_offset;
+        if (input[i].origin.fresh) {
+            const auto name = identifier_binding_name(token);
+            for (auto& parameter : owner.parameters) {
+                if (parameter.name != name) continue;
+                parameter.location = token.location;
+                token.value_binding = name_key(parameter).binding;
+            }
+        }
+    }
+    const auto& environment = *context.parse_environment;
+    Parser parser(std::move(tokens), diagnostics, nullptr, environment.address_bits);
+    parser.restore_environment(environment, context);
+    // Only the lexical tables survive source parsing.
+    if (environment.execution.expired()) parser.syntax_.reset();
+    parser.active_function_ = &owner;
+    parser.local_scopes_.emplace_back();
+    for (const auto& parameter : owner.parameters)
+        parser.local_scopes_.back().emplace(NameKey(parameter.name, parameter.location),
+                                            name_key(parameter).binding);
+    auto expression = co_await parser.parse_expression_async();
+    if ((co_await parser.current_async()).kind != TokenKind::End) co_return nullptr;
+    co_return expression;
+}
+
 EvaluationTask<TypePtr> Parser::parse_type_tokens_async(std::vector<Token> input,
     std::shared_ptr<const SyntaxContext> context, Diagnostics& diagnostics) {
     if (!context || !context->parse_environment || input.size() < 2) co_return {};

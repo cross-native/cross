@@ -495,7 +495,7 @@ struct CallRegisterRoom {
 // write before any operation may read them.
 bool eliminate_overwritten_stores(ManagedFunction& function,
                                   const hir::Module& hir_module,
-                                  const TargetInfo& target);
+                                  const TargetInfo& target, const GroupEffects* effects);
 
 // Moves a non-volatile store to a slot or object at a constant offset out of
 // a natural loop when it runs before every exit and no other memory operation

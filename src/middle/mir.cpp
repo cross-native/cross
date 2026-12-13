@@ -904,6 +904,8 @@ bool eligible_function(const hir::Module& module, const hir::Function& function,
             attribute.name != "naked" &&
             attribute.name != "maybe_unused" &&
             attribute.name != "check" &&
+            attribute.name != "effects" &&
+            attribute.name != "expand" &&
             attribute.name != "fp_exceptions") {
             return false;
         }
@@ -911,6 +913,8 @@ bool eligible_function(const hir::Module& module, const hir::Function& function,
     return function.definition->body &&
            eligible_statement(*function.definition->body);
 }
+
+bool fold_constant_branches(ManagedFunction& function);
 
 class ManagedLowerer {
 public:
@@ -1513,12 +1517,70 @@ private:
             return std::nullopt;
         }
         prune_unreachable_blocks(current_);
+        if (function.effects != hir::MemoryEffects::Unknown) check_effects(function);
         for (const auto& sink : current_patch_sinks_) {
             patch_sinks_.insert(sink);
             result_.object_definitions.insert(sink.first);
         }
         current_patch_sinks_.clear();
         return std::move(current_);
+    }
+
+    void check_effects(const hir::Function& function) {
+        using E = hir::MemoryEffects;
+        const auto report = [&](SourceLocation at, std::string_view operation) {
+            diagnostics_.error(at, std::string(operation) + " contradicts declared effects of '" +
+                                   function.source_name + "'");
+        };
+        // Prove origins on a copy. A parameter can be reassigned and an
+        // unreachable operation cannot contradict a contract, even at -O0.
+        auto body = current_;
+        promote_scalar_slots(body, hir_);
+        fold_constants(body, hir_, options_.floating_environment, subtarget_.nan_encoding());
+        fold_constant_branches(body);
+        const AccessAnalysis analysis(body, hir_, target_);
+        const auto forbidden = [&](ValueId address, bool store) {
+            const auto base = analysis.decompose(address);
+            using B = MemoryAddress::Base;
+            if (base.base == B::Slot) return false;
+            const auto* root = base.base == B::Value ? &body.values[base.id] : nullptr;
+            const bool global = base.base == B::Object || (root && root->kind == ValueKind::GlobalAddress);
+            const bool argument = root && root->kind == ValueKind::Parameter && !root->parameter_memory;
+            if (!global && !argument) return false;
+            if (store) return global || function.read_only();
+            return function.effects == E::None || (global && function.effects != E::Reads);
+        };
+        if (std::ranges::none_of(body.blocks, [](const ManagedBlock& block) {
+                return block.terminator.kind == TerminatorKind::Return;
+            })) {
+            report(function.location, "no normal return");
+            return;
+        }
+        for (const auto& block : body.blocks) {
+            if (block.terminator.kind == TerminatorKind::Trap)
+                report(block.terminator.location, "trap");
+            for (const auto id : block.values) {
+                const auto& op = body.values[id.value];
+                if (op.is_volatile_access || op.kind == ValueKind::Atomic)
+                    report(op.location, "volatile or atomic access");
+                else if (op.kind == ValueKind::GlobalStore ||
+                         (op.kind == ValueKind::PointerStore && forbidden(op.operands.front(), true)))
+                    report(op.location, "memory write");
+                else if ((op.kind == ValueKind::GlobalLoad && function.effects != E::Reads) ||
+                         ((op.kind == ValueKind::PointerLoad || op.kind == ValueKind::IndexedLoad) &&
+                          forbidden(op.operands.front(), false)))
+                    report(op.location, "memory read");
+                else if (op.kind == ValueKind::Call && op.callee && hir_.function(*op.callee).noreturn())
+                    report(op.location, "nonreturning call");
+                else if (op.kind == ValueKind::Intrinsic &&
+                         (op.intrinsic == IntrinsicOperation::Memcpy ||
+                          op.intrinsic == IntrinsicOperation::Memmove ||
+                          op.intrinsic == IntrinsicOperation::Memset) &&
+                         (forbidden(op.operands.front(), true) ||
+                          (op.intrinsic != IntrinsicOperation::Memset && forbidden(op.operands[1], false))))
+                    report(op.location, "memory operation");
+            }
+        }
     }
 
     BlockId new_block(SourceLocation location, bool entry = false) {
@@ -14001,6 +14063,11 @@ std::unordered_set<std::uint32_t> infer_removable_functions(
         });
     }
     std::unordered_set<std::uint32_t> removable;
+    for (const auto& entity : hir_module.functions)
+        if (entity.read_only() && std::ranges::all_of(entity.parameters, [](const auto& parameter) {
+                return parameter.mode == ParameterMode::In;
+            }))
+            removable.insert(entity.id.value);
     bool changed = true;
     while (changed) {
         changed = false;
@@ -14027,6 +14094,56 @@ std::unordered_set<std::uint32_t> infer_removable_functions(
         }
     }
     return removable;
+}
+
+// Value number direct calls in effect order. A write invalidates a
+// memory-dependent result only if the call can read its destination.
+void share_read_only_calls(ManagedFunction& function, const hir::Module& module,
+                           const TargetInfo& target, const GroupEffects* effects) {
+    if (!std::ranges::any_of(function.values, [&](const ManagedValue& v) {
+            return v.kind == ValueKind::Call && v.callee && module.function(*v.callee).read_only();
+        })) return;
+    const AccessAnalysis analysis(function, module, target, effects);
+    ValueReplacements replacements;
+    std::unordered_set<std::uint32_t> removed;
+    for (const auto& block : function.blocks) {
+        std::vector<ValueId> available;
+        for (const auto id : block.values) {
+            auto& value = function.values[id.value];
+            if (!is_effectful_value(value)) continue;
+            const auto* callee = value.kind == ValueKind::Call && value.callee
+                ? &module.function(*value.callee) : nullptr;
+            if (callee && callee->read_only() && !value.slot &&
+                std::ranges::none_of(value.call_arguments, [](const auto& a) { return a.cell.has_value(); })) {
+                replacements.rewrite(value);
+                const auto hit = std::ranges::find_if(available, [&](ValueId previous) {
+                    const auto& other = function.values[previous.value];
+                    return value.callee == other.callee && value.type == other.type &&
+                           value.operands == other.operands;
+                });
+                if (hit != available.end()) {
+                    replacements.add(id, *hit);
+                    removed.insert(id.value);
+                } else {
+                    if (available.size() == 64) available.erase(available.begin());
+                    available.push_back(id);
+                }
+                continue;
+            }
+            if (available.empty() || (!value.is_volatile_access &&
+                (value.kind == ValueKind::Load || value.kind == ValueKind::PointerLoad ||
+                 value.kind == ValueKind::IndexedLoad || value.kind == ValueKind::GlobalLoad))) continue;
+            const auto write = analysis.access(value);
+            std::erase_if(available, [&](ValueId previous) {
+                const auto& call = function.values[previous.value];
+                if (module.function(*call.callee).effects == hir::MemoryEffects::None) return false;
+                return !write || analysis.call_may_read(call, *write);
+            });
+        }
+    }
+    if (removed.empty()) return;
+    replacements.apply(function);
+    remove_effectful_values(function, removed);
 }
 
 void eliminate_dead_removable_calls(
@@ -15684,6 +15801,52 @@ void simplify_integer_operations(ManagedFunction& function,
                 removed.insert(value.id.value);
             }
             continue;
+        }
+        // A test for zero does not distinguish the nonzero arms of
+        // a selection, including a second selection of either sign.
+        const ManagedValue* tested = nullptr;
+        bool unequal = false;
+        if (value.kind == ValueKind::Unary && value.unary == UnaryOperation::IsZero) {
+            tested = &function.values[value.operands[0].value];
+        } else if (value.kind == ValueKind::Binary &&
+                   (value.binary == BinaryOperation::Equal || value.binary == BinaryOperation::NotEqual)) {
+            const auto& a = function.values[value.operands[0].value];
+            const auto& b = function.values[value.operands[1].value];
+            unequal = value.binary == BinaryOperation::NotEqual;
+            if (constant_integer(b, {})) tested = &a;
+            else if (constant_integer(a, {})) tested = &b;
+        }
+        if (tested && tested->kind == ValueKind::Select && integer_type(hir_module, tested->type)) {
+            const auto nonzero = [&](ValueId id) {
+                const auto& v = function.values[id.value];
+                return v.kind == ValueKind::ConstantInteger && !constant_integer(v, {});
+            };
+            const auto known_nonzero = [&](ValueId id) {
+                const auto& v = function.values[id.value];
+                return nonzero(id) || (v.kind == ValueKind::Select &&
+                       nonzero(v.operands[1]) && nonzero(v.operands[2]));
+            };
+            const auto yes = tested->operands[1], no = tested->operands[2];
+            if (known_nonzero(yes) && known_nonzero(no)) {
+                make_integer_constant(value, UInt128{unequal ? 1U : 0U});
+                continue;
+            }
+            const bool yes_zero = constant_integer(function.values[yes.value], {});
+            if ((yes_zero && known_nonzero(no)) ||
+                (constant_integer(function.values[no.value], {}) && known_nonzero(yes))) {
+                const auto condition = tested->operands[0];
+                if (yes_zero == unequal) {
+                    value.kind = ValueKind::Unary;
+                    value.unary = UnaryOperation::IsZero;
+                    value.operands = {condition};
+                    continue;
+                }
+                if (const auto kept = of_type(condition, value.type)) {
+                    replacements.add(value.id, *kept);
+                    removed.insert(value.id.value);
+                    continue;
+                }
+            }
         }
         // The negation of a negated `bool` is the `bool`.
         if (value.kind == ValueKind::Unary && value.unary == UnaryOperation::IsZero &&
@@ -21720,8 +21883,8 @@ private:
 // may (AccessAnalysis::call_may_read), any other effect, a patch value, or a
 // floating operation that may raise a trap the environment enables; under
 // -ftree-dse, a store that no path reads goes. A store moves only past
-// operations that neither read its bytes nor may write them, and past no
-// call, so that its value lives across none, and only while that value fits
+// operations that neither read its bytes nor may write them, including
+// calls with a suitable contract, and only while its stored value fits
 // the target's registers where it now lives longer (StoreValueRoom). Back
 // edges, labeled blocks, and empty latches receive no stores; a function
 // with an irreducible cycle or a returns_twice call keeps its stores. First,
@@ -21908,7 +22071,10 @@ bool sink_partially_dead_stores(ManagedFunction& function, const hir::Module& hi
             const auto happens = event(value, at);
             const auto& access = accesses[value.id.value];
             if (happens == Event::End) return {Fate::Goes, std::nullopt};
-            if (happens == Event::Read || value.kind == ValueKind::Call ||
+            if (happens == Event::Read ||
+                (value.kind == ValueKind::Call &&
+                 (!value.callee || hir_module.function(*value.callee).effects == hir::MemoryEffects::Unknown ||
+                  !analysis.call_preserves(value, at))) ||
                 (store(value.kind) && (!access || analysis.may_alias(*access, at)))) {
                 return {Fate::Stays, std::nullopt};
             }
@@ -39598,7 +39764,7 @@ void optimize_after_inlining(ManagedModule& module, hir::Module& hir_context,
             PassId::DeadStoreElimination,
             [&](ManagedFunction& function, FunctionAnalysisManager&) {
                 eliminate_dead_stores(function);
-                (void)eliminate_overwritten_stores(function, hir_module, subtarget.target());
+                (void)eliminate_overwritten_stores(function, hir_module, subtarget.target(), group_effects);
                 return PassResult::changed_values();
             });
     }
@@ -39668,6 +39834,8 @@ void optimize_after_inlining(ManagedModule& module, hir::Module& hir_context,
                 eliminate_fully_redundant_expressions(
                     function, hir_module, subtarget,
                     options, byte_pointers);
+                if (options.ipa_pure_const)
+                    share_read_only_calls(function, hir_module, subtarget.target(), group_effects);
                 return PassResult::changed_values();
             });
         pipeline.add(
@@ -39830,7 +39998,7 @@ void optimize_after_inlining(ManagedModule& module, hir::Module& hir_context,
             PassId::DeadStoreElimination,
             [&](ManagedFunction& function, FunctionAnalysisManager&) {
                 eliminate_dead_stores(function);
-                (void)eliminate_overwritten_stores(function, hir_module, subtarget.target());
+                (void)eliminate_overwritten_stores(function, hir_module, subtarget.target(), group_effects);
                 return PassResult::changed_values();
             });
     }

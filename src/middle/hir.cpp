@@ -1805,6 +1805,12 @@ private:
         function.source_name = declaration.name;
         function.source_unit = declaration.source_unit;
         function.linkage = declaration.linkage;
+        if (const auto* effects = declaration.attribute("effects"); effects && !effects->arguments.empty()) {
+            const auto& args = effects->arguments;
+            function.effects = args.size() == 2 ? MemoryEffects::ModifiesArguments :
+                args.front() == "none" ? MemoryEffects::None :
+                args.front() == "reads" ? MemoryEffects::Reads : MemoryEffects::ReadsArguments;
+        }
         function.result_type = intern_type(declaration.return_type);
         if (validate_layout) validate_atomic_type(function.result_type, declaration.location);
         if (module_.type(function.result_type).is_atomic) {

@@ -3,8 +3,7 @@
 Cross code can run during compilation to generate code: procedural macros
 rewrite an explicit invocation, syntax extensions add new statement,
 expression, and item forms, and `$::embed` brings a file's bytes into the
-compilation. Call checkers inspect the calls of a function instead of
-generating code. All of them run ordinary Cross functions in a sandbox: they
+compilation. Call checkers inspect calls of a function. Call expanders can replace them. All of them run ordinary Cross functions in a sandbox: they
 see only their inputs, use the target's type sizes, and cannot touch the host
 except through `$::embed`. Generated output is ordinary Cross, checked like
 written code.
@@ -443,6 +442,9 @@ global u32 sword() { return lookup("sword"); }
 | --- | --- |
 | `argument_count(call)`, `argument_type(call, i)`, `argument_span(call, i)` | The arguments, the type of each value (before parameter conversion or variadic promotion), and their positions. |
 | `argument_string(call, i)` | A string-literal argument's bytes with its terminating zero; empty for any other argument. |
+| `argument_is_constant(call, i)` | Whether a numeric constant is available after parameter conversion, before folding calls. |
+| `argument_integer(call, i)`, `argument_float(call, i)` | The corresponding constant as `u128` or `f128`. An unavailable value or wrong kind is an error. |
+| `argument(call, i)` | Tokens for the private argument binding in a call expander. |
 | `parameter_count(call)`, `parameter_type(call, i)`, `is_variadic(call)` | The called function's named parameters, and whether it takes more. |
 | `call_span(call)` | The call's position. |
 | `abi_type(call, name)` | The type that the called function's ABI model names `name`, such as `long` in a C ABI, or `void`. |
@@ -451,6 +453,38 @@ The checkers `$::format::printf` and `$::format::scanf` are built into the
 compiler and written in Cross the same way; they check a call's format
 string against its arguments, as GCC's `-Wformat` does, using the C types of
 the called function's ABI ([language.md](language.md#abis-and-interoperability)).
+
+## Call expanders
+
+A declaration with `[[expand(name)]]` invokes a static, nongeneric
+translation-only function taking one `in $::meta::call` and returning
+`$::meta::tokens`. It runs at each direct call after source validation and
+checkers, before folding, independently of optimization. Return an empty
+quote to keep the call or one expression of the call's result type to
+replace it. The same expander is disabled inside the replacement, so the
+expression can call the original function.
+
+```x
+static $::meta::tokens specialize($::meta::call site) {
+    if (!$::meta::argument_is_constant(site, 1) ||
+        $::meta::argument_integer(site, 1) != 2) return $::quote {};
+    $::meta::tokens x = $::meta::argument(site, 0);
+    return $::quote { $::unquote(x) + $::unquote(x) };
+}
+
+[[expand(specialize)]]
+global u32 scale(u32 x, u32 factor) { return x * factor; }
+
+global u32 next_pair(u32 *p) { return scale((*p)++, 2); }
+```
+
+The call increments `*p` once. All arguments execute once, left to right,
+before the expression, even when the expression uses a binding several
+times or never. The binding holds the value after parameter conversion.
+Its name is private and quotation follows the ordinary hygiene rules.
+The numeric queries accept literals, enumerators, constant layout queries
+and constant expressions over them. They do not evaluate functions or
+read variables to discover a constant.
 
 ## Embedded files
 

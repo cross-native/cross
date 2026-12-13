@@ -544,6 +544,30 @@ GroupEffects infer_group_effects(const ManagedModule& module,
         effects.reads_through.assign(arity, false);
         effects.captures.assign(arity, false);
     }
+    // A declaration also binds an external or replaceable definition.
+    for (const auto& entity : hir_module.functions) {
+        const auto contract = entity.effects;
+        if (contract == hir::MemoryEffects::Unknown) continue;
+        auto& effects = group.functions[entity.id.value];
+        effects.known = true;
+        if (contract == hir::MemoryEffects::Reads) effects.read_objects.reset();
+        const bool writes = contract == hir::MemoryEffects::ModifiesArguments;
+        const auto count = entity.parameters.size();
+        effects.reads_through.resize(count);
+        effects.writes_through.resize(count);
+        effects.captures.resize(count);
+        for (std::size_t i = 0; i < count; ++i) {
+            const bool pointer = hir_module.type(entity.parameters[i].type).kind == hir::Type::Kind::Pointer;
+            effects.reads_through[i] = pointer && contract != hir::MemoryEffects::None;
+            effects.writes_through[i] = pointer && writes;
+            // A returned argument may outlive the call even without a write.
+            effects.captures[i] = pointer;
+        }
+    }
+    const auto infer = [&](hir::FunctionId id) {
+        return group.functions[id.value].known &&
+               hir_module.function(id).effects == hir::MemoryEffects::Unknown;
+    };
     // Pointer origins depend only on each body. Reuse them as the call
     // summaries grow.
     const auto count = module.functions.size();
@@ -551,7 +575,7 @@ GroupEffects infer_group_effects(const ManagedModule& module,
     std::vector<EffectOrigins> origins(count);
     run_jobs(count, jobs, [&](std::size_t index) {
         const auto& function = module.functions[index];
-        if (group.functions[function.source.value].known)
+        if (infer(function.source))
             origins[index] = effect_origins(function, hir_module);
     });
     if (worker_count(count, jobs) < 2) {
@@ -560,7 +584,7 @@ GroupEffects infer_group_effects(const ManagedModule& module,
             for (std::size_t index = 0; index < count; ++index) {
                 const auto& function = module.functions[index];
                 auto& effects = group.functions[function.source.value];
-                if (!effects.known) continue;
+                if (!infer(function.source)) continue;
                 auto next = effects;
                 summarize_body(function, hir_module, target, group, origins[index], next,
                     options.floating_environment,
@@ -583,7 +607,7 @@ GroupEffects infer_group_effects(const ManagedModule& module,
     std::vector<std::vector<std::size_t>> layers;
     for (std::size_t index = 0; index < count; ++index) {
         const auto& function = module.functions[index];
-        if (!group.functions[function.source.value].known) continue;
+        if (!infer(function.source)) continue;
         const auto depth = [&] {
             std::size_t result = 0;
             for (const auto& block : function.blocks)
@@ -995,21 +1019,24 @@ const FunctionEffects* AccessAnalysis::callee_effects(const ManagedValue& call) 
 
 bool AccessAnalysis::call_may_write(const ManagedValue& call,
                                     const MemoryAccess& access) const {
-    return call_writes(call, access, false);
+    return call_accesses(call, access, false);
 }
 
 bool AccessAnalysis::may_read_call_written(const ManagedValue& call,
                                            const MemoryAccess& load) const {
-    return call_writes(call, load, true);
+    return call_accesses(call, load, true);
 }
 
-bool AccessAnalysis::call_writes(const ManagedValue& call, const MemoryAccess& access,
-                                 bool later_load) const {
+bool AccessAnalysis::call_accesses(const ManagedValue& call, const MemoryAccess& access,
+                                   bool later_load, bool read) const {
     const auto& at = access.address;
     const auto* effects = callee_effects(call);
-    const auto writes = [&](std::size_t index) {
-        return !effects || index >= effects->writes_through.size() ||
-               effects->writes_through[index];
+    const auto through = [&](std::size_t index) {
+        if (!effects) return true;
+        const auto& positions = read ? effects->reads_through : effects->writes_through;
+        if (index < positions.size()) return positions[index];
+        const auto& callee = module_.function(*call.callee);
+        return read ? callee.effects != hir::MemoryEffects::None : !callee.read_only();
     };
     if (at.base == MemoryAddress::Base::Slot) {
         // The call stores its record result and its out and inout cells.
@@ -1023,7 +1050,7 @@ bool AccessAnalysis::call_writes(const ManagedValue& call, const MemoryAccess& a
         if (!captured(at.id, call.id)) {
             for (std::size_t index = 0; index < call.call_arguments.size(); ++index) {
                 const auto& argument = call.call_arguments[index];
-                if (!argument.value || !writes(index)) continue;
+                if (!argument.value || !through(index)) continue;
                 auto target = sized(decompose(*argument.value), function_.slots[at.id].type);
                 if (!target) return true;
                 target->point = call.id;
@@ -1054,7 +1081,9 @@ bool AccessAnalysis::call_writes(const ManagedValue& call, const MemoryAccess& a
                 hir::record_meets_defined(*access.sharing, std::nullopt, access.size,
                                           *kind.defined, std::nullopt, 0));
     };
-    if (effects->writes_other) {
+    if (read) {
+        if (!effects->read_objects) return true;
+    } else if (effects->writes_other) {
         const bool named = at.base == MemoryAddress::Base::Object;
         if (named && effects->other_objects) hir::EntityReads::check_object(at.id);
         if (named && effects->other_objects && effects_->named_objects[at.id]) {
@@ -1067,7 +1096,7 @@ bool AccessAnalysis::call_writes(const ManagedValue& call, const MemoryAccess& a
     }
     for (std::size_t index = 0; index < call.call_arguments.size(); ++index) {
         const auto& argument = call.call_arguments[index];
-        if (!argument.value || !writes(index)) continue;
+        if (!argument.value || !through(index)) continue;
         // The call may write anywhere in the object the argument points into.
         if (const auto slot = slot_of_[argument.value->value]) {
             const auto whole = sized({MemoryAddress::Base::Slot, *slot, std::nullopt, 0, 0},
@@ -1094,6 +1123,9 @@ bool AccessAnalysis::call_writes(const ManagedValue& call, const MemoryAccess& a
 bool AccessAnalysis::call_may_read(const ManagedValue& call,
                                    const MemoryAccess& access) const {
     const auto& at = access.address;
+    if (callee_effects(call) &&
+        module_.function(*call.callee).effects != hir::MemoryEffects::Unknown)
+        return call_accesses(call, access, false, true);
     if (at.base != MemoryAddress::Base::Slot || captured(at.id, call.id)) return true;
     const auto root = [&](SlotId slot) { return storage_.empty() ? slot.value : storage_[slot.value]; };
     if (call.slot && root(*call.slot) == at.id) return true;
@@ -1121,7 +1153,9 @@ bool AccessAnalysis::call_preserves(const ManagedValue& call,
         return false;
     }
     const auto& at = access.address;
-    if (at.base == MemoryAddress::Base::Slot) return !call_may_read(call, access);
+    if (at.base == MemoryAddress::Base::Slot ||
+        module_.function(*call.callee).effects != hir::MemoryEffects::Unknown)
+        return !call_may_read(call, access);
     if (at.base != MemoryAddress::Base::Object || !effects_->named_objects[at.id] ||
         !effects->read_objects ||
         std::ranges::find(*effects->read_objects, hir::ObjectId{at.id}) !=
@@ -2179,8 +2213,8 @@ bool forward_memory_values(ManagedFunction& function,
 
 bool eliminate_overwritten_stores(ManagedFunction& function,
                                   const hir::Module& hir_module,
-                                  const TargetInfo& target) {
-    const AccessAnalysis analysis(function, hir_module, target);
+                                  const TargetInfo& target, const GroupEffects* effects) {
+    const AccessAnalysis analysis(function, hir_module, target, effects);
     std::unordered_set<std::uint32_t> removed;
     for (const auto& block : function.blocks) {
         // What later stores of the block write before anything may read it.
@@ -2217,8 +2251,15 @@ bool eliminate_overwritten_stores(ManagedFunction& function,
                     return analysis.may_alias(entry, *access);
                 });
             } else {
-                // Calls, atomics, volatile accesses, lifetime markers, and
-                // other effects may read memory or end its life.
+                // A declared call returns normally and cannot synchronize.
+                if (value.kind == ValueKind::Call && value.callee && effects &&
+                    hir_module.function(*value.callee).effects != hir::MemoryEffects::Unknown) {
+                    std::erase_if(written, [&](const Access& entry) {
+                        return analysis.call_may_read(value, entry);
+                    });
+                    continue;
+                }
+                // Other effects may read memory or end its life.
                 written.clear();
             }
         }

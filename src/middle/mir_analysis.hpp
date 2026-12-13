@@ -74,11 +74,10 @@ struct WrittenKind {
     friend bool operator==(const WrittenKind&, const WrittenKind&) = default;
 };
 
-// What a call of a function defined in the compilation group may do to the
-// memory its caller sees, summarized from the body over the call graph.
+// Effects visible to the caller, declared or inferred over the call graph.
 struct FunctionEffects {
-    // The group's definition is the body that runs: not weak, aliased, or
-    // replaceable by the loader.
+    // A declaration binds every definition. An inferred summary requires
+    // the group's own definition to be the one that runs.
     bool known{};
     // It may write memory that no pointer argument points into: objects,
     // memory reached through loaded pointers, and anything an unknown
@@ -258,10 +257,8 @@ public:
     // Whether `call` may write a byte of `access`.
     [[nodiscard]] bool call_may_write(const ManagedValue& call,
                                       const MemoryAccess& access) const;
-    // Whether `call` may read a byte of `access`. The group's effects say
-    // nothing of reads: a call reaches a slot that no pointer has captured
-    // where it runs only through its arguments, argument cells, and result
-    // slot, and any other memory always.
+    // Whether `call` may read a byte of `access`. In the absence of a
+    // declaration only uncaptured slots not passed to the call are safe.
     [[nodiscard]] bool call_may_read(const ManagedValue& call,
                                      const MemoryAccess& access) const;
     // A summarized call both leaves the bytes alone and cannot expose
@@ -297,8 +294,8 @@ private:
 
     // The effects of a direct call's callee, when the group knows them.
     const FunctionEffects* callee_effects(const ManagedValue& call) const;
-    bool call_writes(const ManagedValue& call, const MemoryAccess& access,
-                     bool later_load) const;
+    bool call_accesses(const ManagedValue& call, const MemoryAccess& access,
+                       bool later_load, bool read = false) const;
     void analyze_captures();
     bool captured(std::uint32_t slot, std::optional<ValueId> point) const;
 

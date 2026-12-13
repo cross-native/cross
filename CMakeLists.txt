@@ -11816,6 +11816,41 @@ if(BUILD_TESTING)
         set_tests_properties(cross_runtime_positional_aliasing_aarch64_${placed_mode} PROPERTIES
             LABELS "check.runtime;arch.aarch64;backend.native;middle;feature.optimization;feature.memory;endian.little;opt.${placed_level}")
     endforeach()
+    add_test(NAME cross_call_expanders
+        COMMAND "${CMAKE_COMMAND}" -DCC=$<TARGET_FILE:cross_cc>
+            -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/call-expanders
+            -P "${CMAKE_SOURCE_DIR}/test/frontend/call_expanders.cmake")
+    set_tests_properties(cross_call_expanders PROPERTIES
+        LABELS "check.compile;arch.x86_64;frontend;feature.memory;feature.optimization;feature.metaprogramming;opt.O2")
+    foreach(level O0 O2)
+        set(source ${CMAKE_SOURCE_DIR}/test/middle/declared_effects.x)
+        set(name cross_declared_effects_${level})
+        add_test(NAME ${name}_x86
+            COMMAND "${CMAKE_COMMAND}" -DCC=$<TARGET_FILE:cross_cc>
+                -DHOST_CXX=${CMAKE_CXX_COMPILER} -DSOURCE=${source}
+                -DRUNNER=${CMAKE_SOURCE_DIR}/test/support/native_entry.cpp
+                -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/${name}-x86
+                -DENTRY=test_entry -DEXPECTED=0 "-DCC_FLAGS=-${level};-fno-eval-calls"
+                -P "${CMAKE_SOURCE_DIR}/test/support/run_native.cmake")
+        add_test(NAME ${name}_mips
+            COMMAND "${CMAKE_COMMAND}" -DCC=$<TARGET_FILE:cross_cc> -DSOURCE=${source}
+                -DSTARTUP=${CMAKE_SOURCE_DIR}/test/support/mips_entry_start.s
+                -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/${name}-mips
+                -DEXPECTED=P "-DCC_FLAGS=-${level};-fno-eval-calls"
+                -P "${CMAKE_SOURCE_DIR}/test/language/semantics/mips.cmake")
+        add_test(NAME ${name}_aarch64
+            COMMAND "${CMAKE_COMMAND}" -DCC=$<TARGET_FILE:cross_cc> -DSOURCE=${source}
+                -DAS=$<TARGET_FILE:cross_as> -DLD=$<TARGET_FILE:cross_ld>
+                -DOPT_LEVEL=-${level} "-DFLAGS=-fno-eval-calls -mstrict-align"
+                -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/${name}-aarch64
+                -P "${CMAKE_SOURCE_DIR}/test/target/aarch64/codegen/runtime.cmake")
+        set(labels "check.runtime;backend.native;middle;feature.optimization;feature.memory;feature.metaprogramming;opt.${level}")
+        set_tests_properties(${name}_x86 PROPERTIES LABELS "${labels};arch.x86_64")
+        set_tests_properties(${name}_mips PROPERTIES
+            LABELS "${labels};arch.mips;isa.vr4300;isa.r3000;endian.big;endian.little"
+            SKIP_REGULAR_EXPRESSION "skipping MIPS")
+        set_tests_properties(${name}_aarch64 PROPERTIES LABELS "${labels};arch.aarch64;endian.little")
+    endforeach()
     # Calls write only what their callees may write (-fipa-modref).
     foreach(effects_mode O1 O2 O3 Os O2-no-ipa-modref)
         string(REGEX MATCH "^O[0-9s]" effects_level "${effects_mode}")

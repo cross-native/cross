@@ -100,6 +100,9 @@ public:
     static EvaluationTask<std::shared_ptr<const SyntaxNode>> parse_syntax_tokens_async(
         SyntaxParseCategory category, std::vector<Token> input,
         std::shared_ptr<const SyntaxContext> context, Diagnostics& diagnostics);
+    static EvaluationTask<std::unique_ptr<Expr>> parse_call_expression_async(
+        const TokenSequence& input, const SyntaxContext& context, FunctionDecl& owner,
+        SourceManager& sources, Diagnostics& diagnostics);
     // A complete type name over the environment of `context`, each token in
     // its own lexical context ($::meta::type). Null when no type is named.
     static EvaluationTask<TypePtr> parse_type_tokens_async(std::vector<Token> input,

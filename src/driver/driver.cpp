@@ -1944,7 +1944,10 @@ int run_cc(int argc, char** argv, Diagnostics& diagnostics, CompilerOptions& opt
             return tokens;
         };
         const auto needs_expansion = [](const std::vector<Token>& tokens) {
+            bool in_attributes = false;
             for (std::size_t at = 0; at < tokens.size(); ++at) {
+                if (tokens[at].is("[[")) in_attributes = true;
+                if (tokens[at].is("]]")) in_attributes = false;
                 const bool invocation = at + 2 < tokens.size() &&
                     tokens[at].kind == TokenKind::Identifier &&
                     !is_reserved_identifier(tokens[at].text) && tokens[at + 1].is("!") &&
@@ -1952,6 +1955,9 @@ int run_cc(int argc, char** argv, Diagnostics& diagnostics, CompilerOptions& opt
                 // A role attribute list begins with "[["; starting the head scan
                 // at every token would be quadratic in a long statement.
                 if (tokens[at].is("syntax") || invocation ||
+                    (in_attributes && tokens[at].is("expand") && at > 0 &&
+                     (tokens[at - 1].is("[[") || tokens[at - 1].is(",")) &&
+                     at + 1 < tokens.size() && tokens[at + 1].is("(")) ||
                     (tokens[at].is("[[") && expansion_function_head(tokens, at)))
                     return true;
             }

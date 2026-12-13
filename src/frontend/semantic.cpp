@@ -8,6 +8,7 @@
 #include "common/integer_semantics.hpp"
 #include "common/relocation_addend.hpp"
 #include "frontend/lexer.hpp"
+#include "frontend/parser.hpp"
 #include "frontend/callable_abi.hpp"
 #include "frontend/evaluation_task.hpp"
 #include "frontend/intrinsic_constraints.hpp"
@@ -43,7 +44,7 @@ namespace cross {
 std::span<const std::string_view> core_attribute_names() {
     static constexpr std::string_view names[] = {
         "abi", "address", "address_space", "alias", "aligned", "always_inline", "byte_order",
-        "atomic", "check", "checker", "clobber", "cold", "constructor", "destructor", "eval_only",
+        "atomic", "check", "checker", "clobber", "cold", "constructor", "destructor", "effects", "eval_only", "expand",
         "exhaustive", "export", "ext_vector_type", "fallthrough", "fp_exceptions",
         "hot", "interrupt", "link_name", "macro", "may_alias", "maybe_unused",
         "musttail", "naked", "no_sanitize", "no_stack_protector", "noinit",
@@ -258,6 +259,15 @@ std::optional<std::string> function_attribute_error(const Attribute& attribute) 
         attribute.name == "exhaustive" || attribute.name == "fallthrough" ||
         attribute.name == "storage")
         return "attribute '" + attribute.name + "' is not valid on a function";
+    if (attribute.name == "effects") {
+        const auto& args = attribute.arguments;
+        if (!(args.size() == 1 && (args[0] == "none" || args[0] == "reads" ||
+                                   args[0] == "reads(arguments)")) &&
+            !(args.size() == 2 && args[0] == "reads(arguments)" && args[1] == "writes(arguments)"))
+            return "effects requires none, reads, reads(arguments), or reads(arguments), writes(arguments)";
+    }
+    if (attribute.name == "expand" && attribute.arguments.size() != 1)
+        return "expand requires the name of one call expander";
     if (attribute.name == "check" && attribute.arguments.size() != 1)
         return "check requires the name of one [[checker]] function";
     if (attribute.name == "fp_exceptions" &&
@@ -280,7 +290,8 @@ std::optional<std::string> function_attribute_error(const Attribute& attribute) 
 // Attributes that only a function, a statement, or a declared object or
 // parameter can carry.
 const char* misplaced_attribute_subject(std::string_view name) {
-    if (name == "check" || name == "checker" || name == "fp_exceptions") return "a function";
+    if (name == "check" || name == "checker" || name == "fp_exceptions" ||
+        name == "expand" || name == "effects") return "a function";
     if (name == "fallthrough") return "an empty statement";
     if (name == "export") return "a function or static-duration object";
     if (name == "maybe_unused") return "a function, object, or parameter";
@@ -308,6 +319,13 @@ std::optional<std::string> function_attribute_conflict(const FunctionDecl& funct
     // These are source contracts, not lowering constraints. Check them before
     // evaluation or generic-template erasure, including the implicit eval-only
     // contract of a direct meta signature. No physical ABI is needed here.
+    for (const auto name : {"effects", "expand"}) {
+        if (std::ranges::count(function.attributes, name, &Attribute::name) > 1)
+            return "duplicate function attribute '" + std::string(name) + "'";
+    }
+    if (function.attribute("effects") &&
+        (function.attribute("noreturn") || function.attribute("returns_twice")))
+        return "effects requires normal return exactly once";
     if (function.attribute("always_inline") && function.attribute("noinline"))
         return "a function cannot be both always_inline and noinline";
     if (function.attribute("hot") && function.attribute("cold"))
@@ -1704,6 +1722,10 @@ TypePtr call_reflection_result_type(std::string_view name) {
         return type_value_type();
     if (name == "$::meta::argument_span" || name == "$::meta::call_span") return span_type();
     if (name == "$::meta::argument_string") return bytes_type();
+    if (name == "$::meta::argument") return tokens_type();
+    if (name == "$::meta::argument_is_constant") return builtin_type(BuiltinType::Bool);
+    if (name == "$::meta::argument_integer") return builtin_type(BuiltinType::U128);
+    if (name == "$::meta::argument_float") return builtin_type(BuiltinType::F128);
     if (name == "$::meta::is_variadic") return builtin_type(BuiltinType::Bool);
     return {};
 }
@@ -4790,6 +4812,8 @@ struct CallSiteValue {
     std::vector<SourceLocation> argument_locations;
     // The bytes of a string-literal argument, with its terminating zero.
     std::vector<std::optional<std::string>> argument_strings;
+    std::vector<std::shared_ptr<const EvalValue>> constants;
+    std::vector<std::shared_ptr<const FreshIdentifier>> bindings;
     std::vector<TypePtr> parameter_types;
     // Whether the callee takes unnamed arguments.
     bool variadic{};
@@ -7321,7 +7345,9 @@ public:
         else if (name == "$::meta::argument_count" || name == "$::meta::parameter_count" ||
                  name == "$::meta::call_span" || name == "$::meta::is_variadic") arguments(call, {A::Call});
         else if (name == "$::meta::argument_type" || name == "$::meta::parameter_type" ||
-                 name == "$::meta::argument_span" || name == "$::meta::argument_string")
+                 name == "$::meta::argument_span" || name == "$::meta::argument_string" ||
+                 name == "$::meta::argument" || name == "$::meta::argument_is_constant" ||
+                 name == "$::meta::argument_integer" || name == "$::meta::argument_float")
             arguments(call, {A::Call, A::Integer});
         else if (name == "$::meta::abi_type") arguments(call, {A::Call, A::String});
         else if (name == "$::syntax::capture" || name == "$::syntax::node" || name == "$::syntax::count" ||
@@ -17684,6 +17710,27 @@ private:
         if (name == "$::meta::argument_type") co_return reflected(call->argument_types[at]);
         if (name == "$::meta::argument_span")
             co_return span_value({call->argument_locations[at], call->argument_locations[at]}, location);
+        if (name == "$::meta::argument") {
+            if (call->bindings.empty()) {
+                fail(location, "argument tokens require a call expander");
+                co_return std::nullopt;
+            }
+            MetaToken token;
+            token.kind = TokenKind::Identifier;
+            token.text = call->bindings[at]->prefix;
+            token.origin = {call->argument_locations[at], {}, macro_context_, {}, 0, {}, call->bindings[at]};
+            co_return token_value({token}, location);
+        }
+        if (name == "$::meta::argument_is_constant")
+            co_return EvalValue{UInt128{call->constants[at] ? 1U : 0U}, builtin_type(BuiltinType::Bool)};
+        if (name == "$::meta::argument_integer" || name == "$::meta::argument_float") {
+            const auto& value = call->constants[at];
+            if (!value || is_integer(value->type) != (name == "$::meta::argument_integer")) {
+                fail(location, name + " requires a constant argument of the corresponding arithmetic kind");
+                co_return std::nullopt;
+            }
+            co_return co_await convert_async(*value, call_reflection_result_type(name), location, true);
+        }
         // $::meta::argument_string: empty unless the argument is a string literal.
         const auto& text = call->argument_strings[at];
         const auto size = text ? text->size() : 0;
@@ -21659,12 +21706,46 @@ FunctionDecl* checker_function(Program& program, const FunctionDecl& function,
         [](const FunctionDecl& candidate) { return candidate.attribute("checker") != nullptr; });
 }
 
+FunctionDecl* call_expander(Program& program, const FunctionDecl& declaration,
+                            const Attribute& attribute) {
+    if (attribute.arguments.size() != 1) return nullptr;
+    return resolve_function(program, &declaration, NameUse(attribute.arguments.front(), attribute.location),
+        [](const FunctionDecl& f) {
+            return f.body && f.linkage == Linkage::Static && !f.variadic && f.generic_parameters.empty() &&
+                f.parameters.size() == 1 && f.parameters[0].mode == ParameterMode::In &&
+                f.parameters[0].type->kind == Type::Kind::CallSite && f.return_type->kind == Type::Kind::Tokens;
+        });
+}
+
 // Each check attribute must name a [[checker]] function. The driver loads
 // the shipped checkers only while -Wformat, which controls them, is on.
 bool validate_check_attributes(Program& program, Diagnostics& diagnostics) {
     const auto errors = diagnostics.errors();
     for (const auto& function : program.functions)
         for (const auto& attribute : function->attributes) {
+            if (attribute.name == "expand") {
+                if (!call_expander(program, *function, attribute))
+                    diagnostics.error(attribute.location,
+                        "expand requires a static nongeneric call expander taking one 'in $::meta::call' "
+                        "and returning $::meta::tokens");
+                for (const auto* other : program.functions_named(function->name)) {
+                    if (!same_function_entity(*function, *other)) continue;
+                    const auto* expansion = other->attribute("expand");
+                    if (expansion && expansion->arguments != attribute.arguments)
+                        diagnostics.error(attribute.location, "declarations disagree on the call expander");
+                }
+            }
+            if (attribute.name == "effects") {
+                for (const auto* other : program.functions_named(function->name)) {
+                    if (other == function.get() || !same_function_entity(*function, *other)) continue;
+                    const auto* effects = other->attribute("effects");
+                    if (effects && effects->arguments == attribute.arguments) continue;
+                    diagnostics.error(attribute.location, "declarations of '" + function->name +
+                        "' disagree on effects");
+                    diagnostics.note(other->location, "other declaration is here");
+                    break;
+                }
+            }
             if (attribute.name != "check" || attribute.arguments.size() != 1 ||
                 checker_function(program, *function, attribute))
                 continue;
@@ -21688,7 +21769,12 @@ std::optional<Warning> checker_warning(const FunctionDecl& checker) {
 // One evaluator per [[checker]] function for a whole program, suspended
 // between the calls it checks, so that each function the checker calls is
 // prepared and validated once.
-using CheckerEvaluators = std::vector<std::pair<const FunctionDecl*, std::unique_ptr<Evaluator>>>;
+struct CheckerEvaluators {
+    std::vector<std::pair<const FunctionDecl*, std::unique_ptr<Evaluator>>> evaluators;
+    // Expansions can themselves contain direct calls. Keep the active
+    // expanders until their replacement bodies have been visited.
+    std::unordered_map<const FunctionDecl*, std::vector<const FunctionDecl*>> active;
+};
 
 // Warnings and call checkers that need the types of expressions. A
 // function is read after source validation and before translation-time
@@ -21712,6 +21798,7 @@ public:
             diagnostics.enabled(Warning::ReturnType)) return true;
         for (const auto& function : program.functions)
             for (const auto& attribute : function->attributes) {
+                if (attribute.name == "expand") return true;
                 if (attribute.name != "check") continue;
                 const auto* checker = checker_function(program, *function, attribute);
                 const auto warning = checker ? checker_warning(*checker) : std::nullopt;
@@ -22226,9 +22313,12 @@ private:
             [](const FunctionDecl&) { return true; });
         if (!callee) co_return;
         std::vector<FunctionDecl*> checkers;
+        FunctionDecl* expander{};
         for (const auto* declaration : program_.functions_named(callee->name)) {
             if (!same_function_entity(*callee, *declaration)) continue;
             for (const auto& attribute : declaration->attributes) {
+                if (attribute.name == "expand" && (!expander || declaration->source_unit == function_.source_unit))
+                    expander = call_expander(program_, *declaration, attribute);
                 if (attribute.name != "check") continue;
                 auto* checker = checker_function(program_, *declaration, attribute);
                 if (checker && std::find(checkers.begin(), checkers.end(), checker) == checkers.end())
@@ -22239,13 +22329,30 @@ private:
         for (auto* checker : checkers) {
             const auto warning = checker_warning(*checker);
             if (warning && !diagnostics_.enabled(*warning)) continue;
-            if (!site) site = call_site(call, *callee);
+            if (!site) site = co_await call_site_async(call, *callee);
             co_await run_checker_async(*checker, site, warning);
             if (program_.evaluation_resource_errors != resources_) co_return;
         }
+        if (!expander || diagnostics_.errors()) co_return;
+        const auto path = checkers_.active.find(&function_);
+        if (path != checkers_.active.end() && std::ranges::find(path->second, expander) != path->second.end())
+            co_return;
+        if (!site) site = co_await call_site_async(call, *callee);
+        const auto identity = program_.evaluation_sources->next_expansion();
+        for (std::size_t i = 0; i < call.arguments.size(); ++i) {
+            auto fresh = std::make_shared<FreshIdentifier>();
+            fresh->prefix = "argument";
+            fresh->source_unit = function_.source_unit;
+            fresh->ordinal = i + 1;
+            fresh->expansion = identity;
+            site->bindings.push_back(std::move(fresh));
+        }
+        auto tokens = co_await run_checker_async(*expander, site, std::nullopt);
+        if (!tokens || tokens->empty()) co_return;
+        co_await expand_async(call, *callee, *expander, *site, *tokens);
     }
 
-    std::shared_ptr<CallSiteValue> call_site(const Expr& call, const FunctionDecl& callee) {
+    EvaluationTask<std::shared_ptr<CallSiteValue>> call_site_async(const Expr& call, const FunctionDecl& callee) {
         auto site = std::make_shared<CallSiteValue>();
         site->location = call.location;
         for (const auto& argument : call.arguments) {
@@ -22271,10 +22378,19 @@ private:
             abi = decode_string_literal(attribute->arguments.front()).value_or("");
         site->abi = program_.canonical_callable_abi
             ? program_.canonical_callable_abi(abi).value_or(abi) : abi;
-        return site;
+        for (std::size_t i = 0; i < call.arguments.size(); ++i) {
+            const auto destination = i < site->parameter_types.size() ? site->parameter_types[i]
+                                                                     : site->argument_types[i];
+            std::shared_ptr<const EvalValue> constant;
+            if (destination && (is_integer(destination) || is_floating(destination)))
+                if (auto value = co_await constant_async(*call.arguments[i], destination))
+                    constant = std::make_shared<EvalValue>(std::move(*value));
+            site->constants.push_back(std::move(constant));
+        }
+        co_return site;
     }
 
-    EvaluationTask<void> run_checker_async(const FunctionDecl& checker, std::shared_ptr<const CallSiteValue> site,
+    EvaluationTask<std::shared_ptr<const TokenSequence>> run_checker_async(const FunctionDecl& checker, std::shared_ptr<const CallSiteValue> site,
                                            std::optional<Warning> warning) {
         auto definition = checker.translation_context ? std::make_shared<SyntaxContext>(*checker.translation_context)
                                                       : std::make_shared<SyntaxContext>();
@@ -22283,14 +22399,15 @@ private:
         definition->invocation = site->location;
         definition->name_space = checker.source_namespace;
         definition->imports = checker.imports;
-        const auto found = std::find_if(checkers_.begin(), checkers_.end(),
+        auto& evaluators = checkers_.evaluators;
+        const auto found = std::find_if(evaluators.begin(), evaluators.end(),
             [&](const auto& entry) { return entry.first == &checker; });
         Evaluator* evaluator{};
-        if (found == checkers_.end()) {
-            checkers_.emplace_back(&checker, std::make_unique<Evaluator>(program_, diagnostics_, &checker,
+        if (found == evaluators.end()) {
+            evaluators.emplace_back(&checker, std::make_unique<Evaluator>(program_, diagnostics_, &checker,
                 checker.source_namespace, nullptr, nullptr, nullptr, definition, SyntaxParseCallback{},
                 definition));
-            evaluator = checkers_.back().second.get();
+            evaluator = evaluators.back().second.get();
             evaluator->check_call(warning);
         } else {
             evaluator = found->second.get();
@@ -22300,11 +22417,77 @@ private:
         argument.edit().call_site = site;
         const auto location = site->location;
         const auto errors = diagnostics_.errors();
-        if (!(co_await evaluator->call_values_async(checker, {argument}, location))) {
+        auto result = co_await evaluator->call_values_async(checker, {argument}, location);
+        if (!result) {
             if (diagnostics_.errors() == errors) evaluator->diagnose(diagnostics_, location);
             diagnostics_.note(checker.location, "while checking this call with the checker '" + checker.name + "'");
         }
         evaluator->suspend();
+        co_return result ? result->extra().tokens : nullptr;
+    }
+
+    EvaluationTask<void> expand_async(const Expr& call, const FunctionDecl& callee,
+                                      const FunctionDecl& expander, const CallSiteValue& site,
+                                      const TokenSequence& tokens) {
+        // A private inline body provides parameter cells, conversions and
+        // sequencing even when the expression drops or repeats a binding.
+        auto body = std::make_unique<FunctionDecl>();
+        body->name = callee.name + ".expand." + std::to_string(program_.functions.size());
+        body->location = call.location;
+        body->source_unit = function_.source_unit;
+        body->source_namespace = expander.source_namespace;
+        body->imports = expander.imports;
+        body->linkage = Linkage::Static;
+        body->inline_hint = true;
+        body->return_type = callee.return_type;
+        body->attributes.push_back({"always_inline", {}, call.location});
+        for (std::size_t i = 0; i < site.bindings.size(); ++i) {
+            ParameterDecl parameter;
+            parameter.location = site.argument_locations[i];
+            parameter.name = fresh_identifier_name(*site.bindings[i]);
+            parameter.type = i < site.parameter_types.size() ? site.parameter_types[i] : site.argument_types[i];
+            if (i < callee.parameters.size()) parameter.mode = callee.parameters[i].mode;
+            body->parameters.push_back(std::move(parameter));
+        }
+        const auto before = diagnostics_.errors();
+        std::unique_ptr<Expr> expression;
+        if (program_.evaluation_sources && expander.translation_context &&
+            expander.translation_context->parse_environment) {
+            auto context = *expander.translation_context;
+            context.invocation = call.location;
+            expression = co_await Parser::parse_call_expression_async(tokens, context, *body,
+                *program_.evaluation_sources, diagnostics_);
+        }
+        if (!expression || diagnostics_.errors() != before) {
+            if (diagnostics_.errors() == before)
+                diagnostics_.error(call.location, "call expander must produce one expression or no tokens");
+            co_return;
+        }
+        GenericExpansionState scope;
+        for (const auto& parameter : body->parameters)
+            scope.local_types.emplace_back(name_key(parameter), parameter.type);
+        const auto actual = infer_generic_actual(*expression, body.get(), program_, scope);
+        if (actual && !same_type(callable_result_type(actual), callable_result_type(body->return_type))) {
+            diagnostics_.error(call.location, "call expansion has a different result type");
+            co_return;
+        }
+        body->body = std::make_unique<Statement>();
+        body->body->kind = Statement::Kind::Compound;
+        body->body->location = call.location;
+        body->body->scope_end = call.location;
+        auto result = std::make_unique<Statement>();
+        result->kind = is_void_type(body->return_type) ? Statement::Kind::Expression : Statement::Kind::Return;
+        result->location = call.location;
+        result->expression = std::move(expression);
+        body->body->statements.push_back(std::move(result));
+        auto& path = checkers_.active[body.get()];
+        if (const auto parent = checkers_.active.find(&function_); parent != checkers_.active.end())
+            path = parent->second;
+        path.push_back(&expander);
+        call.left->text = body->name;
+        call.left->name_context.reset();
+        program_.functions.push_back(std::move(body));
+        forget();
     }
 
     // --- Traversal ---
@@ -22505,7 +22688,40 @@ EvaluationTask<bool> expand_evaluation_impl_async(Program& program, Diagnostics&
         Program& program;
         ~InvalidateAddressLayout() { program.constant_address_layout_revision.reset(); }
     } invalidate_address_layout{program};
-    for (std::size_t index = 0; index < program.functions.size(); ++index) {
+    const auto check_roots = [&]() -> EvaluationTask<bool> {
+        for (const auto& object : program.objects) {
+            if (!object->initializer) continue;
+            auto* owner = object_lexical_function(program, *object);
+            FunctionDecl context;
+            context.source_namespace = namespace_prefix(object->name);
+            context.source_unit = object->source_unit;
+            GenericExpansionState scope;
+            if (owner) collect_function_types(*owner, scope);
+            co_await TypedWarnings(program, diagnostics, owner ? *owner : context, checkers)
+                .root_async(*object->initializer, object->type, std::move(scope.local_types));
+            if (stopped()) co_return false;
+        }
+        for (const auto& assertion : program.static_assertions) {
+            auto* owner = assertion_lexical_function(program, assertion);
+            FunctionDecl context;
+            context.source_namespace = assertion.source_namespace;
+            if (assertion.location.file)
+                context.source_unit = assertion.location.file->source_unit_at(assertion.location.line);
+            co_await TypedWarnings(program, diagnostics, owner ? *owner : context, checkers)
+                .root_async(*assertion.condition, {}, assertion.local_types);
+            if (stopped()) co_return false;
+        }
+        co_return diagnostics.errors() == 0;
+    };
+    // The walk includes bodies introduced by expanders, even those in
+    // initializers and assertions. Check the roots once after source bodies.
+    bool roots_pending = typed_warnings;
+    for (std::size_t index = 0; index < program.functions.size() || roots_pending; ++index) {
+        if (index == program.functions.size()) {
+            if (diagnostics.errors() || !(co_await check_roots())) co_return false;
+            roots_pending = false;
+            if (index == program.functions.size()) break;
+        }
         auto* function = program.functions[index].get();
         if (!function->body) continue;
         std::vector<NameMap<bool>> scopes(1);
@@ -22626,30 +22842,6 @@ EvaluationTask<bool> expand_evaluation_impl_async(Program& program, Diagnostics&
         }
     }
     if (diagnostics.errors() != 0) co_return false;
-    if (typed_warnings) {
-        for (const auto& object : program.objects) {
-            if (!object->initializer) continue;
-            auto* owner = object_lexical_function(program, *object);
-            FunctionDecl context;
-            context.source_namespace = namespace_prefix(object->name);
-            context.source_unit = object->source_unit;
-            GenericExpansionState scope;
-            if (owner) collect_function_types(*owner, scope);
-            co_await TypedWarnings(program, diagnostics, owner ? *owner : context, checkers)
-                .root_async(*object->initializer, object->type, std::move(scope.local_types));
-            if (stopped()) co_return false;
-        }
-        for (const auto& assertion : program.static_assertions) {
-            auto* owner = assertion_lexical_function(program, assertion);
-            FunctionDecl context;
-            context.source_namespace = assertion.source_namespace;
-            if (assertion.location.file)
-                context.source_unit = assertion.location.file->source_unit_at(assertion.location.line);
-            co_await TypedWarnings(program, diagnostics, owner ? *owner : context, checkers)
-                .root_async(*assertion.condition, {}, assertion.local_types);
-            if (stopped()) co_return false;
-        }
-    }
     if (TypedWarnings::cast_warnings(diagnostics)) {
         for (const auto& enumeration : program.enumerations) {
             const auto& identity = enumeration.nominal_identity;

@@ -1189,6 +1189,8 @@ creates a value that a loader can rewrite after linking.
 | `maybe_unused` | On a function, object, variable, or parameter: no warning says that it is unused ([invoke.md](invoke.md#warnings)). |
 | `fallthrough` | `[[fallthrough]];` as the last statement before a `case` or `default` label: falling into the label is intended. |
 | `check(name)` | Check each call of the function with a call checker, such as `$::format::printf` ([metaprogramming.md](metaprogramming.md#call-checkers)). |
+| `effects(...)` | Specify the memory that a call can read or write. |
+| `expand(name)` | Give a direct call a translation-time replacement ([call expanders](metaprogramming.md#call-expanders)). |
 
 A memory-mapped device is an object at a fixed address (the register layout
 here is illustrative):
@@ -1236,6 +1238,22 @@ static void set_up_first() {
 
 `cc --print-attributes` lists every attribute, and [targets.md](targets.md)
 describes which object formats support each one.
+
+### Declaring call effects
+
+```x
+[[effects(none)]] u32 mix(u32 x);
+[[effects(reads)]] u32 current_limit();
+[[effects(reads(arguments))]] u32 inspect(const u32 *p);
+[[effects(reads(arguments), writes(arguments))]] void increment(u32 *p);
+```
+
+Only the last may write memory. `arguments` limits access to the objects
+the pointer arguments point into. Each form promises normal return and
+excludes volatile accesses, atomics and I/O. Repeat the same declaration
+of effects on every prototype and definition. Exceeding it is undefined
+behavior. Leave the attribute off when the implementation may do more,
+for example set an error variable.
 
 ## Program entry
 
