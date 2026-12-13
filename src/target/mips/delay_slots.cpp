@@ -2053,11 +2053,7 @@ void FunctionPlanner::plan_fallthrough_delays(const machine::Function& function,
         }
         const bool exits = depths[taken.value] < depths[block.id.value] &&
             depths[next->value] >= depths[block.id.value];
-        // A private fallthrough cannot run more often than its
-        // predecessor. Disregard contradictory samples.
-        const auto count = block.sampled_executions();
         const bool rarely_taken = options_.optimize_for == OptimizationGoal::Speed &&
-            (!count || fallthrough->sampled_executions().value_or(0) <= *count) &&
             edge_probability(plan_.profile_edges, block, taken) <= 0.25;
         const auto edge = slots.edges.find(edge_key(block.id, taken));
         if (edge != slots.edges.end() && !rarely_taken &&
@@ -2118,11 +2114,15 @@ void FunctionPlanner::plan_fallthrough_delays(const machine::Function& function,
                 (physical_registers(function, candidate.defs.front()) & live_taken).any()) {
                 continue;
             }
-            // Keep the loop continuation preference. Elsewhere an
-            // address proof alone does not pay for a new dynamic
-            // memory request in place of useful annulled work.
-            if (!exits && edge != slots.edges.end() && !edge->second.speculative &&
-                candidate.may_load && !nonfaulting_load(candidate)) continue;
+            // A direct fill avoids an annul on the hot path. Reordering
+            // that path to displace useful taken work needs reliable
+            // counts and must not add a speculative dynamic request.
+            if (index != first && rarely_taken && !exits && edge != slots.edges.end() &&
+                !edge->second.speculative) {
+                const auto count = block.sampled_executions();
+                if ((count && fallthrough->sampled_executions().value_or(0) > *count) ||
+                    (candidate.may_load && !nonfaulting_load(candidate))) continue;
+            }
             const bool existing = !prologue &&
                 (index == first || may_lead(function, instructions, first, index)) &&
                 profitable_edge_fill(function, block, *next, *fallthrough, index);
