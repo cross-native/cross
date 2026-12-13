@@ -213,6 +213,10 @@ enum class LoweringPass : std::uint16_t {
     FinalizeFrame,
 };
 
+// Dependent integer load on an L1 hit. The mnemonic costs alone
+// do not account for the memory operand.
+constexpr unsigned cache_hit_latency = 4;
+
 native::JumpTableCosts jump_table_costs(const Subtarget& subtarget) {
     const auto latency = [&](std::string_view name) {
         const auto id = find_instruction_cost(subtarget.target(), name);
@@ -225,8 +229,9 @@ native::JumpTableCosts jump_table_costs(const Subtarget& subtarget) {
     native::JumpTableCosts costs;
     costs.step = {subtarget.latency(Instruction::Cmpl) + latency("je"), 6};
     costs.range_check = {check, 6};
-    costs.dispatch = {check + subtarget.latency(Instruction::Leaq) + latency("movslq") +
-                      subtarget.latency(Instruction::Addq) + jump, 6 + 7 + 4 + 3 + 2};
+    costs.dispatch = {check + subtarget.latency(Instruction::Leaq) + cache_hit_latency +
+                      latency("movslq") + subtarget.latency(Instruction::Addq) + jump,
+                      6 + 7 + 4 + 3 + 2};
     costs.rebase = {subtarget.latency(Instruction::Subq), 4};
     costs.landing = {jump, 2};
     costs.entry_bytes = 4;
@@ -17272,7 +17277,7 @@ private:
             // a useful dependency-ordering estimate on every supported
             // x86-64 tuning profile; a memory operand has no instruction of
             // its own to cost.
-            if (value.may_load) return 4U;
+            if (value.may_load) return cache_hit_latency;
             if (value.opcode == Opcode::Mul) {
                 const auto bits = value.defs.empty()
                     ? 64U : value.defs.front().mode.bits;

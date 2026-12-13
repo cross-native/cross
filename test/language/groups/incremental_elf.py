@@ -30,6 +30,10 @@ literals = """[[noinline, section(".text_shared")]] global f64 scale(in f64 x) {
     case 5: return p[4] & p[0];
     case 6: return p[2] | p[3];
     case 7: return p[3] - p[4];
+    case 8: return p[4] ^ p[6];
+    case 9: return p[5] + p[7];
+    case 10: return p[6] & p[8];
+    case 11: return p[7] * p[9];
     default: return 27u32;
     }
 }

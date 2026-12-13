@@ -82,6 +82,8 @@ global u64 wide_range(in u64 op) {
     case 0xf000000000000008u64: return op + 1u64;
     case 0xf000000000000009u64: return op + 4u64;
     case 0xf00000000000000au64: return op + 5u64;
+    case 0xf00000000000000bu64: return op + 10u64;
+    case 0xf00000000000000cu64: return op + 12u64;
     default: return op;
     }
 }

@@ -18,8 +18,8 @@ extern "C" int conditional_assume(unsigned, unsigned);
 
 int main() {
     constexpr auto base = 0xf000000000000000ULL;
-    const unsigned offsets[] = {0, 11, 3, 8, 9, 2, 7, 6, 1, 4, 5, 0};
-    for (unsigned i = 0; i < 12; ++i) {
+    const unsigned offsets[] = {0, 11, 3, 8, 9, 2, 7, 6, 1, 4, 5, 10, 12, 0};
+    for (unsigned i = 0; i < 14; ++i) {
         if (wide_range(base + i) != base + i + offsets[i]) return 12;
         if (wide_range(i) != i) return 13;
     }

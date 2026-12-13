@@ -37,11 +37,11 @@ string(REGEX MATCHALL
     dense_table_entries "${assembly}")
 list(LENGTH dense_table_entries dense_table_entry_count)
 if(dense_body STREQUAL "" OR dense_table STREQUAL "" OR
-   NOT dense_table_entry_count EQUAL 8 OR
+   NOT dense_table_entry_count EQUAL 16 OR
    NOT dense_body MATCHES "jmp[q]?[\t ]+[*]%" OR
-   dense_body MATCHES "cmpq[\t ]+[$](6|7)")
+   dense_body MATCHES "cmpq[\t ]+[$](14|15)")
     message(FATAL_ERROR
-        "bounded dense choice did not form an exhaustive eight-entry table\n"
+        "bounded dense choice did not form an exhaustive sixteen-entry table\n"
         "${assembly}")
 endif()
 set(previous_jump "")
@@ -97,7 +97,13 @@ file(READ "${OUTPUT}.O3.s" o3_assembly)
 string(REGEX MATCH
     "dense_choice:[^#]*[.]size dense_choice,"
     o3_dense_body "${o3_assembly}")
-string(REGEX MATCHALL "cmpq[\t ]+[$][0-6]"
+string(REGEX MATCH
+    "small_choice:[^#]*[.]size small_choice,"
+    small_body "${o3_assembly}")
+if(small_body STREQUAL "" OR small_body MATCHES "jmp[q]?[\t ]+[*]%")
+    message(FATAL_ERROR "O3 small choice used an indirect jump\n${small_body}")
+endif()
+string(REGEX MATCHALL "cmpq[\t ]+[$][0-9]"
     o3_dense_compares "${o3_dense_body}")
 list(LENGTH o3_dense_compares o3_dense_compare_count)
 if(o3_dense_body STREQUAL "" OR
@@ -112,9 +118,9 @@ string(REGEX MATCH
     o3_wide_dense_body "${o3_assembly}")
 if(o3_wide_dense_body STREQUAL "" OR
    NOT o3_wide_dense_body MATCHES "jmp[q]?[\t ]+[*]%" OR
-   NOT o3_wide_dense_body MATCHES "cmpq[\t ]+[$]7")
+   NOT o3_wide_dense_body MATCHES "cmpq[\t ]+[$]11")
     message(FATAL_ERROR
-        "O3 nine-destination choice did not retain bounded table dispatch\n"
+        "O3 thirteen-destination choice did not retain bounded table dispatch\n"
         "${o3_wide_dense_body}")
 endif()
 string(REGEX MATCH

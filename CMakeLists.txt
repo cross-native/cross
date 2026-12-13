@@ -16081,7 +16081,7 @@ if(BUILD_TESTING)
                     -DRUNNER=${CMAKE_SOURCE_DIR}/test/support/native_entry.cpp
                     -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/native-generic-instance-${level}
                     -DENTRY=generic_instance_entry
-                    -DEXPECTED=11
+                    -DEXPECTED=15
                     -DCC_FLAGS=-${level}
                     -P "${CMAKE_SOURCE_DIR}/test/support/run_native.cmake")
         set_tests_properties(cross_runtime_native_generic_instance_${level} PROPERTIES

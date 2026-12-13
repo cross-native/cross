@@ -15,6 +15,10 @@ global T pick<T>(in T selector, in T value) {
     case 5: result = value >> (T)1; break;
     case 6: result = value | (T)0x100; break;
     case 7: result = value & (T)0xf0; break;
+    case 8: result = value + (T)19; break;
+    case 9: result = value * (T)9; break;
+    case 10: result = value ^ (T)0xaa; break;
+    case 11: result = value - (T)23; break;
     default: result = (T)99;
     }
     return result;

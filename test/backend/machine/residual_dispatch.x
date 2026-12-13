@@ -12,6 +12,9 @@ global u32 residual_dispatch(in u8 key, in u32 value) {
     case 6: return value / 3u32;
     case 7: return value & 31u32;
     case 8: return ~value;
+    case 9: return value * 7u32;
+    case 10: return value ^ 75u32;
+    case 11: return value + 23u32;
     default: return 101u32;
     }
 }

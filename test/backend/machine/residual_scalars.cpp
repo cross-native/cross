@@ -70,11 +70,11 @@ int main() {
     constexpr std::uint32_t value = 79;
     const std::uint32_t expected[] = {
         value + 11, value * 5, value ^ 21, value - 17, value >> 2,
-        value | 128, value / 3, value & 31, ~value,
+        value | 128, value / 3, value & 31, ~value, value * 7, value ^ 75, value + 23,
     };
     for (unsigned key = 0; key < 256; ++key) {
         if (residual_dispatch(static_cast<std::uint8_t>(key), value) !=
-                (key < 9 ? expected[key] : 101)) return 9;
+                (key < 12 ? expected[key] : 101)) return 9;
         if (residual_exhaustive_dispatch(key | 0xf0000000U, value) != expected[key & 7])
             return 10;
     }
