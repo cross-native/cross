@@ -22434,10 +22434,13 @@ private:
         auto body = std::make_unique<FunctionDecl>();
         body->name = callee.name + ".expand." + std::to_string(program_.functions.size());
         body->location = call.location;
-        body->source_unit = function_.source_unit;
+        // A declaration in another unit may supply the expander. Quoted
+        // names see that unit's private definitions, while the caller
+        // needs group visibility of the generated name in that case.
+        body->source_unit = expander.source_unit;
         body->source_namespace = expander.source_namespace;
         body->imports = expander.imports;
-        body->linkage = Linkage::Static;
+        body->linkage = body->source_unit == function_.source_unit ? Linkage::Static : Linkage::Group;
         body->inline_hint = true;
         body->return_type = callee.return_type;
         body->attributes.push_back({"always_inline", {}, call.location});

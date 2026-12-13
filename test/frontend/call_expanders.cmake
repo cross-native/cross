@@ -178,3 +178,25 @@ file(READ "${OUTPUT}/sink.s" asm)
 if(NOT asm MATCHES "call[ \t]+inspect.*3333.*call[ \t]+consume")
     message(FATAL_ERROR "expected store to move past inspect to the consuming arm\n${asm}")
 endif()
+
+# The caller can see a declaration without the expander in a different unit.
+file(WRITE "${OUTPUT}/decl.x" [=[
+static i32 hidden = 33;
+static $::meta::tokens give($::meta::call s) { return $::quote { hidden }; }
+[[expand(give)]] i32 helper();
+]=])
+file(WRITE "${OUTPUT}/use.x" [=[
+static i32 hidden = 77;
+i32 helper();
+[[used]] global i32 test_hygiene() { return helper(); }
+]=])
+execute_process(COMMAND "${CC}" -target x86_64-unknown-linux-gnu -O2 -fwhole-program -S
+    "${OUTPUT}/decl.x" "${OUTPUT}/use.x" -o "${OUTPUT}/scope.s"
+    RESULT_VARIABLE status OUTPUT_VARIABLE out ERROR_VARIABLE err)
+if(NOT status EQUAL 0)
+    message(FATAL_ERROR "expansion in another unit failed\n${out}${err}")
+endif()
+file(READ "${OUTPUT}/scope.s" asm)
+if(NOT asm MATCHES "\\.long[ \t]+33" OR asm MATCHES "\\.long[ \t]+77")
+    message(FATAL_ERROR "quoted name lost its defining unit\n${asm}")
+endif()
