@@ -54,7 +54,7 @@ endif()
 # Each safe neighbor uses a displacement from the very same index, including
 # in the unrolled loop. A possibly wrapping sum stays in the narrow domain.
 # The unrolled displacement checks below refer to a two-iteration group.
-foreach(flags "-funroll-factor=2" "-fno-unroll-loops")
+foreach(flags "-funroll-factor=2" "-funroll-factor=2;-fno-tree-pre" "-fno-unroll-loops")
     compile(x86_64-induction -target x86_64-unknown-linux-gnu -mabi=sysv_abi ${flags})
     foreach(function pair_sum pair_differences stride_pairs unmasked_stride_pairs)
         body(${function} text)
@@ -66,7 +66,13 @@ foreach(flags "-funroll-factor=2" "-fno-unroll-loops")
             message(FATAL_ERROR "${function} does not use a scaled displacement\n${text}")
         endif()
         set(address "[(]${CMAKE_MATCH_1},${CMAKE_MATCH_2},4[)]")
-        if(NOT text MATCHES "[\t ,]${address}")
+        # PRE carries the last word of the previous pair into the
+        # unrolled sum. Its two remaining reads are at +4 and +8.
+        set(other "")
+        if(function STREQUAL "pair_sum" AND flags STREQUAL "-funroll-factor=2")
+            set(other 8)
+        endif()
+        if(NOT text MATCHES "[\t ,]${other}${address}")
             message(FATAL_ERROR "${function} does not share its extended index\n${text}")
         endif()
     endforeach()
