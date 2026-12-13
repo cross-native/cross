@@ -112,3 +112,33 @@ global u32 apply(u32 operation, u32 word) {
     return bits(divisor(1, x, y));
 }
 #endif
+
+#ifdef PLACEMENT
+// The factor has a second use, so its merge survives placement. A hot
+// bypass pays for both product copies, a cold one does not.
+#define RETAIN(name, likely) \
+API f32 name(u32 gate, const f32 *p, f32 x, f32 *dst) { \
+    f32 factor = 1.0f32; \
+    if ($::expect(gate != 0, likely)) { \
+        if (gate & 2) factor = *p; \
+        else factor = p[3]; \
+    } \
+    f32 result = x * factor; \
+    *dst = factor; \
+    return result; \
+}
+RETAIN(hot_bypass, 0)
+RETAIN(cold_bypass, 1)
+
+// Both operands survive. Two merged results would need one more
+// floating register at the join than the single merged factor.
+API f32 live_inputs(u32 gate, const f32 *p, f32 x, f32 y, f32 *dst) {
+    f32 factor = 1.0f32;
+    if (gate) factor = *p;
+    f32 a = x * factor;
+    f32 b = y * factor;
+    dst[0] = x;
+    dst[1] = y;
+    return a + b;
+}
+#endif
