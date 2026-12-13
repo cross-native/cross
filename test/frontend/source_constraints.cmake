@@ -168,6 +168,12 @@ check(out_incomplete_not_read "same nominal record type in parameter copy-out"
 
 # Void calls retain effects but provide no input value, even where an outer
 # query, unused helper or unselected branch would otherwise erase the error.
+check(conditional_mixed_exit "conditional operands must both be void or both produce values"
+    "[[noreturn]] void stop(); global u32 entry(u32 x) { return x ? stop() : 3u32; }")
+check(conditional_statement_expression "expected expression"
+    "global void entry(u32 x) { x ? ({ empty(); }) : empty(); }")
+check(conditional_comma "expected '[)]'"
+    "global void entry(u32 x) { x ? (empty(), empty()) : empty(); }")
 set(void_value "void expression cannot supply a value")
 foreach(type u32 u128 f64 bool "u32 *" label Words)
     string(MAKE_C_IDENTIFIER "${type}" type_case)

@@ -4565,6 +4565,7 @@ private:
                 return type ? std::optional(hir_.unqualified(*type)) : std::nullopt;
             }
             if (expression.left->text == "$::assume" ||
+                expression.left->text == "$::_nop" ||
                 expression.left->text == "$::unreachable" ||
                 expression.left->text == "$::trap" ||
                 expression.left->text == "$::variadic_start") {
@@ -4622,6 +4623,7 @@ private:
     }
 
     std::optional<hir::TypeId> conditional_type(hir::TypeId left, hir::TypeId right) {
+        if (void_type(hir_, left) && void_type(hir_, right)) return left;
         const bool a = pointer_type(hir_, left), b = pointer_type(hir_, right);
         if (a && b) return hir_.common_pointer_type(left, right);
         // Source validation owns the integer-zero proof, retained on the source arm.
@@ -5795,6 +5797,11 @@ private:
             failed_ = true;
             co_return std::nullopt;
         }
+        // After a terminating operand, build the rest of the expression in
+        // a detached block. Pruning removes it and its inputs to any joins
+        // before verification, including conversions and short-circuit edges.
+        if (!current_block_ && &expression != discarded_expression_ && !naked_)
+            enter(new_block(expression.location));
         co_return destination ? std::optional<ValueId>(assignment_cast(*result, *destination,
                                                          expression.location))
                            : result;
@@ -8420,9 +8427,12 @@ private:
     ContinuationTask<std::optional<ValueId>> lower_conditional_async(const Expr& expression) {
         const auto then_type = infer_type(*expression.right);
         const auto else_type = infer_type(*expression.third);
-        if (!then_type || !else_type) co_return std::nullopt;
-        const auto common = void_type(hir_, *then_type) && void_type(hir_, *else_type)
-            ? then_type : conditional_type(expression, *then_type, *else_type);
+        if (!then_type || !else_type) {
+            const auto& arm = then_type ? *expression.third : *expression.right;
+            diagnostics_.error(arm.location, "cannot determine the type of this conditional operand");
+            co_return std::nullopt;
+        }
+        const auto common = conditional_type(expression, *then_type, *else_type);
         if (!common) {
             diagnostics_.error(expression.location, "conditional operands have no compatible common type");
             co_return std::nullopt;

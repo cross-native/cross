@@ -612,10 +612,13 @@ zero and is undefined when the finite result is not representable.
 
 An expression of type `void` has no value. It cannot supply an initializer,
 assignment source, value-producing cast, argument, or unnamed variadic
-argument. A void expression statement and void return forwarding keep their
-effects without a value. A cast to `void`, `(void)expression`, evaluates its
-operand of any type for its effects and discards the value. These source
-constraints also apply in untaken branches and unevaluated operands.
+argument. If either arm of `?:` has type `void`, both must have type `void`
+and the expression has type `void`. A call to a `noreturn` function keeps
+its declared result type for this check. A void expression statement and
+void return forwarding keep their effects without a value. A cast to `void`,
+`(void)expression`, evaluates its operand of any type for its effects and
+discards the value. These source constraints also apply in untaken branches
+and unevaluated operands.
 
 Initialization, including each entry of a brace initializer, assignment,
 arguments, return, and parameter copy-out all use assignment conversion and

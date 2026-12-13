@@ -4101,7 +4101,7 @@ if(BUILD_TESTING)
             LABELS "check.runtime;arch.mips;backend.native;middle;feature.pointer;isa.vr4300;isa.r3000;endian.big;endian.little;opt.${level}"
             SKIP_REGULAR_EXPRESSION "skipping MIPS")
     endforeach()
-    foreach(form array_parameters)
+    foreach(form array_parameters conditional_effects)
         foreach(level O0 O2 O3)
             add_test(NAME cross_runtime_${form}_${level}
                 COMMAND "${CMAKE_COMMAND}"
