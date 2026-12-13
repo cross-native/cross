@@ -11,7 +11,7 @@ foreach(mode normal strict)
     execute_process(COMMAND "${CC}" -target aarch64-none-elf -O2 ${flags}
                             -S "${SOURCE}" -o "${OUTPUT}/${mode}.s" COMMAND_ERROR_IS_FATAL ANY)
     file(READ "${OUTPUT}/${mode}.s" text)
-    foreach(fn copy_bytes copy_words fill_bytes copy_until fill_until copy_volatile)
+    foreach(fn copy_bytes copy_words fill_bytes fill_alias copy_until fill_until copy_volatile)
         string(FIND "${text}" "\n${fn}:\n" first)
         string(FIND "${text}" "\n.size ${fn}," end)
         if(first LESS 0 OR end LESS first)

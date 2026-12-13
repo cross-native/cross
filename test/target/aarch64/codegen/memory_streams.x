@@ -24,6 +24,11 @@
     while (d < end) { *d = value; ++d; }
 }
 
+typedef u32 Word [[aligned(1), may_alias]];
+[[noinline]] global void fill_alias(in Word *d, in uptr n) {
+    while (n) { *d++ = 0x47474747u32; --n; }
+}
+
 [[noinline]] global void copy_volatile(in volatile u8 *d, in const volatile u8 *s, in u32 n) {
     while (n != 0u32) { *d = *s; ++d; ++s; --n; }
 }
@@ -37,6 +42,12 @@ global i32 test_main() {
     volatile u8 device[5] = {31, 32, 33, 34, 35};
     copy_volatile(&device[1], &device[0], 4);
     for (u32 i = 0; i < 5u32; ++i) if (device[i] != 31u8) return 5;
+    for (uptr n = 0; n <= 39; ++n) {
+        for (uptr i = 0; i < 160; ++i) bytes[i] = 19;
+        fill_alias((Word *)(bytes + 1), n);
+        for (uptr i = 0; i < 160; ++i)
+            if (bytes[i] != (i > 0 && i <= n * 4 ? 71 : 19)) return 9;
+    }
     for (u32 n = 0; n <= 75u32; ++n) {
         for (u32 shift = 0; shift <= 72u32; ++shift) {
             const u32 src = 41u32;

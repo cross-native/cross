@@ -735,10 +735,14 @@ bool pack_stream(ManagedFunction& function, hir::Module& module, const Subtarget
                 values.push_back(b.operation(body, std::move(load), current));
             }
         } else {
+            // A splat needs the unqualified lane type even for a may_alias store.
+            auto fill = invariant(stored);
+            if (function.values[fill.value].type != scalar)
+                fill = b.cast(pre, scalar, CastOperation::Reinterpret, fill);
             ManagedValue splat;
             splat.kind = ValueKind::Splat;
             splat.type = packed_type;
-            splat.operands = {invariant(stored)};
+            splat.operands = {fill};
             values.assign(units, b.append(pre, std::move(splat)));
         }
         for (unsigned i = 0; i < units; ++i) {
