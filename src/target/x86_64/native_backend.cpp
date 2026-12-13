@@ -16178,6 +16178,20 @@ private:
         }
     }
 
+    static Opcode inverted_equality(Opcode op) {
+        switch (op) {
+        case Opcode::CmpEq: return Opcode::CmpNe;
+        case Opcode::CmpNe: return Opcode::CmpEq;
+        case Opcode::CmpEqImm: return Opcode::CmpNeImm;
+        case Opcode::CmpNeImm: return Opcode::CmpEqImm;
+        case Opcode::TestEq: return Opcode::TestNe;
+        case Opcode::TestNe: return Opcode::TestEq;
+        case Opcode::TestEqImm: return Opcode::TestNeImm;
+        case Opcode::TestNeImm: return Opcode::TestEqImm;
+        default: return Opcode::Invalid;
+        }
+    }
+
     // A materialized `(x & C) == 0` or `!= 0` tests the bits in place:
     // TEST and SETcc instead of AND, CMP, and SETcc. Branches and selects
     // fuse the same form themselves; this takes the comparisons they leave.
@@ -16200,6 +16214,31 @@ private:
             for (std::size_t index = 0; index < block.instructions.size();
                  ++index) {
                 auto& compare = block.instructions[index];
+                // Keep a single-use comparison in place and produce the
+                // inverted boolean there, even for a materialized result.
+                if (compare.opcode == Opcode::Iszero && !compare.patch &&
+                    !compare.has_side_effects && compare.defs.size() == 1 &&
+                    compare.uses.size() == 1 && compare.defs.front().kind ==
+                        machine::RegisterKind::Virtual) {
+                    const auto input = compare.uses.front();
+                    const auto found = input.kind == machine::RegisterKind::Virtual &&
+                            input.id < uses.size() && uses[input.id] == 1
+                        ? definitions.find(input.id) : definitions.end();
+                    if (found != definitions.end() && !removed.contains(found->second)) {
+                        auto& predicate = block.instructions[found->second];
+                        const auto inverse = inverted_equality(decode_opcode(predicate.opcode));
+                        if (inverse != Opcode::Invalid && !predicate.patch &&
+                            !predicate.has_side_effects && predicate.defs.size() == 1 &&
+                            predicate.defs.front() == input &&
+                            compare.defs.front().mode == input.mode) {
+                            predicate.opcode = inverse;
+                            predicate.defs = compare.defs;
+                            definitions[compare.defs.front().id] = found->second;
+                            removed.insert(index);
+                            continue;
+                        }
+                    }
+                }
                 const bool equal = compare.opcode == Opcode::CmpEqImm;
                 if ((equal || compare.opcode == Opcode::CmpNeImm) &&
                     compare.defs.size() == 1 && compare.uses.size() == 1 &&

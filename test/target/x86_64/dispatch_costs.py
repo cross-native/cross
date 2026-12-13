@@ -29,6 +29,9 @@ for flags in (["-O2"], ["-O3"], ["-O3", "-fno-schedule-insns2"],
         assert re.search(r"cmpb\s+\$29, 16\(", body("lookup")), body("lookup")
         assert "movzbl" in body("observed"), body("observed")
         assert "movzbl" in body("retain"), body("retain")
+        for name, condition in (("present", "setne"), ("absent", "sete"),
+                                ("different", "setne")):
+            assert re.findall(r"\bset\w+", body(name)) == [condition], body(name)
     if "-fno-machine-combine" in flags:
         assert "imul" in body("offset"), body("offset")
     if "-fno-fold-memory-operands" in flags:

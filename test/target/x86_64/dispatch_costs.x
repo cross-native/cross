@@ -42,6 +42,16 @@ global u64 choose(const Row *p, u32 mode, u32 packed) {
     return 55u64;
 }
 
+[[noinline]] global u32 present(in u8 x) { return !((x & 13u32) == 0u32); }
+[[noinline]] global u32 absent(in u8 x) { return !((x & 13u32) != 0u32); }
+[[noinline]] global u32 different(in u32 x, in u32 y) { return !(x == y); }
+
+[[noinline]]
+global u32 both(in u32 x) {
+    bool clear = (x & 13u32) == 0u32;
+    return ((u32)clear << 4) | (u32)!clear;
+}
+
 [[abi("sysv_abi")]]
 global i32 test_entry() {
     Row rows[4] = {{2u64, 5u64, 29u8}, {7u64, 11u64, 37u8},
@@ -55,5 +65,9 @@ global i32 test_entry() {
     if (choose(rows, 2u32, 0x1b0u32) != 11u64) return 7;
     if (choose((const Row *)0, 3u32, 0u32) != 55u64) return 8;
     if (observed(&rows[0].mark, rows) != 5u64 || observed(&rows[2].mark, rows) != 2u64) return 9;
+    if (present(2) != 0 || present(11) != 1) return 10;
+    if (absent(2) != 1 || absent(11) != 0) return 11;
+    if (different(12, 12) != 0 || different(12, 11) != 1) return 12;
+    if (both(2) != 16 || both(11) != 1) return 13;
     return 0;
 }
