@@ -174,13 +174,14 @@ bool FunctionPlanner::may_lead(const machine::Function& function,
     if (hilo_access(function, value) && !multiply) {
         return false;
     }
+    const auto silent = [&](const machine::Instruction& op) {
+        return (speculative || op.opcode == Opcode::Reinterpret) && no_output_prefix(function, op);
+    };
     if (candidate > first && candidate + 1 < instructions.size()) {
         auto before = candidate - 1;
         auto after = candidate + 1;
-        if (speculative) {
-            while (before > first && no_output_prefix(function, instructions[before])) --before;
-            while (after + 1 < instructions.size() && no_output_prefix(function, instructions[after])) ++after;
-        }
+        while (before > first && silent(instructions[before])) --before;
+        while (after + 1 < instructions.size() && silent(instructions[after])) ++after;
         // A split writer doesn't open the MFHI/MFLO exclusion window.
         const bool after_writer = speculative &&
             split_hilo_start(decode_opcode(instructions[before].opcode)) &&
@@ -196,11 +197,12 @@ bool FunctionPlanner::may_lead(const machine::Function& function,
     // naming them in Machine IR. A frame result can also write the
     // very slot from which a prospective donor reloads.
     PhysicalSet scratches{std::uint64_t{0x3f} << fpr_physical_base};
-    if (speculative) scratches.set(1); // $at
+    // A selected order test can name $at even in an ordinary target scan.
+    if (speculative || order_test(value)) scratches.set(1);
     const bool touches_scratch = ((reads | writes) & scratches).any();
     for (auto passed = first; passed < candidate; ++passed) {
         const auto& other = instructions[passed];
-        if (speculative && no_output_prefix(function, other)) continue;
+        if (silent(other)) continue;
         const auto other_writes =
             registers(other.defs) | registers(other.clobbers);
         // The fixed adjustment has explicit register effects. Saves
@@ -420,26 +422,20 @@ bool FunctionPlanner::no_output_prefix(const machine::Function& function,
          opcode == Opcode::LifetimeEnd || opcode == Opcode::IntrinsicNoop)) {
         return true;
     }
-    // Retain the size presets' existing slot and forwarding choices.
-    if (options_.optimize_for != OptimizationGoal::Speed) return false;
-    if ((value.kind != machine::InstructionKind::Copy &&
-         (value.kind != machine::InstructionKind::Target ||
-          opcode != Opcode::Reinterpret)) ||
-        value.defs.size() != 1 || value.uses.size() != 1 ||
-        value.defs.front().mode != value.uses.front().mode ||
-        value.has_side_effects || value.patch || value.may_load ||
-        value.may_store || !value.clobbers.empty()) {
-        return false;
-    }
+    if (value.has_side_effects || value.patch || value.may_load ||
+        value.may_store || !value.clobbers.empty()) return false;
+    // A coalesced view emits no word even when its width changes.
+    if (value.kind == machine::InstructionKind::Target && opcode == Opcode::Reinterpret)
+        return emits_nothing(function, value);
+    if (options_.optimize_for != OptimizationGoal::Speed ||
+        value.kind != machine::InstructionKind::Copy ||
+        value.defs.size() != 1 || value.uses.size() != 1) return false;
     const auto destination = value.defs.front();
     const auto source = value.uses.front();
-    return (assigned_gpr(function, destination) &&
-            assigned_gpr(function, source) &&
-            same_physical_assignment(function, destination, source)) ||
-        (value.kind == machine::InstructionKind::Copy &&
-         assigned_fpr(function, destination) &&
-         assigned_fpr(function, source) &&
-         same_physical_assignment(function, destination, source));
+    return destination.mode == source.mode &&
+        ((assigned_gpr(function, destination) && assigned_gpr(function, source)) ||
+         (assigned_fpr(function, destination) && assigned_fpr(function, source))) &&
+        same_physical_assignment(function, destination, source);
 }
 
 // The target of `block`'s unconditional branch when the instructions

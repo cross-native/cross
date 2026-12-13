@@ -854,6 +854,9 @@ bool FunctionPlanner::single_delay_slot_instruction(
                               function, candidate.defs.front(),
                               candidate.uses.front()));
     }
+    // Selected SLT(U) and SLTI(U) words include branch tests with
+    // an explicit physical destination and parts of split comparisons.
+    if (order_test(candidate)) return !candidate.may_trap;
     if (opcode >= Opcode::CmpEq && opcode <= Opcode::CmpUge) {
         const auto* immediate = candidate.operands.size() == 2
             ? std::get_if<machine::ImmediateOperand>(
@@ -1202,10 +1205,26 @@ std::optional<DelayPlan> FunctionPlanner::scan_local_slot(
         }
     }
     if (!found) return std::nullopt;
-    if (price_edges && options_.optimize_for == OptimizationGoal::Speed &&
-        !block.successors.empty() && std::ranges::any_of(sequence, [&](const auto* value) {
+    // An annulled slot can remove a jump as well as its delay word.
+    // Don't displace it with a local fill that only trades a NOP for
+    // a load interlock, even when optimizing for size.
+    const auto skips_jump = [&] {
+        if (!selects_branch_likely() || block.successors.size() != 2 ||
+            terminator.kind != machine::InstructionKind::ConditionalBranch) return false;
+        const auto next = layout_successor(function, block.id);
+        for (const auto to : block.successors) {
+            const auto& arm = function.blocks[to.value];
+            if (to == next || arm.cold != block.cold || arm.predecessors.size() != 1 ||
+                edge_has_phi_copies(function, block.id, to)) continue;
+            const auto bridge = forwarded_operation(function, SlotPlanning{}, to);
+            if (bridge && layout_successor(function, to) != bridge->target) return true;
+        }
+        return false;
+    };
+    if (price_edges && !block.successors.empty() &&
+        std::ranges::any_of(sequence, [&](const auto* value) {
             return load_gap(subtarget_, *value, &function) != 0;
-        })) {
+        }) && (options_.optimize_for == OptimizationGoal::Speed || skips_jump())) {
         std::vector<LoadReader> followers;
         for (const auto to : block.successors) {
             const auto& target = *find_block(function, to);
@@ -1265,7 +1284,8 @@ std::optional<DelayPlan> FunctionPlanner::scan_local_slot(
             }
             limit = other->first;
         }
-        if (cost(sequence.size()) < best) return std::nullopt;
+        const auto empty = cost(sequence.size());
+        if (empty < best || (empty == best && skips_jump())) return std::nullopt;
     }
     return DelayPlan{found->first, found->second};
 }
@@ -1348,7 +1368,8 @@ std::optional<std::pair<std::size_t, std::int64_t>> FunctionPlanner::scan_delay_
     // A copy within one register emits nothing: it neither moves nor
     // stands in the way, even when it writes a bound register.
     const auto silent = [&](const machine::Instruction& value) {
-        return value.kind == machine::InstructionKind::Copy && emits_nothing(function, value);
+        return (value.kind == machine::InstructionKind::Copy && emits_nothing(function, value)) ||
+            (value.opcode == Opcode::Reinterpret && no_output_prefix(function, value));
     };
     bool adjacent = limit == sequence.size() && hir_.function(function.source).naked &&
         terminator.kind == machine::InstructionKind::IndirectBranch;
@@ -1401,24 +1422,6 @@ std::optional<std::pair<std::size_t, std::int64_t>> FunctionPlanner::scan_delay_
                     displacement -= *amount;
                     continue;
                 }
-            }
-            // A coalesced integer view emits nothing. At size goals a
-            // return can also read a different word-sized view of the
-            // same GPR after the selected producer runs in its slot.
-            if (crossed.kind == machine::InstructionKind::Target &&
-                crossed.opcode == Opcode::Reinterpret &&
-                crossed.defs.size() == 1 && crossed.uses.size() == 1 &&
-                (crossed.defs.front().mode == crossed.uses.front().mode ||
-                 (terminator.kind == machine::InstructionKind::Return &&
-                  (options_.optimize_for == OptimizationGoal::Size ||
-                   options_.optimize_for == OptimizationGoal::MinimumSize) &&
-                  !crossed.patch && !crossed.has_side_effects &&
-                  crossed.defs.front().mode.bits <= 32 &&
-                  crossed.uses.front().mode.bits <= 32)) &&
-                assigned_gpr(function, crossed.defs.front()) &&
-                same_physical_assignment(function, crossed.defs.front(),
-                                         crossed.uses.front())) {
-                continue;
             }
             legal = (!barrier(crossed) || prologue_save(crossed)) &&
                 !(store && crossed.may_load) &&
@@ -1907,18 +1910,6 @@ std::optional<std::uint64_t> FunctionPlanner::previous_element_load(
 }
 
 
-// The ordering half of a three-way comparison lowers to one
-// nontrapping register instruction, even for a fused branch.
-static bool orders_same_pair(const machine::Instruction& branch,
-                             const machine::Instruction& test) {
-    return branch.kind == machine::InstructionKind::ConditionalBranch &&
-        (branch.condition_predicate == Opcode::Beq || branch.condition_predicate == Opcode::Bne) &&
-        (test.opcode == Opcode::Slt || test.opcode == Opcode::Sltu) &&
-        test.defs.size() == 1 && test.defs.front().kind == machine::RegisterKind::Physical &&
-        test.defs.front().id == 1 && test.uses.size() == 2 &&
-        std::ranges::is_permutation(test.uses, branch.uses);
-}
-
 // An operation that a branch's delay slot may run on both edges
 // although only one of them would: one instruction that neither
 // touches memory, other than a load that cannot fault, nor raises an
@@ -1987,7 +1978,7 @@ bool FunctionPlanner::speculative_delay_instruction(
     case Opcode::Extract: return true;
     default: {
         const auto opcode = decode_opcode(candidate.opcode);
-        return opcode >= Opcode::CmpEq && opcode <= Opcode::CmpUge;
+        return order_test(candidate) || (opcode >= Opcode::CmpEq && opcode <= Opcode::CmpUge);
     }
     }
 }
@@ -2045,9 +2036,15 @@ void FunctionPlanner::plan_fallthrough_delays(const machine::Function& function,
             depths[next->value] >= depths[block.id.value];
         const bool rarely_taken = options_.optimize_for == OptimizationGoal::Speed &&
             edge_probability(plan_.profile_edges, block, taken) <= 0.25;
-        if (slots.edges.contains(edge_key(block.id, taken)) && !rarely_taken &&
+        if (const auto edge = slots.edges.find(edge_key(block.id, taken));
+            edge != slots.edges.end() && !rarely_taken &&
             (!exits || move_bridge(function, block.id, taken))) {
-            continue;
+            // At size goals try a direct donor before duplicating a
+            // word beyond an empty jump. Threading already bypasses
+            // that jump, so only the private donor saves a word.
+            if (options_.optimize_for == OptimizationGoal::Speed ||
+                edge->second.successor == taken || edge->second.elide_original ||
+                edge->second.forward) continue;
         }
         std::size_t first = 0;
         const auto& instructions = fallthrough->instructions;
@@ -2092,11 +2089,7 @@ void FunctionPlanner::plan_fallthrough_delays(const machine::Function& function,
         for (auto index = first; index + 1 < instructions.size();
              ++index) {
             const auto& candidate = instructions[index];
-            // An equality exit can issue the ordering test of the same
-            // operands. The fused branch uses a single SLT(U) into $at.
-            const bool order = extend && exits && index == 0 && !prologue &&
-                orders_same_pair(branch, candidate);
-            if ((!order && !speculative_delay_instruction(function, candidate, &block, *next)) ||
+            if (!speculative_delay_instruction(function, candidate, &block, *next) ||
                 (split_hilo_start(decode_opcode(candidate.opcode)) &&
                  !hilo_writer_fits_slot(function, block.id)) ||
                 (physical_registers(function, candidate.defs.front()) & live_taken).any()) {
@@ -2587,18 +2580,6 @@ void FunctionPlanner::plan_successor_delay_slots(const machine::Function& functi
              index < successor->instructions.size(); ++index) {
             const auto& candidate = successor->instructions[index];
             if (no_output_prefix(function, candidate)) continue;
-            // At the next iteration's comparison a coalesced widening
-            // emits no word. Let its guard issue the address scale.
-            if (!cross_part && index == 0 && options_.optimize_for == OptimizationGoal::Speed &&
-                source.successors.size() == 2 && successor->predecessors.size() == 1 &&
-                candidate.opcode == Opcode::Reinterpret && emits_nothing(function, candidate) &&
-                successor->instructions.size() > 2 && successor->instructions[1].opcode == Opcode::Shl &&
-                successor->successors.size() == 2 &&
-                std::ranges::any_of(successor->successors, [&](auto id) {
-                    const auto& code = function.blocks[id.value].instructions;
-                    return !code.empty() &&
-                        orders_same_pair(successor->instructions.back(), code.front());
-                })) continue;
             if (cross_part && (candidate.opcode == Opcode::Machine ||
                 candidate.frame_effect ||
                 std::ranges::any_of(candidate.operands, [](const auto& operand) {
@@ -2632,11 +2613,6 @@ void FunctionPlanner::plan_successor_delay_slots(const machine::Function& functi
                     !hilo_delay_safe(source.id)) {
                     break;
                 }
-                candidate_index = index;
-            } else if (!cross_part && allow_fused_compare && candidate.defs.size() == 1 &&
-                       candidate.defs.front().kind == machine::RegisterKind::Physical &&
-                       candidate.defs.front().id == 1 &&
-                       order_test(candidate)) {
                 candidate_index = index;
             } else if (!cross_part && allow_fused_compare &&
                        single_fused_compare_instruction(
