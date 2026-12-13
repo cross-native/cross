@@ -2316,6 +2316,25 @@ if(BUILD_TESTING)
             LABELS "check.runtime;arch.mips;backend.native;feature.delay_slots;feature.memory;profile.o32;isa.vr4300;endian.big;endian.little;opt.O2"
             SKIP_REGULAR_EXPRESSION "skipping MIPS")
     endforeach()
+    set(slot_probability ${CMAKE_SOURCE_DIR}/test/target/mips/slot_probability)
+    add_test(NAME cross_mips_slot_probability_codegen
+        COMMAND "${Python3_EXECUTABLE}" "${slot_probability}.py"
+            $<TARGET_FILE:cross_cc> "${slot_probability}.x")
+    set_tests_properties(cross_mips_slot_probability_codegen PROPERTIES
+        LABELS "check.codegen;arch.mips;backend.native;feature.delay_slots;feature.sample_profile;profile.o32;isa.vr4300;endian.big;endian.little;opt.O2")
+    foreach(layout reorder-blocks no-reorder-blocks)
+        set(name cross_mips_slot_probability_${layout})
+        set(flags -f${layout} -fno-if-conversion -fno-reorder-blocks-and-partition
+            -fprofile-sample-use=${slot_probability}.prof)
+        add_test(NAME ${name}
+            COMMAND "${CMAKE_COMMAND}" -DCC=$<TARGET_FILE:cross_cc>
+                -DSOURCE=${slot_probability}.x -DSTARTUP=${CMAKE_SOURCE_DIR}/test/support/mips_entry_start.s
+                -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/${name} -DMIPS_CPUS=vr4300
+                -DEXPECTED=P "-DCC_FLAGS=${flags}"
+                -P "${CMAKE_SOURCE_DIR}/test/language/semantics/mips.cmake")
+        set_tests_properties(${name} PROPERTIES SKIP_REGULAR_EXPRESSION "skipping MIPS"
+            LABELS "check.runtime;arch.mips;backend.native;feature.delay_slots;feature.sample_profile;profile.o32;isa.vr4300;endian.big;endian.little;opt.O2")
+    endforeach()
     set(slot_comparisons ${CMAKE_SOURCE_DIR}/test/target/mips/slot_comparisons.x)
     add_test(NAME cross_mips_slot_comparisons_codegen
         COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/test/target/mips/slot_comparisons.py"
