@@ -24767,11 +24767,11 @@ BlockId branch_for_select(detail::LoopBuilder& builder, BlockId head, ValueId fi
 }
 
 // MIR has no allocation yet. When callers use callee clobber summaries,
-// even an otherwise free color can cost a save in a hotter caller. Keep
-// the old placement if a bank needs more colors at the join or its peak.
+// even an otherwise free color can cost a save in a hotter caller.
+// A target can retry with a price for keeping additional FP colors.
 bool floating_placement_fits(const ManagedFunction& function, const hir::Module& module,
                              const Subtarget& subtarget, const CompilerOptions& options,
-                             BlockId owner, PressureJoin join) {
+                             BlockId owner, PressureJoin join, bool keep_floating) {
     const RegisterBudget budget(function, module, subtarget, options, 0, std::nullopt, true);
     if (!budget.modeled()) return false;
     const auto live = block_liveness(function);
@@ -24785,7 +24785,7 @@ bool floating_placement_fits(const ManagedFunction& function, const hir::Module&
     for (unsigned bank = 0; bank < capacity.size(); ++bank) {
         if (after.across[bank] > std::max(before.across[bank], preserved[bank]) ||
             after.peak[bank] > std::max(before.peak[bank], capacity[bank])) return false;
-        if (options.ipa_ra && options.private_abi &&
+        if (options.ipa_ra && options.private_abi && !(bank == 1 && keep_floating) &&
             (join.entry[bank] > original.entry[bank] || after.peak[bank] > before.peak[bank] ||
              after.across[bank] > before.across[bank])) return false;
     }
@@ -24815,7 +24815,8 @@ std::uint64_t floating_edge_frequency(const ManagedFunction& function,
 // short load/store prefix can follow the same edges in its original order.
 bool distribute_floating_operations(ManagedFunction& function, const ManagedModule& managed,
                                     const hir::Module& module,
-                                    const Subtarget& subtarget, const CompilerOptions& options) {
+                                    const Subtarget& subtarget, const CompilerOptions& options,
+                                    std::uint64_t save_budget = 0) {
     const auto& costs = subtarget.target().cost_model;
     if (!costs.floating_instructions || !options.tree_dce || !function.labels.empty() ||
         options.optimize_for != OptimizationGoal::Speed) return false;
@@ -24949,8 +24950,15 @@ bool distribute_floating_operations(ManagedFunction& function, const ManagedModu
         // The hottest work edge inherits the original instructions.
         added -= hottest_work * operations.size();
         const auto split = select ? std::optional{operations.front()} : std::nullopt;
-        if (added >= saved || !floating_placement_fits(function, module, subtarget, options,
-                                                       *owner, {split, translated})) continue;
+        if (added >= saved) continue;
+        // A separately wrapped save can run at the join's frequency.
+        // Keep the capacity checks even when the callee can pay for it.
+        if (save_budget && save_budget <= branch_certain &&
+            (select || !options.shrink_wrap_separate ||
+             Cost{frequency[owner->value]} * branch_certain >=
+                 Cost{frequency[function.entry.value]} * save_budget)) continue;
+        if (!floating_placement_fits(function, module, subtarget, options,
+                                     *owner, {split, translated}, save_budget != 0)) continue;
 
         detail::LoopBuilder builder{function, module, source.location};
         auto join = *owner;
@@ -37911,6 +37919,16 @@ std::optional<ManagedFunction> narrow_vector_expressions(
         rewritten->values[root.id.value].cast = CastOperation::Reinterpret;
     }
     return rewritten;
+}
+
+bool place_private_floating_operations(ManagedFunction& function, const ManagedModule& managed,
+                                       const hir::Module& module, const Subtarget& subtarget,
+                                       const CompilerOptions& options, std::uint64_t save_budget) {
+    if (!options.tree_pre || !save_budget ||
+        !distribute_floating_operations(function, managed, module, subtarget, options, save_budget))
+        return false;
+    eliminate_dead_values(function, module, options.floating_environment);
+    return true;
 }
 
 void prune_unreachable_blocks(ManagedFunction& function) {

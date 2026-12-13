@@ -863,6 +863,7 @@ public:
                     Diagnostics& diagnostics,
                     FunctionPlan& plan,
                     native::DebugInfo* debug = nullptr);
+    void prepare_frame(machine::Function& function);
     bool lower_frame(machine::Function& function);
     void select_final_frames_and_calls(machine::Function& function);
     struct LoopReadCost {
@@ -942,7 +943,6 @@ private:
     void prepare_tail_returns(machine::Function& function);
     bool explicit_unwind() const;
     bool pinned_frame(const machine::Function& function) const;
-    void prepare_frame(machine::Function& function);
     void materialize_frame(machine::Function& function);
     bool large_code_model() const;
     bool far_calls() const;

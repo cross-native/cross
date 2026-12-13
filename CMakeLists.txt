@@ -6205,6 +6205,26 @@ if(BUILD_TESTING)
             LABELS "check.runtime;arch.mips;backend.native;feature.raw;feature.calls;feature.abi;isa.vr4300;profile.o32;endian.big;endian.little;opt.O2")
     endforeach()
 
+    foreach(endian b l)
+        set(byte_order big)
+        if(endian STREQUAL "l")
+            set(byte_order little)
+        endif()
+        foreach(mode hot cold)
+            set(name cross_mips_private_local_saves_${endian}_${mode})
+            add_test(NAME ${name}
+                COMMAND "${CMAKE_COMMAND}"
+                    -DCC=$<TARGET_FILE:cross_cc>
+                    -DSOURCE=${CMAKE_SOURCE_DIR}/test/target/mips/private_local_saves.x
+                    -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/${name}
+                    -DMIPS_ENDIANS=${endian} -DMODE=${mode}
+                    -P "${CMAKE_SOURCE_DIR}/test/target/mips/private_local_saves.cmake")
+            set_tests_properties(${name} PROPERTIES
+                LABELS "check.runtime;arch.mips;endian.${byte_order};backend.native;feature.calls;feature.abi;feature.register_allocation;feature.profile;isa.vr4300;opt.O2"
+                SKIP_REGULAR_EXPRESSION "skipping MIPS")
+        endforeach()
+    endforeach()
+
     set(group_word_dir "${CMAKE_SOURCE_DIR}/test/target/mips")
     set(group_word_exports "-fwhole-program-exports=${group_word_dir}/group_word.exports")
     add_test(NAME cross_mips_group_word_codegen

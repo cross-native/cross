@@ -315,6 +315,9 @@ struct Function {
     std::vector<std::string> dynamic_free;
     // Physical registers to save if allocation finds an actual clobber.
     std::vector<std::string> dynamic_save_if_written;
+    // Cost of exposing an allocated register to callers, in save/restore
+    // pairs per entry, scaled by branch_certain.
+    std::vector<std::pair<std::string, std::uint64_t>> dynamic_save_budget;
     // Kept registers that retain their full width across narrower calls.
     std::vector<std::string> dynamic_keep_full;
     // The register in which a planned dynamic function returns the final

@@ -1,0 +1,87 @@
+# Copyright (C) 2026 Cross contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
+cmake_minimum_required(VERSION 3.20)
+
+set(MIPS_CPUS vr4300)
+set(MIPS_SINGLE_CASE ON)
+set(EXPECTED P)
+set(STARTUP "${CMAKE_CURRENT_LIST_DIR}/separate_start.s")
+if(MIPS_ENDIANS STREQUAL "b")
+    set(triple mips-unknown-elf)
+else()
+    set(triple mipsel-unknown-elf)
+endif()
+
+function(compile)
+    execute_process(COMMAND "${CC}" -S -target ${triple} -march=vr4300 -mabi=o32
+        -O2 -fno-eval-calls ${ARGN} --print-call-interfaces "${SOURCE}" -o "${OUTPUT}.s"
+        COMMAND_ERROR_IS_FATAL ANY ERROR_VARIABLE interfaces)
+    file(READ "${OUTPUT}.s" text)
+    set(assembly "${text}" PARENT_SCOPE)
+    if(NOT interfaces MATCHES "_recur\tfixed" OR NOT interfaces MATCHES "first\tfixed")
+        message(FATAL_ERROR "Expected fixed recursive and escaped interfaces\n${interfaces}")
+    endif()
+endfunction()
+
+function(check_pair name reg present)
+    string(FIND "${assembly}" "\n${name}:\n" start)
+    string(FIND "${assembly}" "\n.end ${name}" end)
+    math(EXPR length "${end} - ${start}")
+    string(SUBSTRING "${assembly}" "${start}" "${length}" body)
+    foreach(op s l)
+        if(body MATCHES "\t${op}(d|w|dc1)\t[$]${reg},[0-9]+[(][$]sp[)]")
+            set(found ON)
+        else()
+            set(found OFF)
+        endif()
+        if(NOT found STREQUAL present)
+            message(FATAL_ERROR "Unexpected ${op} transfer of ${reg} in ${name}\n${body}")
+        endif()
+    endforeach()
+endfunction()
+
+compile()
+foreach(name dot fold recur scatter)
+    string(REGEX MATCH "__cross_static_[0-9]+_${name}" ${name} "${assembly}")
+endforeach()
+if(MODE STREQUAL "hot")
+    set(entries 1000)
+    set(local OFF)
+    set(caller ON)
+else()
+    set(entries 10)
+    set(local ON)
+    set(caller OFF)
+endif()
+set(profile "${OUTPUT}.prof")
+file(WRITE "${profile}" "")
+# Neither caller alone would justify saving the FP registers with
+# 100 callee entries. The two 80-entry callers together do.
+if(MODE STREQUAL "cold")
+    file(APPEND "${profile}" "${dot}:100:100
+ 1: 100
+")
+else()
+    file(APPEND "${profile}" "${dot}:${entries}:${entries}
+ 1: ${entries}
+")
+endif()
+foreach(fn "${fold}" "${scatter}")
+    file(APPEND "${profile}" "${fn}:${entries}:${entries}\n 1: ${entries}\n")
+endforeach()
+foreach(fn first second apply_scale "${recur}")
+    file(APPEND "${profile}" "${fn}:80:80\n 1: 80\n")
+endforeach()
+set(CC_FLAGS -fno-eval-calls "-fprofile-sample-use=${profile}")
+compile(${CC_FLAGS})
+check_pair("${fold}" s0 "${local}")
+check_pair("${dot}" f20 "${local}")
+check_pair(first s0 "${caller}")
+check_pair(first f20 "${caller}")
+check_pair(second f20 "${caller}")
+# The bypass needs a second incoming value at the join. Only permit
+# that pressure increase if the private callee can cover the save.
+if((local AND assembly MATCHES "16256") OR (caller AND NOT assembly MATCHES "16256"))
+    message(FATAL_ERROR "Unexpected unit factor placement")
+endif()
+include("${CMAKE_CURRENT_LIST_DIR}/../../language/semantics/mips.cmake")

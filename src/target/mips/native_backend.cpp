@@ -1631,9 +1631,7 @@ bool planned_preserves(const hir::Function& entity, std::string_view name) {
 bool planned_preserves(const hir::Function& entity, std::string_view name,
                        const machine::Function& body) {
     if (planned_preserves(entity, name)) return true;
-    if (std::ranges::find(entity.dynamic_save_if_written, name) ==
-        entity.dynamic_save_if_written.end()) return false;
-    const auto physical = gpr_id(name);
+    const auto physical = physical_register_id(name);
     return physical && std::ranges::find(body.callee_saved_registers, *physical) !=
                body.callee_saved_registers.end();
 }
@@ -27040,7 +27038,8 @@ private:
 
     void save_priced_clobbers(machine::Function& function) const {
         const auto& entity = hir_.function(function.source);
-        if (entity.dynamic_save_if_written.empty() || function.frame.elide_incoming_saves) return;
+        if ((entity.dynamic_save_if_written.empty() && entity.dynamic_save_budget.empty()) ||
+            function.frame.elide_incoming_saves) return;
         const auto paths = machine::save_paths(function);
         const auto written = clobbered_registers(function, true, true, paths);
         // Allocation and the earlier preservation plan already price
@@ -27053,6 +27052,54 @@ private:
                 save_register(function, reg);
             }
         }
+
+        // Inspect a single frame layout for all the newly priced colors.
+        // This leaves the allocation and the call endpoints unchanged.
+        std::vector<std::pair<machine::PhysicalRegisterId, std::uint64_t>> candidates;
+        for (const auto& [name, budget] : entity.dynamic_save_budget) {
+            const auto reg = *physical_register_id(name);
+            const bool pair = reg.value >= fpr_physical_base && paired_fprs(subtarget_);
+            if ((!written.contains(reg.value) && !(pair && written.contains(reg.value + 1))) ||
+                (pair && split_fpr_save(reg)) ||
+                std::ranges::find(function.callee_saved_registers, reg) !=
+                    function.callee_saved_registers.end()) continue;
+            candidates.emplace_back(reg, budget);
+        }
+        if (candidates.empty()) return;
+        const bool size = options_.optimize_for == OptimizationGoal::Size ||
+                          options_.optimize_for == OptimizationGoal::MinimumSize;
+        std::array<std::uint64_t, 64> costs{};
+        costs.fill(branch_certain);
+        std::uint64_t setup = 0;
+        if (!size && options_.shrink_wrap) {
+            auto trial = function;
+            for (const auto& [reg, budget] : candidates) save_register(trial, reg);
+            FunctionPlan plan(subtarget_);
+            FunctionPlanner planner(managed_, hir_, subtarget_, options_, diagnostics_, plan);
+            planner.prepare_frame(trial);
+            const auto weight = native::estimated_block_frequencies(trial, branch_certain);
+            const auto entry = trial.frame.prologue_block.value_or(trial.entry);
+            costs.fill(weight[entry.value]);
+            for (const auto& item : trial.frame.components) costs[item.saved.id] = 0;
+            for (const auto& block : trial.blocks) {
+                for (const auto& op : block.instructions) {
+                    if (!op.frame_effect || op.frame_effect->operation != machine::FrameOperation::Save)
+                        continue;
+                    for (const auto& piece : op.frame_effect->transfers)
+                        costs[piece.reg.id] += weight[block.id.value];
+                }
+            }
+            if (function.callee_saved_registers.empty() && !function.frame.local_size &&
+                !function.frame.outgoing_argument_size) setup = weight[entry.value];
+        }
+        // The first save in a frameless leaf also pays for stack adjustment.
+        // Amortize it over all profitable saves together.
+        std::uint64_t saving = 0;
+        for (const auto& [reg, budget] : candidates)
+            if (budget > costs[reg.value]) saving += budget - costs[reg.value];
+        if (saving <= setup) return;
+        for (const auto& [reg, budget] : candidates)
+            if (budget > costs[reg.value]) save_register(function, reg);
     }
 
     void record_private_clobbers(const machine::Function& function) {
@@ -28197,7 +28244,9 @@ struct CallLiveness {
     std::optional<hir::FunctionId> callee;
     unsigned live{};
     unsigned wide{};
+    unsigned floating{};
     std::uint64_t frequency{1};
+    mir::BlockId block;
     bool returning{};
 };
 
@@ -28253,12 +28302,14 @@ std::vector<CallLiveness> call_liveness(const mir::ManagedModule& managed,
         const auto& type = module.type(value.type);
         return type.kind == hir::Type::Kind::Pointer ||
                (type.kind == hir::Type::Kind::Builtin && !is_void(module, value.type) &&
-                !is_floating(module, value.type) && type_bits(module, value.type) <= 64);
+                type_bits(module, value.type) <= 64);
     };
-    Bits wide(words);
+    Bits wide(words), floating(words);
     for (const auto& value : function.values) {
-        if (tracked(value.id) && type_bits(module, value.type) > 32)
-            wide[value.id.value / 64U] |= std::uint64_t{1} << (value.id.value % 64U);
+        if (!tracked(value.id)) continue;
+        const auto mask = std::uint64_t{1} << (value.id.value % 64U);
+        if (is_floating(module, value.type)) floating[value.id.value / 64U] |= mask;
+        else if (type_bits(module, value.type) > 32) wide[value.id.value / 64U] |= mask;
     }
     const auto set = [&](Bits& bits, mir::ValueId id) {
         if (tracked(id)) bits[id.value / 64U] |= std::uint64_t{1} << (id.value % 64U);
@@ -28371,14 +28422,16 @@ std::vector<CallLiveness> call_liveness(const mir::ManagedModule& managed,
             const auto& value = function.values[id->value];
             clear(live, *id);
             if (value.kind == mir::ValueKind::Call) {
-                unsigned count = 0, doublewords = 0;
+                unsigned count = 0, doublewords = 0, fp = 0;
                 for (std::size_t i = 0; i < words; ++i) {
-                    count += static_cast<unsigned>(std::popcount(live[i]));
+                    count += static_cast<unsigned>(std::popcount(live[i] & ~floating[i]));
+                    fp += static_cast<unsigned>(std::popcount(live[i] & floating[i]));
                     doublewords += static_cast<unsigned>(std::popcount(live[i] & wide[i]));
                 }
                 const std::uint64_t frequency = index < counts.size() ? counts[index].executions
                     : size_goal || !looped[index] ? 1U : 8U;
-                result.push_back({*id, value.callee, count, doublewords, frequency, paths.contains(block.id)});
+                result.push_back({*id, value.callee, count, doublewords, fp, frequency,
+                                  block.id, paths.contains(block.id)});
             }
             read(value, live);
         }
@@ -28704,7 +28757,8 @@ bool plan_dynamic_interfaces(const mir::ManagedModule& managed, hir::Module& mod
         const auto& function = managed.functions[index];
         auto& entity = module.function(function.source);
         if (excluded[index] || entity.abi_contract != hir::AbiContract::Dynamic ||
-            entity.naked || entity.variadic || entity.linkage == Linkage::Global ||
+            entity.naked || entity.variadic || returns_twice_or_interrupt(entity) ||
+            entity.address_taken || entity.linkage == Linkage::Global ||
             std::ranges::any_of(function.labels, &mir::ManagedLabel::external) ||
             entity.result_location ||
             std::any_of(entity.parameters.begin(), entity.parameters.end(),
@@ -29511,6 +29565,115 @@ bool plan_dynamic_interfaces(const mir::ManagedModule& managed, hir::Module& mod
                 if (kept) entity.dynamic_keep_full.emplace_back(name);
                 else entity.dynamic_save_if_written.emplace_back(name);
             }
+        }
+    }
+
+    // Price local writes independently of the MIR estimate of how many
+    // registers a body will need. Allocation will check actual writes and
+    // the paths on which their saves would execute.
+    const bool pairs = paired_fprs(subtarget);
+    using Runs = unsigned __int128;
+    std::vector<std::array<Runs, 64>> exposure(count);
+    std::vector<Runs> incoming(count);
+    std::vector<Runs> entries(count);
+    std::vector<bool> inlined(count);
+    for (const auto& body : managed.functions)
+        for (const auto& site : body.inline_sites)
+            if (auto found = indices.find(site.callee.value); found != indices.end())
+                inlined[found->second] = true;
+    for (auto pos = order.rbegin(); pos != order.rend(); ++pos) {
+        const auto caller = *pos;
+        const auto& body = managed.functions[caller];
+        const auto& entity = entity_at(caller);
+        const auto* record = mir::sample_record(managed, body, module);
+        // After inlining, a standalone record can include calls now
+        // counted in their new parent. Use the remaining direct edges
+        // for that copy and scale its outgoing frequencies accordingly.
+        const Runs runs = size_goal ? 1 : record && !inlined[caller]
+            ? Runs{record->entries()} * branch_certain
+            : incoming[caller] ? incoming[caller] : branch_certain;
+        entries[caller] = runs;
+        if (planned_callees[caller].empty() || entity.naked) continue;
+        const auto* abi = managed_abi_model(module, entity, subtarget, options);
+        if (!abi) continue;
+        const auto frequency = size_goal ? std::vector<std::uint64_t>{}
+            : mir::block_frequencies(managed, body, module, branch_certain);
+        for (const auto callee : planned_callees[caller]) {
+            const auto target = managed.functions[callee].source;
+            std::array<Runs, 64> splits{};
+            std::bitset<64> occupied;
+            for (const auto& call : calls_of[caller]) {
+                if (!call.returning) continue;
+                const bool reaches = call.callee == target;
+                const Runs visits = size_goal ? 1 :
+                    runs * frequency[call.block.value] / frequency[body.entry.value];
+                if (reaches) incoming[callee] += visits;
+                // Low registers used for the caller's own live ranges
+                // already cost an incoming save. If this call also needs
+                // one of them, count a split at its block frequency.
+                const auto charge = [&](unsigned id, unsigned rank, unsigned demand) {
+                    if (rank >= demand) return;
+                    occupied.set(id);
+                    // A loop invariant can be stored before the loop.
+                    // Only its reload is due on every iteration.
+                    if (reaches) splits[id] += (visits + std::min(visits, runs)) / 2;
+                };
+                const auto found = call.callee ? indices.find(call.callee->value) : indices.end();
+                const bool leaf = found != indices.end() && calls_of[found->second].empty();
+                for (unsigned i = 0; i < preserved_registers.size(); ++i)
+                    charge(gpr_id(preserved_registers[i])->value, i, spill_need(call, leaf));
+                unsigned rank = 0;
+                if (subtarget.has_feature(Feature::HardFloat)) {
+                    for (unsigned i = 0; i < fpr_names.size(); i += pairs ? 2 : 1) {
+                        if (!abi_clobbers(*abi, fpr_names[i], false))
+                            charge(fpr_physical_base + i, rank++, call.floating);
+                    }
+                }
+            }
+            for (unsigned id = 0; id < exposure[callee].size(); ++id) {
+                const bool fp = id >= fpr_physical_base;
+                if (fp ? (!subtarget.has_feature(Feature::HardFloat) || (pairs && id % 2))
+                       : (id < 16 || id >= 24)) continue;
+                const auto name = fp ? fpr_name({id}) : gpr_name({id});
+                const auto keeps = [&](std::string_view unit) {
+                    return !abi_clobbers(*abi, unit, false) &&
+                        (!planned[caller] || planned_preserves(entity, unit)) &&
+                        std::ranges::find(entity.clobbers, unit) == entity.clobbers.end();
+                };
+                if (!keeps(name) || (fp && pairs && !keeps(fpr_name({id + 1})))) continue;
+                exposure[callee][id] += occupied.test(id) ? splits[id] : runs;
+            }
+        }
+    }
+    for (const auto index : order) {
+        if (!planned[index]) continue;
+        auto& entity = entity_at(index);
+        const auto& layout = interface(entity.id);
+        if (!layout) continue;
+        const auto* abi = managed_abi_model(module, entity, subtarget, options);
+        const auto excluded_register = [&](std::string_view name) {
+            return bound[index].contains(std::string(name)) ||
+                register_reserved(subtarget.target(), options, *abi, name) ||
+                layout_uses_register(*layout, name) ||
+                std::ranges::find(entity.clobbers, name) != entity.clobbers.end();
+        };
+        for (unsigned id = 0; id < exposure[index].size(); ++id) {
+            const auto cost = exposure[index][id];
+            if (!cost) continue;
+            const bool fp = id >= fpr_physical_base;
+            const auto name = fp ? fpr_name({id}) : gpr_name({id});
+            if (excluded_register(name) || (fp && pairs && excluded_register(fpr_name({id + 1}))))
+                continue;
+            if (planned_preserves(entity, name)) {
+                // A leaf's nominally spare colors cost nothing in the
+                // across-call estimate. Let allocation see a cheaper
+                // caller save if local pressure uses one after all.
+                if (!calls_of[index].empty() || cost >= entries[index]) continue;
+                entity.dynamic_free.emplace_back(name);
+            }
+            const auto budget = std::min<Runs>(cost * branch_certain /
+                std::max<Runs>(1, entries[index]), std::numeric_limits<std::uint64_t>::max());
+            if (budget) entity.dynamic_save_budget.emplace_back(name, budget);
         }
     }
     return changed;

@@ -522,9 +522,10 @@ sign-extended, returns the 32-bit cell of an `out` or
 every caller only copy the cell in and out around the call (an `inout` cell
 leaves in the volatile register it arrives in, the others in `v0` and `v1`
 beside the result, then `a0`-`a3` and other temporaries, and such an `out`
-parameter takes no register), and preserves
-`sp`, `fp`, and the share of `s0`-`s7` that weighing saves in its body
-against spills in its callers favors. A planned function can pass on a
+parameter takes no register), and preserves `sp` and `fp`. The compiler
+weighs saves of integer and floating registers in the function against
+saves and spills in the callers. For speed it uses sample counts when
+available and static frequency estimates otherwise. A planned function can pass on a
 callee's narrower preserved width for those s-registers and, with 32-bit
 addresses, for `fp`. It can instead preserve a whole s-register when its
 callers need the high bits. Callers keep across a call only what the

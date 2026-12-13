@@ -647,7 +647,18 @@ public:
                                                              options) || boundaries;
             }
             adopt_tail_contracts(managed_module, hir_module, subtarget, options);
-            (void)plan_dynamic_interfaces(managed_module, hir_module, subtarget, options);
+            if (plan_dynamic_interfaces(managed_module, hir_module, subtarget, options)) {
+                for (auto& function : managed_module.functions) {
+                    const auto& entity = hir_module.function(function.source);
+                    std::uint64_t budget = 0;
+                    for (const auto& [name, cost] : entity.dynamic_save_budget)
+                        if (detail::physical_register_id(name)->value >= detail::fpr_physical_base)
+                            budget = budget ? std::min(budget, cost) : cost;
+                    if (budget)
+                        boundaries |= mir::place_private_floating_operations(
+                            function, managed_module, hir_module, subtarget, options, budget);
+                }
+            }
         }
         if (boundaries && !mir::verify(managed_module, hir_module, diagnostics, options.jobs)) return false;
         return diagnostics.errors() == 0;

@@ -1400,8 +1400,13 @@ bool FunctionPlanner::can_emit_tail_call(const machine::Function& function,
         if (custom) return writable.test(physical);
         const auto name = physical < fpr_physical_base
             ? gpr_name({physical}) : fpr_name({physical});
-        return (caller.dynamic_registers && !planned_preserves(caller, name, function)) ||
-               abi_clobbers(*plan_.active_signature->abi, name, false) ||
+        if (caller.dynamic_registers) {
+            if (physical >= fpr_physical_base && !subtarget_.has_feature(Feature::Fp64) &&
+                !subtarget_.has_feature(Feature::SingleFloat))
+                return !planned_preserves(caller, fpr_name({physical & ~1U}), function);
+            return !planned_preserves(caller, name, function);
+        }
+        return abi_clobbers(*plan_.active_signature->abi, name, false) ||
                permits_clobber(caller.clobbers, physical);
     };
     for (const auto& clobber : call.clobbers) {

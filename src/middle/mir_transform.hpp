@@ -15,6 +15,12 @@ namespace cross::sample { struct BlockCount; }
 
 namespace cross::mir {
 
+// Reconsider floating PRE after the target has priced private saves.
+[[nodiscard]] bool place_private_floating_operations(
+    ManagedFunction& function, const ManagedModule& managed,
+    const hir::Module& module, const Subtarget& subtarget, const CompilerOptions& options,
+    std::uint64_t save_budget);
+
 void expand_wide_vector_lanes(ManagedFunction& function, hir::Module& module,
                               ByteOrder byte_order);
 
