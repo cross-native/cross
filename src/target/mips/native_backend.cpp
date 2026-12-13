@@ -21441,7 +21441,14 @@ private:
     // nothing more (allocate_schedule).
     bool schedule_instructions(machine::Function& function) {
         if (!options_.schedule_insns) return false;
-        bool changed = split_hilo_operations(function);
+        bool changed = false;
+        if (options_.cprop_registers && options_.optimize_for == OptimizationGoal::Speed) {
+            changed = native::share_phi_views(function, phi_instruction, [&](const auto& op) {
+                return allocation_constraints(function, op).same_bits &&
+                    op.uses.front().mode.bits < op.defs.front().mode.bits;
+            });
+        }
+        changed = split_hilo_operations(function) || changed;
         changed = split_fpu_transfers(function) || changed;
         schedule_fallback_.reset();
         ordered_stores_ = false;

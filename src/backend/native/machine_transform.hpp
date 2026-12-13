@@ -171,6 +171,10 @@ inline std::uint64_t edge_probability(const EdgeCounts& odds, std::uint32_t from
 propagate_virtual_register_copies(machine::Function& function,
                                   const MachineInstructionPredicate& is_copy);
 
+[[nodiscard]] bool share_phi_views(machine::Function& function,
+                                   const MachineInstructionPredicate& is_phi,
+                                   const MachineInstructionPredicate& is_view);
+
 [[nodiscard]] bool
 eliminate_redundant_expressions(machine::Function& function,
                                 const MachineInstructionPredicate& is_eligible);

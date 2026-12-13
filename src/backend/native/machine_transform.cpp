@@ -2860,6 +2860,46 @@ bool propagate_virtual_register_copies(
     return erase_replaced_definitions(function, removed, is_copy);
 }
 
+// A PHI tested in one mode and indexed in another can acquire two
+// identical views. If the first lives to an exit, their interference
+// forces a copy on every pass. Share the dominating view instead.
+bool share_phi_views(machine::Function& function,
+                     const MachineInstructionPredicate& is_phi,
+                     const MachineInstructionPredicate& is_view) {
+    ReplacementMap replacements;
+    std::unordered_set<std::uint32_t> removed;
+    const auto view = [&](const machine::Instruction& op) {
+        return structurally_pure_single_definition(op) && op.uses.size() == 1 &&
+            op.uses.front().kind == machine::RegisterKind::Virtual && is_view(op);
+    };
+    for (const auto& block : function.blocks) {
+        if (block.predecessors.size() < 2 || block.instructions.empty()) continue;
+        const auto& test = block.instructions.back();
+        if (test.kind != machine::InstructionKind::ConditionalBranch) continue;
+        for (const auto& op : block.instructions) {
+            if (!view(op) || std::ranges::find(test.uses, op.defs.front()) == test.uses.end() ||
+                !std::ranges::any_of(block.instructions, [&](const auto& phi) {
+                    return is_phi(phi) && phi.defs == op.uses;
+                })) continue;
+            for (const auto id : block.successors) {
+                const auto& next = function.blocks[id.value];
+                if (id == function.entry || next.predecessors.size() != 1) continue;
+                for (const auto& other : next.instructions) {
+                    if (!view(other) || !same_selected_expression(op, other)) continue;
+                    const auto result = other.defs.front().id;
+                    if (function.virtual_register_classes[result] !=
+                        function.virtual_register_classes[op.defs.front().id]) continue;
+                    replacements[result] = op.defs.front();
+                    removed.insert(result);
+                }
+            }
+        }
+    }
+    if (removed.empty()) return false;
+    apply_replacements(function, replacements);
+    return erase_replaced_definitions(function, removed, view);
+}
+
 bool eliminate_redundant_expressions(
     machine::Function& function,
     const MachineInstructionPredicate& is_eligible) {
