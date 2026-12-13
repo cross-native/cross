@@ -29838,7 +29838,7 @@ std::pair<std::size_t, std::size_t> kept_operations(
     const TargetInfo& target, const ConstantObjects* objects,
     bool folds, bool forwards, bool specialize, const CanonicalLoop& loop, const CompletePeel& peel,
     const DominatorTree& dominators,
-    const std::vector<std::optional<BlockId>>& definitions) {
+    const std::vector<std::optional<BlockId>>& definitions, bool reuse_within_copy = false) {
     std::vector<ValueId> phis;
     std::unordered_map<std::uint32_t, UInt128> state;
     if (folds)
@@ -29960,7 +29960,9 @@ std::pair<std::size_t, std::size_t> kept_operations(
                 if (found == reads.end()) {
                     reads.push_back({*access, carried ? std::optional{copy} : std::nullopt});
                 } else if (found->first_carried) {
-                    if (*found->first_carried < copy) ++found->repeats;
+                    // Two reads on every path to this copy's latch
+                    // are ordered even when they belong to the same copy.
+                    if (*found->first_carried < copy || (reuse_within_copy && carried)) ++found->repeats;
                 } else if (carried) {
                     found->first_carried = copy;
                 }
@@ -30001,7 +30003,7 @@ std::optional<CompletePeel> plan_complete_peel(
     const std::vector<std::optional<BlockId>>& definitions,
     const CanonicalLoop& loop, unsigned limit, unsigned times,
     bool extent_bounds, DominatingEdgeIndex& edges, bool specialize = false,
-    bool exact_linear = false) {
+    bool exact_linear = false, bool nested = false) {
     if (function.blocks[loop.header.value].copies_priced) return {};
     if (std::any_of(function.labels.begin(), function.labels.end(),
                     [&](const ManagedLabel& label) {
@@ -30080,7 +30082,8 @@ std::optional<CompletePeel> plan_complete_peel(
         if (copies * size <= budget) return true;
         const auto [kept, before_discounts] = kept_operations(
             function, hir_module, target, objects, folds, forwards, specialize,
-            loop, peel, dominators, definitions);
+            loop, peel, dominators, definitions,
+            specialize && nested && !peel.bounded && peel.early.empty());
         peel.discounted = before_discounts > budget;
         return kept <= budget;
     };
@@ -31117,15 +31120,18 @@ std::array<unsigned, 2> complete_peel_pairs(
     return savings;
 }
 
-// When an inner loop's copies can pair both reads and writes, the parent
-// can repay the expanded code by running it without repeated group tests.
-bool try_paired_complete_peel(
+// An exact inner loop can repay expansion over its parent's visits by
+// pairing accesses or removing group tests from a scalar reduction.
+bool try_nested_complete_peel(
     ManagedFunction& function, const hir::Module& module, const Subtarget& subtarget,
     const CompilerOptions& options, const ConstantObjects* objects,
     const DominatorTree& dom, const LoopForest& forest, const CanonicalLoop& loop,
     const std::vector<std::optional<BlockId>>& definitions, DominatingEdgeIndex& edges) {
     const auto& costs = subtarget.target().cost_model;
-    if (!costs.cheaper_zero_branch || !costs.conditional_branch || !costs.base_displacement ||
+    const bool pairs = costs.cheaper_zero_branch && costs.conditional_branch;
+    const bool reduction = options.combine_addresses && options.ivopts &&
+        options.risc_cisc_balance < 50 && !costs.indexed_address;
+    if ((!pairs && !reduction) || !costs.base_displacement ||
         !options.expensive_optimizations || options.optimize_for != OptimizationGoal::Speed ||
         !options.tree_ccp || !options.tree_dce || !options.unroll_loops ||
         !options.peephole2 || !options.schedule_insns || !options.register_allocation ||
@@ -31174,15 +31180,36 @@ bool try_paired_complete_peel(
     }
     const auto trips = candidate->backedges;
     const auto groups = (trips + options.unroll_factor - 1U) / options.unroll_factor;
-    const auto saved = 2U * (groups - 1U) * visits;
-    if (!saved) return false;
-    const auto [loads, stores] = complete_peel_pairs(function, module, subtarget, options,
-                                                     loop, *candidate, definitions);
-    if (!loads || !stores) return false;
+    const auto tests = std::uint64_t{groups - 1U} * visits;
+    if (!tests) return false;
     const auto kept = kept_operations(
         function, module, subtarget.target(), objects, true, options.tree_fre, false,
         loop, *candidate, dom, definitions).first;
-    if (kept > options.peel_limit + saved + loads + stores) return false;
+    if (pairs) {
+        const auto [loads, stores] = complete_peel_pairs(function, module, subtarget, options,
+                                                         loop, *candidate, definitions);
+        if (!loads || !stores || kept > options.peel_limit + 2 * tests + loads + stores) return false;
+    } else {
+        if (trips <= options.peel_times || kept > options.peel_limit) return false;
+        const auto pattern = find_unrollable_loop(function, module, loop, definitions);
+        if (!pattern) return false;
+        const auto sum = [&](ValueId id) {
+            const auto& phi = function.values[id.value];
+            if (!floating_type(module, phi.type)) return false;
+            const auto next = *phi_value_from(phi, pattern->backedge);
+            const auto& update = function.values[next.value];
+            return update.kind == ValueKind::Binary &&
+                (update.binary == BinaryOperation::Add || update.binary == BinaryOperation::Subtract) &&
+                std::ranges::find(update.operands, id) != update.operands.end();
+        };
+        if (!std::ranges::any_of(pattern->phis, sum)) return false;
+        const auto price = price_unroll(function, module, subtarget, options, *pattern, {}, dom, true);
+        // Charge even the first group's code against saved control. A
+        // gather can overlap across groups, so keep its ordinary price.
+        if (!price.exact || price.indirect || price.trips != trips ||
+            kept >= std::uint64_t{price.body} * trips ||
+            kept > tests * price.control * price.fetch) return false;
+    }
     auto expanded = function;
     const auto [first, count] = peel_completely(expanded, module, *candidate, nullptr, nullptr, true);
     if (options.unroll_register_pressure) {
@@ -31193,7 +31220,18 @@ bool try_paired_complete_peel(
         std::vector<BlockId> blocks;
         for (const auto& block : std::span(trial.blocks).subspan(first, count))
             blocks.push_back(block.id);
-        if (!loop_pressure_fits(trial, module, subtarget, options, blocks, 0, false)) return false;
+        if (!loop_pressure_fits(trial, module, subtarget, options, blocks, 0, false)) {
+            if (pairs) return false;
+            // The pair palette reserves adjacent GPRs. Use the word
+            // palette only if no integer pair crosses or occurs in a copy.
+            const RegisterBudget budget(trial, module, subtarget, options);
+            const auto live = block_liveness(trial);
+            std::unordered_set<std::uint32_t> region;
+            for (const auto id : blocks) region.insert(id.value);
+            if (loop_uses_integer_pairs(trial, budget, live, region) ||
+                !loop_pressure_fits(trial, module, subtarget, options, blocks, 0, false,
+                                    subtarget.integer_register_bits())) return false;
+        }
     }
     function = std::move(expanded);
     return true;
@@ -31221,15 +31259,17 @@ bool peel_loops_completely(ManagedFunction& function, const ManagedModule& manag
         for (const auto& loop : loops) {
             if (batch && (!dominators.dominates(*previous_header, loop.preheader) ||
                           !dominators.dominates(*previous_exit, loop.preheader))) break;
+            const auto inner = forest.innermost_loop(loop.header);
             auto peel = plan_complete_peel(
                 function, hir_module, subtarget.target(), options.floating_environment,
                 objects, options.tree_ccp, options.tree_fre, dominators, definitions, loop,
                 options.peel_limit, options.peel_times,
-                options.loop_bounds_from_extents, edges, options.optimize_for == OptimizationGoal::Speed);
+                options.loop_bounds_from_extents, edges, options.optimize_for == OptimizationGoal::Speed,
+                false, inner && forest.loops()[*inner].parent);
             if (!peel) {
                 if (batch) break;
                 if (phase != ScalarPeelPhase::AfterPacking &&
-                    try_paired_complete_peel(function, hir_module, subtarget, options,
+                    try_nested_complete_peel(function, hir_module, subtarget, options,
                                              objects, dominators, forest, loop, definitions, edges)) {
                     edited = true;
                     break;
@@ -31253,7 +31293,6 @@ bool peel_loops_completely(ManagedFunction& function, const ManagedModule& manag
             // The original idom chain gives exactly those facts: the exit
             // has its new predecessors and the detached header only its
             // unconditional latch. No copied phi has a backedge.
-            const auto inner = forest.innermost_loop(loop.header);
             const bool linear = peel->early.empty() && !peel->dedicate_exit &&
                 peel->exiting == loop.header && peel->latch != loop.header && inner && !forest.loops()[*inner].parent &&
                 function.blocks[peel->exit.value].predecessors.size() == 1 &&

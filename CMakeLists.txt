@@ -12496,6 +12496,35 @@ if(BUILD_TESTING)
         set_tests_properties(${name} PROPERTIES SKIP_REGULAR_EXPRESSION "skipping: qemu"
             LABELS "${labels};arch.aarch64;endian.little")
     endforeach()
+    set(nested_source "${CMAKE_SOURCE_DIR}/test/middle/nested_loops.x")
+    add_test(NAME cross_runtime_nested_loops_x86_64
+        COMMAND "${CMAKE_COMMAND}"
+            -DCC=$<TARGET_FILE:cross_cc> -DHOST_CXX=${CMAKE_CXX_COMPILER}
+            -DSOURCE=${nested_source} -DRUNNER=${CMAKE_SOURCE_DIR}/test/support/native_entry.cpp
+            -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/runtime-nested-loops-x86_64
+            -DENTRY=test_entry -DEXPECTED=0 "-DCC_FLAGS=-O3;-fno-eval-calls"
+            -P "${CMAKE_SOURCE_DIR}/test/support/run_native.cmake")
+    add_test(NAME cross_runtime_nested_loops_aarch64
+        COMMAND "${CMAKE_COMMAND}"
+            -DCC=$<TARGET_FILE:cross_cc> -DAS=$<TARGET_FILE:cross_as> -DLD=$<TARGET_FILE:cross_ld>
+            -DSOURCE=${nested_source} -DOPT_LEVEL=-O3 -DFLAGS=-fno-eval-calls
+            -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/runtime-nested-loops-aarch64
+            -P "${CMAKE_SOURCE_DIR}/test/target/aarch64/codegen/runtime.cmake")
+    add_test(NAME cross_runtime_nested_loops_mips
+        COMMAND "${CMAKE_COMMAND}"
+            -DCC=$<TARGET_FILE:cross_cc> -DSOURCE=${nested_source}
+            -DSTARTUP=${CMAKE_SOURCE_DIR}/test/support/mips_entry_start.s
+            -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/runtime-nested-loops-mips
+            -DEXPECTED=P "-DCC_FLAGS=-O3;-fno-eval-calls" "-DMIPS_CPUS=vr4300;r3000;mips32r2"
+            -DQEMU_CPU=MIPS64R2-generic -P "${CMAKE_SOURCE_DIR}/test/language/semantics/mips.cmake")
+    foreach(arch x86_64 aarch64 mips)
+        set_tests_properties(cross_runtime_nested_loops_${arch} PROPERTIES
+            LABELS "check.runtime;arch.${arch};backend.native;middle;feature.optimization;endian.little;opt.O3")
+    endforeach()
+    set_property(TEST cross_runtime_nested_loops_mips APPEND PROPERTY LABELS
+        "isa.vr4300;isa.r3000;isa.mips32r2;endian.big")
+    set_tests_properties(cross_runtime_nested_loops_mips PROPERTIES
+        SKIP_REGULAR_EXPRESSION "skipping MIPS")
     add_test(NAME cross_loop_peeling_codegen
         COMMAND "${CMAKE_COMMAND}"
                 -DCC=$<TARGET_FILE:cross_cc>
