@@ -23526,6 +23526,27 @@ public:
         return rewrite(value, [&](ValueId operand) { return on_edge(operand, from, to); });
     }
 
+    // Compare an edge recipe to an existing SSA address. Only look
+    // through the pure operations rebuilt by the translation. In
+    // particular, a PHI input is a leaf in the predecessor's iteration.
+    bool matches(ValueId recipe, ValueId id) const {
+        if (recipe.value < first_) return recipe == id;
+        const auto& a = recipes_[recipe.value - first_].value;
+        const auto& b = function_.values[id.value];
+        if (a.kind != b.kind || a.type != b.type || b.patch_sink) return false;
+        switch (a.kind) {
+        case ValueKind::ConstantInteger:
+            return a.integer == b.integer && a.integer_high == b.integer_high;
+        case ValueKind::Cast:
+            return a.cast == b.cast && matches(a.operands[0], b.operands[0]);
+        case ValueKind::IndexedAddress:
+            return matches(a.operands[0], b.operands[0]) &&
+                   matches(a.operands[1], b.operands[1]);
+        default:
+            return false;
+        }
+    }
+
     bool available(ValueId id, BlockId at, const DominatorTree& dominators) const {
         if (id.value >= first_) {
             return std::ranges::all_of(recipes_[id.value - first_].value.operands,
@@ -23749,12 +23770,13 @@ bool promote_carried_loop_load(
             bool when_true;
         };
         struct Edge {
-            enum class Kind { Retain, Reload, Merge };
+            enum class Kind { Retain, Reload, Merge, Available };
             BlockId from;
             BlockId to;
             Kind kind;
             std::vector<ValueId> operands;
             std::vector<Guard> guards;
+            ValueId available{};
         };
         std::vector<Edge> plan;
         std::vector<BlockId> carry_from;
@@ -23776,6 +23798,22 @@ bool promote_carried_loop_load(
                 plan.push_back({from, to, Edge::Kind::Retain, {}, {}});
                 carry_from.push_back(from);
                 return true;
+            }
+            // An advancing address can already have been read by the
+            // latch. Reuse that load on this edge only, after translating
+            // the header PHIs. Never look back through a write or a call.
+            if (inside(from) && to == header && load.kind == ValueKind::PointerLoad) {
+                const auto& tail = events[position.at(from.value)];
+                for (auto it = tail.rbegin(); it != tail.rend(); ++it) {
+                    const auto& event = *it;
+                    if (event.written || event.call) break;
+                    const auto& prior = function.values[event.value.value];
+                    if (prior.kind != load.kind || prior.id == id || prior.type != load.type ||
+                        prior.partial_update_read || prior.copy_out_read ||
+                        !address.matches(translated.front(), prior.operands.front())) continue;
+                    plan.push_back({from, to, Edge::Kind::Available, {}, {}, prior.id});
+                    return true;
+                }
             }
             std::vector<Guard> conditions;
             if (from != entry || !first_enters) {
@@ -23839,7 +23877,7 @@ bool promote_carried_loop_load(
             }
         }
         const bool retains = std::ranges::any_of(plan, [](const Edge& edge) {
-            return edge.kind == Edge::Kind::Retain;
+            return edge.kind == Edge::Kind::Retain || edge.kind == Edge::Kind::Available;
         });
         const UInt128 removed{frequency(block)};
         if (!feasible || !retains || !(added < removed)) continue;
@@ -23877,7 +23915,9 @@ bool promote_carried_loop_load(
         for (const auto& edge : plan) {
             auto incoming = edge.from;
             auto value = carried;
-            if (edge.kind == Edge::Kind::Merge) {
+            if (edge.kind == Edge::Kind::Available) {
+                value = edge.available;
+            } else if (edge.kind == Edge::Kind::Merge) {
                 value = phis.at(edge.from.value);
             } else if (edge.kind == Edge::Kind::Reload) {
                 if (function.blocks[incoming.value].terminator.successors.size() != 1)
