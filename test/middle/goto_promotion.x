@@ -49,6 +49,22 @@ global u32 advance(u32 state) {
     return state + 5u32;
 }
 
+// A call on one arm needs the updated cursor on both sides of the
+// join. The read past the call can use the cursor directly.
+[[noinline]]
+global u32 scan(const u32 *p, u32 n) {
+    u32 total = 0u32;
+    while (n-- != 0u32) {
+        u32 x = *p++;
+        if (x & 1u32) {
+            total = advance(total);
+            total += *p;
+        }
+        total += x;
+    }
+    return total;
+}
+
 // Each indirect jump carries both the input word and the accumulated
 // result. Only the flagged paths call advance.
 #define STEP \
@@ -185,6 +201,9 @@ global u32 test_entry() {
     if (mixed(11u32) != 17u32 || mixed(5u32) != 6u32 || mixed(8u32) != 16u32) return 11u32;
     u8 order[8] = {1, 2, 3, 4, 5, 6, 7, 0};
     if (fold(order, 1, 5, 7, 6) != 60u32) return 12u32;
+    visits = 0u32;
+    if (scan(words, 4u32) != 34u32 || visits != 1u32) return 13u32;
+    if (scan(words, 1u32) != 8u32 || visits != 1u32) return 14u32;
     return 0u32;
 }
 

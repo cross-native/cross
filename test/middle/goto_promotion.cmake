@@ -145,3 +145,11 @@ string(SUBSTRING "${body}" ${fetch} ${length} dispatch)
 if(dispatch MATCHES "\\[sp")
     message(FATAL_ERROR "Dispatch reloads from the stack\n${body}")
 endif()
+
+# The cursor update and its phi can share a register across the call.
+function_body(cursor scan body -O2 -target x86_64-unknown-linux-gnu -fno-eval-calls
+              -fcheck-machine-writes)
+if(NOT body MATCHES "call[ \t]+advance" OR body MATCHES "4\\(%" OR
+   NOT body MATCHES "addq[ \t]+\\$4,")
+    message(FATAL_ERROR "scan did not reuse the updated cursor\n${body}")
+endif()

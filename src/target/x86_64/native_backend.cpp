@@ -15629,13 +15629,53 @@ private:
         }
     }
 
+    // Folding a pointer needed by a copy or phi can make the allocator
+    // carry both the pointer and its components across the same call.
+    native::DenseSet call_live_addresses() const {
+        native::DenseSet keep(current_.virtual_registers.size());
+        if (!allocates_registers() || options_.optimize_for != OptimizationGoal::Speed) return keep;
+        native::DenseSet addresses(current_.virtual_registers.size());
+        native::DenseSet copied(current_.virtual_registers.size());
+        std::vector<const machine::Block*> calls;
+        for (const auto& block : current_.blocks) {
+            bool call = false;
+            for (const auto& op : block.instructions) {
+                if (op.kind == machine::InstructionKind::Call) call = true;
+                if (op.opcode == Opcode::IndexedAddress && op.defs.size() == 1 &&
+                    op.defs.front().kind == machine::RegisterKind::Virtual)
+                    addresses.insert(op.defs.front().id);
+                if (phi_instruction(op) || op.kind == machine::InstructionKind::Copy)
+                    for (const auto use : op.uses)
+                        if (use.kind == machine::RegisterKind::Virtual) copied.insert(use.id);
+            }
+            if (call) calls.push_back(&block);
+        }
+        addresses.intersect(copied);
+        if (calls.empty() || !addresses.count()) return keep;
+        const auto live = native::virtual_liveness(current_, phi_instruction);
+        const auto identity = [](machine::Register reg) -> std::optional<std::size_t> {
+            if (reg.kind == machine::RegisterKind::Virtual) return reg.id;
+            return {};
+        };
+        for (const auto* block : calls) {
+            native::walk_liveness(*block, live.blocks[live.index(block->id)], identity, phi_instruction,
+                [&](std::size_t i, const auto& before, const auto& after) {
+                    if (block->instructions[i].kind != machine::InstructionKind::Call) return;
+                    after.each([&](std::size_t id) {
+                        if (addresses.contains(id) && before.contains(id)) keep.insert(id);
+                    });
+                });
+        }
+        return keep;
+    }
+
     // A scalar pointer access through `base + constant * scale` addresses
     // `displacement(base)` instead, wherever the address is defined and
     // however many uses it has, also through a chain of such addresses, such
     // as a member of a record element, while the displacements sum to 32
     // bits; the index is never materialized. Such an address that something
     // else reads, such as a pointer recurrence, adds its displacement.
-    void fold_constant_index_addresses() {
+    void fold_constant_index_addresses(const native::DenseSet& keep) {
         std::unordered_map<std::uint32_t, std::int64_t> constants;
         std::unordered_map<std::uint32_t, machine::Instruction*> addresses;
         for (auto& block : current_.blocks) {
@@ -15710,7 +15750,7 @@ private:
                        machine::RegisterKind::Virtual) {
                     const auto address =
                         addresses.find(consumer.uses.front().id);
-                    if (address == addresses.end()) break;
+                    if (address == addresses.end() || keep.contains(address->first)) break;
                     const auto& definition = *address->second;
                     const auto bytes = offset(definition);
                     if (!bytes) break;
@@ -15818,7 +15858,8 @@ private:
 
     void fold_indexed_memory_addresses() {
         if (!options_.combine_addresses) return;
-        fold_constant_index_addresses();
+        const auto keep = call_live_addresses();
+        fold_constant_index_addresses(keep);
         split_indexed_address_scales();
         std::vector<unsigned> uses(current_.virtual_registers.size());
         for (const auto& block : current_.blocks) {
@@ -15914,6 +15955,7 @@ private:
                 const auto address_id = consumer.uses.front().id;
                 const auto found = addresses.find(address_id);
                 if (found == addresses.end()) continue;
+                if (keep.contains(address_id)) continue;
                 const auto& address = found->second.instruction;
                 if (address.uses.size() != 2 ||
                     address.operands.size() != 3 || address.patch ||
