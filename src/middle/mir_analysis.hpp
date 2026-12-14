@@ -113,6 +113,40 @@ struct GroupEffects {
                                                const TargetInfo& target,
                                                const CompilerOptions& options);
 
+// Walk backwards from a use to a dominating definition, including all
+// incoming effect edges at joins and loop headers.
+class EffectWalk {
+public:
+    explicit EffectWalk(const ManagedFunction& function)
+        : function_(function), passed_(function.effects.size()) {}
+
+    template<class Writes>
+    bool unchanged(EffectId definition, EffectId use, Writes writes) {
+        ++pass_;
+        for (std::vector<EffectId> pending{use}; !pending.empty();) {
+            const auto id = pending.back();
+            pending.pop_back();
+            if (id == definition || passed_[id.value] == pass_) continue;
+            passed_[id.value] = pass_;
+            const auto& effect = function_.effects[id.value];
+            if (effect.kind == EffectKind::Entry) return false;
+            if (effect.kind == EffectKind::Phi) {
+                for (const auto& incoming : effect.incoming) pending.push_back(incoming.effect);
+            } else if (writes(function_.values[effect.operation->value])) {
+                return false;
+            } else {
+                pending.push_back(*effect.input);
+            }
+        }
+        return true;
+    }
+
+private:
+    const ManagedFunction& function_;
+    std::vector<unsigned> passed_;
+    unsigned pass_{};
+};
+
 // The bytes an ordinary load or store accesses: a base, a constant byte
 // displacement, at most one scaled variable index, and a size. Slot and
 // object bases are distinct storage; a value base is any other pointer.
@@ -261,6 +295,9 @@ public:
     // declaration only uncaptured slots not passed to the call are safe.
     [[nodiscard]] bool call_may_read(const ManagedValue& call,
                                      const MemoryAccess& access) const;
+    // Whether an effect can change an input of a declared read-only call.
+    [[nodiscard]] bool clobbers_call_inputs(const ManagedValue& op,
+                                            const ManagedValue& call) const;
     // A summarized call both leaves the bytes alone and cannot expose
     // the motion of a memory access across it through synchronization.
     [[nodiscard]] bool call_preserves(const ManagedValue& call,

@@ -14888,9 +14888,24 @@ bool fold_address_merges(ManagedFunction& function,
 
 // Operands that are constants count by their value, as one constant in each
 // block that uses it is the same operand everywhere.
+void append_operand_keys(std::string& result, const ManagedFunction& function,
+                         const ManagedValue& value) {
+    for (const auto operand : value.operands) {
+        const auto& source = function.values[operand.value];
+        if (source.kind == ValueKind::ConstantInteger ||
+            source.kind == ValueKind::ConstantFloating) {
+            result += ":c" + std::to_string(static_cast<unsigned>(source.kind)) +
+                      '.' + std::to_string(source.type.value) + '.' +
+                      std::to_string(source.integer) + '.' +
+                      std::to_string(source.integer_high);
+        } else {
+            result += ':' + std::to_string(operand.value);
+        }
+    }
+}
+
 std::optional<std::string> redundant_expression_key(
-    const ManagedFunction& function, const hir::Module& hir_module, const ManagedValue& value,
-    bool number_calls = false) {
+    const ManagedFunction& function, const hir::Module& hir_module, const ManagedValue& value) {
     std::string result = std::to_string(static_cast<unsigned>(value.kind)) +
                          ':' + std::to_string(value.type.value);
     switch (value.kind) {
@@ -14899,13 +14914,6 @@ std::optional<std::string> redundant_expression_key(
         result += ':' + std::to_string(value.integer) + ':' +
                   std::to_string(value.integer_high);
         return result;
-    case ValueKind::Call:
-        if (!number_calls || !value.callee || value.slot || value.must_tail ||
-            !hir_module.function(*value.callee).read_only() ||
-            std::ranges::any_of(value.call_arguments, [](const auto& a) { return a.cell.has_value(); }))
-            return std::nullopt;
-        result += ':' + std::to_string(value.callee->value);
-        break;
     case ValueKind::LabelAddress:
         if (!value.label) return std::nullopt;
         result += ':' + std::to_string(value.label->value);
@@ -14947,18 +14955,7 @@ std::optional<std::string> redundant_expression_key(
         break;
     default: return std::nullopt;
     }
-    for (const auto operand : value.operands) {
-        const auto& source = function.values[operand.value];
-        if (source.kind == ValueKind::ConstantInteger ||
-            source.kind == ValueKind::ConstantFloating) {
-            result += ":c" + std::to_string(static_cast<unsigned>(source.kind)) +
-                      '.' + std::to_string(source.type.value) + '.' +
-                      std::to_string(source.integer) + '.' +
-                      std::to_string(source.integer_high);
-        } else {
-            result += ':' + std::to_string(operand.value);
-        }
-    }
+    append_operand_keys(result, function, value);
     return result;
 }
 
@@ -14992,7 +14989,7 @@ void eliminate_fully_redundant_expressions(
     const Subtarget& subtarget, const CompilerOptions& options,
     const BytePointers& byte_pointers, const GroupEffects* call_effects = nullptr) {
     const auto& environment = options.floating_environment;
-    std::vector<std::pair<ValueId, ValueId>> calls;
+    std::vector<ValueId> calls;
     const auto shared = [&](const ManagedValue& value) {
         return shared_across_blocks(function, hir_module, subtarget, value);
     };
@@ -15066,17 +15063,14 @@ void eliminate_fully_redundant_expressions(
             if (traps_in_place(value, function, hir_module, environment)) {
                 continue;
             }
-            const auto key = redundant_expression_key(function, hir_module, value, call_effects != nullptr);
-            if (!key) continue;
-            if (value.kind == ValueKind::Call) {
-                // Only a dominating call qualifies. Check the effect paths
-                // once all operand replacements and new phis are in place.
-                auto& stack = available[*key];
-                if (!stack.empty()) calls.emplace_back(stack.back(), id);
-                stack.push_back(id);
-                scopes.back().push_back(*key);
+            if (call_effects && value.kind == ValueKind::Call && value.callee &&
+                hir_module.function(*value.callee).read_only() && !value.slot && !value.must_tail &&
+                std::ranges::none_of(value.call_arguments, [](const auto& a) { return a.cell.has_value(); })) {
+                calls.push_back(id);
                 continue;
             }
+            const auto key = redundant_expression_key(function, hir_module, value);
+            if (!key) continue;
             if (const auto found = available.find(*key); found != available.end()) {
                 replacements.add(id, found->second.back());
                 removed.insert(id.value);
@@ -15165,11 +15159,42 @@ void eliminate_fully_redundant_expressions(
         for (const auto child : children) pending.push_back({child, false});
     }
     replacements.apply(function);
-    if (!calls.empty() && share_read_only_calls(function, hir_module, subtarget.target(),
-                                                *call_effects, calls, removed))
-        remove_effectful_values(function, removed);
-    else
+    // Number calls in dominator order once new phis and address
+    // replacements are visible to alias analysis. Each call sees the
+    // results already shared by calls that computed its arguments.
+    ValueReplacements shared_calls;
+    if (!calls.empty()) {
+        const AccessAnalysis analysis(function, hir_module, subtarget.target(), call_effects);
+        EffectWalk effects(function);
+        for (const auto id : calls) {
+            auto& call = function.values[id.value];
+            shared_calls.rewrite(call);
+            auto key = std::to_string(call.callee->value) + ':' + std::to_string(call.type.value);
+            append_operand_keys(key, function, call);
+            auto& stack = available[key];
+            while (!stack.empty() && !dominators.dominates(*owner[stack.back().value], *owner[id.value]))
+                stack.pop_back();
+            if (!stack.empty()) {
+                const auto prior = stack.back();
+                const auto changed = [&](const ManagedValue& op) {
+                    return analysis.clobbers_call_inputs(op, call);
+                };
+                if (hir_module.function(*call.callee).effects->reads.empty() ||
+                    effects.unchanged(*function.values[prior.value].effect_output, *call.effect_input, changed)) {
+                    shared_calls.add(id, prior);
+                    removed.insert(id.value);
+                }
+            }
+            // Even a shared call is a closer proof point for the next use.
+            stack.push_back(id);
+        }
+    }
+    if (shared_calls.empty()) {
         remove_replaced_values(function, removed);
+    } else {
+        shared_calls.apply(function);
+        remove_effectful_values(function, removed);
+    }
     if (fold_address_merges(function, hir_module, subtarget.target(), byte_pointers,
                             options.tree_dce)) {
         if (options.tree_copy_prop) propagate_trivial_copies(function, hir_module);

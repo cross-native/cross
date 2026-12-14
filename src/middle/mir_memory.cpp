@@ -1730,92 +1730,37 @@ bool sink_stores(ManagedFunction& function, const hir::Module& hir_module,
     return true;
 }
 
-// Walk backwards from a use to a dominating definition, including all
-// incoming effect edges at joins and loop headers.
-class EffectWalk {
-public:
-    explicit EffectWalk(const ManagedFunction& function)
-        : function_(function), passed_(function.effects.size()) {}
-
-    template<class Writes>
-    bool unchanged(EffectId definition, EffectId use, Writes writes) {
-        ++pass_;
-        for (std::vector<EffectId> pending{use}; !pending.empty();) {
-            const auto id = pending.back();
-            pending.pop_back();
-            if (id == definition || passed_[id.value] == pass_) continue;
-            passed_[id.value] = pass_;
-            const auto& effect = function_.effects[id.value];
-            if (effect.kind == EffectKind::Entry) return false;
-            if (effect.kind == EffectKind::Phi) {
-                for (const auto& incoming : effect.incoming) pending.push_back(incoming.effect);
-            } else if (writes(function_.values[effect.operation->value])) {
-                return false;
-            } else {
-                pending.push_back(*effect.input);
-            }
-        }
-        return true;
-    }
-
-private:
-    const ManagedFunction& function_;
-    std::vector<unsigned> passed_;
-    unsigned pass_{};
-};
-
 } // namespace
 
-bool share_read_only_calls(
-    ManagedFunction& function, const hir::Module& module, const TargetInfo& target,
-    const GroupEffects& effects, std::span<const std::pair<ValueId, ValueId>> calls,
-    std::unordered_set<std::uint32_t>& removed) {
-    const AccessAnalysis analysis(function, module, target, &effects);
-    EffectWalk walk(function);
-    ValueReplacements replacements;
-    for (const auto& [prior, id] : calls) {
-        const auto& call = function.values[id.value];
-        const auto reads = module.function(*call.callee).effects->reads;
-        const auto clobbers = [&](const ManagedValue& op) {
-            if (op.is_volatile_access) return true;
-            if (load_kind(op.kind)) return false;
-            if (store_kind(op.kind)) {
-                if (!reads.arguments) return false;
-                const auto write = analysis.access(op);
-                return !write || analysis.call_may_read(call, *write);
-            }
-            if (op.kind != ValueKind::Call || !op.callee) return true;
-            const auto& contract = module.function(*op.callee).effects;
-            if (!contract || (reads.inaccessible && contract->writes.inaccessible)) return true;
-            if (!reads.arguments) return false;
-            if (op.slot) return true;
-            for (const auto& arg : op.call_arguments) {
-                if (arg.cell) return true;
-                if (!contract->writes.arguments || !arg.value || !pointer_type(module, arg.type))
-                    continue;
-                // Writes may reach the entire containing object, even
-                // through an interior pointer. Unknown bases can overlap.
-                const auto base = analysis.decompose(*arg.value);
-                if (base.base == Address::Base::Value) return true;
-                const auto type = base.base == Address::Base::Slot
-                    ? function.slots[base.id].type : module.object(hir::ObjectId{base.id}).type;
-                const auto size = hir::layout_size(module, type, target);
-                if (!size) return true;
-                Access whole{};
-                whole.address = {base.base, base.id, std::nullopt, 0, 0};
-                whole.size = *size;
-                if (analysis.call_may_read(call, whole)) return true;
-            }
-            return false;
-        };
-        if (!reads.empty() && !walk.unchanged(*function.values[prior.value].effect_output,
-                                              *call.effect_input, clobbers)) continue;
-        replacements.add(id, prior);
-        removed.insert(id.value);
+bool AccessAnalysis::clobbers_call_inputs(const ManagedValue& op,
+                                           const ManagedValue& call) const {
+    const auto reads = module_.function(*call.callee).effects->reads;
+    if (op.is_volatile_access) return true;
+    if (load_kind(op.kind)) return false;
+    if (store_kind(op.kind)) {
+        if (!reads.arguments) return false;
+        const auto write = access(op);
+        return !write || call_may_read(call, *write);
     }
-    if (replacements.empty()) return false;
-    replacements.apply(function);
-    return true;
+    if (op.kind != ValueKind::Call || !op.callee) return true;
+    const auto& contract = module_.function(*op.callee).effects;
+    if (!contract || (reads.inaccessible && contract->writes.inaccessible)) return true;
+    if (!reads.arguments) return false;
+    if (op.slot) return true;
+    for (const auto& arg : op.call_arguments) {
+        if (arg.cell) return true;
+        if (!contract->writes.arguments || !arg.value || !pointer_type(module_, arg.type))
+            continue;
+        // Writes may reach the entire containing object, even through
+        // an interior pointer. Unknown bases can overlap.
+        const auto base = decompose(*arg.value);
+        if (base.base == Address::Base::Value) return true;
+        const auto type = base.base == Address::Base::Slot
+            ? function_.slots[base.id].type : module_.object(hir::ObjectId{base.id}).type;
+        const auto whole = sized({base.base, base.id, std::nullopt, 0, 0}, type);
+        if (!whole || call_may_read(call, *whole)) return true;
+    }
+    return false;
 }
 
 bool forward_memory_values(ManagedFunction& function,

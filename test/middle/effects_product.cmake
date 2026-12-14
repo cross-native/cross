@@ -134,3 +134,38 @@ foreach(flag tree-fre ipa-pure-const)
     check_count("(call|jmp)[ \t]+state" 6)
     check_count("(call|jmp)[ \t]+pure" 2)
 endforeach()
+
+compile(nested [=[
+[[effects(none)]] i32 inner(i32 x);
+[[effects(reads)]] i32 outer(i32 x);
+global i32 nested(i32 x) {
+    i32 a = outer(inner(x));
+    if (x) return a + outer(inner(x));
+    return a;
+}
+]=])
+check_count("(call|jmp)[ \t]+inner" 1)
+check_count("(call|jmp)[ \t]+outer" 1)
+
+compile(motion [=[
+global i32 x, y;
+i32 consume(i32 *p);
+[[effects(writes(arguments))]] i32 fill(i32 *p);
+[[effects(reads, writes(arguments))]] i32 update(i32 *p);
+[[effects(reads(inaccessible), writes(inaccessible))]] i32 next();
+global i32 sink(i32 n) {
+    i32 pending = 1234;
+    i32 v = fill(&y) + next();
+    if (v) return consume(&pending);
+    return n;
+}
+global i32 disjoint_load() {
+    x = 2345;
+    update(&y);
+    return x;
+}
+]=])
+if(NOT asm MATCHES "call[ \t]+fill.*call[ \t]+next.*1234.*call[ \t]+consume")
+    message(FATAL_ERROR "expected store on the consuming arm\n${asm}")
+endif()
+check_count("x\\(%rip\\)" 1)
