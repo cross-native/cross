@@ -1477,7 +1477,14 @@ on the original edges. Calls, stores and volatile accesses stay shared.
 At speed, `-fregister-allocation` gives priority to the invariant base
 of a table load that supplies the destination of an indirect jump with
 multiple loop backedges. This helps keep the base in a register even
-when the address has a single use in a large loop.
+when the address has a single use in a large loop. If a value live
+across the dispatch and a call spills, the allocator also tries ordering
+by estimated memory traffic and by the cost of saving values across
+calls. It prices a dependent load in units of the issue cost of `ldr`,
+using the tuning CPU's load latency. A zero quotient disables these
+trials. With `-fcprop-registers`, joins on either side of a guard can
+share the dispatch value's register when this removes copies both
+statically and by estimated execution count.
 
 `cc -S` writes GNU syntax that GNU `as`, LLVM's assembler, and `as` accept,
 and `cc -c` assembles it with `as`. Code generation covers:

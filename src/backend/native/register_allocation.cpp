@@ -1103,7 +1103,7 @@ std::vector<std::optional<std::uint32_t>> color_spill_homes(
 // moves the copies to fewer edges and reduces their weighted execution.
 static void recolor_loop_phi_copies(machine::Function& function, const RegisterFile& file,
     const CallPreservation& own, const AllocationPolicy& policy, const AllocationProblem& problem,
-    std::vector<std::optional<RegisterCandidate>>& colors) {
+    std::vector<std::optional<RegisterCandidate>>& colors, const LiveSet& dispatch) {
     for (std::size_t index = 0; index < function.blocks.size(); ++index) {
         if (function.blocks[index].id.value != index) return;
     }
@@ -1170,15 +1170,17 @@ static void recolor_loop_phi_copies(machine::Function& function, const RegisterF
         for (const auto partner : value.backedges) {
             if (!colors[partner]) continue;
             const auto color = *colors[partner];
-            if (color == original || color.count != 1 || own.preserved_bits[color.first] ||
+            // A guard can separate two loop joins sharing a dispatch
+            // value. The partner already pays for its preserved register.
+            const bool carried = join_block[partner] && dispatch.contains(partner);
+            if (color == original || color.count != 1 || (own.preserved_bits[color.first] && !carried) ||
                 std::ranges::find(value.candidates, color) == value.candidates.end() ||
                 file.intersects(value.forbidden, color) ||
                 problem.needs_call_split(id, color, function.virtual_registers[id].bits) ||
                 std::ranges::any_of(value.neighbors, [&](auto other) {
                     return colors[other] && file.overlaps(color, *colors[other]);
                 })) continue;
-            // The join itself must be the latch. If a conditional exit
-            // still intervenes, the copies would move before that test.
+            // Otherwise require the join itself to be the latch.
             const auto copies_to_header = [&](std::size_t index) {
                 const auto& edge = edges[index];
                 return edge.supported && edge.predecessor == *join_block[id] &&
@@ -1186,13 +1188,14 @@ static void recolor_loop_phi_copies(machine::Function& function, const RegisterF
                            return copy.source == id && copy.destination == partner;
                        });
             };
-            if (std::ranges::none_of(edges_of[id], copies_to_header)) continue;
-            // Do not introduce or break cycles in a parallel transfer.
-            // Other copies on an affected edge must be independent.
+            if (!carried && std::ranges::none_of(edges_of[id], copies_to_header)) continue;
+            // Deleting a transfer cannot introduce a cycle. Adding
+            // one can only close a cycle if the other transfers both
+            // read its destination and write its source.
             const auto difference = [&](const Edge& edge) -> std::optional<int> {
                 if (!edge.supported) return std::nullopt;
                 int delta = 0;
-                bool touches_candidate = false;
+                bool touches_candidate = false, reads = false, writes = false;
                 for (const auto& copy : edge.copies) {
                     if (copy.source == copy.destination) continue;
                     const auto a = *colors[copy.destination], b = *colors[copy.source];
@@ -1201,10 +1204,13 @@ static void recolor_loop_phi_copies(machine::Function& function, const RegisterF
                         touches_candidate = true;
                         const auto other = copy.source == id ? a : b;
                         delta += static_cast<int>(other != color) - static_cast<int>(other != original);
-                    } else if (a != b && (a == color || b == color || a == original || b == original)) {
-                        return std::nullopt;
+                    } else if (a != b) {
+                        reads |= b == color || b == original;
+                        writes |= a == color || a == original;
                     }
                 }
+                if ((reads || writes) && (!carried || !delta || (delta > 0 && reads && writes)))
+                    return std::nullopt;
                 return delta;
             };
             std::vector<std::pair<std::uint32_t, int>> traffic;
@@ -1332,15 +1338,73 @@ static void coalesce_colored_copies(machine::Function& function, const RegisterF
     }
 }
 
+static LiveSet dispatch_values(const machine::Function& function, const AllocationProblem& problem) {
+    LiveSet dispatch;
+    for (std::size_t b = 0; b < function.blocks.size(); ++b) {
+        const auto& block = function.blocks[b];
+        if (block.successors.size() < 2 || block.instructions.empty() ||
+            block.instructions.back().kind != InstructionKind::IndirectBranch) continue;
+        dispatch.unite(problem.live.blocks[b].out);
+    }
+    return dispatch;
+}
+
+static bool allow_call_split(const AllocationPolicy& policy, const AllocationValue& value) {
+    return !policy.call_split || value.unspillable ||
+           policy.call_split({value.uses, value.calls.size(), value.use_weight,
+                              value.hottest_use, value.call_weight});
+}
+
+static std::size_t color_weighted(machine::Function& function, const RegisterFile& file,
+    const CallPreservation& own, const AllocationPolicy& policy, const AllocationProblem& problem,
+    std::span<const std::uint64_t> traffic, std::span<const std::uint64_t> benefit,
+    const LiveSet& dispatch, std::vector<std::uint32_t>& order);
+
 std::size_t color_registers(machine::Function& function, const RegisterFile& file,
     const CallPreservation& own, const AllocationPolicy& policy, const AllocationProblem& problem) {
-    if (policy.priority == AllocationPriority::Degree) {
-        auto& assignments = function.virtual_register_assignments;
-        if (!policy.prioritize_spill_cost)
-            return color_degree(function, file, own, policy, problem);
-        const auto initial = assignments;
-        const auto uncolored = color_degree(function, file, own, policy, problem);
-        if (!uncolored) return uncolored;
+    const bool by_weight = policy.priority == AllocationPriority::Weight;
+    if (!by_weight && !policy.prioritize_spill_cost)
+        return color_degree(function, file, own, policy, problem);
+    LiveSet dispatch;
+    if (by_weight && policy.dispatch_load_cost) dispatch = dispatch_values(function, problem);
+    auto& assignments = function.virtual_register_assignments;
+    const auto initial = assignments;
+    std::vector<std::uint32_t> order_ids;
+    const auto uncolored = by_weight
+        ? color_weighted(function, file, own, policy, problem, {}, {}, dispatch, order_ids)
+        : color_degree(function, file, own, policy, problem);
+    const auto finish = [&](std::size_t remaining) {
+        if (by_weight) (void)mark_call_splits(function, problem, order_ids);
+        return remaining;
+    };
+    const auto spilled_dispatch = [&] {
+        bool spilled = false;
+        dispatch.each([&](std::size_t id) {
+            if (!assignments[id] && !problem.values[id].calls.empty()) spilled = true;
+        });
+        return spilled;
+    };
+    if (uncolored && (!by_weight || spilled_dispatch())) {
+        // In a multiway dispatch, loop depth alone charges every handler
+        // as often as the shared header. Price uses and clobbers with
+        // the same flow estimate, including profile data when available.
+        std::vector<std::uint64_t> weights;
+        if (by_weight) {
+            for (std::size_t b = 0; b < function.blocks.size(); ++b)
+                if (function.blocks[b].id.value != b) return finish(uncolored);
+            weights = estimated_block_frequencies(function, 65536);
+        }
+        const auto split_price = [&](std::uint32_t id, RegisterCandidate color) -> std::uint64_t {
+            if (policy.split_cost) return policy.split_cost(id, color);
+            if (!by_weight) return problem.values[id].split_weight;
+            std::uint64_t sum = 0;
+            for (auto index : problem.values[id].calls) {
+                const auto& call = problem.calls[index];
+                if (!call.preservation.preserves(color, function.virtual_registers[id].bits))
+                    sum += 2 * weights[call.block];
+            }
+            return sum;
+        };
         // When register classes occupy disjoint banks, a retry can improve
         // one without replacing the allocation of another.
         std::vector<std::size_t> banks(problem.values.size());
@@ -1355,6 +1419,7 @@ std::size_t color_registers(machine::Function& function, const RegisterFile& fil
                 unit_bank[unit] = banks[id];
             });
         }
+        if (by_weight && !disjoint) return finish(uncolored);
         if (!disjoint) std::ranges::fill(banks, 0);
         struct SpillCost {
             std::uint64_t weighted{}, accesses{};
@@ -1362,6 +1427,12 @@ std::size_t color_registers(machine::Function& function, const RegisterFile& fil
             std::uint64_t frame_bytes{};
         };
         std::vector<std::uint64_t> traffic;
+        if (by_weight) {
+            traffic.resize(problem.values.size());
+            for (const auto& block : function.blocks) for (const auto& op : block.instructions)
+                for (const auto* regs : {&op.defs, &op.uses}) for (auto reg : *regs)
+                    if (virtual_reg(reg)) traffic[reg.id] += weights[block.id.value];
+        }
         const auto cost = [&] {
             std::vector<SpillCost> costs(disjoint ? file.classes.size() + 1 : 1);
             DenseSet saved(file.units.size());
@@ -1382,7 +1453,7 @@ std::size_t color_registers(machine::Function& function, const RegisterFile& fil
                 if (color == value.candidates.end()) continue;
                 if (problem.needs_call_split(id, *color, function.virtual_registers[id].bits)) {
                     if (policy.frame_cost_unit) homes[banks[id]].push_back(id);
-                    weighted += policy.split_cost ? policy.split_cost(id, *color) : value.split_weight;
+                    weighted += split_price(id, *color);
                     accesses += 2 * value.calls.size();
                 }
                 file.each_unit(*color, [&](unsigned unit) {
@@ -1414,7 +1485,11 @@ std::size_t color_registers(machine::Function& function, const RegisterFile& fil
         std::vector<bool> memory_bank(best.size());
         const auto retry = [&](DegreeOrder order, std::span<const std::uint64_t> benefit = {}) {
             auto previous = std::exchange(assignments, initial);
-            (void)color_degree(function, file, own, policy, problem, order, traffic, benefit);
+            auto trial_order = order_ids;
+            if (by_weight)
+                (void)color_weighted(function, file, own, policy, problem, traffic, benefit, dispatch, trial_order);
+            else
+                (void)color_degree(function, file, own, policy, problem, order, traffic, benefit);
             auto trial = cost();
             for (std::size_t bank = 0; bank < best.size(); ++bank) {
                 const auto& old = best[bank];
@@ -1422,28 +1497,26 @@ std::size_t color_registers(machine::Function& function, const RegisterFile& fil
                 if (price(next) < price(old) && next.saves <= old.saves &&
                     (order == DegreeOrder::Traffic ? memory_bank[bank] : next.accesses <= old.accesses)) {
                     best[bank] = next;
+                    if (by_weight) order_ids = trial_order;
                 } else {
                     for (std::size_t id = 0; id < banks.size(); ++id)
                         if (banks[id] == bank) assignments[id] = previous[id];
                 }
             }
         };
-        retry(DegreeOrder::Density);
+        if (!by_weight) retry(DegreeOrder::Density);
         // ABI affinities can keep cold values in registers across a whole
         // loop. At speed, try paying more cold accesses to remove hot ones.
         if (disjoint && !policy.copy_move_bytes && std::ranges::any_of(best, [](const auto& bank) {
                 return bank.weighted > bank.accesses;
             })) {
-            traffic.reserve(problem.values.size());
-            for (const auto& value : problem.values) traffic.push_back(value.spill_cost);
-            const auto loop = loops(function, problem.live);
-            LiveSet dispatch;
-            for (std::size_t b = 0; b < function.blocks.size(); ++b) {
-                const auto& block = function.blocks[b];
-                if (block.successors.size() < 2 || block.instructions.empty() ||
-                    block.instructions.back().kind != InstructionKind::IndirectBranch) continue;
-                dispatch.unite(problem.live.blocks[b].out);
+            if (!by_weight) {
+                traffic.reserve(problem.values.size());
+                for (const auto& value : problem.values) traffic.push_back(value.spill_cost);
+                weights = loops(function, problem.live).weights;
+                dispatch = dispatch_values(function, problem);
             }
+            const auto dependency = by_weight ? policy.dispatch_load_cost : 1U;
             for (std::size_t b = 0; b < function.blocks.size(); ++b) {
                 for (const auto& instruction : function.blocks[b].instructions) {
                     // A dispatch value may merge before the block that
@@ -1455,7 +1528,7 @@ std::size_t color_registers(machine::Function& function, const RegisterFile& fil
                         bool first = true;
                         for (const auto source : instruction.uses) {
                             if (source == dest) continue;
-                            if (!first) traffic[dest.id] += loop.weights[b];
+                            if (!first) traffic[dest.id] += weights[b];
                             first = false;
                         }
                     }
@@ -1464,13 +1537,13 @@ std::size_t color_registers(machine::Function& function, const RegisterFile& fil
                         if (!virtual_reg(reg) || function.virtual_register_classes[reg.id] !=
                             machine::VirtualRegisterClass::Integer) continue;
                         // A reload here also delays resolving an address or branch.
-                        traffic[reg.id] += loop.weights[b];
+                        traffic[reg.id] += dependency * weights[b];
                         // A spilled address carried through an indirect
                         // dispatch also serializes the handler's load.
                         // Charge that dependency in the traffic trial.
                         if (instruction.may_load && dispatch.contains(reg.id))
-                            traffic[reg.id] += loop.weights[b];
-                        if (instruction.may_load && loop.weights[b] > 1) memory_bank[banks[reg.id]] = true;
+                            traffic[reg.id] += dependency * weights[b];
+                        if (instruction.may_load && weights[b] > 1) memory_bank[banks[reg.id]] = true;
                     }
                 }
             }
@@ -1483,23 +1556,20 @@ std::size_t color_registers(machine::Function& function, const RegisterFile& fil
                 // cheapest legal split. Try that order before coloring
                 // shorter ranges. Still score the complete allocation
                 // at its actual spill and split prices.
-                bool spilled = false;
-                dispatch.each([&](std::size_t id) {
-                    if (!assignments[id] && !problem.values[id].calls.empty()) spilled = true;
-                });
-                if (spilled && policy.split_cost) {
+                if ((by_weight || policy.split_cost) && spilled_dispatch()) {
                     std::vector<std::uint64_t> benefit(traffic.size());
                     bool cheaper_split = false;
                     dispatch.each([&](std::size_t index) {
                         const auto id = static_cast<std::uint32_t>(index);
                         const auto& value = problem.values[id];
-                        if (value.calls.empty()) return;
+                        if (value.calls.empty() || (by_weight && value.uses < 2)) return;
                         auto& saving = benefit[id];
                         saving = traffic[id];
+                        if (by_weight && !allow_call_split(policy, value)) return;
                         for (auto color : value.candidates) {
                             if (!file.available(color) || file.intersects(value.forbidden, color) ||
                                 !problem.needs_call_split(id, color, function.virtual_registers[id].bits)) continue;
-                            saving = std::min(saving, policy.split_cost(id, color));
+                            saving = std::min(saving, split_price(id, color));
                         }
                         if (saving < traffic[id]) cheaper_split = true;
                     });
@@ -1507,16 +1577,29 @@ std::size_t color_registers(machine::Function& function, const RegisterFile& fil
                 }
             }
         }
+        // A PHI can still name a stack home after spill rewriting.
+        // Count only ranges that participated in this coloring round.
         std::size_t remaining = 0;
-        for (std::size_t id = 0; id < assignments.size(); ++id)
-            remaining += problem.values[id].active && !assignments[id];
-        return remaining;
+        if (by_weight) {
+            for (auto id : order_ids) remaining += !assignments[id];
+        } else {
+            for (std::size_t id = 0; id < assignments.size(); ++id)
+                remaining += problem.values[id].active && !assignments[id];
+        }
+        return finish(remaining);
     }
+    return finish(uncolored);
+}
+
+static std::size_t color_weighted(machine::Function& function, const RegisterFile& file,
+    const CallPreservation& own, const AllocationPolicy& policy, const AllocationProblem& problem,
+    std::span<const std::uint64_t> traffic, std::span<const std::uint64_t> benefit,
+    const LiveSet& dispatch, std::vector<std::uint32_t>& order) {
     const auto count = problem.values.size();
     function.virtual_register_assignments.assign(count, std::nullopt);
     std::vector<std::optional<RegisterCandidate>> assigned(count);
     std::vector<DenseSet> blocked(count, DenseSet(file.units.size()));
-    std::vector<std::uint32_t> order;
+    order.clear();
     for (std::uint32_t id = 0; id < count; ++id) {
         if (problem.values[id].active && !problem.values[id].candidates.empty()) order.push_back(id);
     }
@@ -1525,6 +1608,8 @@ std::size_t color_registers(machine::Function& function, const RegisterFile& fil
         if (x.unspillable != y.unspillable) return x.unspillable;
         if (endpoint_rank(x) != endpoint_rank(y)) return endpoint_rank(x) > endpoint_rank(y);
         if (x.dispatch_base != y.dispatch_base) return x.dispatch_base;
+        if (!benefit.empty() && benefit[a] != benefit[b]) return benefit[a] > benefit[b];
+        if (!traffic.empty() && traffic[a] != traffic[b]) return traffic[a] > traffic[b];
         const auto wx = static_cast<long double>(x.weight) / static_cast<long double>(x.length + 1);
         const auto wy = static_cast<long double>(y.weight) / static_cast<long double>(y.length + 1);
         return wx != wy ? wx > wy : x.neighbors.size() > y.neighbors.size();
@@ -1550,10 +1635,7 @@ std::size_t color_registers(machine::Function& function, const RegisterFile& fil
         const auto rank = [&](RegisterCandidate color) {
             const bool split = problem.needs_call_split(id, color, function.virtual_registers[id].bits);
             std::uint64_t affinity_cost = 1, backedge_cost = 0, partner_splits = 0;
-            const bool allowed = !split || !policy.call_split ||
-                                 policy.call_split({value.uses, value.calls.size(), value.use_weight,
-                                                    value.hottest_use, value.call_weight}) ||
-                                 value.unspillable;
+            const bool allowed = !split || allow_call_split(policy, value);
             if (std::find(value.endpoints.begin(), value.endpoints.end(), color.first) != value.endpoints.end()) affinity_cost = 0;
             for (auto partner : value.affinities) if (assigned[partner] == color) affinity_cost = 0;
             const bool tied = std::any_of(value.destructive.begin(), value.destructive.end(),
@@ -1594,10 +1676,9 @@ std::size_t color_registers(machine::Function& function, const RegisterFile& fil
     if (policy.coalesce_colored_copies)
         coalesce_colored_copies(function, file, own, policy, problem, assigned);
     if (policy.price_loop_phi_copies)
-        recolor_loop_phi_copies(function, file, own, policy, problem, assigned);
+        recolor_loop_phi_copies(function, file, own, policy, problem, assigned, dispatch);
     std::size_t uncolored = 0;
     for (auto id : order) if (!assigned[id]) ++uncolored;
-    (void)mark_call_splits(function, problem, order);
     return uncolored;
 }
 

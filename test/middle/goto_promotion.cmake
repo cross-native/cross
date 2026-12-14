@@ -86,6 +86,11 @@ cpu "shared" {
     inherits = "cortex-a57";
     per_site_indirect_prediction = false;
 }
+cpu "wide-load" {
+    architecture = "aarch64";
+    inherits = "generic";
+    instruction "ldr" { issue = 4; }
+}
 cpu "slow-load" {
     architecture = "aarch64";
     inherits = "cortex-a53";
@@ -144,6 +149,33 @@ math(EXPR length "${jump} - ${fetch}")
 string(SUBSTRING "${body}" ${fetch} ${length} dispatch)
 if(dispatch MATCHES "\\[sp")
     message(FATAL_ERROR "Dispatch reloads from the stack\n${body}")
+endif()
+
+# Under pressure, keep the array bases through the indirect jump.
+# Raising only load issue cost makes the dependent-load premium zero.
+set(limited -O2 -target aarch64-none-elf -fno-eval-calls -fno-ipa-ra
+            -fthread-jumps-limit=0 -fcheck-machine-writes "--model=${model}")
+foreach(reg RANGE 24 28)
+    list(APPEND limited -ffixed-x${reg})
+endforeach()
+function_body(split lookup body ${limited})
+if(body MATCHES "ldr x[0-9]+, \\[sp" OR
+   NOT body MATCHES "str w[0-9]+, \\[sp\\]\n\tbl mix\n\tldr w[0-9]+, \\[sp\\]")
+    message(FATAL_ERROR "Expected a word split across the first call\n${body}")
+endif()
+function_body(no_split lookup body ${limited} -mtune=wide-load)
+if(NOT body MATCHES "ldr x[0-9]+, \\[sp")
+    message(FATAL_ERROR "Expected the original allocation without a load premium\n${body}")
+endif()
+
+# A returning handler can reuse the guarded header's register.
+set(guard -O2 -target aarch64-none-elf -fno-eval-calls -fno-ipa-ra
+          -fthread-jumps-limit=0 -fcheck-machine-writes "--model=${model}")
+function_body(join guarded body ${guard} -fcprop-registers)
+function_body(separate guarded original ${guard} -fno-cprop-registers)
+set(transfer "eor w[^\n]+\n\tmov w")
+if(body MATCHES "${transfer}" OR NOT original MATCHES "${transfer}")
+    message(FATAL_ERROR "Unexpected dispatch join copies\n${body}\n${original}")
 endif()
 
 # The cursor update and its phi can share a register across the call.

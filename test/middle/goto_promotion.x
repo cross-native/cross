@@ -197,6 +197,71 @@ done:
     return x;
 }
 
+// Both arrays survive the calls. The input word dies after the
+// second call, so saving it around just the first frees a register.
+[[noinline]] global u32 mix(u32 a, u32 b) {
+    visits += 1u32;
+    return a ^ b;
+}
+
+[[noinline]] global u32 lookup(const u32 *p, const u32 *a, const u32 *b, u32 n) {
+    static const label table[4] = { lookup::exit, lookup::one, lookup::two, lookup::three };
+    u32 r = 0u32;
+    u32 x;
+next:
+    x = *p++;
+    goto table[x & 3u32];
+one:
+    r += a[x >> 2u32];
+    goto next;
+two:
+    r ^= b[x >> 2u32];
+    goto next;
+three:
+    r = mix(r, a[n]) + x + b[n];
+    r = mix(r, x);
+    r = mix(r, n);
+    goto next;
+exit:
+    return r;
+}
+
+// The backedges forward poll through a conditional call. Keep its
+// register through the join when only the slow path changes it.
+[[noinline]] global u32 guarded(const u8 *stream, u32 poll, u32 a, u32 b) {
+    static const label table[8] = {guarded::done, guarded::one, guarded::two, guarded::three,
+                                    guarded::four, guarded::five, guarded::six, guarded::seven};
+    u32 x = 1u32;
+next:
+    if ($::expect(poll != 0u32, 0)) {
+        x = advance(x);
+        poll = 0u32;
+    }
+    goto table[*stream++ & 7u32];
+one:
+    x += a;
+    goto next;
+two:
+    poll = advance(b);
+    goto next;
+three:
+    a ^= b;
+    goto next;
+four:
+    b = advance(a);
+    goto next;
+five:
+    b += x;
+    goto next;
+six:
+    a -= x;
+    goto next;
+seven:
+    poll = x;
+    goto next;
+done:
+    return x + a + b;
+}
 global u32 test_entry() {
     // walk(values, 10) stops at index 4: ((4*3+9)*3+2)*3+7, plus 4.
     if (walk(values, 10u32) != 206u32) return 1u32;
@@ -221,6 +286,13 @@ global u32 test_entry() {
     visits = 0u32;
     if (pick(6, 10u32) != &values[5] || visits != 5u32) return 15u32;
     if (pick(0, 10u32) != &values[0] || visits != 5u32) return 16u32;
+    u32 keys[6] = {1, 6, 3, 5, 2, 0};
+    u32 a[2] = {1, 9};
+    u32 b[2] = {4, 11};
+    visits = 0u32;
+    if (lookup(keys, a, b, 1) != 24u32 || visits != 3u32) return 17u32;
+    visits = 0u32;
+    if (guarded(order, 1, 2, 3) != 25u32 || visits != 5u32) return 18u32;
     return 0u32;
 }
 

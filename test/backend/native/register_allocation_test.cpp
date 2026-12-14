@@ -692,9 +692,27 @@ bool dispatch_split_test() {
     problem.values[1].forbidden.insert(0);
     (void)native::color_registers(function, file, {{0, 0}}, policy, problem);
     const auto& colors = function.virtual_register_assignments;
-    return expect(colors[0] == machine::PhysicalRegisterId{0} &&
-                  colors[1] == machine::PhysicalRegisterId{1},
-                  "split the cheaper dispatch value around the call");
+    if (!expect(colors[0] == machine::PhysicalRegisterId{0} &&
+                colors[1] == machine::PhysicalRegisterId{1},
+                "split the cheaper dispatch value around the call")) return false;
+
+    // With weight priority, use the actual clobbers on this edge.
+    policy.priority = native::AllocationPriority::Weight;
+    policy.prioritize_spill_cost = false;
+    policy.split_cost = {};
+    policy.dispatch_load_cost = 1;
+    // A previous round already assigned the third operand to memory.
+    function.virtual_registers.push_back({32});
+    function.virtual_register_classes.push_back(machine::VirtualRegisterClass::Integer);
+    exit.instructions.front().uses.push_back(reg(2));
+    problem = native::build_allocation_problem(function, file, policy, {false, false, true});
+    problem.values[1].forbidden.insert(0);
+    const auto remaining = native::color_registers(function, file, {{0, 32}}, policy, problem);
+    const auto& split = loop.instructions[4].live_across_call;
+    return expect(!remaining && !colors[2] && colors[0] == machine::PhysicalRegisterId{0} &&
+                  colors[1] == machine::PhysicalRegisterId{1} &&
+                  split.size() == 1 && split.front() == reg(0),
+                  "record only the winning dispatch split");
 }
 
 bool spill_footprint_test() {

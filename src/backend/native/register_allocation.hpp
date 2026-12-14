@@ -52,6 +52,9 @@ struct AllocationPolicy {
     bool price_loop_phi_copies{};
     // With weight priority, prefer an invariant dispatch table base.
     bool prioritize_dispatch_base{};
+    // At speed, try to keep dispatch values in registers. Price the
+    // serialized load in units of a spill access. Zero disables the trial.
+    unsigned dispatch_load_cost{};
     // Retain simultaneous values even when their only storage is a stack home.
     bool stack_home_interference{};
     // Track fixed operands of selected, block-local transport sequences.

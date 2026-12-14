@@ -786,6 +786,11 @@ private:
             policy.keep_region_reloads = options.optimize_for == OptimizationGoal::Speed;
             policy.prioritize_dispatch_base = options.register_allocation && !entity.naked &&
                                               options.optimize_for == OptimizationGoal::Speed;
+            if (policy.prioritize_dispatch_base) {
+                const auto load = subtarget.instruction_cost(
+                    find_instruction_cost(subtarget.target(), "ldr").value_or(Instruction::Ldr));
+                if (load.available) policy.dispatch_load_cost = load.latency / std::max(1U, load.issue);
+            }
             policy.call_split = [size](const native::CallSplitCosts& costs) {
                 return size ? costs.uses + 1 >= 2 * costs.calls
                             : costs.use_weight + costs.hottest_use >= 2 * costs.call_weight;
