@@ -133,6 +133,40 @@ last:
     return v + 1u32;
 }
 
+// The table is shared by every path. The extra inputs are used only
+// on some paths, but stay live throughout the loop.
+[[noinline]] global u32 fold(const u8 *p, u32 x, u32 a, u32 b, u32 c) {
+    static const label table[8] = {
+        fold::done, fold::one, fold::two, fold::three,
+        fold::four, fold::five, fold::six, fold::seven
+    };
+next:
+    goto table[*p++ & 7u32];
+one:
+    x += a;
+    goto next;
+two:
+    x *= b;
+    goto next;
+three:
+    x ^= c;
+    goto next;
+four:
+    x += b;
+    goto next;
+five:
+    x ^= a;
+    goto next;
+six:
+    x -= c;
+    goto next;
+seven:
+    x = x ^ (x >> 2u32);
+    goto next;
+done:
+    return x;
+}
+
 global u32 test_entry() {
     // walk(values, 10) stops at index 4: ((4*3+9)*3+2)*3+7, plus 4.
     if (walk(values, 10u32) != 206u32) return 1u32;
@@ -149,6 +183,8 @@ global u32 test_entry() {
     if (routes(0u32, 1u32, 1u32) != 43u32 || visits != 7u32) return 9u32;
     if (process(words) != 7u32) return 10u32;
     if (mixed(11u32) != 17u32 || mixed(5u32) != 6u32 || mixed(8u32) != 16u32) return 11u32;
+    u8 order[8] = {1, 2, 3, 4, 5, 6, 7, 0};
+    if (fold(order, 1, 5, 7, 6) != 60u32) return 12u32;
     return 0u32;
 }
 

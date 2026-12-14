@@ -50,6 +50,8 @@ struct AllocationPolicy {
     bool coalesce_colored_copies{};
     // Recolor forwarding joins when that reduces static and weighted copies.
     bool price_loop_phi_copies{};
+    // With weight priority, prefer an invariant dispatch table base.
+    bool prioritize_dispatch_base{};
     // Retain simultaneous values even when their only storage is a stack home.
     bool stack_home_interference{};
     // Track fixed operands of selected, block-local transport sequences.
@@ -99,7 +101,7 @@ struct AllocationValue {
     // target's weighted frame accesses; zero when the target does not say.
     std::uint64_t split_weight{}, spill_cost{};
     std::size_t length{}, uses{};
-    bool active{}, unspillable{}, rematerializable{};
+    bool active{}, unspillable{}, rematerializable{}, dispatch_base{};
     // Cost of going to the home, in the units save_cost uses.
     std::optional<std::uint64_t> fresh_save_budget;
 };

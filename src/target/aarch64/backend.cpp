@@ -784,6 +784,8 @@ private:
             const bool size = options.optimize_for == OptimizationGoal::Size ||
                               options.optimize_for == OptimizationGoal::MinimumSize;
             policy.keep_region_reloads = options.optimize_for == OptimizationGoal::Speed;
+            policy.prioritize_dispatch_base = options.register_allocation && !entity.naked &&
+                                              options.optimize_for == OptimizationGoal::Speed;
             policy.call_split = [size](const native::CallSplitCosts& costs) {
                 return size ? costs.uses + 1 >= 2 * costs.calls
                             : costs.use_weight + costs.hottest_use >= 2 * costs.call_weight;

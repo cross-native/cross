@@ -1468,6 +1468,10 @@ The generic, Cortex-A53 and Cortex-A57 tunings set it. The issue costs of
 the scalar instructions leading to the jump must fit
 `-fthread-jumps-limit`. Zero keeps a single site. The copies execute only
 on the original edges. Calls, stores and volatile accesses stay shared.
+At speed, `-fregister-allocation` gives priority to the invariant base
+of a table load that supplies the destination of an indirect jump with
+multiple loop backedges. This helps keep the base in a register even
+when the address has a single use in a large loop.
 
 `cc -S` writes GNU syntax that GNU `as`, LLVM's assembler, and `as` accept,
 and `cc -c` assembles it with `as`. Code generation covers:

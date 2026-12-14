@@ -208,6 +208,28 @@ AllocationProblem build_allocation_problem(const machine::Function& function,
     };
     for (std::size_t b = 0; b < function.blocks.size(); ++b) {
         const auto& block = function.blocks[b];
+        // A shared dispatch can use the same base on every iteration.
+        // Density divides its one use by live points in all the arms.
+        // Prefer it to shorter ranges if the load feeds the branch and
+        // the base itself is carried unchanged around multiple backedges.
+        if (weighted && policy.prioritize_dispatch_base && block.successors.size() > 1 &&
+            !block.instructions.empty() && block.instructions.back().kind == InstructionKind::IndirectBranch) {
+            const auto& jump = block.instructions.back();
+            const auto backedges = std::ranges::count_if(block.predecessors, [&](auto pred) {
+                return loop.dominates(b, result.live.index(pred));
+            });
+            if (backedges > 1 && jump.uses.size() == 1 && virtual_reg(jump.uses.front())) {
+                const auto& live = result.live.blocks[b];
+                for (const auto& op : block.instructions) {
+                    if (!op.may_load || op.defs.size() != 1 || op.defs.front() != jump.uses.front()) continue;
+                    for (auto reg : op.uses) {
+                        if (virtual_reg(reg) && live.in.contains(reg.id) && live.out.contains(reg.id) &&
+                            function.virtual_register_classes[reg.id] == machine::VirtualRegisterClass::Integer)
+                            result.values[reg.id].dispatch_base = true;
+                    }
+                }
+            }
+        }
         std::map<std::size_t, std::vector<AllocationMove>> copies;
         const auto copy_endpoint = [](Register reg) -> CopyEndpoint {
             if (virtual_reg(reg)) return {reg.id, 0};
@@ -1502,6 +1524,7 @@ std::size_t color_registers(machine::Function& function, const RegisterFile& fil
         const auto& x = problem.values[a]; const auto& y = problem.values[b];
         if (x.unspillable != y.unspillable) return x.unspillable;
         if (endpoint_rank(x) != endpoint_rank(y)) return endpoint_rank(x) > endpoint_rank(y);
+        if (x.dispatch_base != y.dispatch_base) return x.dispatch_base;
         const auto wx = static_cast<long double>(x.weight) / static_cast<long double>(x.length + 1);
         const auto wy = static_cast<long double>(y.weight) / static_cast<long double>(y.length + 1);
         return wx != wy ? wx > wy : x.neighbors.size() > y.neighbors.size();
