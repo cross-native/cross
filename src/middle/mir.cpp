@@ -12676,8 +12676,13 @@ std::vector<std::optional<std::size_t>> inline_managed_calls(ManagedModule& modu
             }
             candidate.bytes = static_cast<std::uint64_t>(std::max<std::ptrdiff_t>(0, group_growth)) *
                               instruction_bytes;
-            const auto count = sampled ? *sampled :
+            auto count = sampled ? *sampled :
                 std::uint64_t{1} << (3 * std::min(7U, loop_depth(state, block_index)));
+            // A splice in a shared caller can save a call on each path
+            // into it. Use direct calls as an entry estimate only for
+            // an unsampled site competing for unit growth.
+            if (relative && !sampled && sites)
+                count *= std::max(1U, sites->calls[caller.source.value]);
             candidate.benefit = std::min(count, std::numeric_limits<std::uint64_t>::max() / own) *
                                 own;
         };
@@ -12908,7 +12913,7 @@ std::vector<std::optional<std::size_t>> inline_managed_calls(ManagedModule& modu
             else
                 sites->calls[id] += static_cast<unsigned>(delta);
             affected.insert(called_by[id].begin(), called_by[id].end());
-            if (!sites->kept[id] && body_index[id] != no_body)
+            if ((relative || !sites->kept[id]) && body_index[id] != no_body)
                 affected.insert(body_index[id]);
         }
         for (const auto caller : affected) refresh(caller);

@@ -25,6 +25,15 @@ global u32 scramble_once(in u32 value, in u32 salt) {
     return scramble(value, salt) + doubled(value);
 }
 
+// Equal loop depths and growth. With a unit budget for just one
+// splice, the two calls into the later loop break the tie.
+global u32 scramble_rare(in u32 value, in u32 count) {
+    u32 total = value;
+    for (u32 index = 0u32; index < count; index += 1u32)
+        total = scramble(total, index);
+    return total ^ 1u32;
+}
+
 global u32 scramble_loop(in u32 value, in u32 count) {
     u32 total = value;
     for (u32 index = 0u32; index < count; index += 1u32)
@@ -37,6 +46,7 @@ global u32 test_entry() {
     if (scramble_once($::runtime(123456789u32), $::runtime(7u32)) != 1143253878u32) return 2u32;
     if (scramble_loop($::runtime(5u32), $::runtime(4u32)) != 377933336u32) return 3u32;
     if (scramble_loop($::runtime(99u32), $::runtime(9u32)) != 1947684414u32) return 4u32;
+    if (scramble_rare($::runtime(5u32), $::runtime(4u32)) != 377933337u32) return 5u32;
     return 0u32;
 }
 
