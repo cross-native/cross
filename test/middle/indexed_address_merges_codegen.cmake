@@ -81,3 +81,19 @@ foreach(aliasing strict-aliasing no-strict-aliasing)
         endif()
     endforeach()
 endforeach()
+
+if(ARCH STREQUAL "x86_64")
+    # Both arms scale a variable index. Only the word stride fits an LEA.
+    foreach(limit 12 13)
+        execute_process(COMMAND "${CC}" -S -O3 -fno-eval-calls ${target}
+            -fif-conversion-limit=${limit} "${SOURCE}" -o "${OUTPUT}-${limit}.s"
+            COMMAND_ERROR_IS_FATAL ANY)
+        file(READ "${OUTPUT}-${limit}.s" assembly)
+        body(choose_word word)
+        body(choose_bin bin)
+        if(NOT word MATCHES "cmov" OR (limit EQUAL 12 AND bin MATCHES "cmov") OR
+           (limit EQUAL 13 AND NOT bin MATCHES "cmov"))
+            message(FATAL_ERROR "incorrect scaled address cost at ${limit}\n${word}\n${bin}")
+        endif()
+    endforeach()
+endif()

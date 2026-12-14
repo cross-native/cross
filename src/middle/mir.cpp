@@ -20280,6 +20280,17 @@ bool if_convert_one_diamond(ManagedFunction& function,
             const auto& value = function.values[id.value];
             if (hoisted_constants && value.kind == ValueKind::ConstantInteger) continue;
             result += if_conversion_cost(value, hir_module, options);
+            // A speculative address needs a separate scale operation when
+            // the target cannot include the stride in its addressing mode.
+            const auto indexed = subtarget.target().cost_model.indexed_displacement;
+            if (indexed && options.optimize_for == OptimizationGoal::Speed &&
+                value.kind == ValueKind::IndexedAddress &&
+                function.values[value.operands[1].value].kind != ValueKind::ConstantInteger) {
+                const auto& pointer = hir_module.type(value.type);
+                const auto stride = pointer.pointee
+                    ? storage_size(hir_module, *pointer.pointee, subtarget.target()) : 1U;
+                if (stride && !indexed(stride, 0)) result += cost_scale;
+            }
         }
         return result;
     };

@@ -73,8 +73,25 @@ typedef struct Bin { u32 value; u32 rest[3]; } Bin;
     return p[field].value + field;
 }
 
+[[noinline]] global const Bin *choose_bin(in bool flag, in const Bin *a,
+                                         in const Bin *b, in u32 i, in u32 j) {
+    return flag ? &a[(i >> 1) & 7] : &b[(j >> 3) & 7];
+}
+
+[[noinline]] global const u32 *choose_word(in bool flag, in const u32 *a,
+                                          in const u32 *b, in u32 i, in u32 j) {
+    return flag ? &a[(i >> 1) & 7] : &b[(j >> 3) & 7];
+}
+
 global u32 test_entry() {
     Bin bins[8];
+    Bin other[8];
+    u32 words[8];
+    u32 more[8];
+    if (choose_bin(1, bins, other, 27, 56) != &bins[5]) return 13;
+    if (choose_bin(0, bins, other, 27, 56) != &other[7]) return 14;
+    if (choose_word(1, words, more, 27, 56) != &words[5]) return 15;
+    if (choose_word(0, words, more, 27, 56) != &more[7]) return 16;
     for (u32 i = 0u32; i < 8u32; ++i) bins[i].value = i * 3u32;
     for (u32 i = 0u32; i < 8u32; ++i) {
         u32 word = 0xfffff1ffu32 | (i << 9u32);
