@@ -15979,13 +15979,20 @@ void fold_constant_additions(ManagedFunction& function, const hir::Module& modul
                 });
                 if (part == input) break;
             }
+            // Even cancellation can extend a loop counter's lifetime.
+            // A parameter used outside the entry block may live in a
+            // spill slot. Keep the shared step there rather than risk
+            // a reload for every address derived from it.
+            if (shared && (feeds_phi ||
+                (function.values[inner->base.value].kind == ValueKind::Parameter &&
+                 uses->definition_block(inner->base) != block.id))) continue;
             if (shared && sum != UInt128{}) {
                 // Don't add a constant materialization. Price an indexed
                 // step in bytes, even though the MIR counts elements.
                 const auto scale = indexed ? storage_size(module, *module.type(type).pointee,
                                                            subtarget.target()) : 1;
                 const auto bytes = convert_integer(multiply(sum, UInt128{scale}), {bits, true}, {64});
-                if (feeds_phi || subtarget.integer_operation_instructions(
+                if (subtarget.integer_operation_instructions(
                         CostedIntegerOperation::Add, {bits, false, bytes.low, true}) != 1) continue;
             }
 
