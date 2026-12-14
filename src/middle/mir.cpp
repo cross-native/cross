@@ -15966,18 +15966,27 @@ void fold_constant_additions(ManagedFunction& function, const hir::Module& modul
             const auto inner = step(previous);
             if (!inner) continue;
             const auto sum = mask_to(add(inner->offset, outer->offset), bits);
-            // A shared step stays live. Don't turn its user's immediate into
-            // a separate materialization. Price pointer offsets in bytes.
-            const auto scale = indexed ? storage_size(module, *module.type(type).pointee,
-                                                       subtarget.target()) : 1;
-            const auto bytes = convert_integer(multiply(sum, UInt128{scale}), {bits, true}, {64});
-            if (sum != UInt128{} && subtarget.integer_operation_instructions(
-                    CostedIntegerOperation::Add, {bits, false, bytes.low, true}) != 1) {
-                if (!uses) uses.emplace(function);
-                auto part = outer->base;
-                while (part != input && uses->uses(part).size() == 1)
-                    part = function.values[part.value].operands.front();
-                if (part != input || uses->uses(input).size() != 1) continue;
+            // A shared step stays live. Keeping its base live too can
+            // force edge copies when the step feeds a phi (for example
+            // after peeling a loop with early exits).
+            if (!uses) uses.emplace(function);
+            bool shared = false, feeds_phi = false;
+            for (auto part = outer->base;; part = function.values[part.value].operands.front()) {
+                const auto& readers = uses->uses(part);
+                shared |= readers.size() > 1;
+                feeds_phi |= std::ranges::any_of(readers, [](const ValueUse& use) {
+                    return use.kind == UseKind::PhiIncoming;
+                });
+                if (part == input) break;
+            }
+            if (shared && sum != UInt128{}) {
+                // Don't add a constant materialization. Price an indexed
+                // step in bytes, even though the MIR counts elements.
+                const auto scale = indexed ? storage_size(module, *module.type(type).pointee,
+                                                           subtarget.target()) : 1;
+                const auto bytes = convert_integer(multiply(sum, UInt128{scale}), {bits, true}, {64});
+                if (feeds_phi || subtarget.integer_operation_instructions(
+                        CostedIntegerOperation::Add, {bits, false, bytes.low, true}) != 1) continue;
             }
 
             if (sum == UInt128{}) {
@@ -15985,7 +15994,6 @@ void fold_constant_additions(ManagedFunction& function, const hir::Module& modul
                 root.kind = ValueKind::Cast;
                 root.cast = CastOperation::Reinterpret;
                 root.operands = {inner->base};
-                uses.reset();
                 continue;
             }
             if (rewritten.empty()) {
@@ -16032,7 +16040,6 @@ void fold_constant_additions(ManagedFunction& function, const hir::Module& modul
                 function.values[id.value].operands = {base, offset};
             }
             rewritten.push_back(id);
-            uses.reset();
         }
         if (!rewritten.empty()) block.values = std::move(rewritten);
     }
