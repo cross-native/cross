@@ -13283,6 +13283,18 @@ void remove_effectful_values(
     compact_managed_values(function);
 }
 
+// An indirect edge cannot carry phi copies. A local target reached
+// only through a single dispatch never needs any.
+bool allows_slot_phis(const ManagedFunction& function, const hir::Module& module) {
+    return std::ranges::none_of(function.labels, [&](const ManagedLabel& label) {
+        const auto& source = module.label(label.label);
+        if (!computed_goto_target(source)) return false;
+        const auto& preds = function.blocks[label.block.value].predecessors;
+        return label.external || source.is_global || label.block == function.entry || preds.size() != 1 ||
+            function.blocks[preds.front().value].terminator.kind != TerminatorKind::IndirectBranch;
+    });
+}
+
 namespace {
 
 bool optimizable_slot(const ManagedFunction& function, SlotId slot) {
@@ -13323,15 +13335,7 @@ public:
             if (const auto slot = function.debug_variables[index].slot)
                 variables_[slot->value] = DebugVariableId{index};
         }
-        // An indirect edge cannot carry phi copies. A local target
-        // reached only through a single dispatch never needs any.
-        const bool entered_by_address = std::ranges::any_of(function.labels, [&](const ManagedLabel& label) {
-            const auto& source = hir_module.label(label.label);
-            if (!computed_goto_target(source)) return false;
-            const auto& preds = function.blocks[label.block.value].predecessors;
-            return label.external || source.is_global || label.block == function.entry || preds.size() != 1 ||
-                function.blocks[preds.front().value].terminator.kind != TerminatorKind::IndirectBranch;
-        });
+        const bool entered_by_address = !allows_slot_phis(function, hir_module);
         for (std::uint32_t index = 0; index < function.slots.size(); ++index) {
             candidates_[index] = !entered_by_address &&
                 (promotable_scalar_slot(function.slots[index], hir_module) ||
@@ -14212,6 +14216,56 @@ void remove_replaced_values(
         });
     }
     compact_managed_values(function);
+}
+
+// After inlining a pointer parameter, an addressed scalar can be a
+// plain cell again. Check every use of every address of the same cell.
+bool recover_scalar_slots(ManagedFunction& function, const hir::Module& module) {
+    std::vector<bool> eligible(function.slots.size());
+    bool any = false;
+    for (const auto& slot : function.slots) {
+        if (!slot.address_taken || slot.result || slot.source_parameter || slot.live_on_return ||
+            slot.variadic_binding || slot.rounded_alignment) continue;
+        if (scalar_type(module, slot.type) && !slot.is_volatile && !slot.physical_location &&
+            !module.type(slot.type).is_atomic) {
+            eligible[slot.id.value] = true;
+            any = true;
+        }
+    }
+    if (!any || !allows_slot_phis(function, module)) return false;
+    const UseLists uses(function);
+    for (const auto& value : function.values) {
+        for (const auto& argument : value.call_arguments)
+            if (argument.cell) eligible[argument.cell->value] = false;
+        if (value.kind != ValueKind::SlotAddress || !eligible[value.slot->value]) continue;
+        const auto type = function.slots[value.slot->value].type;
+        for (const auto& use : uses.uses(value.id)) {
+            if (use.kind == UseKind::Operand && use.index == 0 && use.user) {
+                const auto& op = function.values[use.user->value];
+                if (!op.is_volatile_access &&
+                    ((op.kind == ValueKind::PointerLoad && op.type == type) ||
+                     (op.kind == ValueKind::PointerStore && function.values[op.operands[1].value].type == type)))
+                    continue;
+            }
+            eligible[value.slot->value] = false;
+            break;
+        }
+    }
+    std::unordered_set<std::uint32_t> removed;
+    for (const auto& address : function.values) {
+        if (address.kind != ValueKind::SlotAddress || !eligible[address.slot->value]) continue;
+        function.slots[address.slot->value].address_taken = false;
+        for (const auto& use : uses.uses(address.id)) {
+            auto& op = function.values[use.user->value];
+            op.kind = op.kind == ValueKind::PointerLoad ? ValueKind::Load : ValueKind::Store;
+            op.slot = address.slot;
+            op.operands.erase(op.operands.begin());
+            op.memory_alignment = 0;
+        }
+        removed.insert(address.id.value);
+    }
+    remove_replaced_values(function, removed);
+    return !removed.empty();
 }
 
 void propagate_phi_scc_copies(ManagedFunction& function) {
@@ -39649,7 +39703,8 @@ void optimize_after_inlining(ManagedModule& module, hir::Module& hir_context,
                                             &room);
                 refresh_debug_bindings(function);
             }
-            if (scalarize_local_records(function, hir_context, subtarget)) {
+            const bool scalars = recover_scalar_slots(function, hir_context);
+            if (scalarize_local_records(function, hir_context, subtarget) || scalars) {
                 refresh_debug_bindings(function);
                 promote_scalar_slots(function, hir_context);
                 refresh_debug_bindings(function);

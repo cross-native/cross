@@ -121,7 +121,48 @@ static bool same(in const struct draw *a, in const struct draw *b) { return a ==
     return 0u32;
 }
 
+static void mix_cell(in u32 *value, in u32 step) {
+    *value = *value * 3u32 + step;
+}
+
+[[noinline]] global u32 scalar_steps(in u32 n) {
+    u32 value = n;
+    for (u32 k = 0u32; k < n; ++k) mix_cell(&value, k);
+    if (n & 1u32) mix_cell(&value, 2u32);
+    return value;
+}
+
+struct pair { u32 x; u32 y; };
+
+static void mix_pair(in struct pair *p, in u32 step) {
+    p->x += step;
+    p->y ^= p->x;
+}
+
+[[noinline]] global u32 record_steps(in u32 n) {
+    struct pair value = {3u32, 5u32};
+again:
+    if (!n) return value.x + value.y;
+    mix_pair(&value, n);
+    --n;
+    goto again;
+}
+
+[[noinline]] static void overwrite(in u32 *p) { *p = 21u32; }
+
+[[noinline]] global u32 shared_cell(in u32 x) {
+    u32 v = x;
+    mix_cell(&v, 1u32);
+    if (x & 1u32) overwrite(&v);
+    mix_cell(&v, 3u32);
+    return v;
+}
+
 global i32 test_entry() {
+    if (scalar_steps(0u32) != 0u32 || scalar_steps(2u32) != 19u32 ||
+        scalar_steps(3u32) != 260u32) return 17;
+    if (record_steps(0u32) != 8u32 || record_steps(3u32) != 11u32) return 18;
+    if (shared_cell(1u32) != 66u32 || shared_cell(2u32) != 24u32) return 19;
     if (wide_bits(3.25f64) != 0x400a000000000000u64) return 15;
     if (wide_bits(-0.0f64) != 0x8000000000000000u64) return 16;
     struct draw rows[17];

@@ -74,3 +74,21 @@ if("${TARGET}" STREQUAL "mips")
         endforeach()
     endforeach()
 endif()
+
+# Exercise direct scalar recovery without relying on memory forwarding.
+foreach(sra tree-sra no-tree-sra)
+    execute_process(COMMAND "${CC}" ${target_flags} -O2 -f${sra} -fno-tree-fre -fno-tree-pre
+        -fno-eval-calls -S "${SOURCE}" -o "${OUTPUT}-cells-${sra}.s"
+        RESULT_VARIABLE status ERROR_VARIABLE error)
+    if(NOT status EQUAL 0)
+        message(FATAL_ERROR "${sra} compilation failed\n${error}")
+    endif()
+    file(READ "${OUTPUT}-cells-${sra}.s" assembly)
+    foreach(fn scalar_steps record_steps)
+        string(REGEX MATCH "${fn}:\n[^@]*\\.(end|size) ${fn}" body "${assembly}")
+        if(body STREQUAL "" OR (sra STREQUAL "tree-sra" AND body MATCHES "${stack}") OR
+           (sra STREQUAL "no-tree-sra" AND NOT body MATCHES "${stack}"))
+            message(FATAL_ERROR "${TARGET} ${sra} unexpected ${fn} storage\n${body}")
+        endif()
+    endforeach()
+endforeach()
