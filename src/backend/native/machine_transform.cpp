@@ -25,6 +25,7 @@ namespace cross::native {
 
 void fold_frame_offsets(machine::Function& function, machine::TargetOpcodeId address,
                         machine::TargetOpcodeId add, machine::TargetOpcodeId subtract,
+                        const MachineInstructionPredicate& is_phi,
                         const std::function<bool(const machine::StackSlot&, std::int32_t,
                                                  std::int32_t)>& encodable) {
     using namespace machine;
@@ -50,13 +51,23 @@ void fold_frame_offsets(machine::Function& function, machine::TargetOpcodeId add
             if (base.kind != InstructionKind::Target || base.opcode != address ||
                 base.defs.size() != 1 || base.operands.size() != 1 || base.delay_slot ||
                 !allocated(base.defs.front()) || !single_use(base.defs.front())) continue;
+            // Late expansions can already read the allocated register
+            // directly, e.g. vector stores initializing an array.
+            const auto unit = *function.virtual_register_assignments[base.defs.front().id];
+            const auto aliases = [&](Register reg) {
+                return reg.kind == RegisterKind::Physical ? reg.id == unit.value
+                                                         : storage_register(function, reg.id) == unit;
+            };
+            const auto writes = [&](const Instruction& op) {
+                return std::ranges::any_of(op.defs, aliases) || std::ranges::any_of(op.clobbers, aliases);
+            };
             // Form the address at its use, where the destination is free.
             // Only cross ordinary instructions in a fixed frame.
             auto j = i + 1;
             while (j < code.size() && code[j].kind == InstructionKind::Target &&
                    !function.frame.dynamic_stack && !function.frame.program->target_stack_effects &&
                    !code[j].frame_effect && (!code[j].has_side_effects || code[j].may_store) &&
-                   std::ranges::find(code[j].uses, base.defs.front()) == code[j].uses.end()) ++j;
+                   !writes(code[j]) && !std::ranges::any_of(code[j].uses, aliases)) ++j;
             if (j == code.size()) continue;
             auto& sum = code[j];
             if (sum.kind != InstructionKind::Target || (sum.opcode != add && sum.opcode != subtract) ||
@@ -72,6 +83,23 @@ void fold_frame_offsets(machine::Function& function, machine::TargetOpcodeId add
             const auto offset = static_cast<std::int64_t>(amount + static_cast<std::uint64_t>(stack->offset));
             if (!slot.frame_offset || !std::in_range<std::int32_t>(offset) ||
                 !encodable(slot, stack->offset, static_cast<std::int32_t>(offset))) continue;
+            // When the sum goes elsewhere, the old register must also
+            // be dead afterwards, including on outgoing edges.
+            const auto live_after = [&] {
+                if (writes(sum)) return false;
+                for (auto k = j + 1; k < code.size(); ++k) {
+                    if (std::ranges::any_of(code[k].uses, aliases)) return true;
+                    if (writes(code[k])) return false;
+                }
+                if (block.successors.empty()) return false;
+                const auto live = compute_liveness(function, 1,
+                    [&](Register reg) -> std::optional<std::size_t> {
+                        if (aliases(reg)) return 0;
+                        return std::nullopt;
+                    }, is_phi);
+                return live.blocks[live.index(block.id)].out.contains(0);
+            };
+            if (live_after()) continue;
             stack->offset = static_cast<std::int32_t>(offset);
             base.defs = sum.defs;
             base.location = sum.location;

@@ -28,6 +28,7 @@ using MachineBlockPredicate = std::function<bool(machine::BlockId)>;
 // target checks the displacement in its final frame layout.
 void fold_frame_offsets(machine::Function& function, machine::TargetOpcodeId address,
                         machine::TargetOpcodeId add, machine::TargetOpcodeId subtract,
+                        const MachineInstructionPredicate& is_phi,
                         const std::function<bool(const machine::StackSlot&, std::int32_t,
                                                  std::int32_t)>& encodable);
 

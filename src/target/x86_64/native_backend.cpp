@@ -25198,6 +25198,7 @@ public:
             if (!function.frame.program) continue;
             if (options_.combine_addresses)
                 native::fold_frame_offsets(function, Opcode::StackAddress, Opcode::AddImm, Opcode::SubImm,
+                    phi_instruction,
                     [&](const machine::StackSlot& slot, std::int32_t old, std::int32_t offset) {
                         const auto& layout = *function.frame.program->addresses;
                         const auto before = std::int64_t{*slot.frame_offset} + old;

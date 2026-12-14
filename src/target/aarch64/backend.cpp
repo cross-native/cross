@@ -860,7 +860,7 @@ private:
             }
             if (options.combine_addresses)
                 native::fold_frame_offsets(function.function, Opcode::StackAddress,
-                    Opcode::AddImmediate, Opcode::SubImmediate,
+                    Opcode::AddImmediate, Opcode::SubImmediate, policy.is_phi,
                     [&](const machine::StackSlot& slot, std::int32_t, std::int32_t offset) {
                         const auto at = frame_address(function.function, slot);
                         return arithmetic_immediate(static_cast<std::uint64_t>(std::abs(at.offset + offset)));

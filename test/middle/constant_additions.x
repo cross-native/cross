@@ -53,6 +53,16 @@ TEST u32 *two_pointers(u32 *p, u32 **saved) {
 TEST u8 *different_units(u32 *p) { return (u8 *)(p + 3) + 2; }
 TEST u32 narrow(u32 x) { return (u32)(u8)(x + 1u32) + 2u32; }
 
+TEST u32 consume(u32 *p) { return p[0] + p[1] + p[7]; }
+
+// The initialization can use the allocated register directly even
+// while the offset is still expressed in virtual registers.
+TEST u32 live_address(u32 value) {
+    u32 words[16] = {0};
+    words[9] = value;
+    return consume(words + 8);
+}
+
 TEST u32 read_back(uptr address, uptr delta) {
     return *(u8 *)(address - delta);
 }
@@ -100,6 +110,7 @@ global i32 test_entry() {
     if (beyond_word(0, &saved) != 2147483649u32 || saved != 2147483647u32) return 14;
     u32 *q;
     if (two_pointers(a, &q) != a + 7 || q != a + 3) return 15;
+    if (live_address(23) != 23) return 16;
     return 0;
 }
 
