@@ -10489,11 +10489,16 @@ if(BUILD_TESTING)
                 -P "${CMAKE_SOURCE_DIR}/test/middle/inline_loops.cmake")
     set_tests_properties(cross_inline_loops_codegen PROPERTIES
         LABELS "check.compile;middle;feature.optimization;feature.calls;opt.O2;opt.O3;opt.Os")
-    foreach(mode O2 O3 O2-growth)
+    foreach(mode O2 O3 O2-growth O2-unit O3-unit O3-bytes)
         string(REGEX MATCH "^O[0-9]" loops_level "${mode}")
         set(loops_flags "-${loops_level}")
         if(mode STREQUAL "O2-growth")
             list(APPEND loops_flags -finline-growth-outside-loops=64)
+        elseif(mode MATCHES "-(unit|bytes)$")
+            list(APPEND loops_flags -finline-unit-growth=1 -flarge-unit-insns=1600)
+            if(mode STREQUAL "O3-bytes")
+                list(APPEND loops_flags -finline-group-allowance=64)
+            endif()
         endif()
         add_test(NAME cross_inline_loops_runtime_x86_64_${mode}
             COMMAND "${CMAKE_COMMAND}"

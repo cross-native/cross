@@ -48,3 +48,12 @@ check(O3 FALSE FALSE -O3)
 check(O2-growth FALSE FALSE -O2 -finline-growth-outside-loops=64)
 check(O3-no-growth TRUE FALSE -O3 -finline-growth-outside-loops=0 -finline-callee-growth=0)
 check(Os TRUE TRUE -Os)
+
+# The percentage buys 16 estimated instructions. The loop call ranks
+# first and costs ten. A byte allowance of the same nominal size also
+# has to cover the transfers and a possible copy of the inlined body.
+set(unit -finline-unit-growth=1 -flarge-unit-insns=1600)
+check(O2-unit TRUE FALSE -O2 ${unit})
+check(O3-unit TRUE FALSE -O3 ${unit})
+check(O3-tight TRUE TRUE -O3 -finline-unit-growth=1 -flarge-unit-insns=900)
+check(O3-bytes TRUE TRUE -O3 ${unit} -finline-group-allowance=64)

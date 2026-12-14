@@ -12466,9 +12466,9 @@ std::vector<std::optional<std::size_t>> inline_managed_calls(ManagedModule& modu
         out << '\n';
     };
     auto& budget = spend.group;
-    const bool relative = data_module && options.inline_functions && !budget &&
-                          options.inline_unit_growth && revisit.empty();
-    if (relative) budget = 0;
+    const bool relative = data_module && options.inline_functions &&
+                          !options.inline_group_growth && options.inline_unit_growth;
+    if (relative && revisit.empty()) budget = 0;
     const auto visits = [&](hir::FunctionId caller) {
         return revisit.empty() || revisit[caller.value].has_value();
     };
@@ -12664,9 +12664,10 @@ std::vector<std::optional<std::size_t>> inline_managed_calls(ManagedModule& modu
             if (sites && sites->calls[call.callee->value] == 1 && !sites->kept[call.callee->value])
                 candidate.credit = body_cost(*callee);
             group_growth -= static_cast<std::ptrdiff_t>(candidate.credit);
-            if (group_growth > 0) {
-                // An ABI move may already have coalesced. CFG edges can require
-                // transfers, and loop duplication can repeat a newly exposed body.
+            // A percentage uses the same instruction estimate as the unit.
+            // Only a byte allowance reserves space for coalesced ABI moves,
+            // edge transfers and possible copies from loop peeling.
+            if (!relative && group_growth > 0) {
                 group_growth += own - 1;
                 for (const auto& block : callee->blocks)
                     group_growth += block.terminator.successors.size();
@@ -12816,8 +12817,7 @@ std::vector<std::optional<std::size_t>> inline_managed_calls(ManagedModule& modu
         callers.push_back(std::move(state));
     }
     if (!options.inline_functions && !reporting) return body_costs;
-    if (relative) {
-        // Use the same queue and charges as an explicit byte allowance.
+    if (relative && revisit.empty()) {
         // Revisited calls spend what the first walk leaves.
         std::uint64_t total = 0;
         for (const auto& caller : callers)
