@@ -858,6 +858,13 @@ private:
                 local_printer.print(native::MachinePoint::Allocation, function.function);
                 if (!finalize_frame(function, entity, *abi, own, options, local, needs_scratch)) return;
             }
+            if (options.combine_addresses)
+                native::fold_frame_offsets(function.function, Opcode::StackAddress,
+                    Opcode::AddImmediate, Opcode::SubImmediate,
+                    [&](const machine::StackSlot& slot, std::int32_t, std::int32_t offset) {
+                        const auto at = frame_address(function.function, slot);
+                        return arithmetic_immediate(static_cast<std::uint64_t>(std::abs(at.offset + offset)));
+                    });
             interface.private_layout = !entity.dynamic_unread.empty() || returns_cells(entity);
             if (summaries && summarized(entity, options.position_independent)) {
                 auto& written = summary[position].emplace(native::PrivateCallSummary{

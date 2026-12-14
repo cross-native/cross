@@ -24,6 +24,13 @@ using MachineInstructionPredicate =
 using MachineRegisterPredicate = std::function<bool(const machine::Register&)>;
 using MachineBlockPredicate = std::function<bool(machine::BlockId)>;
 
+// Absorb a sole user's immediate into an allocated stack address. The
+// target checks the displacement in its final frame layout.
+void fold_frame_offsets(machine::Function& function, machine::TargetOpcodeId address,
+                        machine::TargetOpcodeId add, machine::TargetOpcodeId subtract,
+                        const std::function<bool(const machine::StackSlot&, std::int32_t,
+                                                 std::int32_t)>& encodable);
+
 struct SpillAccess {
     machine::StackSlotOperand home;
     machine::Register value;

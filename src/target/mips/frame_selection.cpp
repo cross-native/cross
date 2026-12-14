@@ -79,6 +79,11 @@ void FunctionPlanner::prepare_frame(machine::Function& function) {
 bool FunctionPlanner::lower_frame(machine::Function& function) {
     prepare_tail_returns(function);
     prepare_frame(function);
+    if (function.frame.program && options_.combine_addresses)
+        native::fold_frame_offsets(function, Opcode::StackAddress, Opcode::Add, Opcode::Sub,
+            [](const machine::StackSlot& slot, std::int32_t, std::int32_t offset) {
+                return std::in_range<std::int16_t>(std::int64_t{*slot.frame_offset} + offset);
+            });
     partition_function(function);
     if (!function.frame.program) return false;
     if (options_.delayed_branch && short_epilogue(function) && function.frame.components.empty()) {

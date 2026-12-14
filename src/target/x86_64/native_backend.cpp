@@ -25196,6 +25196,17 @@ public:
             const auto& entity = hir_.function(function.source);
             prepare_frame(function);
             if (!function.frame.program) continue;
+            if (options_.combine_addresses)
+                native::fold_frame_offsets(function, Opcode::StackAddress, Opcode::AddImm, Opcode::SubImm,
+                    [&](const machine::StackSlot& slot, std::int32_t old, std::int32_t offset) {
+                        const auto& layout = *function.frame.program->addresses;
+                        const auto before = std::int64_t{*slot.frame_offset} + old;
+                        const auto after = std::int64_t{*slot.frame_offset} + offset;
+                        // Crossing the red zone boundary changes how the slot is addressed.
+                        const auto red = [&](std::int64_t n) { return n >= 0 && n < layout.red_zone_storage; };
+                        return std::in_range<std::int32_t>(after) && red(before) == red(after) &&
+                            std::in_range<std::int32_t>(after + layout.local.offset);
+                    });
             const bool shrink_wrap_candidate =
                 !unwind_enabled() && options_.unwind_model == UnwindModel::None &&
                 !function.frame.program->target_stack_effects &&

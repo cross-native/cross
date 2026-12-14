@@ -18,9 +18,72 @@
 #include <type_traits>
 #include <unordered_map>
 #include <unordered_set>
+#include <utility>
 #include <vector>
 
 namespace cross::native {
+
+void fold_frame_offsets(machine::Function& function, machine::TargetOpcodeId address,
+                        machine::TargetOpcodeId add, machine::TargetOpcodeId subtract,
+                        const std::function<bool(const machine::StackSlot&, std::int32_t,
+                                                 std::int32_t)>& encodable) {
+    using namespace machine;
+    if (function.stack_slots.empty()) return;
+    std::vector<unsigned> uses;
+    const auto single_use = [&](Register reg) {
+        if (uses.empty()) {
+            uses.resize(function.virtual_registers.size());
+            for_each_instruction(function, [&](const Instruction& instruction) {
+                for (const auto operand : instruction.uses)
+                    if (operand.kind == RegisterKind::Virtual) ++uses[operand.id];
+            });
+        }
+        return uses[reg.id] == 1;
+    };
+    const auto allocated = [&](Register reg) {
+        return reg.kind == RegisterKind::Virtual && function.virtual_register_assignments[reg.id];
+    };
+    for (auto& block : function.blocks) {
+        auto& code = block.instructions;
+        for (std::size_t i = 0; i < code.size(); ++i) {
+            auto& base = code[i];
+            if (base.kind != InstructionKind::Target || base.opcode != address ||
+                base.defs.size() != 1 || base.operands.size() != 1 || base.delay_slot ||
+                !allocated(base.defs.front()) || !single_use(base.defs.front())) continue;
+            // Form the address at its use, where the destination is free.
+            // Only cross ordinary instructions in a fixed frame.
+            auto j = i + 1;
+            while (j < code.size() && code[j].kind == InstructionKind::Target &&
+                   !function.frame.dynamic_stack && !function.frame.program->target_stack_effects &&
+                   !code[j].frame_effect && (!code[j].has_side_effects || code[j].may_store) &&
+                   std::ranges::find(code[j].uses, base.defs.front()) == code[j].uses.end()) ++j;
+            if (j == code.size()) continue;
+            auto& sum = code[j];
+            if (sum.kind != InstructionKind::Target || (sum.opcode != add && sum.opcode != subtract) ||
+                sum.uses != base.defs || sum.defs.size() != 1 || sum.operands.size() != 2 ||
+                !allocated(sum.defs.front()) || sum.defs.front().mode != base.defs.front().mode ||
+                sum.result_extension != ExtensionKind::None || sum.has_side_effects ||
+                !sum.clobbers.empty() || sum.delay_slot || sum.patch) continue;
+            auto* stack = std::get_if<StackSlotOperand>(&base.operands.front());
+            const auto* literal = std::get_if<ImmediateOperand>(&sum.operands.back());
+            if (!stack || !literal) continue;
+            const auto& slot = function.stack_slots[stack->slot.value];
+            const auto amount = sum.opcode == subtract ? -literal->value : literal->value;
+            const auto offset = static_cast<std::int64_t>(amount + static_cast<std::uint64_t>(stack->offset));
+            if (!slot.frame_offset || !std::in_range<std::int32_t>(offset) ||
+                !encodable(slot, stack->offset, static_cast<std::int32_t>(offset))) continue;
+            stack->offset = static_cast<std::int32_t>(offset);
+            base.defs = sum.defs;
+            base.location = sum.location;
+            base.inline_site = sum.inline_site;
+            base.debug_state = sum.debug_state;
+            base.debug_definition = sum.debug_definition;
+            sum = std::move(base);
+            code.erase(code.begin() + static_cast<std::ptrdiff_t>(i));
+            --i;
+        }
+    }
+}
 
 void erase_implicit_defs(machine::Function& function) {
     for (auto& block : function.blocks)
