@@ -3536,7 +3536,8 @@ private:
 
     std::uint64_t element_size(const mir::ManagedValue& pointer) const {
         const auto& type = hir_.type(pointer.type);
-        return type.pointee ? storage_size(hir_, *type.pointee, target_) : 0U;
+        // Pointer strides can exceed the size of an ABI transfer.
+        return type.pointee ? hir::layout_size(hir_, *type.pointee, target_).value_or(0) : 0;
     }
 
     // base + index * size into `to`.

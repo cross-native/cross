@@ -86,6 +86,16 @@ typedef struct { u32 id; i32 step; u32 seen; } Cell;
     return base + index;
 }
 
+#ifdef LARGE_STRIDES
+// Only the pointer is passed. The element sizes straddle the signed
+// and unsigned limits for an extending multiply.
+typedef struct { u8 data[2147483649u64]; } Big;
+typedef struct { Big left; Big right; u8 data; } Bigger;
+global Big *next_signed(Big *base, i32 index) { return base + index; }
+global Big *next_unsigned(Big *base, u32 index) { return base + index; }
+global Bigger *next_wide(Bigger *base, u32 index) { return base + index; }
+#endif
+
 static u32 dest[259];
 global u32 test_entry() {
     Color local[4] = {{1}, {3}, {5}, {7}};
