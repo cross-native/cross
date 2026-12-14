@@ -1486,6 +1486,11 @@ trials. With `-fcprop-registers`, joins on either side of a guard can
 share the dispatch value's register when this removes copies both
 statically and by estimated execution count.
 
+With `-fcompare-branch-fusion`, the speed pipeline revisits equality
+tests against zero after register allocation. It can use `cbz` or
+`cbnz` when the flags are dead after the branch and its modeled latency
+does not exceed that of the compare and conditional branch together.
+
 `cc -S` writes GNU syntax that GNU `as`, LLVM's assembler, and `as` accept,
 and `cc -c` assembles it with `as`. Code generation covers:
 

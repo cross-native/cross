@@ -20,6 +20,7 @@
 #include <limits>
 #include <list>
 #include <numeric>
+#include <string_view>
 #include <unordered_map>
 #include <unordered_set>
 
@@ -3324,24 +3325,44 @@ static void fold_compare_edges(machine::Function& fn, const Units& units, const 
     }
 }
 
-// A copied loop-entry comparison can read the counter's just-assigned
-// zero. Keep that assignment for the loop and test the other operand.
-static void fold_materialized_zero_branches(machine::Function& function) {
+// Copy propagation and flag reuse can expose a test against zero
+// after selection. The branch can test the register if NZCV dies here.
+static void fold_zero_branches(machine::Function& function, const Subtarget& subtarget) {
+    const auto profitable = [&](std::string_view test, std::string_view branch) {
+        const auto fused = find_instruction_cost(subtarget.target(), test);
+        const auto compare = find_instruction_cost(subtarget.target(), "cmp");
+        const auto jump = find_instruction_cost(subtarget.target(), branch);
+        return fused && compare && jump && subtarget.has_instruction(*fused) &&
+               subtarget.latency(*fused) <= subtarget.latency(*compare) + subtarget.latency(*jump);
+    };
+    const bool use_cbz = profitable("cbz", "b.eq");
+    const bool use_cbnz = profitable("cbnz", "b.ne");
     const Units units(function, true);
     std::optional<native::MachineLiveness> live;
     for (auto& block : function.blocks) {
         auto& code = block.instructions;
-        if (code.size() < 3) continue;
-        const auto& init = code[code.size() - 3];
+        if (code.size() < 2) continue;
         const auto& cmp = code[code.size() - 2];
         auto& branch = code.back();
-        if (init.patch || init.defs.size() != 1 || cmp.patch || cmp.operands.size() != 2 ||
+        if (cmp.patch || cmp.operands.size() != 2 ||
             branch.kind != machine::InstructionKind::ConditionalBranch ||
             branch.patch || !condition_operand(branch)) continue;
         const auto condition = condition_at(branch, 0);
         if (condition != Condition::Eq && condition != Condition::Ne) continue;
         Register other;
-        if (cmp.opcode == Opcode::TstImmediate) {
+        if (cmp.opcode == Opcode::CmpImmediate) {
+            if (!(condition == Condition::Eq ? use_cbz : use_cbnz) ||
+                cmp.uses.size() != 1 || cmp.defs.size() != 1 ||
+                cmp.defs.front() != flags_register() || cmp.has_side_effects || !cmp.clobbers.empty() ||
+                std::get<machine::ImmediateOperand>(cmp.operands[1]).value != 0) continue;
+            other = cmp.uses.front();
+            const auto tested = units(other);
+            if (!tested || *tested >= stack_pointer ||
+                (other.mode.bits != 32 && other.mode.bits != 64)) continue;
+        } else if (cmp.opcode == Opcode::TstImmediate) {
+            if (code.size() < 3) continue;
+            const auto& init = code[code.size() - 3];
+            if (init.patch || init.defs.size() != 1) continue;
             // A freshly loaded narrow index already has zero high bits.
             // CBZ on W observes precisely what the width mask would test.
             const auto mask = std::get<machine::ImmediateOperand>(cmp.operands[1]).value;
@@ -3350,7 +3371,10 @@ static void fold_materialized_zero_branches(machine::Function& function) {
                   (init.opcode == Opcode::LoadU8 && mask == 0xff))) continue;
             other = cmp.uses.front();
         } else {
-            if (init.opcode != Opcode::MovImmediate || init.operands.empty() ||
+            if (code.size() < 3) continue;
+            const auto& init = code[code.size() - 3];
+            if (init.patch || init.defs.size() != 1 ||
+                init.opcode != Opcode::MovImmediate || init.operands.empty() ||
                 !std::holds_alternative<machine::ImmediateOperand>(init.operands.front()) ||
                 std::get<machine::ImmediateOperand>(init.operands.front()).value != 0 ||
                 cmp.opcode != Opcode::Cmp || cmp.uses.size() != 2 ||
@@ -3378,7 +3402,8 @@ static void fold_materialized_zero_branches(machine::Function& function) {
     }
 }
 
-void optimize_allocated(machine::Function& function, const CompilerOptions& options) {
+void optimize_allocated(machine::Function& function, const CompilerOptions& options,
+                        const Subtarget& subtarget) {
     if (options.peephole2 && options.register_allocation) {
         select_lane_writeback(function);
         (void)pair_accesses(function);
@@ -3400,7 +3425,7 @@ void optimize_allocated(machine::Function& function, const CompilerOptions& opti
     improve_fallthroughs(function, options.optimize_for == OptimizationGoal::Speed);
     if (options.optimize_for == OptimizationGoal::Speed) {
         (void)duplicate_tests(function, TestPlacement::NestedEntry);
-        if (options.compare_branch_fusion) fold_materialized_zero_branches(function);
+        if (options.compare_branch_fusion) fold_zero_branches(function, subtarget);
     }
 }
 

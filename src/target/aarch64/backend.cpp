@@ -1163,7 +1163,7 @@ private:
                     }, diagnostics, machine_opcode(Opcode::Eor))) return false;
             if (!subtarget.has_feature("simd")) lower_quad_copies(function);
             (void)mark_frame_accesses(function, *abi_model(function.abi), options, diagnostics);
-            optimize_allocated(function, options);
+            optimize_allocated(function, options, subtarget);
             native::settle_resolved_locations(function);
             native::physicalize_registers(function);
             if (options.cprop_registers && options.register_allocation) elide_redundant_copies(function);

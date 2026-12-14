@@ -49,7 +49,8 @@ void prefer_call_recurrences(machine::Function& function,
 
 // Control flow after PHI copies: blocks that only jump are bypassed, the
 // blocks are laid out, and loops that test at the top rotate.
-void optimize_allocated(machine::Function& function, const CompilerOptions& options);
+void optimize_allocated(machine::Function& function, const CompilerOptions& options,
+                        const Subtarget& subtarget);
 
 // After final word selection, reuse intact integer comparisons across edges.
 void elide_redundant_comparisons(machine::Function& function);

@@ -86,6 +86,12 @@ cpu "shared" {
     inherits = "cortex-a57";
     per_site_indirect_prediction = false;
 }
+cpu "slow-test" {
+    architecture = "aarch64";
+    inherits = "generic";
+    instruction "cbz" { latency = 10; }
+    instruction "cbnz" { latency = 10; }
+}
 cpu "wide-load" {
     architecture = "aarch64";
     inherits = "generic";
@@ -176,6 +182,15 @@ function_body(separate guarded original ${guard} -fno-cprop-registers)
 set(transfer "eor w[^\n]+\n\tmov w")
 if(body MATCHES "${transfer}" OR NOT original MATCHES "${transfer}")
     message(FATAL_ERROR "Unexpected dispatch join copies\n${body}\n${original}")
+endif()
+
+# Reusing the predicate flags can expose a late compare against zero.
+function_body(test_zero guarded fused ${guard} -fcompare-branch-fusion)
+function_body(test_pair guarded separate ${guard} -fno-compare-branch-fusion)
+function_body(test_slow guarded slow ${guard} -mtune=slow-test)
+if(NOT fused MATCHES "cbn?z w" OR fused MATCHES "cmp w[0-9]+, #0" OR
+   NOT separate MATCHES "cmp w[0-9]+, #0" OR NOT slow MATCHES "cmp w[0-9]+, #0")
+    message(FATAL_ERROR "Unexpected zero test\n${fused}\n${separate}\n${slow}")
 endif()
 
 # The cursor update and its phi can share a register across the call.
