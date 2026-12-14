@@ -1246,14 +1246,22 @@ describes which object formats support each one.
 [[effects(reads)]] u32 current_limit();
 [[effects(reads(arguments))]] u32 inspect(const u32 *p);
 [[effects(reads(arguments), writes(arguments))]] void increment(u32 *p);
+[[effects(writes(arguments))]] void fill(u32 *p, u32 value);
+[[effects(reads, writes(arguments))]] void copy_settings(u32 *p);
+[[effects(reads(inaccessible), writes(inaccessible))]] u32 next_number();
 ```
 
-Only the last may write memory. `arguments` limits access to the objects
-the pointer arguments point into. Each form promises normal return and
-excludes volatile accesses, atomics and I/O. Repeat the same declaration
-of effects on every prototype and definition. Exceeding it is undefined
-behavior. Leave the attribute off when the implementation may do more,
-for example set an error variable.
+Give the read set first, then the write set. Omit an empty set or use
+`none` when both are empty. Bare `reads` allows any read. Use
+`arguments` for objects the pointer arguments point into, `inaccessible`
+for state no program pointer can reach, or `arguments, inaccessible`
+for both. A read-only call can reuse an earlier result across branches
+if its inputs remain unchanged on every path.
+
+Each form promises normal return and excludes volatile accesses, atomics
+and I/O. Repeat the same effects on every prototype and definition.
+Exceeding them is undefined behavior. Leave the attribute off if a call
+can write an error variable whose address the program can obtain.
 
 ## Program entry
 

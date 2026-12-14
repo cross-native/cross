@@ -11836,9 +11836,15 @@ if(BUILD_TESTING)
             -P "${CMAKE_SOURCE_DIR}/test/frontend/call_expanders.cmake")
     set_tests_properties(cross_call_expanders PROPERTIES
         LABELS "check.compile;arch.x86_64;frontend;feature.memory;feature.optimization;feature.metaprogramming;opt.O2")
-    foreach(level O0 O2)
-        set(source ${CMAKE_SOURCE_DIR}/test/middle/declared_effects.x)
-        set(name cross_declared_effects_${level})
+    add_test(NAME cross_effects_product
+        COMMAND "${CMAKE_COMMAND}" -DCC=$<TARGET_FILE:cross_cc>
+            -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/effects-product
+            -P "${CMAKE_SOURCE_DIR}/test/middle/effects_product.cmake")
+    set_tests_properties(cross_effects_product PROPERTIES
+        LABELS "check.compile;arch.x86_64;middle;feature.memory;feature.optimization;opt.O2")
+    function(add_effects_runtime case level)
+        set(source ${CMAKE_SOURCE_DIR}/test/middle/${case}.x)
+        set(name cross_${case}_${level})
         add_test(NAME ${name}_x86
             COMMAND "${CMAKE_COMMAND}" -DCC=$<TARGET_FILE:cross_cc>
                 -DHOST_CXX=${CMAKE_CXX_COMPILER} -DSOURCE=${source}
@@ -11864,6 +11870,10 @@ if(BUILD_TESTING)
             LABELS "${labels};arch.mips;isa.vr4300;isa.r3000;endian.big;endian.little"
             SKIP_REGULAR_EXPRESSION "skipping MIPS")
         set_tests_properties(${name}_aarch64 PROPERTIES LABELS "${labels};arch.aarch64;endian.little")
+    endfunction()
+    foreach(level O0 O2)
+        add_effects_runtime(declared_effects ${level})
+        add_effects_runtime(effects_product ${level})
     endforeach()
     # Calls write only what their callees may write (-fipa-modref).
     foreach(effects_mode O1 O2 O3 Os O2-no-ipa-modref)

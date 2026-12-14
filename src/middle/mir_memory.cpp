@@ -547,26 +547,25 @@ GroupEffects infer_group_effects(const ManagedModule& module,
     // A declaration also binds an external or replaceable definition.
     for (const auto& entity : hir_module.functions) {
         const auto contract = entity.effects;
-        if (contract == hir::MemoryEffects::Unknown) continue;
+        if (!contract) continue;
         auto& effects = group.functions[entity.id.value];
         effects.known = true;
-        if (contract == hir::MemoryEffects::Reads) effects.read_objects.reset();
-        const bool writes = contract == hir::MemoryEffects::ModifiesArguments;
+        if (contract->reads_any) effects.read_objects.reset();
         const auto count = entity.parameters.size();
         effects.reads_through.resize(count);
         effects.writes_through.resize(count);
         effects.captures.resize(count);
         for (std::size_t i = 0; i < count; ++i) {
             const bool pointer = hir_module.type(entity.parameters[i].type).kind == hir::Type::Kind::Pointer;
-            effects.reads_through[i] = pointer && contract != hir::MemoryEffects::None;
-            effects.writes_through[i] = pointer && writes;
+            effects.reads_through[i] = pointer && contract->reads.arguments;
+            effects.writes_through[i] = pointer && contract->writes.arguments;
             // A returned argument may outlive the call even without a write.
             effects.captures[i] = pointer;
         }
     }
     const auto infer = [&](hir::FunctionId id) {
         return group.functions[id.value].known &&
-               hir_module.function(id).effects == hir::MemoryEffects::Unknown;
+               !hir_module.function(id).effects;
     };
     // Pointer origins depend only on each body. Reuse them as the call
     // summaries grow.
@@ -1036,7 +1035,9 @@ bool AccessAnalysis::call_accesses(const ManagedValue& call, const MemoryAccess&
         const auto& positions = read ? effects->reads_through : effects->writes_through;
         if (index < positions.size()) return positions[index];
         const auto& callee = module_.function(*call.callee);
-        return read ? callee.effects != hir::MemoryEffects::None : !callee.read_only();
+        if (!callee.effects) return true;
+        return (read ? callee.effects->reads : callee.effects->writes).arguments &&
+               module_.type(call.call_arguments[index].type).kind == hir::Type::Kind::Pointer;
     };
     if (at.base == MemoryAddress::Base::Slot) {
         // The call stores its record result and its out and inout cells.
@@ -1123,8 +1124,7 @@ bool AccessAnalysis::call_accesses(const ManagedValue& call, const MemoryAccess&
 bool AccessAnalysis::call_may_read(const ManagedValue& call,
                                    const MemoryAccess& access) const {
     const auto& at = access.address;
-    if (callee_effects(call) &&
-        module_.function(*call.callee).effects != hir::MemoryEffects::Unknown)
+    if (callee_effects(call) && module_.function(*call.callee).effects)
         return call_accesses(call, access, false, true);
     if (at.base != MemoryAddress::Base::Slot || captured(at.id, call.id)) return true;
     const auto root = [&](SlotId slot) { return storage_.empty() ? slot.value : storage_[slot.value]; };
@@ -1154,7 +1154,7 @@ bool AccessAnalysis::call_preserves(const ManagedValue& call,
     }
     const auto& at = access.address;
     if (at.base == MemoryAddress::Base::Slot ||
-        module_.function(*call.callee).effects != hir::MemoryEffects::Unknown)
+        module_.function(*call.callee).effects)
         return !call_may_read(call, access);
     if (at.base != MemoryAddress::Base::Object || !effects_->named_objects[at.id] ||
         !effects->read_objects ||
@@ -1730,7 +1730,93 @@ bool sink_stores(ManagedFunction& function, const hir::Module& hir_module,
     return true;
 }
 
+// Walk backwards from a use to a dominating definition, including all
+// incoming effect edges at joins and loop headers.
+class EffectWalk {
+public:
+    explicit EffectWalk(const ManagedFunction& function)
+        : function_(function), passed_(function.effects.size()) {}
+
+    template<class Writes>
+    bool unchanged(EffectId definition, EffectId use, Writes writes) {
+        ++pass_;
+        for (std::vector<EffectId> pending{use}; !pending.empty();) {
+            const auto id = pending.back();
+            pending.pop_back();
+            if (id == definition || passed_[id.value] == pass_) continue;
+            passed_[id.value] = pass_;
+            const auto& effect = function_.effects[id.value];
+            if (effect.kind == EffectKind::Entry) return false;
+            if (effect.kind == EffectKind::Phi) {
+                for (const auto& incoming : effect.incoming) pending.push_back(incoming.effect);
+            } else if (writes(function_.values[effect.operation->value])) {
+                return false;
+            } else {
+                pending.push_back(*effect.input);
+            }
+        }
+        return true;
+    }
+
+private:
+    const ManagedFunction& function_;
+    std::vector<unsigned> passed_;
+    unsigned pass_{};
+};
+
 } // namespace
+
+bool share_read_only_calls(
+    ManagedFunction& function, const hir::Module& module, const TargetInfo& target,
+    const GroupEffects& effects, std::span<const std::pair<ValueId, ValueId>> calls,
+    std::unordered_set<std::uint32_t>& removed) {
+    const AccessAnalysis analysis(function, module, target, &effects);
+    EffectWalk walk(function);
+    ValueReplacements replacements;
+    for (const auto& [prior, id] : calls) {
+        const auto& call = function.values[id.value];
+        const auto reads = module.function(*call.callee).effects->reads;
+        const auto clobbers = [&](const ManagedValue& op) {
+            if (op.is_volatile_access) return true;
+            if (load_kind(op.kind)) return false;
+            if (store_kind(op.kind)) {
+                if (!reads.arguments) return false;
+                const auto write = analysis.access(op);
+                return !write || analysis.call_may_read(call, *write);
+            }
+            if (op.kind != ValueKind::Call || !op.callee) return true;
+            const auto& contract = module.function(*op.callee).effects;
+            if (!contract || (reads.inaccessible && contract->writes.inaccessible)) return true;
+            if (!reads.arguments) return false;
+            if (op.slot) return true;
+            for (const auto& arg : op.call_arguments) {
+                if (arg.cell) return true;
+                if (!contract->writes.arguments || !arg.value || !pointer_type(module, arg.type))
+                    continue;
+                // Writes may reach the entire containing object, even
+                // through an interior pointer. Unknown bases can overlap.
+                const auto base = analysis.decompose(*arg.value);
+                if (base.base == Address::Base::Value) return true;
+                const auto type = base.base == Address::Base::Slot
+                    ? function.slots[base.id].type : module.object(hir::ObjectId{base.id}).type;
+                const auto size = hir::layout_size(module, type, target);
+                if (!size) return true;
+                Access whole{};
+                whole.address = {base.base, base.id, std::nullopt, 0, 0};
+                whole.size = *size;
+                if (analysis.call_may_read(call, whole)) return true;
+            }
+            return false;
+        };
+        if (!reads.empty() && !walk.unchanged(*function.values[prior.value].effect_output,
+                                              *call.effect_input, clobbers)) continue;
+        replacements.add(id, prior);
+        removed.insert(id.value);
+    }
+    if (replacements.empty()) return false;
+    replacements.apply(function);
+    return true;
+}
 
 bool forward_memory_values(ManagedFunction& function,
                            const hir::Module& hir_module,
@@ -2253,7 +2339,7 @@ bool eliminate_overwritten_stores(ManagedFunction& function,
             } else {
                 // A declared call returns normally and cannot synchronize.
                 if (value.kind == ValueKind::Call && value.callee && effects &&
-                    hir_module.function(*value.callee).effects != hir::MemoryEffects::Unknown) {
+                    hir_module.function(*value.callee).effects) {
                     std::erase_if(written, [&](const Access& entry) {
                         return analysis.call_may_read(value, entry);
                     });
@@ -2791,30 +2877,11 @@ bool sink_code(ManagedFunction& function, const hir::Module& hir_module,
         // effects may write anything.
         return true;
     };
-    // Whether no effect between `load` and the start of `block`, which the
-    // load's block dominates, may write what it reads.
-    std::vector<unsigned> passed(function.effects.size());
-    unsigned pass = 0;
+    EffectWalk walk(function);
     const auto unchanged = [&](const ManagedValue& load, const MemoryAccess& access,
                                BlockId block) {
-        ++pass;
-        for (std::vector<EffectId> pending{function.blocks[block.value].effect};
-             !pending.empty();) {
-            const auto id = pending.back();
-            pending.pop_back();
-            if (id == *load.effect_output || passed[id.value] == pass) continue;
-            passed[id.value] = pass;
-            const auto& effect = function.effects[id.value];
-            if (effect.kind == EffectKind::Entry) return false;
-            if (effect.kind == EffectKind::Phi) {
-                for (const auto& incoming : effect.incoming) pending.push_back(incoming.effect);
-            } else if (writes(function.values[effect.operation->value], access)) {
-                return false;
-            } else {
-                pending.push_back(*effect.input);
-            }
-        }
-        return true;
+        return walk.unchanged(*load.effect_output, function.blocks[block.value].effect,
+            [&](const ManagedValue& op) { return writes(op, access); });
     };
     const auto movable = [&](const ManagedValue& value) {
         const auto kind = hir_module.type(value.type).kind;

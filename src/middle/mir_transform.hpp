@@ -475,6 +475,13 @@ struct CallRegisterRoom {
     std::function<std::array<unsigned, 2>(ValueId)> weight;
 };
 
+// Reuse the first call of a dominating, equal pair when every effect
+// path to the second preserves its inputs. The caller compacts the body.
+[[nodiscard]] bool share_read_only_calls(
+    ManagedFunction& function, const hir::Module& module, const TargetInfo& target,
+    const GroupEffects& effects, std::span<const std::pair<ValueId, ValueId>> calls,
+    std::unordered_set<std::uint32_t>& removed);
+
 // Replaces a non-volatile load of a location whose contents are known on
 // every path, from a dominating store or load and no intervening effect
 // that may change it, with that value. With the group's effects, a call

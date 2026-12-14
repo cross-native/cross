@@ -1517,7 +1517,7 @@ private:
             return std::nullopt;
         }
         prune_unreachable_blocks(current_);
-        if (function.effects != hir::MemoryEffects::Unknown) check_effects(function);
+        if (function.effects) check_effects(function);
         for (const auto& sink : current_patch_sinks_) {
             patch_sinks_.insert(sink);
             result_.object_definitions.insert(sink.first);
@@ -1527,7 +1527,7 @@ private:
     }
 
     void check_effects(const hir::Function& function) {
-        using E = hir::MemoryEffects;
+        const auto& effects = *function.effects;
         const auto report = [&](SourceLocation at, std::string_view operation) {
             diagnostics_.error(at, std::string(operation) + " contradicts declared effects of '" +
                                    function.source_name + "'");
@@ -1547,8 +1547,8 @@ private:
             const bool global = base.base == B::Object || (root && root->kind == ValueKind::GlobalAddress);
             const bool argument = root && root->kind == ValueKind::Parameter && !root->parameter_memory;
             if (!global && !argument) return false;
-            if (store) return global || function.read_only();
-            return function.effects == E::None || (global && function.effects != E::Reads);
+            if (store) return global || !effects.writes.arguments;
+            return global ? !effects.reads_any : !effects.reads.arguments;
         };
         if (std::ranges::none_of(body.blocks, [](const ManagedBlock& block) {
                 return block.terminator.kind == TerminatorKind::Return;
@@ -1566,7 +1566,7 @@ private:
                 else if (op.kind == ValueKind::GlobalStore ||
                          (op.kind == ValueKind::PointerStore && forbidden(op.operands.front(), true)))
                     report(op.location, "memory write");
-                else if ((op.kind == ValueKind::GlobalLoad && function.effects != E::Reads) ||
+                else if ((op.kind == ValueKind::GlobalLoad && !effects.reads_any) ||
                          ((op.kind == ValueKind::PointerLoad || op.kind == ValueKind::IndexedLoad) &&
                           forbidden(op.operands.front(), false)))
                     report(op.location, "memory read");
@@ -14114,56 +14114,6 @@ std::unordered_set<std::uint32_t> infer_removable_functions(
     return removable;
 }
 
-// Value number direct calls in effect order. A write invalidates a
-// memory-dependent result only if the call can read its destination.
-void share_read_only_calls(ManagedFunction& function, const hir::Module& module,
-                           const TargetInfo& target, const GroupEffects* effects) {
-    if (!std::ranges::any_of(function.values, [&](const ManagedValue& v) {
-            return v.kind == ValueKind::Call && v.callee && module.function(*v.callee).read_only();
-        })) return;
-    const AccessAnalysis analysis(function, module, target, effects);
-    ValueReplacements replacements;
-    std::unordered_set<std::uint32_t> removed;
-    for (const auto& block : function.blocks) {
-        std::vector<ValueId> available;
-        for (const auto id : block.values) {
-            auto& value = function.values[id.value];
-            if (!is_effectful_value(value)) continue;
-            const auto* callee = value.kind == ValueKind::Call && value.callee
-                ? &module.function(*value.callee) : nullptr;
-            if (callee && callee->read_only() && !value.slot &&
-                std::ranges::none_of(value.call_arguments, [](const auto& a) { return a.cell.has_value(); })) {
-                replacements.rewrite(value);
-                const auto hit = std::ranges::find_if(available, [&](ValueId previous) {
-                    const auto& other = function.values[previous.value];
-                    return value.callee == other.callee && value.type == other.type &&
-                           value.operands == other.operands;
-                });
-                if (hit != available.end()) {
-                    replacements.add(id, *hit);
-                    removed.insert(id.value);
-                } else {
-                    if (available.size() == 64) available.erase(available.begin());
-                    available.push_back(id);
-                }
-                continue;
-            }
-            if (available.empty() || (!value.is_volatile_access &&
-                (value.kind == ValueKind::Load || value.kind == ValueKind::PointerLoad ||
-                 value.kind == ValueKind::IndexedLoad || value.kind == ValueKind::GlobalLoad))) continue;
-            const auto write = analysis.access(value);
-            std::erase_if(available, [&](ValueId previous) {
-                const auto& call = function.values[previous.value];
-                if (module.function(*call.callee).effects == hir::MemoryEffects::None) return false;
-                return !write || analysis.call_may_read(call, *write);
-            });
-        }
-    }
-    if (removed.empty()) return;
-    replacements.apply(function);
-    remove_effectful_values(function, removed);
-}
-
 void eliminate_dead_removable_calls(
     ManagedFunction& function,
     const std::unordered_set<std::uint32_t>& removable) {
@@ -14939,7 +14889,8 @@ bool fold_address_merges(ManagedFunction& function,
 // Operands that are constants count by their value, as one constant in each
 // block that uses it is the same operand everywhere.
 std::optional<std::string> redundant_expression_key(
-    const ManagedFunction& function, const hir::Module& hir_module, const ManagedValue& value) {
+    const ManagedFunction& function, const hir::Module& hir_module, const ManagedValue& value,
+    bool number_calls = false) {
     std::string result = std::to_string(static_cast<unsigned>(value.kind)) +
                          ':' + std::to_string(value.type.value);
     switch (value.kind) {
@@ -14948,6 +14899,13 @@ std::optional<std::string> redundant_expression_key(
         result += ':' + std::to_string(value.integer) + ':' +
                   std::to_string(value.integer_high);
         return result;
+    case ValueKind::Call:
+        if (!number_calls || !value.callee || value.slot || value.must_tail ||
+            !hir_module.function(*value.callee).read_only() ||
+            std::ranges::any_of(value.call_arguments, [](const auto& a) { return a.cell.has_value(); }))
+            return std::nullopt;
+        result += ':' + std::to_string(value.callee->value);
+        break;
     case ValueKind::LabelAddress:
         if (!value.label) return std::nullopt;
         result += ':' + std::to_string(value.label->value);
@@ -15032,8 +14990,9 @@ bool shared_across_blocks(const ManagedFunction& function, const hir::Module& hi
 void eliminate_fully_redundant_expressions(
     ManagedFunction& function, const hir::Module& hir_module,
     const Subtarget& subtarget, const CompilerOptions& options,
-    const BytePointers& byte_pointers) {
+    const BytePointers& byte_pointers, const GroupEffects* call_effects = nullptr) {
     const auto& environment = options.floating_environment;
+    std::vector<std::pair<ValueId, ValueId>> calls;
     const auto shared = [&](const ManagedValue& value) {
         return shared_across_blocks(function, hir_module, subtarget, value);
     };
@@ -15107,8 +15066,17 @@ void eliminate_fully_redundant_expressions(
             if (traps_in_place(value, function, hir_module, environment)) {
                 continue;
             }
-            const auto key = redundant_expression_key(function, hir_module, value);
+            const auto key = redundant_expression_key(function, hir_module, value, call_effects != nullptr);
             if (!key) continue;
+            if (value.kind == ValueKind::Call) {
+                // Only a dominating call qualifies. Check the effect paths
+                // once all operand replacements and new phis are in place.
+                auto& stack = available[*key];
+                if (!stack.empty()) calls.emplace_back(stack.back(), id);
+                stack.push_back(id);
+                scopes.back().push_back(*key);
+                continue;
+            }
             if (const auto found = available.find(*key); found != available.end()) {
                 replacements.add(id, found->second.back());
                 removed.insert(id.value);
@@ -15197,7 +15165,11 @@ void eliminate_fully_redundant_expressions(
         for (const auto child : children) pending.push_back({child, false});
     }
     replacements.apply(function);
-    remove_replaced_values(function, removed);
+    if (!calls.empty() && share_read_only_calls(function, hir_module, subtarget.target(),
+                                                *call_effects, calls, removed))
+        remove_effectful_values(function, removed);
+    else
+        remove_replaced_values(function, removed);
     if (fold_address_merges(function, hir_module, subtarget.target(), byte_pointers,
                             options.tree_dce)) {
         if (options.tree_copy_prop) propagate_trivial_copies(function, hir_module);
@@ -22152,7 +22124,7 @@ bool sink_partially_dead_stores(ManagedFunction& function, const hir::Module& hi
             if (happens == Event::End) return {Fate::Goes, std::nullopt};
             if (happens == Event::Read ||
                 (value.kind == ValueKind::Call &&
-                 (!value.callee || hir_module.function(*value.callee).effects == hir::MemoryEffects::Unknown ||
+                 (!value.callee || !hir_module.function(*value.callee).effects ||
                   !analysis.call_preserves(value, at))) ||
                 (store(value.kind) && (!access || analysis.may_alias(*access, at)))) {
                 return {Fate::Stays, std::nullopt};
@@ -39913,9 +39885,7 @@ void optimize_after_inlining(ManagedModule& module, hir::Module& hir_context,
             [&](ManagedFunction& function, FunctionAnalysisManager&) {
                 eliminate_fully_redundant_expressions(
                     function, hir_module, subtarget,
-                    options, byte_pointers);
-                if (options.ipa_pure_const)
-                    share_read_only_calls(function, hir_module, subtarget.target(), group_effects);
+                    options, byte_pointers, options.ipa_pure_const ? &group_effects_table : nullptr);
                 return PassResult::changed_values();
             });
         pipeline.add(

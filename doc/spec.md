@@ -4948,16 +4948,33 @@ same form. The attribute applies to the function, including calls through a
 pointer. It is independent of the ABI and of the function's spelling.
 Without the attribute a declaration makes no such guarantees.
 
-| Form | Memory the function may read | Memory it may write |
-| --- | --- | --- |
-| `effects(none)` | None | None |
-| `effects(reads)` | Any | None |
-| `effects(reads(arguments))` | Argument storage | None |
-| `effects(reads(arguments), writes(arguments))` | Argument storage | Argument storage |
+The read and write sets are independent. The grammar is
 
-Argument storage consists of the objects into which the call's pointer
-argument values point, including their subobjects. A pointer loaded from
-one of these objects does not by itself add its destination to the set.
+```text
+effects     = "effects" "(" ( "none" | read-clause [ "," write-clause ] | write-clause ) ")" .
+read-clause = "reads" [ "(" locations ")" ] .
+write-clause = "writes" "(" locations ")" .
+locations   = "arguments" [ "," "inaccessible" ] | "inaccessible" .
+```
+
+An omitted clause permits no access of that kind. `none` specifies two
+empty sets. Bare `reads` permits reads of any memory, including
+inaccessible state. A list permits access only to the union of its
+locations. Writing storage does not imply permission to read it.
+
+* `arguments` denotes the objects into which the call's pointer arguments
+  point, including subobjects. This includes pointer arguments passed
+  through `...`. A pointer loaded from one of these objects does not by
+  itself add its destination to the set.
+* `inaccessible` denotes state that the program cannot reach through any
+  pointer. All calls that access such state may access the same state.
+  Storage whose address a function can return to the program is excluded.
+
+For example, `effects(writes(arguments))` permits filling argument storage
+without reading memory. `effects(reads, writes(arguments))` also permits
+reading any memory. `effects(reads(arguments, inaccessible), writes(inaccessible))`
+permits reading argument storage and updating inaccessible state.
+
 The limits include accesses by callees. They exclude the invocation's
 private automatic storage, parameter cells and result transport. Evaluation
 of arguments and copy-out to the caller follow the ordinary call rules.

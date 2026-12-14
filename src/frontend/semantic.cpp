@@ -7,6 +7,7 @@
 #include "common/floating_semantics.hpp"
 #include "common/integer_semantics.hpp"
 #include "common/relocation_addend.hpp"
+#include "frontend/effects.hpp"
 #include "frontend/lexer.hpp"
 #include "frontend/parser.hpp"
 #include "frontend/callable_abi.hpp"
@@ -55,6 +56,34 @@ std::span<const std::string_view> core_attribute_names() {
         "weak", "weakref",
     };
     return names;
+}
+
+std::optional<MemoryEffects> declared_effects(std::span<const std::string> clauses) {
+    MemoryEffects effects;
+    if (clauses.empty()) return std::nullopt;
+    if (clauses.size() == 1 && clauses.front() == "none") return effects;
+    const auto locations = [](std::string_view suffix, MemoryLocations& set) {
+        if (suffix == "(arguments)") set.arguments = true;
+        else if (suffix == "(inaccessible)") set.inaccessible = true;
+        else if (suffix == "(arguments,inaccessible)") set = {true, true};
+        else return false;
+        return true;
+    };
+    if (clauses.front().starts_with("reads")) {
+        const auto suffix = std::string_view(clauses.front()).substr(5);
+        if (suffix.empty()) {
+            effects.reads_any = true;
+            effects.reads = {true, true};
+        } else if (!locations(suffix, effects.reads)) {
+            return std::nullopt;
+        }
+        clauses = clauses.subspan(1);
+        if (clauses.empty()) return effects;
+    }
+    if (clauses.size() != 1 || !clauses.front().starts_with("writes") ||
+        !locations(std::string_view(clauses.front()).substr(6), effects.writes))
+        return std::nullopt;
+    return effects;
 }
 
 bool is_known_attribute(std::string_view name) {
@@ -259,13 +288,9 @@ std::optional<std::string> function_attribute_error(const Attribute& attribute) 
         attribute.name == "exhaustive" || attribute.name == "fallthrough" ||
         attribute.name == "storage")
         return "attribute '" + attribute.name + "' is not valid on a function";
-    if (attribute.name == "effects") {
-        const auto& args = attribute.arguments;
-        if (!(args.size() == 1 && (args[0] == "none" || args[0] == "reads" ||
-                                   args[0] == "reads(arguments)")) &&
-            !(args.size() == 2 && args[0] == "reads(arguments)" && args[1] == "writes(arguments)"))
-            return "effects requires none, reads, reads(arguments), or reads(arguments), writes(arguments)";
-    }
+    if (attribute.name == "effects" && !declared_effects(attribute.arguments))
+        return "effects requires none, a reads clause, a writes clause with locations, "
+               "or reads followed by writes; locations are arguments and inaccessible";
     if (attribute.name == "expand" && attribute.arguments.size() != 1)
         return "expand requires the name of one call expander";
     if (attribute.name == "check" && attribute.arguments.size() != 1)

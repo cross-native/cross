@@ -5,6 +5,7 @@
 #include "common/diagnostic.hpp"
 #include "common/options.hpp"
 #include "frontend/ast.hpp"
+#include "frontend/effects.hpp"
 #include "frontend/record_constraints.hpp"
 #include "target/target.hpp"
 
@@ -264,12 +265,10 @@ enum class AbiContract { Dynamic, Registered };
 enum class FunctionTemperature { Normal, Hot, Cold };
 enum class SymbolVisibility { Default, Hidden, Protected, Internal };
 
-enum class MemoryEffects { Unknown, None, Reads, ReadsArguments, ModifiesArguments };
-
 struct Function {
-    MemoryEffects effects{MemoryEffects::Unknown};
+    std::optional<MemoryEffects> effects;
     [[nodiscard]] bool read_only() const {
-        return effects != MemoryEffects::Unknown && effects != MemoryEffects::ModifiesArguments;
+        return effects && effects->writes.empty();
     }
     FunctionId id;
     SourceLocation location;
