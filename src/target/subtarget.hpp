@@ -156,6 +156,9 @@ public:
     [[nodiscard]] std::span<const CpuCache> caches() const { return caches_; }
     [[nodiscard]] std::span<const CpuMemory> memories() const { return memories_; }
     [[nodiscard]] unsigned issue_width() const { return issue_width_; }
+    [[nodiscard]] bool per_site_indirect_prediction() const {
+        return per_site_indirect_prediction_;
+    }
     // The -mtune CPU's function alignment in bytes, if it sets one.
     [[nodiscard]] std::optional<unsigned> function_alignment() const {
         return function_alignment_;
@@ -186,6 +189,7 @@ private:
     std::vector<CpuCache> caches_;
     std::vector<CpuMemory> memories_;
     unsigned issue_width_{1};
+    bool per_site_indirect_prediction_{};
     std::optional<unsigned> function_alignment_;
 };
 

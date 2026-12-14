@@ -57,6 +57,14 @@ foreach(config
             set(extra -fno-tree-tail-merge)
         endif()
         function_body(${name}_${calls} interpret body -O2 -fno-eval-calls ${extra} ${fields})
+        if(name STREQUAL mips AND calls EQUAL 1)
+            string(REGEX MATCHALL "\tjr[ \t]+[^\n]+" jumps "${body}")
+            list(FILTER jumps EXCLUDE REGEX "[$]ra")
+            list(LENGTH jumps count)
+            if(NOT count EQUAL 1)
+                message(FATAL_ERROR "VR4300 expected one dispatch site\n${body}")
+            endif()
+        endif()
         string(REGEX MATCHALL "advance" sites "${body}")
         list(LENGTH sites count)
         if(NOT count EQUAL calls)
@@ -65,22 +73,54 @@ foreach(config
     endforeach()
 endforeach()
 
-# The cheap backedges get separate prediction sites only at speed.
-foreach(policy speed size limited)
-    set(flags -O2)
-    set(expected 1)
-    if(policy STREQUAL speed)
-        set(expected 4)
-    elseif(policy STREQUAL size)
-        set(flags -Os)
-    else()
-        list(APPEND flags -fthread-jumps-limit=0)
-    endif()
-    function_body(${policy} process body ${flags} -target x86_64-unknown-linux-gnu
-                  -fcheck-machine-writes -fno-eval-calls)
-    string(REGEX MATCHALL "jmp[ \t]+[*]" jumps "${body}")
+# A tune can keep a single site even on an ISA that permits copying.
+set(model "${OUTPUT}.xm")
+file(WRITE "${model}" [=[
+cpu "shared" {
+    architecture = "x86-64";
+    inherits = "generic";
+    per_site_indirect_prediction = false;
+}
+cpu "shared" {
+    architecture = "aarch64";
+    inherits = "cortex-a57";
+    per_site_indirect_prediction = false;
+}
+cpu "slow-load" {
+    architecture = "aarch64";
+    inherits = "cortex-a53";
+    instruction "ldr" { issue = 4; }
+}
+]=])
+
+function(check_jumps tag symbol expected)
+    function_body(${arch}_${tag} ${symbol} body -O2 -target ${triple} "--model=${model}"
+                  -fcheck-machine-writes -fno-eval-calls ${ARGN})
+    string(REGEX MATCHALL "${pattern}" jumps "${body}")
     list(LENGTH jumps count)
     if(NOT count EQUAL expected)
-        message(FATAL_ERROR "${policy} expected ${expected} indirect jumps\n${body}")
+        message(FATAL_ERROR "${arch} ${tag} expected ${expected} indirect jumps\n${body}")
     endif()
+endfunction()
+
+foreach(arch x86_64 aarch64)
+    if(arch STREQUAL x86_64)
+        set(triple x86_64-unknown-linux-gnu)
+        set(pattern "jmp[ \t]+[*]")
+    else()
+        set(triple aarch64-none-elf)
+        set(pattern "\tbr[ \t]+x")
+    endif()
+    check_jumps(speed process 4 -fthread-jumps)
+    check_jumps(size process 1 -Os)
+    check_jumps(limited process 1 -fthread-jumps-limit=0)
+    check_jumps(disabled process 1 -fno-thread-jumps)
+    check_jumps(shared process 1 -mtune=shared)
 endforeach()
+
+set(arch aarch64)
+# The longer tail has a load with writeback, a mask and table addressing.
+check_jumps(big interpret 4 -mtune=cortex-a57)
+check_jumps(little interpret 4 -mtune=cortex-a53)
+check_jumps(small_budget interpret 1 -fthread-jumps-limit=3)
+check_jumps(expensive interpret 1 -mtune=slow-load)

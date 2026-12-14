@@ -300,8 +300,9 @@ build can reuse a 32- or 64-bit
 spill reload across operations that preserve its register and private
 stack slot, including stores through program pointers.
 
-With `-fthread-jumps` at speed, a hot loop edge can end in a copy of a
-shared computed goto. Each copy gives the indirect branch predictor a
+With `-fthread-jumps` at speed and `per_site_indirect_prediction` enabled
+by the tuning CPU, a hot loop edge can end in a copy of a shared computed
+goto. Each copy gives the indirect branch predictor a
 distinct jump site. The move and address operations leading to the jump
 must fit `-fthread-jumps-limit`, counting a register move as half an
 operation. Calls and stores stay shared. A computed goto can jump through
@@ -1460,6 +1461,13 @@ argument registers that follow the named arguments, and `overflow_arg_area`
 at the stack arguments that follow them.
 
 ### AArch64 code generation
+
+For speed, `-fthread-jumps` can give hot loop paths separate copies of a
+shared computed goto when the tuning CPU sets `per_site_indirect_prediction`.
+The generic, Cortex-A53 and Cortex-A57 tunings set it. The issue costs of
+the scalar instructions leading to the jump must fit
+`-fthread-jumps-limit`. Zero keeps a single site. The copies execute only
+on the original edges. Calls, stores and volatile accesses stay shared.
 
 `cc -S` writes GNU syntax that GNU `as`, LLVM's assembler, and `as` accept,
 and `cc -c` assembles it with `as`. Code generation covers:

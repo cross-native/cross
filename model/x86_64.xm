@@ -1226,24 +1226,28 @@ abi "ms_abi" {
 # Alder Lake, and Zen 3, and 2 for Bonnell, Silvermont, and Bobcat.
 cpu "generic" {
     architecture = "x86-64";
+    per_site_indirect_prediction = true;
     issue_width = 4;
     features = ["base"];
 }
 
 cpu "x86-64" {
     architecture = "x86-64";
+    per_site_indirect_prediction = true;
     issue_width = 4;
     features = ["base"];
 }
 
 cpu "x86-64-v2" {
     architecture = "x86-64";
+    per_site_indirect_prediction = true;
     issue_width = 4;
     features = ["base", "sse3", "ssse3", "sse4.1", "sse4.2", "popcnt", "cx16"];
 }
 
 cpu "x86-64-v3" {
     architecture = "x86-64";
+    per_site_indirect_prediction = true;
     issue_width = 4;
     features = ["base", "sse3", "ssse3", "sse4.1", "sse4.2", "popcnt", "avx",
                 "f16c", "fma", "avx2", "bmi", "bmi2", "lzcnt", "movbe",
@@ -1252,6 +1256,7 @@ cpu "x86-64-v3" {
 
 cpu "x86-64-v4" {
     architecture = "x86-64";
+    per_site_indirect_prediction = true;
     issue_width = 4;
     features = ["base", "sse3", "ssse3", "sse4.1", "sse4.2", "popcnt", "avx",
                 "f16c", "fma", "avx2", "bmi", "bmi2", "lzcnt", "movbe",
@@ -1356,6 +1361,7 @@ cpu "core-avx-i" {
 
 cpu "haswell" {
     architecture = "x86-64";
+    per_site_indirect_prediction = true;
     issue_width = 4;
     features = ["base", "sse3", "ssse3", "sse4.1", "sse4.2", "popcnt",
                 "pclmul", "avx", "f16c", "fma", "avx2", "bmi", "bmi2", "lzcnt",
@@ -1380,6 +1386,7 @@ cpu "broadwell" {
 
 cpu "skylake" {
     architecture = "x86-64";
+    per_site_indirect_prediction = true;
     issue_width = 6;
     function_alignment = 32;
     features = ["base", "sse3", "ssse3", "sse4.1", "sse4.2", "popcnt", "aes",
@@ -1391,6 +1398,7 @@ cpu "skylake" {
 
 cpu "skylake-avx512" {
     architecture = "x86-64";
+    per_site_indirect_prediction = true;
     issue_width = 6;
     function_alignment = 32;
     features = ["base", "sse3", "ssse3", "sse4.1", "sse4.2", "popcnt", "aes",
@@ -1766,6 +1774,7 @@ cpu "ext-btver2" {
 
 cpu "btver2" {
     architecture = "x86-64";
+    per_site_indirect_prediction = true;
     # AMD Software Optimization Guide 52128 rev. 1.1, 2.5; GCC btver2_cost.
     cache "l1i" { level = 1; kind = "instruction"; size = 32768; line = 64; ways = 2; replacement = "lru"; }
     cache "l1d" { level = 1; kind = "data"; size = 32768; line = 64; ways = 8; }
@@ -1815,6 +1824,7 @@ cpu "bdver4" {
 
 cpu "znver1" {
     architecture = "x86-64";
+    per_site_indirect_prediction = true;
     issue_width = 4;
     features = ["base", "sse3", "ssse3", "sse4.1", "sse4.2", "popcnt", "aes",
                 "pclmul", "avx", "f16c", "fma", "avx2", "bmi", "bmi2", "lzcnt",
@@ -1825,6 +1835,7 @@ cpu "znver1" {
 
 cpu "znver2" {
     architecture = "x86-64";
+    per_site_indirect_prediction = true;
     # AMD Software Optimization Guide 56305 rev. 3.02, 2.6; GCC znver2_cost.
     cache "l1i" { level = 1; kind = "instruction"; size = 32768; line = 64; ways = 8; replacement = "lru"; }
     cache "l1d" { level = 1; kind = "data"; size = 32768; line = 64; ways = 8; }
@@ -1839,6 +1850,7 @@ cpu "znver2" {
 
 cpu "znver3" {
     architecture = "x86-64";
+    per_site_indirect_prediction = true;
     issue_width = 6;
     function_alignment = 32;
     features = ["base", "sse3", "ssse3", "sse4.1", "sse4.2", "popcnt", "aes",

@@ -3824,7 +3824,8 @@ private:
         const std::vector<AbiNestedBlock>& blocks, unsigned line) {
         if (!known_properties(properties,
                               {"architecture", "inherits", "features",
-                               "issue_width", "function_alignment", "hazard_stages"})) {
+                               "issue_width", "per_site_indirect_prediction",
+                               "function_alignment", "hazard_stages"})) {
             return std::nullopt;
         }
         CpuEntry result;
@@ -3867,6 +3868,7 @@ private:
             }
         }
         result.issue_width = cost_property(properties, "issue_width", 1);
+        result.per_site_indirect_prediction = bool_property(properties, "per_site_indirect_prediction");
         result.function_alignment =
             unsigned_property(properties, "function_alignment");
         if (result.function_alignment &&
@@ -4792,6 +4794,8 @@ static ResolvedCpu resolve_cpu_properties(const ModelRegistry& registry, const C
         const auto& cpu = *item->first;
         for (const auto& [name, stage] : cpu.hazard_stages) result.hazard_stages[name] = stage;
         if (cpu.issue_width) result.issue_width = *cpu.issue_width;
+        if (cpu.per_site_indirect_prediction)
+            result.per_site_indirect_prediction = *cpu.per_site_indirect_prediction;
         if (cpu.function_alignment) {
             result.function_alignment = cpu.function_alignment;
         }
@@ -5176,7 +5180,7 @@ bool check_entries(const ModelRegistry& registry, Diagnostics& diagnostics,
             return false;
         }
     }
-    // The nearest bases that set issue_width or function_alignment or
+    // The nearest bases that set the same tuning property or
     // describe an instruction agree unless the entry sets it, and the union
     // of the bases' features is consistent.
     for (const auto* version : cpus) {
@@ -5189,6 +5193,8 @@ bool check_entries(const ModelRegistry& registry, Diagnostics& diagnostics,
             for (const auto& [name, stage] : entry.hazard_stages)
                 result.emplace("hazard stage '" + name + "'", stage);
             if (entry.issue_width) result.emplace("'issue_width'", *entry.issue_width);
+            if (entry.per_site_indirect_prediction)
+                result.emplace("'per_site_indirect_prediction'", *entry.per_site_indirect_prediction);
             if (entry.function_alignment) {
                 result.emplace("'function_alignment'", *entry.function_alignment);
             }

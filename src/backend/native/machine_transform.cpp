@@ -5,6 +5,7 @@
 
 #include "backend/native/machine_liveness.hpp"
 #include "common/control_flow.hpp"
+#include "target/subtarget.hpp"
 
 #include <algorithm>
 #include <array>
@@ -2450,6 +2451,61 @@ void rotate_copy_free_latches(machine::Function& function) {
             has_edge_copies(latch) || has_edge_copies(tail)) continue;
         std::rotate(first, header, end);
     }
+}
+
+std::vector<DispatchCopy> dispatch_copies(
+    const machine::Function& function, const Subtarget& subtarget,
+    const CompilerOptions& options, const DispatchPolicy& policy) {
+    using Kind = machine::InstructionKind;
+    std::vector<DispatchCopy> copies;
+    if (!options.thread_jumps || !options.thread_jumps_limit ||
+        options.optimize_for != OptimizationGoal::Speed || function.labels.empty() ||
+        !subtarget.per_site_indirect_prediction()) return copies;
+
+    const auto candidate = [&](const machine::Block& tail) {
+        const auto& code = tail.instructions;
+        if (tail.cold || tail.id == function.entry || function.frame.prologue_block == tail.id ||
+            !tail.probes.empty() || !tail.edge_programs.empty() || code.size() <= policy.trailing ||
+            tail.predecessors.size() < 2 || tail.successors.size() < 2 ||
+            code.back().kind != Kind::IndirectBranch || code.back().exhaustive_targets ||
+            code.back().patch || code.back().delay_slot) return false;
+        const auto jump = code.size() - 1 - policy.trailing;
+        if (code[jump].opcode != policy.indirect) return false;
+        std::uint64_t cost = 0;
+        for (const auto& op : std::span(code).first(jump)) {
+            if (op.kind != Kind::Target || op.patch || op.has_side_effects || op.may_store ||
+                op.may_trap || op.frame_effect || !op.frame_unwind.empty() || op.local_program ||
+                op.call_probe || op.delay_slot) return false;
+            const auto price = policy.prefix_cost(op);
+            if (!price) return false;
+            cost += *price;
+        }
+        return cost <= 2ULL * options.thread_jumps_limit;
+    };
+
+    std::optional<EdgeCounts> odds;
+    std::vector<unsigned> depth;
+    for (const auto& tail : function.blocks) {
+        if (!candidate(tail)) continue;
+        if (!odds) {
+            // Layout analyses index the block vector by id. Some targets
+            // only renumber sparse blocks when reordering is enabled.
+            for (std::size_t i = 0; i < function.blocks.size(); ++i)
+                if (function.blocks[i].id.value != i) return {};
+            odds = estimated_edge_probabilities(function);
+            depth = loop_depths(function);
+        }
+        for (const auto pred : tail.predecessors) {
+            const auto& from = function.blocks[pred.value];
+            if (from.cold || !depth[pred.value] || from.instructions.size() <= policy.trailing ||
+                edge_probability(*odds, pred.value, tail.id.value) < branch_certain / 2) continue;
+            const auto& jump = from.instructions[from.instructions.size() - 1 - policy.trailing];
+            if (jump.opcode != policy.direct || jump.patch || jump.delay_slot) continue;
+            const auto* id = std::get_if<machine::BlockOperand>(&jump.operands.front());
+            if (id && id->target == tail.id) copies.push_back({pred, tail.id});
+        }
+    }
+    return copies;
 }
 
 bool schedule_block_layout(

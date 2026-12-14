@@ -11,6 +11,8 @@
 #include <optional>
 #include <vector>
 
+namespace cross { class Subtarget; }
+
 namespace cross::native {
 
 // Selection exposes copies, repeated encodable expressions, repeated loads,
@@ -74,6 +76,27 @@ using PriceGuardedFallthroughs = std::function<void(
     // A target can still speculate work or insert copies on these edges.
     bool price_guarded_arms = true,
     const PriceGuardedFallthroughs& price_fallthroughs = {});
+
+// The final jump may be the terminator itself or a selected instruction
+// immediately before the logical terminator. Prefix costs are in half
+// operations. An absent price forbids duplication.
+struct DispatchPolicy {
+    machine::TargetOpcodeId direct;
+    machine::TargetOpcodeId indirect;
+    unsigned trailing;
+    std::function<std::optional<unsigned>(const machine::Instruction&)> prefix_cost;
+};
+
+struct DispatchCopy {
+    machine::BlockId source;
+    machine::BlockId tail;
+};
+
+// Replace only a final direct jump, after the edge's allocated copies.
+// The target materializes the selected sites before branch relaxation.
+[[nodiscard]] std::vector<DispatchCopy> dispatch_copies(
+    const machine::Function& function, const Subtarget& subtarget,
+    const CompilerOptions& options, const DispatchPolicy& policy);
 
 // Finish the layout after PHI copies have been planned. Put the latch at
 // the end of a contiguous loop when its back edge and the new fallthrough

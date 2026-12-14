@@ -14,6 +14,7 @@
 #include "target/aarch64/emission.hpp"
 #include "target/aarch64/final_words.hpp"
 #include "target/aarch64/frame.hpp"
+#include "target/aarch64/instructions.hpp"
 #include "target/aarch64/jump_tables.hpp"
 #include "target/aarch64/machine.hpp"
 #include "target/aarch64/passes.hpp"
@@ -37,6 +38,71 @@
 
 namespace cross::aarch64 {
 namespace {
+
+// The copy is an ordinary fallthrough block of physical words. Relaxation
+// must see its size, and may still need to expand the branch around it.
+void duplicate_dispatch(machine::Function& function, const Subtarget& subtarget,
+                        const CompilerOptions& options) {
+    using I = aarch64::Instruction;
+    const auto price = [&](const machine::Instruction& op) -> std::optional<unsigned> {
+        const auto cost = [&](InstructionCostId instruction) { return 2 * subtarget.instruction_cost(instruction).issue; };
+        switch (decode_opcode(op.opcode)) {
+        case Opcode::DebugAnchor: return 0;
+        case Opcode::Mov: return cost(I::Mov);
+        case Opcode::And: case Opcode::AndImmediate: return cost(I::And);
+        case Opcode::Add: case Opcode::AddImmediate: case Opcode::AddShifted:
+        case Opcode::AddExtended: case Opcode::AddLow: return cost(I::Add);
+        case Opcode::Adrp: return cost(I::Adrp);
+        case Opcode::Adr: return cost(I::Adr);
+        case Opcode::Ubfx: return cost(I::Ubfx);
+        case Opcode::Sxtw: return cost(I::Sxtw);
+        case Opcode::Uxtw: return cost(I::Mov);
+        case Opcode::LoadU8: return cost(I::Ldrb);
+        case Opcode::LoadU16: return cost(I::Ldrh);
+        case Opcode::Load32: case Opcode::Load64:
+            // Scalar, floating and vector loads share a mnemonic price.
+            return cost(find_instruction_cost(subtarget.target(), "ldr").value_or(I::Ldr));
+        case Opcode::LoadS32: return cost(I::Ldrsw);
+        default: return std::nullopt;
+        }
+    };
+    const native::DispatchPolicy policy{Opcode::B, Opcode::Br, 0, price};
+    const auto sites = native::dispatch_copies(function, subtarget, options, policy);
+    if (sites.empty()) return;
+    using Kind = machine::InstructionKind;
+    for (const auto site : sites) {
+        auto& from = function.blocks[site.source.value];
+        auto& tail = function.blocks[site.tail.value];
+        if (tail.predecessors.size() <= 1 ||
+            (from.successors.size() == 2 && from.successors[0] == from.successors[1])) continue;
+        auto& code = from.instructions;
+        machine::Block copy;
+        copy.id = {static_cast<std::uint32_t>(function.blocks.size())};
+        copy.location = tail.location;
+        copy.instructions = tail.instructions;
+        copy.successors = tail.successors;
+        copy.reachable = true;
+        copy.debug_phi_homes = tail.debug_phi_homes;
+        if (code.back().kind == Kind::ConditionalBranch) {
+            // select_condition ended the block with a conditional and B.
+            // The conditional alone now reaches both successors.
+            code.pop_back();
+            code.back().kind = Kind::ConditionalBranch;
+            code.back().operands.push_back(machine::BlockOperand{copy.id});
+            std::swap(from.successors[0], from.successors[1]);
+        } else {
+            code.back().opcode = Opcode::None;
+            code.back().operands.front() = machine::BlockOperand{copy.id};
+        }
+        from.redirect_successor(tail.id, copy.id);
+        tail.count.reset();
+        std::erase(tail.predecessors, from.id);
+        const auto at = std::ranges::find(function.layout, from.id);
+        function.layout.insert(at + 1, copy.id);
+        function.blocks.push_back(std::move(copy));
+    }
+    // Relaxation rebuilds predecessor lists after placing branch islands.
+}
 
 // Plans the interface of each function that only direct calls of the group
 // reach, outside the code that may reach it otherwise: an `in` parameter
@@ -1112,6 +1178,7 @@ private:
             select_final_words(function, options.debug_info.has_value(), diagnostics, options.code_model);
             if (diagnostics.errors()) return false;
             if (options.machine_combine) elide_redundant_comparisons(function);
+            duplicate_dispatch(function, subtarget, options);
             relax_branches(function);
         }
         return diagnostics.errors() == 0;

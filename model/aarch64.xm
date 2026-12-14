@@ -1262,6 +1262,7 @@ cpu "cost-arm-divide-signed-12-20" {
 cpu "ext-cortex-a53" { architecture = "aarch64"; features = ["crc"]; }
 cpu "cortex-a53" {
     architecture = "aarch64";
+    per_site_indirect_prediction = true;
     inherits = ["armv8-a", "ext-cortex-a53", "pipeline-cortex-a53", "cost-gcc-cortexa53"];
 }
 cpu "cortex-a35" { architecture = "aarch64"; inherits = ["cortex-a53", "cost-gcc-cortexa53"]; }
@@ -1309,6 +1310,7 @@ cpu "c1-nano" {
 cpu "ext-cortex-a57" { architecture = "aarch64"; features = ["crc"]; }
 cpu "cortex-a57" {
     architecture = "aarch64";
+    per_site_indirect_prediction = true;
     inherits = ["armv8-a", "ext-cortex-a57", "pipeline-cortex-a57", "cost-gcc-cortexa57"];
     # Arm UAN0015, table 4-5.
     instruction "sdiv/w" { latency = 20; issue = 20; minimum_latency = 4; minimum_issue = 4; }
@@ -1885,9 +1887,21 @@ cpu "cortex-a76.cortex-a55" {
 }
 
 # Generic CPUs.
-cpu "generic" { architecture = "aarch64"; inherits = ["armv8-a", "cost-gcc-cortexa57"]; }
-cpu "generic-armv8-a" { architecture = "aarch64"; inherits = ["armv8-a", "cost-gcc-cortexa76"]; }
-cpu "generic-armv9-a" { architecture = "aarch64"; inherits = ["armv9-a", "cost-gcc-cortexa76"]; }
+cpu "generic" {
+    architecture = "aarch64";
+    inherits = ["armv8-a", "cost-gcc-cortexa57"];
+    per_site_indirect_prediction = true;
+}
+cpu "generic-armv8-a" {
+    architecture = "aarch64";
+    inherits = ["armv8-a", "cost-gcc-cortexa76"];
+    per_site_indirect_prediction = true;
+}
+cpu "generic-armv9-a" {
+    architecture = "aarch64";
+    inherits = ["armv9-a", "cost-gcc-cortexa76"];
+    per_site_indirect_prediction = true;
+}
 
 # The ELF initializer tables. glibc and newlib, which libnx uses, call the
 # entries as C functions; a function without parameters or result has the

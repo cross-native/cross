@@ -1772,6 +1772,7 @@ cpu "vr4181" {
 # through an interlock.
 cpu "vr4300" {
     architecture = "mips";
+    per_site_indirect_prediction = false;
     # NEC U10504EJ7V0UM00, tables 19-1 and 19-2. Use the earliest
     # read in a range unless an explicit distance refines it. The
     # one-word MFC0 gap for Index Load Tag is note beta on p. 622.

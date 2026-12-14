@@ -349,6 +349,7 @@ struct CpuEntry {
     std::vector<std::string> first_inherits;
     std::optional<std::vector<std::string>> features;
     std::optional<unsigned> issue_width;
+    std::optional<bool> per_site_indirect_prediction;
     // Bytes, a power of two.
     std::optional<unsigned> function_alignment;
     HazardStages hazard_stages;
@@ -391,6 +392,7 @@ struct InitTableEntry {
 struct ResolvedCpu {
     std::vector<std::string> features;
     unsigned issue_width{1};
+    bool per_site_indirect_prediction{};
     // Unset: the target's choice.
     std::optional<unsigned> function_alignment;
     // By InstructionCostId; instructions no entry describes keep the
