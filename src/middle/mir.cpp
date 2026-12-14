@@ -13781,11 +13781,9 @@ void compact_promoted_slots(ManagedFunction& function,
 
 } // namespace
 
-// In a labeled function, splitting further locals may create live
-// ranges across both nonlocal edges and calls. Leave those cases to
-// memory forwarding until we can price the extra register pressure.
+// Recover additional cells in leaves. Otherwise the promoted values
+// may need extra saves, even on paths that never touch the cells.
 bool allows_local_sra(const ManagedFunction& function, const hir::Module& module) {
-    if (function.labels.empty()) return true;
     return allows_slot_phis(function, module) &&
         std::ranges::none_of(function.values, [](const ManagedValue& value) {
             return value.kind == ValueKind::Call;

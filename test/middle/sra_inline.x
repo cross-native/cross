@@ -148,6 +148,15 @@ again:
     goto again;
 }
 
+[[noinline]] global u32 selected_cell(in u32 x) {
+    u32 a = x;
+    u32 b = 2u32;
+    mix_cell(&a, 1u32);
+    u32 *dest = x & 1u32 ? &a : &b;
+    *dest = 11u32;
+    return a * 10u32 + b;
+}
+
 [[noinline]] static void overwrite(in u32 *p) { *p = 21u32; }
 
 [[noinline]] global u32 shared_cell(in u32 x) {
@@ -162,6 +171,7 @@ global i32 test_entry() {
     if (scalar_steps(0u32) != 0u32 || scalar_steps(2u32) != 19u32 ||
         scalar_steps(3u32) != 260u32) return 17;
     if (record_steps(0u32) != 8u32 || record_steps(3u32) != 11u32) return 18;
+    if (selected_cell(1u32) != 112u32 || selected_cell(2u32) != 81u32) return 20;
     if (shared_cell(1u32) != 66u32 || shared_cell(2u32) != 24u32) return 19;
     if (wide_bits(3.25f64) != 0x400a000000000000u64) return 15;
     if (wide_bits(-0.0f64) != 0x8000000000000000u64) return 16;
