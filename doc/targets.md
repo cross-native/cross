@@ -1627,10 +1627,13 @@ increment, negation, or complement, or as a comparison's zero extension and
 its negation (`cset`, `csetm`, `cinc`, `csinc`, `csneg`, `csinv`). The option
 also selects the 64-bit product of two 32-bit values that extend alike, or
 of one and a constant that such an extension keeps, alone or added or
-subtracted (`smull`, `umull`, `smaddl`, `umaddl`, `smsubl`, `umsubl`); an
-index that extends a 32-bit value in the access (`[x0, w1, uxtw #2]`); the
-zero register as stored data and as a `csel` source; a narrow load whose
-only use extends it as one extending load; and no extension or low mask of
+subtracted (`smull`, `umull`, `smaddl`, `umaddl`, `smsubl`, `umsubl`).
+A pointer addition with a non-power-of-two stride that fits the signed
+or unsigned index word can use `smaddl` or `umaddl` respectively. The
+option also selects an index that extends a 32-bit value in the access
+(`[x0, w1, uxtw #2]`), the zero register as stored data and as a `csel`
+source, a narrow load whose
+only use extends it as one extending load, and no extension or low mask of
 a value whose register already holds the result. For vectors, it selects
 products that are added or subtracted (`mla`, `mls`); `cmtst` of an `and`'s
 operands for its lanes other than zero; unsigned comparisons (`cmhi`,

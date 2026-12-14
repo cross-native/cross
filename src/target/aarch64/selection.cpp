@@ -3549,18 +3549,30 @@ private:
         const auto shift = static_cast<std::uint64_t>(std::countr_zero(size));
         bool is_signed = false;
         const auto source = extension_source(index, is_signed);
+        const bool word = options_.machine_combine && source &&
+            bits_of(index) == 64 && bits_of(*source) == 32;
         if (size == 0) {
             copy(to, base);
-        } else if (std::has_single_bit(size) && shift <= 4 && options_.machine_combine && source &&
-                   bits_of(index) == 64 && bits_of(*source) == 32) {
+        } else if (std::has_single_bit(size) && shift <= 4 && word) {
             // An index that extends a 32-bit value, which the add extends.
             define(Opcode::AddExtended, to, {base, reg(*source)},
                    {shift, static_cast<std::uint64_t>(is_signed ? Extend::Sxtw : Extend::Uxtw)});
         } else if (std::has_single_bit(size)) {
             define(Opcode::AddShifted, to, {base, scaled}, {shift});
         } else {
-            const auto factor = constant(64, size);
-            define(Opcode::Madd, to, {scaled, factor, base});
+            // A long multiply extends both W inputs. The positive stride
+            // must survive the same extension as the index.
+            using I = aarch64::Instruction;
+            const auto op = is_signed ? I::Smaddl : I::Umaddl;
+            if (word && size <= low_mask(is_signed ? 31 : 32) && subtarget_.has_instruction(op) &&
+                (options_.optimize_for != OptimizationGoal::Speed ||
+                 subtarget_.latency(op) <= subtarget_.latency(I::Madd))) {
+                const auto factor = constant(32, size);
+                define(is_signed ? Opcode::Smaddl : Opcode::Umaddl, to, {reg(*source), factor, base});
+            } else {
+                const auto factor = constant(64, size);
+                define(Opcode::Madd, to, {scaled, factor, base});
+            }
         }
     }
 

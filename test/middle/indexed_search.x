@@ -73,6 +73,19 @@ static Color alternate[4] = {{40}, {50}, {60}, {70}};
     return first | ((u32)p[1] << 16) | ((u32)p[2] << 8) | p[3];
 }
 
+// A signed step can point back to an earlier element. A full-width
+// offset must retain its high bits even when all test inputs are small.
+typedef struct { u32 id; i32 step; u32 seen; } Cell;
+[[noinline]] global const Cell *relative(const Cell *base, i32 index) {
+    return base + index;
+}
+[[noinline]] global const Cell *absolute(const Cell *base, u32 index) {
+    return base + index;
+}
+[[noinline]] global const Cell *wide(const Cell *base, i64 index) {
+    return base + index;
+}
+
 static u32 dest[259];
 global u32 test_entry() {
     Color local[4] = {{1}, {3}, {5}, {7}};
@@ -103,6 +116,10 @@ global u32 test_entry() {
     if (observed(bytes + 1) != 0x17081709u32) return 12;
     if (changed(bytes, bytes) != 0x08170817u32 ||
         changed(bytes, bytes + 1) != 0x21210817u32) return 13;
+    Cell cells[4] = {{5, 3}, {7, -1}, {11, 0}, {13, -2}};
+    const Cell *here = absolute(cells, 3);
+    if (here->id != 13 || relative(here, here->step)->id != 7 ||
+        relative(cells, cells[0].step) != here || wide(here, -3) != cells) return 14;
     return 0;
 }
 

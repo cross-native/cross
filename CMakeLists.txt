@@ -13748,7 +13748,7 @@ if(BUILD_TESTING)
             -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/indexed-search-codegen
             -P "${CMAKE_SOURCE_DIR}/test/middle/indexed_search.cmake")
     set_tests_properties(cross_indexed_search_codegen PROPERTIES
-        LABELS "check.compile;arch.x86_64;middle;backend.native;feature.optimization;opt.O2")
+        LABELS "check.compile;arch.x86_64;arch.aarch64;middle;backend.native;feature.optimization;opt.O2")
     foreach(mode O2 O3 controls)
         if(mode STREQUAL "controls")
             set(flags -O2 -fno-ivopts -fno-if-conversion -fno-tree-reassoc -fno-tree-loop-vectorize)

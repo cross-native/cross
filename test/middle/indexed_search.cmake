@@ -3,8 +3,9 @@
 
 cmake_minimum_required(VERSION 3.20)
 file(MAKE_DIRECTORY "${OUTPUT}")
+set(triple x86_64-unknown-linux-gnu)
 function(compile tag)
-    execute_process(COMMAND "${CC}" -S -O2 -target x86_64-unknown-linux-gnu
+    execute_process(COMMAND "${CC}" -S -O2 -target ${triple}
                     -fno-eval-calls ${ARGN} "${SOURCE}" -o "${OUTPUT}/${tag}.s"
                     COMMAND_ERROR_IS_FATAL ANY)
     file(READ "${OUTPUT}/${tag}.s" text)
@@ -37,3 +38,21 @@ compile(risc -mrisc-cisc-balance=0)
 check(follow "\tset" "")
 compile(explicit -fif-conversion-limit=32)
 check(follow "\tset" "")
+
+file(WRITE "${OUTPUT}/costs.xm" [=[
+cpu "costly-long" {
+    architecture = "aarch64";
+    inherits = "cortex-a57";
+    instruction "smaddl" { latency = 20; }
+}
+]=])
+set(triple aarch64-none-elf)
+compile(long -fmachine-combine)
+check(relative "\tsmaddl " "\tsxtw ")
+check(absolute "\tumaddl " "\tsxtw ")
+check(wide "\tmadd " "\t[us]maddl ")
+compile(plain -fno-machine-combine)
+check(relative "\tmadd " "\tsmaddl ")
+check(absolute "\tmadd " "\tumaddl ")
+compile(costly "--model=${OUTPUT}/costs.xm" -mtune=costly-long)
+check(relative "\tmadd " "\tsmaddl ")
