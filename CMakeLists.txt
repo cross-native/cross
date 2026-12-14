@@ -11040,6 +11040,52 @@ if(BUILD_TESTING)
             endforeach()
         endforeach()
     endforeach()
+    set(additions_source "${CMAKE_SOURCE_DIR}/test/middle/constant_additions.x")
+    foreach(additions_mode default wrap)
+        set(additions_flags -O2 -fno-eval-calls)
+        if(additions_mode STREQUAL "wrap")
+            list(APPEND additions_flags -fwrapv)
+        endif()
+        set(additions_name cross_runtime_constant_additions_${additions_mode})
+        set(additions_dir "${CMAKE_CURRENT_BINARY_DIR}/${additions_name}")
+        add_test(NAME ${additions_name}_x86_64
+            COMMAND "${CMAKE_COMMAND}"
+                -DCC=$<TARGET_FILE:cross_cc> -DHOST_CXX=${CMAKE_CXX_COMPILER}
+                -DSOURCE=${additions_source}
+                -DRUNNER=${CMAKE_SOURCE_DIR}/test/support/native_entry.cpp
+                -DOUTPUT=${additions_dir}-x86 -DENTRY=test_entry -DEXPECTED=0
+                "-DCC_FLAGS=-target;x86_64-unknown-linux-gnu;${additions_flags}"
+                -P "${CMAKE_SOURCE_DIR}/test/support/run_native.cmake")
+        set_tests_properties(${additions_name}_x86_64 PROPERTIES
+            LABELS "check.runtime;arch.x86_64;backend.native;middle;feature.optimization;opt.O2")
+        string(JOIN " " additions_extra ${additions_flags})
+        add_test(NAME ${additions_name}_aarch64
+            COMMAND "${CMAKE_COMMAND}"
+                -DCC=$<TARGET_FILE:cross_cc> -DAS=$<TARGET_FILE:cross_as>
+                -DLD=$<TARGET_FILE:cross_ld> -DSOURCE=${additions_source}
+                "-DFLAGS=${additions_extra}" -DOUTPUT=${additions_dir}-aarch64
+                -P "${CMAKE_SOURCE_DIR}/test/target/aarch64/codegen/runtime.cmake")
+        set_tests_properties(${additions_name}_aarch64 PROPERTIES
+            LABELS "check.runtime;arch.aarch64;backend.native;middle;feature.optimization;opt.O2")
+        add_test(NAME ${additions_name}_mips
+            COMMAND "${CMAKE_COMMAND}"
+                -DCC=$<TARGET_FILE:cross_cc> -DSOURCE=${additions_source}
+                -DSTARTUP=${CMAKE_SOURCE_DIR}/test/support/mips_entry_start.s
+                -DOUTPUT=${additions_dir}-mips -DEXPECTED=P "-DCC_FLAGS=${additions_flags}"
+                -P "${CMAKE_SOURCE_DIR}/test/language/semantics/mips.cmake")
+        set_tests_properties(${additions_name}_mips PROPERTIES
+            LABELS "check.runtime;arch.mips;backend.native;middle;feature.optimization;isa.vr4300;isa.r3000;endian.big;endian.little;opt.O2"
+            SKIP_REGULAR_EXPRESSION "skipping MIPS")
+    endforeach()
+    foreach(additions_arch x86_64 mips aarch64)
+        add_test(NAME cross_constant_additions_codegen_${additions_arch}
+            COMMAND "${CMAKE_COMMAND}" -DCC=$<TARGET_FILE:cross_cc>
+                -DSOURCE=${additions_source} -DARCH=${additions_arch}
+                -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/additions-${additions_arch}
+                -P "${CMAKE_SOURCE_DIR}/test/middle/constant_additions.cmake")
+        set_tests_properties(cross_constant_additions_codegen_${additions_arch} PROPERTIES
+            LABELS "check.codegen;arch.${additions_arch};backend.native;middle;feature.optimization;opt.O2")
+    endforeach()
     foreach(recurrence_arch x86_64 mips)
         add_test(NAME cross_constant_recurrences_codegen_${recurrence_arch}
             COMMAND "${CMAKE_COMMAND}"
