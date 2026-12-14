@@ -299,6 +299,10 @@ std::vector<InstructionCostId> integer_operation_instructions(
     }
     switch (operation) {
     case CostedIntegerOperation::Add:
+        if (query.immediate) {
+            if (!std::in_range<std::int16_t>(static_cast<std::int64_t>(*query.immediate))) return {};
+            return {wide ? Instruction::Daddiu : Instruction::Addiu};
+        }
         return {wide ? Instruction::Daddu : Instruction::Addu};
     case CostedIntegerOperation::Subtract:
     case CostedIntegerOperation::Negate:

@@ -4,6 +4,7 @@
 
 #include "common/options.hpp"
 #include "target/aarch64/instructions.hpp"
+#include "target/aarch64/machine.hpp"
 #include "target/subtarget.hpp"
 
 #include <bit>
@@ -21,7 +22,12 @@ inline std::vector<InstructionCostId> integer_operation_instructions(
         operation != CostedIntegerOperation::MultiplyHigh) return {};
     using I = Instruction;
     switch (operation) {
-    case CostedIntegerOperation::Add: return {I::Add};
+    case CostedIntegerOperation::Add:
+        if (query.immediate && !arithmetic_immediate(*query.immediate)) {
+            if (!arithmetic_immediate(-*query.immediate)) return {};
+            return {I::Sub};
+        }
+        return {I::Add};
     case CostedIntegerOperation::Subtract: return {I::Sub};
     case CostedIntegerOperation::Negate: return {I::Neg};
     case CostedIntegerOperation::ShiftLeft:

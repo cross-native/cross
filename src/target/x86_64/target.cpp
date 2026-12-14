@@ -124,6 +124,8 @@ std::vector<InstructionCostId> integer_operation_instructions(
     switch (operation) {
     case CostedIntegerOperation::Add:
         if (query.bits != 32 && !wide) return {};
+        if (wide && query.immediate &&
+            !std::in_range<std::int32_t>(static_cast<std::int64_t>(*query.immediate))) return {};
         return {wide ? Instruction::Addq : Instruction::Addl};
     case CostedIntegerOperation::Subtract:
         if (query.bits != 32 && !wide) return {};
