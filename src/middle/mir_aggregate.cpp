@@ -2368,7 +2368,7 @@ bool scalarize_records(ManagedFunction& function, hir::Module& module, const Sub
                        const RecordCallPieces* call_pieces = nullptr,
                        const RecordCallArgumentPieces* argument_pieces = nullptr) {
     if (!function.labels.empty() && (call_pieces || argument_pieces || !return_pieces.empty() ||
-                                     !allows_slot_phis(function, module))) return false;
+                                     !allows_local_sra(function, module))) return false;
     const auto& target = subtarget.target();
     const AccessAnalysis analysis(function, module, target);
     const auto returns = return_pieces.empty()

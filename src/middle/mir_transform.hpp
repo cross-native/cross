@@ -303,7 +303,7 @@ bool expand_memory_intrinsics(ManagedFunction& function, hir::Module& module,
 bool copy_records_by_units(ManagedFunction& function, hir::Module& module,
                            const Subtarget& subtarget, const CompilerOptions& options);
 
-[[nodiscard]] bool allows_slot_phis(const ManagedFunction& function, const hir::Module& module);
+[[nodiscard]] bool allows_local_sra(const ManagedFunction& function, const hir::Module& module);
 
 // Promote scalar cells and the vector cells created by native ABI splitting.
 void promote_scalar_slots(ManagedFunction& function, const hir::Module& module,

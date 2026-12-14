@@ -13283,6 +13283,8 @@ void remove_effectful_values(
     compact_managed_values(function);
 }
 
+namespace {
+
 // An indirect edge cannot carry phi copies. A local target reached
 // only through a single dispatch never needs any.
 bool allows_slot_phis(const ManagedFunction& function, const hir::Module& module) {
@@ -13294,8 +13296,6 @@ bool allows_slot_phis(const ManagedFunction& function, const hir::Module& module
             function.blocks[preds.front().value].terminator.kind != TerminatorKind::IndirectBranch;
     });
 }
-
-namespace {
 
 bool optimizable_slot(const ManagedFunction& function, SlotId slot) {
     const auto& value = function.slots[slot.value];
@@ -13781,6 +13781,17 @@ void compact_promoted_slots(ManagedFunction& function,
 
 } // namespace
 
+// In a labeled function, splitting further locals may create live
+// ranges across both nonlocal edges and calls. Leave those cases to
+// memory forwarding until we can price the extra register pressure.
+bool allows_local_sra(const ManagedFunction& function, const hir::Module& module) {
+    if (function.labels.empty()) return true;
+    return allows_slot_phis(function, module) &&
+        std::ranges::none_of(function.values, [](const ManagedValue& value) {
+            return value.kind == ValueKind::Call;
+        });
+}
+
 void promote_scalar_slots(ManagedFunction& function, const hir::Module& hir_module,
                           std::span<const SlotId> vector_cells) {
     const auto promoted = ScalarSlotPromotion(function, hir_module, vector_cells).run();
@@ -14232,7 +14243,7 @@ bool recover_scalar_slots(ManagedFunction& function, const hir::Module& module) 
             any = true;
         }
     }
-    if (!any || !allows_slot_phis(function, module)) return false;
+    if (!any || !allows_local_sra(function, module)) return false;
     const UseLists uses(function);
     for (const auto& value : function.values) {
         for (const auto& argument : value.call_arguments)
