@@ -62,7 +62,25 @@ typedef union Log {
     return before + p->large.data[i].reading;
 }
 
+typedef struct Bin { u32 value; u32 rest[3]; } Bin;
+
+[[noinline]] global u32 extract_index(in const Bin *p, in u32 word) {
+    return p[(word >> 9u32) & 7u32].value;
+}
+
+[[noinline]] global u32 shared_index(in const Bin *p, in u32 word) {
+    u32 field = (word >> 9u32) & 7u32;
+    return p[field].value + field;
+}
+
 global u32 test_entry() {
+    Bin bins[8];
+    for (u32 i = 0u32; i < 8u32; ++i) bins[i].value = i * 3u32;
+    for (u32 i = 0u32; i < 8u32; ++i) {
+        u32 word = 0xfffff1ffu32 | (i << 9u32);
+        if (extract_index(bins, word) != i * 3u32) return 11;
+        if (shared_index(bins, word) != i * 4u32) return 12;
+    }
     Log p = { .large = { { 0, 0 }, { { 10, 0 }, { 20, 0 }, { 30, 0 } } } };
     Log q = { .large = { { 0, 0 }, { { 90, 0 } } } };
     volatile i32 wrote = 0;

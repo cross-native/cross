@@ -52,6 +52,13 @@ foreach(aliasing strict-aliasing no-strict-aliasing)
         endif()
         file(READ "${OUTPUT}-${aliasing}-${mode}.s" assembly)
 
+        if(ARCH STREQUAL "x86_64")
+            body(extract_index text)
+            if(text MATCHES "shl" OR NOT text MATCHES ",8\\)")
+                message(FATAL_ERROR "masked field retained a stride shift\n${text}")
+            endif()
+        endif()
+
         foreach(symbol equal_indexed equal_steps)
             body(${symbol} text)
             if(text MATCHES "\n\t${load}" OR text MATCHES "\n\t(${branch})[ \t]")

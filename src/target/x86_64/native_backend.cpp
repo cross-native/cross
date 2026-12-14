@@ -15798,11 +15798,31 @@ private:
     // An element stride LEA cannot encode that is a power of two scales the
     // index with a shift of its own, so the address is base plus the
     // shifted index, which accesses at a displacement from it can read.
-    void split_indexed_address_scales() {
+    void split_indexed_address_scales(const std::vector<unsigned>& uses) {
+        native::DenseSet visible(uses.size());
+        for (const auto& state : current_.debug_states)
+            for (const auto& binding : state)
+                if (binding.value && binding.value->kind == machine::RegisterKind::Virtual)
+                    visible.insert(binding.value->id);
         for (auto& block : current_.blocks) {
+            std::unordered_map<std::uint32_t, std::size_t> definitions;
+            const auto single = [&](machine::Register reg, machine::TargetOpcodeId opcode)
+                -> machine::Instruction* {
+                if (reg.kind != machine::RegisterKind::Virtual || uses[reg.id] != 1 ||
+                    visible.contains(reg.id)) return nullptr;
+                const auto it = definitions.find(reg.id);
+                if (it == definitions.end()) return nullptr;
+                auto& op = block.instructions[it->second];
+                return op.opcode == opcode && op.uses.size() == 1 && !op.patch && !op.has_side_effects
+                    ? &op : nullptr;
+            };
             for (std::size_t index = 0; index < block.instructions.size();
                  ++index) {
                 auto& address = block.instructions[index];
+                if ((address.opcode == Opcode::ShrUImm || address.opcode == Opcode::AndImm ||
+                     address.opcode == Opcode::Zext) && address.defs.size() == 1 &&
+                    address.defs.front().kind == machine::RegisterKind::Virtual)
+                    definitions[address.defs.front().id] = index;
                 const auto* scale = address.opcode == Opcode::IndexedAddress &&
                                             address.uses.size() == 2 &&
                                             address.operands.size() == 3 &&
@@ -15816,6 +15836,25 @@ private:
                     address.uses[1].kind != machine::RegisterKind::Virtual ||
                     address.uses[1].mode.bits != 64) {
                     continue;
+                }
+                // Absorb the part of a stride above the largest SIB scale
+                // into a masked field extraction. No set bit may be lost
+                // before the dword is widened.
+                auto* extend = single(address.uses[1], Opcode::Zext);
+                auto* mask = extend && extend->uses.front().mode.bits == 32
+                    ? single(extend->uses.front(), Opcode::AndImm) : nullptr;
+                auto* right = mask ? single(mask->uses.front(), Opcode::ShrUImm) : nullptr;
+                if (right && right->uses.front().mode.bits == 32) {
+                    const auto bits = static_cast<unsigned>(std::countr_zero(scale->value)) - 3U;
+                    auto& count = std::get<machine::ImmediateOperand>(right->operands.back());
+                    auto& field = std::get<machine::ImmediateOperand>(mask->operands.back());
+                    if (count.value > bits && count.value < 32 &&
+                        field.value <= (std::numeric_limits<std::uint32_t>::max() >> bits)) {
+                        count.value -= bits;
+                        field.value <<= bits;
+                        address.operands[2] = immediate_operand(8, 0, machine::i64);
+                        continue;
+                    }
                 }
                 const auto mode = address.uses[1].mode;
                 const machine::VirtualRegisterId id{static_cast<std::uint32_t>(
@@ -15860,7 +15899,6 @@ private:
         if (!options_.combine_addresses) return;
         const auto keep = call_live_addresses();
         fold_constant_index_addresses(keep);
-        split_indexed_address_scales();
         std::vector<unsigned> uses(current_.virtual_registers.size());
         for (const auto& block : current_.blocks) {
             for (const auto& instruction : block.instructions) {
@@ -15872,6 +15910,8 @@ private:
                 }
             }
         }
+        split_indexed_address_scales(uses);
+        uses.resize(current_.virtual_registers.size(), 1);
         const auto folded_opcode = [](machine::TargetOpcodeId opcode) {
             if (opcode == Opcode::PointerLoad) {
                 return machine::TargetOpcodeId{Opcode::IndexedLoad};
