@@ -1772,12 +1772,25 @@ least 20 percentage points from the seed.
 With cache facts, new, outgrown, and profile-moved sections try the
 aligned start and line shifts of each gap and of an append at the end
 of the range. The linker combines interference with sections already placed
-and the cost of extending the range. Interference uses the same temporal
-reuse, sample heat, and call-path costs as fresh placement. The price of
-one cache way's worth of bytes is the hottest linked section's average
-heat per cache line. Each additional slot estimated to move in a
-following seeded range of the same output section costs one line at
-that price. The estimate uses the seed's recorded starts and capacities.
+and the cost of extending the range. Interference uses the temporal
+reuse, sample heat, and call-path costs of fresh placement. On a
+direct-mapped cache, when the incoming section has at least a quarter
+of the hottest linked section's heat, the search charges four times
+the measured reuse with sections placed earlier from the same queue.
+This gives extra weight to conflicts between two moving bodies whose
+hot lines may both have shifted within their profile pieces.
+
+With a temporal profile and a direct-mapped cache, a returning section
+with zero heat still uses its first fitting gap. If it is at least two
+lines long and fits at both ends without overlap, the linker chooses
+the end that would evict less line heat from sections at or above the
+same quarter-peak threshold. A tie keeps the aligned front.
+
+The price of one cache way's worth of bytes is the hottest linked
+section's average heat per cache line. Each additional slot estimated
+to move in a following seeded range of the same output section costs
+one line at that price. The estimate uses the seed's recorded starts
+and capacities.
 Equal costs favor existing space, the home cluster
 for growth or the preferred cluster for a profile move, then descending
 call weight and cluster order. An outgrown section can also keep its
@@ -1793,6 +1806,14 @@ the new cluster's remaining space for subsequent sections in the same link.
 
 An append can use the range's trailing slack before extending its end.
 The linker prices the extension beyond the old end.
+On a direct-mapped cache, an outgrown section may require an append
+that displaces a later absolute start even at minimum alignment. If the
+linker stretched relative profile pieces to fit a larger function, the
+predicted best line shift is uncertain. After choosing the append, it
+reduces the extra padding by up to half the growth, rounded down to
+whole search steps. Growth is limited to the smaller of the section's
+increase over its seed and the largest projected function increase in
+the section. Subsequent sections see the actual placement.
 
 `--section-order-padding=BYTES` sets a cumulative byte budget for each
 seeded range. When a gap in the range could hold the section, an append

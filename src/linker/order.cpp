@@ -235,6 +235,7 @@ struct TemporalGraph {
     std::vector<sample::TemporalProfile::Neighbors> weights;
     std::unordered_map<const InputSection*, double> visits;
     std::unordered_map<const InputSection*, double> pressure;
+    std::unordered_map<const InputSection*, std::uint64_t> projected_growth;
 
     TemporalGraph(sample::TemporalProfile& profile, const std::vector<std::unique_ptr<InputFile>>& files)
         : weights(std::move(profile.edges)) {
@@ -273,6 +274,10 @@ struct TemporalGraph {
                     lo = project(lo);
                     hi = project(hi);
                     if (lo == hi) continue;
+                    if (size > r.body_size) {
+                        auto& growth = projected_growth[section];
+                        growth = std::max(growth, size - r.body_size);
+                    }
                 }
                 sections[section].push_back({start + lo, start + hi, id});
                 matched = true;
@@ -287,6 +292,7 @@ struct TemporalGraph {
                 }) != ranges.end()) {
                 ranges.clear();
                 visits.erase(section);
+                projected_growth.erase(section);
             }
         }
         std::vector<const InputSection*> owners(profile.pieces.size());
@@ -402,8 +408,23 @@ public:
         });
     }
 
+    // A section absent from the profile has no pair weights. Break ties
+    // using just the heat of known hot code that its lines could evict.
+    [[nodiscard]] double exposed_heat(std::uint64_t address, std::uint64_t size, double hot) const {
+        double result = 0;
+        const auto last = (address + size - 1) / line_;
+        for (auto line = address / line_; line <= last; ++line) {
+            for (const auto& other : occupants_[line % sets_]) {
+                if (other.line != line && other.node != used && nodes_[other.node].samples >= hot)
+                    result += other.heat * other.share;
+            }
+        }
+        return result;
+    }
+
     // Price the new section against the occupied lines at its actual address.
-    [[nodiscard]] double cost(std::size_t index, std::uint64_t address) const {
+    [[nodiscard]] double cost(std::size_t index, std::uint64_t address,
+                              std::span<const std::uint8_t> movers = {}) const {
         const auto& node = nodes_[index];
         if (node.samples == 0) return 0;
         auto tags = ways_ == 1 ? std::vector<std::uint64_t>{} : tag_count_;
@@ -420,7 +441,10 @@ public:
             parts(*node.section, address, line, [&](std::size_t piece, double share) {
                 here.piece = piece;
                 here.share = share;
-                for (const auto& other : occupants_[set]) charge_pair(result, here, other);
+                for (const auto& other : occupants_[set]) {
+                    const bool moving = other.node < movers.size() && movers[other.node];
+                    charge_pair(result, here, other, moving);
+                }
             });
         });
         return result;
@@ -485,10 +509,11 @@ private:
                std::min(heat, other.heat);
     }
 
-    void charge_pair(double& result, const Occupant& left, const Occupant& right) const {
+    void charge_pair(double& result, const Occupant& left, const Occupant& right, bool moving = false) const {
         if (left.line == right.line || (left.node == used && right.node == used)) return;
         if (left.piece != no_piece && right.piece != no_piece) {
-            result += temporal_->weight(left.piece, right.piece) * left.share * right.share;
+            const auto reuse = temporal_->weight(left.piece, right.piece) * left.share * right.share;
+            result += moving ? 4 * reuse : reuse;
         } else {
             const auto share = left.share * right.share;
             result += heat_cost(left.heat, left.explained, right) * share;
@@ -1290,8 +1315,13 @@ bool update_slots(StableRange& range, const StableRange& seed, std::vector<Stabl
     }
     const auto period = cache ? cache->size / cache->ways : 1;
     const auto capacity = range.ends.back() - range.base;
+    std::vector<std::uint8_t> movers;
+    if (temporal && cache && cache->ways == 1) movers.resize(slots.size());
     double pending_heat = 0;
-    for (const auto i : pending) pending_heat += nodes[i].samples;
+    for (const auto i : pending) {
+        pending_heat += nodes[i].samples;
+        if (!movers.empty()) movers[i] = 1;
+    }
     const auto default_padding = peak_samples > 0
         ? static_cast<std::uint64_t>(std::min(static_cast<double>(std::min(capacity, period)),
                                               pending_heat / peak_samples * static_cast<double>(period)))
@@ -1342,6 +1372,12 @@ bool update_slots(StableRange& range, const StableRange& seed, std::vector<Stabl
                 anchor >= (home == 0 ? range.base : range.ends[home - 1]) &&
                 (origin + anchor) % section.alignment == 0;
             const auto displaced = displaced_slots(end);
+            // Two relocated bodies can both have drifted within their
+            // profile pieces. For the hottest arrivals, give their mutual
+            // reuse extra weight before committing to a direct-mapped set.
+            const auto hot = peak_samples / 4;
+            std::span<const std::uint8_t> competing;
+            if (nodes[i].samples >= hot) competing = movers;
             const auto space_price = [&](std::uint64_t tail) {
                 // Charge one line for each additional seed address at risk.
                 const auto displaced_now = static_cast<double>(displaced_slots(tail).first - displaced.first);
@@ -1352,9 +1388,20 @@ bool update_slots(StableRange& range, const StableRange& seed, std::vector<Stabl
             const auto search = [&](std::size_t cluster, std::uint64_t lo, std::uint64_t hi, bool append) {
                 const auto pad = alignment_padding(origin + lo, section.alignment);
                 if (pad > hi - lo || slot.size > hi - lo - pad) return;
-                const auto first = lo + pad;
+                auto first = lo + pad;
+                // Keep first fit for an unmeasured mover, but compare the
+                // two ends when they offer disjoint placements. A body of
+                // two lines covers a full line even at an unaligned start.
+                if (!append && !movers.empty() && home != no_slot && nodes[i].samples == 0 &&
+                    slot.size / cache->line >= 2) {
+                    const auto last = hi - slot.size - (hi - slot.size - first) % section.alignment;
+                    if (last - first >= slot.size) {
+                        const auto front = placer->exposed_heat(origin + first, slot.size, hot);
+                        if (placer->exposed_heat(origin + last, slot.size, hot) < front) first = last;
+                    }
+                }
                 const auto consider = [&](std::uint64_t at) {
-                    auto price = placer->cost(i, origin + at);
+                    auto price = placer->cost(i, origin + at, competing);
                     if (append) price += space_price(at + slot.size + reserve);
                     if (price < least) {
                         least = price;
@@ -1413,7 +1460,7 @@ bool update_slots(StableRange& range, const StableRange& seed, std::vector<Stabl
                 }
             }
             const auto appended = slot.cluster == range.ends.size();
-            const auto tail = appended ? slot.offset + slot.size + reserve : end;
+            auto tail = appended ? slot.offset + slot.size + reserve : end;
             // If the append puts another absolute start at risk, also consider
             // making room at the old offset through consecutive slots.
             std::optional<PackedGrowth> packed;
@@ -1472,6 +1519,19 @@ bool update_slots(StableRange& range, const StableRange& seed, std::vector<Stabl
             }
             if (slot.cluster == no_slot) return false;
             if (appended) {
+                // If even a compact append displaces a later anchor, avoid
+                // spending the full shift on a phase predicted from a smaller
+                // body. Reclaim half the growth in whole alignment steps,
+                // leaving mandatory extension and trailing slack intact.
+                if (!movers.empty() && home != no_slot && slot.size > seed.slots[match[i]].size &&
+                    compact > end && temporal->projected_growth.contains(&section) &&
+                    displaced_slots(compact).second > displaced.second) {
+                    const auto growth = std::min(slot.size - seed.slots[match[i]].size,
+                                                 temporal->projected_growth.at(&section));
+                    const auto reclaim = std::min(growth / 2, tail - compact) / step * step;
+                    slot.offset -= reclaim;
+                    tail -= reclaim;
+                }
                 padding -= tail - compact;
                 if (slot.offset < end) {
                     slot.cluster = range.ends.size() - 1;

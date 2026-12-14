@@ -394,6 +394,69 @@ foreach(suffix order tsv)
     endif()
 endforeach()
 
+# Two missing members compete for the free sets. The first goes in
+# set 1. The second can either collide with it or with the seed in set 0.
+stable_object(compete start:32:17 fill:192:34 peer:32:51 work:32:68)
+file(WRITE "${out}/compete.temporal"
+     "temporal 1\npiece 0 200 \"start\"\npiece 1 200 \"peer\"\npiece 2 200 \"work\"\n"
+     "edge 0 1 200\nedge 0 2 30\nedge 1 2 10\n")
+temporal_seed(compete
+    "/* cross-order-range \".text\" 0 0 256 320 */\n"
+    "/* cross-order-slot 0 32 0 0 0 \"*(.text.start)\" */\n"
+    "/* cross-order-slot 64 192 0 0 0 \"*(.text.fill)\" */\n")
+temporal_update(compete compete compete compete "*(.text.*)" --section-order-padding=0)
+expect_symbols("avoid a second mover in the same set" "${out}/compete.elf"
+               start=80004000 fill=80004040 peer=80004020 work=80004100)
+configure_file("${out}/compete.order" "${out}/compete-stable.seed" COPYONLY)
+temporal_update(compete-stable compete compete-stable compete "*(.text.*)" --section-order-padding=0)
+expect_symbols("fitting sections retain their homes" "${out}/compete-stable.elf"
+               start=80004000 fill=80004040 peer=80004020 work=80004100)
+
+# The first fitting gap can hold two copies of the unmeasured section.
+# Only the front would evict the entry point. A smaller gap keeps first fit.
+stable_object(unmeasured start:32:17 fill:224:34 work:64:51)
+file(WRITE "${out}/unmeasured.temporal" "temporal 1\npiece 0 100 start\n")
+foreach(limit 352 384)
+    math(EXPR end "${limit} + 32")
+    temporal_seed(unmeasured-${limit}
+        "/* cross-order-range \".text\" 0 0 256 ${limit} ${end} */\n"
+        "/* cross-order-slot 0 32 0 0 0 \"*(.text.start)\" */\n"
+        "/* cross-order-slot 32 224 0 0 0 \"*(.text.fill)\" */\n"
+        "/* cross-order-slot ${limit} 32 2 0 0 \"*(.text.work)\" */\n")
+    temporal_update(unmeasured-${limit} unmeasured unmeasured-${limit} unmeasured "*(.text.*)"
+                    --section-order-padding=0)
+endforeach()
+expect_symbols("unmeasured overlapping placements" "${out}/unmeasured-352.elf" work=80004100)
+expect_symbols("unmeasured disjoint placements" "${out}/unmeasured-384.elf" work=80004140)
+
+# A forced append crosses the next absolute start even at zero padding.
+# The predicted shift is two lines. Only a projection from a smaller
+# body gives back one line of discretionary padding.
+stable_object(projected start:64:17 pad:192:34 work:96:51 fill:224:68 late:16:85)
+math(EXPR projected_origin "0x80004000")
+math(EXPR projected_next "0x80004200")
+temporal_seed(projected
+    "/* cross-order-range \".text\" 0 0 512 */\n"
+    "/* cross-order-start ${projected_origin} 4 */\n"
+    "/* cross-order-slot 0 64 0 0 0 \"*(.text.start)\" */\n"
+    "/* cross-order-slot 64 192 0 0 0 \"*(.text.pad)\" */\n"
+    "/* cross-order-slot 256 32 0 0 0 \"*(.text.work)\" */\n"
+    "/* cross-order-slot 288 224 0 0 0 \"*(.text.fill)\" */\n"
+    "/* cross-order-range \".text\" 1 512 528 */\n"
+    "/* cross-order-start ${projected_next} 4 */\n"
+    "/* cross-order-slot 512 16 0 0 0 \"*(.text.late)\" */\n")
+foreach(body 32 96)
+    file(WRITE "${out}/projected-${body}.temporal"
+         "temporal 1\npiece 0 200 start\npiece 1 200 work\nrelative 1 ${body} 0 16\nedge 0 1 200\n")
+    temporal_update(projected-${body} projected projected projected-${body}
+                    "*(.text.start .text.pad .text.work .text.fill) *(.text.late)" --section-order-padding=64)
+endforeach()
+expect_symbols("reclaim a projected shift" "${out}/projected-32.elf" work=80004220 late=80004280)
+expect_symbols("keep the measured shift" "${out}/projected-96.elf" work=80004240 late=800042a0)
+temporal_update(projected-tight projected projected projected-32
+                "*(.text.start .text.pad .text.work .text.fill) *(.text.late)" --section-order-padding=0)
+expect_symbols("mandatory growth stays intact" "${out}/projected-tight.elf" work=80004200 late=80004260)
+
 temporal_seed(append "/* cross-order-range \".text\" 0 0 256 */\n" ${anchor})
 temporal_update(append gap append reuse "*(.text.*)")
 expect_symbols("seeded shifted append" "${out}/append.elf" start=80004000 work=80004120)
