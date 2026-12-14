@@ -70,7 +70,7 @@ foreach(target mips aarch64)
         set(down4 "ldr w[0-9]+, \\[${reg}, #-4\\]!")
         set(steps "sub ${reg}, ${reg}, #40|${down40}" "add ${reg}, ${reg}, #40"
                   "sub ${reg}, ${reg}, #4|${down4}")
-        set(indexed "\tmul |\tmadd |(lsl|[us]xtw) #[23]")
+        set(indexed "\t(mul|madd|[us]maddl) |(lsl|[us]xtw) #[23]")
         set(memory "ldur[^\n]*#-40|${down40}" "ldr[^\n]*#12" "ldur[^\n]*#-4|${down4}")
     endif()
     foreach(mode enabled disabled)
