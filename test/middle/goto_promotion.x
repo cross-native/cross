@@ -65,6 +65,20 @@ global u32 scan(const u32 *p, u32 n) {
     return total;
 }
 
+// Even on the call path, the backedge needs the index again.
+[[noinline]]
+global const u32 *pick(uptr n, u32 key) {
+    const u32 *found = &values[0];
+    for (uptr i = 0; i < n; ++i) {
+        const u32 *here = &values[i];
+        if (*here != 0u32 && advance(*here) == key) {
+            found = here;
+            break;
+        }
+    }
+    return found;
+}
+
 // Each indirect jump carries both the input word and the accumulated
 // result. Only the flagged paths call advance.
 #define STEP \
@@ -204,6 +218,9 @@ global u32 test_entry() {
     visits = 0u32;
     if (scan(words, 4u32) != 34u32 || visits != 1u32) return 13u32;
     if (scan(words, 1u32) != 8u32 || visits != 1u32) return 14u32;
+    visits = 0u32;
+    if (pick(6, 10u32) != &values[5] || visits != 5u32) return 15u32;
+    if (pick(0, 10u32) != &values[0] || visits != 5u32) return 16u32;
     return 0u32;
 }
 

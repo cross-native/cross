@@ -15636,14 +15636,18 @@ private:
         if (!allocates_registers() || options_.optimize_for != OptimizationGoal::Speed) return keep;
         native::DenseSet addresses(current_.virtual_registers.size());
         native::DenseSet copied(current_.virtual_registers.size());
+        std::vector<std::uint32_t> indices(current_.virtual_registers.size());
         std::vector<const machine::Block*> calls;
         for (const auto& block : current_.blocks) {
             bool call = false;
             for (const auto& op : block.instructions) {
                 if (op.kind == machine::InstructionKind::Call) call = true;
-                if (op.opcode == Opcode::IndexedAddress && op.defs.size() == 1 &&
-                    op.defs.front().kind == machine::RegisterKind::Virtual)
+                if (op.opcode == Opcode::IndexedAddress && op.defs.size() == 1 && op.uses.size() == 2 &&
+                    op.defs.front().kind == machine::RegisterKind::Virtual &&
+                    op.uses[1].kind == machine::RegisterKind::Virtual) {
                     addresses.insert(op.defs.front().id);
+                    indices[op.defs.front().id] = op.uses[1].id;
+                }
                 if (phi_instruction(op) || op.kind == machine::InstructionKind::Copy)
                     for (const auto use : op.uses)
                         if (use.kind == machine::RegisterKind::Virtual) copied.insert(use.id);
@@ -15662,7 +15666,11 @@ private:
                 [&](std::size_t i, const auto& before, const auto& after) {
                     if (block->instructions[i].kind != machine::InstructionKind::Call) return;
                     after.each([&](std::size_t id) {
-                        if (addresses.contains(id) && before.contains(id)) keep.insert(id);
+                        // A loop may still need the index for its next
+                        // iteration. Retaining the address then saves no
+                        // index lifetime and can serialize a load on LEA.
+                        if (addresses.contains(id) && before.contains(id) && !after.contains(indices[id]))
+                            keep.insert(id);
                     });
                 });
         }

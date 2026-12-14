@@ -153,3 +153,11 @@ if(NOT body MATCHES "call[ \t]+advance" OR body MATCHES "4\\(%" OR
    NOT body MATCHES "addq[ \t]+\\$4,")
     message(FATAL_ERROR "scan did not reuse the updated cursor\n${body}")
 endif()
+
+# An independently live index still belongs in the addressing mode.
+function_body(carried pick body -O2 -target x86_64-unknown-linux-gnu -fno-eval-calls
+              -fcheck-machine-writes)
+if(NOT body MATCHES "call[ \t]+advance" OR
+   NOT body MATCHES "movl[ \t]+\\(%[a-z0-9]+,%[a-z0-9]+,4\\)")
+    message(FATAL_ERROR "pick did not retain the indexed load\n${body}")
+endif()

@@ -280,8 +280,9 @@ result directly into the register that receives it at a forward join
 when the result and its coalesced operands can share the new register
 across their live ranges, including uses of spill scratch registers.
 With `-fcombine-addresses`, speed builds keep an address that feeds
-a copy or a phi and lives across a call, so its base and index need
-not both survive the call too. For a power-of-two stride above eight,
+a copy or a phi and lives across a call if the index would otherwise
+die by the call. This can shorten the live ranges of the base and
+index. For a power-of-two stride above eight,
 the compiler can adjust a single-use unsigned right shift and mask
 before zero extension so the remaining scale fits the memory operand.
 With `-frematerialize` and `-fmove-loop-invariants`, the allocator can
