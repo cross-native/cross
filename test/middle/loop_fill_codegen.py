@@ -8,6 +8,15 @@ import sys
 for target in ("x86_64-unknown-linux-gnu", "aarch64-none-elf",
                "mips-unknown-elf", "mipsel-unknown-elf"):
     cpu = ["-march=vr4300", "-mabi=o32"] if target.startswith("mips") else []
+    # Use a range long enough to resist ordinary peeling at both levels.
+    for level in ("-O2", "-O3"):
+        ir = subprocess.check_output(
+            [sys.argv[1], "-target", target, *cpu, level, "-emit-llvm", sys.argv[2], "-o", "-"],
+            text=True)
+        fill = ir.split('@"fill_bytes"(', 1)[1].split("\n}", 1)[0]
+        observed = ir.split('@"observed_bytes"(', 1)[1].split("\n}", 1)[0]
+        assert "br i1 " not in fill and "call " not in fill and "store " in fill, (target, level, fill)
+        assert "br i1 " in observed and "store volatile " in observed, (target, level, observed)
     for option in ("-ftree-loop-distribute-patterns", "-fno-tree-loop-distribute-patterns"):
         flags = ["-target", target, *cpu, "-O2", option, "-fno-peel-loops",
                  "-fno-tree-loop-vectorize", "-fno-unroll-loops"]

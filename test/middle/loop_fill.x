@@ -3,7 +3,12 @@
 
 [[noinline, runtime_only]]
 global void fill_bytes(u8 *p, u8 value) {
-    for (i32 i = 0; i < 15; ++i) p[i] = value;
+    for (i32 i = 0; i < 64; ++i) p[i] = value;
+}
+
+[[noinline, runtime_only]]
+global void observed_bytes(volatile u8 *p, u8 value) {
+    for (i32 i = 0; i < 64; ++i) p[i] = value;
 }
 
 [[noinline, runtime_only]]
@@ -54,20 +59,23 @@ global void records(u32 *p) {
 global u32 space[1027];
 
 global u32 test_entry() {
-    u8 a[17];
+    u8 a[66];
     u16 b[15];
     u64 c[9];
-    a[0] = 1; a[16] = 2;
+    a[0] = 1; a[65] = 2;
     b[0] = 3; b[14] = 4;
     c[0] = 5; c[8] = 6;
     fill_bytes(&a[1], 183u8);
     fill_halves(&b[0]);
     fill_longs(&c[1]);
-    if (a[0] != 1 || a[16] != 2 || b[0] != 3 || b[14] != 4 ||
+    if (a[0] != 1 || a[65] != 2 || b[0] != 3 || b[14] != 4 ||
         c[0] != 5 || c[8] != 6) return 1;
-    for (u32 i = 1; i <= 15; ++i) {
-        if (a[i] != 183) return 2;
-        if (i <= 13 && b[i] != 0xa5a5u16) return 3;
+    for (u32 i = 1; i <= 64; ++i) if (a[i] != 183) return 2;
+    observed_bytes(&a[1], 47u8);
+    for (u32 i = 1; i <= 64; ++i) if (a[i] != 47) return 13;
+    if (a[0] != 1 || a[65] != 2) return 14;
+    for (u32 i = 1; i <= 13; ++i) {
+        if (b[i] != 0xa5a5u16) return 3;
         if (i <= 7 && c[i] != 0x3636363636363636u64) return 4;
     }
     no_trips(0);
