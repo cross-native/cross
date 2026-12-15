@@ -20384,6 +20384,9 @@ private:
                     opcode == Opcode::LifetimeStart ||
                     opcode == Opcode::LifetimeEnd ||
                     opcode == Opcode::Load || opcode == Opcode::Store ||
+                    // A scalar pointer load stages a spilled address or
+                    // result in the accumulator, even when both spill.
+                    (opcode == Opcode::PointerLoad && options_.optimize_for == OptimizationGoal::Speed) ||
                     opcode == Opcode::IndexedLoad ||
                     opcode == Opcode::ZextLoad || opcode == Opcode::SextLoad ||
                     opcode == Opcode::GlobalLoad ||

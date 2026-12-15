@@ -112,8 +112,17 @@ global void move_pair(Pair *base, u32 word) {
     base[j].second = base[i].second;
 }
 
+[[noinline, runtime_only]]
+static u64 pick(const u64 *p, const u64 *q) {
+    if (*p == 0u64) return *q;
+    return q[1] ^ *p;
+}
+
 [[abi("sysv_abi")]]
 global i32 test_entry() {
+    u64 a[2] = {0u64, 7u64};
+    u64 b[2] = {4u64, 13u64};
+    if (pick(a, b) != 4u64 || pick(b, a) != 3u64) return 33;
     Pair pairs[3] = {{0, 0}, {73, 29}, {1, 1}};
     move_pair(pairs, 0xfff02020u32);
     if (pairs[2].first != 73 || pairs[2].second != 29) return 31;

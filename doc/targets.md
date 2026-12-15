@@ -326,6 +326,9 @@ be nonzero, and at least one call must preserve the register.
 With `-fpeephole2` at speed, the allocator can move a zero extension
 to the register of a 32-bit producer. This lets the dword write supply
 the full 64-bit result when the upper bits are known to be clear.
+Scalar integer loads through pointers can retain incoming registers
+at speed. Their spill sequences use the same accumulator for the
+address and result when both are in memory.
 
 With `-fcompare-branch-fusion`, testing an integer comparison's sole result
 against zero can branch on the original flags. With

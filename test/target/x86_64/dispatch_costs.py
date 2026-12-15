@@ -18,7 +18,8 @@ args = [cc, "-target", "x86_64-unknown-linux-gnu", "-mabi=" + abi,
 for flags in (["-O2"], ["-O3"], ["-O3", "-fno-schedule-insns2"],
               ["-O2", "-fno-machine-combine"], ["-O2", "-fno-fold-memory-operands"],
               ["-O2", "-fno-peephole2"], ["-O2", "-fno-shrink-wrap"], ["-O2", "-fno-optimize-sibling-calls"],
-              ["-O2", "-fno-compare-branch-fusion"], ["-Os"], ["-Oz"]):
+              ["-O2", "-fno-compare-branch-fusion"], ["-O2", "-fno-register-allocation"],
+              ["-Os"], ["-Oz"]):
     asm = subprocess.check_output([*args, *flags, "-S", source, "-o", "-"], text=True)
 
     def body(name):
@@ -33,7 +34,11 @@ for flags in (["-O2"], ["-O3"], ["-O3", "-fno-schedule-insns2"],
         for name, condition in (("present", "setne"), ("absent", "sete"),
                                 ("different", "setne")):
             assert re.findall(r"\bset\w+", body(name)) == [condition], body(name)
-    if flags[0] == "-O2":
+    if flags in (["-O2"], ["-Os"]):
+        leaf = asm.split("_pick:\n", 1)[1].split(".size ", 1)[0]
+        copy = re.search(r"movq\s+%\w+, %\w+", leaf)
+        assert bool(copy) == (flags == ["-Os"]), leaf
+    if flags[0] == "-O2" and "-fno-register-allocation" not in flags:
         if len(flags) == 1 or "-fno-machine-combine" in flags:
             folded = re.search(r"movslq\s+\d*\(", body("advance"))
             assert bool(folded) == (len(flags) == 1), body("advance")
