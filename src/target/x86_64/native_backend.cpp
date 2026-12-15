@@ -25196,7 +25196,7 @@ public:
             const auto& entity = hir_.function(function.source);
             prepare_frame(function);
             if (!function.frame.program) continue;
-            if (options_.combine_addresses)
+            if (options_.combine_addresses && options_.fold_frame_offsets)
                 native::fold_frame_offsets(function, Opcode::StackAddress, Opcode::AddImm, Opcode::SubImm,
                     phi_instruction,
                     [&](const machine::StackSlot& slot, std::int32_t old, std::int32_t offset) {

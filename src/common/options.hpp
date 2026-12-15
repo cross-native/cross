@@ -262,6 +262,7 @@ struct CompilerOptions {
     bool stack_usage{};
     bool omit_frame_pointer{};
     bool tree_ccp{};
+    bool fold_constant_additions{true};
     bool tree_bit_ccp{};
     bool tree_copy_prop{};
     bool tree_dce{};
@@ -298,6 +299,7 @@ struct CompilerOptions {
     bool compare_select_fusion{};
     bool jump_tables{};
     bool combine_addresses{};
+    bool fold_frame_offsets{true};
     bool fold_memory_operands{};
     bool schedule_insns{};
     bool schedule_insns2{};

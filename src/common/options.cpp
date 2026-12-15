@@ -583,6 +583,10 @@ std::span<const OptionDefinition> common_option_definitions() {
          OptionCategory::Optimization, true, OptionImplementation::Implemented,
          "constant folding, constant-object reads, and conditional "
          "constant replacement"},
+        {"f.fold-constant-additions", {}, OptionValueKind::Boolean, true, {},
+         0, 0, OptionCategory::Optimization, true,
+         OptionImplementation::Implemented,
+         "combine constant additions and subtractions in integer and pointer values"},
         {"f.tree-bit-ccp", {}, OptionValueKind::Boolean, false, {}, 0, 0,
          OptionCategory::Optimization, true, OptionImplementation::Partial,
          "propagate integer known bits and narrow compatible memory reads"},
@@ -715,6 +719,10 @@ std::span<const OptionDefinition> common_option_definitions() {
         {"f.combine-addresses", {}, OptionValueKind::Boolean, false, {}, 0, 0,
          OptionCategory::Optimization, true, OptionImplementation::Partial,
          "fold compatible address calculations into memory operations"},
+        {"f.fold-frame-offsets", {}, OptionValueKind::Boolean, true, {},
+         0, 0, OptionCategory::Optimization, true,
+         OptionImplementation::Implemented,
+         "combine constant offsets with stack addresses after frame layout"},
         {"f.fold-memory-operands", {}, OptionValueKind::Boolean, false, {},
          0, 0, OptionCategory::Optimization, true,
          OptionImplementation::Partial,
@@ -1287,6 +1295,8 @@ bool resolve_registered_options(
     options.loop_alignment = static_cast<unsigned>(
         resolved_unsigned(options, "f.align-loops"));
     options.tree_ccp = resolved_bool(options, "f.tree-ccp");
+    options.fold_constant_additions =
+        resolved_bool(options, "f.fold-constant-additions");
     options.tree_bit_ccp = resolved_bool(options, "f.tree-bit-ccp");
     options.tree_copy_prop =
         resolved_bool(options, "f.tree-copy-prop");
@@ -1338,6 +1348,8 @@ bool resolve_registered_options(
     options.jump_tables = resolved_bool(options, "f.jump-tables");
     options.combine_addresses =
         resolved_bool(options, "f.combine-addresses");
+    options.fold_frame_offsets =
+        resolved_bool(options, "f.fold-frame-offsets");
     options.fold_memory_operands =
         resolved_bool(options, "f.fold-memory-operands");
     options.schedule_insns = resolved_bool(options, "f.schedule-insns");

@@ -858,7 +858,7 @@ private:
                 local_printer.print(native::MachinePoint::Allocation, function.function);
                 if (!finalize_frame(function, entity, *abi, own, options, local, needs_scratch)) return;
             }
-            if (options.combine_addresses)
+            if (options.combine_addresses && options.fold_frame_offsets)
                 native::fold_frame_offsets(function.function, Opcode::StackAddress,
                     Opcode::AddImmediate, Opcode::SubImmediate, policy.is_phi,
                     [&](const machine::StackSlot& slot, std::int32_t, std::int32_t offset) {

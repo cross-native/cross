@@ -21795,6 +21795,7 @@ private:
 void fold_constant_additions(ManagedFunction& function, const hir::Module& module,
                              const Subtarget& subtarget, const CompilerOptions& options,
                              unsigned minimum_bits) {
+    if (!options.fold_constant_additions) return;
     struct Step {
         ValueId base;
         UInt128 offset;
