@@ -197,7 +197,7 @@ public:
         const auto errors = diagnostics_.errors();
         result_ = {};
         source_ = &source;
-        sibling_frame_safe_.reset();
+        sibling_access_.reset();
         reported_.clear();
         large_copies_ = false;
         value_blocks_.clear();
@@ -6850,19 +6850,20 @@ private:
             if (!clobbered(hidden.reg)) return false;
         }
 
-        if (!sibling_frame_safe_) {
-            const mir::AccessAnalysis access(*source_, hir_, target_);
-            sibling_frame_safe_ =
-                std::ranges::none_of(source_->slots, [&](const mir::ManagedSlot& slot) {
-                    return slot.physical_location || access.escaped(slot.id);
-                }) &&
-                std::ranges::none_of(source_->values, [](const mir::ManagedValue& value) {
-                    return value.kind == mir::ValueKind::DynamicAlloca;
-                });
+        if (!sibling_access_) {
+            // Without callee summaries every address argument counts as
+            // captured by the call itself, even for a read-only callee.
+            sibling_access_.emplace(*source_, hir_, target_);
+            sibling_frame_safe_ = std::ranges::none_of(source_->values, [](const mir::ManagedValue& value) {
+                return value.kind == mir::ValueKind::DynamicAlloca;
+            });
             const auto file = allocation_register_file(subtarget_, options_, *abi_);
             sibling_preserved_ = function_preservation(file, subtarget_, options_, hir_, caller);
         }
-        return *sibling_frame_safe_ &&
+        return sibling_frame_safe_ &&
+            std::ranges::none_of(source_->slots, [&](const mir::ManagedSlot& slot) {
+                return slot.physical_location || sibling_access_->captured(slot.id, item.id);
+            }) &&
             std::ranges::equal(sibling_preserved_.preserved_bits, kept.preserved_bits,
                 [](auto required, auto preserved) { return required <= preserved; });
     }
@@ -7902,7 +7903,8 @@ private:
     machine::Block* block_{};
     SourceLocation location_;
     std::optional<mir::InlineSiteId> site_;
-    std::optional<bool> sibling_frame_safe_;
+    std::optional<mir::AccessAnalysis> sibling_access_;
+    bool sibling_frame_safe_{};
     native::CallPreservation sibling_preserved_;
     std::optional<mir::ValueId> sibling_candidate_;
     // A tail transfer leaves no work for this block's return.

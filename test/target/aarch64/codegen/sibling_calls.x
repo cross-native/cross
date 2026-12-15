@@ -32,6 +32,22 @@ global u64 own_address(in u64 a) {
     return load(&local);
 }
 
+global u64 local_on_one_path(in bool side, in u64 a) {
+    if (side) return kept(a);
+    u64 local = a;
+    return load(&local);
+}
+
+global const u64 *saved;
+global void remember(in const u64 *p) { saved = p; }
+global u64 recall() { return *saved; }
+
+global u64 earlier_escape(in u64 a) {
+    u64 local = a;
+    remember(&local);
+    return recall();
+}
+
 global u64 kept_call(in u64 a) { return kept(a); }
 
 global u64 choose(in bool side, in u64 x) {
@@ -61,5 +77,8 @@ global i32 test_main() {
     if (choice != 1) return 9;
     choose_void(0);
     if (choice != 2) return 10;
+    if (local_on_one_path(1, 9u64) != 18u64) return 11;
+    if (local_on_one_path(0, 7u64) != 7u64) return 12;
+    if (earlier_escape(23u64) != 23u64) return 13;
     return 0;
 }
