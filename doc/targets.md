@@ -1639,7 +1639,9 @@ compatible result and parameter output channels.
 For an optional sibling call, AArch64 checks whether a local address
 can escape on a path to the call, including through the call itself.
 A path that passes a local address elsewhere and returns independently
-does not prevent the transfer.
+does not prevent the transfer. With `-fshrink-wrap`, a sibling transfer
+can bypass the prologue and epilogue when its path does not use the
+frame or any register the frame protects.
 
 A local object may have alignment greater than 16 bytes. When a call or
 record transfer requires an aligned frame slot, the function saves a frame

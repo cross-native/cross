@@ -99,7 +99,8 @@ bool names(const Register& reg, std::uint32_t virtual_id) {
 } // namespace
 
 std::vector<bool> frame_blocks(const Function& function,
-                               const InstructionPredicate& is_phi) {
+                               const InstructionPredicate& is_phi,
+                               bool frameless_tail_transfers) {
     std::vector<bool> result(block_capacity(function));
     std::unordered_set<std::uint32_t> framed;
     for (const auto physical : function.callee_saved_registers) {
@@ -149,11 +150,13 @@ std::vector<bool> frame_blocks(const Function& function,
                 }
                 continue;
             }
+            // A sibling's clobbers take effect after the caller exits.
+            const bool tail = frameless_tail_transfers && instruction.tail_transfer;
             const bool needs =
-                instruction.kind == InstructionKind::Call ||
+                (instruction.kind == InstructionKind::Call && !tail) ||
                 any_in_frame(instruction.defs) ||
                 any_in_frame(instruction.uses) ||
-                any_in_frame(instruction.clobbers) ||
+                (!tail && any_in_frame(instruction.clobbers)) ||
                 any_in_frame(instruction.live_across_call) ||
                 std::any_of(instruction.operands.begin(),
                             instruction.operands.end(),

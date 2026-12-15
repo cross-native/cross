@@ -25,9 +25,12 @@ using InstructionPredicate = std::function<bool(const Instruction&)>;
 // a register the frame program saves or sets up, directly or through an
 // assignment; or a virtual register left in its frame home. A PHI, whose
 // operands are (predecessor block, incoming register) pairs, copies at the
-// end of each predecessor and counts there.
+// end of each predecessor and counts there. A target that can emit a
+// tail transfer without an epilogue may ignore the callee's clobbers
+// at that exit. Argument and stack references still need the frame.
 [[nodiscard]] std::vector<bool> frame_blocks(
-    const Function& function, const InstructionPredicate& is_phi);
+    const Function& function, const InstructionPredicate& is_phi,
+    bool frameless_tail_transfers = false);
 
 // Whether the prologue may run on entry to `block`: it is not the entry, it
 // lies on no cycle, and it dominates every block reachable from it. Each path

@@ -600,7 +600,7 @@ void shrink_wrap_frame(machine::Function& function, const hir::Function& entity,
     const auto is_phi = [](const machine::Instruction&) { return false; };
     // All ABI copies are explicit at this point, including PHI edge copies.
     function.frame.prologue_block =
-        machine::place_prologue(function, machine::frame_blocks(function, is_phi));
+        machine::place_prologue(function, machine::frame_blocks(function, is_phi, true));
 
     if (!options.shrink_wrap_separate) return;
     // Retain the lowest save if removing it could exceed the probe bound.
