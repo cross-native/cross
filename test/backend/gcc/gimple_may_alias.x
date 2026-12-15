@@ -39,3 +39,13 @@ global u32 gimple_may_alias_tag(in f32 *slot, in struct TaggedPair *view) {
     view->first = 7u32;
     return *slot == 1.0f32;
 }
+
+// A vectorized inline fill must still alias the original scalar elements.
+[[abi("ms_abi"), link_name("gimple_may_alias_fill"), noinline]]
+global u32 gimple_may_alias_fill(in u32 *slot, in u32 *view) {
+    *slot = 7u32;
+    for (u32 i = 0; i < 32u32; ++i) {
+        view[i] = 0;
+    }
+    return *slot;
+}

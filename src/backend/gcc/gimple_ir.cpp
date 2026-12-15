@@ -514,8 +514,11 @@ private:
             const auto element_name = element.kind == hir::Type::Kind::Builtin
                                           ? builtin(element)
                                           : name(*type.element);
+            // Bulk memory operations can access unrelated scalar types
+            // through a may_alias vector, independent of its lane type.
             out << "typedef " << element_name << ' ' << name(id)
-                << " __attribute__((vector_size(" << bytes(id) << ")));\n"
+                << " __attribute__((vector_size(" << bytes(id) << ")))"
+                << attributes(type) << ";\n"
                 << "typedef " << name(id) << ' ' << mask_name(id)
                 << " __attribute__((vector_mask));\n";
             if (is_integer(*type.element)) {
