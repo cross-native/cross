@@ -1826,6 +1826,25 @@ DenseSet mark_call_splits(machine::Function& function, const AllocationProblem& 
     return homes;
 }
 
+CallSplitRecipes::CallSplitRecipes(const machine::Function& function, const InstructionPredicate& eligible) {
+    machine::for_each_instruction(function, [&](const Instruction& instruction) {
+        if (instruction.defs.size() == 1 && virtual_reg(instruction.defs.front()) && eligible(instruction))
+            recipes_.emplace(instruction.defs.front().id, instruction);
+    });
+}
+
+std::optional<Instruction> CallSplitRecipes::restore(
+    std::uint32_t id, Register destination, const Instruction& call) const {
+    const auto recipe = recipes_.find(id);
+    if (recipe == recipes_.end()) return std::nullopt;
+    auto restore = recipe->second;
+    restore.defs = {destination};
+    restore.location = call.location;
+    restore.inline_site = call.inline_site;
+    restore.debug_state = call.debug_state;
+    return restore;
+}
+
 std::size_t color_home_registers(machine::Function& function, const RegisterFile& file,
     const AllocationProblem& problem, const HomeRegisterPolicy& policy) {
     const auto count = static_cast<std::uint32_t>(problem.values.size());

@@ -11270,7 +11270,7 @@ if(BUILD_TESTING)
     set_tests_properties(cross_mir_folding_codegen PROPERTIES
         LABELS "check.compile;arch.x86_64;arch.mips;middle;backend.native;feature.optimization;feature.floating;feature.model;isa.vr4300;opt.O2")
     foreach(folding_test floating_folding floating_folding_wide memory_forwarding capture_availability constant_branch_folding join_availability
-                         conditional_replacement shared_conditions equal_choices floating_guards floating_identities)
+                         conditional_replacement shared_conditions equal_choices call_restores floating_guards floating_identities)
         string(REPLACE "_" "-" folding_name "${folding_test}")
         set(folding_aarch64_modes "")
         set(folding_start "${CMAKE_SOURCE_DIR}/test/support/mips_entry_start.s")
@@ -11308,6 +11308,12 @@ if(BUILD_TESTING)
             set(folding_aarch64_modes ${folding_modes})
             set(folding_cpus vr4300)
             set(folding_labels "feature.control;feature.floating")
+        elseif(folding_test STREQUAL "call_restores")
+            set(folding_modes O2 O3 O2-no-rematerialize)
+            set(folding_mips_modes ${folding_modes})
+            set(folding_aarch64_modes ${folding_modes})
+            set(folding_cpus vr4300)
+            set(folding_labels "feature.frame;feature.register_allocation")
         elseif(folding_test STREQUAL "equal_choices")
             # QEMU rejects paired long conversions in FR=0 on MIPS III.
             file(READ "${folding_start}" folding_startup)
@@ -14094,6 +14100,11 @@ if(BUILD_TESTING)
                 -P "${CMAKE_SOURCE_DIR}/test/middle/range_tests.cmake")
     set_tests_properties(cross_range_tests_codegen PROPERTIES
         LABELS "check.compile;arch.x86_64;middle;backend.native;feature.optimization;opt.O2")
+    add_test(NAME cross_x86_64_call_restores
+        COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/test/target/x86_64/call_restores.py"
+            $<TARGET_FILE:cross_cc> "${CMAKE_CXX_COMPILER}" "${CMAKE_CURRENT_BINARY_DIR}/call-restores")
+    set_tests_properties(cross_x86_64_call_restores PROPERTIES
+        LABELS "check.codegen;check.runtime;arch.x86_64;backend.native;feature.model;feature.register_allocation;opt.O2")
     add_test(NAME cross_equal_choices_codegen
         COMMAND "${CMAKE_COMMAND}" -DCC=$<TARGET_FILE:cross_cc>
             -DSOURCE=${CMAKE_SOURCE_DIR}/test/middle/equal_choices.x

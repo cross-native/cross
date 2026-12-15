@@ -5,6 +5,7 @@
 #include "backend/native/register_file.hpp"
 
 #include <span>
+#include <unordered_map>
 
 namespace cross::native {
 
@@ -172,6 +173,18 @@ void settle_home_register_effects(machine::Function& function, const RegisterFil
 // they cross changes, which the call then lists as live across it.
 [[nodiscard]] DenseSet mark_call_splits(machine::Function& function,
     const AllocationProblem& problem, std::span<const std::uint32_t> order = {});
+
+// Keep the original definitions while the target rewrites the call blocks.
+// Targets choose which values can be reconstructed and name each new result.
+class CallSplitRecipes {
+public:
+    CallSplitRecipes(const machine::Function& function, const InstructionPredicate& eligible);
+    [[nodiscard]] std::optional<machine::Instruction> restore(
+        std::uint32_t id, machine::Register destination, const machine::Instruction& call) const;
+
+private:
+    std::unordered_map<std::uint32_t, machine::Instruction> recipes_;
+};
 
 // What a value without a color costs in the target's weighted cycles: in its
 // frame home, or no value when it keeps that home; and with `home`, one

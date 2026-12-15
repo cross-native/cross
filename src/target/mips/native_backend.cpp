@@ -13324,13 +13324,8 @@ private:
         for (const auto& slot : function.stack_slots) {
             if (slot.spill_for && !slot.elided) homes[slot.spill_for->value] = slot.id;
         }
-        std::unordered_map<std::uint32_t, machine::Instruction> recipes;
-        machine::for_each_instruction(function, [&](const machine::Instruction& instruction) {
-            if (instruction.defs.size() == 1) {
-                const auto reg = instruction.defs.front();
-                if (reg.kind == machine::RegisterKind::Virtual && machine::rematerialized(function, reg.id))
-                    recipes.emplace(reg.id, instruction);
-            }
+        const native::CallSplitRecipes recipes(function, [&](const auto& instruction) {
+            return machine::rematerialized(function, instruction.defs.front().id);
         });
         const auto live = native::virtual_liveness(function, phi_instruction);
         SplitNames versions;
@@ -13374,17 +13369,9 @@ private:
                     const auto reg = value;
                     if (machine::rematerialized(function, value.id)) {
                         if (!kept.contains(value.id)) {
-                            const auto recipe = recipes.find(value.id);
-                            if (recipe == recipes.end()) {
-                                diagnostics_.error(call.location, "MIPS call split lost its rematerialization");
-                                continue;
-                            }
-                            auto restore = recipe->second;
-                            restore.defs = {restored_name(value)};
-                            restore.location = call.location;
-                            restore.inline_site = call.inline_site;
-                            restore.debug_state = call.debug_state;
-                            restores.push_back(std::move(restore));
+                            auto restore = recipes.restore(value.id, restored_name(value), call);
+                            if (restore) restores.push_back(std::move(*restore));
+                            else diagnostics_.error(call.location, "MIPS call split lost its rematerialization");
                         }
                         continue;
                     }

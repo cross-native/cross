@@ -22150,8 +22150,40 @@ private:
         return std::nullopt;
     }
 
+    bool cheap_call_recipe(const machine::Instruction& op) const {
+        const auto reg = op.defs.front();
+        if (!op.uses.empty() || !op.clobbers.empty() || op.patch || op.has_side_effects ||
+            op.may_load || op.may_store || op.may_trap || op.operands.size() != 1 ||
+            (reg.mode.bits != 32 && reg.mode.bits != 64)) return false;
+        auto recipe = Instruction::Leaq;
+        if (op.opcode == Opcode::Constant) {
+            const auto value = std::get<machine::ImmediateOperand>(op.operands.front()).value;
+            if (!value) recipe = Instruction::Xorl;
+            else if (reg.mode.bits == 32 || std::in_range<std::uint32_t>(value)) recipe = Instruction::Movl;
+            else recipe = std::in_range<std::int32_t>(static_cast<std::int64_t>(value))
+                ? Instruction::Movq : Instruction::Movabsq;
+        } else if (op.opcode != Opcode::StackAddress) return false;
+        const auto move = subtarget_.instruction_cost(reg.mode.bits == 32 ? Instruction::Movl : Instruction::Movq);
+        const auto form = subtarget_.instruction_cost(recipe);
+        return form.available && std::max(form.issue, form.latency) <
+            std::uint64_t{2} * move.issue + cache_hit_latency;
+    }
+
     void materialize_call_saves() {
         const auto homes = spill_homes();
+        native::DenseSet split(current_.virtual_registers.size());
+        if (options_.rematerialize && options_.optimize_for == OptimizationGoal::Speed)
+            for (const auto& block : current_.blocks)
+                for (const auto& call : block.instructions)
+                    for (const auto reg : call.live_across_call) split.insert(reg.id);
+        std::optional<native::CallSplitRecipes> recipes;
+        if (split.count()) {
+            const auto required = native::required_allocation_homes(current_);
+            recipes.emplace(current_, [&](const auto& op) {
+                const auto id = op.defs.front().id;
+                return split.contains(id) && !required.contains(id) && cheap_call_recipe(op);
+            });
+        }
         const bool dynamic_stack = has_dynamic_stack(current_);
         for (auto& block : current_.blocks) {
             std::vector<machine::Instruction> code;
@@ -22175,6 +22207,13 @@ private:
                         continue;
                     }
                     const auto physical = machine::Register::physical_register(*assigned, value.mode);
+                    if (recipes) {
+                        if (auto restore = recipes->restore(value.id, physical, instruction)) {
+                            current_.stack_slots[home->value].elided = true;
+                            restores.push_back(std::move(*restore));
+                            continue;
+                        }
+                    }
                     const machine::StackSlotOperand slot{*home, 0, value.mode};
                     code.push_back(spill_transfer(instruction, physical, slot, false));
                     restores.push_back(spill_transfer(instruction, physical, slot, true));
