@@ -183,7 +183,10 @@ check(tls_contextual_addend "thread-local address is not an ordinary static relo
         if (0u32) { static uptr saved = (uptr)&ThreadState::cell + $::eval(count($::quote { one })); }
         return input;
     }")
-check(tls_local_attribute "attribute 'thread_local' is not valid on a local object" [=[
+check(tls_automatic_attribute "attribute 'thread_local' is not valid on a local object" [=[
+    global void f() { [[thread_local]] u32 cell; }
+]=])
+check(tls_local_attribute "thread-local address is not an ordinary static relocation" [=[
     static $::meta::tokens helper(in $::meta::tokens input) {
         if (0u32) {
             [[thread_local]] static u32 cell;

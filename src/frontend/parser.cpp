@@ -7526,7 +7526,8 @@ Parser::parse_local_declaration_async(std::vector<Attribute> attributes,
         for (const auto& attribute : declaration.attributes) {
             if (!parsing_public_fragment_ && attribute.name != "aligned" &&
                 attribute.name != "maybe_unused" && attribute.name != "storage" &&
-                !(storage_static && attribute.name == "section")) {
+                !(storage_static && (attribute.name == "section" || attribute.name == "thread_local" ||
+                                     attribute.name == "tls_model"))) {
                 diagnostics_.error(attribute.location,
                     "attribute '" + attribute.name + "' is not valid on a local object");
             } else if (!parsing_public_fragment_ && !attribute.arguments.empty() &&
