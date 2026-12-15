@@ -98,10 +98,10 @@ foreach(config "vr4300|-mprofile=vr4300-o32" "x86_64|-target;x86_64-unknown-linu
     endif()
     # The table's entries name labels of both parts.
     string(FIND "${assembly}" "\ncold_table.cold:\n" cold_start)
-    string(REGEX MATCHALL "\t\\.(word|long) \\.L[^-\n]+" entries "${assembly}")
+    string(REGEX MATCHALL "\t\\.(word|long|quad) \\.L[^-\n]+" entries "${assembly}")
     set(parts)
     foreach(entry IN LISTS entries)
-        string(REGEX REPLACE "\t\\.(word|long) " "" label "${entry}")
+        string(REGEX REPLACE "\t\\.(word|long|quad) " "" label "${entry}")
         string(FIND "${assembly}" "\n${label}:\n" at)
         if(at GREATER cold_start)
             list(APPEND parts cold)
