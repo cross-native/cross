@@ -651,3 +651,5 @@ expect_symbols("profile candidate stays in shifted home" "${out}/profile-prefix.
 file(READ "${out}/profile-prefix.tsv" churn)
 expect("profile candidate staying at home reports prefix" "${churn}"
        "moved\tprefix\t320\t32\t[^\t]*work[^\t]*\t352\t32\t")
+
+include("${CMAKE_CURRENT_LIST_DIR}/range_conflicts.cmake")

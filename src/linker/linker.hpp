@@ -435,6 +435,7 @@ struct StableSectionOrder {
     std::optional<std::uint32_t> slack;
     std::optional<std::uint32_t> reserve;
     std::optional<std::uint32_t> padding;
+    bool range_conflicts{};
 
     explicit operator bool() const { return seed || report || slack || reserve || padding; }
 };

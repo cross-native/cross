@@ -12,6 +12,7 @@
 #include <map>
 #include <numeric>
 #include <random>
+#include <ranges>
 #include <set>
 #include <span>
 #include <sstream>
@@ -54,6 +55,7 @@ struct Node {
     double samples{};
     double calls{};
     double explained{};
+    const Placement* overlay{};
     [[nodiscard]] double density() const { return samples / static_cast<double>(section->size); }
 };
 
@@ -410,13 +412,16 @@ public:
 
     // A section absent from the profile has no pair weights. Break ties
     // using just the heat of known hot code that its lines could evict.
-    [[nodiscard]] double exposed_heat(std::uint64_t address, std::uint64_t size, double hot) const {
+    [[nodiscard]] double exposed_heat(std::uint64_t address, std::uint64_t size, double hot,
+                                      const Node* unseen = nullptr) const {
         double result = 0;
         const auto last = (address + size - 1) / line_;
         for (auto line = address / line_; line <= last; ++line) {
             for (const auto& other : occupants_[line % sets_]) {
-                if (other.line != line && other.node != used && nodes_[other.node].samples >= hot)
-                    result += other.heat * other.share;
+                if (other.line == line || other.node == used) continue;
+                const auto& node = nodes_[other.node];
+                if (unseen && !resident(*unseen, node)) continue;
+                if (node.samples >= hot) result += other.heat * other.share;
             }
         }
         return result;
@@ -461,6 +466,44 @@ public:
             }
         }
         return result;
+    }
+
+    // Compare complete layouts. Keep the common part of the image in
+    // place and visit just the incident pairs on a direct-mapped cache.
+    double change(std::span<const std::uint64_t> before, std::span<const std::uint64_t> after) const {
+        const auto changed = [&](std::size_t i) { return before[i] != after[i]; };
+        const auto incident = [&](std::span<const std::uint64_t> addresses) {
+            double price = 0;
+            std::vector<std::vector<Occupant>> moved(sets_);
+            for (std::size_t i = 0; i < nodes_.size(); ++i) {
+                if (!changed(i)) continue;
+                const auto& node = nodes_[i];
+                const auto at = addresses[i];
+                sample_lines(*node.section, node.samples, at, [&](std::uint64_t line, double heat) {
+                    const auto set = line % sets_;
+                    parts(*node.section, at, line, [&](std::size_t piece, double share) {
+                        Occupant here{line, i, heat, node.explained, piece, share};
+                        for (const auto& peer : occupants_[set])
+                            if (!changed(peer.node)) charge_pair(price, here, peer);
+                        for (const auto& peer : moved[set]) charge_pair(price, here, peer);
+                        moved[set].push_back(here);
+                    });
+                });
+            }
+            return price;
+        };
+        if (ways_ == 1) {
+            const auto old = incident(before);
+            return incident(after) - old;
+        }
+        // A tag entering or leaving a set can change whether the stationary
+        // pairs in it exceed associativity too.
+        auto trial = *this;
+        trial.tags_.clear();
+        std::ranges::fill(trial.tag_count_, 0);
+        for (auto& set : trial.occupants_) set.clear();
+        for (std::size_t i = 0; i < nodes_.size(); ++i) trial.record(i, after[i]);
+        return trial.score() - score();
     }
 
 private:
@@ -509,8 +552,13 @@ private:
                std::min(heat, other.heat);
     }
 
+    [[nodiscard]] static bool resident(const Node& a, const Node& b) {
+        return !a.overlay || a.overlay != b.overlay || a.section->output == b.section->output;
+    }
+
     void charge_pair(double& result, const Occupant& left, const Occupant& right, bool moving = false) const {
         if (left.line == right.line || (left.node == used && right.node == used)) return;
+        if (left.node != used && right.node != used && !resident(nodes_[left.node], nodes_[right.node])) return;
         if (left.piece != no_piece && right.piece != no_piece) {
             const auto reuse = temporal_->weight(left.piece, right.piece) * left.share * right.share;
             result += moving ? 4 * reuse : reuse;
@@ -727,6 +775,7 @@ struct StableSlot {
     std::size_t cluster{};
     unsigned home_share{};
     std::string link_selector{};
+    std::size_t from{no_slot};
 };
 
 struct StableRange {
@@ -738,9 +787,21 @@ struct StableRange {
 
 using RangeKey = std::pair<std::string, std::size_t>;
 
+struct OrderUpdate {
+    const StableRange* seed{};
+    std::vector<std::size_t> match, used, profile_destination;
+    std::vector<bool> shifted_for_growth;
+    struct Append {
+        std::size_t node;
+        std::uint64_t end;
+        std::uint64_t budget;
+    };
+    std::vector<Append> appends;
+};
+
 struct OrderedRange {
     const Placement* placement{};
-    const Placement::Item* item{};
+    Placement::Item* item{};
     std::vector<Node> nodes;
     Affinities affinity;
     std::vector<std::size_t> order;
@@ -752,6 +813,7 @@ struct OrderedRange {
     StableRange range;
     std::vector<std::size_t> groups;
     std::vector<Edge> recorded;
+    OrderUpdate update;
     std::string changes;
     std::optional<std::uint64_t> previous_start;
 };
@@ -820,6 +882,11 @@ struct OrderSeed {
                     !anchor.alignment || anchor.address < range->base ||
                     range->ends.back() - range->base > UINT64_MAX - anchor.address) return false;
                 range->anchor = anchor;
+                continue;
+            }
+            if (type == "from") {
+                if (range->slots.empty() || range->slots.back().from != no_slot ||
+                    !(fields >> range->slots.back().from) || !(fields >> std::ws).eof()) return false;
                 continue;
             }
             if (type != "slot") return false;
@@ -1051,7 +1118,7 @@ void initial_slots(StableRange& range, std::vector<StableSlot>& slots, const std
 bool advance_range(StableRange& range, const StableRange& seed, const std::vector<Node>& nodes,
                    std::span<const std::size_t> used, std::uint64_t origin, std::uint64_t limit,
                    const std::optional<InstructionCache>& cache, double peak_samples,
-                   const TemporalGraph* temporal, const Placer* placer) {
+                   const TemporalGraph* temporal, const Placer* placer, bool price_ranges) {
     if (seed.anchor) {
         const auto start = seed.anchor->start(origin + range.base, origin + limit);
         if (!start || seed.ends.back() - seed.base > origin + limit - *start) return false;
@@ -1076,7 +1143,9 @@ bool advance_range(StableRange& range, const StableRange& seed, const std::vecto
     const auto room = limit - seed.ends.back() - advance;
     auto extra = alignment_padding(advance, alignment);
     if (extra > room) return false;
-    if (advance && cache && samples > 0) {
+    // With whole-image pricing, start compact and compare shifts once
+    // the other ranges have their slots and script addresses.
+    if (advance && cache && samples > 0 && !price_ranges) {
         const auto period = cache->size / cache->ways;
         const auto factor = period / std::gcd(period, alignment);
         // A range as hot as the hottest linked section earns one way of padding.
@@ -1203,11 +1272,15 @@ bool update_slots(StableRange& range, const StableRange& seed, std::vector<Stabl
                   std::uint64_t origin, std::uint64_t limit, const std::optional<InstructionCache>& cache,
                   const TemporalGraph* temporal, std::optional<Placer> placer, double peak_samples, double byte_price,
                   const StableSectionOrder& options, std::span<const StableRange* const> later,
-                  bool profile_changed, std::ostream& report) {
+                  bool profile_changed, OrderUpdate& update) {
+    update.seed = &seed;
     const auto slack = options.slack.value_or(0);
     std::map<std::string_view, std::size_t> previous;
     for (std::size_t i = 0; i < seed.slots.size(); ++i) previous.emplace(seed.slots[i].selector, i);
-    std::vector<std::size_t> match(slots.size(), no_slot), used(seed.slots.size(), no_slot);
+    auto& match = update.match;
+    auto& used = update.used;
+    match.resize(slots.size(), no_slot);
+    used.resize(seed.slots.size(), no_slot);
     std::map<std::pair<std::uint64_t, std::uint64_t>, std::vector<std::size_t>> old_body, new_body;
     for (std::size_t i = 0; i < slots.size(); ++i) {
         auto found = previous.find(slots[i].selector);
@@ -1232,7 +1305,7 @@ bool update_slots(StableRange& range, const StableRange& seed, std::vector<Stabl
         }
     }
     if (!advance_range(range, seed, nodes, used, origin, limit, cache, peak_samples, temporal,
-                       placer ? &*placer : nullptr)) return false;
+                       placer ? &*placer : nullptr, options.range_conflicts)) return false;
     const auto shift = range.base - seed.base;
 
     // Never consume a surviving neighbour's anchor. Shrinkage and removed
@@ -1244,6 +1317,7 @@ bool update_slots(StableRange& range, const StableRange& seed, std::vector<Stabl
         if (node == no_slot) continue;
         const auto& old = seed.slots[i];
         auto& slot = slots[node];
+        slot.from = old.from;
         if (next_cluster != old.cluster) {
             next_cluster = old.cluster;
             slot_end = range.ends[old.cluster];
@@ -1256,7 +1330,8 @@ bool update_slots(StableRange& range, const StableRange& seed, std::vector<Stabl
         slot_end = at;
     }
 
-    std::vector<std::size_t> profile_destination(slots.size(), no_slot);
+    auto& profile_destination = update.profile_destination;
+    profile_destination.resize(slots.size(), no_slot);
     if (profile_changed) {
         auto memberships = slots;
         for (std::size_t i = 0; i < slots.size(); ++i) {
@@ -1289,7 +1364,8 @@ bool update_slots(StableRange& range, const StableRange& seed, std::vector<Stabl
         }
     }
     const auto outside = placer;
-    std::vector<bool> shifted_for_growth(slots.size());
+    auto& shifted_for_growth = update.shifted_for_growth;
+    shifted_for_growth.resize(slots.size());
     if (placer) {
         for (std::size_t i = 0; i < slots.size(); ++i)
             if (slots[i].cluster != no_slot) placer->record(i, origin + slots[i].offset);
@@ -1532,6 +1608,9 @@ bool update_slots(StableRange& range, const StableRange& seed, std::vector<Stabl
                     slot.offset -= reclaim;
                     tail -= reclaim;
                 }
+                if (options.range_conflicts && home != no_slot && slot.size > seed.slots[match[i]].size &&
+                    displaced_slots(tail).first != 0)
+                    update.appends.push_back({i, end, padding});
                 padding -= tail - compact;
                 if (slot.offset < end) {
                     slot.cluster = range.ends.size() - 1;
@@ -1563,11 +1642,22 @@ bool update_slots(StableRange& range, const StableRange& seed, std::vector<Stabl
         space.occupy(slot);
     }
 
+    return true;
+}
+
+void report_slots(std::ostream& report, const OrderedRange& result) {
+    const auto& range = result.range;
+    const auto& slots = range.slots;
+    const auto& update = result.update;
+    const auto& seed = *update.seed;
+    const auto& match = update.match;
+    const auto shift = range.base - seed.base;
     for (std::size_t i = 0; i < seed.slots.size(); ++i) {
-        if (used[i] == no_slot) report_change(report, "removed", "removed", &seed.slots[i], nullptr);
+        if (update.used[i] == no_slot) report_change(report, "removed", "removed", &seed.slots[i], nullptr);
     }
     for (std::size_t i = 0; i < slots.size(); ++i) {
         const auto& slot = slots[i];
+        if (slot.cluster == no_slot) continue;
         if (match[i] == no_slot) {
             report_change(report, "added", "new", nullptr, &slot);
             continue;
@@ -1583,13 +1673,137 @@ bool update_slots(StableRange& range, const StableRange& seed, std::vector<Stabl
         const auto new_offset = seed.anchor ? slot.offset - range.base : slot.offset;
         if (new_offset != old_offset) {
             const auto reason = slot.offset == old.offset + shift ? "prefix" :
-                                profile_destination[i] != no_slot ? "profile" :
-                                shifted_for_growth[i] ? "cluster-growth" :
+                                update.profile_destination[i] != no_slot ? "profile" :
+                                update.shifted_for_growth[i] ? "cluster-growth" :
                                 "size-or-alignment";
             report_change(report, "moved", reason, &old, &slot);
         }
     }
+}
+
+// An input may spill across adjacent descriptions in the same output
+// section. Never cross a script command or change its KEEP semantics.
+bool spill_path(const Placement::Item* first, const Placement::Item* last) {
+    const auto* pattern = std::get_if<script::InputPattern>(first->item);
+    for (auto* it = first + 1; it <= last; ++it) {
+        const auto* next = it->item ? std::get_if<script::InputPattern>(it->item) : nullptr;
+        if (!next || next->keep != pattern->keep) return false;
+    }
     return true;
+}
+
+void install(OrderedRange& r) {
+    auto& item = *r.item;
+    const auto& range = r.range;
+    const auto base = item.order_anchor ? range.base : 0;
+    r.order.clear();
+    for (std::size_t i = 0; i < range.slots.size(); ++i)
+        if (range.slots[i].cluster != no_slot) r.order.push_back(i);
+    std::ranges::sort(r.order, {}, [&](auto i) { return range.slots[i].offset; });
+    item.order_slots.clear();
+    std::vector<InputSection*> sections;
+    for (auto i : r.order) {
+        auto* section = r.nodes[i].section;
+        sections.push_back(section);
+        item.order_slots.emplace(section, range.slots[i].offset - base);
+    }
+    for (auto* section : item.sections)
+        if (!code(*section)) sections.push_back(section);
+    item.sections = std::move(sections);
+    item.order_end = range.ends.back() - base;
+}
+
+// Reopen the local append after the seed update. The other sections now
+// have real slots, including any bodies that occupied the vacated home.
+void alternatives(OrderedRange& source, OrderedRange& last, OrderUpdate::Append append,
+                  const InstructionCache& cache, std::uint64_t limit, const std::function<void()>& trial) {
+    const auto [i, end, budget] = append;
+    const auto& prior = *source.update.seed;
+    const auto& old = prior.slots[source.update.match[i]];
+    auto& range = source.range;
+    const auto origin = source.placement->output->address;
+    const auto alignment = source.nodes[i].section->alignment;
+    const auto period = cache.size / cache.ways;
+    const auto step = std::max(alignment, cache.line);
+    const auto saved = range.slots[i];
+    range.slots[i].cluster = no_slot;
+    // Reclaim only the extension the append still owns.
+    if (saved.cluster + 1 == range.ends.size()) {
+        auto tail = end;
+        for (const auto& other : range.slots)
+            if (other.cluster == saved.cluster) tail = std::max(tail, other.offset + other.size);
+        if (range.ends.size() > 1 && tail == range.ends[range.ends.size() - 2]) range.ends.pop_back();
+        else range.ends.back() = tail;
+    }
+    const auto bounds = range.ends;
+    ClusterSpace space(origin, range, range.slots);
+    for (std::size_t c = 0; c < bounds.size(); ++c) {
+        for (const auto& [lo, hi] : space.gaps(c)) {
+            const auto pad = alignment_padding(origin + lo, alignment);
+            if (pad > hi - lo || saved.size > hi - lo - pad) continue;
+            const auto first = lo + pad;
+            const auto final = hi - saved.size;
+            range.slots[i].cluster = c;
+            for (auto at = first;; at += step) {
+                range.slots[i].offset = at;
+                trial();
+                if (step > final - at || step >= period - (at - first)) break;
+            }
+            const auto back = final - (final - first) % alignment;
+            if (back != range.slots[i].offset) {
+                range.slots[i].offset = back;
+                trial();
+            }
+        }
+    }
+    range.slots[i].cluster = no_slot;
+    const auto anchor = range.base + (old.offset - prior.base);
+    if (anchor >= (old.cluster ? bounds[old.cluster - 1] : range.base) &&
+        (origin + anchor) % alignment == 0) {
+        const auto repair = [&](const auto& moves) {
+            range.slots[i].cluster = old.cluster;
+            range.slots[i].offset = anchor;
+            for (const auto& [j, at] : moves) {
+                range.slots[j].offset = at;
+                source.update.shifted_for_growth[j] = true;
+            }
+            trial();
+        };
+        const auto slots = range.slots;
+        const auto shifted = source.update.shifted_for_growth;
+        if (anchor <= bounds[old.cluster] && saved.size <= bounds[old.cluster] - anchor) {
+            const auto moves = grow_cluster(i, old.cluster, anchor, bounds[old.cluster], period,
+                                            source.nodes, range.slots);
+            if (!moves.empty()) repair(moves);
+        }
+        range.slots = slots;
+        source.update.shifted_for_growth = shifted;
+        auto packed = pack_growth(i, old.cluster, anchor, origin, limit, range, source.nodes, slots);
+        if (packed && packed->ends.back() - bounds.back() <= budget) {
+            range.ends = std::move(packed->ends);
+            repair(packed->shifts);
+        }
+        range.slots = slots;
+        range.ends = bounds;
+        source.update.shifted_for_growth = shifted;
+    }
+
+    if (&last == &source || !spill_path(source.item, last.item)) return;
+    auto& dest = last.range;
+    const auto tail = dest.ends.back();
+    const auto pad = alignment_padding(origin + tail, alignment);
+    if (pad > limit - tail || saved.size > limit - tail - pad) return;
+    auto moved = saved;
+    moved.offset = tail + pad;
+    moved.cluster = dest.ends.size();
+    if (moved.from == no_slot) moved.from = source.key.second;
+    dest.ends.push_back(moved.offset + moved.size);
+    dest.slots.push_back(std::move(moved));
+    last.nodes.push_back(source.nodes[i]);
+    last.affinity.emplace_back();
+    last.update.match.push_back(no_slot);
+    source.update.used[source.update.match[i]] = no_slot;
+    trial();
 }
 
 bool write_order_file(const std::filesystem::path& path, const std::string& contents, Diagnostics& diagnostics) {
@@ -1648,12 +1862,10 @@ bool finish_section_order(const Link& link, std::vector<OrderedRange>& ranges,
         if (!result.key.first.empty()) {
             const auto old_base = range.base;
             range.base = result.item->order_anchor ? result.item->order_offset : result.item->offset;
-            if (range.anchor) {
-                range.anchor->address = output->address + range.base;
-                if (result.item->order_anchor && !range.ends.empty()) {
-                    for (auto& end : range.ends) end = range.base + (end - old_base);
-                    for (auto& slot : range.slots) slot.offset = range.base + (slot.offset - old_base);
-                }
+            if (range.anchor) range.anchor->address = output->address + range.base;
+            if (result.item->order_anchor && !range.ends.empty()) {
+                for (auto& end : range.ends) end = range.base + (end - old_base);
+                for (auto& slot : range.slots) slot.offset = range.base + (slot.offset - old_base);
             }
             if (range.ends.empty()) {
                 initial_slots(range, range.slots, result.nodes, result.order, result.groups, std::nullopt, 0);
@@ -1668,6 +1880,7 @@ bool finish_section_order(const Link& link, std::vector<OrderedRange>& ranges,
             std::uint64_t used = 0;
             for (std::size_t i = 0; i < range.slots.size(); ++i) {
                 auto& slot = range.slots[i];
+                if (slot.cluster == no_slot) continue;
                 slot.home_share = call_share(weights[i], slot.cluster);
                 used += slot.size;
             }
@@ -1676,7 +1889,7 @@ bool finish_section_order(const Link& link, std::vector<OrderedRange>& ranges,
                 diagnostics.command_error("stable section order exceeds the address space in '" + result.key.first + "'");
                 return false;
             }
-            const auto prefix = range.anchor ? range.base - result.item->offset : 0;
+            const auto prefix = result.item->order_anchor ? range.base - result.item->offset : 0;
             const auto gaps = end - range.base - used + prefix;
             bytes += used;
             padding += gaps;
@@ -1693,6 +1906,7 @@ bool finish_section_order(const Link& link, std::vector<OrderedRange>& ranges,
                 const auto& slot = range.slots[i];
                 metadata << "/* cross-order-slot " << slot.offset << ' ' << slot.size << ' ' << slot.cluster << ' '
                          << slot.fingerprint << ' ' << slot.home_share << ' ' << std::quoted(slot.selector) << " */\n";
+                if (slot.from != no_slot) metadata << "/* cross-order-from " << slot.from << " */\n";
             }
             fragment += std::move(metadata).str();
             std::ostringstream capacity;
@@ -1886,6 +2100,56 @@ bool Link::order_sections(std::function<bool()>& finish) {
         }
         return found->second.size() == 1 ? found->second.front() : nullptr;
     };
+    struct CallGraph {
+        std::vector<Edge> edges;
+        std::size_t recorded;
+        std::vector<double> inflow;
+    };
+    const auto call_graph = [&](std::vector<Node>& nodes, const auto& index, std::span<const std::size_t> hot) {
+        // The call graph of the hot sections: the calls that the
+        // profile's call targets record, and the static call graph of
+        // the relocations, whose callers share each callee's other calls
+        // in proportion to their samples.
+        const auto hot_node = [&](const InputSection* section, std::size_t from) -> std::optional<std::size_t> {
+            const auto found = section ? index.find(section) : index.end();
+            if (found == index.end() || found->second == from || nodes[found->second].samples == 0) return {};
+            return found->second;
+        };
+        std::map<std::pair<std::size_t, std::size_t>, double> recorded;
+        std::vector<double> inflow(nodes.size());
+        for (const auto from : hot) {
+            const auto& section = *nodes[from].section;
+            for (const auto& [name, count] : counts[&section].targets) {
+                if (const auto to = hot_node(callee(name, *section.file), from)) {
+                    recorded[{from, *to}] += count;
+                    inflow[*to] += count;
+                }
+            }
+        }
+        std::vector<Edge> edges;
+        for (const auto& [ends, count] : recorded) edges.push_back({ends.first, ends.second, count});
+        std::vector<Edge> estimated;
+        std::vector<double> callers(nodes.size());
+        for (const auto from : hot) {
+            std::set<std::size_t> targets;
+            const auto& section = *nodes[from].section;
+            for (const auto& relocation : section.relocations) {
+                const auto to = hot_node(defining_section(*section.file, relocation.symbol.value), from);
+                if (!to || recorded.contains({from, *to}) || !targets.insert(*to).second) continue;
+                estimated.push_back({from, *to, 0});
+                callers[*to] += nodes[from].samples;
+            }
+        }
+        for (auto& edge : estimated) {
+            const auto rest = std::max(nodes[edge.to].calls - inflow[edge.to], 0.0);
+            edge.weight = rest * nodes[edge.from].samples / callers[edge.to];
+            if (edge.weight > 0) edges.push_back(edge);
+        }
+        for (std::size_t node = 0; node < nodes.size(); ++node) {
+            if (nodes[node].calls > 0) nodes[node].explained = std::min(inflow[node] / nodes[node].calls, 1.0);
+        }
+        return CallGraph{std::move(edges), recorded.size(), std::move(inflow)};
+    };
     // With a cache, sets come from addresses: lay out once to find where
     // each description starts and where the code outside it lies.
     const bool addresses = cache || stable;
@@ -1981,6 +2245,37 @@ bool Link::order_sections(std::function<bool()>& finish) {
     std::map<std::string, std::size_t> ordinals;
     std::size_t legacy_matches = 0;
     bool needs_layout = false;
+    // A spill retains its original script description. Recover its seeded
+    // home even when this link only consumes the previous order.
+    struct Description { const Placement* placement; Placement::Item* item; };
+    std::map<std::string, std::vector<Description>> descriptions;
+    for (const auto& [key, range] : seed.ranges) {
+        for (const auto& slot : range.slots) {
+            if (slot.from == no_slot || slot.from >= key.second) continue;
+            auto& items = descriptions[key.first];
+            if (items.empty()) {
+                for (const auto& placement : placements_) {
+                    if (!placement->output || placement->output->name != key.first) continue;
+                    for (auto& item : placement->items)
+                        if (item.item && std::holds_alternative<script::InputPattern>(*item.item))
+                            items.push_back({placement.get(), &item});
+                }
+            }
+            if (key.second >= items.size()) continue;
+            if (items[slot.from].placement != items[key.second].placement) continue;
+            auto* from = items[slot.from].item;
+            auto* to = items[key.second].item;
+            if (!spill_path(from, to)) continue;
+            auto found = std::ranges::find_if(from->sections, [&](const auto* section) {
+                return code(*section) && (selector(*section) == slot.selector ||
+                                          link_selector(*section) == slot.selector);
+            });
+            if (found == from->sections.end()) continue;
+            to->sections.push_back(*found);
+            from->sections.erase(found);
+            needs_layout = true;
+        }
+    }
     for (auto& placement : placements_) {
         // One INCLUDE can replace adjacent descriptions. Preserve the tail
         // of an earlier description before naming sections from a later one.
@@ -2046,48 +2341,7 @@ bool Link::order_sections(std::function<bool()>& finish) {
             }
             if (needs_layout && !layout(false)) return false;
             needs_layout = false;
-            // The call graph of the hot sections: the calls that the
-            // profile's call targets record, and the static call graph of
-            // the relocations, whose callers share each callee's other calls
-            // in proportion to their samples.
-            const auto hot_node = [&](const InputSection* section, std::size_t from) -> std::optional<std::size_t> {
-                const auto found = section ? index.find(section) : index.end();
-                if (found == index.end() || found->second == from || nodes[found->second].samples == 0) return {};
-                return found->second;
-            };
-            std::map<std::pair<std::size_t, std::size_t>, double> recorded;
-            std::vector<double> inflow(nodes.size());
-            for (const auto from : hot) {
-                const auto& section = *nodes[from].section;
-                for (const auto& [name, count] : counts[&section].targets) {
-                    if (const auto to = hot_node(callee(name, *section.file), from)) {
-                        recorded[{from, *to}] += count;
-                        inflow[*to] += count;
-                    }
-                }
-            }
-            std::vector<Edge> edges;
-            for (const auto& [ends, count] : recorded) edges.push_back({ends.first, ends.second, count});
-            std::vector<Edge> estimated;
-            std::vector<double> callers(nodes.size());
-            for (const auto from : hot) {
-                std::set<std::size_t> targets;
-                const auto& section = *nodes[from].section;
-                for (const auto& relocation : section.relocations) {
-                    const auto to = hot_node(defining_section(*section.file, relocation.symbol.value), from);
-                    if (!to || recorded.contains({from, *to}) || !targets.insert(*to).second) continue;
-                    estimated.push_back({from, *to, 0});
-                    callers[*to] += nodes[from].samples;
-                }
-            }
-            for (auto& edge : estimated) {
-                const auto rest = std::max(nodes[edge.to].calls - inflow[edge.to], 0.0);
-                edge.weight = rest * nodes[edge.from].samples / callers[edge.to];
-                if (edge.weight > 0) edges.push_back(edge);
-            }
-            for (std::size_t node = 0; node < nodes.size(); ++node) {
-                if (nodes[node].calls > 0) nodes[node].explained = std::min(inflow[node] / nodes[node].calls, 1.0);
-            }
+            auto [edges, recorded, inflow] = call_graph(nodes, index, hot);
             // Placement ties use the input description's order. The cache
             // model above uses selector order for reproducible call weights.
             hot.clear();
@@ -2100,7 +2354,7 @@ bool Link::order_sections(std::function<bool()>& finish) {
             auto clusters = prior ? std::vector<std::vector<std::size_t>>{} :
                                           cluster(nodes, hot, edges, cache ? cache->size : unbounded_cluster);
             if (temporal && cache && !prior) temporal->prioritize(clusters, nodes);
-            auto affinity = cache ? interference(nodes, edges, recorded.size(), inflow) : Affinities{};
+            auto affinity = cache ? interference(nodes, edges, recorded, inflow) : Affinities{};
             std::vector<std::size_t> order;
             const auto origin = placement->output ? placement->output->address : 0;
             const auto limit = mask(~std::uint64_t{}) - origin;
@@ -2201,7 +2455,7 @@ bool Link::order_sections(std::function<bool()>& finish) {
                         std::move(name), 0, node.section->size, section_fingerprint(*node.section, order_names), no_slot});
                     slot.link_selector = link_selector(*node.section);
                 }
-                const auto recorded_edges = std::span(edges).first(recorded.size());
+                const auto recorded_edges = std::span(edges).first(recorded);
                 result.recorded.assign(recorded_edges.begin(), recorded_edges.end());
                 if (prior) {
                     std::vector<const StableRange*> later;
@@ -2215,19 +2469,21 @@ bool Link::order_sections(std::function<bool()>& finish) {
                         placer.emplace(nodes, affinity, *cache, origin + item.offset, temporal ? &*temporal : nullptr);
                         populate(*placer, true);
                     }
-                    std::ostringstream changes;
                     if (!update_slots(range, *prior, slots, nodes, recorded_edges, edges, origin, limit, cache,
                                       temporal ? &*temporal : nullptr, std::move(placer), peak_samples, byte_price,
                                       stable, later,
-                                      current_profile != seed.profile, changes)) {
+                                      current_profile != seed.profile, result.update)) {
                         diagnostics_.command_error("section order seed range exceeds the address space in '" +
                                                    result.key.first + "'");
                         return false;
                     }
-                    result.changes = std::move(changes).str();
                     if (prior->anchor) {
                         result.previous_start = prior->anchor->address;
                         item.order_anchor = prior->anchor;
+                    } else if (stable.range_conflicts && cache && range.base > prior->base) {
+                        std::uint64_t alignment = 1;
+                        for (const auto& node : nodes) alignment = std::max(alignment, node.section->alignment);
+                        item.order_anchor = Placement::OrderAnchor{origin + prior->base, alignment};
                     }
                     order.resize(slots.size());
                     std::iota(order.begin(), order.end(), 0);
@@ -2308,6 +2564,164 @@ bool Link::order_sections(std::function<bool()>& finish) {
                 ranges.push_back(std::move(result));
             }
         }
+    }
+    const auto refine = [&] {
+        if (!stable.range_conflicts || !cache || seed.ranges.empty()) return true;
+        if (!layout(false)) return false;
+        if (std::ranges::none_of(ranges, [](const OrderedRange& r) {
+                return r.update.seed && r.item->order_anchor &&
+                       r.placement->output->address + r.item->order_offset > r.item->order_anchor->address;
+            })) return true;
+
+        // Resolve the profile against the whole linked image. OVERLAY
+        // members can meet resident code, but never each other.
+        std::vector<Node> image, unknown;
+        const Placement* overlay = nullptr;
+        for (const auto& placement : placements_) {
+            using Overlay = script::OutputSection::Overlay;
+            const auto kind = placement->statement ? placement->statement->overlay : Overlay::None;
+            if (kind == Overlay::First) overlay = placement.get();
+            if (kind == Overlay::None) overlay = nullptr;
+            for (const auto& item : placement->items) {
+                for (auto* section : item.sections) {
+                    const auto it = counts.find(section);
+                    if (!code(*section) || !section->output) continue;
+                    if (it != counts.end() && it->second.samples > 0) {
+                        image.push_back({section, it->second.samples, it->second.calls, 0, overlay});
+                    } else if (temporal && temporal->pressure.contains(section)) {
+                        image.push_back({section, temporal->pressure.at(section), 0, 0, overlay});
+                    } else {
+                        unknown.push_back({section, 0, 0, 0, overlay});
+                    }
+                }
+            }
+        }
+        const auto positions = [&] {
+            std::vector<std::uint64_t> result;
+            for (const auto& node : image) result.push_back(address(*node.section));
+            return result;
+        };
+        if (image.empty()) return true;
+        const auto initial = positions();
+        std::unordered_map<const InputSection*, std::size_t> by_section;
+        std::vector<std::size_t> hot;
+        for (std::size_t i = 0; i < image.size(); ++i) {
+            by_section.emplace(image[i].section, i);
+            hot.push_back(i);
+        }
+        const auto global = call_graph(image, by_section, hot);
+        auto affinity = interference(image, global.edges, global.recorded, global.inflow);
+        Placer price(image, affinity, *cache, 0, temporal ? &*temporal : nullptr);
+        for (std::size_t i = 0; i < image.size(); ++i) price.record(i, initial[i]);
+        const auto valid = [&] { return diagnostics_.probe([&] { return layout(); }); };
+        // There is no reuse estimate for unseen code. On a tie compare
+        // the measured line heat it exposes, in both layouts.
+        const auto exposure = [&] {
+            Placer occupants(image, affinity, *cache, 0, temporal ? &*temporal : nullptr);
+            for (std::size_t i = 0; i < image.size(); ++i)
+                occupants.record(i, address(*image[i].section));
+            double exposed = 0;
+            for (const auto& node : unknown)
+                exposed += occupants.exposed_heat(address(*node.section), node.section->size, 0, &node);
+            return exposed;
+        };
+        const auto period = cache->size / cache->ways;
+        std::vector<OrderedRange*> seeded;
+        for (auto& r : ranges)
+            if (r.update.seed && r.item->order_anchor) seeded.push_back(&r);
+        using Starts = std::vector<std::uint64_t>;
+        const auto starts = [&] {
+            Starts values;
+            for (auto* r : seeded) values.push_back(r->item->order_anchor->address);
+            return values;
+        };
+        const auto restore = [&](const Starts& values) {
+            for (std::size_t i = 0; i < seeded.size(); ++i) seeded[i]->item->order_anchor->address = values[i];
+        };
+        const auto original = starts();
+        // Sweep in layout order. Every trial propagates through later
+        // anchors, region limits, end_at placements and script assertions.
+        const auto optimize = [&] {
+            restore(original);
+            if (!valid()) return std::numeric_limits<double>::infinity();
+            auto least = price.change(initial, positions());
+            for (auto* r : seeded) {
+                auto& anchor = *r->item->order_anchor;
+                const auto start = r->placement->output->address + r->item->order_offset;
+                if (start <= anchor.address) continue;
+                auto alignment = anchor.alignment;
+                for (const auto& node : r->nodes) alignment = std::max(alignment, node.section->alignment);
+                const auto step = std::max(cache->line, alignment);
+                const auto room = mask(UINT64_MAX) - start;
+                const auto padding = stable.padding ? std::min<std::uint64_t>(*stable.padding, room) : room;
+                auto best = anchor.address;
+                std::optional<double> best_exposure;
+                for (auto shift = step; shift < period && shift <= padding; shift += step) {
+                    anchor.address = start + shift;
+                    if (!valid()) continue;
+                    const auto score = price.change(initial, positions());
+                    if (score < least) {
+                        least = score;
+                        best = anchor.address;
+                        best_exposure.reset();
+                    } else if (score == least && cache->ways == 1 && !unknown.empty()) {
+                        const auto candidate = exposure();
+                        if (!best_exposure) {
+                            anchor.address = best;
+                            if (!valid()) continue;
+                            best_exposure = exposure();
+                        }
+                        if (candidate < *best_exposure) {
+                            best_exposure = candidate;
+                            best = start + shift;
+                        }
+                    }
+                }
+                anchor.address = best;
+                if (!valid()) return std::numeric_limits<double>::infinity();
+            }
+            return least;
+        };
+        auto least = optimize();
+        auto best = starts();
+        for (auto& source : ranges) {
+            if (source.update.appends.empty()) continue;
+            auto& last = *std::ranges::find_if(ranges.rbegin(), ranges.rend(), [&](const auto& r) {
+                return r.placement == source.placement && r.update.seed;
+            });
+            const auto appends = source.update.appends;
+            for (const auto& append : std::views::reverse(appends)) {
+                auto chosen = source, tail = last;
+                const auto limit = mask(UINT64_MAX) - source.placement->output->address;
+                alternatives(source, last, append, *cache, limit, [&] {
+                    install(source);
+                    install(last);
+                    const auto score = optimize();
+                    if (score < least) {
+                        least = score;
+                        best = starts();
+                        chosen = source;
+                        tail = last;
+                    }
+                });
+                source = std::move(chosen);
+                last = std::move(tail);
+                install(source);
+                install(last);
+                restore(best);
+                if (!layout(false)) return false;
+            }
+        }
+        restore(best);
+        return true;
+    };
+    if (!refine()) return false;
+    for (auto& r : ranges) {
+        if (!r.update.seed) continue;
+        std::ostringstream changes;
+        report_slots(changes, r);
+        r.changes = std::move(changes).str();
+        r.update = {};
     }
     if (!options_.section_order && ranges.empty()) return true;
     std::ostringstream removed;

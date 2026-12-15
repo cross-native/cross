@@ -136,6 +136,8 @@ void print_help() {
                           reserve bytes before each new range (default 64)
   --section-order-padding=BYTES
                           cap discretionary growth in each seeded range
+  --[no-]section-order-range-conflicts
+                          price cache conflicts of displaced seeded ranges
   --section-order-report=FILE
                           write stable order changes and padding to FILE
 )";
@@ -306,6 +308,9 @@ public:
                 options.icache_traces.push_back({value->substr(colon + 1), format == "run"});
             } else if ((value = take(argument, "--print-section-order", {}))) {
                 options.section_order = *value;
+            } else if (argument == "--section-order-range-conflicts" ||
+                       argument == "--no-section-order-range-conflicts") {
+                options.stable_order.range_conflicts = argument == "--section-order-range-conflicts";
             } else if ((value = take(argument, "--section-order-seed", {}))) {
                 if (value->empty()) {
                     if (!failed_) diagnostics_.command_error("--section-order-seed expects a file name");
