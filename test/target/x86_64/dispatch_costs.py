@@ -17,6 +17,7 @@ args = [cc, "-target", "x86_64-unknown-linux-gnu", "-mabi=" + abi,
 
 for flags in (["-O2"], ["-O3"], ["-O3", "-fno-schedule-insns2"],
               ["-O2", "-fno-machine-combine"], ["-O2", "-fno-fold-memory-operands"],
+              ["-O2", "-fno-shrink-wrap"], ["-O2", "-fno-optimize-sibling-calls"],
               ["-O2", "-fno-compare-branch-fusion"], ["-Os"], ["-Oz"]):
     asm = subprocess.check_output([*args, *flags, "-S", source, "-o", "-"], text=True)
 
@@ -32,6 +33,16 @@ for flags in (["-O2"], ["-O3"], ["-O3", "-fno-schedule-insns2"],
         for name, condition in (("present", "setne"), ("absent", "sete"),
                                 ("different", "setne")):
             assert re.findall(r"\bset\w+", body(name)) == [condition], body(name)
+    if flags[0] == "-O2":
+        path = body("route")
+        assert "call\tread_next" in path and "%rsp" in path, path
+        if "-fno-optimize-sibling-calls" in flags:
+            assert "call\ttriple" in path, path
+        else:
+            assert "jmp\ttriple" in path, path
+            # The Microsoft ABI reserves stack argument space.
+            framed = abi == "ms_abi" or "-fno-shrink-wrap" in flags
+            assert ("%rsp" in path.split("jmp\ttriple")[0]) == framed, path
     if "-fno-machine-combine" in flags:
         assert "imul" in body("offset"), body("offset")
     if "-fno-fold-memory-operands" in flags:

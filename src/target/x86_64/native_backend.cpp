@@ -26154,7 +26154,7 @@ private:
 
     // Edge scratch saves and cycle homes also need a framed predecessor.
     std::vector<bool> frame_uses(const machine::Function& function) const {
-        auto result = machine::frame_blocks(function, phi_instruction);
+        auto result = machine::frame_blocks(function, phi_instruction, true);
         for (const auto& block : function.blocks) {
             for (const auto& edge : block.edge_programs) {
                 for (const auto& move : edge.instructions) {

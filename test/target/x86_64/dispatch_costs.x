@@ -52,6 +52,15 @@ global u32 both(in u32 x) {
     return ((u32)clear << 4) | (u32)!clear;
 }
 
+[[noinline]] global u64 triple(in u64 x) { return x * 3u64; }
+[[noinline]] global u64 read_next(in const u64 *p) { return *p + 1u64; }
+
+[[noinline]] global u64 route(in u64 x) {
+    if (x < 10u64) return triple(x);
+    u64 copy = x;
+    return read_next(&copy);
+}
+
 [[abi("sysv_abi")]]
 global i32 test_entry() {
     Row rows[4] = {{2u64, 5u64, 29u8}, {7u64, 11u64, 37u8},
@@ -69,5 +78,6 @@ global i32 test_entry() {
     if (absent(2) != 1 || absent(11) != 0) return 11;
     if (different(12, 12) != 0 || different(12, 11) != 1) return 12;
     if (both(2) != 16 || both(11) != 1) return 13;
+    if (route(7) != 21 || route(10) != 11) return 14;
     return 0;
 }
