@@ -382,13 +382,16 @@ private:
         const auto tests = static_cast<double>(cases);
         double table = 0;
         double ladder = 0;
-        if (policy_.goal == OptimizationGoal::Size ||
-            policy_.goal == OptimizationGoal::MinimumSize) {
-            table = static_cast<double>(costs.dispatch.bytes) -
+        const auto table_bytes = [&] {
+            return static_cast<double>(costs.dispatch.bytes) -
                     (bounded ? 0.0 : costs.range_check.bytes) +
                     (rebase ? costs.rebase.bytes : 0.0) +
                     static_cast<double>(entries) * costs.entry_bytes +
                     static_cast<double>(landings) * costs.landing.bytes + copy_bytes;
+        };
+        if (policy_.goal == OptimizationGoal::Size ||
+            policy_.goal == OptimizationGoal::MinimumSize) {
+            table = table_bytes();
             ladder = tests * costs.step.bytes;
         } else {
             if (entries > speed_growth * cases) return std::nullopt;
@@ -398,6 +401,8 @@ private:
                     (rebase ? costs.rebase.cycles : 0.0) +
                     static_cast<double>(landings) * costs.landing.cycles / tests;
             ladder = static_cast<double>(costs.step.cycles) * (tests + 1.0) / 2.0;
+            if (policy_.break_speed_ties_by_size && table == ladder &&
+                table_bytes() > tests * costs.step.bytes) return std::nullopt;
         }
         if (table > ladder) return std::nullopt;
         return ladder - table;

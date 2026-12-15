@@ -77,6 +77,8 @@ struct JumpTablePolicy {
     std::function<unsigned(machine::Register)> selector_copy_bytes;
     OptimizationGoal goal{OptimizationGoal::Speed};
     JumpTableCosts costs;
+    // Require a cycle saving to accept growth under the speed goal.
+    bool break_speed_ties_by_size{};
 };
 
 // A ladder is a chain of equality branches on one selector, each reached by

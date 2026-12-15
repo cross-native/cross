@@ -515,6 +515,7 @@ bool form_jump_tables(machine::Function& function, const hir::Module& module,
         }
     };
     policy.goal = options.optimize_for;
+    policy.break_speed_ties_by_size = true;
     policy.costs = jump_table_costs(subtarget, options.code_model, compact);
     const auto forwarding = compact && options.optimize_for == OptimizationGoal::MinimumSize
         ? repeated_phi_inputs(function) : std::unordered_map<std::uint32_t, unsigned>{};
