@@ -18858,8 +18858,9 @@ void specialize_boolean_store(ManagedFunction& function, BlockId join, ValueId s
 
 bool thread_boolean_phi_branch_once(ManagedFunction& function, const ManagedModule& module,
                                     const hir::Module& hir_module, const Subtarget& subtarget,
-                                    const CompilerOptions& options) {
+                                    const CompilerOptions& options, bool move_phis = false) {
     std::optional<UseLists> uses;
+    std::optional<DominatorTree> dominators;
     const auto boolean = [&](hir::TypeId type) {
         return hir_module.type(type).kind == hir::Type::Kind::Builtin &&
                hir_module.type(type).builtin == BuiltinType::Bool;
@@ -18976,9 +18977,11 @@ bool thread_boolean_phi_branch_once(ManagedFunction& function, const ManagedModu
             plans.push_back({predecessor_id, passed, constant, incoming->value});
         }
         if (!valid) continue;
-        // Only the successors' phis, on the edges from the block, may read
-        // its phis; nothing outside the block reads its other operations.
+        // A successor phi can read the merged value on its incoming edge.
+        // After dead code elimination, also move a companion phi to a
+        // successor if all its uses are confined to that path.
         if (!uses) uses.emplace(function);
+        std::vector<std::pair<ValueId, BlockId>> moved;
         std::optional<ValueId> store;
         for (const auto id : merge.values) {
             const auto& value = function.values[id.value];
@@ -18999,6 +19002,23 @@ bool thread_boolean_phi_branch_once(ManagedFunction& function, const ManagedModu
                 }
             }
             const bool phi = value.kind == ValueKind::Phi;
+            if (move_phis && phi && id != condition_id && !uses->uses(id).empty() &&
+                std::ranges::none_of(uses->uses(id), [&](const ValueUse& use) {
+                    return use.block == merge.id;
+                })) {
+                if (!dominators) dominators.emplace(function);
+                const auto target = std::ranges::find_if(terminator.successors, [&](BlockId next) {
+                    const auto& block = function.blocks[next.value];
+                    return block.predecessors.size() == 1 && !dominators->root(next) &&
+                           std::ranges::all_of(uses->uses(id), [&](const ValueUse& use) {
+                               return dominators->dominates(next, use.block);
+                           });
+                });
+                if (target != terminator.successors.end()) {
+                    moved.emplace_back(id, *target);
+                    continue;
+                }
+            }
             if ((!phi && !integer_operation(value)) ||
                 std::any_of(uses->uses(id).begin(), uses->uses(id).end(),
                             [&](const ValueUse& use) {
@@ -19011,6 +19031,10 @@ bool thread_boolean_phi_branch_once(ManagedFunction& function, const ManagedModu
             }
         }
         if (!valid) continue;
+        if (move_phis && (moved.empty() || store ||
+            std::ranges::any_of(plans, [&](const Plan& plan) {
+                return dominators->dominates(merge.id, plan.predecessor);
+            }))) continue;
 
         if (store) {
             const DominatorTree dom(function);
@@ -19177,6 +19201,17 @@ bool thread_boolean_phi_branch_once(ManagedFunction& function, const ManagedModu
                         {predecessor, edge_value});
                 }
             }
+        }
+        // The target previously had just the merge as predecessor. Keep
+        // precisely the old inputs whose edges now go there directly.
+        for (const auto& [id, target] : moved) {
+            auto& block = function.blocks[target.value];
+            auto& phi = function.values[id.value];
+            std::erase_if(phi.incoming, [&](const PhiIncoming& edge) {
+                return std::ranges::find(block.predecessors, edge.predecessor) == block.predecessors.end();
+            });
+            std::erase(mutable_merge.values, id);
+            block.values.insert(block.values.begin(), id);
         }
         eliminate_unreachable_blocks(function);
         return true;
@@ -21110,6 +21145,10 @@ std::optional<ValueId> conditional_constant(
     }
     const auto truth = mask_to(UInt128{when_true.integer, when_true.integer_high}, bits);
     const auto falsity = mask_to(UInt128{when_false.integer, when_false.integer_high}, bits);
+    // Distinct literal definitions can agree, as in x || true. Both
+    // constants are available after merging the arms. Leave evaluation
+    // of the condition to ordinary dead-value elimination.
+    if (truth == falsity) return when_true.id;
     const auto all_ones = mask_to(bit_not(UInt128{}), bits);
     const auto shape = [&](UInt128 value) {
         return value != UInt128{} && (power_of_two(value) || value == all_ones);
@@ -41051,6 +41090,22 @@ void optimize_after_inlining(ManagedModule& module, hir::Module& hir_context,
                                           options.floating_environment);
                 }
                 return PassResult::changed_values();
+            });
+    }
+
+    if (options.thread_jumps && options.tree_dce && !size_goal) {
+        pipeline.add(PassId::BranchThreading,
+            [&](ManagedFunction& function, FunctionAnalysisManager&) {
+                bool changed = false;
+                while (thread_boolean_phi_branch_once(function, module, hir_module, subtarget,
+                                                      options, /*move_phis=*/true)) {
+                    changed = true;
+                    if (options.tree_copy_prop) propagate_trivial_copies(function, hir_module);
+                }
+                if (!changed) return PassResult::unchanged();
+                eliminate_dead_values(function, hir_module, options.floating_environment);
+                if (options.tree_cfg_cleanup) (void)eliminate_forwarding_blocks(function);
+                return PassResult::changed_cfg();
             });
     }
 

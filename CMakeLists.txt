@@ -11270,7 +11270,7 @@ if(BUILD_TESTING)
     set_tests_properties(cross_mir_folding_codegen PROPERTIES
         LABELS "check.compile;arch.x86_64;arch.mips;middle;backend.native;feature.optimization;feature.floating;feature.model;isa.vr4300;opt.O2")
     foreach(folding_test floating_folding floating_folding_wide memory_forwarding capture_availability constant_branch_folding join_availability
-                         conditional_replacement shared_conditions floating_guards floating_identities)
+                         conditional_replacement shared_conditions equal_choices floating_guards floating_identities)
         string(REPLACE "_" "-" folding_name "${folding_test}")
         set(folding_aarch64_modes "")
         if(folding_test STREQUAL "floating_folding_wide")
@@ -11303,6 +11303,12 @@ if(BUILD_TESTING)
             set(folding_labels "feature.floating;feature.control")
         elseif(folding_test STREQUAL "floating_identities")
             set(folding_modes O2 O3)
+            set(folding_mips_modes ${folding_modes})
+            set(folding_aarch64_modes ${folding_modes})
+            set(folding_cpus vr4300)
+            set(folding_labels "feature.control;feature.floating")
+        elseif(folding_test STREQUAL "equal_choices")
+            set(folding_modes O0 O1 O2 O3 Os O2-no-tree-ccp O2-no-thread-jumps)
             set(folding_mips_modes ${folding_modes})
             set(folding_aarch64_modes ${folding_modes})
             set(folding_cpus vr4300)
@@ -14079,6 +14085,13 @@ if(BUILD_TESTING)
                 -P "${CMAKE_SOURCE_DIR}/test/middle/range_tests.cmake")
     set_tests_properties(cross_range_tests_codegen PROPERTIES
         LABELS "check.compile;arch.x86_64;middle;backend.native;feature.optimization;opt.O2")
+    add_test(NAME cross_equal_choices_codegen
+        COMMAND "${CMAKE_COMMAND}" -DCC=$<TARGET_FILE:cross_cc>
+            -DSOURCE=${CMAKE_SOURCE_DIR}/test/middle/equal_choices.x
+            -DMODEL=${CMAKE_SOURCE_DIR}/test/middle/floating_environment/environments.xm
+            -P "${CMAKE_SOURCE_DIR}/test/middle/equal_choices.cmake")
+    set_tests_properties(cross_equal_choices_codegen PROPERTIES
+        LABELS "check.compile;arch.mips;arch.aarch64;arch.x86_64;backend.native;middle;feature.control;feature.floating;opt.O2")
     add_test(NAME cross_floating_guards_codegen
         COMMAND "${CMAKE_COMMAND}" -DCC=$<TARGET_FILE:cross_cc>
             -DSOURCE=${CMAKE_SOURCE_DIR}/test/middle/floating_guards.x
