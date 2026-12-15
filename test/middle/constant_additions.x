@@ -39,6 +39,38 @@ SHARED(beyond_short, 32766)
 SHARED(beyond_page, 4095)
 SHARED(beyond_word, 2147483647)
 
+global volatile u32 seen;
+TEST void publish(u32 value) { seen = value; }
+
+TEST u32 across_call(u32 x) {
+    u32 n = x + 6u32;
+    publish(n);
+    seen = n;
+    return n + 7u32;
+}
+
+TEST u32 already_live(u32 x) {
+    u32 n = x + 6u32;
+    publish(n);
+    seen = n;
+    u32 result = n + 7u32;
+    seen = x;
+    return result;
+}
+
+// Keep enough independent reads live to exhaust the volatile registers.
+TEST u32 crowded(u32 x) {
+    u32 n = x + 6u32;
+    u32 a = seen, b = seen, c = seen, d = seen, e = seen;
+    u32 f = seen, g = seen, h = seen, i = seen, j = seen;
+    u32 k = seen, l = seen, m = seen, p = seen, q = seen;
+    u32 r = seen, s = seen, t = seen;
+    seen = n;
+    u32 result = n + 7u32;
+    seen = a + b + c + d + e + f + g + h + i + j + k + l + m + p + q + r + s + t;
+    return result;
+}
+
 TEST u32 *advance(u32 *p) {
     u32 *const next = p + 9;
     return next - 5;
@@ -111,6 +143,10 @@ global i32 test_entry() {
     u32 *q;
     if (two_pointers(a, &q) != a + 7 || q != a + 3) return 15;
     if (live_address(23) != 23) return 16;
+    if (across_call(7) != 20 || seen != 13) return 17;
+    if (already_live(7) != 20 || seen != 7) return 18;
+    seen = 3;
+    if (crowded(7) != 20 || seen != 54) return 19;
     return 0;
 }
 
