@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 
 """Check that an expensive restore falls back to the ordinary split."""
+import os
 from pathlib import Path
 import re
 import subprocess
@@ -45,6 +46,31 @@ for flags in ([], ["-fno-ipa-ra"], ["-fno-register-allocation"],
         kept = re.search(r"_quotient\tprivate.*kept=(.*)", result.stderr)[1].split(",")
         assert "r10" in kept and not {"rdx", "r9", "rax", "r11"}.intersection(kept), kept
         assert "divq" in result.stdout
+        for name in ("adjust", "advance"):
+            kept = re.search(r"_" + name + r"\tprivate.*kept=(.*)", result.stderr)[1].split(",")
+            assert "r10" in kept and not {"rdx", "r9", "rax", "r11"}.intersection(kept), kept
+        for name in ("left_step", "right_step"):
+            kept = re.search(r"_" + name + r"\tprivate.*kept=(.*)", result.stderr)[1].split(",")
+            assert not {"rcx", "rdx", "r8", "r9", "r10"}.intersection(kept), kept
+        assert re.search(r"_callback\tprivate.*kept=-", result.stderr)
+        assert "_divide\tfixed\treason=address-taken" in result.stderr
+        # A cache hit must publish the same effect before the next layer.
+        exports = directory / "exports.txt"
+        exports.write_text("chain\ncycles\n")
+        group = [*cmd, "-fwhole-program", "-ffunction-sections", "-fwhole-program-exports=" + str(exports),
+                 "--print-call-interfaces", "-S", "-o", "-"]
+        reference = subprocess.run(group, capture_output=True, check=True)
+        assert b"_advance" in reference.stdout
+        stats = directory / "stats"
+        for jobs in (4, 1):
+            stats.write_text("")
+            replay = subprocess.run([*group, "-j" + str(jobs), "-fincremental-cache=" + str(directory / "cache")],
+                                    capture_output=True, check=True,
+                                    env={**os.environ, "CROSS_INCREMENTAL_CACHE_STATS": str(stats)})
+            assert replay.stdout == reference.stdout and replay.stderr == reference.stderr, replay.stderr
+            if jobs == 1 and Path("/proc/self/exe").is_file():
+                hits, misses, _ = map(int, stats.read_text().split())
+                assert hits and not misses
     if "-fno-register-allocation" in flags:
         body = result.stdout.split("\nbytes:\n")[1].split("\n.size ")[0]
         reloads = re.findall(r"movq\s+(-?\d+\(%rsp\)), %rax\s+movzbl\s+[356]\(%rax\)", body)

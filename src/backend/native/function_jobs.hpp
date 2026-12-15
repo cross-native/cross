@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
 
+#include "common/control_flow.hpp"
 #include "common/diagnostic.hpp"
 #include "common/workers.hpp"
 
@@ -9,6 +10,7 @@
 #include <functional>
 #include <numeric>
 #include <span>
+#include <unordered_map>
 #include <vector>
 
 namespace cross::native {
@@ -19,7 +21,7 @@ namespace cross::native {
 class FunctionJobs {
 public:
     explicit FunctionJobs(std::span<const std::size_t> order)
-        : order_(order), positions_(order.size()), depths_(order.size()) {
+        : order_(order.begin(), order.end()), positions_(order.size()), depths_(order.size()) {
         for (std::size_t position = 0; position < order_.size(); ++position)
             positions_[order_[position]] = position;
     }
@@ -34,8 +36,9 @@ public:
     }
 
     void run(unsigned jobs, Diagnostics& diagnostics,
-             const std::function<void(std::size_t, Diagnostics&)>& function) const {
-        if (jobs == 1 || order_.size() < 2) {
+             const std::function<void(std::size_t, Diagnostics&)>& function,
+             const std::function<void(std::span<const std::size_t>)>& publish = {}) const {
+        if (!publish && (jobs == 1 || order_.size() < 2)) {
             for (const auto job : order_) function(job, diagnostics);
             return;
         }
@@ -52,14 +55,62 @@ public:
                 Diagnostics local(diagnostics, buffers[job]);
                 function(job, local);
             });
+            if (publish) publish(layer);
         }
         for (const auto job : order_) buffers[job].replay(diagnostics);
     }
 
 private:
-    std::span<const std::size_t> order_;
+    std::vector<std::size_t> order_;
     std::vector<std::size_t> positions_;
     std::vector<std::size_t> depths_;
+};
+
+// Map source function IDs to dense job indices. Calls outside the group
+// have no job. Visit direct edges in selection order, including tail calls.
+class DirectCalls {
+public:
+    explicit DirectCalls(std::size_t count) : edges_(count) {}
+
+    void define(std::uint32_t function, std::size_t index) {
+        indices.emplace(function, index);
+    }
+    void call(std::size_t caller, std::uint32_t callee) {
+        const auto it = indices.find(callee);
+        if (it != indices.end()) edges_[caller].push_back({static_cast<std::uint32_t>(it->second)});
+    }
+
+    [[nodiscard]] FunctionJobs callee_first() const {
+        std::vector<std::size_t> order;
+        std::vector<bool> visited(edges_.size());
+        const auto visit = [&](auto& self, std::size_t index) -> void {
+            if (visited[index]) return;
+            visited[index] = true;
+            for (auto callee : edges_[index]) self(self, callee.value);
+            order.push_back(index);
+        };
+        for (std::size_t index = 0; index < edges_.size(); ++index) visit(visit, index);
+        FunctionJobs work(order);
+        for (const auto caller : order)
+            for (auto callee : edges_[caller]) work.depend(caller, callee.value);
+        return work;
+    }
+
+    [[nodiscard]] std::vector<bool> recursive() const {
+        const auto component = strongly_connected_components(edges_.size(),
+            [&](auto index) -> const auto& { return edges_[index]; });
+        std::vector<bool> result(edges_.size());
+        for (std::size_t i = 0; i < edges_.size(); ++i)
+            for (auto callee : edges_[i])
+                if (component[i] == component[callee.value]) result[i] = true;
+        return result;
+    }
+
+    std::unordered_map<std::uint32_t, std::size_t> indices;
+
+private:
+    struct Index { std::uint32_t value; };
+    std::vector<std::vector<Index>> edges_;
 };
 
 inline void run_function_jobs(std::size_t count, unsigned jobs, Diagnostics& diagnostics,

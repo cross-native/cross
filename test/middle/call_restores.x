@@ -50,7 +50,55 @@
     return c + a + b + q[6];
 }
 
+// The intermediate contract must include both a declared clobber
+// and the implicit high-half write of division.
+[[noinline]] static u64 adjust(u64 x, u64 d) {
+    return quotient(x, d) + 5u64;
+}
+
+[[noinline]] static u64 advance(u64 x, u64 d) {
+    return adjust(x + 3u64, d);
+}
+
+[[noinline]] global u64 chain(u64 a, u64 b, u64 c, u64 d, u64 e, u64 f) {
+    u64 h = a;
+    for (u64 i = 0; i < 9u64; ++i) {
+        u64 q = advance(h + b, c);
+        h = (i & 1u64) ? q + d : q + e;
+    }
+    return h + b + c + d + e + f;
+}
+
+[[noinline]] static u64 left_step(u64 n, u64 a);
+
+[[noinline]] static u64 right_step(u64 n, u64 a) {
+    if (!n) return a;
+    return n + left_step(n - 1u64, a * 3u64);
+}
+
+[[noinline]] static u64 left_step(u64 n, u64 a) {
+    if (!n) return a;
+    return n + right_step(n - 1u64, a + 2u64);
+}
+
+[[noinline]] static u64 divide(u64 a, u64 b) { return a / b; }
+global u64 (*operation)(u64, u64) = &divide;
+
+[[noinline]] static u64 callback(u64 a, u64 b) {
+    return operation(a, b) + a;
+}
+
+[[noinline]] global u64 cycles(u64 a, u64 b, u64 c, u64 d, u64 e, u64 f) {
+    u64 h = a;
+    for (u64 i = 1; i < 6u64; ++i)
+        h = callback(h + b, c) + left_step(i, d) + e;
+    return h + a + b + c + d + e + f;
+}
+
 global u32 test_entry() {
+    if (chain(42, 10, 3, 7, 20, 30) != 109) return 6;
+    if (chain(42, 10, 99, 7, 20, 30) != 280) return 7;
+    if (cycles(42, 10, 3, 7, 20, 30) != 1005) return 8;
     u8 data[7] = {1, 2, 3, 4, 5, 6, 7};
     u8 *p = &data[0];
     if (bytes(&p) != 37) return 5;

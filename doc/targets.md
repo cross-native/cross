@@ -293,9 +293,10 @@ and checks that the new allocation keeps the address in a register.
 With `-frematerialize`, a speed build can restore a frame address or
 integer constant after a call with one instruction when its cost is
 below that of saving and reloading the register. With `-fipa-ra`, a
-caller of a private leaf can keep values in integer registers that
-the leaf leaves untouched. Argument and result registers and declared
-clobbers remain part of the call interface.
+direct caller of a private function can keep values in integer registers
+that the function and its callees leave untouched. Recursive cycles
+retain their conservative clobbers. Argument and result registers and
+declared clobbers remain part of the call interface.
 
 A flag-free 64-bit sum can use `lea` to read an incoming register when
 this removes its only copy. With `-fmachine-combine` and

@@ -25,10 +25,9 @@
 namespace cross::x86_64 {
 namespace {
 
-// A private leaf has no dependencies on another allocation. Publish its
-// actual GPR footprint only after selection has exposed implicit writes,
-// PHI transfers, ABI copies and frame code.
-native::PrivateCallSummary leaf_registers(const machine::Function& function) {
+// Selection exposes implicit writes, PHI transfers, ABI copies and
+// the clobbers of nested calls, including sibling transfers.
+native::PrivateCallSummary written_registers(const machine::Function& function) {
     native::PrivateCallSummary summary;
     std::array<bool, 64> touched{};
     const auto note = [&](machine::Register reg) {
@@ -52,7 +51,7 @@ native::PrivateCallSummary leaf_registers(const machine::Function& function) {
     return summary;
 }
 
-void refine_leaf(DynamicAbiPlan& plan, const hir::Function& entity, const native::PrivateCallSummary& summary) {
+void refine_contract(DynamicAbiPlan& plan, const hir::Function& entity, const native::PrivateCallSummary& summary) {
     std::array<bool, 64> used{};
     for (auto reg : summary.clobbers) used.at(reg.value) = true;
     for (const auto& name : entity.clobbers)
@@ -72,37 +71,43 @@ void refine_leaf(DynamicAbiPlan& plan, const hir::Function& entity, const native
     });
 }
 
-// Keep the plans immutable during each wave. Recursive and non-leaf
-// contracts retain their conservative transitive clobbers.
+// Only publish after every reader in a layer has finished. A cycle
+// retains the original fixed-point contract on all its edges.
 template<class Job>
 void lower_jobs(const mir::ManagedModule& module, const hir::Module& hir, DynamicAbiPlans& plans,
                 const CompilerOptions& options, Diagnostics& diagnostics, Job job) {
-    std::vector<std::size_t> leaves, rest;
-    std::unordered_map<std::uint32_t, std::size_t> indices;
-    for (std::size_t i = 0; i < module.functions.size(); ++i) {
-        const auto& body = module.functions[i];
-        const bool leaf = options.ipa_ra && options.optimize_for == OptimizationGoal::Speed &&
-            plans.find(body.source) && std::ranges::none_of(body.blocks, [&](const auto& block) {
-                return std::ranges::any_of(block.values, [&](auto id) {
-                    return body.values[id.value].kind == mir::ValueKind::Call;
-                });
-            });
-        if (leaf) indices.emplace(body.source.value, i);
-        (leaf ? leaves : rest).push_back(i);
-    }
+    const auto count = module.functions.size();
     const auto jobs = options.print_machine_after.empty() ? options.jobs : 1;
-    std::vector<std::optional<native::PrivateCallSummary>> summaries(module.functions.size());
-    native::run_function_jobs(leaves.size(), jobs, diagnostics, [&](auto at, Diagnostics& local) {
-        const auto index = leaves[at];
-        summaries[index] = job(index, local, true);
-    });
-    for (auto& plan : plans.mutable_entries()) {
-        const auto it = indices.find(plan.function.value);
-        if (it != indices.end() && summaries[it->second])
-            refine_leaf(plan, hir.function(plan.function), *summaries[it->second]);
+    if (!options.ipa_ra || options.optimize_for != OptimizationGoal::Speed || plans.entries().empty()) {
+        native::run_function_jobs(count, jobs, diagnostics, [&](auto i, Diagnostics& local) {
+            job(i, local, false);
+        });
+        return;
     }
-    native::run_function_jobs(rest.size(), jobs, diagnostics, [&](auto at, Diagnostics& local) {
-        job(rest[at], local, false);
+    native::DirectCalls calls(count);
+    for (std::size_t i = 0; i < count; ++i) calls.define(module.functions[i].source.value, i);
+    std::vector<DynamicAbiPlan*> contracts(count);
+    for (auto& plan : plans.mutable_entries()) contracts[calls.indices.at(plan.function.value)] = &plan;
+    for (std::size_t i = 0; i < count; ++i) {
+        const auto& body = module.functions[i];
+        for (const auto& block : body.blocks) {
+            for (auto id : block.values) {
+                const auto& value = body.values[id.value];
+                if (value.kind != mir::ValueKind::Call) continue;
+                if (value.callee && plans.find(*value.callee)) calls.call(i, value.callee->value);
+                else contracts[i] = nullptr;
+            }
+        }
+    }
+    const auto recursive = calls.recursive();
+    std::vector<std::optional<native::PrivateCallSummary>> summaries(count);
+    calls.callee_first().run(jobs, diagnostics, [&](auto i, Diagnostics& local) {
+        summaries[i] = job(i, local, contracts[i] != nullptr);
+    }, [&](auto layer) {
+        (void)plans.mutable_entries();
+        for (auto i : layer)
+            if (contracts[i] && !recursive[i] && summaries[i])
+                refine_contract(*contracts[i], hir.function(contracts[i]->function), *summaries[i]);
     });
 }
 
@@ -442,7 +447,7 @@ public:
         if (options.ipa_ra && options.optimize_for == OptimizationGoal::Speed && !dynamic_plans.entries().empty()) {
             result.functions.resize(managed_module.functions.size());
             lower_jobs(managed_module, hir_module, dynamic_plans, options, diagnostics,
-                [&](std::size_t index, Diagnostics& local, bool leaf) -> std::optional<native::PrivateCallSummary> {
+                [&](std::size_t index, Diagnostics& local, bool summarize) -> std::optional<native::PrivateCallSummary> {
                     mir::ManagedModule single;
                     single.functions.push_back(managed_module.functions[index]);
                     single.sample_profile = managed_module.sample_profile;
@@ -451,7 +456,7 @@ public:
                     if (selected.functions.empty()) return {};
                     auto& body = result.functions[index];
                     body = std::move(selected.functions.front());
-                    if (leaf) return leaf_registers(body);
+                    if (summarize) return written_registers(body);
                     return {};
                 });
         } else {
@@ -481,7 +486,7 @@ public:
         std::vector<unsigned char> hits(count);
         try {
             lower_jobs(managed, hir_module, dynamic, options, local,
-                       [&](std::size_t index, Diagnostics& worker, bool leaf) -> std::optional<native::PrivateCallSummary> {
+                       [&](std::size_t index, Diagnostics& worker, bool summarize) -> std::optional<native::PrivateCallSummary> {
                 const auto& body = managed.functions[index];
                 const auto& entity = hir_module.function(body.source);
                 const native::FunctionInputs inputs{body, hir_module, subtarget, options, nullptr, false,
@@ -504,7 +509,7 @@ public:
                         if (emitted.functions.size() != 1) return {};
                         auto assembly = std::move(emitted.functions.front());
                         std::optional<native::PrivateCallSummary> summary;
-                        if (leaf) summary = leaf_registers(module.functions.front());
+                        if (summarize) summary = written_registers(module.functions.front());
                         if (assembly.unit_literals) pooled[index] = std::move(module.functions.front());
                         return native::FunctionResult{std::move(assembly), std::move(summary), {}};
                     });

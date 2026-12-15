@@ -561,41 +561,19 @@ private:
         // its ABI leaves to callees. Its contract is unchanged, so other
         // callers keep the ABI's assumptions.
         const bool summaries = options.ipa_ra && options.register_allocation;
-        std::unordered_map<std::uint32_t, std::size_t> positions;
-        for (std::size_t index = 0; index < selected.size(); ++index) {
-            positions.emplace(selected[index].function.source.value, index);
-        }
-        std::vector<std::size_t> order;
-        std::vector<unsigned char> visited(selected.size());
-        std::function<void(std::size_t)> visit = [&](std::size_t index) {
-            if (visited[index]) return;
-            visited[index] = 1;
-            if (summaries) {
-                for (const auto& block : selected[index].function.blocks) {
-                    for (const auto& instruction : block.instructions) {
-                        if (instruction.kind != machine::InstructionKind::Call ||
-                            !instruction.direct_callee) {
-                            continue;
-                        }
-                        const auto found = positions.find(instruction.direct_callee->value);
-                        if (found != positions.end()) visit(found->second);
-                    }
-                }
-            }
-            order.push_back(index);
-        };
-        for (std::size_t index = 0; index < selected.size(); ++index) visit(index);
-        native::FunctionJobs work(order);
-        const auto jobs = options.print_machine_after.empty() ? options.jobs : 1;
-        if (summaries && jobs != 1) {
-            for (const auto position : order) {
-                machine::for_each_instruction(selected[position].function, [&](const auto& instruction) {
-                    if (instruction.kind != machine::InstructionKind::Call || !instruction.direct_callee) return;
-                    const auto found = positions.find(instruction.direct_callee->value);
-                    if (found != positions.end()) work.depend(position, found->second);
+        native::DirectCalls calls(selected.size());
+        for (std::size_t i = 0; i < selected.size(); ++i)
+            calls.define(selected[i].function.source.value, i);
+        if (summaries) {
+            for (std::size_t i = 0; i < selected.size(); ++i) {
+                machine::for_each_instruction(selected[i].function, [&](const auto& op) {
+                    if (op.kind == machine::InstructionKind::Call && op.direct_callee)
+                        calls.call(i, op.direct_callee->value);
                 });
             }
         }
+        const auto work = calls.callee_first();
+        const auto jobs = options.print_machine_after.empty() ? options.jobs : 1;
         if (!cached && options.call_interfaces) {
             for (const auto& body : selected)
                 options.call_interfaces->functions.try_emplace(body.function.source.value);
@@ -612,8 +590,8 @@ private:
             const auto* abi = abi_model(entity.abi);
             const auto callee_summary = [&](hir::FunctionId callee) -> const native::PrivateCallSummary* {
                 if (!summaries) return nullptr;
-                const auto found = positions.find(callee.value);
-                if (found == positions.end() || !work.precedes(found->second, position)) return nullptr;
+                const auto found = calls.indices.find(callee.value);
+                if (found == calls.indices.end() || !work.precedes(found->second, position)) return nullptr;
                 const auto& fact = summary[found->second];
                 return fact ? &*fact : nullptr;
             };
@@ -913,8 +891,8 @@ private:
                         const auto callee = instruction.direct_callee->value;
                         if (!key.functions.contains(callee)) throw native::UnmodeledCacheRead{};
                         auto& fact = callees[callee];
-                        const auto found = positions.find(callee);
-                        if (found != positions.end() && work.precedes(found->second, position))
+                        const auto found = calls.indices.find(callee);
+                        if (found != calls.indices.end() && work.precedes(found->second, position))
                             fact = summary[found->second];
                     }
                 }
