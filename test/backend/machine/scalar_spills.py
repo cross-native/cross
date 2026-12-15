@@ -59,11 +59,16 @@ if not re.search(r"\$rax:i64 = x86\.spill\.restore slot\d+:i64[^\n]*\n"
                  r"  x86\.scalar\.indexed\.store \$rax:i64, \$rcx:i64, \$r10:i64",
                  spilled):
     raise AssertionError(f"Expected explicit base, index and data reloads\n{spilled}")
-# A single-use jump target can already be in RAX after its indexed load.
-if not re.search(r"\$rax:i64 = x86\.(?:spill\.restore slot\d+:i64|"
-                 r"scalar\.indexed\.load \$rax:i64, \$rcx:i64, 8:u64)[^\n]*\n"
-                 r"  x86\.layout\.jmp\.indirect \$rax:i64", spilled):
-    raise AssertionError(f"Expected the computed-goto target in RAX\n{spilled}")
+# The spilled base and index can feed a single memory-indirect jump.
+jump_inputs = (r"\$rax:i64 = x86\.spill\.restore slot\d+:i64[^\n]*\n"
+               r"  \$rcx:i64 = x86\.spill\.restore slot\d+:i64[^\n]*\n")
+if not re.search(jump_inputs + r"  x86\.layout\.jmp\.indirect \$rax:i64, \$rcx:i64, 8:u64 load", spilled):
+    raise AssertionError(f"Expected an indexed computed goto after two reloads\n{spilled}")
+
+unfolded = pressure("unfolded", "-fno-register-allocation", "-fno-fold-memory-operands")
+if not re.search(jump_inputs + r"  \$rax:i64 = x86\.scalar\.indexed\.load \$rax:i64, \$rcx:i64, 8:u64 load\n"
+                 r"  x86\.layout\.jmp\.indirect \$rax:i64 side-effects", unfolded):
+    raise AssertionError(f"Expected a separate target load and register jump\n{unfolded}")
 
 for form in (r"x86\.scalar\.cmov[ql]", r"x86\.scalar\.setcc \$dl:i8 .*flags\.notparity",
              r"x86\.(?:scalar|simd)\.movs[bw][lq]", r"x86\.simd\.cvtsd2ss", r"x86\.scalar\.cmpltsd",
