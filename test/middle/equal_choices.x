@@ -25,6 +25,20 @@ static volatile f64 saved;
     return 0;
 }
 
+[[noinline]] global bool exact(f64 x, i64 *result) {
+    if (!(x >= -9223372036854775808.0 && x < 9223372036854775808.0)) return (bool)0;
+    i64 n = (i64)x;
+    return (f64)n == x && ((*result = n) || 1);
+}
+
+// Both continuations read the value. The fallback keeps the initial value.
+[[noinline]] global f64 both(u32 kind, i32 x, f64 y) {
+    f64 v = 7.0;
+    if (kind == 1 ? ((v = (f64)x) || 1) : kind == 2 ? ((v = y) || 1) : 0)
+        return -v;
+    return v + 1.0;
+}
+
 [[noinline]] global f64 pair(u32 kind, f64 x, i32 y, f64 z) {
     f64 a = 1.0;
     f64 b = 2.0;
@@ -52,6 +66,13 @@ global u32 test_entry() {
     if (!checked(-2147483648.0, &n) || n != -2147483647 - 1) return 10;
     if (!checked(2147483647.0, &n) || n != 2147483647) return 11;
     if (!checked(-0.0, &n) || n != 0) return 12;
+    i64 wide = 5;
+    if (exact(9223372036854775808.0, &wide) || exact(-9223372036854777856.0, &wide) ||
+        exact(nan, &wide) || exact(1.5, &wide) || wide != 5) return 13;
+    if (!exact(-9223372036854775808.0, &wide) || wide != -9223372036854775807i64 - 1) return 14;
+    if (!exact(9223372036854774784.0, &wide) || wide != 9223372036854774784i64) return 15;
+    if (both(0, 2, nan) != 8.0 || both(1, 2, nan) != -2.0 ||
+        1.0 / both(2, 2, -0.0) != inf) return 16;
     return 0;
 }
 

@@ -11273,6 +11273,7 @@ if(BUILD_TESTING)
                          conditional_replacement shared_conditions equal_choices floating_guards floating_identities)
         string(REPLACE "_" "-" folding_name "${folding_test}")
         set(folding_aarch64_modes "")
+        set(folding_start "${CMAKE_SOURCE_DIR}/test/support/mips_entry_start.s")
         if(folding_test STREQUAL "floating_folding_wide")
             # f80 and f128 arithmetic exist only on x86-64.
             set(folding_modes O0 O2 O2-no-tree-ccp)
@@ -11308,6 +11309,14 @@ if(BUILD_TESTING)
             set(folding_cpus vr4300)
             set(folding_labels "feature.control;feature.floating")
         elseif(folding_test STREQUAL "equal_choices")
+            # QEMU rejects paired long conversions in FR=0 on MIPS III.
+            file(READ "${folding_start}" folding_startup)
+            string(REPLACE "trap_handler:\n"
+                "trap_handler:\n        b paired_conversion\n        nop\nunexpected_conversion_exception:\n"
+                folding_startup "${folding_startup}")
+            file(READ "${CMAKE_SOURCE_DIR}/test/target/mips/scalar_conversions_fr0.s" folding_paired)
+            set(folding_start "${CMAKE_CURRENT_BINARY_DIR}/equal-choices-start.s")
+            file(WRITE "${folding_start}" "${folding_startup}\n${folding_paired}")
             set(folding_modes O0 O1 O2 O3 Os O2-no-tree-ccp O2-no-thread-jumps)
             set(folding_mips_modes ${folding_modes})
             set(folding_aarch64_modes ${folding_modes})
@@ -11370,7 +11379,7 @@ if(BUILD_TESTING)
                 COMMAND "${CMAKE_COMMAND}"
                     -DCC=$<TARGET_FILE:cross_cc>
                     -DSOURCE=${CMAKE_SOURCE_DIR}/test/middle/${folding_test}.x
-                    -DSTARTUP=${CMAKE_SOURCE_DIR}/test/support/mips_entry_start.s
+                    -DSTARTUP=${folding_start}
                     -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/runtime-${folding_name}-mips-${folding_mode}
                     -DEXPECTED=P "-DCC_FLAGS=${folding_flags}"
                     "-DMIPS_CPUS=${folding_cpus}"
