@@ -1163,16 +1163,74 @@ bool reuse_comparison_flags(machine::Function& function) {
     return changed;
 }
 
+// (1 << n) - 1 is the complement of (-1 << n), including for n == 0.
+// Use the inverted register input of the logical operation. Only change
+// the constant and shift when no other reader observes either value.
+bool fold_low_masks(machine::Function& fn, const Subtarget& subtarget, bool speed,
+                    std::span<const unsigned> definitions, std::span<const unsigned> reads) {
+    const auto profitable = [&](std::string_view inverted, std::string_view plain) {
+        const auto op = find_instruction_cost(subtarget.target(), inverted);
+        const auto original = find_instruction_cost(subtarget.target(), plain);
+        const auto sub = find_instruction_cost(subtarget.target(), "sub");
+        return op && original && sub && subtarget.has_instruction(*op) &&
+               (!speed || subtarget.latency(*op) <= subtarget.latency(*original) + subtarget.latency(*sub));
+    };
+    std::vector<Instruction*> sources(reads.size());
+    for (auto& block : fn.blocks) for (auto& i : block.instructions) {
+        if (i.defs.size() != 1 || !virtual_register(i.defs[0]) || i.patch || !i.clobbers.empty()) continue;
+        const auto id = i.defs[0].id;
+        if (definitions[id] == 1 && reads[id] == 1) sources[id] = &i;
+    }
+    for (const auto& state : fn.debug_states)
+        for (const auto& value : state)
+            if (value.value && virtual_register(*value.value)) sources[value.value->id] = nullptr;
+    bool changed = false;
+    for (auto& block : fn.blocks) for (auto& i : block.instructions) {
+        if (i.uses.size() != 2 || i.operands.size() != 2 || i.patch || i.defs.size() != 1) continue;
+        const auto op = decode_opcode(i.opcode);
+        if (op != Opcode::And && op != Opcode::Orr && op != Opcode::Eor) continue;
+        const auto mode = i.defs[0].mode;
+        if (mode.bits != 32 && mode.bits != 64) continue;
+        const auto source = [&](Register r) {
+            return virtual_register(r) && r.mode == mode ? sources[r.id] : nullptr;
+        };
+        for (unsigned side : {1U, 0U}) {
+            const auto* sub = source(i.uses[side]);
+            if (!sub || sub->opcode != Opcode::SubImmediate || sub->uses.size() != 1 ||
+                std::get<machine::ImmediateOperand>(sub->operands[1]).value != 1) continue;
+            const auto* shift = source(sub->uses[0]);
+            if (!shift || shift->opcode != Opcode::Lslv || shift->uses.size() != 2) continue;
+            auto* base = source(shift->uses[0]);
+            if (!base || base->opcode != Opcode::MovImmediate) continue;
+            auto& imm = std::get<machine::ImmediateOperand>(base->operands[0]);
+            if (imm.value != 1) continue;
+            if (op == Opcode::And && profitable("bic", "and")) i.opcode = machine_opcode(Opcode::Bic);
+            else if (op == Opcode::Orr && profitable("orn", "orr")) i.opcode = machine_opcode(Opcode::Orn);
+            else if (op == Opcode::Eor && profitable("eon", "eor")) i.opcode = machine_opcode(Opcode::Eon);
+            else continue;
+            imm.value = mode.bits == 32 ? 0xffffffffU : ~std::uint64_t{0};
+            i.uses = {i.uses[1 - side], shift->defs[0]};
+            i.operands = {machine::RegisterOperand{i.uses[0]}, machine::RegisterOperand{i.uses[1]}};
+            changed = true;
+            break;
+        }
+    }
+    return changed;
+}
+
 // A truncate or copy can initially hide a negated select arm from MIR
 // instruction selection. Also recognize the complement - (x + 1).
-bool fold_negations(machine::Function& fn, bool size_goal) {
+bool fold_negations(machine::Function& fn, const Subtarget& subtarget, OptimizationGoal goal) {
+    const bool size_goal = goal == OptimizationGoal::Size || goal == OptimizationGoal::MinimumSize;
+    bool masks = false;
     std::vector<unsigned> definitions(fn.virtual_registers.size()), reads(definitions.size());
     for (const auto& block : fn.blocks) for (const auto& i : block.instructions) {
+        masks |= i.opcode == Opcode::Lslv;
         for (auto r : i.defs) if (virtual_register(r)) ++definitions[r.id];
         for (auto r : i.uses) if (virtual_register(r)) ++reads[r.id];
         for (auto r : i.live_across_call) if (virtual_register(r)) ++reads[r.id];
     }
-    bool changed = false;
+    bool changed = masks && fold_low_masks(fn, subtarget, goal == OptimizationGoal::Speed, definitions, reads);
     for (auto& block : fn.blocks) {
         std::unordered_map<std::uint32_t, Register> negated;
         std::unordered_map<std::uint32_t, Register> incremented;
@@ -2776,7 +2834,7 @@ unsigned optimize_selected(machine::Function& function, const hir::Module& modul
         const bool products = options.machine_combine && reuse_shifted_products(target);
         const bool size_goal = options.optimize_for == OptimizationGoal::Size ||
                                options.optimize_for == OptimizationGoal::MinimumSize;
-        const bool negations = options.machine_combine && fold_negations(target, size_goal);
+        const bool negations = options.machine_combine && fold_negations(target, subtarget, options.optimize_for);
         const bool dead = eliminate_dead_definitions(target);
         const bool flags_folded = options.machine_combine && fold_arithmetic_flags(target);
         const auto strict = resolved_bool(options, "m.strict-align");

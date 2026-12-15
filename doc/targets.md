@@ -1688,7 +1688,11 @@ four comparisons joined by `&&` or by `||`, and with
 conditionally (`ccmp`, `ccmn`, `fccmp`, `fccmpe`). A comparison with a folded
 operand, such as a mask tested with `tst`, can lead the chain. With
 `-fmachine-combine`, a select preserves the high zero bits common to its
-inputs. A branch comparing two registers can use `subs` when its successor
+inputs. With `-fmachine-combine`, logical operations on a variable mask
+`(1 << n) - 1` can invert a shifted all-ones register using `bic`,
+`orn` or `eon`. At speed goals the inverted operation must cost no more
+latency than the subtraction and original logical operation together.
+A branch comparing two registers can use `subs` when its successor
 needs their difference and the other edge can discard it. After allocation,
 `-fcprop-registers` can omit a copy between 64-bit registers known equal
 on a branch edge. A word arithmetic or bitwise instruction can read the

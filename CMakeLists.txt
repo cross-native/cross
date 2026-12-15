@@ -9203,7 +9203,7 @@ if(BUILD_TESTING)
     set_tests_properties(cross_aarch64_codegen_loop_constant_priority PROPERTIES
         LABELS "check.compile;check.runtime;arch.aarch64;backend.native;feature.optimization;opt.O2"
         SKIP_REGULAR_EXPRESSION "skipping: qemu")
-    foreach(rule divide_reciprocal literal_division loop_constant_call loop_stride word_call_copies loop_group_entry shorten_call_arguments)
+    foreach(rule divide_reciprocal literal_division loop_constant_call loop_stride low_mask word_call_copies loop_group_entry shorten_call_arguments)
         set(name cross_aarch64_codegen_${rule})
         add_test(NAME ${name}
             COMMAND "${CMAKE_COMMAND}" -DCC=$<TARGET_FILE:cross_cc>
