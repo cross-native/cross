@@ -873,6 +873,8 @@ async def run_generated_code(
             "-std=c++20",
             "-O2",
             "-ffp-contract=off",
+            # Cross uses the fixed-address small model by default on ELF.
+            *(("-no-pie",) if sys.platform.startswith("linux") else ()),
             runner_source,
             *(record.object_path for record in builds),
             "-o",
