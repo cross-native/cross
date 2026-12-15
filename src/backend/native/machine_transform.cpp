@@ -1831,19 +1831,18 @@ bool hoist_loop_constants(machine::Function& function,
             return block < policy.frequencies.size() ? policy.frequencies[block]
                                                      : std::uint64_t{0};
         };
-        std::uint64_t crossing = 0;
+        std::uint64_t call_weight = 0;
         if (calls && !policy.frequencies.empty()) {
-            crossing = frequency(*preheader);
             for (const auto block : members) {
                 for (const auto& instruction : function.blocks[block].instructions) {
                     if (instruction.kind == machine::InstructionKind::Call) {
-                        crossing += 2 * frequency(block);
+                        call_weight += frequency(block);
                     }
                 }
             }
         }
         const auto formed_often = [&](const machine::Instruction& value) {
-            if (policy.frequencies.empty()) return false;
+            if (policy.frequencies.empty() || policy.profitable_split) return false;
             std::uint64_t formed = 0;
             for (const auto block : members) {
                 for (const auto& instruction : function.blocks[block].instructions) {
@@ -1855,7 +1854,7 @@ bool hoist_loop_constants(machine::Function& function,
                     }
                 }
             }
-            return formed > crossing;
+            return formed > frequency(*preheader) + 2 * call_weight;
         };
 
         // The loop's points, and the preheader's end and terminator, before
@@ -1932,6 +1931,13 @@ bool hoist_loop_constants(machine::Function& function,
                     const auto point = region[index];
                     fits = point->counts[bank] + added[index][bank] +
                            (point->constants.contains(id) ? 0U : 1U) <= limit[bank];
+                }
+                // Let a target price a spill of the invariant itself
+                // when the loop cannot spare a register throughout.
+                if (!fits && calls && operation_use[id] && policy.profitable_split &&
+                    frequency(block) > frequency(*preheader)) {
+                    fits = policy.profitable_split(*instruction, function.blocks[block],
+                                                    function.blocks[*preheader], call_weight);
                 }
                 if (!fits) {
                     ++instruction;

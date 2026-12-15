@@ -1454,6 +1454,7 @@ bool fold_boolean_selects(machine::Function& function) {
 }
 
 bool hoist_constants(machine::Function& function, const CompilerOptions& options,
+                     const Subtarget& subtarget,
                      std::pair<unsigned, unsigned> colors, const native::RegisterFile& file,
                      const native::CallPreservation& own) {
     native::LoopConstantPolicy policy;
@@ -1511,6 +1512,37 @@ bool hoist_constants(machine::Function& function, const CompilerOptions& options
             return instruction.opcode == Opcode::MovImmediate &&
                 constant_instructions(std::get<machine::ImmediateOperand>(instruction.operands.front()).value,
                                       instruction.defs.front().mode.bits > 32 ? 64U : 32U) > 1;
+        };
+    }
+    if (options.optimize_for == OptimizationGoal::Speed && !function.jump_tables.empty()) {
+        // Compare the multi-instruction table base with a save and
+        // reload. The tiny model already uses a single ADR.
+        const auto cost = [&](std::string_view name) -> double {
+            const auto op = find_instruction_cost(subtarget.target(), name);
+            return op && subtarget.has_instruction(*op) ? subtarget.latency(*op) : 0;
+        };
+        const auto store = cost("str");
+        const auto load = cost("ldr");
+        const auto page = cost("adrp") + cost("add");
+        const auto absolute = cost("movz") + 3 * cost("movk");
+        policy.frequencies = native::estimated_block_frequencies(function, 65536);
+        policy.profitable_split = [&policy, store, load, page, absolute](
+            const Instruction& instruction, const machine::Block& source,
+            const machine::Block& preheader, std::uint64_t calls) {
+            if (source.instructions.back().kind != machine::InstructionKind::IndirectBranch ||
+                instruction.operands.empty() || load == 0 || store == 0) return false;
+            const auto* symbol = std::get_if<machine::SymbolOperand>(&instruction.operands.front());
+            if (!symbol || !symbol->jump_table) return false;
+            const auto price = instruction.opcode == Opcode::PageAddress ? page :
+                               instruction.opcode == Opcode::AbsoluteAddress ? absolute : 0.0;
+            const auto before = static_cast<double>(policy.frequencies[preheader.id.value]);
+            const auto dispatch = static_cast<double>(policy.frequencies[source.id.value]);
+            // The load and target add share the base within one block.
+            // Require a saving both for splits around all calls and
+            // for a fully spilled base reloaded once per dispatch.
+            const auto saving = (dispatch - before) * price;
+            return saving > static_cast<double>(calls) * (store + load) &&
+                   saving > before * store + dispatch * load;
         };
     }
     return native::hoist_loop_constants(function, policy);
@@ -2855,7 +2887,7 @@ unsigned optimize_selected(machine::Function& function, const hir::Module& modul
     });
     passes.add(pass_infos[7], [&](machine::Function& target) {
         if (!options.move_loop_invariants || !options.register_allocation) return false;
-        const bool hoisted = hoist_constants(target, options, colors, file, own);
+        const bool hoisted = hoist_constants(target, options, subtarget, colors, file, own);
         // Motion can put a loop's immediate next to the same constant
         // already selected for the initial value in its preheader.
         if (hoisted && options.machine_cse)

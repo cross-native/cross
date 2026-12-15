@@ -249,6 +249,11 @@ struct LoopConstantPolicy {
     // Volatile colors available throughout a loop with narrowed calls.
     std::function<std::vector<unsigned>(std::span<const std::uint32_t>)> spare_volatile_colors{};
     MachineInstructionPredicate costly_constant{};
+    // Optional alternative to the unit-cost frequency test. Given
+    // the source block, preheader and total call frequency, decide
+    // whether motion can pay even if a value must spill.
+    std::function<bool(const machine::Instruction&, const machine::Block&,
+                       const machine::Block&, std::uint64_t)> profitable_split{};
 };
 
 // Moves constant materializations out of natural loops to the end of the
@@ -263,6 +268,8 @@ struct LoopConstantPolicy {
 // into any color when its formations in the loop run more often than the
 // preheader and twice the loop's calls. A target may also budget expensive
 // constants in volatile colors that every loop call leaves intact.
+// A target with a profitable_split policy can also accept a constant
+// that pays for exceeding the pressure limit in a loop with calls.
 // Inner loops come first, so a
 // constant leaves as many loops of a nest as the budget allows; equal
 // constants hoisted into one block are merged.

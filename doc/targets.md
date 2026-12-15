@@ -1737,6 +1737,10 @@ edge and no calls, constants on the straight path to that edge have
 priority for those registers. A loop with direct private calls can also
 keep a multi-instruction integer constant in a spare volatile register
 that those calls leave intact under `-fipa-ra`.
+At speed goals, the pass can also move a multi-instruction jump table
+address out of a loop with calls. It compares the estimated cost of
+repeated address formation both with saving and reloading it around
+each call and with storing it once and reloading it at every dispatch.
 
 At speed goals, `-fdiv-by-constant` compares the cost of signed and
 unsigned 32- and 64-bit division and remainder by a constant with that
