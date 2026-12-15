@@ -59,9 +59,9 @@ Register new_register(machine::Function& function, unsigned bits) {
 }
 
 // What a table costs against the tests it replaces. A test is cmp and
-// b.eq. The dispatch is cmp and b.hi; the mov that zero-extends a 32-bit
-// index; adrp and add of the table's address, ldrsw of the entry, which
-// holds its block's offset from the table, and their add; and br.
+// b.eq. The dispatch uses cmp and b.hi, adrp and add for the table,
+// ldrsw for the entry, add for the destination, and br. The load
+// zero-extends a 32-bit index in its addressing mode.
 native::JumpTableCosts jump_table_costs(const Subtarget& subtarget, CodeModel model, bool compact) {
     const auto cost = [&](std::initializer_list<Instruction> instructions) {
         native::SequenceCost result;
@@ -74,15 +74,15 @@ native::JumpTableCosts jump_table_costs(const Subtarget& subtarget, CodeModel mo
     native::JumpTableCosts costs;
     costs.step = cost({Instruction::Cmp, Instruction::BEq});
     costs.range_check = cost({Instruction::Cmp, Instruction::BHi});
-    costs.dispatch = cost({Instruction::Cmp, Instruction::BHi, Instruction::Mov, Instruction::Adrp,
+    costs.dispatch = cost({Instruction::Cmp, Instruction::BHi, Instruction::Adrp,
                            Instruction::Add, Instruction::Ldrsw, Instruction::Add, Instruction::Br});
     costs.rebase = cost({Instruction::Sub});
     costs.landing = cost({Instruction::B});
     if (model == CodeModel::Tiny)
-        costs.dispatch = cost({Instruction::Cmp, Instruction::BHi, Instruction::Mov, Instruction::Adr,
+        costs.dispatch = cost({Instruction::Cmp, Instruction::BHi, Instruction::Adr,
                                Instruction::Ldrsw, Instruction::Add, Instruction::Br});
     if (model == CodeModel::Large)
-        costs.dispatch = cost({Instruction::Cmp, Instruction::BHi, Instruction::Mov, Instruction::Movz,
+        costs.dispatch = cost({Instruction::Cmp, Instruction::BHi, Instruction::Movz,
                                Instruction::Movk, Instruction::Movk, Instruction::Movk, Instruction::Ldr,
                                Instruction::Br});
     costs.entry_bytes = model == CodeModel::Large ? 8 : 4;
@@ -166,9 +166,8 @@ machine::Operand immediate(std::uint64_t value) {
 // base and the range check, cmp and b.hi to the fallback, and in a block
 // of its own the table's address (adrp and add), the entry's load at the
 // scaled index, the add that makes it the block's address, and br. A compact
-// dispatch materializes a text anchor and can extend the index in the load.
-// Other dispatches explicitly zero-extend a 32-bit index a subtraction
-// has not already extended. An unchecked table dispatches in its own block.
+// dispatch materializes a text anchor. An unchecked table dispatches
+// in its own block.
 void expand(machine::Function& function, const hir::Module& module, std::size_t block_index,
             std::size_t table_index, CodeModel model, bool compact) {
     const auto table = function.jump_tables[table_index];
@@ -179,7 +178,6 @@ void expand(machine::Function& function, const hir::Module& module, std::size_t 
     const auto bits = compact ? std::max<unsigned>(32, selector.mode.bits) : selector.mode.bits;
     std::vector<machine::Instruction> head;
     auto index = selector;
-    bool extended = bits == 64;
     if (table.base != 0) {
         const auto negated = (std::uint64_t{0} - table.base) & low_mask(bits);
         index = new_register(function, bits);
@@ -198,7 +196,6 @@ void expand(machine::Function& function, const hir::Module& module, std::size_t 
                                 {machine::RegisterOperand{selector}, machine::RegisterOperand{base}},
                                 {selector, base}, index));
         }
-        extended = true;
     }
     std::vector<machine::BlockId> destinations;
     for (const auto entry : table.entries) {
@@ -255,11 +252,6 @@ void expand(machine::Function& function, const hir::Module& module, std::size_t 
     for (auto& instruction : head) root_block.instructions.push_back(std::move(instruction));
 
     std::vector<machine::Instruction> body;
-    if (!extended && !compact) {
-        const auto wide = new_register(function, 64);
-        body.push_back(make(Opcode::Uxtw, dispatch, {machine::RegisterOperand{index}}, {index}, wide));
-        index = wide;
-    }
     machine::SymbolOperand symbol;
     symbol.name = jump_table_label(module, function, table_index);
     symbol.jump_table = static_cast<std::uint32_t>(table_index);
@@ -273,6 +265,7 @@ void expand(machine::Function& function, const hir::Module& module, std::size_t 
                      dispatch, {machine::RegisterOperand{address}, machine::RegisterOperand{index},
                                 immediate(absolute ? 3 : 2)}, {address, index}, entry);
     if (compact) load.operands.push_back(symbol);
+    else if (bits == 32) load.operands.push_back(immediate(1)); // UXTW
     load.may_load = true;
     body.push_back(std::move(load));
     auto target = entry;

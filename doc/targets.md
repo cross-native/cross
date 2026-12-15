@@ -1579,7 +1579,8 @@ and `cc -c` assembles it with `as`. Code generation covers:
   unconditional branches; a dense `switch` may dispatch through a jump
   table whose entries are their blocks' offsets from the table, so its data
   needs no absolute relocation (`cmp` and `b.hi`, `adrp` and `add`,
-  `ldrsw`, `add`, and `br`);
+  `ldrsw`, `add`, and `br`). The table load zero-extends a 32-bit
+  index as part of the scaled address;
 - direct and indirect calls, `[[musttail]]` calls, and functions that never
   return, under `x`, `aapcs64`, and ABI models of your own: arguments,
   results, and `out` and `inout` parameters of the types above, in general

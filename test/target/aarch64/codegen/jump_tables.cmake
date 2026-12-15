@@ -58,7 +58,7 @@ foreach(case "o2|O2|state_step|8|" "o3|O3|opcode|15|" "os|Os|opcode|15|"
              "\tadd x[0-9]+, x[0-9]+, x[0-9]+, lsl #2\n")
         set(entries "jump\\.table\\.0:\n\t\\.byte \\(\\.Lcross\\.a64\\.[0-9_]+\\.bb\\.[0-9]+-\\.Lcross\\.a64\\.[0-9_]+\\.bb\\.[0-9]+\\)/4\n")
     else()
-        list(APPEND patterns "\tldrsw x[0-9]+, \\[x[0-9]+, x[0-9]+, lsl #2\\]\n")
+        list(APPEND patterns "\tldrsw x[0-9]+, \\[x[0-9]+, w[0-9]+, uxtw #2\\]\n")
         set(entries "jump\\.table\\.0:\n\t\\.word \\.Lcross\\.a64\\.[0-9_]+\\.bb\\.[0-9]+-\\.Lcross\\.a64\\.[0-9_]+\\.jump\\.table\\.0\n")
     endif()
     foreach(pattern IN LISTS patterns)
@@ -90,4 +90,23 @@ foreach(case "o2|O2|state_step|8|" "o3|O3|opcode|15|" "os|Os|opcode|15|"
             endif()
         endif()
     endforeach()
+endforeach()
+
+# Nine two-instruction tests cost ten cycles on average. The dispatch
+# has six single-cycle operations plus the load, including its extension.
+foreach(latency 4 5)
+    set(model "${OUTPUT}/table-${latency}.xm")
+    file(WRITE "${model}" "cpu \"priced\" {
+        architecture = \"aarch64\";
+        inherits = \"generic\";
+        instruction \"ldrsw\" { latency = ${latency}; }
+    }\n")
+    run_cc("table cost" -target aarch64-none-elf -O2 "--model=${model}" -mtune=priced
+           -S "${SOURCE}" -o "${OUTPUT}/priced.s")
+    file(READ "${OUTPUT}/priced.s" assembly)
+    string(REGEX MATCH "\nstate_step:[^;]*[.]size[ \t]+state_step" body "${assembly}")
+    if(NOT body OR (latency EQUAL 4 AND NOT body MATCHES "ldrsw [^\n]+uxtw #2") OR
+       (latency EQUAL 5 AND body MATCHES "jump[.]table"))
+        message(FATAL_ERROR "Unexpected dispatch for load latency ${latency}\n${body}")
+    endif()
 endforeach()
