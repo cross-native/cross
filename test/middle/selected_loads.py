@@ -45,7 +45,7 @@ def check(target, *flags):
         assert asm("slot").count("cmpl") == 1 and "cmov" in asm("slot"), flags
         assert asm("choose").count("cmov") == 2, flags
         off, _ = compile_case(*flags, "-fno-compare-select-fusion")
-        assert "sbbq" not in off("follow"), flags
+        assert "sbbq" not in off("follow") and "sbbq" not in off("visits"), flags
     elif target == "mips":
         assert re.search(r"\bbeq\s+[^\n]+\n\s+sltu\s+", follow), flags
         assert re.search(r"\bbnel\s+[^\n]+\n\s+sll\s+", follow), flags

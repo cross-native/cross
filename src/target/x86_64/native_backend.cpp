@@ -27260,23 +27260,28 @@ private:
 
             if (!live) live = native::unit_liveness(function, flags_storage.value + 1, phi_instruction, true);
             const auto& out = live->blocks[live->index(block.id)].out;
-            if (out.contains(flags.id) || out.contains(source.id) ||
-                (copied && out.contains(tied.id)) ||
+            if (out.contains(flags.id) ||
                 (swap && live->blocks[live->index(pred.id)].out.contains(flags.id))) continue;
             const bool load = code.size() > 5;
             if (!load && code[1].opcode == Opcode::SimdAddq &&
                 subtarget_.latency(Instruction::Leaq) > subtarget_.latency(Instruction::Addq) +
                     subtarget_.latency(Instruction::Cmpq)) continue;
             auto& result = code[code.size() - 2];
+            std::optional<std::size_t> loaded;
             if (load) {
                 if (!use_index || result.opcode != Opcode::ScalarPointerLoad || result.uses.size() != 1 ||
                     result.operands.size() != 1 || result.defs.size() != 1 ||
                     register_unit(function, result.uses.front()) != select.defs.front().id) continue;
-                // Even byte and word loads write a full dword. A live
-                // destination can therefore hold the read itself.
-                if (out.contains(select.defs.front().id) &&
-                    register_unit(function, result.defs.front()) != select.defs.front().id) continue;
+                loaded = register_unit(function, result.defs.front());
             }
+            // Even byte and word loads write a full dword. If the load
+            // reuses an address register, it is the loaded value that
+            // leaves the block. The indexed read retains that definition.
+            const auto address_live = [&](machine::Register reg) {
+                return out.contains(reg.id) && loaded != reg.id;
+            };
+            if (address_live(source) || (copied && address_live(tied)) ||
+                (load && address_live(select.defs.front()))) continue;
 
             if (swap) {
                 std::swap(cmp.operands[0], cmp.operands[1]);
