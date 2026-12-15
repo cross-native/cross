@@ -16825,6 +16825,23 @@ private:
                 }
             }
         }
+        // An incoming value used only for the truth of a PHI need
+        // not have a canonical representation. Keep debug values exact.
+        native::LiveSet truth_inputs;
+        native::LiveSet observed;
+        for (const auto& state : current_.debug_states)
+            for (const auto& binding : state)
+                if (binding.value && binding.value->kind == machine::RegisterKind::Virtual)
+                    observed.insert(binding.value->id);
+        for (const auto& [id, test] : zero_tests) {
+            const auto found = definitions.find(id);
+            if (uses[id] != 1 || observed.contains(id) || found == definitions.end()) continue;
+            const auto& phi = *found->second;
+            if (phi.opcode != Opcode::Phi || phi.patch) continue;
+            for (auto input : phi.uses)
+                if (input.kind == machine::RegisterKind::Virtual && uses[input.id] == 1 &&
+                    !observed.contains(input.id)) truth_inputs.insert(input.id);
+        }
         const bool load_float_bits = optimizing_for_size(options_) && options_.fold_memory_operands;
         for (auto& block : current_.blocks) {
             for (auto& extension : block.instructions) {
@@ -16838,6 +16855,18 @@ private:
                 if (found == definitions.end()) continue;
                 auto& load = *found->second;
                 if (load.patch) continue;
+                // AND produces the same zero flag as TEST without a
+                // SETcc and a widening move on the incoming path.
+                const auto result = extension.defs.front();
+                if (extension.opcode == Opcode::Zext && result.kind == machine::RegisterKind::Virtual &&
+                    truth_inputs.contains(result.id) && uses[source.id] == 1 && !observed.contains(source.id) &&
+                    load.opcode == Opcode::TestNeImm && !load.has_side_effects &&
+                    load.uses.size() == 1 && load.uses.front().mode == result.mode) {
+                    load.opcode = Opcode::AndImm;
+                    load.defs = extension.defs;
+                    merged.insert(&extension);
+                    continue;
+                }
                 machine::Instruction* test = nullptr;
                 if (uses[source.id] != 1) {
                     if (reinterpret || uses[source.id] != 2 || load.has_side_effects ||
@@ -16849,7 +16878,6 @@ private:
                     test = branch->second;
                 }
                 if (reinterpret) {
-                    const auto result = extension.defs.front();
                     if ((source.mode.bits != 32 && source.mode.bits != 64) ||
                         result.mode != source.mode || result.kind != machine::RegisterKind::Virtual ||
                         current_.virtual_register_classes[result.id] != machine::VirtualRegisterClass::Integer ||

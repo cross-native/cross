@@ -319,7 +319,9 @@ With `-fcompare-branch-fusion`, testing an integer comparison's sole result
 against zero can branch on the original flags. With
 `-ffold-memory-operands`, an immediate comparison can read memory directly
 when the preceding load is nonvolatile, has the same width and its result
-is dead on both paths. For speed, `-fmachine-combine` can form a stride such
+is dead on both paths. With `-fmachine-combine`, a join whose only use
+is a zero test can take a nonzero bit mask directly in place of a
+widened boolean. For speed, `-fmachine-combine` can form a stride such
 as 24 with two scaled addresses when `lea` has lower latency than `imul`.
 With `-fschedule-insns2`, the scheduler weighs the issue cost of the whole
 prefix it would move above a conditional branch against the probability

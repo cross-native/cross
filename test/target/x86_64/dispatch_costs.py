@@ -37,6 +37,7 @@ for flags in (["-O2"], ["-O3"], ["-O3", "-fno-schedule-insns2"],
         if len(flags) == 1 or "-fno-machine-combine" in flags:
             folded = re.search(r"movslq\s+\d*\(", body("advance"))
             assert bool(folded) == (len(flags) == 1), body("advance")
+            assert ("setne" in body("merge_bits")) == (len(flags) > 1), body("merge_bits")
         path = body("route")
         assert "call\tread_next" in path and "%rsp" in path, path
         if "-fno-optimize-sibling-calls" in flags:

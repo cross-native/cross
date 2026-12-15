@@ -72,6 +72,22 @@ typedef struct Cell {
     return p + n;
 }
 
+[[noinline]] global u32 merge_bits(in const Cell *p, in u32 choose, in u32 fallback) {
+    u32 yes;
+    if (choose != 0u32) yes = (p->data & 15u32) != 0u32;
+    else yes = fallback;
+    if (yes) return p->data;
+    return 42u32;
+}
+
+[[noinline]] global u32 keep_bits(in const Cell *p, in u32 choose, in u32 fallback) {
+    u32 yes;
+    if (choose != 0u32) yes = (p->data & 15u32) != 0u32;
+    else yes = fallback;
+    if (yes) return yes + 1u32;
+    return 42u32;
+}
+
 [[abi("sysv_abi")]]
 global i32 test_entry() {
     Row rows[4] = {{2u64, 5u64, 29u8}, {7u64, 11u64, 37u8},
@@ -93,5 +109,8 @@ global i32 test_entry() {
     Cell cells[3] = {{2, 32}, {0, 12}, {-1, 2}};
     if (advance(cells) != cells + 2 || advance(cells + 2) != cells + 1) return 15;
     if (advance(cells + 1) != (const Cell *)0) return 16;
+    if (merge_bits(cells, 1, 3) != 42 || merge_bits(cells + 1, 1, 0) != 12) return 17;
+    if (merge_bits(cells, 0, 3) != 32 || merge_bits(cells + 1, 0, 0) != 42) return 18;
+    if (keep_bits(cells + 1, 1, 0) != 2 || keep_bits(cells, 0, 5) != 6) return 19;
     return 0;
 }
