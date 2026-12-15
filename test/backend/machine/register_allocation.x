@@ -51,12 +51,18 @@ global f64 allocated_float_split(in f64 left, in f64 right) {
     return product + clobbering_float_callee(right);
 }
 
+// A fixed call clobbers the volatile colors, so the product needs a save.
+[[noinline, abi("ms_abi")]]
+u64 clobbering_integer_callee(in u64 value) {
+    return value + 1;
+}
+
 [[noinline]]
 global u64 allocated_vla_split(in u64 value, in uptr count) {
     stack u8 bytes[count];
     u64 product = value * 7;
     bytes[0] = 2u8;
-    return product + allocation_callee(count) + bytes[0];
+    return product + clobbering_integer_callee(count) + bytes[0];
 }
 
 // Volatile values keep the over-aligned cells, and so their realigned frames.
@@ -67,12 +73,6 @@ struct allocated_aligned_cell [[aligned(64)]] {
 struct allocated_aligned_float_cell [[aligned(64)]] {
     volatile f64 value;
 };
-
-// A fixed call clobbers the volatile colors, so the product needs a save.
-[[noinline, abi("ms_abi")]]
-u64 clobbering_integer_callee(in u64 value) {
-    return value + 1;
-}
 
 [[noinline]]
 global u64 allocated_aligned_split(in u64 left, in u64 right) {

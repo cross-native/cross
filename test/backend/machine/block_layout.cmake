@@ -10,7 +10,7 @@ foreach(required CC HOST_CXX SOURCE RUNNER OUTPUT)
 endforeach()
 
 execute_process(
-    COMMAND "${CC}" -S -O2 -fno-tree-loop-vectorize
+    COMMAND "${CC}" -S -O2 -fpie -fno-tree-loop-vectorize
             -fno-unroll-loops -fno-if-conversion -fno-eval-calls
             -fno-tree-loop-rotate
             -target x86_64-unknown-linux-gnu "${SOURCE}"
@@ -81,7 +81,7 @@ if(nested_body STREQUAL "" OR NOT nested_fallthrough_count EQUAL 2 OR
 endif()
 
 execute_process(
-    COMMAND "${CC}" -S -O3 -fno-eval-calls
+    COMMAND "${CC}" -S -O3 -fpie -fno-eval-calls
             -fno-tree-loop-rotate
             -target x86_64-unknown-linux-gnu "${SOURCE}"
             -o "${OUTPUT}.O3.s"
@@ -167,7 +167,7 @@ else()
     set(HOST_ABI sysv_abi)
 endif()
 execute_process(
-    COMMAND "${CC}" "-mabi=${HOST_ABI}" -c -O2 -fno-eval-calls
+    COMMAND "${CC}" "-mabi=${HOST_ABI}" -c -O2 -fpie -fno-eval-calls
             "${SOURCE}" -o "${OUTPUT}.o"
     RESULT_VARIABLE object_status
     OUTPUT_VARIABLE object_stdout
