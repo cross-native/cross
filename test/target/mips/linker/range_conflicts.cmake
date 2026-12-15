@@ -99,3 +99,15 @@ run_checked("exclusive members" "${LD}" -T "${out}/exclusive.ld" "${out}/advance
             "--temporal-profile=${out}/advance.temporal" "--print-section-order=${out}/exclusive.order"
             "--section-order-seed=${out}/advance.seed" ${on} -o "${out}/exclusive.elf")
 expect_symbols("exclusive overlay peer" "${out}/exclusive.elf" resident=80004020 late=80004120)
+
+# The trial anchor used for a relative seed must remain output-relative.
+configure_file("${out}/priced-relative.order" "${out}/moved.seed" COPYONLY)
+file(READ "${out}/priced-relative.tsv" changes)
+expect("relative change at final offset" "${changes}" "moved\tprefix\t224\t32\t[^\t]+\t320\t32")
+foreach(flag IN ITEMS on off)
+    advance(moved-${flag} advance moved advance ${${flag}})
+    foreach(suffix order elf)
+        run_checked("relative reseed ${flag} ${suffix}" "${CMAKE_COMMAND}" -E compare_files
+                    "${out}/priced-relative.${suffix}" "${out}/moved-${flag}.${suffix}")
+    endforeach()
+endforeach()

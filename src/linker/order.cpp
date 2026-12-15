@@ -794,7 +794,7 @@ struct OrderUpdate {
     struct Append {
         std::size_t node;
         std::uint64_t end;
-        std::uint64_t budget;
+        std::uint64_t next_start;
     };
     std::vector<Append> appends;
 };
@@ -1609,8 +1609,11 @@ bool update_slots(StableRange& range, const StableRange& seed, std::vector<Stabl
                     tail -= reclaim;
                 }
                 if (options.range_conflicts && home != no_slot && slot.size > seed.slots[match[i]].size &&
-                    displaced_slots(tail).first != 0)
-                    update.appends.push_back({i, end, padding});
+                    displaced_slots(tail).first != 0) {
+                    const auto& next = *later.front();
+                    const auto start = next.anchor ? std::max(next.anchor->address, origin) - origin : next.base;
+                    update.appends.push_back({i, end, std::min(start, limit)});
+                }
                 padding -= tail - compact;
                 if (slot.offset < end) {
                     slot.cluster = range.ends.size() - 1;
@@ -1643,6 +1646,17 @@ bool update_slots(StableRange& range, const StableRange& seed, std::vector<Stabl
     }
 
     return true;
+}
+
+// Resolve trial offsets for both the change report and the final seed.
+void rebase_slots(OrderedRange& result) {
+    auto& range = result.range;
+    if (!result.item->order_anchor || range.ends.empty()) return;
+    const auto base = result.item->order_offset;
+    for (auto& end : range.ends) end = base + (end - range.base);
+    for (auto& slot : range.slots)
+        if (slot.cluster != no_slot) slot.offset = base + (slot.offset - range.base);
+    range.base = base;
 }
 
 void report_slots(std::ostream& report, const OrderedRange& result) {
@@ -1717,7 +1731,7 @@ void install(OrderedRange& r) {
 // have real slots, including any bodies that occupied the vacated home.
 void alternatives(OrderedRange& source, OrderedRange& last, OrderUpdate::Append append,
                   const InstructionCache& cache, std::uint64_t limit, const std::function<void()>& trial) {
-    const auto [i, end, budget] = append;
+    const auto [i, end, next_start] = append;
     const auto& prior = *source.update.seed;
     const auto& old = prior.slots[source.update.match[i]];
     auto& range = source.range;
@@ -1737,23 +1751,28 @@ void alternatives(OrderedRange& source, OrderedRange& last, OrderUpdate::Append 
     }
     const auto bounds = range.ends;
     ClusterSpace space(origin, range, range.slots);
+    // A compact placement can straddle the old end and consume part of
+    // the next range's prefix without moving any of its slots.
+    if (next_start > bounds.back()) space.extend_last(bounds.back(), next_start);
     for (std::size_t c = 0; c < bounds.size(); ++c) {
         for (const auto& [lo, hi] : space.gaps(c)) {
             const auto pad = alignment_padding(origin + lo, alignment);
             if (pad > hi - lo || saved.size > hi - lo - pad) continue;
             const auto first = lo + pad;
             const auto final = hi - saved.size;
-            range.slots[i].cluster = c;
-            for (auto at = first;; at += step) {
+            const auto place = [&](std::uint64_t at) {
+                range.slots[i].cluster = c;
                 range.slots[i].offset = at;
+                range.ends.back() = std::max(bounds.back(), at + saved.size);
                 trial();
+                range.ends.back() = bounds.back();
+            };
+            for (auto at = first;; at += step) {
+                place(at);
                 if (step > final - at || step >= period - (at - first)) break;
             }
             const auto back = final - (final - first) % alignment;
-            if (back != range.slots[i].offset) {
-                range.slots[i].offset = back;
-                trial();
-            }
+            if (back != range.slots[i].offset) place(back);
         }
     }
     range.slots[i].cluster = no_slot;
@@ -1779,7 +1798,7 @@ void alternatives(OrderedRange& source, OrderedRange& last, OrderUpdate::Append 
         range.slots = slots;
         source.update.shifted_for_growth = shifted;
         auto packed = pack_growth(i, old.cluster, anchor, origin, limit, range, source.nodes, slots);
-        if (packed && packed->ends.back() - bounds.back() <= budget) {
+        if (packed && packed->ends.back() <= std::max(bounds.back(), next_start)) {
             range.ends = std::move(packed->ends);
             repair(packed->shifts);
         }
@@ -1788,7 +1807,7 @@ void alternatives(OrderedRange& source, OrderedRange& last, OrderUpdate::Append 
         source.update.shifted_for_growth = shifted;
     }
 
-    if (&last == &source || !spill_path(source.item, last.item)) return;
+    if (!spill_path(source.item, last.item)) return;
     auto& dest = last.range;
     const auto tail = dest.ends.back();
     const auto pad = alignment_padding(origin + tail, alignment);
@@ -1860,13 +1879,10 @@ bool finish_section_order(const Link& link, std::vector<OrderedRange>& ranges,
         auto& range = result.range;
         fragment += result.prefix;
         if (!result.key.first.empty()) {
-            const auto old_base = range.base;
-            range.base = result.item->order_anchor ? result.item->order_offset : result.item->offset;
+            rebase_slots(result);
+            // Relative seeds include any new prefix in their first gap.
+            range.base = range.anchor && result.item->order_anchor ? result.item->order_offset : result.item->offset;
             if (range.anchor) range.anchor->address = output->address + range.base;
-            if (result.item->order_anchor && !range.ends.empty()) {
-                for (auto& end : range.ends) end = range.base + (end - old_base);
-                for (auto& slot : range.slots) slot.offset = range.base + (slot.offset - old_base);
-            }
             if (range.ends.empty()) {
                 initial_slots(range, range.slots, result.nodes, result.order, result.groups, std::nullopt, 0);
                 // Keep any trailing alignment or linker-generated thunks
@@ -1889,7 +1905,7 @@ bool finish_section_order(const Link& link, std::vector<OrderedRange>& ranges,
                 diagnostics.command_error("stable section order exceeds the address space in '" + result.key.first + "'");
                 return false;
             }
-            const auto prefix = result.item->order_anchor ? range.base - result.item->offset : 0;
+            const auto prefix = range.anchor ? range.base - result.item->offset : 0;
             const auto gaps = end - range.base - used + prefix;
             bytes += used;
             padding += gaps;
@@ -2641,9 +2657,11 @@ bool Link::order_sections(std::function<bool()>& finish) {
         const auto original = starts();
         // Sweep in layout order. Every trial propagates through later
         // anchors, region limits, end_at placements and script assertions.
+        const auto invalid = std::pair{std::numeric_limits<double>::infinity(), 0.0};
+        const bool compare_heat = cache->ways == 1 && !unknown.empty();
         const auto optimize = [&] {
             restore(original);
-            if (!valid()) return std::numeric_limits<double>::infinity();
+            if (!valid()) return invalid;
             auto least = price.change(initial, positions());
             for (auto* r : seeded) {
                 auto& anchor = *r->item->order_anchor;
@@ -2664,7 +2682,7 @@ bool Link::order_sections(std::function<bool()>& finish) {
                         least = score;
                         best = anchor.address;
                         best_exposure.reset();
-                    } else if (score == least && cache->ways == 1 && !unknown.empty()) {
+                    } else if (score == least && compare_heat) {
                         const auto candidate = exposure();
                         if (!best_exposure) {
                             anchor.address = best;
@@ -2678,9 +2696,9 @@ bool Link::order_sections(std::function<bool()>& finish) {
                     }
                 }
                 anchor.address = best;
-                if (!valid()) return std::numeric_limits<double>::infinity();
+                if (!valid()) return invalid;
             }
-            return least;
+            return std::pair{least, compare_heat ? exposure() : 0.0};
         };
         auto least = optimize();
         auto best = starts();
@@ -2690,6 +2708,7 @@ bool Link::order_sections(std::function<bool()>& finish) {
                 return r.placement == source.placement && r.update.seed;
             });
             const auto appends = source.update.appends;
+            if (&source == &last) continue;
             for (const auto& append : std::views::reverse(appends)) {
                 auto chosen = source, tail = last;
                 const auto limit = mask(UINT64_MAX) - source.placement->output->address;
@@ -2718,6 +2737,7 @@ bool Link::order_sections(std::function<bool()>& finish) {
     if (!refine()) return false;
     for (auto& r : ranges) {
         if (!r.update.seed) continue;
+        if (stable.range_conflicts) rebase_slots(r);
         std::ostringstream changes;
         report_slots(changes, r);
         r.changes = std::move(changes).str();
