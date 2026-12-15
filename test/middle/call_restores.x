@@ -23,7 +23,26 @@
     return first + second + a + b + c + d + e + f;
 }
 
+#ifdef CHECK_CLOBBER
+[[clobber("r9")]]
+#endif
+[[noinline]] static u64 quotient(u64 v, u64 d) {
+    if (v < d) return v;
+    return v / d;
+}
+
+[[noinline]] global u64 step(u64 a, u64 b, u64 c, u64 d, u64 e, u64 f) {
+    u64 h = a;
+    for (u64 i = 0; i < 9u64; ++i) {
+        u64 q = quotient(h + b, c);
+        h = (i & 1u64) ? q + d : q + e;
+    }
+    return h + b + c + d + e + f;
+}
+
 global u32 test_entry() {
+    if (step(42, 10, 3, 7, 20, 30) != 100) return 3;
+    if (step(42, 10, 29, 7, 20, 30) != 134) return 4;
     if (cells(1, 2, 3, 4, 5, 6, 7) != 84u64) return 1;
     if (constants(1, 2, 3, 4, 5, 6) != 0x123456789abcd0u64 * 12u64 + 51u64) return 2;
     return 0;

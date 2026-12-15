@@ -32,3 +32,19 @@ for flags in ([], ["-fno-rematerialize"], ["--model=" + str(model), "-mtune=slow
     subprocess.run([cxx, "-DCROSS_ENTRY=test_entry", tests / "support/native_entry.cpp",
                     obj, "-o", exe], check=True)
     subprocess.run([exe], check=True)
+
+# The loop's PHIs can use volatile colors that a private leaf never
+# writes. Respect both its declared effect and DIV's implicit high half.
+for flags in ([], ["-fno-ipa-ra"], ["-fno-register-allocation"]):
+    cmd = [cc, "-target", "x86_64-unknown-linux-gnu", "-mabi=sysv_abi", "-O2",
+           "-fcheck-machine-writes", "-fno-eval-calls", "-DCHECK_CLOBBER", *flags, source]
+    result = subprocess.run([*cmd, "--print-call-interfaces", "-S", "-o", "-"],
+                            text=True, capture_output=True, check=True)
+    if not flags:
+        kept = re.search(r"_quotient\tprivate.*kept=(.*)", result.stderr)[1].split(",")
+        assert "r10" in kept and not {"rdx", "r9", "rax", "r11"}.intersection(kept), kept
+        assert "divq" in result.stdout
+    subprocess.run([*cmd, "-c", "-o", obj], check=True)
+    subprocess.run([cxx, "-DCROSS_ENTRY=test_entry", tests / "support/native_entry.cpp",
+                    obj, "-o", exe], check=True)
+    subprocess.run([exe], check=True)

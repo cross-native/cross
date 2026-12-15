@@ -60,6 +60,7 @@ public:
         return entries_;
     }
     [[nodiscard]] std::vector<DynamicAbiPlan>& mutable_entries() {
+        boundary_preservation_.clear();
         return entries_;
     }
 
