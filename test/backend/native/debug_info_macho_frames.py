@@ -40,14 +40,9 @@ def text_bytes(obj):
     return "".join(re.findall(r"^\s*[a-f0-9]+ ((?:[a-f0-9]+ ?){1,4})  ", contents, re.M))
 
 
-plain = work / "plain.o"
-run(cc, *flags, source, "-o", plain)
-text = text_bytes(plain)
-assert text
-
-for kind, debug in ((".debug_frame", ["-g"]), (".eh_frame", [f"--model={model}", "-g=eh"])):
-    obj = work / (kind[1:] + ".o")
-    run(cc, *flags, *debug, source, "-o", obj)
+def check_frame(kind, debug, split, text, options):
+    obj = work / (kind[1:] + ("-split.o" if split else "-saved.o"))
+    run(cc, *options, *debug, source, "-o", obj)
     assert text_bytes(obj) == text
     print(run(dump, "--verify", obj), end="")
     disassembly = run(objdump, "--macho", "--disassemble", "--no-show-raw-insn", obj)
@@ -66,7 +61,8 @@ for kind, debug in ((".debug_frame", ["-g"]), (".eh_frame", [f"--model={model}",
             for saved in [re.findall(r"(\w+)=\[CFA(-\d+)\]", rules)]]
     assert rows[0][0] == start, fde[0]
     cfa, saves = 8, {"RIP": "-8"}
-    first_return = first_push = last_return = None
+    first_return = first_push = first_adjust = last_return = None
+    calls = 0
     for pc, op, operands in instructions:
         if pc >= end:
             break
@@ -80,13 +76,35 @@ for kind, debug in ((".debug_frame", ["-g"]), (".eh_frame", [f"--model={model}",
             cfa -= 8
             del saves[operands[1:].upper()]
         elif op in ("subq", "addq") and operands.endswith(", %rsp"):
+            first_adjust = first_adjust or pc
             amount = int(operands[1:].split(",")[0], 0)
             cfa += amount if op == "subq" else -amount
         elif op == "callq":
-            assert cfa > 8 and len(saves) > 1
+            calls += 1
+            assert cfa > 8
+            if split:
+                assert saves == {"RIP": "-8"}
+            else:
+                assert len(saves) > 1
         elif op == "retq":
             assert (cfa, saves) == (8, {"RIP": "-8"})
             first_return = first_return or pc
             last_return = pc
-    assert start < first_return < first_push < last_return == end - 1, fde[0]
+    assert calls == 2
+    if split:
+        assert first_push is None
+    prologue = first_adjust if split else first_push
+    assert start < first_return < prologue < last_return == end - 1, fde[0]
     print(kind, fde[0])
+
+
+# The cold path can save live values at the calls instead of pushing
+# preserved registers. Exercise both kinds of shrink-wrapped frames.
+for split in (False, True):
+    options = flags + (["-fshrink-wrap-separate"] if split else ["-fno-shrink-wrap-separate"])
+    plain = work / "plain.o"
+    run(cc, *options, source, "-o", plain)
+    text = text_bytes(plain)
+    assert text
+    for kind, debug in ((".debug_frame", ["-g"]), (".eh_frame", [f"--model={model}", "-g=eh"])):
+        check_frame(kind, debug, split, text, options)
