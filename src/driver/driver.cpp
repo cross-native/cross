@@ -2556,8 +2556,14 @@ int run_cc(int argc, char** argv, Diagnostics& diagnostics, CompilerOptions& opt
             opt.inline_group_growth = opt.inline_group_allowance;
             return emit();
         }
-        if (!opt.inline_group_growth || !*opt.inline_group_growth || !opt.inline_functions ||
-            !target->integrated_assembler) return emit();
+        if (!opt.inline_group_growth || !*opt.inline_group_growth || !opt.inline_functions)
+            return emit();
+        const auto seed = opt.inline_group_seed;
+        if (!target->integrated_assembler) {
+            if (!seed) return emit();
+            diagnostics.command_error("-finline-group-seed requires an integrated assembler");
+            return false;
+        }
         std::optional<mir::FitCache> fit_cache(std::in_place, opt, *subtarget,
             group.lowered->managed, group.lowered->data, group.lowered->managed.sample_profile);
         std::optional<native::FitFunctionCache> native_cache(std::in_place);
@@ -2768,15 +2774,15 @@ int run_cc(int argc, char** argv, Diagnostics& diagnostics, CompilerOptions& opt
             const auto scale = growth ? static_cast<long double>(probe_goal) / growth : 2;
             return project(requested * scale, 1, UINT64_MAX);
         };
-        auto budget = first_allowance();
+        auto budget = seed ? *seed : first_allowance();
         unsigned attempt = 1;
-        auto sample = measure(budget);
-        if (!sample && budget != requested) {
+        auto sample = budget ? measure(budget) : std::nullopt;
+        if (!seed && !sample && budget != requested) {
             ++attempt;
             budget = requested;
             sample = measure(budget);
         }
-        if (!sample) return emit_unmeasured();
+        if (!seed && !sample) return emit_unmeasured();
         const auto publish = [&](Observation best) {
             release_trials();
             if (!opt.print_machine_after.empty() || opt.verbose || serializer(opt.emit)) {
@@ -2800,10 +2806,14 @@ int run_cc(int argc, char** argv, Diagnostics& diagnostics, CompilerOptions& opt
             }
             return !diagnostics.errors();
         };
-        if (!sample->usage.growing_sites && budget == requested)
+        if (!seed && !sample->usage.growing_sites && budget == requested)
             return publish(std::move(*sample));
         auto best = measure(0);
         if (!best) {
+            if (seed) {
+                diagnostics.command_error("cannot measure zero allowance for -finline-group-seed");
+                return false;
+            }
             if (budget == requested) return publish(std::move(*sample));
             sample.reset();
             return emit_unmeasured();
@@ -2814,12 +2824,13 @@ int run_cc(int argc, char** argv, Diagnostics& diagnostics, CompilerOptions& opt
         std::uint64_t hi_growth = 0;
         // A clone or a loop can make size nonmonotone. Keep a measured fit
         // even if the next observation overshoots or cannot be assembled.
-        for (;; ++attempt) {
+        for (; sample; ++attempt) {
             const auto growth = sample->bytes - std::min(sample->bytes, floor);
             if (growth <= requested) {
                 lo = budget;
                 lo_growth = growth;
                 best = std::move(sample);
+                if (seed && budget == *seed) break;
                 // Use a batch of observed growth decisions before extrapolating
                 // their price. A sparse group keeps the conservative charge.
                 if (best->usage.growing_sites < 32 || !best->usage.refused_sites ||
@@ -2836,7 +2847,6 @@ int run_cc(int argc, char** argv, Diagnostics& diagnostics, CompilerOptions& opt
             budget = project(next, lo + 1, upper);
             sample.reset();
             sample = measure(budget);
-            if (!sample) break;
         }
         opt.inline_group_growth = lo;
         if (opt.print_inlining)

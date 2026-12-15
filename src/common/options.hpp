@@ -337,6 +337,7 @@ struct CompilerOptions {
     unsigned inline_hot_limit{};
     std::optional<unsigned> inline_unit_growth;
     std::optional<std::uint64_t> inline_group_growth;
+    std::optional<std::uint64_t> inline_group_seed;
     std::optional<std::uint64_t> inline_group_allowance;
     unsigned inline_cold_ws_permille{};
     std::optional<DebugInfoOptions> debug_info;

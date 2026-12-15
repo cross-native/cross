@@ -13,7 +13,9 @@ flags = ["-target", target, "-O2", "-fno-eval-calls", "-fno-inline-functions-cal
 
 
 def compile(mode, budget, report=True, unit=source, options=flags):
-    command = [cc, mode, *options, "-finline-group-growth=" + str(budget)]
+    command = [cc, mode, *options]
+    if budget is not None:
+        command.append("-finline-group-growth=" + str(budget))
     if report:
         command.append("--print-inlining")
     result = subprocess.run([*command, unit, "-o", output], check=True, capture_output=True)
@@ -82,6 +84,32 @@ if reader:
                  and v[3] == "FUNC" and v[6] != "UND")
     assert actual == function_bytes(fitted)
 
+# The initial charge fits with spare room. A seed keeps it even though
+# the ordinary fit above spends more. Check the bytes by direct replay.
+def seeded(unit, options, cap, seed, floor):
+    result, listing = compile("-c", cap, unit=unit,
+                              options=[*options, f"-finline-group-seed={seed}"])
+    record, = [r for r in listing if r[0] == "inline-budget"]
+    requested, selected, size, delta = map(int, record[1:])
+    assert requested == cap and size == floor
+    assert delta == max(0, function_bytes(listing) - size) <= cap
+    replay = compile("-c", cap, unit=unit,
+                     options=[*options, f"-finline-group-allowance={selected}"])
+    assert replay == (result, [r for r in listing if r[0] != "inline-budget"])
+    return selected, delta
+
+
+selected, delta = seeded(many, ordinary, request, request, floor_bytes)
+assert selected == request and delta < request
+assert seeded(many, ordinary, request, 0, floor_bytes) == (0, 0)
+assert compile("-c", request, unit=many, options=ordinary) == (obj, fitted)
+for cap in (None, 0):
+    unseeded = compile("-c", cap, unit=many, options=ordinary)
+    assert compile("-c", cap, unit=many, options=[*ordinary, "-finline-group-seed=840"]) == unseeded
+for extra in (["-finline-group-seed=0", f"-finline-group-allowance={allowance}"],
+              [f"-finline-group-allowance={allowance}", "-finline-group-seed=0"]):
+    assert compile("-c", 1, unit=many, options=[*ordinary, *extra]) == (pinned, pinned_report)
+
 # The same batch changes only a small share of this group. Check the exact
 # fit after sparse repricing, with debug output and different worker counts.
 sparse = Path(output).with_suffix(".sparse.x")
@@ -98,6 +126,10 @@ request, allowance, floor_bytes, growth = map(int, record[1:])
 assert request == 840 and allowance > request, record
 assert floor_bytes == function_bytes(zero)
 assert growth == max(0, function_bytes(fitted) - floor_bytes) <= request
+
+# Replaying the measured allowance as a seed bypasses sparse repricing.
+assert compile("-c", request, unit=sparse,
+               options=[*sparse_flags, f"-finline-group-seed={allowance}"]) == (serial, fitted)
 
 # Doubleword shifts expand after selection on o32. On x86-64 the encoded
 # operations also cost more than their nominal instruction width here.
@@ -118,6 +150,14 @@ assert request == budget and floor_bytes == function_bytes(zero)
 assert growth == max(0, function_bytes(fitted) - floor_bytes) <= request
 if target.startswith(("mips", "x86_64")):
     assert 0 < allowance < request, record
+
+# Use the measured growth at a large allowance to force an overshoot
+# on every target. The smaller allowance must still be a measured fit.
+seed = 8 * int(site[4])
+_, delta = seeded(wide, wide_flags, 10000, seed, floor_bytes)
+assert delta > 1
+selected, _ = seeded(wide, wide_flags, delta // 2, seed, floor_bytes)
+assert 0 < selected < seed
 
 # The called-once pass lists a call it inlines after the ordinary walk
 # refused it.
