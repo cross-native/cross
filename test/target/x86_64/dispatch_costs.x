@@ -103,8 +103,22 @@ halt:
     return z;
 }
 
+typedef struct Pair { u64 first; u8 second; } Pair;
+[[noinline]]
+global void move_pair(Pair *base, u32 word) {
+    u32 i = (word >> 13u32) & 127u32;
+    u32 j = (word >> 4u32) & 127u32;
+    base[j].first = base[i].first;
+    base[j].second = base[i].second;
+}
+
 [[abi("sysv_abi")]]
 global i32 test_entry() {
+    Pair pairs[3] = {{0, 0}, {73, 29}, {1, 1}};
+    move_pair(pairs, 0xfff02020u32);
+    if (pairs[2].first != 73 || pairs[2].second != 29) return 31;
+    move_pair(pairs, 0x2010u32);
+    if (pairs[1].first != 73 || pairs[1].second != 29) return 32;
     Row rows[4] = {{2u64, 5u64, 29u8}, {7u64, 11u64, 37u8},
                    {13u64, 17u64, 2u8}, {19u64, 23u64, 0u8}};
     if (offset(rows + 2, -2) != rows || offset(rows, 3) != rows + 3) return 1;

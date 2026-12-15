@@ -21742,8 +21742,9 @@ private:
             };
             auto problem = native::build_allocation_problem(current_, file, policy);
             std::vector<std::uint64_t> integer_home_bytes(count);
-            const auto home_effects = for_size ? problem.home_effects
-                                               : std::vector<native::AllocationHomeEffect>{};
+            // Settling scratch conflicts consumes these effects and may
+            // repeat allocation. Keep them for the final recoloring test.
+            const auto home_effects = problem.home_effects;
             if (for_size && !preserved_integer_colors.empty()) {
                 // Count each operand once per instruction. Homes used directly
                 // by an instruction only add the address bytes, while a
@@ -21911,13 +21912,40 @@ private:
                 return cost;
             };
             (void)native::color_registers(current_, file, own, policy, problem);
-            // A forward phi can take a load directly in its own register after
-            // coloring, without reserving low-priority colors ahead of loop webs.
             std::vector<const machine::Instruction*> defining(count);
             for (const auto& block : current_.blocks)
                 for (const auto& value : block.instructions)
                     for (const auto reg : value.defs)
                         if (reg.kind == machine::RegisterKind::Virtual) defining[reg.id] = &value;
+            const auto can_recolor = [&](std::uint32_t member, auto old, auto color,
+                                         std::optional<std::uint32_t> join) {
+                const auto& candidate = problem.values[member];
+                if (!eligible[member] || !general(member) || !defining[member] ||
+                    is_phi(*defining[member]) || parameter_endpoints[member] ||
+                    fixed_result_endpoints[member] || fixed_argument_endpoints[member] ||
+                    direct_return_endpoints[member] || !candidate.backedges.empty() ||
+                    !candidate.endpoints.empty() || !candidate.ranked_endpoints.empty() ||
+                    std::ranges::any_of(candidate.forward_phis, [&](auto phi) { return phi != join; }) ||
+                    (!problem.reservations.empty() && problem.reservations[member].contains(color->value)) ||
+                    candidate.forbidden.contains(color->value) ||
+                    std::ranges::find(candidate.candidates, color->value, &native::RegisterCandidate::first)
+                        == candidate.candidates.end() ||
+                    problem.needs_call_split(member, {static_cast<std::uint16_t>(color->value)},
+                                             current_.virtual_registers[member].bits) ||
+                    std::ranges::any_of(candidate.neighbors, [&](auto other) {
+                        return current_.virtual_register_assignments[other] == color;
+                    })) return false;
+                // Preserve both sides of each active home scratch conflict.
+                return std::ranges::none_of(home_effects, [&](const auto& effect) {
+                    return effect.affected.contains(member) &&
+                        (effect.units.contains(old->value) || effect.units.contains(color->value)) &&
+                        (effect.triggers.empty() || std::ranges::any_of(effect.triggers, [&](auto value) {
+                            return !current_.virtual_register_assignments[value.value];
+                        }));
+                });
+            };
+            // A forward phi can take a load directly in its own register after
+            // coloring, without reserving low-priority colors ahead of loop webs.
             for (std::uint32_t id = 0; id < count; ++id) {
                 if (!defining[id] || !is_phi(*defining[id])) continue;
                 const auto color = current_.virtual_register_assignments[id];
@@ -21939,34 +21967,8 @@ private:
                             scalar_arithmetic(base_opcode(definition->opcode)).empty()) continue;
                         // Recolor the whole set of coalesced operands or leave it alone.
                         std::vector<std::uint32_t> group{source};
-                        const auto fits = [&](std::uint32_t member) {
-                            const auto& candidate = problem.values[member];
-                            if (!eligible[member] || !general(member) || !defining[member] ||
-                                is_phi(*defining[member]) || parameter_endpoints[member] ||
-                                fixed_result_endpoints[member] || fixed_argument_endpoints[member] ||
-                                direct_return_endpoints[member] || !candidate.backedges.empty() ||
-                                !candidate.endpoints.empty() || !candidate.ranked_endpoints.empty() ||
-                                std::ranges::any_of(candidate.forward_phis, [&](auto phi) { return phi != id; }) ||
-                                (!problem.reservations.empty() && problem.reservations[member].contains(color->value)) ||
-                                candidate.forbidden.contains(color->value) ||
-                                std::ranges::find(candidate.candidates, color->value, &native::RegisterCandidate::first)
-                                    == candidate.candidates.end() ||
-                                problem.needs_call_split(member, {static_cast<std::uint16_t>(color->value)},
-                                                         current_.virtual_registers[member].bits) ||
-                                std::ranges::any_of(candidate.neighbors, [&](auto other) {
-                                    return current_.virtual_register_assignments[other] == color;
-                                })) return false;
-                            // Preserve both sides of each active home scratch conflict.
-                            return std::ranges::none_of(problem.home_effects, [&](const auto& effect) {
-                                return effect.affected.contains(member) &&
-                                    (effect.units.contains(old->value) || effect.units.contains(color->value)) &&
-                                    (effect.triggers.empty() || std::ranges::any_of(effect.triggers, [&](auto value) {
-                                        return !current_.virtual_register_assignments[value.value];
-                                    }));
-                            });
-                        };
                         std::size_t i = 0;
-                        for (; i < group.size() && fits(group[i]); ++i) {
+                        for (; i < group.size() && can_recolor(group[i], old, color, id); ++i) {
                             const auto& member = problem.values[group[i]];
                             for (const auto* partners : {&member.destructive, &member.affinities})
                                 for (const auto other : *partners)
@@ -21986,6 +21988,30 @@ private:
 
             native::settle_home_register_effects(current_, file, own, policy, problem,
                                                  file.class_for(machine::VirtualRegisterClass::Integer, 64));
+            // A dword write clears the upper half. Allocation can tie the
+            // low bits to the producer before the wider result gets a home.
+            // Retry that tie without breaking another coalesced operand.
+            if (options_.peephole2 && options_.optimize_for == OptimizationGoal::Speed) {
+                for (std::uint32_t id = 0; id < count; ++id) {
+                    const auto* op = defining[id];
+                    if (!op || op->opcode != Opcode::Zext || op->uses.size() != 1 ||
+                        op->uses.front().kind != machine::RegisterKind::Virtual ||
+                        op->uses.front().mode != machine::i32 || current_.virtual_registers[id].bits != 64) continue;
+                    const auto input = op->uses.front().id;
+                    const auto& range = problem.values[id];
+                    const auto old = current_.virtual_register_assignments[id];
+                    const auto color = current_.virtual_register_assignments[input];
+                    if (!old || !color || old == color || !range.calls.empty() ||
+                        !defining[input] || !writes_dword_value(*defining[input]) ||
+                        !can_recolor(id, old, color, std::nullopt)) continue;
+                    const auto coalesced = [&](auto other) {
+                        return current_.virtual_register_assignments[other] == old;
+                    };
+                    if (std::ranges::none_of(range.destructive, coalesced) &&
+                        std::ranges::none_of(range.affinities, coalesced))
+                        current_.virtual_register_assignments[id] = color;
+                }
+            }
             return problem;
         }();
 

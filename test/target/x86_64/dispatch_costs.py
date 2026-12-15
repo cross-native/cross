@@ -17,7 +17,7 @@ args = [cc, "-target", "x86_64-unknown-linux-gnu", "-mabi=" + abi,
 
 for flags in (["-O2"], ["-O3"], ["-O3", "-fno-schedule-insns2"],
               ["-O2", "-fno-machine-combine"], ["-O2", "-fno-fold-memory-operands"],
-              ["-O2", "-fno-shrink-wrap"], ["-O2", "-fno-optimize-sibling-calls"],
+              ["-O2", "-fno-peephole2"], ["-O2", "-fno-shrink-wrap"], ["-O2", "-fno-optimize-sibling-calls"],
               ["-O2", "-fno-compare-branch-fusion"], ["-Os"], ["-Oz"]):
     asm = subprocess.check_output([*args, *flags, "-S", source, "-o", "-"], text=True)
 
@@ -41,6 +41,9 @@ for flags in (["-O2"], ["-O3"], ["-O3", "-fno-schedule-insns2"],
         if len(flags) == 1 or "-fno-fold-memory-operands" in flags:
             indirect = re.search(r"jmp\s+\*\(", body("walk"))
             assert bool(indirect) == (len(flags) == 1), body("walk")
+        if len(flags) == 1 or "-fno-peephole2" in flags:
+            first_mask = body("move_pair").split("andl", 1)[1].splitlines()
+            assert first_mask[1].strip().startswith("movl") == (len(flags) > 1), body("move_pair")
         path = body("route")
         assert "call\tread_next" in path and "%rsp" in path, path
         if "-fno-optimize-sibling-calls" in flags:
