@@ -43,7 +43,7 @@ def main():
     dispatch = args.output / "residual_dispatch.o"
     result = subprocess.run(
         [args.cc, "-target", "x86_64-unknown-linux-gnu", f"-mabi={args.abi}",
-         f"-{args.level}", "-fjump-tables", "--print-machine-after=final",
+         f"-{args.level}", "-fpie", "-fjump-tables", "--print-machine-after=final",
          "-c", source / "residual_dispatch.x", "-o", dispatch],
         capture_output=True, text=True,
     )

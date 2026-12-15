@@ -1722,7 +1722,7 @@ if(BUILD_TESTING)
             -DSOURCE=${CMAKE_SOURCE_DIR}/test/language/switch/nested.x
             -DRUNNER=${CMAKE_SOURCE_DIR}/test/support/native_entry.cpp
             -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/switch-nested-${level}
-            -DENTRY=switch_nested_entry -DEXPECTED=0 -DCC_FLAGS=-${level}
+            -DENTRY=switch_nested_entry -DEXPECTED=0 "-DCC_FLAGS=-${level};-fpie"
             -P "${CMAKE_SOURCE_DIR}/test/support/run_native.cmake")
         set_tests_properties(cross_switch_nested_${level} PROPERTIES
             LABELS "check.runtime;arch.x86_64;backend.native;feature.control;opt.${level}")
@@ -1751,7 +1751,7 @@ if(BUILD_TESTING)
             -DSOURCE=${tables_source}
             -DRUNNER=${CMAKE_SOURCE_DIR}/test/support/native_entry.cpp
             -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/switch-tables-${level}
-            -DENTRY=test_entry -DEXPECTED=0 -DCC_FLAGS=-${level}
+            -DENTRY=test_entry -DEXPECTED=0 "-DCC_FLAGS=-${level};-fpie"
             -P "${CMAKE_SOURCE_DIR}/test/support/run_native.cmake")
         set_tests_properties(cross_switch_tables_${level} PROPERTIES
             LABELS "check.runtime;arch.x86_64;backend.native;feature.control;opt.${level}")
@@ -14100,6 +14100,13 @@ if(BUILD_TESTING)
                 -P "${CMAKE_SOURCE_DIR}/test/middle/range_tests.cmake")
     set_tests_properties(cross_range_tests_codegen PROPERTIES
         LABELS "check.compile;arch.x86_64;middle;backend.native;feature.optimization;opt.O2")
+    if(CMAKE_HOST_SYSTEM_NAME STREQUAL "Linux")
+        add_test(NAME cross_x86_64_switch_tables
+            COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/test/target/x86_64/switch_tables.py"
+                $<TARGET_FILE:cross_cc> "${CMAKE_CXX_COMPILER}" "${CMAKE_CURRENT_BINARY_DIR}/switch-tables")
+        set_tests_properties(cross_x86_64_switch_tables PROPERTIES
+            LABELS "check.codegen;check.runtime;arch.x86_64;backend.native;feature.control;feature.pic;opt.O2")
+    endif()
     add_test(NAME cross_x86_64_call_restores
         COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/test/target/x86_64/call_restores.py"
             $<TARGET_FILE:cross_cc> "${CMAKE_CXX_COMPILER}" "${CMAKE_CURRENT_BINARY_DIR}/call-restores")

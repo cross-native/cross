@@ -9,9 +9,9 @@ foreach(required CC HOST_CXX SOURCE RUNNER OUTPUT)
     endif()
 endforeach()
 foreach(mode normal speed disabled)
-    set(flags -O2 -mabi=ms_abi)
+    set(flags -O2 -mabi=ms_abi -fpie)
     if(mode STREQUAL speed)
-        set(flags -O3 -mabi=ms_abi)
+        set(flags -O3 -mabi=ms_abi -fpie)
     endif()
     if(mode STREQUAL disabled)
         list(APPEND flags -fno-jump-tables)
@@ -58,7 +58,7 @@ foreach(level O0 Og O2 O3 Os Oz)
     execute_process(COMMAND "${CMAKE_COMMAND}" -DCC=${CC} -DHOST_CXX=${HOST_CXX}
         -DSOURCE=${SOURCE} -DRUNNER=${RUNNER}
         -DOUTPUT=${OUTPUT}-${level} -DENTRY=switch_entry -DEXPECTED=0
-        -DCC_FLAGS=-${level} -P "${CMAKE_CURRENT_LIST_DIR}/../../support/run_native.cmake"
+        "-DCC_FLAGS=-${level};-fpie" -P "${CMAKE_CURRENT_LIST_DIR}/../../support/run_native.cmake"
         RESULT_VARIABLE status OUTPUT_VARIABLE out ERROR_VARIABLE err)
     if(NOT status EQUAL 0)
         message(FATAL_ERROR "switch runtime failed at ${level}\n${out}\n${err}")

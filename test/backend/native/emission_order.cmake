@@ -128,7 +128,7 @@ if(DEFINED RUNNER)
     file(APPEND "${directory}/src/c.x" "${c_check}")
     foreach(level O0 O2 O3 Os Oz)
         run("${level} -c" "${directory}" "${CC}" -c -target ${TRIPLE} -mabi=${host_abi}
-            -${level} ${units} -o run-${level}.o)
+            -${level} -fpie ${units} -o run-${level}.o)
         run("${level} link" "${directory}" "${HOST_CXX}" -DCROSS_ENTRY=c_check
             "${RUNNER}" run-${level}.o -o run-${level}.exe)
         execute_process(COMMAND "${directory}/run-${level}.exe"

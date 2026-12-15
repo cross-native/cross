@@ -217,7 +217,15 @@ enum class LoweringPass : std::uint16_t {
 // do not account for the memory operand.
 constexpr unsigned cache_hit_latency = 4;
 
-native::JumpTableCosts jump_table_costs(const Subtarget& subtarget) {
+// Only a fixed-address small ELF image can name the table with a
+// signed disp32 and no base. Size goals keep the four-byte entries.
+bool absolute_jump_tables(const Subtarget& subtarget, const CompilerOptions& options) {
+    return options.optimize_for == OptimizationGoal::Speed && options.fold_memory_operands &&
+        options.code_model == CodeModel::Small && !options.position_independent &&
+        subtarget.object_format() == ObjectFormat::Elf;
+}
+
+native::JumpTableCosts jump_table_costs(const Subtarget& subtarget, const CompilerOptions& options) {
     const auto latency = [&](std::string_view name) {
         const auto id = find_instruction_cost(subtarget.target(), name);
         return id ? subtarget.latency(*id) : 1U;
@@ -235,6 +243,10 @@ native::JumpTableCosts jump_table_costs(const Subtarget& subtarget) {
     costs.rebase = {subtarget.latency(Instruction::Subq), 4};
     costs.landing = {jump, 2};
     costs.entry_bytes = 4;
+    if (absolute_jump_tables(subtarget, options)) {
+        costs.dispatch = {check + cache_hit_latency + jump, 6 + 7};
+        costs.entry_bytes = 8;
+    }
     costs.duplicated_copy_bytes = 3;
     return costs;
 }
@@ -1983,10 +1995,14 @@ public:
             form(Op::SimdCmpq, {imm(table.entries.size() - 1), r(wide)}).defs = {flags()};
             code_.push_back(layout_branch(value_, machine::BlockOperand{table.fallback}, Op::FlagsUgt));
         }
+        const machine::SymbolOperand symbol{"jump.table." + std::to_string(table_index),
+                                            0, false, {}, {}, {}, table_index};
+        if (absolute_jump_tables(subtarget_, options_)) {
+            form(Op::LayoutJumpIndirect, {symbol, r(wide), imm(8)}).has_side_effects = true;
+            return;
+        }
         const auto offset = destructive ? wide : value_.clobbers.back();
-        auto& address = form(Op::LayoutTableAddress,
-            {machine::SymbolOperand{"jump.table." + std::to_string(table_index),
-                                    0, false, {}, {}, {}, table_index}}, r(base));
+        auto& address = form(Op::LayoutTableAddress, {symbol}, r(base));
         address.may_load = false;
         auto& load = form(Op::LayoutTableOffset, {r(offset)});
         load.defs = {offset};
@@ -14943,7 +14959,7 @@ private:
             return mask->value;
         };
         policy.goal = options_.optimize_for;
-        policy.costs = jump_table_costs(subtarget_);
+        policy.costs = jump_table_costs(subtarget_, options_);
         if (!native::form_jump_tables(current_, policy)) return;
 
         // A selector used only by this jump may still be live around
@@ -25557,8 +25573,9 @@ public:
             emitted_tables_.clear();
             for (const auto id : function.layout)
                 for (const auto& op : function.blocks[id.value].instructions)
-                    if (op.opcode == Opcode::LayoutTableAddress)
-                        emitted_tables_.push_back(*std::get<machine::SymbolOperand>(op.operands.front()).jump_table);
+                    if (op.opcode == Opcode::LayoutTableAddress || op.opcode == Opcode::LayoutJumpIndirect)
+                        if (const auto* symbol = std::get_if<machine::SymbolOperand>(&op.operands.front()))
+                            emitted_tables_.push_back(*symbol->jump_table);
             stack_usage_ = {};
             emit_function(function);
             const bool tables_in_code = entity.mergeable && format_ == ObjectFormat::MachO;
@@ -27450,13 +27467,15 @@ private:
     }
 
     void emit_jump_tables(const machine::Function& function, bool in_code) {
-        if (!emitted_tables_.empty()) output_ << ".p2align 2\n";
+        const bool absolute = absolute_jump_tables(subtarget_, options_);
+        if (!emitted_tables_.empty()) output_ << (absolute ? ".p2align 3\n" : ".p2align 2\n");
         for (const auto index : emitted_tables_) {
             const auto label = jump_table_label(function, index);
             if (in_code) output_ << ".data_region jt32\n";
             output_ << label << ":\n";
             for (const auto target : function.jump_tables[index].entries)
-                output_ << "\t.long " << block_label(function, target) << '-' << label << '\n';
+                if (absolute) output_ << "\t.quad " << block_label(function, target) << '\n';
+                else output_ << "\t.long " << block_label(function, target) << '-' << label << '\n';
             if (in_code) output_ << ".end_data_region\n";
         }
     }
@@ -29673,7 +29692,12 @@ private:
             break;
         }
         case Opcode::LayoutJumpIndirect:
-            if (value.may_load)
+            if (const auto* symbol = std::get_if<machine::SymbolOperand>(&value.operands.front())) {
+                const auto label = jump_table_label(function, *symbol->jump_table);
+                const auto scale = std::get<machine::ImmediateOperand>(value.operands[2]).value;
+                instruction("jmp", "*" + label + "(," + scalar_operand(function, value.operands[1]) +
+                                    "," + std::to_string(scale) + ")");
+            } else if (value.may_load)
                 instruction("jmp", "*" + scalar_address(function, value, value.uses.size() == 2, true));
             else
                 instruction("jmp", "*" + scalar_operand(function, value.operands.front()));
