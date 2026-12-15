@@ -21742,6 +21742,8 @@ public:
         const auto read = last_.find(base.value);
         if (read == last_.end()) return false;
         if (read->second >= to) return true;
+        // A final argument use ends before the call clobbers its registers.
+        if (function_.values[block.values[read->second].value].kind == ValueKind::Call) return false;
         const auto cost = budget_.weight(base)[0];
         if (!cost) return false;
         for (auto i = read->second + 1; i <= to; ++i)

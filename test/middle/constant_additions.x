@@ -49,6 +49,15 @@ TEST u32 across_call(u32 x) {
     return n + 7u32;
 }
 
+// A last read as an argument still ends before the call clobbers.
+TEST u32 call_argument(u32 x) {
+    u32 n = x + 6u32;
+    seen = n;
+    publish(x);
+    seen = n;
+    return n + 7u32;
+}
+
 TEST u32 already_live(u32 x) {
     u32 n = x + 6u32;
     publish(n);
@@ -147,6 +156,7 @@ global i32 test_entry() {
     if (already_live(7) != 20 || seen != 7) return 18;
     seen = 3;
     if (crowded(7) != 20 || seen != 54) return 19;
+    if (call_argument(7) != 20 || seen != 13) return 20;
     return 0;
 }
 
