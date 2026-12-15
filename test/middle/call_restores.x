@@ -95,7 +95,15 @@ global u64 (*operation)(u64, u64) = &divide;
     return h + a + b + c + d + e + f;
 }
 
+[[noinline]] global u64 infrequent(u64 a, u64 b, u64 c, u64 d) {
+    if ($::expect(a == 0u64, 0)) {
+        a = sum(a, b, c, d, 5, 6);
+    }
+    return a + b + c + d;
+}
+
 global u32 test_entry() {
+    if (infrequent(0, 2, 3, 4) != 29 || infrequent(1, 2, 3, 4) != 10) return 9;
     if (chain(42, 10, 3, 7, 20, 30) != 109) return 6;
     if (chain(42, 10, 99, 7, 20, 30) != 280) return 7;
     if (cycles(42, 10, 3, 7, 20, 30) != 1005) return 8;

@@ -751,6 +751,10 @@ std::size_t color_degree(machine::Function& function, const RegisterFile& file,
         if (policy.price_register_saves || policy.encoding_cost || !problem.copies_of[id].empty() || !value.backedges.empty() ||
             !value.ranked_endpoints.empty() || !value.destructive.empty()) {
             const auto move_bytes = policy.copy_move_bytes ? policy.copy_move_bytes(id) : 0;
+            const bool compare_splits = policy.cheaper_split && !value.calls.empty() &&
+                std::ranges::any_of(split_colors, [&](auto color) {
+                    return !hard(id, color) && !conflict(id, color) && policy.cheaper_split(id, color);
+                });
             const auto cost = [&](RegisterCandidate color) {
                 const bool tied = std::any_of(value.destructive.begin(), value.destructive.end(),
                     [&](auto other) { return assignments[other] == machine::PhysicalRegisterId{color.first}; });
@@ -765,7 +769,12 @@ std::size_t color_degree(machine::Function& function, const RegisterFile& file,
                 const auto copies = move_bytes ? (edges + !tied) * move_bytes + traffic + encoding
                     : policy.parallel_exchange_cost ? edges + (!tied ? entry_edge_weight : 0)
                     : static_cast<std::uint64_t>(closes_cycle(id, color));
-                return std::tuple{split(id, color), -static_cast<std::int64_t>(endpoint_rank(value, color.first)),
+                // Prefer an intact volatile or already paid color. Only
+                // a cheap call split can outrank opening another save.
+                const auto rank = split(id, color)
+                    ? (compare_splits && policy.cheaper_split(id, color) ? 1 : 3)
+                    : (compare_splits && fresh_save_cost(color) ? 2 : 0);
+                return std::tuple{rank, -static_cast<std::int64_t>(endpoint_rank(value, color.first)),
                                   !move_bytes && !policy.parallel_exchange_cost && !tied, splits_partner(color),
                                   copies, !tied,
                                   traffic, !shares_affinity,

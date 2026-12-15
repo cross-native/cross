@@ -21760,6 +21760,31 @@ private:
                 return {};
             };
             auto problem = native::build_allocation_problem(current_, file, policy);
+            std::vector<std::uint64_t> frequencies;
+            const auto move = subtarget_.instruction_cost(Instruction::Movq);
+            const auto push = find_instruction_cost(subtarget_.target(), "pushq");
+            const auto pop = find_instruction_cost(subtarget_.target(), "popq");
+            if (push && pop && !dynamic_stack && !realigned_stack &&
+                options_.shrink_wrap && options_.shrink_wrap_separate &&
+                options_.optimize_for == OptimizationGoal::Speed &&
+                !problem.calls.empty() && !current_.frame.elide_incoming_saves && move.available) {
+                // A frame save runs on entry and on one exit. A caller save
+                // pays the reload latency but only on paths through the call.
+                frequencies = native::estimated_block_frequencies(current_, 65536);
+                policy.cheaper_split = [&](std::uint32_t id, native::RegisterCandidate color) {
+                    if (!general(id)) return false;
+                    std::uint64_t calls = 0;
+                    for (const auto index : problem.values[id].calls) {
+                        const auto& call = problem.calls[index];
+                        if (!call.preservation.preserves(color, current_.virtual_registers[id].bits))
+                            calls += frequencies[call.block];
+                    }
+                    const auto save = subtarget_.instruction_cost(*push).issue +
+                                      subtarget_.instruction_cost(*pop).issue;
+                    const auto split = std::uint64_t{2} * move.issue + cache_hit_latency;
+                    return calls * split < frequencies[current_.entry.value] * save;
+                };
+            }
             std::vector<std::uint64_t> integer_home_bytes(count);
             // Settling scratch conflicts consumes these effects and may
             // repeat allocation. Keep them for the final recoloring test.
@@ -21892,7 +21917,8 @@ private:
                 // A split stores and reloads the home at each call.
                 if (literal || ((!policy.call_split || !integer) && value.uses + 1 < 2 * value.calls.size())) {
                     std::erase_if(value.candidates, [&](auto color) {
-                        return problem.needs_call_split(id, color, current_.virtual_registers[id].bits);
+                        return problem.needs_call_split(id, color, current_.virtual_registers[id].bits) &&
+                               (literal || !policy.cheaper_split || !policy.cheaper_split(id, color));
                     });
                 }
             }

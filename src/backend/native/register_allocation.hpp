@@ -68,6 +68,8 @@ struct AllocationPolicy {
     // With degree priority, price fresh saves and call splits.
     bool price_register_saves{};
     bool amortize_register_saves{};
+    // Prefer a call split that costs less than opening a new frame save.
+    std::function<bool(std::uint32_t, RegisterCandidate)> cheaper_split;
     // Additional cost of withdrawing a save from the tentative coloring.
     std::function<std::uint64_t(std::span<const std::optional<machine::PhysicalRegisterId>>,
                                 std::uint16_t, std::uint64_t)> save_benefit;

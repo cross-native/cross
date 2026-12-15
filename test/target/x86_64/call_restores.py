@@ -80,3 +80,27 @@ for flags in ([], ["-fno-ipa-ra"], ["-fno-register-allocation"],
     subprocess.run([cxx, "-DCROSS_ENTRY=test_entry", tests / "support/native_entry.cpp",
                     obj, "-o", exe], check=True)
     subprocess.run([exe], check=True)
+
+# Choose a cold call split over three fresh saves, unless moves are
+# expensive. Unwind information still describes the ordinary frame.
+model.write_text('''cpu "slow-move" {
+    architecture = "x86-64";
+    inherits = "generic";
+    instruction "movq" { issue = 30; }
+}
+''')
+for flags in ([], ["-fno-shrink-wrap-separate"], ["-fasynchronous-unwind-tables"],
+              ["--model=" + str(model), "-mtune=slow-move"]):
+    cmd = [cc, "-target", "x86_64-unknown-linux-gnu", "-mabi=sysv_abi", "-O2",
+           "-fcheck-machine-writes", "-fno-eval-calls", *flags, source]
+    result = subprocess.run([*cmd, "--print-call-interfaces", "-S", "-o", "-"],
+                            text=True, capture_output=True, check=True)
+    body = result.stdout.split("\ninfrequent:\n")[1].split("\n.size ")[0]
+    if not flags or "-fasynchronous-unwind-tables" in flags:
+        assert "pushq" not in body and body.count("(%rsp)") >= 6, body
+    else:
+        assert body.count("pushq") == body.count("popq") == 3, body
+    subprocess.run([*cmd, "-c", "-o", obj], check=True)
+    subprocess.run([cxx, "-DCROSS_ENTRY=test_entry", tests / "support/native_entry.cpp",
+                    obj, "-o", exe], check=True)
+    subprocess.run([exe], check=True)
