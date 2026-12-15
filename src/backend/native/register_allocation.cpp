@@ -1425,7 +1425,20 @@ std::size_t color_registers(machine::Function& function, const RegisterFile& fil
         });
         return spilled;
     };
-    if (uncolored && (!by_weight || spilled_dispatch())) {
+    // A complete coloring can still spill at a loop call. A split
+    // priced above a pair per call warrants the same traffic retry as
+    // an ordinary home, even if every value got a register.
+    const auto costly_split = [&] {
+        if (by_weight || !policy.split_cost || policy.copy_move_bytes || problem.calls.empty()) return false;
+        for (std::uint32_t id = 0; id < problem.values.size(); ++id) {
+            const auto& value = problem.values[id];
+            if (!value.active || value.calls.empty() || !assignments[id]) continue;
+            const auto color = candidate_for(value, assignments[id]->value);
+            if (policy.split_cost(id, color) > 2 * value.calls.size()) return true;
+        }
+        return false;
+    };
+    if ((uncolored || costly_split()) && (!by_weight || spilled_dispatch())) {
         // In a multiway dispatch, loop depth alone charges every handler
         // as often as the shared header. Price uses and clobbers with
         // the same flow estimate, including profile data when available.

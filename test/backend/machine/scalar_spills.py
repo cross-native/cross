@@ -39,14 +39,17 @@ def pressure(name, *extra):
 
 
 allocated = pressure("allocated")
-before, after = re.split(r"\n[^\n]*\bcall\b[^\n]*scalar_spill_clobber[^\n]*\n", allocated, maxsplit=1)
-saves = re.findall(r"x86\.spill\.save (slot\d+:i64), (\$\w+:i64) store", before)
-if (not any(reg.startswith("$xmm") for _, reg in saves) or
-        not any(not reg.startswith("$xmm") for _, reg in saves)):
-    raise AssertionError(f"Expected caller saves in both banks\n{allocated}")
-for slot, reg in saves:
-    if f"{reg} = x86.spill.restore {slot} load" not in after:
-        raise AssertionError(f"Missing restore of {reg} from {slot}\n{allocated}")
+# At speed a cold home frees a preserved register for the loop.
+# Size allocation still exercises simultaneous saves in both banks.
+for code, integer_save in ((allocated, False), (pressure("size", "-Os"), True)):
+    before, after = re.split(r"\n[^\n]*\bcall\b[^\n]*scalar_spill_clobber[^\n]*\n", code, maxsplit=1)
+    saves = re.findall(r"x86\.spill\.save (slot\d+:i64), (\$\w+:i64) store", before)
+    if (not any(reg.startswith("$xmm") for _, reg in saves) or
+            any(not reg.startswith("$xmm") for _, reg in saves) != integer_save):
+        raise AssertionError(f"Unexpected caller saves for integer_save={integer_save}\n{code}")
+    for slot, reg in saves:
+        if f"{reg} = x86.spill.restore {slot} load" not in after:
+            raise AssertionError(f"Missing restore of {reg} from {slot}\n{code}")
 
 if not (re.search(r"  \$xmm\d+:i64 = x86\.phi\.move \$xmm\d+", allocated) and
         re.search(r"x86\.phi\.(?:move|exchange|bits) \$r", allocated)):

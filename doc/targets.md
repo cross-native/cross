@@ -322,6 +322,10 @@ can try an unused volatile register for a local value crossing multiple
 calls. It prices only the calls that change the register, using estimated
 block frequencies. The load penalty in units of `movq` issue cost must
 be nonzero, and at least one call must preserve the register.
+In speed builds the allocator also retries a complete assignment
+if the cost of splitting a value around calls exceeds a store and
+a reload per call. This can move stack accesses out of a loop even
+when every live range initially got a register.
 
 With `-fpeephole2` at speed, the allocator can move a zero extension
 to the register of a 32-bit producer. This lets the dword write supply

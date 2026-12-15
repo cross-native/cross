@@ -34,6 +34,11 @@ for flags in (["-O2"], ["-O3"], ["-O3", "-fno-schedule-insns2"],
         for name, condition in (("present", "setne"), ("absent", "sete"),
                                 ("different", "setne")):
             assert re.findall(r"\bset\w+", body(name)) == [condition], body(name)
+        # Exit-only values should give up their registers before
+        # the loop counter needs a save and reload on every call.
+        before, after = body("accumulate").split("call\tadjust", 1)
+        assert "(%rsp)" not in before.rstrip().splitlines()[-1], body("accumulate")
+        assert "(%rsp)" not in after.splitlines()[1], body("accumulate")
     if flags in (["-O2"], ["-Os"]):
         leaf = asm.split("_pick:\n", 1)[1].split(".size ", 1)[0]
         copy = re.search(r"movq\s+%\w+, %\w+", leaf)

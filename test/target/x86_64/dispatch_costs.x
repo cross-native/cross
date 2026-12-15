@@ -118,8 +118,31 @@ static u64 pick(const u64 *p, const u64 *q) {
     return q[1] ^ *p;
 }
 
+[[noinline]] global u32 adjust(u32 x) { return x >> 1u32; }
+
+[[noinline, runtime_only]]
+global u32 accumulate(const u32 *data, u32 n, u32 seed, u32 on_empty, u32 limit, u32 extra) {
+    u32 s = seed;
+    for (u32 i = 0; i < n; ++i) {
+        u32 a = data[i];
+        if (a == 0) return on_empty + adjust(s);
+        s += adjust(a);
+        if (s > limit) return adjust(s) + extra;
+    }
+    return s;
+}
+
+static i32 check_loop() {
+    u32 a[4] = {6, 2, 4, 0};
+    if (accumulate(a, 3, 1, 51, 9, 10) != 7) return 1;
+    if (accumulate(a, 4, 1, 51, 9, 10) != 54) return 2;
+    if (accumulate(a, 4, 1, 51, 4, 10) != 12) return 3;
+    return 0;
+}
+
 [[abi("sysv_abi")]]
 global i32 test_entry() {
+    if (check_loop()) return 34;
     u64 a[2] = {0u64, 7u64};
     u64 b[2] = {4u64, 13u64};
     if (pick(a, b) != 4u64 || pick(b, a) != 3u64) return 33;
