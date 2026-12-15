@@ -26970,16 +26970,23 @@ private:
         };
         std::optional<Reload> known;
         std::erase_if(code, [&](const auto& op) {
-            if (op.opcode == Opcode::SpillRestore && !op.patch && op.defs.size() == 1 && op.uses.size() == 1) {
-                const auto value = op.uses.front();
-                const auto scratch = op.defs.front();
-                const auto& home = std::get<machine::StackSlotOperand>(op.operands.front());
-                if (scratch.kind == machine::RegisterKind::Physical && value.kind == machine::RegisterKind::Virtual &&
-                    (home.mode.bits == 32 || home.mode.bits == 64) && scratch.mode == home.mode &&
-                    value.mode == home.mode && function.stack_slots[home.slot.value].spill_for) {
-                    if (known && known->value == value && known->scratch == scratch && known->home == home)
+            // A full-width save establishes the same fact as a reload.
+            // A 32-bit save, unlike a reload, need not clear the high half.
+            const bool save = op.opcode == Opcode::SpillSave;
+            const bool reload = op.opcode == Opcode::SpillRestore || op.opcode == Opcode::SimdMovq;
+            if ((save || reload) && !op.patch && !op.has_side_effects && !op.may_trap && !op.frame_effect &&
+                op.clobbers.empty() && op.register_reservations.empty() && op.may_store == save &&
+                op.may_load == reload && op.defs.size() == 1 && op.uses.size() == 1 && !op.operands.empty()) {
+                const auto value = save ? op.defs.front() : op.uses.front();
+                const auto scratch = save ? op.uses.front() : op.defs.front();
+                const auto* home = std::get_if<machine::StackSlotOperand>(&op.operands.front());
+                if (home && scratch.kind == machine::RegisterKind::Physical &&
+                    value.kind == machine::RegisterKind::Virtual && scratch.mode == home->mode &&
+                    value.mode == home->mode && function.stack_slots[home->slot.value].spill_for &&
+                    (home->mode == machine::i64 || (op.opcode == Opcode::SpillRestore && home->mode == machine::i32))) {
+                    if (reload && known && known->value == value && known->scratch == scratch && known->home == *home)
                         return true;
-                    known = Reload{value, scratch, home};
+                    known = Reload{value, scratch, *home};
                     return false;
                 }
             }
@@ -26988,7 +26995,9 @@ private:
             // has no program-visible address. A frame store or unknown expansion
             // ends the proof, as does any write to a view of the scratch.
             const bool pointer_store = op.opcode == Opcode::ScalarPointerStore || op.opcode == Opcode::ScalarIndexedStore;
-            const bool explicit_writes = explicit_simd_form(op.opcode) || op.opcode == Opcode::IntrinsicNoop;
+            const bool explicit_writes = explicit_simd_form(op.opcode) || op.opcode == Opcode::IntrinsicNoop ||
+                op.opcode == Opcode::ScalarPointerLoad || op.opcode == Opcode::ScalarIndexedLoad ||
+                op.opcode == Opcode::FrameMovzbl;
             const auto writes = [&](machine::Register reg) {
                 return reg == known->value || same_storage(function, reg, known->scratch);
             };

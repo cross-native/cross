@@ -40,7 +40,20 @@
     return h + b + c + d + e + f;
 }
 
+// With forced spills, the first byte load can still use the saved
+// pointer. Its low-dword result must invalidate that scratch.
+[[noinline]] global u64 bytes(u8 **p) {
+    u8 *q = *p;
+    u64 a = q[3];
+    u64 b = q[5];
+    u64 c = sum(a, b, 1, 2, 3, 4);
+    return c + a + b + q[6];
+}
+
 global u32 test_entry() {
+    u8 data[7] = {1, 2, 3, 4, 5, 6, 7};
+    u8 *p = &data[0];
+    if (bytes(&p) != 37) return 5;
     if (step(42, 10, 3, 7, 20, 30) != 100) return 3;
     if (step(42, 10, 29, 7, 20, 30) != 134) return 4;
     if (cells(1, 2, 3, 4, 5, 6, 7) != 84u64) return 1;

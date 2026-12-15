@@ -35,7 +35,8 @@ for flags in ([], ["-fno-rematerialize"], ["--model=" + str(model), "-mtune=slow
 
 # The loop's PHIs can use volatile colors that a private leaf never
 # writes. Respect both its declared effect and DIV's implicit high half.
-for flags in ([], ["-fno-ipa-ra"], ["-fno-register-allocation"]):
+for flags in ([], ["-fno-ipa-ra"], ["-fno-register-allocation"],
+              ["-fno-register-allocation", "-fno-peephole2"]):
     cmd = [cc, "-target", "x86_64-unknown-linux-gnu", "-mabi=sysv_abi", "-O2",
            "-fcheck-machine-writes", "-fno-eval-calls", "-DCHECK_CLOBBER", *flags, source]
     result = subprocess.run([*cmd, "--print-call-interfaces", "-S", "-o", "-"],
@@ -44,6 +45,11 @@ for flags in ([], ["-fno-ipa-ra"], ["-fno-register-allocation"]):
         kept = re.search(r"_quotient\tprivate.*kept=(.*)", result.stderr)[1].split(",")
         assert "r10" in kept and not {"rdx", "r9", "rax", "r11"}.intersection(kept), kept
         assert "divq" in result.stdout
+    if "-fno-register-allocation" in flags:
+        body = result.stdout.split("\nbytes:\n")[1].split("\n.size ")[0]
+        reloads = re.findall(r"movq\s+(-?\d+\(%rsp\)), %rax\s+movzbl\s+[356]\(%rax\)", body)
+        assert len(reloads) == (3 if "-fno-peephole2" in flags else 2), body
+        assert len(set(reloads)) == 1, body
     subprocess.run([*cmd, "-c", "-o", obj], check=True)
     subprocess.run([cxx, "-DCROSS_ENTRY=test_entry", tests / "support/native_entry.cpp",
                     obj, "-o", exe], check=True)
