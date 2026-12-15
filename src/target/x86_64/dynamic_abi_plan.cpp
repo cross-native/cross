@@ -476,6 +476,20 @@ bool build_plan(const hir::Module& module,
 
 } // namespace
 
+std::array<bool, 64> fixed_contract_registers(const DynamicAbiPlan& plan, const hir::Function& entity) {
+    std::array<bool, 64> used{};
+    for (const auto& name : entity.clobbers)
+        if (const auto* view = find_register_view(name)) used[view->storage_id] = true;
+    const auto transport = [&](const auto& pieces) {
+        for (const auto& piece : pieces)
+            if (piece.location.kind == LocationKind::Register)
+                used[find_register_view(piece.location.reg)->storage_id] = true;
+    };
+    for (const auto& argument : plan.call.arguments) transport(argument.pieces);
+    if (plan.result) transport(plan.result->pieces);
+    return used;
+}
+
 const DynamicAbiPlan* DynamicAbiPlans::find(hir::FunctionId id) const {
     hir::EntityReads::check_function(id.value);
     const auto found = std::find_if(

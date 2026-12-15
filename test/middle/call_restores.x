@@ -95,6 +95,28 @@ global u64 (*operation)(u64, u64) = &divide;
     return h + a + b + c + d + e + f;
 }
 
+[[noinline]] static u64 narrow(u64 a) {
+    return a * 3u64 + 1u64;
+}
+
+[[noinline]] static u64 broad(u64 *a) {
+    return sum(*a, 2, 3, 4, 5, 6);
+}
+
+[[noinline]] static u64 guarded(u64 a) {
+    if ($::expect(a < 100u64, 1)) return narrow(a);
+    u64 cell = a + 1u64;
+    return broad(&cell);
+}
+
+[[noinline]] global u64 iterate(u64 x, u64 y, u64 z, u64 w) {
+    for (u64 i = 0; i < 5u64; ++i) {
+        u64 result = guarded(x);
+        x = result + y + i;
+    }
+    return x + z + w;
+}
+
 [[noinline]] global u64 infrequent(u64 a, u64 b, u64 c, u64 d) {
     if ($::expect(a == 0u64, 0)) {
         a = sum(a, b, c, d, 5, 6);
@@ -103,6 +125,7 @@ global u64 (*operation)(u64, u64) = &divide;
 }
 
 global u32 test_entry() {
+    if (iterate(1, 2, 3, 4) != 253 || iterate(101, 2, 3, 4) != 233) return 10;
     if (infrequent(0, 2, 3, 4) != 29 || infrequent(1, 2, 3, 4) != 10) return 9;
     if (chain(42, 10, 3, 7, 20, 30) != 109) return 6;
     if (chain(42, 10, 99, 7, 20, 30) != 280) return 7;

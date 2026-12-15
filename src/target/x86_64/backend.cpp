@@ -46,23 +46,16 @@ native::PrivateCallSummary written_registers(const machine::Function& function) 
         for (const auto& op : function.frame.program->before_prologue) inspect(op);
         for (const auto& op : function.frame.program->after_prologue) inspect(op);
     }
+    for (const auto saved : function.callee_saved_registers)
+        if (saved.value < touched.size()) touched[saved.value] = false;
     for (unsigned unit = 0; unit < touched.size(); ++unit)
         if (touched[unit]) summary.clobbers.push_back({unit});
     return summary;
 }
 
 void refine_contract(DynamicAbiPlan& plan, const hir::Function& entity, const native::PrivateCallSummary& summary) {
-    std::array<bool, 64> used{};
+    auto used = fixed_contract_registers(plan, entity);
     for (auto reg : summary.clobbers) used.at(reg.value) = true;
-    for (const auto& name : entity.clobbers)
-        if (const auto* view = find_register_view(name)) used[view->storage_id] = true;
-    const auto transport = [&](const auto& pieces) {
-        for (const auto& piece : pieces)
-            if (piece.location.kind == LocationKind::Register)
-                used[find_register_view(piece.location.reg)->storage_id] = true;
-    };
-    for (const auto& argument : plan.call.arguments) transport(argument.pieces);
-    if (plan.result) transport(plan.result->pieces);
     std::erase_if(plan.clobbers, [&](const auto& name) {
         const auto* view = find_register_view(name);
         if (!view || view->register_class != RegisterClass::integer || used[view->storage_id]) return false;

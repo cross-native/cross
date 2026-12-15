@@ -88,15 +88,34 @@ model.write_text('''cpu "slow-move" {
     inherits = "generic";
     instruction "movq" { issue = 30; }
 }
+cpu "slow-save" {
+    architecture = "x86-64";
+    inherits = "generic";
+    instruction "pushq" { issue = 40; }
+}
 ''')
 for flags in ([], ["-fno-shrink-wrap-separate"], ["-fasynchronous-unwind-tables"],
+              ["-fno-ipa-ra"], ["--model=" + str(model), "-mtune=slow-save"],
               ["--model=" + str(model), "-mtune=slow-move"]):
     cmd = [cc, "-target", "x86_64-unknown-linux-gnu", "-mabi=sysv_abi", "-O2",
            "-fcheck-machine-writes", "-fno-eval-calls", *flags, source]
     result = subprocess.run([*cmd, "--print-call-interfaces", "-S", "-o", "-"],
                             text=True, capture_output=True, check=True)
     body = result.stdout.split("\ninfrequent:\n")[1].split("\n.size ")[0]
-    if not flags or "-fasynchronous-unwind-tables" in flags:
+    # An early sibling exit leaves some volatile colors alone. Protect
+    # them only around the slow ordinary call, and report them upstream.
+    guarded = re.search(r"_guarded:\n(.*?)\n\.size ", result.stdout, re.S)[1]
+    kept = re.search(r"_guarded\tprivate.*kept=(.*)", result.stderr)
+    if not flags or "-mtune=slow-move" in flags:
+        assert kept and kept[1] != "-", result.stderr
+        assert guarded.index("jmp") < guarded.index("pushq") < guarded.index("call"), guarded
+        assert guarded.count("pushq") == guarded.count("popq") == len(kept[1].split(",")), guarded
+    else:
+        assert not kept or kept[1] == "-", result.stderr
+        assert "pushq" not in guarded, guarded
+    if "-fasynchronous-unwind-tables" in flags:
+        assert ".cfi_startproc" in guarded and ".cfi_endproc" in guarded, guarded
+    if "-fno-shrink-wrap-separate" not in flags and "-mtune=slow-move" not in flags:
         assert "pushq" not in body and body.count("(%rsp)") >= 6, body
     else:
         assert body.count("pushq") == body.count("popq") == 3, body

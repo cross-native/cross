@@ -46,6 +46,8 @@ struct DynamicAbiPlan {
     PreservedRegisterRanges preserved_ranges;
 };
 
+std::array<bool, 64> fixed_contract_registers(const DynamicAbiPlan& plan, const hir::Function& entity);
+
 class DynamicAbiPlans {
 public:
     [[nodiscard]] const DynamicAbiPlan* find(hir::FunctionId id) const;

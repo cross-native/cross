@@ -23788,6 +23788,81 @@ private:
         }
     }
 
+    // If an early sibling exit leaves a volatile register alone, a
+    // shrink-wrapped frame can protect it from the other calls. Do not
+    // move a caller's save into a region that runs on every invocation.
+    void protect_private_calls() {
+        if (!options_.ipa_ra || !options_.shrink_wrap || !options_.shrink_wrap_separate ||
+            options_.optimize_for != OptimizationGoal::Speed || current_.frame.elide_incoming_saves ||
+            options_.unwind_tables || options_.asynchronous_unwind_tables ||
+            options_.unwind_model != UnwindModel::None || hard_register_boundaries_) return;
+        const auto* plan = dynamic_plans_.find(current_.source);
+        if (!plan) return;
+        bool sibling = false;
+        for (const auto& block : current_.blocks) {
+            for (const auto& op : block.instructions) {
+                if (op.kind != machine::InstructionKind::Call) continue;
+                if (!op.direct_callee || !dynamic_plans_.find(*op.direct_callee)) return;
+                sibling |= op.tail_transfer;
+            }
+        }
+        if (!sibling) return;
+        const auto push = find_instruction_cost(subtarget_.target(), "pushq");
+        const auto pop = find_instruction_cost(subtarget_.target(), "popq");
+        const auto move = subtarget_.instruction_cost(Instruction::Movq);
+        if (!push || !pop || !move.available) return;
+        const auto start = machine::place_prologue(current_, machine::frame_blocks(current_, phi_instruction, true));
+        if (!start) return;
+        const auto frequencies = native::estimated_block_frequencies(current_, 65536);
+        if (frequencies[start->value] >= frequencies[current_.entry.value]) return;
+        current_.frame.prologue_block = start;
+        const auto framed = machine::framed_blocks(current_);
+        current_.frame.prologue_block.reset();
+
+        // Teardown precedes the sibling transfer. Neither its inputs
+        // nor its own clobbers can be protected by the frame.
+        const auto& entity = hir_.function(current_.source);
+        auto exclude = fixed_contract_registers(*plan, entity);
+        std::array<bool, 64> clobbered{};
+        const auto note = [&](machine::Register reg) {
+            if (const auto unit = register_unit(current_, reg); unit && *unit < exclude.size()) exclude[*unit] = true;
+        };
+        for (const auto& block : current_.blocks) {
+            if (framed[block.id.value] && std::ranges::any_of(block.instructions,
+                [](const auto& op) { return op.tail_transfer; })) return;
+            const auto check = [&](const machine::Instruction& op) {
+                if (framed[block.id.value]) {
+                    if (op.kind == machine::InstructionKind::Call)
+                        for (auto reg : op.clobbers)
+                            if (reg.kind == machine::RegisterKind::Physical && reg.id < clobbered.size())
+                                clobbered[reg.id] = true;
+                    return;
+                }
+                for (auto reg : op.defs) note(reg);
+                for (auto reg : op.uses) note(reg);
+                for (auto reg : op.clobbers) note(reg);
+                for (const auto& r : op.register_reservations)
+                    if (r.unit.value < exclude.size()) exclude[r.unit.value] = true;
+            };
+            for (const auto& op : block.instructions) check(op);
+            for (const auto& edge : block.edge_programs)
+                for (const auto& op : edge.instructions) check(op);
+        }
+        std::vector<std::uint32_t> saves;
+        for (const auto& name : plan->clobbers) {
+            const auto* view = find_register_view(name);
+            if (view && view->register_class == RegisterClass::integer && clobbered[view->storage_id] &&
+                !exclude[view->storage_id] &&
+                !register_reserved(subtarget_.target(), options_, *abi_model(entity.abi), view->name))
+                saves.push_back(view->storage_id);
+        }
+        // Caller colors are still unknown. Budget the whole set against
+        // one store/load pair per invocation, even if more units survive.
+        const auto pair = subtarget_.instruction_cost(*push).issue + subtarget_.instruction_cost(*pop).issue;
+        if (frequencies[start->value] * saves.size() * pair < frequencies[current_.entry.value] * 2 * move.issue)
+            for (const auto unit : saves) add_preserved_storage(unit);
+    }
+
     void finalize_frame() {
         const bool dynamic_stack = has_dynamic_stack(current_);
         if (options_.optimize_sibling_calls) {
@@ -23870,6 +23945,7 @@ private:
             }
         }
         elide_inactive_homes(shared_gpr_ranges_);
+        if (has_call && !dynamic_stack) protect_private_calls();
         // Only surviving wide vector homes need a stronger stack contract.
         // An existing aligned frame already owns its anchor. A fixed frame
         // can acquire RBP here if the finished allocation and calls allow it.
