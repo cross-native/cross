@@ -5714,6 +5714,36 @@ if(BUILD_TESTING)
             LABELS "check.runtime;arch.mips;backend.native;feature.register_allocation;feature.calls;profile.o32;isa.vr4300;isa.r3000;endian.big;endian.little;opt.${split_level}"
             SKIP_REGULAR_EXPRESSION "skipping MIPS")
     endforeach()
+    set(defer_source "${CMAKE_SOURCE_DIR}/test/target/mips/split_defer.x")
+    if(Python3_Interpreter_FOUND)
+        add_test(NAME cross_mips_split_defer_codegen
+            COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/test/target/mips/split_defer.py"
+                $<TARGET_FILE:cross_cc> "${defer_source}" "${CMAKE_CURRENT_BINARY_DIR}/split-defer.s")
+        set_tests_properties(cross_mips_split_defer_codegen PROPERTIES
+            LABELS "check.codegen;arch.mips;backend.native;feature.register_allocation;feature.calls;profile.o32;profile.x32;isa.vr4300;endian.big;opt.O2")
+    endif()
+    foreach(abi o32 x32)
+        foreach(endian b l)
+            if(endian STREQUAL b)
+                set(order big)
+            else()
+                set(order little)
+            endif()
+            foreach(control machine-dce no-machine-dce)
+                set(name cross_mips_split_defer_${abi}_${order}_${control})
+                add_test(NAME ${name}
+                    COMMAND "${CMAKE_COMMAND}" -DCC=$<TARGET_FILE:cross_cc>
+                        -DSOURCE=${defer_source} -DSTARTUP=${CMAKE_SOURCE_DIR}/test/support/mips_entry_start.s
+                        -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/${name}
+                        -DMIPS_CPUS=vr4300 -DMIPS_ENDIANS=${endian} -DMIPS_SINGLE_CASE=ON -DEXPECTED=P
+                        "-DCC_FLAGS=-O2;-mabi=${abi};-fno-eval-calls;-f${control};-fcheck-machine-writes"
+                        -P "${CMAKE_SOURCE_DIR}/test/language/semantics/mips.cmake")
+                set_tests_properties(${name} PROPERTIES
+                    LABELS "check.runtime;arch.mips;backend.native;feature.register_allocation;feature.calls;profile.${abi};isa.vr4300;endian.${order};opt.O2"
+                    SKIP_REGULAR_EXPRESSION "skipping MIPS")
+            endforeach()
+        endforeach()
+    endforeach()
     set(split_store_source "${CMAKE_SOURCE_DIR}/test/target/mips/split_store.x")
     if(Python3_Interpreter_FOUND)
         add_test(NAME cross_mips_split_store_codegen

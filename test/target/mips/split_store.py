@@ -33,8 +33,10 @@ def homes(dump, name):
     return blocks, placement
 
 
-for profile in (None, partial, direct):
+for profile, defer in ((None, False), (None, True), (partial, True), (direct, True)):
     flags = ["-fprofile-sample-use=" + str(profile)] if profile else []
+    if not defer:
+        flags.append("-fno-machine-dce")
     run = subprocess.run([cc, "-S", "-O2", "-mprofile=vr4300-o32", "-fno-eval-calls",
                           "-fno-rematerialize", "--print-machine-after=materialize-call-splits",
                           *flags, source, "-o", output], check=True, text=True, stderr=subprocess.PIPE)
@@ -53,6 +55,11 @@ for profile in (None, partial, direct):
         definition, stores = placement(pattern)
         if profile:
             assert stores == [definition], (definition, stores)
+        elif defer:
+            # Without samples the first call block still saves the value.
+            # All other calls now reuse that reaching store.
+            assert len(stores) == 1 and stores[0] != definition, (definition, stores)
+            assert "call @step" in blocks[stores[0]], stores
         else:
             assert len(stores) > 1 and definition not in stores, (definition, stores)
 

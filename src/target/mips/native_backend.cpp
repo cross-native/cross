@@ -13226,14 +13226,13 @@ private:
         return changed;
     }
 
-    // Keep a split in its home across adjacent calls until the first read.
-    // Stores placed at a dominating definition have already filled the cell.
     // Check the stores actually reaching each call and reload. A store to a
     // cell with the same frame color invalidates the previous contents, even
     // when its virtual slot number differs.
     void verify_split_cells(const machine::Function& function,
                             const std::vector<std::optional<machine::StackSlotId>>& homes,
-                            const std::unordered_map<std::uint32_t, std::uint32_t>& roots) {
+                            const std::unordered_map<std::uint32_t, std::uint32_t>& roots,
+                            std::unordered_set<const machine::Instruction*>* redundant = nullptr) {
         const auto owner = [&](machine::Register r) {
             const auto name = roots.find(r.id);
             return name == roots.end() ? r.id : name->second;
@@ -13276,15 +13275,20 @@ private:
                 }
                 if (!op.may_store || !field) continue;
                 const auto& slot = function.stack_slots[field->slot.value];
+                auto saved = index.end();
+                if ((op.opcode == Opcode::Store || op.opcode == Opcode::Fstore) && op.uses.size() == 1 &&
+                    op.uses.front().kind == machine::RegisterKind::Virtual) {
+                    const auto value = op.uses.front();
+                    const auto bit = index.find(owner(value));
+                    if (bit != index.end() && field->slot == cells[bit->second] &&
+                        field->offset == 0 && field->mode.bits >= value.mode.bits)
+                        saved = bit;
+                }
+                if (check && redundant && saved != index.end() && stored.contains(saved->second))
+                    redundant->insert(&op);
                 if (!slot.elided && slot.kind == machine::StackSlotKind::Spill)
                     for (auto i : aliases[storage[slot.id.value]]) stored.erase(i);
-                if ((op.opcode != Opcode::Store && op.opcode != Opcode::Fstore) || op.uses.size() != 1 ||
-                    op.uses.front().kind != machine::RegisterKind::Virtual) continue;
-                const auto value = op.uses.front();
-                const auto bit = index.find(owner(value));
-                if (bit != index.end() && field->slot == cells[bit->second] &&
-                    field->offset == 0 && field->mode.bits >= value.mode.bits)
-                    stored.insert(bit->second);
+                if (saved != index.end()) stored.insert(saved->second);
             }
             return stored;
         };
@@ -13312,6 +13316,143 @@ private:
             if (block.reachable) apply(block, entry(block), true);
     }
 
+    // A marked split kills its color at this value's width. Find the
+    // colors read before another definition on any path, including
+    // physical inputs left by coalescing and PHI reads on outgoing edges.
+    bool defer_split_restores(machine::Function& function, const native::MachineLiveness& live,
+                              const std::vector<std::optional<machine::StackSlotId>>& homes,
+                              const std::unordered_map<std::uint32_t, std::uint32_t>& roots) {
+        // Do not reload a register just to store it back into a cell
+        // that already holds the value on every incoming path.
+        std::unordered_set<const machine::Instruction*> redundant;
+        verify_split_cells(function, homes, roots, &redundant);
+        if (!redundant.empty()) {
+            for (auto& block : function.blocks)
+                std::erase_if(block.instructions, [&](const auto& op) { return redundant.contains(&op); });
+        }
+
+        struct Demand {
+            PhysicalSet reads, kills, edge, in;
+        };
+        std::vector<Demand> demand(function.blocks.size());
+        const auto units = [&](const auto& regs) { return register_units(subtarget_, function, regs); };
+        const auto reads = [&](const machine::Instruction& op) {
+            if (phi_instruction(op)) return PhysicalSet{};
+            auto result = units(op.uses);
+            for (const auto& operand : op.operands)
+                if (const auto* r = std::get_if<machine::RegisterOperand>(&operand))
+                    result |= units(r->value);
+            return result;
+        };
+        const auto kills = [&](const machine::Instruction& op) {
+            return units(op.defs) | units(op.live_across_call);
+        };
+        for (const auto& block : function.blocks) {
+            auto& local = demand[block.id.value];
+            for (const auto& op : block.instructions) {
+                if (phi_instruction(op)) {
+                    for (std::size_t j = 0; j + 1 < op.operands.size(); j += 2) {
+                        const auto pred = std::get<machine::BlockOperand>(op.operands[j]).target;
+                        const auto input = std::get<machine::RegisterOperand>(op.operands[j + 1]).value;
+                        demand[pred.value].edge |= units(input);
+                    }
+                }
+                local.reads |= reads(op) & ~local.kills;
+                local.kills |= kills(op);
+            }
+        }
+        const auto outgoing = [&](const machine::Block& block) {
+            auto out = demand[block.id.value].edge;
+            for (auto succ : block.successors) out |= demand[succ.value].in;
+            return out;
+        };
+        bool progress;
+        do {
+            progress = false;
+            for (const auto& block : std::views::reverse(function.blocks)) {
+                auto& local = demand[block.id.value];
+                const auto in = local.reads | (outgoing(block) & ~local.kills);
+                progress |= in != std::exchange(local.in, in);
+            }
+        } while (progress);
+
+        // A single incoming edge keeps the call and its store on every
+        // path to the new site. Never duplicate a restore or move it
+        // across a join. At size goals only delete dead restores, since
+        // even moving one word can leave a delay slot empty.
+        const auto weights = allocation_weights(function);
+        const auto destination = [&](const machine::Block& source, std::uint32_t owner, PhysicalSet color) {
+            auto target = source.id;
+            auto from = source.id;
+            while (options_.optimize_for == OptimizationGoal::Speed && (demand[from.value].edge & color).none()) {
+                const auto& successors = function.blocks[from.value].successors;
+                std::optional<machine::BlockId> next;
+                for (auto succ : successors) {
+                    if ((demand[succ.value].in & color).none()) continue;
+                    if (next) return target;
+                    next = succ;
+                }
+                if (!next || *next == source.id) break;
+                const auto& block = function.blocks[next->value];
+                if (block.predecessors.size() != 1 || !live.blocks[next->value].in.contains(owner)) break;
+                const auto before = source.sampled_executions(), after = block.sampled_executions();
+                if (successors.size() > 1 && weights[next->value] <= weights[source.id.value] &&
+                    (!before || !after || *after <= *before)) target = *next;
+                from = *next;
+                if ((demand[from.value].reads & color).any()) break;
+            }
+            return target;
+        };
+
+        bool changed = !redundant.empty();
+        std::vector<std::vector<machine::Instruction>> incoming(function.blocks.size());
+        for (auto& block : function.blocks) {
+            auto need = outgoing(block);
+            PhysicalSet local;
+            auto& code = block.instructions;
+            std::vector<std::optional<machine::BlockId>> targets;
+            for (std::size_t i = code.size(); i-- > 0;) {
+                const auto& op = code[i];
+                const auto written = kills(op);
+                if (op.defs.size() == 1 && op.defs.front().kind == machine::RegisterKind::Virtual &&
+                    (local & written).none()) {
+                    const auto root = roots.find(op.defs.front().id);
+                    if (root != roots.end()) {
+                        const auto dest = (need & written).none() ? std::nullopt :
+                            std::optional{destination(block, root->second, written)};
+                        if (dest != block.id) {
+                            if (targets.empty()) targets.resize(code.size(), block.id);
+                            targets[i] = dest;
+                        }
+                    }
+                }
+                const auto used = reads(op);
+                need = used | (need & ~written);
+                local = used | (local & ~written);
+            }
+            if (targets.empty()) continue;
+            changed = true;
+            std::size_t kept = 0;
+            for (std::size_t i = 0; i < code.size(); ++i) {
+                if (targets[i] == block.id) {
+                    if (kept != i) code[kept] = std::move(code[i]);
+                    ++kept;
+                } else if (targets[i]) {
+                    incoming[targets[i]->value].push_back(std::move(code[i]));
+                }
+            }
+            code.resize(kept);
+        }
+        for (auto& block : function.blocks) {
+            auto& prefix = incoming[block.id.value];
+            if (prefix.empty()) continue;
+            auto& code = block.instructions;
+            const auto entry = std::ranges::find_if_not(code, phi_instruction);
+            code.insert(entry, std::make_move_iterator(prefix.begin()), std::make_move_iterator(prefix.end()));
+        }
+        return changed;
+    }
+
     bool materialize_call_splits(machine::Function& function) {
         if (std::ranges::none_of(function.blocks, [](const machine::Block& block) {
                 return std::ranges::any_of(block.instructions, [](const auto& instruction) {
@@ -13327,7 +13468,7 @@ private:
         const native::CallSplitRecipes recipes(function, [&](const auto& instruction) {
             return machine::rematerialized(function, instruction.defs.front().id);
         });
-        const auto live = native::virtual_liveness(function, phi_instruction);
+        auto live = native::virtual_liveness(function, phi_instruction);
         SplitNames versions;
         std::unordered_map<std::uint32_t, std::uint32_t> roots;
         const auto split_name = [&](machine::Register source) {
@@ -13393,6 +13534,16 @@ private:
                             std::make_move_iterator(restores.end()));
             }
             block.instructions = std::move(code);
+        }
+        if (options_.machine_dce && defer_split_restores(function, live, homes, roots)) {
+            // A reload starts a fresh range. Do not make a join for a
+            // color that only lives in its home on the incoming edges.
+            live = native::compute_liveness(function, count, [&](machine::Register reg)
+                -> std::optional<std::size_t> {
+                if (reg.kind != machine::RegisterKind::Virtual) return std::nullopt;
+                const auto it = roots.find(reg.id);
+                return it == roots.end() ? reg.id : it->second;
+            }, phi_instruction);
         }
         rename_split_ranges(function, live, versions, homes, split_name);
         verify_split_cells(function, homes, roots);
