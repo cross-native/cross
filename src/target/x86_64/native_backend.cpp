@@ -25374,6 +25374,49 @@ public:
             select_empty_body_trap(function);
             if (options_.peephole2) reuse_register_extensions(function);
             duplicate_dispatch(function);
+            if (options_.fold_memory_operands) fold_indirect_loads(function);
+        }
+    }
+
+    // Use the load's address as the jump operand. A register-only
+    // advance may separate them if independent of the whole access.
+    static void fold_indirect_loads(machine::Function& function) {
+        std::optional<native::MachineLiveness> live;
+        for (auto& block : function.blocks) {
+            auto& code = block.instructions;
+            if (code.size() < 3 || code.back().kind != machine::InstructionKind::IndirectBranch ||
+                !block.edge_programs.empty() || native::jump_table_index(code.back())) continue;
+            auto& jump = code[code.size() - 2];
+            if (jump.opcode != Opcode::LayoutJumpIndirect || jump.patch || jump.uses.size() != 1) continue;
+            auto load = code.end() - 3;
+            const auto target = register_unit(function, jump.uses.front());
+            if (!target) continue;
+            if (load != code.begin() && (load->opcode == Opcode::SimdAddq || load->opcode == Opcode::SimdSubq)) {
+                const auto& advance = *load--;
+                if (advance.patch || advance.has_side_effects || advance.may_load || advance.may_store ||
+                    advance.may_trap || advance.frame_effect || !advance.clobbers.empty() ||
+                    !advance.register_reservations.empty()) continue;
+                const auto overlaps = [&](machine::Register reg) {
+                    return register_unit(function, reg) == target;
+                };
+                if (std::ranges::any_of(advance.uses, overlaps) || std::ranges::any_of(advance.defs, overlaps) ||
+                    std::ranges::any_of(advance.defs, [&](auto def) {
+                        return std::ranges::any_of(load->uses, [&](auto use) {
+                            return same_storage(function, use, def);
+                        });
+                    })) continue;
+            }
+            if ((load->opcode != Opcode::ScalarPointerLoad && load->opcode != Opcode::ScalarIndexedLoad) ||
+                load->patch || load->has_side_effects || load->debug_definition || load->may_trap ||
+                load->defs.size() != 1 || load->defs.front().mode != machine::i64 ||
+                register_unit(function, load->defs.front()) != target) continue;
+            if (!live) live = native::unit_liveness(function, flags_storage.value + 1, phi_instruction, true);
+            if (live->blocks[live->index(block.id)].out.contains(*target)) continue;
+            jump.uses = std::move(load->uses);
+            jump.operands = std::move(load->operands);
+            jump.memory = std::move(load->memory);
+            jump.may_load = true;
+            code.erase(load);
         }
     }
 
@@ -28291,19 +28334,8 @@ private:
         return register_name(view->storage_name, reg.mode.bits);
     }
 
-    void emit_scalar_access(const machine::Function& function,
-                            const machine::Instruction& value) {
-        const auto opcode = value.opcode;
-        const bool indexed = opcode == Opcode::ScalarIndexedLoad ||
-            opcode == Opcode::ScalarIndexedStore || opcode == Opcode::ScalarIndexedLoadBE ||
-            opcode == Opcode::ScalarIndexedStoreBE;
-        const bool load = opcode == Opcode::ScalarPointerLoad ||
-            opcode == Opcode::ScalarIndexedLoad || opcode == Opcode::ScalarPointerLoadBE ||
-            opcode == Opcode::ScalarIndexedLoadBE;
-        const bool swapped = opcode == Opcode::ScalarPointerLoadBE ||
-            opcode == Opcode::ScalarIndexedLoadBE || opcode == Opcode::ScalarPointerStoreBE ||
-            opcode == Opcode::ScalarIndexedStoreBE;
-        const auto reg = load ? value.defs.front() : value.uses.back();
+    std::string scalar_address(const machine::Function& function,
+                               const machine::Instruction& value, bool indexed, bool load) const {
         const auto base = selected_view(function, value.uses.front())->storage_name;
         const auto index = indexed ? selected_view(function, value.uses[1])->storage_name
                                    : std::string_view{};
@@ -28318,6 +28350,23 @@ private:
             if (scale != 1) address += "," + std::to_string(scale);
         }
         address += ")";
+        return address;
+    }
+
+    void emit_scalar_access(const machine::Function& function,
+                            const machine::Instruction& value) {
+        const auto opcode = value.opcode;
+        const bool indexed = opcode == Opcode::ScalarIndexedLoad ||
+            opcode == Opcode::ScalarIndexedStore || opcode == Opcode::ScalarIndexedLoadBE ||
+            opcode == Opcode::ScalarIndexedStoreBE;
+        const bool load = opcode == Opcode::ScalarPointerLoad ||
+            opcode == Opcode::ScalarIndexedLoad || opcode == Opcode::ScalarPointerLoadBE ||
+            opcode == Opcode::ScalarIndexedLoadBE;
+        const bool swapped = opcode == Opcode::ScalarPointerLoadBE ||
+            opcode == Opcode::ScalarIndexedLoadBE || opcode == Opcode::ScalarPointerStoreBE ||
+            opcode == Opcode::ScalarIndexedStoreBE;
+        const auto reg = load ? value.defs.front() : value.uses.back();
+        const auto address = scalar_address(function, value, indexed, load);
         const auto storage = selected_view(function, reg)->storage_name;
         const auto name = register_name(storage, reg.mode.bits);
         const auto width = std::string(1, suffix(reg.mode.bits));
@@ -29526,7 +29575,10 @@ private:
             break;
         }
         case Opcode::LayoutJumpIndirect:
-            instruction("jmp", "*" + scalar_operand(function, value.operands.front()));
+            if (value.may_load)
+                instruction("jmp", "*" + scalar_address(function, value, value.uses.size() == 2, true));
+            else
+                instruction("jmp", "*" + scalar_operand(function, value.operands.front()));
             break;
         case Opcode::LayoutReturn: {
             const auto* pop = value.operands.empty() ? nullptr

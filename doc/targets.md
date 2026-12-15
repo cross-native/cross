@@ -312,7 +312,10 @@ goto. Each copy gives the indirect branch predictor a
 distinct jump site. The move and address operations leading to the jump
 must fit `-fthread-jumps-limit`, counting a register move as half an
 operation. Calls and stores stay shared. A computed goto can jump through
-its allocated register directly. When the allocator compares spill costs,
+its allocated register directly. With `-ffold-memory-operands`, it can
+read the destination straight from memory if the load is nonvolatile
+and its register result is dead after the jump. An independent address
+increment can separate the load and jump. When the allocator compares spill costs,
 it gives extra weight to addresses that feed loads across a dispatch.
 
 With `-fcompare-branch-fusion`, testing an integer comparison's sole result

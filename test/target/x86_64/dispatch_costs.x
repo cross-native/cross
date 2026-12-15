@@ -88,6 +88,21 @@ typedef struct Cell {
     return 42u32;
 }
 
+[[noinline]] global u32 walk(in const u32 *p) {
+    static const label steps[3] = {walk::halt, walk::add, walk::scale};
+    u32 z = 0;
+next:
+    goto steps[*p++];
+add:
+    z += 5u32;
+    goto next;
+scale:
+    z *= 3u32;
+    goto next;
+halt:
+    return z;
+}
+
 [[abi("sysv_abi")]]
 global i32 test_entry() {
     Row rows[4] = {{2u64, 5u64, 29u8}, {7u64, 11u64, 37u8},
@@ -112,5 +127,7 @@ global i32 test_entry() {
     if (merge_bits(cells, 1, 3) != 42 || merge_bits(cells + 1, 1, 0) != 12) return 17;
     if (merge_bits(cells, 0, 3) != 32 || merge_bits(cells + 1, 0, 0) != 42) return 18;
     if (keep_bits(cells + 1, 1, 0) != 2 || keep_bits(cells, 0, 5) != 6) return 19;
+    u32 steps[5] = {1, 2, 1, 2, 0};
+    if (walk(steps) != 60 || walk(steps + 3) != 0) return 20;
     return 0;
 }
