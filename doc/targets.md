@@ -1482,7 +1482,12 @@ across the dispatch and a call spills, the allocator also tries ordering
 by estimated memory traffic and by the cost of saving values across
 calls. It prices a dependent load in units of the issue cost of `ldr`,
 using the tuning CPU's load latency. A zero quotient disables these
-trials. With `-fcprop-registers`, joins on either side of a guard can
+trials. For a handler-local spill that feeds a load in its defining
+block, the retry also prices the dependency on the spill store when
+the ordinary split is too expensive. It tries unused volatile registers
+preserved by some of the crossed calls, charging a save and reload only
+at the calls that clobber each register.
+With `-fcprop-registers`, joins on either side of a guard can
 share the dispatch value's register when this removes copies both
 statically and by estimated execution count.
 

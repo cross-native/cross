@@ -72,7 +72,8 @@ struct AllocationPolicy {
                                 std::uint16_t, std::uint64_t)> save_benefit;
     // Prefer cheaper physical encodings when other color costs tie.
     std::function<unsigned(std::uint32_t, RegisterCandidate)> encoding_cost;
-    // Whether a value may cross its calls in a register they clobber.
+    // Whether to split around calls at the initial price. Dispatch
+    // retries can reconsider a color preserved by a subset of the calls.
     std::function<bool(const CallSplitCosts&)> call_split;
     bool keep_region_reloads{};
     // With degree priority, what splitting a value around the calls that

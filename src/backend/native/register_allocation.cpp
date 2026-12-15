@@ -1355,6 +1355,12 @@ static bool allow_call_split(const AllocationPolicy& policy, const AllocationVal
                               value.hottest_use, value.call_weight});
 }
 
+// A handler-local value priced out of splitting at loop depth may
+// still benefit from a register that survives some of its calls.
+static bool partial_split_candidate(const AllocationPolicy& policy, const AllocationValue& value) {
+    return value.calls.size() > 1 && !allow_call_split(policy, value);
+}
+
 static std::size_t color_weighted(machine::Function& function, const RegisterFile& file,
     const CallPreservation& own, const AllocationPolicy& policy, const AllocationProblem& problem,
     std::span<const std::uint64_t> traffic, std::span<const std::uint64_t> benefit,
@@ -1486,9 +1492,11 @@ std::size_t color_registers(machine::Function& function, const RegisterFile& fil
         const auto retry = [&](DegreeOrder order, std::span<const std::uint64_t> benefit = {}) {
             auto previous = std::exchange(assignments, initial);
             auto trial_order = order_ids;
-            if (by_weight)
-                (void)color_weighted(function, file, own, policy, problem, traffic, benefit, dispatch, trial_order);
-            else
+            if (by_weight) {
+                auto trial_policy = policy;
+                trial_policy.split_cost = split_price;
+                (void)color_weighted(function, file, own, trial_policy, problem, traffic, benefit, dispatch, trial_order);
+            } else
                 (void)color_degree(function, file, own, policy, problem, order, traffic, benefit);
             auto trial = cost();
             for (std::size_t bank = 0; bank < best.size(); ++bank) {
@@ -1517,8 +1525,13 @@ std::size_t color_registers(machine::Function& function, const RegisterFile& fil
                 dispatch = dispatch_values(function, problem);
             }
             const auto dependency = by_weight ? policy.dispatch_load_cost : 1U;
+            std::vector<std::size_t> defined(by_weight ? traffic.size() : 0, function.blocks.size());
             for (std::size_t b = 0; b < function.blocks.size(); ++b) {
                 for (const auto& instruction : function.blocks[b].instructions) {
+                    if (by_weight) for (auto def : instruction.defs) {
+                        if (virtual_reg(def) && partial_split_candidate(policy, problem.values[def.id]))
+                            defined[def.id] = b;
+                    }
                     // A dispatch value may merge before the block that
                     // jumps. Charge a store for each changing incoming
                     // edge. The ordinary price includes one definition.
@@ -1538,10 +1551,12 @@ std::size_t color_registers(machine::Function& function, const RegisterFile& fil
                             machine::VirtualRegisterClass::Integer) continue;
                         // A reload here also delays resolving an address or branch.
                         traffic[reg.id] += dependency * weights[b];
-                        // A spilled address carried through an indirect
-                        // dispatch also serializes the handler's load.
-                        // Charge that dependency in the traffic trial.
-                        if (instruction.may_load && dispatch.contains(reg.id))
+                        // An address carried through a dispatch serializes
+                        // the handler's load. For partial split candidates
+                        // defined here, a spill adds a store-to-load
+                        // dependency in the same block.
+                        if (instruction.may_load && (dispatch.contains(reg.id) ||
+                            (by_weight && defined[reg.id] == b)))
                             traffic[reg.id] += dependency * weights[b];
                         if (instruction.may_load && weights[b] > 1) memory_bank[banks[reg.id]] = true;
                     }
@@ -1679,6 +1694,24 @@ static std::size_t color_weighted(machine::Function& function, const RegisterFil
         }
     }
 
+    // Try unused volatile colors after the dispatch values have settled.
+    // Charge just the calls that actually clobber the candidate.
+    if (!traffic.empty() && policy.split_cost) for (auto id : order) {
+        const auto& value = problem.values[id];
+        if (assigned[id] || dispatch.contains(id) || !partial_split_candidate(policy, value)) continue;
+        auto best = traffic[id];
+        std::optional<RegisterCandidate> chosen;
+        for (auto color : value.candidates) {
+            if (color.count != 1 || own.preserved_bits[color.first] || !legal(id, color)) continue;
+            const auto cost = policy.split_cost(id, color);
+            if (cost >= best || !std::ranges::any_of(value.calls, [&](auto index) {
+                    return problem.calls[index].preservation.preserves(color, function.virtual_registers[id].bits);
+                })) continue;
+            best = cost;
+            chosen = color;
+        }
+        if (chosen) assign(id, *chosen);
+    }
     if (policy.coalesce_colored_copies)
         coalesce_colored_copies(function, file, own, policy, problem, assigned);
     if (policy.price_loop_phi_copies)

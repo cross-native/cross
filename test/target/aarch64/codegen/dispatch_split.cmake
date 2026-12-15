@@ -1,0 +1,49 @@
+# Copyright (C) 2026 Cross contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
+cmake_minimum_required(VERSION 3.20)
+
+set(directory "${OUTPUT}")
+file(MAKE_DIRECTORY "${directory}")
+set(CALLEE_SOURCE "${directory}/tick.x")
+file(WRITE "${CALLEE_SOURCE}" "global u32 tick(u32 x) { return x >> 1u32; }\n")
+file(WRITE "${directory}/load.xm" [=[
+cpu "slow-issue" {
+    architecture = "aarch64";
+    inherits = "generic";
+    instruction "ldr" { latency = 1; issue = 2; }
+}
+]=])
+foreach(mode enabled no_ipa no_allocation slow_issue Os Oz)
+    set(OPT_LEVEL -O2)
+    set(options -fcheck-machine-writes)
+    # Leave four nonvolatile registers for the dispatch and its handlers.
+    foreach(n RANGE 23 28)
+        list(APPEND options "-ffixed-x${n}")
+    endforeach()
+    if(mode MATCHES "^O")
+        set(OPT_LEVEL -${mode})
+    elseif(mode STREQUAL no_ipa)
+        list(APPEND options -fno-ipa-ra)
+    elseif(mode STREQUAL no_allocation)
+        list(APPEND options -fno-register-allocation)
+    elseif(mode STREQUAL slow_issue)
+        list(APPEND options "--model=${directory}/load.xm" -mtune=slow-issue)
+    endif()
+    set(OUTPUT "${directory}/${mode}")
+    file(MAKE_DIRECTORY "${OUTPUT}")
+    execute_process(COMMAND "${CC}" -target aarch64-none-elf ${OPT_LEVEL} ${options}
+        -S "${SOURCE}" -o "${OUTPUT}/split.s" COMMAND_ERROR_IS_FATAL ANY)
+    file(READ "${OUTPUT}/split.s" assembly)
+    string(REGEX MATCH "\nprocess:[^;]*[.]size[ \t]+process" body "${assembly}")
+    # The index can stay in a volatile register across the private call.
+    # Split it only for the two external calls on the other path.
+    if(OPT_LEVEL STREQUAL "-O2" AND body MATCHES "ubfx x[0-9]+, [^\n]+\n\tldr w[0-9]+, \\[x[0-9]+, x[0-9]+, lsl #2\\]\n\tcmp ")
+        if(NOT mode STREQUAL enabled)
+            message(FATAL_ERROR "Unexpected register index in ${mode}\n${body}")
+        endif()
+    elseif(mode STREQUAL enabled)
+        message(FATAL_ERROR "Expected an indexed load without a spill\n${body}")
+    endif()
+    list(JOIN options " " FLAGS)
+    include("${CMAKE_CURRENT_LIST_DIR}/runtime.cmake")
+endforeach()
