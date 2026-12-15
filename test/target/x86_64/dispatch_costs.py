@@ -62,3 +62,35 @@ for flags in (["-O2"], ["-O3"], ["-O3", "-fno-schedule-insns2"],
     subprocess.run([*args, *flags, "-c", source, "-o", obj], check=True)
     subprocess.run([cxx, "-DCROSS_ENTRY=test_entry", runner, obj, "-o", exe], check=True)
     subprocess.run([exe], check=True)
+
+# The hot arm calls a private helper. The other arm crosses two calls
+# with no preservation summary. Force pressure on the dispatch state.
+fixture = source.parents[1] / "aarch64/codegen/dispatch_split.x"
+callee = directory / "tick.x"
+callee.write_text('''global u32 tick(u32 x) { return x >> 1u32; }
+global u32 test_main();
+[[abi("sysv_abi")]] global i32 test_entry() { return (i32)test_main(); }
+''')
+model = directory / "slow-issue.xm"
+model.write_text('''cpu "slow-issue" {
+    architecture = "x86-64";
+    inherits = "generic";
+    instruction "movq" { issue = 5; }
+}
+''')
+pressure = ["-ffixed-r12", "-ffixed-r13", "-ffixed-r14"]
+if abi == "ms_abi":
+    pressure += ["-ffixed-r15", "-ffixed-rbp"]
+stub = directory / "tick.o"
+subprocess.run([*args, "-O2", "-c", callee, "-o", stub], check=True)
+for flags in ([], ["-fno-ipa-ra"], ["-fno-register-allocation"],
+              [f"--model={model}", "-mtune=slow-issue"]):
+    command = [*args, "-O2", *pressure, *flags]
+    asm = subprocess.check_output([*command, "-S", fixture, "-o", "-"], text=True)
+    loop = body("process")
+    # Only the unmodeled calls on the fallback need a split pair.
+    pairs = re.findall(r"movq\s+%\w+, \d+\(%rsp\)\n\s*call\s+tick.*\n\s*movq\s+\d+\(%rsp\)", loop)
+    assert len(pairs) == (0 if flags else 2), loop
+    subprocess.run([*command, "-c", fixture, "-o", obj], check=True)
+    subprocess.run([cxx, "-DCROSS_ENTRY=test_entry", runner, obj, stub, "-o", exe], check=True)
+    subprocess.run([exe], check=True)

@@ -317,6 +317,11 @@ read the destination straight from memory if the load is nonvolatile
 and its register result is dead after the jump. An independent address
 increment can separate the load and jump. When the allocator compares spill costs,
 it gives extra weight to addresses that feed loads across a dispatch.
+At speed, if a dispatch value still needs a stack home, the allocator
+can try an unused volatile register for a local value crossing multiple
+calls. It prices only the calls that change the register, using estimated
+block frequencies. The load penalty in units of `movq` issue cost must
+be nonzero, and at least one call must preserve the register.
 
 With `-fcompare-branch-fusion`, testing an integer comparison's sole result
 against zero can branch on the original flags. With

@@ -21646,6 +21646,19 @@ private:
             policy.priority = native::AllocationPriority::Degree;
             policy.prioritize_spill_cost = true;
             policy.frame_cost_unit = 16;
+            if (options_.optimize_for == OptimizationGoal::Speed &&
+                std::ranges::any_of(current_.blocks, [](const auto& block) {
+                    return block.successors.size() > 1 && !block.instructions.empty() &&
+                        block.instructions.back().kind == machine::InstructionKind::IndirectBranch;
+                })) {
+                const auto move = subtarget_.instruction_cost(Instruction::Movq);
+                if (move.available)
+                    policy.dispatch_load_cost = cache_hit_latency / std::max(1U, move.issue);
+                if (policy.dispatch_load_cost)
+                    policy.call_split = [](const native::CallSplitCosts& costs) {
+                        return costs.uses + 1 >= 2 * costs.calls;
+                    };
+            }
             if (for_size) policy.copy_move_bytes = [&](std::uint32_t id) {
                 // With no preserved colors, keep the existing edge order.
                 return general(id) || !preserved_floating_colors.empty() ? 3U : 0U;
@@ -21857,7 +21870,7 @@ private:
                     });
                 }
                 // A split stores and reloads the home at each call.
-                if (literal || value.uses + 1 < 2 * value.calls.size()) {
+                if (literal || ((!policy.call_split || !integer) && value.uses + 1 < 2 * value.calls.size())) {
                     std::erase_if(value.candidates, [&](auto color) {
                         return problem.needs_call_split(id, color, current_.virtual_registers[id].bits);
                     });
