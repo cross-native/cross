@@ -202,10 +202,10 @@ public:
         fields(executions, observed, partition_hint, unprofiled);
     }
     void put(const mir::FunctionEffects& node) {
-        const auto& [known, writes_other, other_kinds, other_objects, writes_through, captures,
-                     reads_through, read_objects, memory_barrier] = node;
-        fields(known, writes_other, other_kinds, other_objects, writes_through, captures,
-               reads_through, read_objects, memory_barrier);
+        const auto& [known, reads_inaccessible, writes_inaccessible, writes_other, other_kinds,
+                     other_objects, writes_through, captures, reads_through, read_objects, memory_barrier] = node;
+        fields(known, reads_inaccessible, writes_inaccessible, writes_other, other_kinds,
+               other_objects, writes_through, captures, reads_through, read_objects, memory_barrier);
     }
     void put(const mir::WrittenKind& node) {
         const auto& [type_classes, record, range, defined] = node;
@@ -429,7 +429,8 @@ FunctionKey FunctionCache::key(const FunctionInputs& inputs) const {
         out.fields(o.id, o.source_unit, o.unit_index, o.link_symbol, o.linkage,
                    o.type, o.section, o.table_entry, o.minimum_alignment, o.visibility, o.weak,
                    o.alias_target, o.weakref_target, o.fixed_address, o.is_thread_local, o.tls_model,
-                   o.literal, o.data_base, o.discarded, o.provides_storage, o.definition != nullptr);
+                   o.literal, o.data_base, o.discarded, o.provides_storage, o.definition != nullptr,
+                   o.function_local_static());
         if (effects) out.put(static_cast<bool>(effects->named_objects.at(id)));
     }
     return {std::move(out.bytes), std::move(out.functions), std::move(out.objects),

@@ -4966,9 +4966,18 @@ locations. Writing storage does not imply permission to read it.
   point, including subobjects. This includes pointer arguments passed
   through `...`. A pointer loaded from one of these objects does not by
   itself add its destination to the set.
-* `inaccessible` denotes state that the program cannot reach through any
-  pointer. All calls that access such state may access the same state.
-  Storage whose address a function can return to the program is excluded.
+* `inaccessible` denotes state that the program reaches only through calls
+  that may access such state, such as state outside the program and a
+  function-local `static` object, not located at a fixed `address`, whose
+  address does not leave the invocations of its function. Each generic
+  instance has its own such object. Objects declared outside a function
+  are not inaccessible state. All calls that access such state may access
+  the same state.
+
+A thread-local function-local `static` object qualifies separately for
+each thread. A named section is permitted. Once the object's address
+leaves those invocations, including through section boundaries, the
+object is not inaccessible state.
 
 For example, `effects(writes(arguments))` permits filling argument storage
 without reading memory. `effects(reads, writes(arguments))` also permits
@@ -4976,8 +4985,14 @@ reading any memory. `effects(reads(arguments, inaccessible), writes(inaccessible
 permits reading argument storage and updating inaccessible state.
 
 The limits include accesses by callees. They exclude the invocation's
-private automatic storage, parameter cells and result transport. Evaluation
-of arguments and copy-out to the caller follow the ordinary call rules.
+private automatic storage, parameter cells and result transport, and
+reads of string literals and of objects whose definitions have
+`const`-qualified, non-`volatile` types. This exclusion covers subobjects.
+For an `alias` the target's definition decides. An unknown target does
+not qualify. The type of the accessing lvalue does not determine the
+exclusion. A read through a `const T *` argument counts as an argument
+read. Evaluation of arguments and copy-out to the caller follow the
+ordinary call rules.
 
 Every form promises that the call returns normally exactly once and
 performs no volatile access, atomic operation or I/O. It is incompatible

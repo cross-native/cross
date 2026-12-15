@@ -24,6 +24,14 @@ auto storage_origin(const MemoryAddress& address)
     return std::pair{address.base, address.id};
 }
 
+// Inlining and recursion can expose the same static to both sides of
+// a call. A pointer with no known storage origin can also reach one.
+bool may_be_inaccessible(const hir::Module& module, const MemoryAddress& address) {
+    const auto origin = storage_origin(address);
+    return !origin || (origin->first == MemoryAddress::Base::Object &&
+                       module.object(hir::ObjectId{origin->second}).function_local_static());
+}
+
 std::optional<std::uint64_t> nonnegative_index_max(
     const ManagedFunction& function, const hir::Module& module,
     const TargetInfo& target, ValueId index) {
@@ -429,6 +437,8 @@ void summarize_body(const ManagedFunction& function, const hir::Module& hir_modu
                     effects.read_objects.reset();
                     effects.memory_barrier = true;
                 } else {
+                    effects.reads_inaccessible |= callee->reads_inaccessible;
+                    effects.writes_inaccessible |= callee->writes_inaccessible;
                     if (callee->writes_other) merge_other_writes(effects, *callee);
                     if (!callee->read_objects) effects.read_objects.reset();
                     else for (const auto object : *callee->read_objects)
@@ -550,6 +560,8 @@ GroupEffects infer_group_effects(const ManagedModule& module,
         if (!contract) continue;
         auto& effects = group.functions[entity.id.value];
         effects.known = true;
+        effects.reads_inaccessible = contract->reads.inaccessible;
+        effects.writes_inaccessible = contract->writes.inaccessible;
         if (contract->reads_any) effects.read_objects.reset();
         const auto count = entity.parameters.size();
         effects.reads_through.resize(count);
@@ -1066,6 +1078,8 @@ bool AccessAnalysis::call_accesses(const ManagedValue& call, const MemoryAccess&
         }
     }
     if (!effects) return true;
+    if ((read ? effects->reads_inaccessible : effects->writes_inaccessible) &&
+        may_be_inaccessible(module_, at)) return true;
     // A later load may read only what a write of a kind it may read stored,
     // as may_read_written tells a load from an earlier store; a write to an
     // object may give it any kind.
@@ -1158,6 +1172,7 @@ bool AccessAnalysis::call_preserves(const ManagedValue& call,
         return !call_may_read(call, access);
     if (at.base != MemoryAddress::Base::Object || !effects_->named_objects[at.id] ||
         !effects->read_objects ||
+        (effects->reads_inaccessible && may_be_inaccessible(module_, at)) ||
         std::ranges::find(*effects->read_objects, hir::ObjectId{at.id}) !=
             effects->read_objects->end()) {
         return false;
@@ -1738,17 +1753,22 @@ bool AccessAnalysis::clobbers_call_inputs(const ManagedValue& op,
     if (op.is_volatile_access) return true;
     if (load_kind(op.kind)) return false;
     if (store_kind(op.kind)) {
-        if (!reads.arguments) return false;
         const auto write = access(op);
         return !write || call_may_read(call, *write);
     }
     if (op.kind != ValueKind::Call || !op.callee) return true;
     const auto& contract = module_.function(*op.callee).effects;
-    if (!contract || (reads.inaccessible && contract->writes.inaccessible)) return true;
-    if (!reads.arguments) return false;
-    if (op.slot) return true;
+    if (!contract) return true;
+    if (contract->writes.inaccessible) {
+        if (reads.inaccessible) return true;
+        // The reader may receive a pointer into the writer's static.
+        for (const auto& arg : call.call_arguments)
+            if (arg.value && pointer_type(module_, arg.type) &&
+                may_be_inaccessible(module_, decompose(*arg.value))) return true;
+    }
+    if (op.slot && reads.arguments) return true;
     for (const auto& arg : op.call_arguments) {
-        if (arg.cell) return true;
+        if (arg.cell && reads.arguments) return true;
         if (!contract->writes.arguments || !arg.value || !pointer_type(module_, arg.type))
             continue;
         // Writes may reach the entire containing object, even through

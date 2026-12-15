@@ -1254,9 +1254,23 @@ describes which object formats support each one.
 Give the read set first, then the write set. Omit an empty set or use
 `none` when both are empty. Bare `reads` allows any read. Use
 `arguments` for objects the pointer arguments point into, `inaccessible`
-for state no program pointer can reach, or `arguments, inaccessible`
-for both. A read-only call can reuse an earlier result across branches
-if its inputs remain unchanged on every path.
+for state reached only through calls that may access it, or
+`arguments, inaccessible` for both. A read-only call can reuse an earlier
+result across branches if its inputs remain unchanged on every path.
+
+Reading a string literal or any part of an object defined with a
+`const`-qualified, non-`volatile` type does not count, even under
+`effects(none)`. An `alias` needs a known target with such a definition.
+Reading through a `const u32 *` parameter still requires `reads(arguments)`
+or a broader read set.
+
+For example, `next_number` can keep its state in a function-local `static`
+whose address stays within invocations of that function. Each generic
+instance has its own object, and a thread-local object qualifies per
+thread. A named section is fine as long as its boundaries do not expose
+the address. Fixed-address objects and objects declared outside functions
+cannot serve as inaccessible state. Calls that access inaccessible state
+may share it.
 
 Each form promises normal return and excludes volatile accesses, atomics
 and I/O. Repeat the same effects on every prototype and definition.

@@ -169,3 +169,34 @@ if(NOT asm MATCHES "call[ \t]+fill.*call[ \t]+next.*1234.*call[ \t]+consume")
     message(FATAL_ERROR "expected store on the consuming arm\n${asm}")
 endif()
 check_count("x\\(%rip\\)" 1)
+
+# Recursion can expose a local static both through an argument and as
+# inaccessible state. Neither direction lets two reads share a result.
+compile(local_static [=[
+[[effects(reads(arguments))]] i32 inspect(i32 *p);
+[[effects(writes(arguments))]] void put(i32 *p);
+[[effects(reads(inaccessible))]] i32 peek();
+[[effects(writes(inaccessible))]] void step();
+global i32 read_argument() {
+    static i32 x;
+    i32 a = inspect(&x);
+    step();
+    return a + inspect(&x);
+}
+global i32 read_state() {
+    static i32 x;
+    i32 a = peek();
+    put(&x);
+    return a + peek();
+}
+global i32 overwrite() {
+    static i32 x;
+    x = 1234;
+    i32 a = peek();
+    x = 5678;
+    return a + inspect(&x);
+}
+]=])
+check_count("(call|jmp)[ \t]+inspect" 3)
+check_count("(call|jmp)[ \t]+peek" 3)
+check_count("1234" 1)

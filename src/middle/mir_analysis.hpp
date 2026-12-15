@@ -79,6 +79,10 @@ struct FunctionEffects {
     // A declaration binds every definition. An inferred summary requires
     // the group's own definition to be the one that runs.
     bool known{};
+    // Declared accesses to inaccessible state reach any function-local
+    // static, including one named by an inlined body.
+    bool reads_inaccessible{};
+    bool writes_inaccessible{};
     // It may write memory that no pointer argument points into: objects,
     // memory reached through loaded pointers, and anything an unknown
     // callee or a volatile, atomic, or machine operation may reach.

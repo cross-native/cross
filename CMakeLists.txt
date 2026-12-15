@@ -11835,13 +11835,19 @@ if(BUILD_TESTING)
             -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/call-expanders
             -P "${CMAKE_SOURCE_DIR}/test/frontend/call_expanders.cmake")
     set_tests_properties(cross_call_expanders PROPERTIES
-        LABELS "check.compile;arch.x86_64;frontend;feature.memory;feature.optimization;feature.metaprogramming;opt.O2")
+        LABELS "check.compile;arch.x86_64;frontend;feature.effects;feature.memory;feature.optimization;feature.metaprogramming;opt.O2")
     add_test(NAME cross_effects_product
         COMMAND "${CMAKE_COMMAND}" -DCC=$<TARGET_FILE:cross_cc>
             -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/effects-product
             -P "${CMAKE_SOURCE_DIR}/test/middle/effects_product.cmake")
     set_tests_properties(cross_effects_product PROPERTIES
-        LABELS "check.compile;arch.x86_64;middle;feature.memory;feature.optimization;opt.O2")
+        LABELS "check.compile;arch.x86_64;middle;feature.effects;feature.memory;feature.optimization;opt.O2")
+    add_test(NAME cross_effects_storage_diagnostics
+        COMMAND "${CMAKE_COMMAND}" -DCC=$<TARGET_FILE:cross_cc>
+            -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/effects-storage-diagnostics
+            -P "${CMAKE_SOURCE_DIR}/test/middle/effects_storage.cmake")
+    set_tests_properties(cross_effects_storage_diagnostics PROPERTIES
+        LABELS "check.compile;arch.x86_64;frontend;diagnostics;middle;feature.effects;feature.attributes;feature.memory;feature.tls;opt.O0")
     function(add_effects_runtime case level)
         set(source ${CMAKE_SOURCE_DIR}/test/middle/${case}.x)
         set(name cross_${case}_${level})
@@ -11864,7 +11870,10 @@ if(BUILD_TESTING)
                 -DOPT_LEVEL=-${level} "-DFLAGS=-fno-eval-calls -mstrict-align"
                 -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/${name}-aarch64
                 -P "${CMAKE_SOURCE_DIR}/test/target/aarch64/codegen/runtime.cmake")
-        set(labels "check.runtime;backend.native;middle;feature.optimization;feature.memory;feature.metaprogramming;opt.${level}")
+        set(labels "check.runtime;backend.native;middle;feature.effects;feature.attributes;feature.optimization;feature.memory;opt.${level}")
+        if(case STREQUAL "declared_effects" OR case STREQUAL "effects_product")
+            list(APPEND labels feature.metaprogramming)
+        endif()
         set_tests_properties(${name}_x86 PROPERTIES LABELS "${labels};arch.x86_64")
         set_tests_properties(${name}_mips PROPERTIES
             LABELS "${labels};arch.mips;isa.vr4300;isa.r3000;endian.big;endian.little"
@@ -11874,6 +11883,12 @@ if(BUILD_TESTING)
     foreach(level O0 O2)
         add_effects_runtime(declared_effects ${level})
         add_effects_runtime(effects_product ${level})
+    endforeach()
+    add_effects_runtime(effects_storage O0)
+    foreach(level O2 O3)
+        add_effects_runtime(effects_storage ${level})
+        add_effects_runtime(effects_inline_static ${level})
+        add_effects_runtime(effects_recursive_static ${level})
     endforeach()
     # Calls write only what their callees may write (-fipa-modref).
     foreach(effects_mode O1 O2 O3 Os O2-no-ipa-modref)

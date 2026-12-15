@@ -400,6 +400,10 @@ struct Object {
     bool provides_storage{};
     std::vector<const ObjectDecl*> declarations;
     const ObjectDecl* definition{};
+
+    [[nodiscard]] bool function_local_static() const {
+        return definition && definition->lexical_function && !literal && !fixed_address;
+    }
 };
 
 // A native job can check that every entity lookup was among the facts

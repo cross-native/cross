@@ -1535,20 +1535,105 @@ private:
         // Prove origins on a copy. A parameter can be reassigned and an
         // unreachable operation cannot contradict a contract, even at -O0.
         auto body = current_;
+        for (auto& value : current_.values)
+            if (value.kind == ValueKind::ConstantInteger) value.object.reset();
         promote_scalar_slots(body, hir_);
         fold_constants(body, hir_, options_.floating_environment, subtarget_.nan_encoding());
         fold_constant_branches(body);
         const AccessAnalysis analysis(body, hir_, target_);
-        const auto forbidden = [&](ValueId address, bool store) {
-            const auto base = analysis.decompose(address);
+        enum class Storage { Frame, Transport, Argument, Constant, LocalStatic, Named, Unknown };
+        struct Location {
+            Storage storage;
+            const hir::Object* object{};
+        };
+        const auto named = [&](hir::ObjectId id) -> Location {
+            const auto& object = hir_.object(id);
+            const auto* target = &object;
+            if (object.alias_target) {
+                const auto it = std::ranges::find(hir_.objects, *object.alias_target,
+                                                  &hir::Object::link_symbol);
+                if (it == hir_.objects.end()) return {Storage::Named, &object};
+                target = &*it;
+            }
+            if (target->definition) {
+                // Array qualifiers can reside on the element type.
+                const auto* type = &hir_.type(target->type);
+                bool constant = target->literal;
+                for (;;) {
+                    if (type->is_volatile) return {Storage::Named, &object};
+                    constant |= type->is_const;
+                    if (type->kind != hir::Type::Kind::Array || !type->element) break;
+                    type = &hir_.type(*type->element);
+                }
+                if (constant) return {Storage::Constant, &object};
+                if (target->function_local_static()) return {Storage::LocalStatic, &object};
+            }
+            return {Storage::Named, &object};
+        };
+        const auto locate = [&](ValueId address) -> Location {
             using B = MemoryAddress::Base;
-            if (base.base == B::Slot) return false;
-            const auto* root = base.base == B::Value ? &body.values[base.id] : nullptr;
-            const bool global = base.base == B::Object || (root && root->kind == ValueKind::GlobalAddress);
-            const bool argument = root && root->kind == ValueKind::Parameter && !root->parameter_memory;
-            if (!global && !argument) return false;
-            if (store) return global || !effects.writes.arguments;
-            return global ? !effects.reads_any : !effects.reads.arguments;
+            for (;;) {
+                const auto base = analysis.decompose(address);
+                const auto [kind, id] = base.origin.value_or(std::pair{base.base, base.id});
+                if (kind == B::Slot) return {Storage::Frame};
+                if (kind == B::Object) return named(hir::ObjectId{id});
+                const auto& root = body.values[id];
+                if (root.kind == ValueKind::GlobalAddress ||
+                    (root.kind == ValueKind::ConstantInteger && root.object))
+                    return named(*root.object);
+                if (root.kind == ValueKind::Parameter) {
+                    if (!base.incoming) return {Storage::Frame};
+                    // Copying out a parameter is exempt, but can publish an address.
+                    const auto mode = function.parameters[root.parameter_index].mode;
+                    return {mode == ParameterMode::In ? Storage::Argument : Storage::Transport};
+                }
+                // A second variable index loses the offset, but not the base.
+                if (root.kind != ValueKind::IndexedAddress) return {Storage::Unknown};
+                address = root.operands.front();
+            }
+        };
+        const auto name = [](const hir::Object& object) {
+            const auto& text = object.source_name;
+            return object.function_local_static() ? text.substr(text.find_last_of(':') + 1) : text;
+        };
+        // Only a static kept under the inaccessible permission must stay private.
+        std::vector<const hir::Object*> kept;
+        std::vector<std::pair<SourceLocation, const hir::Object*>> escapes;
+        const auto check = [&](SourceLocation at, Location location, bool write) {
+            const auto allowed = write ? effects.writes : effects.reads;
+            if (!write && effects.reads_any) return;
+            switch (location.storage) {
+            case Storage::Frame:
+            case Storage::Transport:
+            case Storage::Unknown: return;
+            case Storage::Constant:
+                if (!write) return;
+                break;
+            case Storage::Argument:
+                if (allowed.arguments) return;
+                break;
+            case Storage::LocalStatic:
+                if (allowed.inaccessible) {
+                    kept.push_back(location.object);
+                    return;
+                }
+                break;
+            case Storage::Named: break;
+            }
+            std::string operation = write ? "memory write" : "memory read";
+            if (location.object && !location.object->literal) {
+                operation += write ? " to '" : " from '";
+                operation += name(*location.object) + "'";
+            }
+            report(at, operation);
+        };
+        const auto escape = [&](SourceLocation at, ValueId value) {
+            const auto& source = body.values[value.value];
+            if (source.kind == ValueKind::Cast && source.cast == CastOperation::Reinterpret)
+                value = source.operands.front();
+            if (hir_.type(body.values[value.value].type).kind != hir::Type::Kind::Pointer) return;
+            const auto location = locate(value);
+            if (location.storage == Storage::LocalStatic) escapes.emplace_back(at, location.object);
         };
         if (std::ranges::none_of(body.blocks, [](const ManagedBlock& block) {
                 return block.terminator.kind == TerminatorKind::Return;
@@ -1559,28 +1644,35 @@ private:
         for (const auto& block : body.blocks) {
             if (block.terminator.kind == TerminatorKind::Trap)
                 report(block.terminator.location, "trap");
+            if (block.terminator.kind == TerminatorKind::Return && block.terminator.value)
+                escape(block.terminator.location, *block.terminator.value);
             for (const auto id : block.values) {
                 const auto& op = body.values[id.value];
-                if (op.is_volatile_access || op.kind == ValueKind::Atomic)
+                if (op.is_volatile_access || op.kind == ValueKind::Atomic) {
                     report(op.location, "volatile or atomic access");
-                else if (op.kind == ValueKind::GlobalStore ||
-                         (op.kind == ValueKind::PointerStore && forbidden(op.operands.front(), true)))
-                    report(op.location, "memory write");
-                else if ((op.kind == ValueKind::GlobalLoad && !effects.reads_any) ||
-                         ((op.kind == ValueKind::PointerLoad || op.kind == ValueKind::IndexedLoad) &&
-                          forbidden(op.operands.front(), false)))
-                    report(op.location, "memory read");
-                else if (op.kind == ValueKind::Call && op.callee && hir_.function(*op.callee).noreturn())
+                } else if (op.kind == ValueKind::GlobalStore || op.kind == ValueKind::PointerStore) {
+                    const auto dest = op.object ? named(*op.object) : locate(op.operands.front());
+                    check(op.location, dest, true);
+                    if (dest.storage != Storage::Frame && dest.storage != Storage::Unknown)
+                        escape(op.location, op.operands.back());
+                } else if (op.kind == ValueKind::GlobalLoad || op.kind == ValueKind::PointerLoad ||
+                           op.kind == ValueKind::IndexedLoad) {
+                    check(op.location, op.object ? named(*op.object) : locate(op.operands.front()), false);
+                } else if (op.kind == ValueKind::Call && op.callee && hir_.function(*op.callee).noreturn()) {
                     report(op.location, "nonreturning call");
-                else if (op.kind == ValueKind::Intrinsic &&
-                         (op.intrinsic == IntrinsicOperation::Memcpy ||
-                          op.intrinsic == IntrinsicOperation::Memmove ||
-                          op.intrinsic == IntrinsicOperation::Memset) &&
-                         (forbidden(op.operands.front(), true) ||
-                          (op.intrinsic != IntrinsicOperation::Memset && forbidden(op.operands[1], false))))
-                    report(op.location, "memory operation");
+                } else if (op.kind == ValueKind::Intrinsic &&
+                           (op.intrinsic == IntrinsicOperation::Memcpy ||
+                            op.intrinsic == IntrinsicOperation::Memmove ||
+                            op.intrinsic == IntrinsicOperation::Memset)) {
+                    check(op.location, locate(op.operands.front()), true);
+                    if (op.intrinsic != IntrinsicOperation::Memset)
+                        check(op.location, locate(op.operands[1]), false);
+                }
             }
         }
+        for (const auto& [at, object] : escapes)
+            if (std::ranges::find(kept, object) != kept.end())
+                report(at, "escape of address of '" + name(*object) + "'");
     }
 
     BlockId new_block(SourceLocation location, bool entry = false) {
@@ -1994,8 +2086,12 @@ private:
 
     ValueId global_address(const hir::Object& object,
                            SourceLocation location) {
-        if (object.fixed_address)
-            return constant(UInt128{*object.fixed_address}, hir_.pointer_to(object.type), location);
+        if (object.fixed_address) {
+            const auto value = constant(UInt128{*object.fixed_address}, hir_.pointer_to(object.type), location);
+            // Keep the declaration for the effects check only.
+            if (hir_.function(current_.source).effects) current_.values[value.value].object = object.id;
+            return value;
+        }
         const auto value = add_value(ValueKind::GlobalAddress,
                                      hir_.pointer_to(object.type), location);
         current_.values[value.value].object = object.id;

@@ -151,7 +151,8 @@ struct KeyWriter {
     }
     void put(const WrittenKind& kind) { (*this)(kind.type_classes, kind.record, kind.bytes, kind.defined); }
     void put(const FunctionEffects& effects) {
-        (*this)(effects.known, effects.writes_other, effects.other_kinds, effects.other_objects,
+        (*this)(effects.known, effects.reads_inaccessible, effects.writes_inaccessible,
+                effects.writes_other, effects.other_kinds, effects.other_objects,
                 effects.writes_through, effects.captures, effects.reads_through,
                 effects.read_objects, effects.memory_barrier);
     }
@@ -199,7 +200,8 @@ void function_facts(KeyWriter& out, const hir::Function& f) {
 void object_facts(KeyWriter& out, const hir::Object& o) {
     out(o.type, o.link_symbol, o.linkage, o.section, o.table_entry, o.minimum_alignment,
         o.visibility, o.weak, o.alias_target, o.weakref_target, o.fixed_address, o.is_thread_local,
-        o.tls_model, o.literal, o.data_base, o.discarded, o.provides_storage, o.definition != nullptr);
+        o.tls_model, o.literal, o.data_base, o.discarded, o.provides_storage, o.definition != nullptr,
+        o.function_local_static());
 }
 
 void label_facts(KeyWriter& out, const hir::Label& l) {
