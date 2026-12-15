@@ -1,0 +1,30 @@
+# Copyright (C) 2026 Cross contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
+cmake_minimum_required(VERSION 3.20)
+
+set(directory "${OUTPUT}")
+foreach(mode enabled no_cse no_motion Os Oz)
+    set(OPT_LEVEL -O2)
+    set(options -fcheck-machine-writes)
+    if(mode STREQUAL no_cse)
+        list(APPEND options -fno-machine-cse)
+    elseif(mode STREQUAL no_motion)
+        list(APPEND options -fno-move-loop-invariants)
+    elseif(mode MATCHES "^O")
+        set(OPT_LEVEL -${mode})
+    endif()
+    set(OUTPUT "${directory}/${mode}")
+    file(MAKE_DIRECTORY "${OUTPUT}")
+    execute_process(COMMAND "${CC}" -target aarch64-none-elf ${OPT_LEVEL} ${options}
+        -S "${SOURCE}" -o "${OUTPUT}/walk.s" COMMAND_ERROR_IS_FATAL ANY)
+    file(READ "${OUTPUT}/walk.s" assembly)
+    string(REGEX MATCH "\nwalk:[^;]*[.]size[ \t]+walk" body "${assembly}")
+    string(REGEX MATCHALL "movz w[0-9]+, #0xc\n" strides "${body}")
+    list(LENGTH strides count)
+    if((mode MATCHES "^no_" AND NOT count EQUAL 2) OR
+       (mode STREQUAL enabled AND NOT count EQUAL 1))
+        message(FATAL_ERROR "${mode} has ${count} stride constants\n${body}")
+    endif()
+    list(JOIN options " " FLAGS)
+    include("${CMAKE_CURRENT_LIST_DIR}/runtime.cmake")
+endforeach()

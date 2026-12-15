@@ -1705,7 +1705,9 @@ used by that call stays in its incoming argument register.
 `-fmachine-load-cse` merge equal operations and loads of a block, such as
 the division of a quotient and its remainder, `-fmachine-dce` removes values
 that nothing reads, and `-fmove-loop-invariants` moves constants out of
-loops while registers remain. For speed in a loop with a single back
+loops while registers remain. With `-fmachine-cse`, a hoisted integer
+constant can reuse a matching value in the loop's preheader.
+For speed in a loop with a single back
 edge and no calls, constants on the straight path to that edge have
 priority for those registers. A loop with direct private calls can also
 keep a multi-instruction integer constant in a spare volatile register

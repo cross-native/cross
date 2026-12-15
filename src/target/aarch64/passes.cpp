@@ -2798,6 +2798,12 @@ unsigned optimize_selected(machine::Function& function, const hir::Module& modul
     passes.add(pass_infos[7], [&](machine::Function& target) {
         if (!options.move_loop_invariants || !options.register_allocation) return false;
         const bool hoisted = hoist_constants(target, options, colors, file, own);
+        // Motion can put a loop's immediate next to the same constant
+        // already selected for the initial value in its preheader.
+        if (hoisted && options.machine_cse)
+            (void)native::eliminate_redundant_expressions(target, [](const Instruction& i) {
+                return i.opcode == Opcode::MovImmediate && i.uses.empty() && i.clobbers.empty();
+            });
         return (options.machine_combine && fold_boolean_selects(target)) || hoisted;
     });
     passes.add(pass_infos[8], [&](machine::Function& target) {
