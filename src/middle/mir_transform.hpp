@@ -258,6 +258,10 @@ bool expand_wide_integers(ManagedFunction& function, hir::Module& hir_module,
                                                std::span<const BlockId> blocks, unsigned native_bits,
                                                unsigned invariant_vectors = 0);
 
+[[nodiscard]] bool form_loop_fills(
+    ManagedFunction& function, hir::Module& module, const Subtarget& subtarget,
+    const CompilerOptions& options, std::span<const CanonicalLoop> loops, const UseLists& uses);
+
 // Pack contiguous narrow fill/copy and bitwise store streams into general
 // registers, with alignment peeling, overlap guards, and scalar cleanup.
 [[nodiscard]] bool vectorize_memory_loops(

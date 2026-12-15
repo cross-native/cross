@@ -285,6 +285,7 @@ struct CompilerOptions {
     bool div_by_constant{};
     bool wide_digit_division{};
     bool tree_loop_rotate{};
+    bool tree_loop_distribute_patterns{};
     bool tree_loop_vectorize{};
     bool tree_early_exit_vectorize{};
     bool tree_slp_vectorize{};

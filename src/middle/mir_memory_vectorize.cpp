@@ -47,7 +47,7 @@ struct MemoryLoop {
 std::optional<MemoryLoop> memory_loop(const ManagedFunction& function,
                                       const hir::Module& module,
                                       const TargetInfo& target,
-                                      const CanonicalLoop& loop, bool packed) {
+                                      const CanonicalLoop& loop, bool packed, bool fill = false) {
     if (loop.blocks.size() < 2 || loop.blocks.size() > 3) return std::nullopt;
     for (const auto& label : function.labels)
         if (loop.blocks.contains(label.block.value)) return std::nullopt;
@@ -78,7 +78,10 @@ std::optional<MemoryLoop> memory_loop(const ManagedFunction& function,
             (reversed ? BinaryOperation::UnsignedGreater : BinaryOperation::UnsignedLess))
             return std::nullopt;
     } else if (!countdown && condition.binary != BinaryOperation::UnsignedLess &&
-               condition.binary != BinaryOperation::SignedLess) return std::nullopt;
+               condition.binary != BinaryOperation::SignedLess &&
+               !(fill && (condition.binary == BinaryOperation::UnsignedLessEqual ||
+                          condition.binary == BinaryOperation::SignedLessEqual ||
+                          condition.binary == BinaryOperation::NotEqual))) return std::nullopt;
     const auto& induction = function.values[index.value];
     const auto bits = integer_bits(module, induction.type);
     if (induction.kind != ValueKind::Phi || (!pointer_end && (!bits || bits > module.address_bits)))
@@ -111,7 +114,7 @@ std::optional<MemoryLoop> memory_loop(const ManagedFunction& function,
             !(update.binary == BinaryOperation::Add && constant(update.operands[1], minus_one)))
             return std::nullopt;
     } else if (!pointer_end) {
-        if (start.kind != ValueKind::ConstantInteger || !constant(*initial, 0) ||
+        if (start.kind != ValueKind::ConstantInteger || (!fill && !constant(*initial, 0)) ||
             update.binary != BinaryOperation::Add) return std::nullopt;
         const auto step = update.operands[0] == index ? update.operands[1]
             : update.operands[1] == index ? update.operands[0] : *next;
@@ -785,6 +788,92 @@ bool pack_stream(ManagedFunction& function, hir::Module& module, const Subtarget
 }
 
 } // namespace
+
+// Reuse the scalar loop's first address and effect. The back edge becomes
+// the exit, so the original store runs exactly once with the full extent.
+bool form_loop_fills(ManagedFunction& function, hir::Module& module,
+                     const Subtarget& subtarget, const CompilerOptions& options,
+                     std::span<const CanonicalLoop> loops, const UseLists& uses) {
+    if (options.optimize_for != OptimizationGoal::Speed ||
+        module.function(function.source).temperature == hir::FunctionTemperature::Cold)
+        return false;
+
+    bool changed = false;
+    for (const auto& loop : loops) {
+        const auto pattern = memory_loop(function, module, subtarget.target(), loop, true, true);
+        if (!pattern || !pattern->expression.empty() || !pattern->pointers.empty() ||
+            pattern->countdown || pattern->pointer_end) continue;
+        if (std::ranges::any_of(uses.uses(pattern->index), [&](const ValueUse& use) {
+                return !loop.blocks.contains(use.block.value);
+            })) continue;
+        if (std::ranges::any_of(pattern->values, [&](auto id) {
+                return function.values[id].patch_sink.has_value();
+            })) continue;
+
+        auto& header = function.blocks[loop.header.value];
+        const auto& bound = function.values[pattern->bound.value];
+        if (bound.kind != ValueKind::ConstantInteger || bound.integer_high) continue;
+        const auto comparison = function.values[header.terminator.value->value].binary;
+        const bool inclusive = comparison == BinaryOperation::SignedLessEqual ||
+                               comparison == BinaryOperation::UnsignedLessEqual;
+        // Stay in the nonnegative signed range even for unsigned tests.
+        // Thus neither the increment nor a signed index extension can wrap.
+        const auto& first = function.values[pattern->initial.value];
+        const auto bits = integer_bits(module, function.values[pattern->index.value].type);
+        const auto maximum = UINT64_MAX >> (65 - bits);
+        if (first.integer_high || bound.integer > maximum - inclusive ||
+            first.integer > bound.integer) continue;
+        const auto count = bound.integer - first.integer + inclusive;
+        const auto bytes = pattern->element_bits / 8;
+        const auto widest = std::max(subtarget.integer_register_bits() / 8U,
+            preferred_vector_bits(subtarget, options, false, 64) / 8U);
+        const auto limit = straight_unit_limit(options);
+        if (count < 2 || count > limit * widest / bytes || pattern->alignment < bytes)
+            continue;
+        const auto size = count * bytes;
+        if (plan_memory_units(size, std::nullopt, bytes, subtarget, options).size() > limit)
+            continue;
+
+        const auto data = function.values[pattern->store.value].operands[1];
+        const auto& value = function.values[data.value];
+        LoopBuilder builder{function, module, value.location};
+        auto byte = data;
+        if (bytes > 1) {
+            if (value.kind != ValueKind::ConstantInteger) continue;
+            const auto low = value.integer & 255U;
+            const auto mask = UINT64_MAX >> (64 - pattern->element_bits);
+            if (((low * 0x0101010101010101ULL ^ value.integer) & mask) != 0) continue;
+            byte = builder.constant(loop.header, *module.builtin(BuiltinType::U8), low);
+        }
+        const auto length = builder.constant(loop.header, *module.builtin(BuiltinType::Uptr), size);
+        auto& store = function.values[pattern->store.value];
+        store.kind = ValueKind::Intrinsic;
+        store.type = *module.builtin(BuiltinType::Void);
+        store.intrinsic = IntrinsicOperation::Memset;
+        store.operands[1] = byte;
+        store.operands.push_back(length);
+
+        auto& latch = function.blocks[pattern->latch.value];
+        auto& exit = function.blocks[header.terminator.successors[1].value];
+        header.terminator.kind = TerminatorKind::Branch;
+        header.terminator.value.reset();
+        header.terminator.successors.resize(1);
+        latch.terminator.successors.front() = exit.id;
+        std::erase(header.predecessors, latch.id);
+        std::erase_if(function.effects[header.effect.value].incoming,
+                      [&](const auto& edge) { return edge.predecessor == latch.id; });
+        std::erase_if(function.values[pattern->index.value].incoming,
+                      [&](const auto& edge) { return edge.predecessor == latch.id; });
+        std::replace(exit.predecessors.begin(), exit.predecessors.end(), header.id, latch.id);
+        for (auto& edge : function.effects[exit.effect.value].incoming)
+            if (edge.predecessor == header.id) edge = {latch.id, latch.terminator.effect};
+        for (const auto id : exit.values)
+            for (auto& edge : function.values[id.value].incoming)
+                if (edge.predecessor == header.id) edge.predecessor = latch.id;
+        changed = true;
+    }
+    return changed;
+}
 
 bool vectorize_memory_loops(ManagedFunction& function, hir::Module& module,
                             const Subtarget& subtarget, const CompilerOptions& options,

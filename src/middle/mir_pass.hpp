@@ -36,6 +36,7 @@ enum class PassId : std::uint8_t {
     AddressInductionStrengthReduction,
     ArrayBounds,
     LoopInvariantMotion,
+    LoopFill,
     MemoryVectorization,
     ReductionVectorization,
     EarlyExitVectorization,

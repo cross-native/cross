@@ -40515,6 +40515,21 @@ void optimize_after_inlining(ManagedModule& module, hir::Module& hir_context,
             return PassResult::changed_cfg();
         });
     }
+    if (options.tree_loop_distribute_patterns) {
+        pipeline.add_serial(
+            PassId::LoopFill,
+            [&](ManagedFunction& function, FunctionAnalysisManager& analyses) {
+                const auto& loops = analyses.loops().canonical_loops();
+                if (loops.empty() || !form_loop_fills(function, hir_context, subtarget, options,
+                                                       loops, analyses.uses()))
+                    return PassResult::unchanged();
+                (void)expand_memory_intrinsics(function, hir_context, subtarget, options);
+                propagate_trivial_copies(function, hir_module);
+                (void)merge_block_chains(function);
+                if (options.tree_ccp) (void)propagate_constants(function);
+                return PassResult::changed_cfg();
+            });
+    }
     if (options.tree_loop_vectorize && if_conversion && !price_size_selects) {
         pipeline.add(
             PassId::IfConversion,

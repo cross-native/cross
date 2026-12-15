@@ -664,6 +664,9 @@ std::span<const OptionDefinition> common_option_definitions() {
          "replace profitable integer division and remainder by a constant "
          "with multiplication, shifts, and adds, and floating division by a "
          "power of two with multiplication"},
+        {"f.tree-loop-distribute-patterns", {}, OptionValueKind::Boolean, false, {}, 0, 0,
+         OptionCategory::Optimization, true, OptionImplementation::Partial,
+         "replace short consecutive stores in counted loops with inline fills"},
         {"f.tree-loop-rotate", {}, OptionValueKind::Boolean, false, {}, 0, 0,
          OptionCategory::Optimization, true, OptionImplementation::Implemented,
          "rotate legal guarded loops to a bottom continuation test"},
@@ -1328,6 +1331,8 @@ bool resolve_registered_options(
     options.tree_slsr = resolved_bool(options, "f.tree-slsr");
     options.div_by_constant = resolved_bool(options, "f.div-by-constant");
     options.wide_digit_division = resolved_bool(options, "f.wide-digit-division");
+    options.tree_loop_distribute_patterns =
+        resolved_bool(options, "f.tree-loop-distribute-patterns");
     options.tree_loop_rotate =
         resolved_bool(options, "f.tree-loop-rotate");
     options.tree_loop_vectorize =

@@ -17308,6 +17308,10 @@ if(BUILD_TESTING)
     endforeach()
     function(add_native_matrix_runtime fixture output_prefix area features)
         set(edge_source "${CMAKE_SOURCE_DIR}/test/${area}/${fixture}.x")
+        if(ARGN)
+            string(APPEND fixture "_control")
+            string(APPEND output_prefix "-control")
+        endif()
         set(edge_labels "check.runtime;backend.native;${features};opt.O2")
         add_test(NAME cross_runtime_${fixture}_host
             COMMAND "${CMAKE_COMMAND}"
@@ -17315,7 +17319,7 @@ if(BUILD_TESTING)
                     -DSOURCE=${edge_source}
                     -DRUNNER=${CMAKE_SOURCE_DIR}/test/support/native_entry.cpp
                     -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/${output_prefix}-host
-                    -DENTRY=test_entry -DEXPECTED=0 -DCC_FLAGS=-O2
+                    -DENTRY=test_entry -DEXPECTED=0 "-DCC_FLAGS=-O2;${ARGN}"
                     -P "${CMAKE_SOURCE_DIR}/test/support/run_native.cmake")
         set_tests_properties(cross_runtime_${fixture}_host PROPERTIES
             LABELS "${edge_labels};arch.x86_64")
@@ -17323,7 +17327,7 @@ if(BUILD_TESTING)
             COMMAND "${CMAKE_COMMAND}"
                     -DCC=$<TARGET_FILE:cross_cc> -DAS=$<TARGET_FILE:cross_as>
                     -DLD=$<TARGET_FILE:cross_ld> -DSOURCE=${edge_source}
-                    -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/${output_prefix}-aarch64
+                    "-DFLAGS=${ARGN}" -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/${output_prefix}-aarch64
                     -P "${CMAKE_SOURCE_DIR}/test/target/aarch64/codegen/runtime.cmake")
         set_tests_properties(cross_runtime_${fixture}_aarch64 PROPERTIES
             LABELS "${edge_labels};arch.aarch64;endian.little"
@@ -17348,7 +17352,7 @@ if(BUILD_TESTING)
                         -DSTARTUP=${CMAKE_SOURCE_DIR}/test/support/mips_entry_start.s
                         -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/${output_prefix}-${name}
                         -DMIPS_CPUS=${cpu} -DMIPS_ENDIANS=${endian} -DMIPS_SINGLE_CASE=ON
-                        -DQEMU_CPU=${qemu_cpu} "-DCC_FLAGS=${edge_case}" -DEXPECTED=P
+                        -DQEMU_CPU=${qemu_cpu} "-DCC_FLAGS=${edge_case};${ARGN}" -DEXPECTED=P
                         -P "${CMAKE_SOURCE_DIR}/test/language/semantics/mips.cmake")
             set_tests_properties(cross_runtime_${fixture}_${name} PROPERTIES
                 LABELS "${edge_labels};arch.mips;isa.${cpu};endian.${endian_label}"
@@ -17359,7 +17363,7 @@ if(BUILD_TESTING)
                     -DCC=$<TARGET_FILE:cross_cc> -DSOURCE=${edge_source}
                     -DSTARTUP=${CMAKE_SOURCE_DIR}/test/support/mips_n64_entry_start.s
                     -DLINKER=${CMAKE_SOURCE_DIR}/test/target/mips/bare-n64.ld
-                    -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/${output_prefix}-mips64-n64
+                    "-DEXTRA_FLAGS=${ARGN}" -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/${output_prefix}-mips64-n64
                     -P "${CMAKE_SOURCE_DIR}/test/target/mips/n64_runtime.cmake")
         set_tests_properties(cross_runtime_${fixture}_mips64_n64 PROPERTIES
             LABELS "${edge_labels};arch.mips;isa.mips64;profile.n64;endian.big"
@@ -17517,6 +17521,8 @@ if(BUILD_TESTING)
         endforeach()
     endforeach()
 
+    add_native_matrix_runtime(loop_fill loop-fill middle "middle;feature.optimization")
+    add_native_matrix_runtime(loop_fill loop-fill middle "middle;feature.optimization" -fno-tree-loop-distribute-patterns)
     add_native_matrix_runtime(loaded_loop_tests loaded-loop-tests middle "middle;feature.optimization")
     add_native_matrix_runtime(priced_rotation priced-rotation middle "middle;feature.optimization")
     add_native_matrix_runtime(loop_test_reload loop-test-reload middle "middle;feature.optimization")
@@ -17531,6 +17537,11 @@ if(BUILD_TESTING)
     add_native_matrix_runtime(qualified_array_members qualified-array-members frontend "frontend;feature.types")
     add_native_matrix_runtime(evaluated_string_addresses evaluated-string-addresses frontend "frontend;feature.initializer")
     add_native_matrix_runtime(string_address_integers string-address-integers frontend "frontend;feature.initializer")
+    add_test(NAME cross_loop_fill_codegen
+        COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/test/middle/loop_fill_codegen.py"
+                $<TARGET_FILE:cross_cc> "${CMAKE_SOURCE_DIR}/test/middle/loop_fill.x")
+    set_tests_properties(cross_loop_fill_codegen PROPERTIES
+        LABELS "check.codegen;middle;backend.native;arch.mips;arch.aarch64;arch.x86_64;feature.optimization")
     add_test(NAME cross_loaded_loop_tests_codegen
         COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/test/middle/loaded_loop_tests_codegen.py"
                 $<TARGET_FILE:cross_cc> "${CMAKE_SOURCE_DIR}/test/middle/loaded_loop_tests.x")

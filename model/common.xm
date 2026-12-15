@@ -33,6 +33,7 @@ optimization "O0" {
     f.tree-slsr = false;
     f.div-by-constant = false;
     f.wide-digit-division = false;
+    f.tree-loop-distribute-patterns = false;
     f.tree-loop-rotate = false;
     f.tree-loop-vectorize = false;
     f.tree-early-exit-vectorize = false;
@@ -169,6 +170,7 @@ optimization "O2" {
     f.peel-loops = true;
     f.tree-reassoc = true;
     f.tree-slsr = true;
+    f.tree-loop-distribute-patterns = true;
     f.tree-loop-rotate = true;
     f.vector-combine = true;
     f.machine-cse = true;
