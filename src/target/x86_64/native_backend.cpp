@@ -18258,6 +18258,13 @@ private:
                 return compare + issue("setne");
             }
             if (opcode == Opcode::Mul) return issue("imulq");
+            if (opcode == Opcode::IndexedAddress) {
+                const auto scale = std::get<machine::ImmediateOperand>(op.operands[2]).value;
+                // A stride outside the SIB scales needs at least one
+                // more instruction before the address can be formed.
+                if (scale > 8 || !std::has_single_bit(scale))
+                    return issue("leaq") + std::min(issue("leaq"), issue("imulq"));
+            }
             if (opcode == Opcode::IndexedAddress || opcode == Opcode::GlobalAddress ||
                 opcode == Opcode::StackAddress || opcode == Opcode::LabelAddress) return issue("leaq");
             return issue("addq");
@@ -18297,7 +18304,14 @@ private:
             // the entire speculative prefix on the path that bypasses it.
             std::uint64_t cost = 0;
             const auto fits = [&](const machine::Instruction& op) {
-                cost += prefix_cost(op);
+                // An independent constant starts no input dependency
+                // earlier and can separate a load from its folded test.
+                if (op.opcode == Opcode::Constant) return false;
+                // A multi-instruction producer can delay the branch
+                // longer than the issue slot we are trying to hide.
+                const auto issue_cost = prefix_cost(op);
+                if (issue_cost > issue("jne")) return false;
+                cost += issue_cost;
                 if (!cost) return true;
                 if (!probabilities) probabilities = native::estimated_edge_probabilities(current_);
                 const auto chance = native::edge_probability(*probabilities, predecessor.id.value, successor.id.value);

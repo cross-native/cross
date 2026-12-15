@@ -11340,7 +11340,7 @@ if(BUILD_TESTING)
             set(folding_labels "feature.control;feature.floating")
         elseif(folding_test STREQUAL "call_restores")
             set(folding_modes O2 O3 O2-no-rematerialize O2-no-ipa-ra O2-no-peephole2
-                              O2-no-shrink-wrap-separate)
+                              O2-no-shrink-wrap-separate O3-no-schedule-insns2)
             set(folding_mips_modes ${folding_modes})
             set(folding_aarch64_modes ${folding_modes})
             set(folding_cpus vr4300)

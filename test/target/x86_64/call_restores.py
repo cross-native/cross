@@ -123,3 +123,26 @@ for flags in ([], ["-fno-shrink-wrap-separate"], ["-fasynchronous-unwind-tables"
     subprocess.run([cxx, "-DCROSS_ENTRY=test_entry", tests / "support/native_entry.cpp",
                     obj, "-o", exe], check=True)
     subprocess.run([exe], check=True)
+
+# Moving a non-SIB address above the test costs two instructions.
+# A more expensive branch can hide both issue slots.
+model.write_text('''cpu "slow-jump" {
+    architecture = "x86-64";
+    inherits = "generic";
+    instruction "jne" { issue = 6; }
+}
+''')
+for flags in ([], ["--model=" + str(model), "-mtune=slow-jump"],
+              ["--model=" + str(model), "-mtune=slow-jump", "-fno-schedule-insns2"]):
+    cmd = [cc, "-target", "x86_64-unknown-linux-gnu", "-mabi=sysv_abi", "-O3",
+           "-fcheck-machine-writes", "-fno-eval-calls", *flags, source]
+    asm = subprocess.check_output([*cmd, "-S", "-o", "-"], text=True)
+    # A speculative literal would break the load and branch fold.
+    test = asm.split("\nconstant:\n")[1].split("\n.size ")[0]
+    assert "cmpb\t$0, 0(%rdi)" in test and test.index("jne") < test.index("$42"), test
+    body = asm.split("\nwalk:\n")[1].split("\n.size ")[0]
+    assert body.count("leaq") == 2 and (body.index("leaq") < body.index("je")) == (len(flags) == 2), body
+    subprocess.run([*cmd, "-c", "-o", obj], check=True)
+    subprocess.run([cxx, "-DCROSS_ENTRY=test_entry", tests / "support/native_entry.cpp",
+                    obj, "-o", exe], check=True)
+    subprocess.run([exe], check=True)

@@ -361,7 +361,10 @@ widened boolean. For speed, `-fmachine-combine` can form a stride such
 as 24 with two scaled addresses when `lea` has lower latency than `imul`.
 With `-fschedule-insns2`, the scheduler weighs the issue cost of the whole
 prefix it would move above a conditional branch against the probability
-that execution takes that path.
+that execution takes that path. It leaves independent constants on the
+selected path and moves a producer only if its issue cost fits within
+the branch issue cost. An indexed address with a scale other than
+1, 2, 4 or 8 needs an extra arithmetic instruction.
 
 | Triple | Format | Default ABI |
 | --- | --- | --- |

@@ -124,7 +124,24 @@ global u64 (*operation)(u64, u64) = &divide;
     return a + b + c + d;
 }
 
+struct Row { u64 a, b, c; };
+
+[[noinline]] global u64 walk(struct Row *p, u64 i) {
+    if ($::expect(i != 0u64, 1))
+        return p[i].a + 3u64;
+    return 7u64;
+}
+
+[[noinline]] global u64 constant(u8 *p) {
+    if ($::expect(*p == 0u8, 1)) return 42u64;
+    return 17u64;
+}
+
 global u32 test_entry() {
+    u8 flags[2] = {0, 1};
+    if (constant(&flags[0]) != 42 || constant(&flags[1]) != 17) return 12;
+    struct Row rows[2] = {{1, 2, 3}, {8, 5, 6}};
+    if (walk(rows, 1) != 11 || walk(rows, 0) != 7) return 11;
     if (iterate(1, 2, 3, 4) != 253 || iterate(101, 2, 3, 4) != 233) return 10;
     if (infrequent(0, 2, 3, 4) != 29 || infrequent(1, 2, 3, 4) != 10) return 9;
     if (chain(42, 10, 3, 7, 20, 30) != 109) return 6;
