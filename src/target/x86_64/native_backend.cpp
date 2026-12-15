@@ -16807,12 +16807,21 @@ private:
                 }
             }
         }
-        definitions.clear();
+        std::unordered_map<std::uint32_t, machine::Instruction*> zero_tests;
         for (auto& block : current_.blocks) {
             for (auto& instruction : block.instructions) {
                 if (instruction.defs.size() == 1 &&
                     instruction.defs[0].kind == machine::RegisterKind::Virtual) {
                     definitions[instruction.defs[0].id] = &instruction;
+                }
+                if (instruction.kind == machine::InstructionKind::ConditionalBranch &&
+                    !instruction.patch && instruction.uses.size() == 1 &&
+                    instruction.uses[0].kind == machine::RegisterKind::Virtual &&
+                    (instruction.condition_predicate == Opcode::CmpEqImm ||
+                     instruction.condition_predicate == Opcode::CmpNeImm)) {
+                    const auto* imm = std::get_if<machine::ImmediateOperand>(&instruction.operands.back());
+                    if (imm && !imm->value && !imm->high)
+                        zero_tests[instruction.uses[0].id] = &instruction;
                 }
             }
         }
@@ -16824,11 +16833,21 @@ private:
                     extension.uses.size() != 1 || extension.defs.size() != 1 ||
                     extension.patch || extension.defs[0].mode.bits > 64) continue;
                 const auto source = extension.uses[0];
-                if (source.kind != machine::RegisterKind::Virtual || uses[source.id] != 1) continue;
+                if (source.kind != machine::RegisterKind::Virtual) continue;
                 const auto found = definitions.find(source.id);
                 if (found == definitions.end()) continue;
                 auto& load = *found->second;
                 if (load.patch) continue;
+                machine::Instruction* test = nullptr;
+                if (uses[source.id] != 1) {
+                    if (reinterpret || uses[source.id] != 2 || load.has_side_effects ||
+                        options_.optimize_for != OptimizationGoal::Speed ||
+                        extension.defs[0].kind != machine::RegisterKind::Virtual ||
+                        extension.defs[0].mode.bits <= source.mode.bits) continue;
+                    const auto branch = zero_tests.find(source.id);
+                    if (branch == zero_tests.end()) continue;
+                    test = branch->second;
+                }
                 if (reinterpret) {
                     const auto result = extension.defs.front();
                     if ((source.mode.bits != 32 && source.mode.bits != 64) ||
@@ -16870,6 +16889,14 @@ private:
                 load.opcode = extension.opcode == Opcode::Zext
                     ? Opcode::ZextLoad : Opcode::SextLoad;
                 load.defs = extension.defs;
+                // Both extensions preserve zero. Test the result of the
+                // original memory access even when the cast was on one arm.
+                if (test) {
+                    const auto wide = load.defs.front();
+                    test->uses.front() = wide;
+                    test->operands.front() = machine::RegisterOperand{wide};
+                    std::get<machine::ImmediateOperand>(test->operands.back()).mode = wide.mode;
+                }
                 merged.insert(&extension);
             }
         }

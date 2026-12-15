@@ -61,6 +61,17 @@ global u32 both(in u32 x) {
     return read_next(&copy);
 }
 
+typedef struct Cell {
+    i32 delta;
+    u32 data;
+} Cell;
+
+[[noinline]] global const Cell *advance(in const Cell *p) {
+    i32 n = p->delta;
+    if (n == 0i32) return (const Cell *)0;
+    return p + n;
+}
+
 [[abi("sysv_abi")]]
 global i32 test_entry() {
     Row rows[4] = {{2u64, 5u64, 29u8}, {7u64, 11u64, 37u8},
@@ -79,5 +90,8 @@ global i32 test_entry() {
     if (different(12, 12) != 0 || different(12, 11) != 1) return 12;
     if (both(2) != 16 || both(11) != 1) return 13;
     if (route(7) != 21 || route(10) != 11) return 14;
+    Cell cells[3] = {{2, 32}, {0, 12}, {-1, 2}};
+    if (advance(cells) != cells + 2 || advance(cells + 2) != cells + 1) return 15;
+    if (advance(cells + 1) != (const Cell *)0) return 16;
     return 0;
 }
