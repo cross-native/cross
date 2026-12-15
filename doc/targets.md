@@ -1696,9 +1696,12 @@ original register directly when it overwrites the copy or is its last
 reader. A word copy can also disappear when its low bits are already in
 place and a direct call clobbers the full register before any wider read.
 Before register allocation, `-fcprop-registers` propagates copies and joins
-whose incoming values all name the same virtual register. At speed goals,
-`-fschedule-insns` can order the reads of a loop's carried word so the word,
-one of its derived arguments, and the direct call's result share a register.
+whose incoming values all name the same virtual register. At speed goals
+with register allocation, a loop update in a leaf function can share
+the register preferred by its backedge partner, including a return
+register. At speed goals, `-fschedule-insns` can order the reads of a
+loop's carried word so the word, one of its derived arguments, and the
+direct call's result share a register.
 It can also compute an independent integer result before a call so an input
 used by that call stays in its incoming argument register.
 `-fmachine-cse` and

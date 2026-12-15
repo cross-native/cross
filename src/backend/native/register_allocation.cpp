@@ -1647,6 +1647,12 @@ static std::size_t color_weighted(machine::Function& function, const RegisterFil
                 else if (!assigned[partner] &&
                          problem.needs_call_split(partner, color, function.virtual_registers[partner].bits)) {
                     ++partner_splits;
+                } else if (!assigned[partner] && policy.price_loop_phi_copies && problem.calls.empty() &&
+                           value.endpoints.empty() && value.backedges.size() == 1) {
+                    // A short update can choose a register for both ranges
+                    // before its loop join gets to prefer the return copy.
+                    const auto& endpoints = problem.values[partner].endpoints;
+                    if (endpoints.size() == 1 && endpoints.front() == color.first) affinity_cost = 0;
                 }
             }
             unsigned save = 0;
