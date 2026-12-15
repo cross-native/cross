@@ -1690,7 +1690,20 @@ static std::size_t color_weighted(machine::Function& function, const RegisterFil
         const auto color = best->first;
         assign(id, color);
         for (auto partner : value.backedges) {
-            if (!assigned[partner] && legal(partner, color)) assign(partner, color);
+            if (assigned[partner] || !legal(partner, color)) continue;
+            assign(partner, color);
+            // A short latch can color the join before the common update.
+            // Keep that update with its sole loop partner before a local
+            // range on one arm can separate them on every returning arm.
+            if (!policy.price_loop_phi_copies || traffic.empty()) continue;
+            for (auto source : problem.values[partner].backedges) {
+                const auto& input = problem.values[source];
+                if (assigned[source] || !dispatch.contains(source) || input.backedges.size() != 1 ||
+                    !input.endpoints.empty() || !input.ranked_endpoints.empty() ||
+                    !input.destructive.empty() || !legal(source, color) ||
+                    problem.needs_call_split(source, color, function.virtual_registers[source].bits)) continue;
+                assign(source, color);
+            }
         }
     }
 

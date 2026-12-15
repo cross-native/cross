@@ -1489,7 +1489,10 @@ preserved by some of the crossed calls, charging a save and reload only
 at the calls that clobber each register.
 With `-fcprop-registers`, joins on either side of a guard can
 share the dispatch value's register when this removes copies both
-statically and by estimated execution count.
+statically and by estimated execution count. In the traffic trials, a
+loop join that gets a register from one backedge can also pass it to
+a value live through the dispatch if the join is its only backedge
+partner and the register survives all its calls.
 
 With `-fcompare-branch-fusion`, the speed pipeline revisits equality
 tests against zero after register allocation. It can use `cbz` or
