@@ -460,9 +460,44 @@ public:
         for (std::size_t set = 0; set < sets_; ++set) {
             if (tag_count_[set] <= ways_) continue;
             const auto& occupants = occupants_[set];
+            // A pair only competes if it can see more tags than ways
+            // during one residency. Fix the members containing the pair.
+            // Each independent overlay can supply at most one member.
+            using Tags = std::set<std::uint64_t>;
+            std::map<const Placement*, std::map<const OutputSection*, Tags>> overlays;
+            Tags fixed;
+            const Node outside{};
+            const auto owner = [&](const auto& entry) -> const Node& {
+                return entry.node == used ? outside : nodes_[entry.node];
+            };
+            if (ways_ > 1 && std::ranges::any_of(occupants, [&](const auto& e) { return owner(e).overlay; })) {
+                for (const auto& entry : occupants)
+                    if (!owner(entry).overlay) fixed.insert(entry.line);
+                for (const auto& entry : occupants) {
+                    const auto& node = owner(entry);
+                    if (node.overlay && !fixed.contains(entry.line))
+                        overlays[node.overlay][node.section->output].insert(entry.line);
+                }
+            }
+            const auto overflows = [&](const Node& left, const Node& right) {
+                auto tags = fixed.size();
+                for (const auto& [group, members] : overlays) {
+                    std::size_t peak = 0;
+                    for (const auto& [output, lines] : members) {
+                        if (left.overlay == group && left.section->output != output) continue;
+                        if (right.overlay == group && right.section->output != output) continue;
+                        peak = std::max(peak, lines.size());
+                    }
+                    tags += peak;
+                }
+                return tags > ways_;
+            };
             for (std::size_t a = 0; a < occupants.size(); ++a) {
-                for (std::size_t b = a + 1; b < occupants.size(); ++b)
+                for (std::size_t b = a + 1; b < occupants.size(); ++b) {
+                    if (!overlays.empty() && !overflows(owner(occupants[a]), owner(occupants[b])))
+                        continue;
                     charge_pair(result, occupants[a], occupants[b]);
+                }
             }
         }
         return result;

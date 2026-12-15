@@ -111,3 +111,16 @@ foreach(flag IN ITEMS on off)
                     "${out}/priced-relative.${suffix}" "${out}/moved-${flag}.${suffix}")
     endforeach()
 endforeach()
+
+# A third tag in a mutually exclusive member cannot push a resident
+# pair over the two-way limit, even when all three map to set zero.
+file(READ "${out}/exclusive.ld" exclusive)
+string(REPLACE "exclusive.order" "two-overlay.order" exclusive "${exclusive}")
+string(REPLACE ". += 32;" ". += 128;" exclusive "${exclusive}")
+file(WRITE "${out}/two-overlay.ld" "${exclusive}")
+file(WRITE "${out}/two-overlay.temporal"
+     "temporal 1\npiece 0 1000 start\npiece 1 1 late\npiece 2 1000 resident\nedge 0 1 1\n")
+run_checked("exclusive tags" "${LD}" -T "${out}/two-overlay.ld" "${out}/advance.o" "${model}" -march=tiny-twoway
+            "--temporal-profile=${out}/two-overlay.temporal" "--print-section-order=${out}/two-overlay.order"
+            "--section-order-seed=${out}/advance.seed" ${on} -o "${out}/two-overlay.elf")
+expect_symbols("exclusive associativity" "${out}/two-overlay.elf" resident=80004080 late=80004100)
