@@ -289,6 +289,14 @@ With `-frematerialize` and `-fmove-loop-invariants`, the allocator can
 recompute a spilled object address on entry to a call-free loop after a
 call. It weighs the loop's reads against the cost of forming the address
 and checks that the new allocation keeps the address in a register.
+
+With `-frematerialize`, a speed build can restore a frame address or
+integer constant after a call with one instruction when its cost is
+below that of saving and reloading the register. With `-fipa-ra`, a
+caller of a private leaf can keep values in integer registers that
+the leaf leaves untouched. Argument and result registers and declared
+clobbers remain part of the call interface.
+
 A flag-free 64-bit sum can use `lea` to read an incoming register when
 this removes its only copy. With `-fmachine-combine` and
 `-fcompare-branch-fusion`, a branch can test a constant mask on a
@@ -302,9 +310,17 @@ slot with integer arithmetic when a later reload or move in the same
 block overwrites the whole scratch register before its next read. A branch
 comparing a truncated integer with memory can read its low byte or word
 in DL or DX when its source occupies RDX. With `-fpeephole2`, a speed
-build can reuse a 32- or 64-bit
-spill reload across operations that preserve its register and private
-stack slot, including stores through program pointers.
+build can reuse the register holding a 32- or 64-bit reload or a 64-bit
+spill across operations that preserve the register and private stack
+slot, including stores through program pointers.
+
+For small-model ELF code at a fixed address, speed builds with
+`-ffold-memory-operands` can dispatch a switch with one indexed jump
+through a table of eight-byte addresses. Link such objects into a
+non-PIE executable (for example with `gcc -no-pie`). For a PIE,
+compile with `-fpie`. Its jump tables hold
+four-byte offsets relative to the table, as do tables in PIC and
+size-optimized code.
 
 With `-fthread-jumps` at speed and `per_site_indirect_prediction` enabled
 by the tuning CPU, a hot loop edge can end in a copy of a shared computed
