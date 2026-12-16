@@ -3833,7 +3833,7 @@ private:
         if (!known_properties(properties,
                               {"architecture", "inherits", "features",
                                "issue_width", "per_site_indirect_prediction",
-                               "function_alignment", "hazard_stages"})) {
+                               "function_alignment", "hazard_stages", "schedule"})) {
             return std::nullopt;
         }
         CpuEntry result;
@@ -3872,6 +3872,37 @@ private:
                     fail(properties.at("hazard_stages").line,
                          "expected a distinct hazard stage 'NAME=0..255', got '" + text + "'");
                     return std::nullopt;
+                }
+            }
+        }
+        if (auto values = list_property(properties, "schedule")) {
+            auto& schedule = result.schedule.emplace();
+            const auto* table = subtarget_table_for(*target);
+            const auto at = properties.at("schedule").line;
+            if (!values->empty()) {
+                if (!table || values->size() != table->schedule_parameters.size()) {
+                    fail(at, "expected one schedule setting for each target parameter");
+                    return std::nullopt;
+                }
+                const auto& fields = table->schedule_parameters;
+                schedule.resize(fields.size());
+                std::vector<bool> seen(fields.size());
+                for (const auto& text : *values) {
+                    const auto eq = text.find('=');
+                    const auto key = std::string_view(text).substr(0, eq);
+                    const auto field = std::ranges::find(fields, key, &ScheduleParameter::name);
+                    const auto index = static_cast<std::size_t>(field - fields.begin());
+                    const auto end = text.data() + text.size();
+                    unsigned value{};
+                    const auto [last, error] = std::from_chars(
+                        eq == text.npos ? end : text.data() + eq + 1, end, value);
+                    if (field == fields.end() || seen[index] || error != std::errc{} ||
+                        last != end || value < field->minimum || value > field->maximum) {
+                        fail(at, "invalid or duplicate schedule setting '" + text + "'");
+                        return std::nullopt;
+                    }
+                    seen[index] = true;
+                    schedule[index] = value;
                 }
             }
         }
@@ -4801,6 +4832,7 @@ static ResolvedCpu resolve_cpu_properties(const ModelRegistry& registry, const C
     for (auto item = graph.rbegin(); item != graph.rend(); ++item) {
         const auto& cpu = *item->first;
         for (const auto& [name, stage] : cpu.hazard_stages) result.hazard_stages[name] = stage;
+        if (cpu.schedule) result.schedule = *cpu.schedule;
         if (cpu.issue_width) result.issue_width = *cpu.issue_width;
         if (cpu.per_site_indirect_prediction)
             result.per_site_indirect_prediction = *cpu.per_site_indirect_prediction;
@@ -5208,6 +5240,13 @@ bool check_entries(const ModelRegistry& registry, Diagnostics& diagnostics,
             }
             return result;
         });
+        if (!problem) {
+            problem = inheritance_conflict(graph, [](const CpuEntry& entry) {
+                std::map<std::string, std::vector<unsigned>> result;
+                if (entry.schedule) result.emplace("'schedule'", *entry.schedule);
+                return result;
+            });
+        }
         if (!problem) {
             const auto costs = registry.instruction_costs(target);
             problem = inheritance_conflict(graph, [&](const CpuEntry& entry) {

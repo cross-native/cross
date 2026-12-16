@@ -131,6 +131,11 @@ const SubtargetTable subtargets{
 #include "target/aarch64/features.def"
 #undef X
     },
+    {
+#define X(id, spelling, minimum, maximum) {spelling, minimum, maximum},
+#include "target/aarch64/schedule.def"
+#undef X
+    },
 };
 #undef LIST
 

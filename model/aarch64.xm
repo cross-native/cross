@@ -1258,15 +1258,27 @@ cpu "cost-arm-divide-signed-12-20" {
     instruction "udiv/x" { latency = 19; issue = 19; }
 }
 
+# Cross's Cortex-A53 scheduling measurements. Separate from the costs
+# used by instruction selection and allocation.
+cpu "cost-cross-a53" {
+    architecture = "aarch64";
+    schedule = ["alu=1", "shift=2", "rotate=2", "variable=1",
+                "multiply=4", "multiply.issue=2", "fadd=4",
+                "load=2", "load.address=3", "load.store=1", "address.extra=1",
+                "pair.alu=1", "pair.memory=1", "pair.branch=1",
+                "pair.compare=1", "pair.multiply=1"];
+}
+
 # Arm Cortex-A little cores.
 cpu "ext-cortex-a53" { architecture = "aarch64"; features = ["crc"]; }
 cpu "cortex-a53" {
     architecture = "aarch64";
     per_site_indirect_prediction = true;
-    inherits = ["armv8-a", "ext-cortex-a53", "pipeline-cortex-a53", "cost-gcc-cortexa53"];
+    inherits = ["armv8-a", "ext-cortex-a53", "pipeline-cortex-a53", "cost-gcc-cortexa53",
+                "cost-cross-a53"];
 }
-cpu "cortex-a35" { architecture = "aarch64"; inherits = ["cortex-a53", "cost-gcc-cortexa53"]; }
-cpu "cortex-a34" { architecture = "aarch64"; inherits = ["cortex-a53", "cost-gcc-cortexa53"]; }
+cpu "cortex-a35" { architecture = "aarch64"; inherits = ["cortex-a53", "cost-gcc-cortexa53"]; schedule = []; }
+cpu "cortex-a34" { architecture = "aarch64"; inherits = ["cortex-a53", "cost-gcc-cortexa53"]; schedule = []; }
 cpu "ext-cortex-a55" {
     architecture = "aarch64";
     features = ["dotprod", "fp16", "rcpc"];
@@ -1889,7 +1901,7 @@ cpu "cortex-a76.cortex-a55" {
 # Generic CPUs.
 cpu "generic" {
     architecture = "aarch64";
-    inherits = ["armv8-a", "cost-gcc-cortexa57"];
+    inherits = ["armv8-a", "cost-gcc-cortexa57", "cost-cross-a53"];
     per_site_indirect_prediction = true;
 }
 cpu "generic-armv8-a" {

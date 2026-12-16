@@ -69,9 +69,16 @@ struct SubtargetFeature {
     std::vector<std::string_view> explicit_off{};
 };
 
+struct ScheduleParameter {
+    std::string_view name;
+    unsigned minimum;
+    unsigned maximum;
+};
+
 struct SubtargetTable {
     std::string_view architecture;
     std::vector<SubtargetFeature> features;
+    std::vector<ScheduleParameter> schedule_parameters{};
 };
 
 class Subtarget {
@@ -155,6 +162,7 @@ public:
     // Physical memory facts of the -march CPU, independent of -mtune.
     [[nodiscard]] std::span<const CpuCache> caches() const { return caches_; }
     [[nodiscard]] std::span<const CpuMemory> memories() const { return memories_; }
+    [[nodiscard]] const std::vector<unsigned>& schedule() const { return schedule_; }
     [[nodiscard]] unsigned issue_width() const { return issue_width_; }
     [[nodiscard]] bool per_site_indirect_prediction() const {
         return per_site_indirect_prediction_;
@@ -188,6 +196,7 @@ private:
     bool lacks_instructions_{};
     std::vector<CpuCache> caches_;
     std::vector<CpuMemory> memories_;
+    std::vector<unsigned> schedule_;
     unsigned issue_width_{1};
     bool per_site_indirect_prediction_{};
     std::optional<unsigned> function_alignment_;

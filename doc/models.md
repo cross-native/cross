@@ -2246,6 +2246,7 @@ cpu "vr4300" {
 | `features` | list | `[]` | no |
 | `hazard_stages` | list of distinct `NAME=0..255` settings | `[]` | no |
 | `issue_width` | integer | `1` | no |
+| `schedule` | list of target settings | `[]` | no |
 | `per_site_indirect_prediction` | bool | `false` | no |
 | `function_alignment` | integer | the target's | no |
 
@@ -2267,6 +2268,25 @@ branch addresses. `function_alignment`, a power of two from 1 to
 65536, is the alignment in bytes that functions compiled for speed get when
 the entry is the `-mtune` CPU; `-falign-functions` overrides it, and size
 goals keep the target's smaller alignments.
+
+The tuning CPU's `schedule` supplies scheduling costs independently of
+`instruction` blocks. It replaces the whole inherited list. An empty list
+removes these costs. A nonempty list contains each target setting once as
+`"NAME=NUMBER"` in any order. AArch64 defines the following settings.
+
+* `alu`, `shift` (including shifted arithmetic and bit fields), `rotate`
+  (immediate), `variable` (register shifts), `multiply` (including multiply-add),
+  `fadd` and `load` give result latencies in cycles from 1 to 255.
+  `multiply.issue` gives the issue interval in the same range.
+* `load.address` and `load.store` replace `load` for address operands
+  and store data respectively, also from 1 to 255. `address.extra` adds
+  0 to 255 cycles for address uses of arithmetic results.
+* `pair.alu`, `pair.memory`, `pair.branch` and `pair.multiply` enable
+  dual issue for independent ALU pairs, an ALU with a memory operation,
+  a branch with an ALU or memory operation, and a multiply with one of
+  those other classes respectively. The ALU class includes immediate
+  shifts and bit fields. `pair.compare` allows a comparison and its
+  conditional branch to issue together. Each takes 0 or 1.
 
 An `instruction "NAME"` block describes one instruction, named as
 `cc --print-costs` lists the target's instructions. A cost for a specific

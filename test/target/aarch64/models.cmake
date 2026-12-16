@@ -186,6 +186,19 @@ expect(a57-udiv "${stdout}" "\nudiv  latency: 35  issue: 1  available: yes\n")
 expect(a57-udiv-word "${stdout}" "\nudiv/w  latency: 4-20  issue: 4-20  available: yes\n")
 run(a53-tune -target aarch64-none-elf -march=armv8-a -mtune=cortex-a53 --print-costs)
 expect(a53-udiv "${stdout}" "\nudiv  latency: 16  issue: 1  available: yes\n")
+expect(a53-load "${stdout}" "\nldr  latency: 1  issue: 1  available: yes\n")
+set(model "${OUTPUT}/schedule.xm")
+file(WRITE "${model}" [=[
+cpu "partial" { architecture = "aarch64"; schedule = ["load=2"]; }
+]=])
+reject(schedule "expected one schedule setting for each target parameter"
+       -target aarch64-none-elf "--model=${model}" -mtune=partial --print-costs)
+file(WRITE "${model}" [=[
+cpu "plain" { architecture = "aarch64"; inherits = "generic"; schedule = []; }
+cpu "ambiguous" { architecture = "aarch64"; inherits = ["plain", "cost-cross-a53"]; }
+]=])
+reject(conflict "inherits different values of 'schedule'"
+       -target aarch64-none-elf "--model=${model}" -mtune=ambiguous --print-costs)
 run(a72-tune -target aarch64-none-elf -march=armv8-a -mtune=cortex-a72 --print-costs)
 expect(a72-udiv "${stdout}" "\nudiv  latency: 35  issue: 1  available: yes\n")
 expect(a72-udiv-word "${stdout}" "\nudiv/w  latency: 4-12  issue: 4-12  available: yes\n")

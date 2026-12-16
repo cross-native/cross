@@ -351,6 +351,7 @@ struct CpuEntry {
     std::string first_source;
     std::vector<std::string> first_inherits;
     std::optional<std::vector<std::string>> features;
+    std::optional<std::vector<unsigned>> schedule;
     std::optional<unsigned> issue_width;
     std::optional<bool> per_site_indirect_prediction;
     // Bytes, a power of two.
@@ -394,6 +395,7 @@ struct InitTableEntry {
 // A cpu entry with its bases applied.
 struct ResolvedCpu {
     std::vector<std::string> features;
+    std::vector<unsigned> schedule;
     unsigned issue_width{1};
     bool per_site_indirect_prediction{};
     // Unset: the target's choice.

@@ -919,6 +919,7 @@ std::optional<Subtarget> resolve_subtarget(const TargetInfo& target,
     result.hazard_stages_ = arch_model.hazard_stages;
     result.caches_ = arch_model.caches;
     result.memories_ = arch_model.memories;
+    result.schedule_ = tune_model.schedule;
     result.issue_width_ = tune_model.issue_width;
     result.per_site_indirect_prediction_ = tune_model.per_site_indirect_prediction;
     result.function_alignment_ = tune_model.function_alignment;
