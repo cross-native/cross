@@ -27,18 +27,23 @@ namespace cross::native {
 void elide_redundant_physical_copies(machine::Function& function, unsigned unit_count,
                                      const MachineInstructionPredicate& full_copy,
                                      const MachineInstructionPredicate& barrier) {
-    std::unordered_map<unsigned, std::vector<unsigned>> outgoing;
-    unsigned next = unit_count;
+    // Single-predecessor edges form trees rooted at entries and joins.
+    // A source label can admit transfers outside the ordinary CFG.
+    std::unordered_multimap<unsigned, machine::Block*> children;
+    std::vector<std::pair<machine::Block*, std::vector<unsigned>>> pending;
     for (auto& block : function.blocks) {
-        // Unvisited predecessors and joins start fresh. A source label can
-        // have incoming transfers outside the ordinary CFG.
-        std::vector<unsigned> values;
         if (block.id != function.entry && block.id != function.frame.prologue_block &&
-            block.predecessors.size() == 1 && function.labels.empty()) {
-            const auto pred = outgoing.find(block.predecessors.front().value);
-            if (pred != outgoing.end()) values = pred->second;
-        }
-        for (auto& instruction : block.instructions) {
+            block.predecessors.size() == 1 && function.labels.empty())
+            children.emplace(block.predecessors.front().value, &block);
+        else
+            pending.emplace_back(&block, std::vector<unsigned>{});
+    }
+
+    unsigned next = unit_count;
+    while (!pending.empty()) {
+        auto [block, values] = std::move(pending.back());
+        pending.pop_back();
+        for (auto& instruction : block->instructions) {
             if (instruction.patch || instruction.frame_effect || instruction.local_program ||
                 instruction.delay_slot || barrier(instruction)) {
                 values.clear();
@@ -61,8 +66,9 @@ void elide_redundant_physical_copies(machine::Function& function, unsigned unit_
                         if (reg.id < unit_count) values[reg.id] = next++;
             }
         }
-        if (!values.empty() && block.edge_programs.empty())
-            outgoing.emplace(block.id.value, std::move(values));
+        if (!block->edge_programs.empty()) values.clear();
+        const auto [first, last] = children.equal_range(block->id.value);
+        for (auto it = first; it != last; ++it) pending.emplace_back(it->second, values);
     }
 }
 
