@@ -4538,7 +4538,8 @@ private:
     void integer_reduce(const VectorShape& shape, Reg source, Reg target, bool seeded) {
         const auto bits = shape.element_bits;
         const auto width = source.mode.bits;
-        const auto low = view(source, 128);
+        // The input may have another reader after this reduction.
+        const auto partial = xmm(1);
         const auto acc = xmm(2);
         const auto op = value_.opcode;
         const auto packed = op == Op::VreduceAdd ? (avx()
@@ -4551,26 +4552,26 @@ private:
             const auto upper = xmm(2, 256);
             form(Op::SimdVextracti64x4, {imm(1), r(source)}, r(upper));
             form(packed, {r(upper), r(view(source, 256))}, r(upper));
-            form(Op::SimdVextracti128, {imm(1), r(upper)}, r(low));
-            form(packed, {r(low), r(acc)}, r(acc));
+            form(Op::SimdVextracti128, {imm(1), r(upper)}, r(partial));
+            form(packed, {r(partial), r(acc)}, r(acc));
         } else if (width == 256) {
             form(Op::SimdVextracti128, {imm(1), r(source)}, r(acc));
-            form(packed, {r(acc), r(low)}, r(acc));
+            form(packed, {r(acc), r(view(source, 128))}, r(acc));
         } else {
-            move(avx() ? Op::SimdVmovdqa : Op::SimdMovdqa, low, acc);
+            move(avx() ? Op::SimdVmovdqa : Op::SimdMovdqa, view(source, 128), acc);
         }
         for (unsigned active = std::min(shape.lanes, 128U / bits); active > 1; active = (active + 1U) / 2U) {
             const auto shift = (active / 2U) * (bits / 8U);
             if (bits == 64 && active == 2) {
-                form(avx() ? Op::SimdVpshufd : Op::SimdPshufd, {imm(0xee), r(acc)}, r(low));
+                form(avx() ? Op::SimdVpshufd : Op::SimdPshufd, {imm(0xee), r(acc)}, r(partial));
             } else if (avx()) {
-                form(Op::SimdVpsrldq, {imm(shift), r(acc)}, r(low));
+                form(Op::SimdVpsrldq, {imm(shift), r(acc)}, r(partial));
             } else {
-                form(Op::SimdMovdqa, {r(acc)}, r(low));
-                form(Op::SimdPsrldq, {imm(shift)}, r(low), true);
+                form(Op::SimdMovdqa, {r(acc)}, r(partial));
+                form(Op::SimdPsrldq, {imm(shift)}, r(partial), true);
             }
-            if (avx()) form(packed, {r(low), r(acc)}, r(acc));
-            else form(packed, {r(low)}, r(acc), true);
+            if (avx()) form(packed, {r(partial), r(acc)}, r(acc));
+            else form(packed, {r(partial)}, r(acc), true);
         }
         const auto destination = color(target).value_or(gpr("rax", bits));
         form(bits == 64 ? (avx() ? Op::SimdVmovq : Op::SimdMovq)
@@ -13402,8 +13403,7 @@ private:
                                vector.kind == machine::RegisterKind::Virtual &&
                                vector.id < count &&
                                vector.mode.bits == lanes * element_bits &&
-                               // integer_reduce reuses the source for shifted partials.
-                               (floating ? use_counts[vector.id] >= lanes : use_counts[vector.id] == lanes);
+                               use_counts[vector.id] >= lanes;
                 machine::Register initial{};
                 machine::Register previous{};
                 machine::Register final{};
@@ -13559,6 +13559,7 @@ private:
                 reduction.operands.push_back(*shape);
                 reduction.uses.push_back(vector);
                 reduction.defs.push_back(final);
+                if (!floating) append_fixed_clobber(reduction, "xmm1", machine::i128);
                 for (const auto name : {"xmm2", "xmm3"}) {
                     if (name == std::string_view("xmm3") &&
                         (reduction_opcode != Opcode::VreduceAddOrdered || vector.mode.bits <= 128)) {
