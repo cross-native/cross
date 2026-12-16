@@ -1495,7 +1495,7 @@ symbol with non-default visibility.
 | `--section-order-slack=BYTES` | Reserve this many bytes after each newly placed hot cluster. The default is zero. |
 | `--section-order-reserve=BYTES` | Reserve space before each fresh ordered range and record its absolute start. The default is 64 bytes. |
 | `--section-order-padding=BYTES` | Limit discretionary growth per seeded range when cache facts are available. |
-| `--section-order-range-conflicts`, `--no-section-order-range-conflicts` | Price the cache conflicts of displaced seeded ranges across the linked image. Off by default. |
+| `--section-order-range-conflicts`, `--no-section-order-range-conflicts` | Weigh cache interference across the linked image against the space used to shift displaced seeded ranges. Off by default. |
 | `--section-order-report=FILE` | Write stable order changes and padding totals to FILE. |
 
 **Whole-program exports.** `--print-export-list=FILE` writes one ELF link
@@ -1866,6 +1866,13 @@ the address space, memory regions and script assertions. An explicit
 The default shift limit is independent of the range's heat. Ranges that
 still fit keep their starts.
 
+Each step beyond the minimum aligned start costs the same per byte as
+an append. If the shift advances a later range in the same output
+section past a start it could still keep, each of that range's seed
+slots costs one additional cache line. The linker counts this charge
+once, even if several shifts advance the same range. It takes a larger
+shift only when the reduction in interference exceeds the extra cost.
+
 When appending an outgrown section displaces a later range, the linker
 compares the append with fitting gaps and growth repairs. It can also
 place the section at the end of the last seeded range in the same output
@@ -1877,9 +1884,10 @@ The comparison uses the change in interference across the whole link,
 including lines of code outside ordered ranges. A pair contributes once
 using the reuse observed in both directions. Mutually exclusive members
 of an `OVERLAY` do not compete. The linker uses sample heat and call
-paths where temporal pieces lack coverage. On a direct-mapped cache, a
-tie between range shifts favors less measured heat exposed to code
-missing from the profile. Only the selected link contributes when using
+paths where temporal pieces lack coverage. Equal total costs favor the
+lower space charge. On a direct-mapped cache, a remaining tie between
+placements favors less measured heat exposed to code missing from
+the profile. Only the selected link contributes when using
 `--profile-link`. A fresh order is unaffected.
 
 Stable ranges require explicit code-only input descriptions without

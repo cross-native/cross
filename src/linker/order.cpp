@@ -16,6 +16,7 @@
 #include <set>
 #include <span>
 #include <sstream>
+#include <tuple>
 #include <unordered_set>
 
 namespace cross::linker {
@@ -1302,6 +1303,11 @@ std::optional<PackedGrowth> pack_growth(
     return growth;
 }
 
+// Charge one line for each additional seed address at risk.
+double growth_price(double byte_price, std::uint64_t line, std::uint64_t bytes, std::size_t displaced) {
+    return byte_price * (static_cast<double>(bytes) + static_cast<double>(displaced) * static_cast<double>(line));
+}
+
 bool update_slots(StableRange& range, const StableRange& seed, std::vector<StableSlot>& slots,
                   const std::vector<Node>& nodes, std::span<const Edge> recorded, std::span<const Edge> edges,
                   std::uint64_t origin, std::uint64_t limit, const std::optional<InstructionCache>& cache,
@@ -1490,10 +1496,7 @@ bool update_slots(StableRange& range, const StableRange& seed, std::vector<Stabl
             std::span<const std::uint8_t> competing;
             if (nodes[i].samples >= hot) competing = movers;
             const auto space_price = [&](std::uint64_t tail) {
-                // Charge one line for each additional seed address at risk.
-                const auto displaced_now = static_cast<double>(displaced_slots(tail).first - displaced.first);
-                return byte_price * (static_cast<double>(tail - end) +
-                                     displaced_now * static_cast<double>(cache->line));
+                return growth_price(byte_price, cache->line, tail - end, displaced_slots(tail).first - displaced.first);
             };
             double least = std::numeric_limits<double>::infinity();
             const auto search = [&](std::size_t cluster, std::uint64_t lo, std::uint64_t hi, bool append) {
@@ -2619,9 +2622,11 @@ bool Link::order_sections(std::function<bool()>& finish) {
     const auto refine = [&] {
         if (!stable.range_conflicts || !cache || seed.ranges.empty()) return true;
         if (!layout(false)) return false;
-        if (std::ranges::none_of(ranges, [](const OrderedRange& r) {
-                return r.update.seed && r.item->order_anchor &&
-                       r.placement->output->address + r.item->order_offset > r.item->order_anchor->address;
+        const auto address_of = [](const OrderedRange& r) {
+            return r.placement->output->address + r.item->order_offset;
+        };
+        if (std::ranges::none_of(ranges, [&](const OrderedRange& r) {
+                return r.update.seed && r.item->order_anchor && address_of(r) > r.item->order_anchor->address;
             })) return true;
 
         // Resolve the profile against the whole linked image. OVERLAY
@@ -2692,48 +2697,51 @@ bool Link::order_sections(std::function<bool()>& finish) {
         const auto original = starts();
         // Sweep in layout order. Every trial propagates through later
         // anchors, region limits, end_at placements and script assertions.
-        const auto invalid = std::pair{std::numeric_limits<double>::infinity(), 0.0};
+        const auto invalid = std::tuple{std::numeric_limits<double>::infinity(), 0.0, 0.0};
         const bool compare_heat = cache->ways == 1 && !unknown.empty();
         const auto optimize = [&] {
             restore(original);
             if (!valid()) return invalid;
             auto least = price.change(initial, positions());
+            double space = 0;
             for (auto* r : seeded) {
                 auto& anchor = *r->item->order_anchor;
-                const auto start = r->placement->output->address + r->item->order_offset;
+                const auto start = address_of(*r);
                 if (start <= anchor.address) continue;
+                // Only a still-fitting later range can lose seed addresses
+                // to this shift. Earlier shifts have already paid for theirs.
+                std::vector<const OrderedRange*> retained;
+                for (const auto* next : seeded)
+                    if (next->placement == r->placement && next->key.second > r->key.second &&
+                        address_of(*next) == next->item->order_anchor->address)
+                        retained.push_back(next);
                 auto alignment = anchor.alignment;
                 for (const auto& node : r->nodes) alignment = std::max(alignment, node.section->alignment);
                 const auto step = std::max(cache->line, alignment);
                 const auto room = mask(UINT64_MAX) - start;
                 const auto padding = stable.padding ? std::min<std::uint64_t>(*stable.padding, room) : room;
                 auto best = anchor.address;
-                std::optional<double> best_exposure;
+                auto best_space = space;
                 for (auto shift = step; shift < period && shift <= padding; shift += step) {
                     anchor.address = start + shift;
                     if (!valid()) continue;
-                    const auto score = price.change(initial, positions());
+                    std::size_t displaced = 0;
+                    for (const auto* next : retained)
+                        if (address_of(*next) > next->item->order_anchor->address)
+                            displaced += next->update.seed->slots.size();
+                    const auto cost = space + growth_price(byte_price, cache->line, shift, displaced);
+                    const auto score = price.change(initial, positions()) + cost;
                     if (score < least) {
                         least = score;
                         best = anchor.address;
-                        best_exposure.reset();
-                    } else if (score == least && compare_heat) {
-                        const auto candidate = exposure();
-                        if (!best_exposure) {
-                            anchor.address = best;
-                            if (!valid()) continue;
-                            best_exposure = exposure();
-                        }
-                        if (candidate < *best_exposure) {
-                            best_exposure = candidate;
-                            best = start + shift;
-                        }
+                        best_space = cost;
                     }
                 }
                 anchor.address = best;
+                space = best_space;
                 if (!valid()) return invalid;
             }
-            return std::pair{least, compare_heat ? exposure() : 0.0};
+            return std::tuple{least, space, compare_heat ? exposure() : 0.0};
         };
         auto least = optimize();
         auto best = starts();

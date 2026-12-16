@@ -1,14 +1,17 @@
 # Copyright (C) 2026 Cross contributors
 # SPDX-License-Identifier: GPL-3.0-or-later
 
-# The required append leaves the next range in set 0. A single visit
-# cannot pay for a line under the old heat allowance. Sets 0 and 1
+# The required append leaves the next range in set 0. Sets 0 and 1
 # both conflict, the latter with code outside this output section.
 stable_object(advance start:32:17 pad:160:34 work:64:51 late:32:68 resident:32:85)
 stable_object(advance-reverse resident:32:85 late:32:68 work:64:51 pad:160:34 start:32:17)
-file(WRITE "${out}/advance.temporal"
-     "temporal 1\npiece 0 1000 start\npiece 1 1 late\npiece 2 1000 resident\npiece 3 100 work\npiece 4 5 pad\n"
-     "edge 0 1 1\nedge 1 2 1\nedge 0 3 100\n")
+# On tiny-direct a 32-byte step costs 1000 * 32 / 256 = 125.
+# Clearing both sets must save more than 250, even with padding to spare.
+foreach(weight 1 250 251)
+    file(WRITE "${out}/advance-${weight}.temporal"
+         "temporal 1\npiece 0 1000 start\npiece 1 ${weight} late\npiece 2 1000 resident\npiece 3 800 work\npiece 4 5 pad\n"
+         "edge 0 1 ${weight}\nedge 1 2 ${weight}\nedge 0 3 800\n")
+endforeach()
 set(early "/* cross-order-range \".text\" 0 0 224 */\n"
     "/* cross-order-slot 0 32 0 0 0 \"*(.text.start)\" */\n"
     "/* cross-order-slot 32 160 0 0 0 \"*(.text.pad)\" */\n"
@@ -34,10 +37,14 @@ endfunction()
 
 set(on --section-order-range-conflicts)
 set(off --no-section-order-range-conflicts)
-advance(disabled advance advance advance ${on} ${off})
-advance(priced advance advance advance ${off} ${on})
-advance(reversed advance-reverse advance advance ${on})
-advance(priced-relative advance relative advance ${on})
+advance(disabled advance advance advance-251 ${on} ${off})
+advance(priced advance advance advance-251 ${off} ${on})
+advance(reversed advance-reverse advance advance-251 ${on})
+advance(priced-relative advance relative advance-251 ${on})
+foreach(weight 1 250)
+    advance(compact-${weight} advance advance advance-${weight} ${on} --section-order-padding=224)
+    expect_symbols("keep compact start" "${out}/compact-${weight}.elf" late=80004100)
+endforeach()
 file(WRITE "${out}/two.temporal" "temporal 1\npiece 0 1000 start\npiece 1 1 late\nedge 0 1 1\n")
 advance(two-ways advance advance two ${on} -march=tiny-twoway)
 expect_symbols("disable whole-range pricing" "${out}/disabled.elf" work=800040c0 late=80004100)
@@ -68,16 +75,16 @@ foreach(flag IN ITEMS on off)
     endforeach()
 endforeach()
 
-# On a completely unseen late body only the resident lines have heat.
+# Exposing fewer hot lines to unseen code cannot pay for padding.
 file(WRITE "${out}/exposure.temporal" "temporal 1\npiece 0 1000 start\npiece 1 200 resident\n")
 advance(exposure advance advance exposure ${on})
-expect_symbols("unseen late code avoids exposed heat" "${out}/exposure.elf" late=80004140)
+expect_symbols("unseen late code" "${out}/exposure.elf" late=80004100)
 
 # Check each trial with the real script. The unconstrained optimum at
 # 0x140 ends beyond the region. Set 1 costs less than set 0.
 file(WRITE "${out}/limited.temporal"
-     "temporal 1\npiece 0 1000 start\npiece 1 2 late\npiece 2 1000 resident\npiece 3 100 work\npiece 4 5 pad\n"
-     "edge 0 1 2\nedge 1 2 1\nedge 0 3 100\n")
+     "temporal 1\npiece 0 1000 start\npiece 1 350 late\npiece 2 1000 resident\npiece 3 800 work\npiece 4 5 pad\n"
+     "edge 0 1 350\nedge 1 2 150\nedge 0 3 800\n")
 file(WRITE "${out}/limited.ld"
      "ENTRY(start)\nMEMORY { rom (rx) : ORIGIN = 0x80004000, LENGTH = 320 }\n"
      "SECTIONS { .text : { INCLUDE ${out}/limited.order *(.text.start .text.pad .text.work) *(.text.late) } >rom\n"
@@ -96,7 +103,7 @@ file(WRITE "${out}/exclusive.ld"
      " .swap { . += 32; *(.text.resident) } }\n"
      " /DISCARD/ : { *(.text .data .bss .reginfo .MIPS.abiflags .pdr .gnu.attributes) }\n}\n")
 run_checked("exclusive members" "${LD}" -T "${out}/exclusive.ld" "${out}/advance.o" "${model}" -march=tiny-direct
-            "--temporal-profile=${out}/advance.temporal" "--print-section-order=${out}/exclusive.order"
+            "--temporal-profile=${out}/advance-251.temporal" "--print-section-order=${out}/exclusive.order"
             "--section-order-seed=${out}/advance.seed" ${on} -o "${out}/exclusive.elf")
 expect_symbols("exclusive overlay peer" "${out}/exclusive.elf" resident=80004020 late=80004120)
 
@@ -105,7 +112,7 @@ configure_file("${out}/priced-relative.order" "${out}/moved.seed" COPYONLY)
 file(READ "${out}/priced-relative.tsv" changes)
 expect("relative change at final offset" "${changes}" "moved\tprefix\t224\t32\t[^\t]+\t320\t32")
 foreach(flag IN ITEMS on off)
-    advance(moved-${flag} advance moved advance ${${flag}})
+    advance(moved-${flag} advance moved advance-251 ${${flag}})
     foreach(suffix order elf)
         run_checked("relative reseed ${flag} ${suffix}" "${CMAKE_COMMAND}" -E compare_files
                     "${out}/priced-relative.${suffix}" "${out}/moved-${flag}.${suffix}")
@@ -124,3 +131,20 @@ run_checked("exclusive tags" "${LD}" -T "${out}/two-overlay.ld" "${out}/advance.
             "--temporal-profile=${out}/two-overlay.temporal" "--print-section-order=${out}/two-overlay.order"
             "--section-order-seed=${out}/advance.seed" ${on} -o "${out}/two-overlay.elf")
 expect_symbols("exclusive associativity" "${out}/two-overlay.elf" resident=80004080 late=80004100)
+
+# A 200-unit saving pays for one step, but not the extra line charged
+# when that step would also displace the following seed slot.
+stable_object(following start:32:17 fill:224:34 late:32:51 tail:32:68)
+file(WRITE "${out}/following.temporal" "temporal 1\npiece 0 1000 start\npiece 1 200 late\nedge 0 1 200\n")
+foreach(offset 288 320)
+    math(EXPR end "${offset} + 32")
+    math(EXPR at "0x80004000 + ${offset}")
+    temporal_seed(following-${offset} ${late} "/* cross-order-start ${base} 32 */\n" ${member}
+        "/* cross-order-range \".text\" 2 ${offset} ${end} */\n"
+        "/* cross-order-start ${at} 32 */\n"
+        "/* cross-order-slot ${offset} 32 0 0 0 \"*(.text.tail)\" */\n")
+    temporal_update(following-${offset} following following-${offset} following
+                    "*(.text.start .text.fill) *(.text.late) *(.text.tail)" ${on})
+endforeach()
+expect_symbols("charge displaced slot" "${out}/following-288.elf" late=80004100 tail=80004120)
+expect_symbols("step fits in gap" "${out}/following-320.elf" late=80004120 tail=80004140)
