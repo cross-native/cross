@@ -1451,7 +1451,7 @@ std::size_t color_registers(machine::Function& function, const RegisterFile& fil
         // In a multiway dispatch, loop depth alone charges every handler
         // as often as the shared header. Price uses and clobbers with
         // the same flow estimate, including profile data when available.
-        std::vector<std::uint64_t> weights;
+        std::vector<std::uint64_t> weights, degree_traffic;
         const auto flow_price = [&](std::uint32_t id, RegisterCandidate color) {
             std::uint64_t sum = 0;
             for (auto index : problem.values[id].calls) {
@@ -1490,6 +1490,7 @@ std::size_t color_registers(machine::Function& function, const RegisterFile& fil
         const auto estimate = [&] {
             for (std::size_t b = 0; b < function.blocks.size(); ++b)
                 if (function.blocks[b].id.value != b) return false;
+            if (!by_weight) degree_traffic = std::move(traffic);
             weights = estimated_block_frequencies(function, 65536);
             traffic.assign(problem.values.size(), 0);
             for (const auto& block : function.blocks) for (const auto& op : block.instructions)
@@ -1518,7 +1519,7 @@ std::size_t color_registers(machine::Function& function, const RegisterFile& fil
                 if (color == value.candidates.end()) continue;
                 if (problem.needs_call_split(id, *color, function.virtual_registers[id].bits)) {
                     if (policy.frame_cost_unit) homes[banks[id]].push_back(id);
-                    weighted += split_price(id, *color);
+                    weighted += degree_traffic.empty() ? split_price(id, *color) : flow_price(id, *color);
                     accesses += 2 * value.calls.size();
                 }
                 file.each_unit(*color, [&](unsigned unit) {
@@ -1544,7 +1545,8 @@ std::size_t color_registers(machine::Function& function, const RegisterFile& fil
         };
         const auto price = [&](const SpillCost& cost) {
             const auto unit = policy.frame_cost_unit;
-            return cost.weighted + (unit ? (cost.frame_bytes + unit - 1) / unit : 0);
+            const auto scale = degree_traffic.empty() ? 1U : 65536U;
+            return cost.weighted + (unit ? scale * ((cost.frame_bytes + unit - 1) / unit) : 0);
         };
         auto best = cost();
         std::vector<bool> memory_bank(best.size());
@@ -1556,7 +1558,8 @@ std::size_t color_registers(machine::Function& function, const RegisterFile& fil
                 trial_policy.split_cost = split_price;
                 (void)color_weighted(function, file, own, trial_policy, problem, traffic, benefit, dispatch, trial_order);
             } else
-                (void)color_degree(function, file, own, policy, problem, order, traffic, benefit);
+                (void)color_degree(function, file, own, policy, problem, order,
+                                   degree_traffic.empty() ? traffic : degree_traffic, benefit);
             auto trial = cost();
             for (std::size_t bank = 0; bank < best.size(); ++bank) {
                 const auto& old = best[bank];
@@ -1611,6 +1614,12 @@ std::size_t color_registers(machine::Function& function, const RegisterFile& fil
                 }
             }
         };
+        const auto price_dispatch = [&] {
+            if (!degree_traffic.empty()) return true;
+            if (!estimate()) return false;
+            price_dependencies(true);
+            return true;
+        };
         if (!by_weight) retry(DegreeOrder::Density);
         // ABI affinities can keep cold values in registers across a whole
         // loop. At speed, try paying more cold accesses to remove hot ones.
@@ -1650,14 +1659,16 @@ std::size_t color_registers(machine::Function& function, const RegisterFile& fil
                         }
                         if (saving < traffic[id]) cheaper_split = true;
                     });
-                    if (cheaper_split) retry(DegreeOrder::Traffic, benefit);
+                    if (cheaper_split) {
+                        // Keep the depth-based order, but compare both colorings
+                        // at the estimated frequency of each handler and call.
+                        if (!by_weight && policy.dispatch_load_cost && price_dispatch()) best = cost();
+                        retry(DegreeOrder::Traffic, benefit);
+                    }
                 }
             }
-            // Preserve the winning degree allocation. A dispatch can
-            // have very uneven handler frequencies, so use flow only
-            // to price unused colors for ranges still in memory.
-            if (!by_weight && policy.dispatch_load_cost && spilled_dispatch() && estimate()) {
-                price_dependencies(true);
+            // Try unused colors at the same flow prices.
+            if (!by_weight && policy.dispatch_load_cost && spilled_dispatch() && price_dispatch()) {
                 auto split_policy = policy;
                 split_policy.split_cost = flow_price;
                 std::vector<std::uint32_t> order;
