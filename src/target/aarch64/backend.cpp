@@ -950,7 +950,8 @@ private:
         };
         for (const auto unit : {16U, 17U, 30U, flags}) add(unit);
         const auto paths = machine::return_paths(function);
-        if (!paths.contains(function.entry)) return {};
+        // A call that never returns still takes the veneer, link and flags registers.
+        if (!paths.contains(function.entry)) return {{16U}, {17U}, {30U}, {flags}};
         const auto definitions = machine::virtual_writes(function, paths);
         for (std::size_t id = 0; id < function.virtual_register_assignments.size(); ++id) {
             const auto assignment = function.virtual_register_assignments[id];

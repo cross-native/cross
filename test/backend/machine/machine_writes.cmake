@@ -8,6 +8,12 @@ global i32 product32(in i32 a, in i32 b) { return a * b; }
 global i32 quotient32(in i32 a, in i32 b) { return a / b; }
 global f32 product(in f32 a, in f32 b) { return a * b; }
 global bool ordered(in f32 a, in f32 b) { return a < b; }
+[[noreturn]] global void stop(u64 code);
+[[noinline, noreturn]] void stop_after(in u64 code) { stop(code + 1); }
+global u64 checked(in u64 a, in u64 b) {
+    if (b == 0) stop_after(a);
+    return a / b;
+}
 ]=])
 if(EMULATED_TLS)
     file(APPEND "${OUTPUT}/writes.x" [=[
