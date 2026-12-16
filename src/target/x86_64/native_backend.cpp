@@ -10179,9 +10179,10 @@ private:
     std::optional<machine::Instruction> select_four_singles(const mir::ManagedValue& value) {
         using K = mir::ValueKind;
         if (!options_.vector_combine || options_.optimize_for != OptimizationGoal::Speed ||
-            !is_vector(hir_, value.type) || !vector_is_floating(hir_, value.type) ||
-            hir_.type(value.type).lanes != 4 || type_bits(hir_, value.type) != 128) return {};
+            !is_vector(hir_, value.type) || hir_.type(value.type).lanes != 4 ||
+            type_bits(hir_, value.type) != 128) return {};
         const bool convert = value.kind == K::Cast;
+        if (convert && !vector_is_floating(hir_, value.type)) return {};
         if (convert && value.cast != mir::CastOperation::SignedIntegerToFloat) return {};
         const auto get = [&](mir::ValueId id) -> const auto& { return source_->values[id.value]; };
         const auto* node = convert ? &get(value.operands.front()) : &value;

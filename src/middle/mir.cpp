@@ -26673,7 +26673,8 @@ bool loop_pressure_fits(const ManagedFunction& function,
                         std::span<const BlockId> blocks,
                         unsigned extra_integer, bool entries_only,
                         std::optional<unsigned> integer_bits = std::nullopt,
-                        unsigned packed_piece_bits = 0, unsigned invariant_vectors = 0);
+                        unsigned packed_piece_bits = 0, unsigned invariant_vectors = 0,
+                        unsigned* saved_vectors = nullptr);
 
 std::vector<CanonicalLoop> loops_with_entry_edges(
     const ManagedFunction& function, const LoopForest& forest) {
@@ -30022,7 +30023,8 @@ bool loop_pressure_fits(const ManagedFunction& function,
                         std::span<const BlockId> blocks,
                         unsigned extra_integer, bool entries_only,
                         std::optional<unsigned> integer_bits,
-                        unsigned packed_piece_bits, unsigned invariant_vectors) {
+                        unsigned packed_piece_bits, unsigned invariant_vectors,
+                        unsigned* saved_vectors) {
     const RegisterBudget budget(function, module, subtarget, options, packed_piece_bits,
                                 integer_bits);
     if (!budget.modeled() && !packed_piece_bits) return true;
@@ -30038,6 +30040,13 @@ bool loop_pressure_fits(const ManagedFunction& function,
     // all targets, so use the native palette for these lifetimes.
     if (invariant_vectors)
         capacity[1] = budget.modeled() ? budget.capacity()[1] : budget.volatile_vector_capacity();
+    // Plans that price saves explicitly must fit physical vector colors,
+    // including the preserved part of the palette, without spill credit.
+    const auto volatile_vectors = saved_vectors ? budget.volatile_vector_capacity() : 0U;
+    if (saved_vectors) {
+        *saved_vectors = 0;
+        capacity[1] = budget.capacity()[1];
+    }
     // Integer literals fold into instructions or are rematerialized.
     const auto weight = [&](ValueId id) {
         const auto& value = function.values[id.value];
@@ -30064,6 +30073,8 @@ bool loop_pressure_fits(const ManagedFunction& function,
                 }
             }
         }
+        if (saved_vectors && pressure[1] > volatile_vectors)
+            *saved_vectors = std::max(*saved_vectors, pressure[1] - volatile_vectors);
         return pressure[0] <= capacity[0] && pressure[1] <= capacity[1];
     };
     for (const auto block_id : blocks) {
@@ -34260,9 +34271,9 @@ unsigned packed_output_registers(const ManagedFunction& function, const hir::Mod
 bool packed_output_pressure_fits(const ManagedFunction& function, const hir::Module& module,
                                  const Subtarget& target, const CompilerOptions& options,
                                  std::span<const BlockId> blocks, unsigned native_bits,
-                                 unsigned invariant_vectors) {
+                                 unsigned invariant_vectors, unsigned* saved_vectors) {
     return loop_pressure_fits(function, module, target, options, blocks, 0, false,
-                              std::nullopt, native_bits, invariant_vectors);
+                              std::nullopt, native_bits, invariant_vectors, saved_vectors);
 }
 
 unsigned preferred_vector_bits(const Subtarget& subtarget,

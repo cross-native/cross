@@ -92,8 +92,26 @@ inline std::vector<InstructionCostId> vector_operation_instructions(
     const Subtarget& subtarget, const VectorOperationCostQuery& query) {
     using I = Instruction;
     using O = CostedVectorOperation;
-    if (query.floating && query.vector_bits == 128 && query.element_bits == 32) {
-        if (query.operation == O::PackSignedToFloat)
+    if (query.vector_bits == 128 && query.element_bits == 32) {
+        if (!query.floating) {
+            switch (query.operation) {
+            case O::BroadcastWord: return {I::Movd, I::Pshufd};
+            case O::ClampWordToByte:
+                // The sign shift must leave the input for the comparison.
+                if (!subtarget.has_feature(Feature::Avx))
+                    return {I::Movdqa, I::Psrad, I::Pandn, I::Pcmpgtd, I::Por, I::Pand};
+                return {I::Psrad, I::Pandn, I::Pcmpgtd, I::Por, I::Pand};
+            case O::PackFourBytes: return {I::Pslld, I::Por, I::Pslld, I::Por, I::Pslld, I::Por};
+            case O::ExtractWordPairs: {
+                std::vector<InstructionCostId> code(6, I::Pshufd);
+                for (unsigned i = 0; i < 4; ++i)
+                    code.insert(code.end(), {I::Movd, I::Movd, I::Shlq, I::Addq});
+                return code;
+            }
+            default: break;
+            }
+        }
+        if (query.floating && query.operation == O::PackSignedToFloat)
             return {I::Movd, I::Movd, I::Punpckldq, I::Movd, I::Movd, I::Punpckldq, I::Punpcklqdq, I::Cvtdq2ps};
         if (query.operation == O::DeinterleaveTwo || query.operation == O::DeinterleaveFour) {
             const auto pairs = query.operation == O::DeinterleaveTwo ? 1U : 4U;

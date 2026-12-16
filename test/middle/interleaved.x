@@ -83,7 +83,75 @@ static u32 bits(in f32 x) {
     return 0;
 }
 
+#define RECORDS 12
+// Saturate and pack a record of mixed differences. The destination
+// stride may make later iterations overwrite part of an earlier row.
+static u8 channel(in i32 x) {
+    i32 outside = 0 - (i32)(x >= 0);
+    return (u8)((u32)x > 255u32 ? outside : x);
+}
+
+[[noinline, runtime_only]] global void differences(in const volatile i32 *src, in u8 *dst, in i32 step) {
+    i32 local[96];
+    for (i32 j = 0; j < 96; ++j) local[j] = src[j];
+    i32 *p = local;
+    u8 *d = dst;
+    for (i32 i = 0; i < RECORDS; ++i, p += 8, d += step) {
+        i32 a = p[1] * 13 + p[3];
+        i32 c = p[4], e = p[5], f = p[6];
+        i32 b = c - p[7];
+        d[2] = channel((a + b) >> 5);
+        d[5] = channel((a - b) >> 5);
+        d[0] = channel(p[0]);
+        d[7] = channel(p[2]);
+        d[4] = channel((e + a) >> 3);
+        d[3] = channel((f - b) >> 3);
+        d[6] = channel((e + f) >> 2);
+        d[1] = channel(c);
+    }
+}
+
+static u8 bounded(in i32 x) {
+    if (x < 0) return 0;
+    if (x > 255) return 255;
+    return (u8)x;
+}
+
+static i32 verify_rows() {
+    i32 steps[8] = {0, 1, -5, 7, 8, 9, 19, -20};
+    i32 edges[8] = {-1, 0, 1, 254, 255, 256, (i32)0x80000000u32, 0x7fffffff};
+    u32 seed = 7654321u32;
+    i32 x[96];
+    u8 actual[512], expected[512];
+    for (i32 k = 0; k < 32; ++k) {
+        for (i32 j = 0; j < 96; ++j) {
+            seed = seed * 1664525u32 + 1013904223u32;
+            x[j] = (i32)seed >> 17;
+        }
+        for (i32 j = 0; j < RECORDS; ++j) x[j*8] = edges[(j+k)%8];
+        for (i32 j = 0; j < 512; ++j) actual[j] = expected[j] = 77u8;
+        i32 stride = steps[k%8];
+        differences(x, actual+247, stride);
+        for (i32 j = 0; j < RECORDS; ++j) {
+            const volatile i32 *p = x+j*8;
+            u8 *d = expected+247+j*stride;
+            i32 a = 13*p[1]+p[3], b = p[4]-p[7];
+            d[0] = bounded(p[0]);
+            d[1] = bounded(p[4]);
+            d[2] = bounded((a+b) >> 5);
+            d[3] = bounded((p[6]-b) >> 3);
+            d[4] = bounded((p[5]+a) >> 3);
+            d[5] = bounded((a-b) >> 5);
+            d[6] = bounded((p[5]+p[6]) >> 2);
+            d[7] = bounded(p[2]);
+        }
+        for (i32 j = 0; j < 512; ++j) if (actual[j] != expected[j]) return 10;
+    }
+    return 0;
+}
+
 global i32 test_main() {
+    if (verify_rows() != 0) return 10;
     u8 bytes[64];
     for (i32 i = 0; i < 64; ++i) bytes[i] = (u8)(255-i*73);
     for (i32 i = 0; i < 16; ++i) {

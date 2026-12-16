@@ -261,7 +261,8 @@ bool expand_wide_integers(ManagedFunction& function, hir::Module& hir_module,
 [[nodiscard]] bool packed_output_pressure_fits(const ManagedFunction& function, const hir::Module& module,
                                                const Subtarget& target, const CompilerOptions& options,
                                                std::span<const BlockId> blocks, unsigned native_bits,
-                                               unsigned invariant_vectors = 0);
+                                               unsigned invariant_vectors = 0,
+                                               unsigned* saved_vectors = nullptr);
 
 [[nodiscard]] bool form_loop_fills(
     ManagedFunction& function, hir::Module& module, const Subtarget& subtarget,

@@ -176,6 +176,23 @@ inline std::vector<InstructionCostId> vector_operation_instructions(
         !lanes || (query.floating && query.element_bits < 32)) {
         return {};
     }
+    if (!query.floating && query.element_bits == 32) {
+        switch (query.operation) {
+        case O::DeinterleaveTwo: return {I::VectorUzp1, I::VectorUzp2};
+        case O::BroadcastWord: return {I::VectorDup};
+        case O::ClampWordToByte:
+            return {I::VectorSshr, I::VectorBic, I::VectorCmgt, I::VectorOrr, I::VectorAnd};
+        case O::PackFourBytes:
+            return {I::VectorShl, I::VectorOrr, I::VectorShl, I::VectorOrr, I::VectorShl, I::VectorOrr};
+        case O::ExtractWordPairs: {
+            std::vector<InstructionCostId> code;
+            for (unsigned i = 0; i < query.vector_bits / 32; ++i)
+                code.insert(code.end(), {I::VectorUmov, I::VectorUmov, I::Orr});
+            return code;
+        }
+        default: break;
+        }
+    }
     if (query.floating && query.element_bits == 32) {
         if (query.operation == O::PackSignedToFloat && query.vector_bits == 128)
             return {I::VectorDup, I::VectorIns, I::VectorIns, I::VectorIns, I::VectorScvtf};

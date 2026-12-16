@@ -182,7 +182,8 @@ private:
             "stxr", "stxrb", "stxrh", "stlxr", "stlxrb", "stlxrh", "stxp", "stlxp"};
         constexpr std::string_view no_def[] = {"str", "strb", "strh", "stur", "sturb", "sturh", "stp", "ret", "b", "br", "brk", "nop", "stlr", "stlrb", "stlrh", "clrex", "dmb", "cbz", "cbnz", "tbz", "tbnz"};
         constexpr std::string_view vector_first_def[] = {
-            "ext", "zip1", "zip2", "trn2", "dup", "movi", "ins", "umov", "not", "cmeq", "cmgt", "cmge", "cmhi", "cmhs", "cmle", "cmlt",
+            "ext", "uzp1", "uzp2", "zip1", "zip2", "trn2", "dup", "movi", "ins", "umov", "not",
+            "cmeq", "cmgt", "cmge", "cmhi", "cmhs", "cmle", "cmlt",
             "sshl", "ushl", "shl", "sshr", "ushr", "addp", "umaxp", "addv", "faddp", "fcmeq", "fcmgt",
             "fcmge", "fcmle", "fcmlt", "uxtl", "sxtl", "xtn", "fcvtl", "fcvtn", "bsl", "bit", "bif",
             "fmla", "fmls", "ld1", "ld1r", "cmtst", "mla", "mls",
@@ -1031,6 +1032,8 @@ private:
                  vector(register_at(instruction, 2), arrangement));
             return;
         }
+        case Opcode::VectorUzp1: lanes("uzp1", 2); return;
+        case Opcode::VectorUzp2: lanes("uzp2", 2); return;
         case Opcode::VectorZip1: lanes("zip1", 2); return;
         case Opcode::VectorZip2: lanes("zip2", 2); return;
         case Opcode::VectorTrn2: lanes("trn2", 2); return;

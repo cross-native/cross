@@ -864,6 +864,10 @@ enum class CostedVectorOperation {
     PackSignedToFloat,
     DeinterleaveTwo,
     DeinterleaveFour,
+    BroadcastWord,
+    ClampWordToByte,
+    PackFourBytes,
+    ExtractWordPairs,
 };
 
 struct VectorOperationCostQuery {

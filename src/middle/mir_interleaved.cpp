@@ -272,7 +272,7 @@ struct MapGroup {
         std::array<ValueId, 4> elements;
         for (unsigned i = 0; i < lanes; ++i) {
             ManagedValue extract;
-            extract.type = *module.builtin(BuiltinType::F32);
+            extract.type = *module.type(packed).element;
             extract.kind = K::ExtractElement;
             const auto k = b.constant(at, *module.builtin(BuiltinType::Uptr), (2 * i + odd) % lanes);
             extract.operands = {i < lanes / 2 ? a : c, k};
@@ -438,6 +438,483 @@ struct MapGroup {
     }
 };
 
+// Counted maps carry a read pointer advancing by a complete record and
+// a write pointer advancing by an invariant number of bytes. Within each
+// iteration every output byte is written once. Between iterations only
+// stores may overlap, so issue the stores in the original order.
+struct RecordMap {
+    MapLoop map{};
+    BlockId latch;
+    ValueId input, output;
+    unsigned alignment{4};
+};
+
+std::optional<RecordMap> record_map(const ManagedFunction& f, hir::Module& module,
+                                    const TargetInfo& target, const CanonicalLoop& loop,
+                                    const UseLists& uses) {
+    const auto& head = f.blocks[loop.header.value];
+    const bool rotated = head.terminator.kind == TerminatorKind::Branch;
+    if (loop.blocks.size() != (rotated ? 2U : 3U) || head.copies_priced ||
+        head.predecessors.size() != 2 ||
+        (!rotated && head.terminator.kind != TerminatorKind::ConditionalBranch)) return {};
+    const auto body = rotated ? loop.header : head.terminator.successors[0];
+    const auto& rows = f.blocks[body.value];
+    if (!loop.blocks.contains(body.value) || rows.terminator.kind != TerminatorKind::Branch ||
+        (!rotated && rows.predecessors.size() != 1)) return {};
+    const auto latch = rows.terminator.successors[0];
+    if (!loop.blocks.contains(latch.value) || latch == body || latch == loop.header) return {};
+    const auto& tail = f.blocks[latch.value];
+    const auto& term = rotated ? tail.terminator : head.terminator;
+    if (tail.predecessors.size() != 1 || term.kind != TerminatorKind::ConditionalBranch ||
+        (!rotated && tail.terminator.kind != TerminatorKind::Branch) ||
+        tail.terminator.successors[0] != loop.header ||
+        loop.blocks.contains(term.successors[1].value) || !term.value) return {};
+    const auto& test = f.values[term.value->value];
+    if (test.kind != K::Binary || (test.binary != B::SignedLess && test.binary != B::UnsignedLess)) return {};
+    const auto& count = f.values[test.operands[1].value];
+    if (count.kind != K::ConstantInteger || count.integer_high || count.integer > INT32_MAX ||
+        count.integer < 2 || count.integer % 2) return {};
+    RecordMap p{};
+    p.map.body = body;
+    p.map.trips = static_cast<unsigned>(count.integer);
+    p.map.index = test.operands[0];
+    if (rotated) {
+        const auto& inc = f.values[p.map.index.value];
+        if (inc.kind != K::Binary || inc.binary != B::Add) return {};
+        p.map.index = inc.operands[0];
+    }
+    p.latch = latch;
+    std::optional<ValueId> read_base, write_base;
+    const auto word = *module.builtin(BuiltinType::I32);
+    const auto byte = *module.builtin(BuiltinType::U8);
+    const auto inside = [&](ValueId id) {
+        const auto block = uses.definition_block(id);
+        return block && loop.blocks.contains(block->value);
+    };
+    unsigned fields = 0;
+    for (auto id : head.values) {
+        const auto& phi = f.values[id.value];
+        if (phi.kind != K::Phi) continue;
+        const auto start = incoming_from(phi, loop.preheader);
+        const auto back = incoming_from(phi, latch);
+        if (!start || !back || uses.definition_block(*back) != latch) return {};
+        const auto& step = f.values[back->value];
+        if (id == p.map.index) {
+            if (!literal(f.values[start->value], 0) || step.kind != K::Binary || step.binary != B::Add ||
+                step.operands[0] != id || !literal(f.values[step.operands[1].value], 1) ||
+                integer_bits(module, phi.type) < 32 || (rotated && *back != test.operands[0])) return {};
+        } else {
+            const auto& ptr = module.type(phi.type);
+            if (ptr.kind != hir::Type::Kind::Pointer || !ptr.pointee || ptr.address_space ||
+                step.kind != K::IndexedAddress || step.operands[0] != id || step.type != phi.type)
+                return {};
+            const auto& offset = f.values[step.operands[1].value];
+            const auto type = module.unqualified(*ptr.pointee);
+            if (module.type(*ptr.pointee).is_atomic) return {};
+            if (type == word && !read_base && offset.kind == K::ConstantInteger &&
+                !offset.integer_high && offset.integer >= 2 && offset.integer <= rows.values.size()) {
+                fields = static_cast<unsigned>(offset.integer);
+                read_base = *start;
+                p.input = id;
+            } else if (type == byte && !write_base && !inside(offset.id)) {
+                write_base = *start;
+                p.output = id;
+            } else return {};
+        }
+        p.map.counters.push_back(id);
+    }
+    if (p.map.counters.size() != 3 || !read_base || !write_base ||
+        std::ranges::find(p.map.counters, p.map.index) == p.map.counters.end()) return {};
+    for (const auto& label : f.labels) if (loop.blocks.contains(label.block.value)) return {};
+    p.map.loads.resize(fields);
+    p.map.stores.resize(8);
+    std::vector<bool> loaded(fields), stored(8);
+    for (auto index : loop.blocks) for (auto id : f.blocks[index].values) {
+        const auto& v = f.values[id.value];
+        if (v.patch_sink || v.patch_id || v.bit_field_region || v.is_volatile_access || v.lane_access ||
+            v.partial_update_read || v.copy_out_read) return {};
+        const bool phi = v.kind == K::Phi && index == loop.header.value;
+        for (const auto& use : uses.uses(id)) {
+            if (!loop.blocks.contains(use.block.value)) return {};
+            if (!phi && index == body.value && use.block != body) return {};
+        }
+        if (phi) continue;
+        if (v.kind == K::PointerLoad || v.kind == K::PointerStore) {
+            const bool load = v.kind == K::PointerLoad;
+            const auto base = load ? p.input : p.output;
+            const auto& addr = f.values[v.operands[0].value];
+            if (index != body.value || addr.type != f.values[base.value].type ||
+                module.unqualified(load ? v.type : f.values[v.operands[1].value].type) !=
+                    (load ? word : byte)) return {};
+            auto& seen = load ? loaded : stored;
+            unsigned k = 0;
+            if (addr.id != base) {
+                if (addr.kind != K::IndexedAddress || addr.operands[0] != base) return {};
+                const auto& off = f.values[addr.operands[1].value];
+                if (off.kind != K::ConstantInteger || off.integer_high || off.integer >= seen.size()) return {};
+                k = static_cast<unsigned>(off.integer);
+            }
+            if (seen[k]) return {};
+            seen[k] = true;
+            (load ? p.map.loads : p.map.stores)[k] = id;
+            if (load && v.memory_alignment) p.alignment = std::min(p.alignment, v.memory_alignment);
+            continue;
+        }
+        if (v.effect_input || v.effect_output) return {};
+        switch (v.kind) {
+        case K::ConstantInteger: case K::Cast: case K::Binary: case K::Unary:
+        case K::IndexedAddress: case K::Select: break;
+        default: return {};
+        }
+        if (integer_bits(module, v.type) == 0 && module.type(v.type).kind != hir::Type::Kind::Pointer &&
+            v.type != *module.builtin(BuiltinType::Bool)) return {};
+    }
+    if (std::ranges::find(loaded, false) != loaded.end() || std::ranges::find(stored, false) != stored.end())
+        return {};
+    const AccessAnalysis memory(f, module, target);
+    const auto whole = [&](ValueId base) {
+        MemoryAccess access;
+        access.address = memory.decompose(base);
+        access.address.offset = 0;
+        access.address.index.reset();
+        access.address.scale = 0;
+        access.size = 1;
+        return access;
+    };
+    const auto input = whole(*read_base);
+    const auto output = whole(*write_base);
+    if (memory.may_alias(input, output)) return {};
+    return p;
+}
+
+// Evaluate the comparisons over three complete intervals. A truncate
+// supplies the middle arm, constants or a negated sign test the extremes.
+std::optional<ValueId> byte_clamp(const ManagedFunction& f, hir::Module& module, ValueId id) {
+    const auto& narrowed = f.values[id.value];
+    if (narrowed.kind == K::Cast && narrowed.cast == CastOperation::Truncate)
+        id = narrowed.operands[0];
+    const auto& outer = f.values[id.value];
+    if (outer.kind != K::Select) return {};
+    const auto& cmp = f.values[outer.operands[0].value];
+    if (cmp.kind != K::Binary) return {};
+    const auto strip = [&](ValueId v) {
+        const auto& cast = f.values[v.value];
+        return cast.kind == K::Cast && cast.cast == CastOperation::Reinterpret &&
+            integer_bits(module, cast.type) == 32 ? cast.operands[0] : v;
+    };
+    const auto x = strip(cmp.operands[0]);
+    if (module.unqualified(f.values[x.value].type) != *module.builtin(BuiltinType::I32)) return {};
+    for (int interval : {-1, 0, 1}) {
+        const auto predicate = [&](ValueId condition) -> std::optional<bool> {
+            const auto& v = f.values[condition.value];
+            if (v.kind != K::Binary || strip(v.operands[0]) != x) return {};
+            const auto& k = f.values[v.operands[1].value];
+            if (literal(k, 0)) {
+                if (v.binary == B::SignedLess) return interval < 0;
+                if (v.binary == B::SignedGreaterEqual) return interval >= 0;
+            }
+            if (literal(k, 255)) {
+                if (v.binary == B::UnsignedGreater) return interval != 0;
+                if (v.binary == B::UnsignedLessEqual) return interval == 0;
+                if (v.binary == B::SignedGreater) return interval > 0;
+                if (v.binary == B::SignedLessEqual) return interval <= 0;
+            }
+            return {};
+        };
+        auto leaf = id;
+        for (unsigned depth = 0; depth < 2; ++depth) {
+            const auto& v = f.values[leaf.value];
+            if (v.kind != K::Select) break;
+            const auto truth = predicate(v.operands[0]);
+            if (!truth) return {};
+            leaf = v.operands[*truth ? 1 : 2];
+        }
+        const auto& v = f.values[leaf.value];
+        if (!interval) {
+            if (leaf != x && (v.kind != K::Cast || v.cast != CastOperation::Truncate || v.operands[0] != x))
+                return {};
+        } else if (!literal(v, interval < 0 ? 0 : 255)) {
+            const bool neg = v.kind == K::Unary && v.unary == UnaryOperation::Negate;
+            if (!neg && (v.kind != K::Binary || v.binary != B::Subtract ||
+                         !literal(f.values[v.operands[0].value], 0))) return {};
+            const auto& z = f.values[v.operands[neg ? 0 : 1].value];
+            if (z.kind != K::Cast || z.cast != CastOperation::ZeroExtend ||
+                predicate(z.operands[0]) != (interval > 0)) return {};
+        }
+    }
+    return x;
+}
+
+struct WordGroup : MapGroup {
+    Values constants{};
+    unsigned scalar_setup{};
+
+    bool charge(O op, bool once = false) {
+        const auto seq = target.vector_operation({op, 32, lanes * 32, false, true});
+        if (!seq || seq->empty()) return false;
+        // Independent fields can cover an ordinary operation's latency.
+        // A longer dependence still limits throughput.
+        auto& total = once ? setup : work;
+        for (auto insn : *seq) {
+            const auto latency = target.latency(insn);
+            total += 1 + (std::max(latency, 1U) - 1) / static_cast<unsigned>(plan.loads.size());
+        }
+        return true;
+    }
+
+    ValueId splat(BlockId block, ValueId id) {
+        ManagedValue v;
+        v.kind = K::Splat;
+        v.type = packed;
+        v.operands = {id};
+        return b.append(block, std::move(v));
+    }
+
+    ValueId shift(ValueId x, B op, unsigned bits) {
+        const auto n = b.constant(at, *module.builtin(BuiltinType::I32), bits);
+        const auto amount = splat(at, n);
+        return b.binary(at, packed, op, x, amount);
+    }
+
+    // Load contiguous pieces and transpose a lanes-by-lanes tile at
+    // each field offset. Two even/odd stages transpose four records.
+    bool transpose(const RecordMap& p) {
+        const auto fields = static_cast<unsigned>(plan.loads.size());
+        if (fields % lanes) return false;
+        const auto read = memory(4 * lanes, p.alignment, false, true);
+        if (!read) return false;
+        work += fields * read;
+        scalar += fields * memory(4, p.alignment, false, false);
+        const auto type = f.values[p.input.value].type;
+        for (unsigned base = 0; base < fields; base += lanes) {
+            std::array<ValueId, 4> rows;
+            for (unsigned i = 0; i < lanes; ++i) {
+                ManagedValue addr;
+                addr.kind = K::IndexedAddress;
+                addr.type = type;
+                const auto offset = b.constant(at, *module.builtin(BuiltinType::Uptr), base + fields * i);
+                addr.operands = {p.input, offset};
+                const auto ptr = b.append(at, std::move(addr));
+                ManagedValue load;
+                load.kind = K::PointerLoad;
+                load.type = packed;
+                load.memory_alignment = p.alignment;
+                load.operands = {b.cast(at, module.pointer_to(packed), CastOperation::Reinterpret, ptr)};
+                rows[i] = b.operation(at, std::move(load), effect);
+            }
+            for (unsigned step = 1; step < lanes; step *= 2) {
+                const auto prev = rows;
+                for (unsigned i = 0; i < lanes; ++i) {
+                    if (i % (2 * step) >= step) continue;
+                    if (!charge(O::DeinterleaveTwo)) return false;
+                    rows[i] = unzip(prev[i], prev[i + step], 0);
+                    rows[i + step] = unzip(prev[i], prev[i + step], 1);
+                }
+            }
+            for (unsigned i = 0; i < lanes; ++i)
+                vectors.emplace(plan.loads[base + i].value, rows[i]);
+        }
+        return true;
+    }
+
+    // Rebuild the shared graph in its original arithmetic order. Signed
+    // and unsigned views agree for modular operations and constant shifts.
+    std::optional<ValueId> words(ValueId id, unsigned depth = 0) {
+        if (const auto it = vectors.find(id.value); it != vectors.end()) return it->second;
+        const auto& v = f.values[id.value];
+        if (depth > 128 || integer_bits(module, v.type) != 32) return {};
+        ValueId result;
+        if (v.kind == K::ConstantInteger || !inside(id)) {
+            const auto word = *module.builtin(BuiltinType::I32);
+            auto input = id;
+            if (v.kind == K::ConstantInteger) {
+                const auto k = static_cast<std::uint32_t>(v.integer);
+                if (const auto it = constants.find(k); it != constants.end()) return it->second;
+                input = b.constant(loop.preheader, word, k);
+                const auto cost = target.integer_constant_materialization_cost({32, k, 0, true});
+                setup += cost;
+                scalar_setup += cost;
+            } else if (v.type != word) {
+                input = b.cast(loop.preheader, word, CastOperation::Reinterpret, id);
+            }
+            if (!charge(O::BroadcastWord, true)) return {};
+            result = splat(loop.preheader, input);
+            if (v.kind == K::ConstantInteger) constants.emplace(static_cast<std::uint32_t>(v.integer), result);
+        } else if (v.kind == K::Cast && v.cast == CastOperation::Reinterpret) {
+            const auto x = words(v.operands[0], depth + 1);
+            if (!x) return {};
+            result = *x;
+        } else if (v.kind == K::Binary) {
+            O op;
+            switch (v.binary) {
+            case B::Add: op = O::Add; break;
+            case B::Subtract: op = O::Subtract; break;
+            case B::Multiply: op = O::Multiply; break;
+            case B::ShiftLeft: op = O::ShiftLeft; break;
+            case B::ShiftRightArithmetic: op = O::ShiftRightArithmetic; break;
+            case B::ShiftRightLogical: op = O::ShiftRightLogical; break;
+            default: return {};
+            }
+            // Charge multiply and add independently. A destructive
+            // multiply-add can need a copy of the accumulator.
+            if (!charge(op)) return {};
+            const auto left = words(v.operands[0], depth + 1);
+            if (!left) return {};
+            if (op == O::ShiftLeft || op == O::ShiftRightArithmetic || op == O::ShiftRightLogical) {
+                const auto& amount = f.values[v.operands[1].value];
+                if (amount.kind != K::ConstantInteger || amount.integer_high || amount.integer >= 32) return {};
+                result = shift(*left, v.binary, static_cast<unsigned>(amount.integer));
+            } else {
+                const auto right = words(v.operands[1], depth + 1);
+                if (!right) return {};
+                result = b.binary(at, packed, v.binary, *left, *right);
+            }
+            ++scalar;
+        } else return {};
+        vectors.emplace(id.value, result);
+        return result;
+    }
+
+    std::optional<std::uint64_t> emit_records(const RecordMap& p) {
+        auto& trial = b.function;
+        auto& head = trial.blocks[at.value];
+        trial.blocks[loop.header.value].copies_priced = true;
+        if (at == loop.header) head.values = plan.counters;
+        else head.values.clear();
+        if (!transpose(p) || !charge(O::BroadcastWord, true)) return {};
+        const auto word = *module.builtin(BuiltinType::I32);
+        const auto max = b.constant(loop.preheader, word, 255);
+        setup += target.integer_constant_materialization_cost({32, 255, 0, true});
+        const auto limit = splat(loop.preheader, max);
+        // Schedule shared subexpressions before assembling the results.
+        // The source order tends to retire input fields in small groups.
+        for (auto id : f.blocks[at.value].values) {
+            const auto& v = f.values[id.value];
+            if (v.kind == K::PointerStore) break;
+            if (v.kind == K::Binary && uses.uses(id).size() > 1 && integer_bits(module, v.type) == 32 &&
+                (v.binary == B::Add || v.binary == B::Subtract || v.binary == B::Multiply) && !words(id))
+                return {};
+        }
+        std::array<ValueId, 2> halves;
+        const bool little = target.target().data_layout.byte_order == ByteOrder::Little;
+        for (unsigned i = 0; i < 8; ++i) {
+            const auto& store = f.values[plan.stores[i].value];
+            const auto source = byte_clamp(f, module, store.operands[1]);
+            if (!source || !charge(O::ClampWordToByte)) return {};
+            const auto x = words(*source);
+            if (!x) return {};
+            // The sign mask clears negative inputs. Above the limit the
+            // comparison sets every bit, including the eight we retain.
+            const auto sign = shift(*x, B::ShiftRightArithmetic, 31);
+            ManagedValue flip;
+            flip.kind = K::Unary;
+            flip.type = packed;
+            flip.unary = UnaryOperation::BitNot;
+            flip.operands = {sign};
+            const auto nonnegative = b.append(at, std::move(flip));
+            const auto positive = b.binary(at, packed, B::BitAnd, *x, nonnegative);
+            const auto high = b.binary(at, packed, B::SignedGreater, *x, limit);
+            const auto mask = b.binary(at, packed, B::BitOr, positive, high);
+            const auto byte = b.binary(at, packed, B::BitAnd, mask, limit);
+            const auto place = (little ? i % 4 : 3 - i % 4) * 8;
+            const auto part = place ? shift(byte, B::ShiftLeft, place) : byte;
+            auto& dst = halves[i / 4];
+            if (i % 4 == 0) {
+                if (!charge(O::PackFourBytes)) return {};
+                dst = part;
+            } else dst = b.binary(at, packed, B::BitOr, dst, part);
+            // One range test and two conditional operations. Narrowing
+            // folds into the scalar byte store.
+            scalar += 3 + memory(1, 1, true, false);
+        }
+        const auto wide = *module.builtin(BuiltinType::U64);
+        const auto write = memory(8, 1, true, false);
+        if (!write || !charge(O::ExtractWordPairs)) return {};
+        const auto advance = [&](ValueId phi) { return *incoming_from(f.values[phi.value], p.latch); };
+        auto dest = p.output;
+        for (unsigned i = 0; i < lanes; ++i) {
+            const auto lane = b.constant(at, *module.builtin(BuiltinType::Uptr), i);
+            const auto extract = [&](ValueId half) {
+                ManagedValue v;
+                v.kind = K::ExtractElement;
+                v.type = word;
+                v.operands = {half, lane};
+                const auto item = b.append(at, std::move(v));
+                return b.cast(at, wide, CastOperation::ZeroExtend, item);
+            };
+            const auto low = extract(halves[!little]);
+            const auto high = extract(halves[little]);
+            const auto n = b.constant(at, wide, 32);
+            const auto shifted = b.binary(at, wide, B::ShiftLeft, high, n);
+            const auto pair = b.binary(at, wide, B::BitOr, low, shifted);
+            const auto ptr = b.cast(at, module.pointer_to(wide), CastOperation::Reinterpret, dest);
+            ManagedValue store;
+            store.kind = K::PointerStore;
+            store.type = *module.builtin(BuiltinType::Void);
+            store.operands = {ptr, pair};
+            store.memory_alignment = 1;
+            b.operation(at, std::move(store), effect);
+            auto next = f.values[advance(p.output).value];
+            next.operands[0] = dest;
+            if (i + 1 != lanes) dest = b.append(at, std::move(next));
+            else trial.values[next.id.value].operands[0] = dest;
+        }
+        for (auto id : {p.input, plan.index}) {
+            const auto update = advance(id);
+            const auto& k = f.values[f.values[update.value].operands[1].value];
+            const auto step = b.constant(at, k.type, k.integer * lanes);
+            trial.values[update.value].operands[1] = step;
+        }
+        head.terminator.effect = effect;
+        auto& incoming = trial.effects[trial.blocks[p.latch.value].effect.value].incoming;
+        if (incoming.size() != 1 || incoming.front().predecessor != at) return {};
+        incoming.front().effect = effect;
+        unsigned saves = 0;
+        const std::array blocks{at, p.latch};
+        if (!packed_output_pressure_fits(trial, module, target, options, blocks, lanes * 32, 0, &saves)) return {};
+        // Stores and stride updates remain per row. The read pointer,
+        // induction, comparison and branch run once per group.
+        work += lanes * (write + 1) + 4;
+        scalar += 5;
+        const auto cost = setup + 2 * saves + std::uint64_t{work} * (plan.trips / lanes);
+        if (cost >= scalar_setup + std::uint64_t{scalar} * plan.trips) return {};
+        kill_packed_debug_bindings(trial, loop, at);
+        return cost;
+    }
+};
+
+bool vectorize_records(ManagedFunction& f, hir::Module& module, const Subtarget& target,
+                       const CompilerOptions& options, const CanonicalLoop& loop,
+                       const UseLists& uses, unsigned bits) {
+    const auto p = record_map(f, module, target.target(), loop, uses);
+    if (!p) return false;
+    std::optional<ManagedFunction> best;
+    std::optional<std::uint64_t> price;
+    for (unsigned lanes : {4U, 2U}) {
+        if (bits < lanes * 32 || p->map.trips % lanes || p->map.loads.size() % lanes) continue;
+        auto trial = f;
+        const auto body = p->map.body;
+        LoopBuilder b{trial, module, f.blocks[body.value].location};
+        const auto packed = module.vector_of(*module.builtin(BuiltinType::I32), lanes);
+        WordGroup group{{b, f, module, target, options, uses, loop, p->map, lanes, body,
+                         trial.blocks[body.value].effect, packed}};
+        const auto cost = group.emit_records(*p);
+        if (cost && (!price || *cost < *price)) {
+            price = cost;
+            best = std::move(trial);
+        }
+    }
+    if (!best) return false;
+    // The trial replaced the memory chain wholesale. Retire its old
+    // effect owners before any pass renumbers the remaining values.
+    std::unordered_set<std::uint32_t> removed;
+    for (auto id : p->map.loads) removed.insert(id.value);
+    for (auto id : p->map.stores) removed.insert(id.value);
+    remove_effectful_values(*best, removed);
+    f = std::move(*best);
+    return true;
+}
+
 bool build_map(ManagedFunction& trial, const ManagedFunction& f, hir::Module& module,
                const Subtarget& target, const CompilerOptions& options,
                const CanonicalLoop& loop, const UseLists& uses, const MapLoop& plan, unsigned lanes) {
@@ -491,9 +968,13 @@ bool vectorize_interleaved_loops(ManagedFunction& function, hir::Module& module,
         !options.register_allocation ||
         exception_behavior(function, module, options.floating_environment) != floating::ExceptionBehavior::Ignore)
         return false;
+    const auto integer = preferred_vector_bits(target, options, false, 32);
     const auto bits = preferred_vector_bits(target, options, true, 32);
-    if (bits < 64) return false;
+    if (bits < 64 && integer < 64) return false;
     for (const auto& loop : loops) {
+        if (integer >= 64 && vectorize_records(function, module, target, options, loop, uses, integer))
+            return true;
+        if (bits < 64) continue;
         const auto plan = map_loop(function, module, loop, uses);
         if (!plan || std::ranges::any_of(plan->stores, [&](auto id) {
             const auto data = function.values[id.value].operands[1];

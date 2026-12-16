@@ -5417,6 +5417,37 @@ private:
                    bytes, false, false);
     }
 
+    // Two extracts of even or odd positions per source (one for .2s).
+    // The splat and intermediate inserts can still have other readers.
+    bool lower_unzip(const mir::ManagedValue& item, const VectorShape& shape) {
+        using K = mir::ValueKind;
+        if (!options_.vector_combine || !options_.machine_dce || shape.floating ||
+            shape.element_bits != 32 || (shape.lanes != 2 && shape.lanes != 4)) return false;
+        const auto* part = &item;
+        std::array<mir::ValueId, 2> inputs;
+        unsigned odd = 0;
+        for (unsigned i = shape.lanes; i--;) {
+            if (i ? part->kind != K::InsertElement || constant_of(part->operands[1]) != i
+                  : part->kind != K::Splat) return false;
+            const auto& lane = value(part->operands[i ? 2 : 0]);
+            if (lane.kind != K::ExtractElement || value(lane.operands[0]).type != item.type) return false;
+            const auto index = constant_of(lane.operands[1]);
+            if (!index) return false;
+            if (i == shape.lanes - 1) odd = *index & 1;
+            if (*index != (2 * i + odd) % shape.lanes) return false;
+            auto& input = inputs[2 * i / shape.lanes];
+            if ((i + 1) % (shape.lanes / 2) == 0) input = lane.operands[0];
+            else if (input != lane.operands[0]) return false;
+            part = &value(part->operands[0]);
+        }
+        using I = aarch64::Instruction;
+        if (!subtarget_.has_instruction(odd ? I::VectorUzp2 : I::VectorUzp1) ||
+            !registers_[inputs[0].value] || !registers_[inputs[1].value]) return false;
+        define(odd ? Opcode::VectorUzp2 : Opcode::VectorUzp1, reg(item.id),
+               {reg(inputs[0]), reg(inputs[1])}, {shape.arrangement()});
+        return true;
+    }
+
     void lower_insert(const mir::ManagedValue& item) {
         const auto shape = *shape_of(item.id);
         const auto to = reg(item.id);
@@ -5424,6 +5455,7 @@ private:
             literal(to, shape, *constant_lanes(item.id));
             return;
         }
+        if (lower_unzip(item, shape)) return;
         const auto vector = reg(item.operands[0]);
         const auto scalar = item.operands[2];
         if (const auto lane = constant_of(item.operands[1]); lane && *lane < shape.lanes) {
