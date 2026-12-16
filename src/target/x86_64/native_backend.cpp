@@ -25842,7 +25842,8 @@ public:
             for (const auto id : function.layout)
                 for (const auto& op : function.blocks[id.value].instructions)
                     if (op.opcode == Opcode::LayoutTableAddress || op.opcode == Opcode::LayoutJumpIndirect)
-                        if (const auto* symbol = std::get_if<machine::SymbolOperand>(&op.operands.front()))
+                        if (const auto* symbol = std::get_if<machine::SymbolOperand>(&op.operands.front());
+                            symbol && symbol->jump_table)
                             emitted_tables_.push_back(*symbol->jump_table);
             stack_usage_ = {};
             emit_function(function);
