@@ -28670,15 +28670,44 @@ bool reduce_affine_address_inductions(
                     });
                 });
             std::optional<UseLists> offset_uses;
-            const auto offset_saving = [&](const Group& group) {
+            const auto transfer_bytes = [&](const Access& access) {
+                const auto& load = function.values[access.load.value];
+                const auto type = load.kind == ValueKind::PointerStore
+                    ? function.values[load.operands[1].value].type : load.type;
+                return static_cast<unsigned>(storage_size(hir_module, type, target));
+            };
+            // A pointer view can change the transfer width without
+            // displacing the access (for example a two-lane store).
+            const auto displaced = [&](const Access& access) {
+                if (!access.member) return false;
+                const auto& load = function.values[access.load.value];
+                const auto& pointer = function.values[load.operands[0].value];
+                return pointer.kind != ValueKind::Cast || pointer.operands[0] != access.address;
+            };
+            const auto offset_saving = [&](const Group& group) -> std::optional<unsigned> {
                 if (!offset_uses) offset_uses.emplace(function);
                 std::unordered_set<std::uint32_t> removed;
                 std::vector<ValueId> pending;
+                unsigned address_cost = 0;
                 for (const auto& access : group.accesses) {
+                    const auto bytes = transfer_bytes(access);
                     if (!target.cost_model.base_displacement ||
-                        !target.cost_model.base_displacement(group.element_size,
+                        !target.cost_model.base_displacement(bytes,
                             (access.element_offset - group.anchor) * static_cast<std::int64_t>(group.element_size)))
-                        return 0U;
+                        return std::nullopt;
+                    // Charge a shared base calculation once. A transfer
+                    // through a view need not accept the element scale.
+                    address_cost = std::max(address_cost,
+                        target.cost_model.indexed_address(subtarget, group.element_size, bytes));
+                    // An additional member displacement cannot share an
+                    // indexed operand on a base-plus-register target.
+                    if (access.member && !indexed_displacement && removed.contains(access.address.value)) {
+                        const auto& load = function.values[access.load.value];
+                        const auto& member = function.values[load.operands[0].value];
+                        if (member.kind == ValueKind::IndexedAddress && member.operands[0] == access.address &&
+                            integer_constant(member.operands[1]).value_or(0) != 0)
+                            address_cost = std::max(address_cost, 1U);
+                    }
                     if (removed.insert(access.address.value).second)
                         pending.push_back(function.values[access.address.value].operands[1]);
                 }
@@ -28711,7 +28740,7 @@ bool reduce_affine_address_inductions(
                     removed.insert(id.value);
                     pending.insert(pending.end(), op.operands.begin(), op.operands.end());
                 }
-                return saving;
+                return saving + address_cost;
             };
             // The target cannot move the latch update through a call.
             // Require every call in this pass to precede the carrier.
@@ -28732,7 +28761,7 @@ bool reduce_affine_address_inductions(
             const auto folds_step = [&](const Group& group) {
                 const auto& costs = target.cost_model;
                 if (!costs.address_writeback || !costs.base_displacement || !single_exit ||
-                    group.accesses.size() > 32 || std::ranges::any_of(group.accesses, &Access::member))
+                    group.accesses.size() > 32 || std::ranges::any_of(group.accesses, displaced))
                     return false;
                 const auto width = static_cast<std::int64_t>(group.element_size);
                 const auto step = step_elements * group.scale * width;
@@ -28740,7 +28769,7 @@ bool reduce_affine_address_inductions(
                     return (access.element_offset - group.anchor) * width;
                 };
                 for (const auto& carrier : group.accesses) {
-                    if (!costs.address_writeback(options, group.element_size, offset(carrier), step) ||
+                    if (!costs.address_writeback(options, transfer_bytes(carrier), offset(carrier), step) ||
                         (carrier.block == loop.header && !tests_update) ||
                         !dominators.dominates(carrier.block, latch) ||
                         forest.innermost_loop(carrier.block) != forest.innermost_loop(loop.header) ||
@@ -28751,7 +28780,7 @@ bool reduce_affine_address_inductions(
                                 ? &access < &carrier : dominators.dominates(access.block, carrier.block);
                             // If neither dominates, require both displacements.
                             // The original was checked in offset_saving.
-                            return before || costs.base_displacement(group.element_size, offset(access) - step);
+                            return before || costs.base_displacement(transfer_bytes(access), offset(access) - step);
                         })) return true;
                 }
                 return false;
@@ -28832,22 +28861,20 @@ bool reduce_affine_address_inductions(
                         // with the scale already paid in that subscript.
                         auto& cost = offset_costs[index];
                         if (!cost) {
-                            const auto gain = offset_saving(group) + addressing(subtarget, group.element_size,
-                                static_cast<unsigned>(group.element_size));
-                            cost = OffsetCost{gain, gain && folds_step(group)};
+                            const auto gain = offset_saving(group);
+                            cost = OffsetCost{gain.value_or(0), gain && folds_step(group)};
                         }
                         writeback = cost->writeback;
-                        if (!cost->gain || (cost->gain == 1 && !bound && !writeback)) return false;
+                        // A pointer exit removes the integer update even
+                        // when all the original addresses were free.
+                        if (!cost->gain && !(bound && writeback)) return false;
+                        if (cost->gain == 1 && !bound && !writeback) return false;
                         saving += static_cast<std::int64_t>(cost->gain) * risc_weight;
                         extended = true;
                     } else if ((new_shape || indexed_exit) && addressing) {
                         unsigned cost = 0;
                         for (const auto& access : group.accesses) {
-                            const auto& load = function.values[access.load.value];
-                            const auto type = load.kind == ValueKind::PointerStore
-                                ? function.values[load.operands[1].value].type : load.type;
-                            cost = std::max(cost, addressing(subtarget, bytes,
-                                static_cast<unsigned>(storage_size(hir_module, type, target))));
+                            cost = std::max(cost, addressing(subtarget, bytes, transfer_bytes(access)));
                         }
                         saving += static_cast<std::int64_t>(address_count * cost * risc_weight);
                     } else {
