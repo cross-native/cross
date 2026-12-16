@@ -18205,6 +18205,13 @@ if(BUILD_TESTING)
                 "${CMAKE_CURRENT_BINARY_DIR}/${pressure_test}" ${x86_fold_abi})
             set_tests_properties(${pressure_test} PROPERTIES
                 LABELS "arch.x86_64;backend.native;check.codegen;check.runtime;feature.optimization;opt.O2")
+            set(index_test cross_x86_64_indexed_bases_${x86_fold_abi})
+            add_test(NAME ${index_test} COMMAND "${Python3_EXECUTABLE}"
+                "${CMAKE_SOURCE_DIR}/test/target/x86_64/indexed_bases.py"
+                $<TARGET_FILE:cross_cc> "${CMAKE_CXX_COMPILER}"
+                "${CMAKE_CURRENT_BINARY_DIR}/${index_test}" ${x86_fold_abi})
+            set_tests_properties(${index_test} PROPERTIES
+                LABELS "arch.x86_64;backend.native;check.codegen;check.runtime;feature.optimization;opt.O1;opt.O2;opt.O3;opt.Os;opt.Oz")
             set(loop_scalar_test cross_x86_64_loop_guards_and_shifts_${x86_fold_abi})
             add_test(NAME ${loop_scalar_test} COMMAND "${Python3_EXECUTABLE}"
                 "${CMAKE_SOURCE_DIR}/test/target/x86_64/loop_guards_and_shifts.py"
