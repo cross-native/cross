@@ -92,6 +92,12 @@ foreach(target mips aarch64)
             if(NOT checked MATCHES "ldr w[0-9]+, \\[x[0-9]+, w[0-9]+, sxtw #2\\]")
                 message(FATAL_ERROR "lost the shared checked index\n${checked}")
             endif()
+            # A private scaled offset still pays for a pointer step
+            # when the counter itself stays live for the call argument.
+            body("${assembly}" paid_lanes paid)
+            if(mode STREQUAL enabled AND NOT paid MATCHES "ldrb w[0-9]+, \\[x[0-9]+, #11\\]")
+                message(FATAL_ERROR "did not eliminate the private scaled offset\n${paid}")
+            endif()
         endif()
         set(i 0)
         foreach(symbol down from reverse_copy)

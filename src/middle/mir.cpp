@@ -28696,11 +28696,18 @@ bool reduce_affine_address_inductions(
                         function.values[op.operands[0].value].type == index_type) {
                         saving += subtarget.integer_operation_instructions(CostedIntegerOperation::SignExtend,
                             {index_bits, true, {}, true, group.element_size}).value_or(0);
-                    } else if (op.kind == ValueKind::Binary && op.type == index_type) {
-                        // affine_offset already restricted these to adds,
-                        // differences and constant products or shifts.
+                    } else if (type_bits(hir_module, op.type) == index_bits &&
+                               op.kind == ValueKind::Binary) {
+                        // affine_offset has already proved the arithmetic
+                        // exact, including the shifts of a lowered product.
                         ++saving;
-                    } else continue;
+                    } else if (op.kind != ValueKind::Cast || op.cast != CastOperation::Reinterpret ||
+                               type_bits(hir_module, op.type) != index_bits ||
+                               type_bits(hir_module, function.values[op.operands[0].value].type) != index_bits) {
+                        continue;
+                    }
+                    // Same-width views cost nothing, but a shift or add
+                    // behind such a view can still die with its last use.
                     removed.insert(id.value);
                     pending.insert(pending.end(), op.operands.begin(), op.operands.end());
                 }

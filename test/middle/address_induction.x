@@ -19,6 +19,17 @@ struct r36 { u32 x; u32 pad[8]; };
     return sum;
 }
 
+// In contrast, both the bias and the shift are private to this
+// address, even when constant multiplication uses unsigned views.
+[[noinline]] global u32 paid_lanes(in const u8 *p) {
+    u32 sum = 0;
+    for (i32 i = 0; i < 7; ++i) {
+        const u8 *q = p + (i + 2) * 4;
+        sum += opaque(q[0] + q[1] + q[2] + q[3] + (u32)i);
+    }
+    return sum;
+}
+
 global u32 down(in const struct body *b, in u32 n) {
     u32 c = 0u32;
     for (u32 j = n; j > 0u32; --j) c += (u32)b[j - 1u32].x;
@@ -352,6 +363,7 @@ global u32 test_entry() {
         small16[i] = (u16)(3u32 * i + 1u32);
         small64[i] = (u64)(3u32 * i + 1u32);
     }
+    if (paid_lanes(small8) != 1855u32) return 42u32;
 #define CHECK_ELEMENT(NAME, ARRAY) \
     for (u32 n = 0u32; n <= 40u32; ++n) { \
         if (element_down_##NAME(ARRAY, opaque(n)) != sum(0u32, n)) return 13u32; \
