@@ -12,6 +12,7 @@
 #include <algorithm>
 #include <limits>
 #include <numeric>
+#include <span>
 
 namespace cross::x86_64 {
 namespace {
@@ -303,9 +304,11 @@ std::vector<std::size_t> allocation_order(
 bool build_plan(const hir::Module& module,
                 const mir::ManagedFunction& managed,
                 const hir::Function& function,
-                DynamicAbiPlan& plan) {
+                DynamicAbiPlan& plan,
+                std::span<const std::string_view> extra = {}) {
     std::vector<std::string_view> gprs{
         "rax", "r11", "r10", "r9", "r8", "rcx", "rdx"};
+    if (!extra.empty()) gprs.insert(gprs.end(), extra.begin(), extra.end());
     std::vector<std::string_view> simd{
         "xmm0", "xmm5", "xmm4", "xmm3", "xmm2", "xmm1"};
     // Retained views cannot also carry a private result or be overwritten
@@ -476,11 +479,61 @@ bool build_plan(const hir::Module& module,
     return true;
 }
 
-// Only reprice the optional XMM views. Integer promises propagate through
-// entire call chains and are narrowed separately after allocation.
-void weigh_simd_preservation(const mir::ManagedModule& managed, const hir::Module& module,
-                             const Subtarget& subtarget, const CompilerOptions& options,
-                             DynamicAbiPlans& plans) {
+// Compare the outgoing cells with the additional caller spills from
+// placing arguments in otherwise free, ABI-volatile integer registers.
+void place_overflow(const hir::Module& module, const mir::ManagedFunction& body,
+                    const hir::Function& entity, const Subtarget& subtarget,
+                    const CompilerOptions& options, const PreservedRegisterRanges& registered,
+                    std::span<const mir::CallLiveness> calls, std::span<const mir::CallSite> sites,
+                    DynamicAbiPlan& plan) {
+    if (!plan.call.used_stack_size) return;
+    const auto& abi = *model_registry().find_abi(entity.abi);
+    auto occupied = fixed_contract_registers(plan, entity);
+    for (const auto& slot : body.slots) {
+        if (!slot.physical_location) continue;
+        if (const auto* view = find_register_view(*slot.physical_location))
+            occupied[view->storage_id] = true;
+    }
+    std::array<std::string_view, 2> extra;
+    unsigned available = 0, count = 0;
+    for (std::string_view name : {"rbx", "r12", "r13", "r14", "r15", "rdi", "rsi"}) {
+        const auto unit = find_register_view(name)->storage_id;
+        if (occupied[unit] || !plan.preserved_ranges[unit].contains({0, 64}) ||
+            register_reserved(subtarget.target(), options, abi, name)) continue;
+        ++available;
+        if ((name == "rdi" || name == "rsi") && registered[unit].begin == registered[unit].end)
+            extra[count++] = name;
+    }
+    unsigned peak = 0;
+    for (const auto& call : calls) peak = std::max(peak, call.live);
+    const auto price = [&](const CallLayout& layout, unsigned kept) {
+        std::uint64_t pairs = 0;
+        for (const auto& site : sites) {
+            const auto spills = site.live - std::min(site.live, kept);
+            pairs += site.frequency * (layout.used_stack_size / 8 + spills);
+        }
+        return pairs;
+    };
+    auto best = price(plan.call, available);
+    for (unsigned n = 1; n <= count && peak <= available - n; ++n) {
+        // Reuse the ordinary placement to keep multi-piece values whole.
+        DynamicAbiPlan trial;
+        if (!build_plan(module, body, entity, trial, std::span(extra).first(n))) continue;
+        if (trial.call.used_stack_size >= plan.call.used_stack_size) continue;
+        const auto cost = price(trial.call, available - n);
+        if (cost > best || (cost == best &&
+            trial.call.outgoing_area_size >= plan.call.outgoing_area_size)) continue;
+        best = cost;
+        plan.call = std::move(trial.call);
+        plan.result = std::move(trial.result);
+        for (unsigned i = 0; i < n; ++i)
+            plan.preserved_ranges[find_register_view(extra[i])->storage_id] = {};
+    }
+}
+
+void weigh_private_calls(const mir::ManagedModule& managed, const hir::Module& module,
+                         const Subtarget& subtarget, const CompilerOptions& options,
+                         DynamicAbiPlans& plans) {
     constexpr std::array<std::string_view, 10> names{
         "xmm6", "xmm7", "xmm8", "xmm9", "xmm10", "xmm11", "xmm12", "xmm13", "xmm14", "xmm15"};
     using Choice = native::PreservationChoice<names.size()>;
@@ -507,6 +560,8 @@ void weigh_simd_preservation(const mir::ManagedModule& managed, const hir::Modul
         const auto& entity = module.function(plan.function);
         if (sites[id].empty() || recursive[id] || tail[id] ||
             !mir::private_direct_entry(entity, aliases)) continue;
+        place_overflow(module, managed.functions[id], entity, subtarget, options,
+                       plans.abi_preserved_ranges(entity.abi), calls[id], sites[id], plan);
         // An integer helper has no SIMD temporaries to pay for. Releasing
         // a view here can still force spills several callers away.
         if (std::ranges::none_of(managed.functions[id].values, [&](const auto& value) {
@@ -724,7 +779,7 @@ DynamicAbiPlans build_dynamic_abi_plans(
         }
     }
     if (options.ipa_ra && options.register_allocation && !result.entries().empty())
-        weigh_simd_preservation(managed, hir_module, subtarget, options, result);
+        weigh_private_calls(managed, hir_module, subtarget, options, result);
     std::vector<std::vector<const mir::ManagedValue*>> calls(hir_module.functions.size());
     for (const auto& plan : result.mutable_entries()) {
         const auto* body = managed.find(plan.function);

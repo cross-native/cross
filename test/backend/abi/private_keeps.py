@@ -24,10 +24,15 @@ for extra in ([], ["-fno-private-abi"], ["-fno-ipa-ra"]):
             # Only the second loop carries three floating values.
             kept = row.split("kept=")[1].split(",")
             assert [r for r in kept if r.startswith("xmm")] == ["xmm6", "xmm7", "xmm8"], row
+            # The eighth pointer consumes RDI. The ten-pointer call
+            # also consumes RSI and still needs a stack cell.
+            assert "rsi" in kept and "rdi" not in kept, row
+            weighted = next(line for line in result.stderr.splitlines() if "_weighted\t" in line)
+            assert "rsi" not in weighted and "rdi" not in weighted, weighted
             busy = next(line for line in result.stderr.splitlines() if "_busy\t" in line)
-            assert "rsi" in busy and "rdi" in busy and "xmm" not in busy, busy
+            assert "rsi" in busy and "rdi" not in busy and "xmm" not in busy, busy
             leaf = next(line for line in result.stderr.splitlines() if "\tread_key\t" in line)
-            assert "xmm15" in leaf, leaf
+            assert "rsi" in leaf and "rdi" in leaf and "xmm15" in leaf, leaf
     subprocess.run([cxx, "-no-pie", *flags, src / "private_keeps.cpp", canary,
                     output + ".o", "-o", output], check=True)
     subprocess.run([output], check=True)
