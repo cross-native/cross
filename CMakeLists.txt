@@ -17480,6 +17480,25 @@ if(BUILD_TESTING)
         "feature.register-allocation;feature.calls")
     add_native_matrix_runtime(dispatch_pressure dispatch-pressure backend/native
         "feature.register-allocation;feature.calls" -fno-register-allocation)
+    foreach(mode on off)
+        set(flags "")
+        if(mode STREQUAL off)
+            set(flags -fno-ivopts)
+        endif()
+        add_native_matrix_runtime(address_groups address-groups middle
+            "middle;feature.optimization;feature.pointer" ${flags})
+        set(name cross_runtime_address_groups_mips64el_n64_${mode})
+        add_test(NAME ${name}
+            COMMAND "${CMAKE_COMMAND}"
+                    -DCC=$<TARGET_FILE:cross_cc> -DSOURCE=${CMAKE_SOURCE_DIR}/test/middle/address_groups.x
+                    -DSTARTUP=${CMAKE_SOURCE_DIR}/test/support/mips_n64_entry_start.s
+                    -DLINKER=${CMAKE_SOURCE_DIR}/test/target/mips/bare-n64.ld
+                    -DN64_ENDIAN=little "-DEXTRA_FLAGS=${flags}" -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/${name}
+                    -P "${CMAKE_SOURCE_DIR}/test/target/mips/n64_runtime.cmake")
+        set_tests_properties(${name} PROPERTIES
+            LABELS "check.runtime;arch.mips;backend.native;middle;feature.optimization;feature.pointer;isa.mips64;profile.n64;endian.little;opt.O2"
+            SKIP_REGULAR_EXPRESSION "skipping MIPS")
+    endforeach()
     set(register_record_dir "${CMAKE_SOURCE_DIR}/test/backend/native")
     set(register_record_labels "backend.native;feature.records;feature.abi;opt.O2")
     foreach(arch x86_64 aarch64 mips)
