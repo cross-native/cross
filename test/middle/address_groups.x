@@ -52,6 +52,46 @@
     return total;
 }
 
+// Each input supplies two output lanes. Only the output needs i + 1.
+[[noinline]] global void unpack_cells(in u32 *dst, in const u8 *packed) {
+    for (i32 i = 0; i < 16; i += 2) {
+        u32 pair = packed[1 + i / 2];
+        dst[i] = pair & 15;
+        dst[i + 1] = pair >> 4;
+    }
+}
+
+[[noinline]] global u32 score(in u32 value, in i32 position) {
+    return value + (u32)position;
+}
+
+// The checked lane number is also a call argument.
+[[noinline]] global u32 checked_cells(in const u32 *src, in i32 n, in i32 limit) {
+    u32 sum = 0;
+    for (i32 i = 0; i < n; ++i) {
+        i32 next = i + 1;
+        if (next >= limit) break;
+        sum += score(src[next], next);
+    }
+    return sum;
+}
+
+// The row's values must survive calls while the inner counter supplies
+// column numbers as well as subscripts.
+[[noinline]] global u32 row_scores(in const u32 *src, in i32 n) {
+    u32 sum = 0;
+    for (i32 row = 0; row < n; ++row) {
+        const u32 *p = src + row;
+        u32 a = p[0], b = p[1], c = p[2], d = p[3];
+        u32 e = p[4], f = p[5], g = p[6], h = p[7];
+        for (i32 i = 0; i < 3; ++i) {
+            sum += score(p[i + 1] + p[i + 2], row + i);
+        }
+        sum += score(a + b + c + d + e + f + g + h, row);
+    }
+    return sum;
+}
+
 global volatile i32 high = 2147483647;
 global volatile u32 maximum = 0xffffffffu32;
 
@@ -72,6 +112,14 @@ global u32 test_entry() {
     if (windows(a, b, 2, 9) != 5 * 94) return 6;
     if (both(a, b, 8) != 816 || both(a, b, 0) != 0) return 7;
     if (ends(a, b, high, -high - 1, maximum) != 399) return 8;
+    u32 cells[16];
+    unpack_cells(cells, a);
+    for (i32 k = 0; k < 8; ++k)
+        if (cells[2*k] != 2*k || cells[2*k + 1] != 2) return 9;
+    for (i32 k = 0; k < 16; ++k) cells[k] = (u32)k;
+    if (checked_cells(cells, 15, 6) != 30 || checked_cells(cells, 2, 16) != 6 ||
+        checked_cells(cells, 4, 1) != 0) return 10;
+    if (row_scores(cells, 3) != 192 || row_scores(cells, 0) != 0) return 11;
     return 0;
 }
 global u32 test_main() { return test_entry(); }
