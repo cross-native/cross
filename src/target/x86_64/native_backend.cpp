@@ -3741,9 +3741,11 @@ private:
             store_integer(target, dest);
             return;
         }
-        if (base == Op::Mul && bits == 64 && input && input->id != dest.id &&
-            std::in_range<std::int32_t>(signed_value)) {
-            wide_form(opcode, {imm(immediate.value, true), r(*input)}, r(dest));
+        // IMUL takes an independent source. Only the qword form
+        // sign-extends its full immediate field to the operand width.
+        if (base == Op::Mul && input && input->id != dest.id &&
+            (bits == 16 || bits == 32 || (bits == 64 && std::in_range<std::int32_t>(signed_value)))) {
+            wide_form(opcode, {imm(immediate.value, bits == 64), r(*input)}, r(dest));
             store_integer(target, dest);
             return;
         }
