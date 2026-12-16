@@ -1,0 +1,101 @@
+// Copyright (C) 2026 Cross contributors
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+[[noinline, runtime_only]]
+global u64 gather(const u64 *a, const u64 *b, u32 index) {
+    u32 low = (index >> 3u32) & 15u32;
+    u32 high = (index >> 9u32) & 15u32;
+    u64 x = a[low];
+    u64 y = b[high];
+    return x > y ? x - y : y + x;
+}
+
+[[noinline, runtime_only]]
+global u64 mix(const u64 *p, u64 a, u64 b, u64 c) {
+    u64 x = p[0];
+    u64 y = x + 7;
+    u64 z = (a >> 9u64) ^ (b + 3);
+    return y ^ z ^ (c >> 12u64);
+}
+
+[[noinline, runtime_only]]
+global u64 update(u64 *p, u64 *q, volatile u64 *seen, u64 [[atomic]] *cell) {
+    u64 x = *p;
+    *q = x + 1;
+    u64 y = *p;
+    *seen = y + 5;
+    u64 old = $::atomic_load(cell, $::memory::relaxed);
+    $::atomic_store(cell, old + *seen, $::memory::release);
+    u64 after = $::atomic_load(cell, $::memory::acquire);
+    return after + y;
+}
+
+[[noinline, runtime_only]]
+global u64 choose(u64 x, u64 y, u64 a, u64 b) {
+    static const label paths[2] = {choose::left, choose::right};
+    u64 first = x < y ? a : b;
+    u64 second = a > b ? x : y;
+    u64 sum = first + second;
+    goto paths[(x ^ y) & 1u64];
+left:
+    return sum ^ x;
+right:
+    return sum + y;
+}
+
+[[noinline, runtime_only]]
+global u64 narrow(const u32 *p, u64 x, u64 y, u32 bits) {
+    u64 first = (u64)(p[0] + 1u32);
+    u64 second = p[2] + (bits >> 3u32);
+    return x + y + (first ^ second);
+}
+
+[[noinline, runtime_only]]
+global u64 place(const u64 *p, const u32 *q, u64 x, u64 y) {
+    u64 left = (*p + 16) ^ x;
+    u64 right = (u64)(*q + 3u32) ^ y;
+    return left + right;
+}
+
+[[noinline, runtime_only]]
+global u64 select_words(const u64 *p, u64 a, u64 b, u64 c) {
+    u64 s = p[0];
+    u64 t = s < a ? b : c;
+    return (a < b ? s : c) ^ t;
+}
+
+[[noinline, runtime_only]]
+global u64 fields(u64 *p, u64 *q, u32 bits) {
+    u64 *left = p + ((bits >> 3u32) & 15u32) * 2u32;
+    u64 *right = q + ((bits >> 9u32) & 15u32) * 2u32;
+    return *left ^ *right;
+}
+
+[[noinline, runtime_only]]
+global u64 independent(const u64 *p, u64 x, u64 y) {
+    u64 a = p[1];
+    u64 b = a + 3;
+    u64 c = (x + 1) ^ (y + 10);
+    return a > y ? b : c;
+}
+
+global u32 test_main() {
+    u64 a[16] = {7, 8, 0x100000003u64, 12};
+    u64 b[16] = {9, 10, 11, 13};
+    if (gather(a, b, 1552) != 0xfffffff6u64) return 1;
+    if (gather(a, b, 520) != 18) return 2;
+    if (mix(a, 1024, 9, 4096) != 1) return 3;
+    volatile u64 seen = 0;
+    u64 [[atomic]] cell = 2;
+    if (update(a, a, &seen, &cell) != 23 || seen != 13 || cell != 15) return 4;
+    if (choose(7, 5, 11, 12) != (17u64 ^ 7u64)) return 5;
+    if (choose(4, 9, 10, 3) != 23) return 6;
+    u32 words[3] = {0xffffffffu32, 99, 4};
+    if (narrow(words, 0x100000000u64, 7, 32) != 0x10000000fu64) return 7;
+    if (place(a, words, 3, 0x100000000u64) != 0x10000001du64) return 8;
+    if (select_words(a, 10, 11, 5) != 3) return 9;
+    if (select_words(a, 7, 6, 5) != 0) return 10;
+    if (fields(a, b, 520) != 0x100000008u64) return 11;
+    if (independent(a, 9, 2) != 11 || independent(a, 3, 13) != 19) return 12;
+    return 0;
+}

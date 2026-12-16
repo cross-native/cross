@@ -1,0 +1,350 @@
+// Copyright (C) 2026 Cross contributors
+// SPDX-License-Identifier: GPL-3.0-or-later
+#include "target/aarch64/schedule.hpp"
+
+#include "backend/native/list_schedule.hpp"
+#include "backend/native/variable_locations.hpp"
+#include "target/aarch64/machine.hpp"
+#include "target/subtarget.hpp"
+
+#include <algorithm>
+#include <array>
+#include <bit>
+#include <cstdint>
+#include <span>
+#include <vector>
+
+namespace cross::aarch64 {
+namespace {
+
+using Word = machine::Instruction;
+using Bundle = std::span<Word>;
+using Mask = std::uint32_t;
+using Graph = native::ScheduleGraph;
+using Costs = std::span<const unsigned>;
+
+enum Parameter {
+#define X(id, spelling, minimum, maximum) id,
+#include "target/aarch64/schedule.def"
+#undef X
+};
+
+enum class Kind { Stop, Simple, Compare, Shift, Rotate, Variable, Multiply, Load, Store, Branch };
+
+struct Op {
+    Kind kind{};
+    Mask reads{};
+    Mask writes{};
+    Mask address{};
+
+    bool memory() const { return kind == Kind::Load || kind == Kind::Store; }
+};
+
+constexpr Mask unit(unsigned id) {
+    if (id == zero_register) return 0;
+    // W and X name one unit. Reserve the high bit for NZCV.
+    return Mask{1} << (id == flags ? 31 : id);
+}
+
+Kind classify(const Word& word) {
+    switch (decode_opcode(word.opcode)) {
+    case Opcode::B: case Opcode::BCond: case Opcode::Br:
+    case Opcode::Cbz: case Opcode::Cbnz: case Opcode::Tbz: case Opcode::Tbnz:
+        return Kind::Branch;
+    case Opcode::LoadU8: case Opcode::LoadS8: case Opcode::LoadU16: case Opcode::LoadS16:
+    case Opcode::Load32: case Opcode::LoadS32: case Opcode::Load64:
+        return word.defs.size() == 1 ? Kind::Load : Kind::Stop;
+    case Opcode::Store8: case Opcode::Store16: case Opcode::Store32: case Opcode::Store64:
+        return word.defs.empty() ? Kind::Store : Kind::Stop;
+    case Opcode::Cmp: case Opcode::Cmn: case Opcode::Tst:
+    case Opcode::CmpImmediate: case Opcode::CmnImmediate: case Opcode::TstImmediate:
+        return Kind::Compare;
+    case Opcode::Add: case Opcode::Sub: case Opcode::And: case Opcode::Orr:
+    case Opcode::Eor: case Opcode::Bic: case Opcode::Orn: case Opcode::Eon:
+        return word.operands.size() > 2 ? Kind::Shift : Kind::Simple;
+    case Opcode::AddShifted:
+        return std::get<machine::ImmediateOperand>(word.operands[2]).value ? Kind::Shift : Kind::Simple;
+    case Opcode::AddExtended: case Opcode::SubExtended:
+    case Opcode::LslImmediate: case Opcode::LsrImmediate: case Opcode::AsrImmediate:
+    case Opcode::Ubfx: case Opcode::Sbfx: case Opcode::Ubfiz:
+    case Opcode::Sxtb: case Opcode::Sxth: case Opcode::Sxtw: case Opcode::Uxtb: case Opcode::Uxth:
+        return Kind::Shift;
+    case Opcode::Lslv: case Opcode::Lsrv: case Opcode::Asrv: return Kind::Variable;
+    case Opcode::RorImmediate: return Kind::Rotate;
+    case Opcode::Mul: case Opcode::Madd: case Opcode::Msub:
+    case Opcode::Smull: case Opcode::Umull: case Opcode::Smaddl: case Opcode::Umaddl:
+    case Opcode::Smsubl: case Opcode::Umsubl: return Kind::Multiply;
+    case Opcode::Mov: case Opcode::Movz: case Opcode::Movn: case Opcode::Uxtw:
+    case Opcode::AddImmediate: case Opcode::SubImmediate: case Opcode::Neg: case Opcode::Mvn:
+    case Opcode::AndImmediate: case Opcode::OrrImmediate: case Opcode::EorImmediate:
+    case Opcode::Adds: case Opcode::Subs: case Opcode::AddsImmediate: case Opcode::SubsImmediate:
+    case Opcode::Csel: case Opcode::Cset: case Opcode::Csetm: case Opcode::Cinc:
+    case Opcode::Csinc: case Opcode::Csneg: case Opcode::Csinv:
+        return Kind::Simple;
+    default: return Kind::Stop;
+    }
+}
+
+Op describe(const Word& word) {
+    const auto kind = classify(word);
+    if (kind == Kind::Stop || word.kind == machine::InstructionKind::Call || word.frame_effect ||
+        !word.frame_unwind.empty() || word.patch || word.local_program || !word.clobbers.empty() ||
+        word.has_side_effects || word.may_trap || !word.ties.empty()) return {};
+    Op op{kind};
+    const auto supported = [](machine::Register reg) {
+        return reg.kind == machine::RegisterKind::Physical &&
+               (reg.id < frame_pointer || reg.id == zero_register || reg.id == flags);
+    };
+    for (auto reg : word.uses) {
+        if (!supported(reg)) return {};
+        op.reads |= unit(reg.id);
+    }
+    for (auto reg : word.defs) {
+        if (!supported(reg)) return {};
+        op.writes |= unit(reg.id);
+    }
+    if (op.memory()) {
+        const auto first = kind == Kind::Store ? 1U : 0U;
+        for (const auto& operand : std::span(word.operands).subspan(first)) {
+            if (const auto* r = std::get_if<machine::RegisterOperand>(&operand)) {
+                if (!supported(r->value)) return {};
+                op.address |= unit(r->value.id);
+            } else if (!std::holds_alternative<machine::ImmediateOperand>(operand)) return {};
+        }
+    }
+    return op;
+}
+
+unsigned latency(Costs costs, Kind producer, const Op& user, bool address) {
+    if (producer == Kind::Load)
+        return costs[address ? LoadAddress : user.kind == Kind::Store ? LoadStore : Load];
+    if (producer == Kind::Compare && user.kind == Kind::Branch && costs[PairCompare]) return 0;
+    const auto result = producer == Kind::Shift ? Shift : producer == Kind::Rotate ? Rotate :
+        producer == Kind::Variable ? Variable : producer == Kind::Multiply ? Multiply : Alu;
+    return costs[result] + (address ? costs[AddressExtra] : 0);
+}
+
+bool pair(Costs costs, const Op& a, const Op& b) {
+    if (a.kind == Kind::Compare && b.kind == Kind::Branch && (a.writes & b.reads))
+        return costs[PairCompare];
+    if ((a.writes & (b.reads | b.writes)) || (a.reads & b.writes)) return false;
+    if (a.kind == Kind::Variable || a.kind == Kind::Rotate ||
+        b.kind == Kind::Variable || b.kind == Kind::Rotate) return false;
+    if (a.kind == Kind::Multiply || b.kind == Kind::Multiply)
+        return a.kind != b.kind && costs[PairMultiply];
+    if (b.kind == Kind::Branch) return costs[PairBranch];
+    if (a.memory() && b.memory()) return false;
+    return costs[a.memory() || b.memory() ? PairMemory : PairAlu];
+}
+
+Graph dependences(Costs costs, std::span<const Op> ops) {
+    Graph graph;
+    for (unsigned j = static_cast<unsigned>(ops.size()); j-- > 0;) {
+        const auto& b = ops[j];
+        Mask reads = b.reads;
+        for (unsigned i = j; i-- > 0;) {
+            const auto& a = ops[i];
+            if ((a.writes & reads) != 0) {
+                graph.dependence(i, j, latency(costs, a.kind, b, (a.writes & reads & b.address) != 0));
+                reads &= ~a.writes;
+            }
+            if (((a.reads | a.writes) & b.writes) || (a.memory() && b.memory())) graph.precede(i, j);
+        }
+    }
+    return graph;
+}
+
+struct Score {
+    unsigned cycles{};
+    unsigned data_wait{};
+    unsigned address_wait{};
+
+    bool improves(const Score& other) const {
+        return cycles < other.cycles && data_wait <= other.data_wait && address_wait <= other.address_wait;
+    }
+};
+
+struct Plan {
+    Score score;
+    std::array<unsigned, Graph::capacity> order{};
+};
+
+// Charge through the last issue, including the fixed terminal consumer.
+// A second slot is useful only if the instruction is ready in that cycle.
+Plan plan(Costs costs, std::span<const Op> ops, unsigned count, bool reorder) {
+    struct Result { unsigned cycle{}; Kind kind{}; };
+    struct Start { unsigned cycle; bool address; };
+    std::array<Result, 32> writers{};
+    Plan result;
+    auto& score = result.score;
+    unsigned length = 0;
+    unsigned cycle = 0;
+    const Op* first = nullptr;
+    const auto start = [&](unsigned i) {
+        const auto& op = ops[i];
+        Start next{first && pair(costs, *first, op) ? cycle : score.cycles + 1, false};
+        for (Mask m = op.reads; m; m &= m - 1) {
+            const auto reg = static_cast<unsigned>(std::countr_zero(m));
+            const auto def = writers[reg];
+            if (!def.cycle) continue;
+            const bool address = (op.address & unit(reg)) != 0;
+            const auto ready = def.cycle + latency(costs, def.kind, op, address);
+            if (ready > next.cycle) next = {ready, address};
+        }
+        if (next.cycle > cycle) next.cycle = std::max(next.cycle, score.cycles + 1);
+        return next;
+    };
+    const auto issue = [&](unsigned i) {
+        const auto next = start(i);
+        if (next.cycle > score.cycles + 1)
+            (next.address ? score.address_wait : score.data_wait) += next.cycle - score.cycles - 1;
+        const auto& op = ops[i];
+        first = next.cycle == cycle ? nullptr : &op;
+        cycle = next.cycle;
+        score.cycles = std::max(score.cycles, cycle + (op.kind == Kind::Multiply ? costs[MultiplyIssue] - 1 : 0));
+        for (Mask m = op.writes; m; m &= m - 1)
+            writers[static_cast<unsigned>(std::countr_zero(m))] = {cycle, op.kind};
+        result.order[length++] = i;
+    };
+    if (reorder)
+        dependences(costs, ops).schedule(count, [&](unsigned i) { return start(i).cycle; }, issue);
+    else
+        for (unsigned i = 0; i < count; ++i) issue(i);
+    if (count < ops.size()) issue(count);
+    return result;
+}
+
+// Give an adjacent load or shift the destination of its only reader.
+// The destination is dead on entry to the pair. A later overwrite proves
+// the old temporary dead on exit, even at a block with indirect successors.
+bool reuse_destinations(std::span<Bundle> code, std::span<Op> ops) {
+    bool changed = false;
+    for (unsigned i = 0; i + 1 < code.size(); ++i) {
+        auto& a = ops[i];
+        auto& b = ops[i + 1];
+        if ((a.kind != Kind::Shift && a.kind != Kind::Load) ||
+            (b.kind != Kind::Shift && b.kind != Kind::Simple) ||
+            code[i + 1].back().opcode == Opcode::Mov || !std::has_single_bit(b.writes) ||
+            (b.writes & (unit(flags) | b.reads | a.reads)) || !(a.writes & b.reads)) continue;
+        for (auto j = i + 2; j < code.size(); ++j) {
+            if (ops[j].reads & a.writes) break;
+            if (!(ops[j].writes & a.writes)) continue;
+            b.reads = (b.reads & ~a.writes) | b.writes;
+            a.writes = b.writes;
+            changed = true;
+            ++i;
+            break;
+        }
+    }
+    return changed;
+}
+
+void apply_names(std::span<Bundle> code, std::span<const Op> ops) {
+    for (unsigned i = 0; i + 1 < code.size(); ++i) {
+        auto& defs = code[i].back().defs;
+        if (defs.size() != 1 || unit(defs.front().id) == ops[i].writes) continue;
+        const unsigned old = defs.front().id;
+        const auto to = static_cast<unsigned>(std::countr_zero(ops[i].writes));
+        defs.front().id = to;
+        auto& user = code[i + 1].back();
+        for (auto& reg : user.uses) if (reg.id == old) reg.id = to;
+        for (auto& operand : user.operands) {
+            if (auto* reg = std::get_if<machine::RegisterOperand>(&operand); reg && reg->value.id == old)
+                reg->value.id = to;
+        }
+    }
+}
+
+// Resolved variable locations precede final word selection. A binding in
+// a register written here might now describe a different reaching value.
+// Keep other locations and resume the original states after the run.
+void restrict_locations(machine::Function& function, std::span<Bundle> code) {
+    Mask writes = 0;
+    for (auto bundle : code)
+        for (auto def : bundle.back().defs) writes |= unit(def.id);
+    for (auto bundle : code) {
+        bundle.front().debug_continuation = false;
+        for (auto& word : bundle) {
+            if (!word.debug_state) continue;
+            auto values = function.debug_states[word.debug_state - 1];
+            const auto removed = std::erase_if(values, [&](const machine::DebugValue& value) {
+                if (!value.value) return false;
+                auto reg = *value.value;
+                if (reg.kind == machine::RegisterKind::Virtual) {
+                    const auto& assignments = function.virtual_register_assignments;
+                    if (reg.id >= assignments.size() || !assignments[reg.id]) return true;
+                    reg.id = assignments[reg.id]->value;
+                }
+                return reg.id < frame_pointer && (unit(reg.id) & writes);
+            });
+            if (removed) {
+                function.debug_states.push_back(std::move(values));
+                word.debug_state = static_cast<std::uint32_t>(function.debug_states.size());
+            }
+        }
+    }
+}
+
+void schedule_run(machine::Function& function, std::span<Bundle> code,
+                  std::span<Op> ops, Costs costs, bool rename,
+                  std::vector<Word>& scratch) {
+    const auto count = static_cast<unsigned>(code.size());
+    const auto original = plan(costs, ops, count, false).score;
+    auto best = plan(costs, ops, count, true);
+    if (!best.score.improves(original)) best.score = original;
+    if (rename && reuse_destinations(code, ops)) {
+        const auto alternative = plan(costs, ops, count, true);
+        if (alternative.score.improves(original) && alternative.score.cycles < best.score.cycles) {
+            apply_names(code, ops);
+            best = alternative;
+        }
+    }
+    if (best.score.cycles == original.cycles) return;
+    if (!function.debug_states.empty()) restrict_locations(function, code);
+    scratch.clear();
+    scratch.reserve(count);
+    for (unsigned i = 0; i < count; ++i)
+        for (auto& word : code[best.order[i]]) scratch.push_back(std::move(word));
+    std::move(scratch.begin(), scratch.end(), code.front().data());
+}
+
+} // namespace
+
+void schedule_words(machine::Function& function, const Subtarget& subtarget, bool rename) {
+    if (subtarget.schedule().empty() || subtarget.issue_width() < 2) return;
+    std::array<Op, Graph::capacity> window;
+    std::array<Bundle, Graph::capacity> words;
+    std::vector<Word> scratch;
+    for (auto& block : function.blocks) {
+        auto code = std::span(block.instructions);
+        if (!function.debug_states.empty()) {
+            const auto states = native::held_states(function, block);
+            for (std::size_t i = 0; i < code.size(); ++i) code[i].debug_state = states[i];
+        }
+        unsigned count = 0;
+        const auto flush = [&](bool branch) {
+            if (count >= 2)
+                schedule_run(function, std::span(words).first(count), std::span(window).first(count + branch),
+                             subtarget.schedule(), rename, scratch);
+            count = 0;
+        };
+        // Zero-width debug anchors travel with their word and never
+        // change a boundary, a scheduling decision or the window size.
+        std::size_t begin = 0;
+        for (std::size_t i = 0; i < code.size(); ++i) {
+            if (code[i].opcode == Opcode::DebugAnchor) continue;
+            const auto op = describe(code[i]);
+            window[count] = op;
+            if (op.kind == Kind::Stop || op.kind == Kind::Branch) {
+                flush(op.kind == Kind::Branch);
+            } else {
+                words[count++] = code.subspan(begin, i + 1 - begin);
+                if (count + 1 == window.size()) flush(false);
+            }
+            begin = i + 1;
+        }
+        flush(false);
+    }
+}
+
+} // namespace cross::aarch64

@@ -312,6 +312,7 @@ add_library(cross_native_backend
     src/target/aarch64/passes.cpp
     src/target/aarch64/lane_packs.cpp
     src/target/aarch64/relaxation.cpp
+    src/target/aarch64/schedule.cpp
     src/target/aarch64/selection.cpp
     src/target/backend.cpp
     src/target/mips/assembly_printer.cpp
@@ -8401,6 +8402,16 @@ if(BUILD_TESTING)
         test/target/aarch64/codegen/relaxation_test.cpp)
     target_link_libraries(cross_aarch64_relaxation_test PRIVATE cross_native_backend)
     cross_component(cross_aarch64_relaxation_test)
+    add_test(NAME cross_aarch64_codegen_schedule
+        COMMAND "${CMAKE_COMMAND}"
+                -DCC=$<TARGET_FILE:cross_cc>
+                -DAS=$<TARGET_FILE:cross_as>
+                -DLD=$<TARGET_FILE:cross_ld>
+                -DSOURCE=${aarch64_codegen}/schedule.x
+                -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/aarch64-codegen/schedule
+                -P "${aarch64_codegen}/schedule.cmake")
+    set_tests_properties(cross_aarch64_codegen_schedule PROPERTIES
+        LABELS "check.runtime;arch.aarch64;backend.native;feature.codegen;feature.scheduling;feature.atomic;endian.little;opt.O2")
     add_test(NAME cross_aarch64_codegen_relaxation
         COMMAND "${CMAKE_COMMAND}"
                 -DCC=$<TARGET_FILE:cross_cc>

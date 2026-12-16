@@ -20,6 +20,7 @@
 #include "target/aarch64/passes.hpp"
 #include "target/aarch64/selection.hpp"
 #include "target/aarch64/relaxation.hpp"
+#include "target/aarch64/schedule.hpp"
 #include "backend/native/partition.hpp"
 #include "backend/native/register_allocation.hpp"
 #include "backend/native/register_verifier.hpp"
@@ -1172,6 +1173,9 @@ private:
             if (diagnostics.errors()) return false;
             if (options.machine_combine) elide_redundant_comparisons(function);
             duplicate_dispatch(function, subtarget, options);
+            if (options.schedule_insns2 && options.optimize_for == OptimizationGoal::Speed &&
+                !entity.naked)
+                schedule_words(function, subtarget, options.rename_registers);
             relax_branches(function);
         }
         return diagnostics.errors() == 0;
