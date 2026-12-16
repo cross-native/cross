@@ -1,0 +1,33 @@
+# Copyright (C) 2026 Cross contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
+
+"""Check the private calls, then the enclosing ABI's nonvolatile registers."""
+from pathlib import Path
+import subprocess
+import sys
+
+cc, cxx, abi, output = sys.argv[1:]
+src = Path(__file__).parent
+canary = src.parent / "native/shrink_wrap/canary.s"
+flags = ["-DCHECK_MS"] if abi == "ms_abi" else []
+for extra in ([], ["-fno-private-abi"], ["-fno-ipa-ra"]):
+    result = subprocess.run(
+        [cc, "-target", "x86_64-unknown-linux-gnu", "-mabi=" + abi, "-O2",
+         "-fcheck-machine-writes", "--print-call-interfaces", *flags, *extra,
+         "-c", src / "private_keeps.x", "-o", output + ".o"],
+        check=True, stderr=subprocess.PIPE, text=True)
+    if not extra:
+        assert "callback\tfixed\treason=address-taken" in result.stderr, result.stderr
+        row = next(line for line in result.stderr.splitlines() if "\trotate_values\t" in line)
+        assert "\tprivate\t" in row, row
+        if abi != "ms_abi":
+            # Only the second loop carries three floating values.
+            kept = row.split("kept=")[1].split(",")
+            assert [r for r in kept if r.startswith("xmm")] == ["xmm6", "xmm7", "xmm8"], row
+            busy = next(line for line in result.stderr.splitlines() if "_busy\t" in line)
+            assert "rsi" in busy and "rdi" in busy and "xmm" not in busy, busy
+            leaf = next(line for line in result.stderr.splitlines() if "\tread_key\t" in line)
+            assert "xmm15" in leaf, leaf
+    subprocess.run([cxx, "-no-pie", *flags, src / "private_keeps.cpp", canary,
+                    output + ".o", "-o", output], check=True)
+    subprocess.run([output], check=True)

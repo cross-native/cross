@@ -12600,6 +12600,37 @@ if(BUILD_TESTING)
                 -P "${CMAKE_SOURCE_DIR}/test/middle/conditional_reductions.cmake")
     set_tests_properties(cross_conditional_reduction_codegen PROPERTIES
         LABELS "check.compile;arch.x86_64;backend.native;middle;feature.optimization;feature.vector;opt.O3")
+    set(keeps_source ${CMAKE_SOURCE_DIR}/test/backend/abi/private_keeps.x)
+    if(Python3_Interpreter_FOUND AND CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_SYSTEM_PROCESSOR MATCHES "x86_64|AMD64")
+        foreach(abi x sysv_abi ms_abi)
+            add_test(NAME cross_private_keeps_${abi}
+                COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/test/backend/abi/private_keeps.py"
+                    $<TARGET_FILE:cross_cc> "${CMAKE_CXX_COMPILER}" ${abi}
+                    "${CMAKE_CURRENT_BINARY_DIR}/private-keeps-${abi}")
+            set_tests_properties(cross_private_keeps_${abi} PROPERTIES
+                LABELS "check.runtime;arch.x86_64;backend.native;feature.abi;feature.calls;opt.O2")
+        endforeach()
+    endif()
+    foreach(mode private-abi no-private-abi no-ipa-ra)
+        add_test(NAME cross_private_keeps_aarch64_${mode}
+            COMMAND "${CMAKE_COMMAND}" -DCC=$<TARGET_FILE:cross_cc>
+                -DAS=$<TARGET_FILE:cross_as> -DLD=$<TARGET_FILE:cross_ld>
+                -DSOURCE=${keeps_source} -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/private-keeps-a64-${mode}
+                "-DFLAGS=-fcheck-machine-writes -f${mode}"
+                -P "${CMAKE_SOURCE_DIR}/test/target/aarch64/codegen/runtime.cmake")
+        set_tests_properties(cross_private_keeps_aarch64_${mode} PROPERTIES
+            LABELS "check.runtime;arch.aarch64;backend.native;feature.abi;feature.calls;opt.O2"
+            SKIP_REGULAR_EXPRESSION "skipping: qemu-system-aarch64")
+        add_test(NAME cross_private_keeps_mips_${mode}
+            COMMAND "${CMAKE_COMMAND}" -DCC=$<TARGET_FILE:cross_cc>
+                -DSOURCE=${keeps_source} -DSTARTUP=${CMAKE_SOURCE_DIR}/test/target/mips/call_pressure_start.s
+                -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/private-keeps-mips-${mode}
+                -DEXPECTED=P "-DCC_FLAGS=-fcheck-machine-writes;-f${mode}" -DMIPS_CPUS=vr4300
+                -P "${CMAKE_SOURCE_DIR}/test/language/semantics/mips.cmake")
+        set_tests_properties(cross_private_keeps_mips_${mode} PROPERTIES
+            LABELS "check.runtime;arch.mips;backend.native;feature.abi;feature.calls;isa.vr4300;endian.big;endian.little;opt.O2"
+            SKIP_REGULAR_EXPRESSION "skipping MIPS")
+    endforeach()
     set(call_range_source ${CMAKE_SOURCE_DIR}/test/middle/private_call_ranges.x)
     foreach(range_arch x86_64 aarch64 mips mipsel r3000 mips32r2)
         set(architecture ${range_arch})

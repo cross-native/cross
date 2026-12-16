@@ -2,6 +2,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "target/x86_64/dynamic_abi_plan.hpp"
 
+#include "backend/native/function_jobs.hpp"
+#include "backend/native/private_registers.hpp"
 #include "middle/mir_analysis.hpp"
 #include "model/model.hpp"
 #include "target/subtarget.hpp"
@@ -474,6 +476,94 @@ bool build_plan(const hir::Module& module,
     return true;
 }
 
+// Only reprice the optional XMM views. Integer promises propagate through
+// entire call chains and are narrowed separately after allocation.
+void weigh_simd_preservation(const mir::ManagedModule& managed, const hir::Module& module,
+                             const Subtarget& subtarget, const CompilerOptions& options,
+                             DynamicAbiPlans& plans) {
+    constexpr std::array<std::string_view, 10> names{
+        "xmm6", "xmm7", "xmm8", "xmm9", "xmm10", "xmm11", "xmm12", "xmm13", "xmm14", "xmm15"};
+    using Choice = native::PreservationChoice<names.size()>;
+    const auto count = managed.functions.size();
+    native::DirectCalls graph(count);
+    for (std::size_t i = 0; i < count; ++i) graph.define(managed.functions[i].source.value, i);
+    const bool size_goal = options.optimize_for == OptimizationGoal::Size ||
+                           options.optimize_for == OptimizationGoal::MinimumSize;
+    const auto [calls, sites] = mir::CallPressure(managed, module, graph.indices, size_goal);
+    std::vector<bool> tail(count);
+    for (std::size_t i = 0; i < count; ++i) {
+        for (const auto& call : calls[i]) {
+            if (call.callee) graph.call(i, call.callee->value);
+            if (!managed.functions[i].values[call.call.value].must_tail) continue;
+            tail[i] = true;
+            if (call.callee && graph.indices.contains(call.callee->value))
+                tail[graph.indices.at(call.callee->value)] = true;
+        }
+    }
+    const auto recursive = graph.recursive();
+    const auto aliases = mir::alias_targets(module);
+    for (auto& plan : plans.mutable_entries()) {
+        const auto id = graph.indices.at(plan.function.value);
+        const auto& entity = module.function(plan.function);
+        if (sites[id].empty() || recursive[id] || tail[id] ||
+            !mir::private_direct_entry(entity, aliases)) continue;
+        // An integer helper has no SIMD temporaries to pay for. Releasing
+        // a view here can still force spills several callers away.
+        if (std::ranges::none_of(managed.functions[id].values, [&](const auto& value) {
+                const auto& type = module.type(value.type);
+                return type.kind == hir::Type::Kind::Vector ||
+                       (type.kind == hir::Type::Kind::Builtin &&
+                        (type.builtin == BuiltinType::F32 || type.builtin == BuiltinType::F64 ||
+                         type.builtin == BuiltinType::Fptr));
+            })) continue;
+        const auto& abi = *model_registry().find_abi(entity.abi);
+        Choice::RegisterMask unavailable;
+        std::array<unsigned, names.size()> units{};
+        for (std::size_t i = 0; i < names.size(); ++i) {
+            const auto* view = find_register_view(names[i]);
+            units[i] = view->storage_id;
+            unavailable[i] = !plan.preserved_ranges[units[i]].contains({0, view->bits}) ||
+                register_reserved(subtarget.target(), options, abi, names[i]) ||
+                std::ranges::any_of(plan.preserved_views, [&](const auto& name) {
+                    return find_register_view(name)->storage_id == units[i];
+                });
+        }
+        if (unavailable.all()) continue;
+        const auto peak = [&](std::size_t index) {
+            unsigned need = 0;
+            for (const auto& call : calls[index]) need = std::max(need, call.floating);
+            return need;
+        };
+        Choice choice;
+        choice.price(peak(id), unavailable, sites[id],
+                     [](const auto& site) { return site.floating; });
+        std::vector<Choice::FixedCharge> charges;
+        std::size_t last = count;
+        for (const auto& site : sites[id]) {
+            if (!site.returning || last == site.caller) continue;
+            last = site.caller;
+            const auto& caller = module.function(managed.functions[last].source);
+            if (plans.find(caller.id) || caller.naked) continue;
+            const auto& fixed = plans.abi_preserved_ranges(caller.abi);
+            auto mask = ~unavailable;
+            for (std::size_t i = 0; i < names.size(); ++i)
+                if (!fixed[units[i]].contains({0, 1})) mask.reset(i);
+            const auto demand = peak(last);
+            if (mask.count() <= demand) continue;
+            const auto runs = mir::entry_runs(managed, module, managed.functions[last],
+                                              sites[last], size_goal);
+            charges.push_back({mask, runs, mask.count() - demand});
+        }
+        const auto kept = choice.choose(size_goal, charges);
+        for (std::size_t i = kept; i < names.size() - unavailable.count(); ++i) {
+            auto& range = plan.preserved_ranges[units[choice.rank[i]]];
+            if (!subtarget.has_feature(Feature::Avx))
+                range = {128, 512};
+            else range = {};
+        }
+    }
+}
+
 } // namespace
 
 std::array<bool, 64> fixed_contract_registers(const DynamicAbiPlan& plan, const hir::Function& entity) {
@@ -633,6 +723,8 @@ DynamicAbiPlans build_dynamic_abi_plans(
             }
         }
     }
+    if (options.ipa_ra && options.register_allocation && !result.entries().empty())
+        weigh_simd_preservation(managed, hir_module, subtarget, options, result);
     std::vector<std::vector<const mir::ManagedValue*>> calls(hir_module.functions.size());
     for (const auto& plan : result.mutable_entries()) {
         const auto* body = managed.find(plan.function);
