@@ -813,8 +813,7 @@ private:
         return function.stack_slots.back().id;
     }
 
-    Address displaced(Register base, std::int64_t offset, unsigned bytes) {
-        if (encodable_memory_offset(offset, bytes)) return Address::at(base, offset);
+    Address distant_address(Register base, std::int64_t offset, unsigned bytes) {
         const auto bias = options_.combine_addresses ? address_bias(offset, bytes) : 0;
         const auto sum = new_register(64);
         add_offset(sum, base, bias ? bias : offset);
@@ -825,7 +824,11 @@ private:
     Address advanced(const Address& address, std::int64_t delta, unsigned bytes) {
         switch (address.kind) {
         case Address::Kind::Slot: return Address::in_slot(address.slot, address.offset + delta);
-        case Address::Kind::Base: return displaced(address.base, address.offset + delta, bytes);
+        case Address::Kind::Base: {
+            const auto offset = address.offset + delta;
+            if (encodable_memory_offset(offset, bytes)) return Address::at(address.base, offset);
+            return distant_address(address.base, offset, bytes);
+        }
         case Address::Kind::Indexed: {
             const auto sum = new_register(64);
             if (address.extend != IndexExtend::None) {
@@ -3750,8 +3753,7 @@ private:
                     value(through_casts(inner.operands[0])).kind ==
                         mir::ValueKind::SlotAddress &&
                     sum >= 0 && sum <= std::numeric_limits<std::int32_t>::max();
-                if (!slot && !encodable_memory_offset(sum, bytes) &&
-                    !(options_.combine_addresses && address_bias(sum, bytes))) break;
+                if (!slot && !encodable_memory_offset(sum, bytes)) break;
                 offset = sum;
                 root = inner.operands[0];
             }
@@ -3760,7 +3762,10 @@ private:
                 offset <= std::numeric_limits<std::int32_t>::max()) {
                 return Address::in_slot({origin.slot->value}, offset);
             }
-            return displaced(reg(through_casts(root)), offset, bytes);
+            if (encodable_memory_offset(offset, bytes)) {
+                return Address::at(reg(through_casts(root)), offset);
+            }
+            return distant_address(reg(base), offset, bytes);
         } else if (size == bytes || size == 1) {
             const auto shift = size == 1 ? 0U : static_cast<unsigned>(std::countr_zero(size));
             // A 32-bit index that a cast extends, which the access extends.

@@ -64,6 +64,14 @@ global void negative(in u32 *p, in u32 n) {
     p[-16384] = n;
 }
 
+// A small displacement can already use the pointer returned to the caller.
+[[noinline, runtime_only]]
+global u32 *keep(in u32 *p, in u32 n) {
+    u32 *q = p + 18000;
+    q[1] = n;
+    return q;
+}
+
 // The base changes on each trip.
 [[noinline, runtime_only]]
 global u32 moving(in volatile u32 *p, in u32 n) {
@@ -96,5 +104,6 @@ global u32 test_main() {
     words[16386] = 5;
     words[16387] = 9;
     if (moving(words, 3) != 18) return 7;
+    if (keep(words, 23) != &words[18000] || words[18001] != 23) return 8;
     return 0;
 }

@@ -1453,18 +1453,23 @@ bool fold_boolean_selects(machine::Function& function) {
     return changed;
 }
 
-bool page_adjustment(const Instruction& instruction) {
-    return (instruction.opcode == Opcode::AddImmediate || instruction.opcode == Opcode::SubImmediate) &&
-           instruction.defs.front().mode.bits == 64 &&
-           std::get<machine::ImmediateOperand>(instruction.operands[1]).value >= 4096;
-}
+native::LiveSet memory_bases(const machine::Function& function);
 
 bool hoist_constants(machine::Function& function, const CompilerOptions& options,
                      const Subtarget& subtarget,
                      std::pair<unsigned, unsigned> colors, const native::RegisterFile& file,
                      const native::CallPreservation& own) {
     native::LoopConstantPolicy policy;
-    if (options.combine_addresses) policy.is_address = page_adjustment;
+    std::optional<native::LiveSet> bases;
+    if (options.combine_addresses) {
+        policy.is_address = [&](const Instruction& i) {
+            if ((i.opcode != Opcode::AddImmediate && i.opcode != Opcode::SubImmediate) ||
+                i.defs.front().mode.bits != 64 ||
+                std::get<machine::ImmediateOperand>(i.operands[1]).value < 4096) return false;
+            if (!bases) bases = memory_bases(function);
+            return bases->contains(i.defs.front().id);
+        };
+    }
     policy.is_constant = [](const Instruction& instruction) {
         switch (decode_opcode(instruction.opcode)) {
         case Opcode::MovImmediate:
@@ -1552,7 +1557,15 @@ bool hoist_constants(machine::Function& function, const CompilerOptions& options
                    saving > before * store + dispatch * load;
         };
     }
-    return native::hoist_loop_constants(function, policy);
+    if (!native::hoist_loop_constants(function, policy)) return false;
+    // Motion can put an immediate or a page adjustment next to one
+    // already selected for the initial value in the preheader.
+    if (options.machine_cse)
+        (void)native::eliminate_redundant_expressions(function, [&](const Instruction& i) {
+            return (i.opcode == Opcode::MovImmediate && i.uses.empty() && i.clobbers.empty()) ||
+                   (bases && policy.is_address(i) && redundant_candidate(i));
+        });
+    return true;
 }
 
 // Blocks that hold only an unconditional branch, as edges whose PHI copies
@@ -1738,6 +1751,21 @@ std::optional<AccessForm> access_form(Opcode opcode) {
     case Opcode::StorePair128: return AccessForm{2, 32, true};
     default: return std::nullopt;
     }
+}
+
+native::LiveSet memory_bases(const machine::Function& function) {
+    native::LiveSet bases;
+    for (const auto& block : function.blocks) {
+        for (const auto& i : block.instructions) {
+            if (i.kind != machine::InstructionKind::Target) continue;
+            const auto form = access_form(decode_opcode(i.opcode));
+            if (!form || i.operands.size() != form->first + 2 ||
+                !std::holds_alternative<machine::ImmediateOperand>(i.operands.back())) continue;
+            const auto base = std::get<machine::RegisterOperand>(i.operands[form->first]).value;
+            if (virtual_register(base)) bases.insert(base.id);
+        }
+    }
+    return bases;
 }
 
 // The bytes that an access touches at a constant offset: from a register
@@ -2895,13 +2923,6 @@ unsigned optimize_selected(machine::Function& function, const hir::Module& modul
     passes.add(pass_infos[7], [&](machine::Function& target) {
         if (!options.move_loop_invariants || !options.register_allocation) return false;
         const bool hoisted = hoist_constants(target, options, subtarget, colors, file, own);
-        // Motion can put a loop's immediate next to the same constant
-        // already selected for the initial value in its preheader.
-        if (hoisted && options.machine_cse)
-            (void)native::eliminate_redundant_expressions(target, [&](const Instruction& i) {
-                return (i.opcode == Opcode::MovImmediate && i.uses.empty() && i.clobbers.empty()) ||
-                       (options.combine_addresses && page_adjustment(i) && redundant_candidate(i));
-            });
         return (options.machine_combine && fold_boolean_selects(target)) || hoisted;
     });
     passes.add(pass_infos[8], [&](machine::Function& target) {
