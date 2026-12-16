@@ -17666,6 +17666,8 @@ if(BUILD_TESTING)
         endforeach()
     endforeach()
 
+    add_native_matrix_runtime(inline_cycle inline-cycle middle "middle;feature.optimization")
+    add_native_matrix_runtime(inline_cycle inline-cycle middle "middle;feature.optimization" -finline-limit=0)
     add_native_matrix_runtime(loop_fill loop-fill middle "middle;feature.optimization")
     add_native_matrix_runtime(loop_fill loop-fill middle "middle;feature.optimization" -fno-tree-loop-distribute-patterns)
     add_native_matrix_runtime(loaded_loop_tests loaded-loop-tests middle "middle;feature.optimization")
@@ -17682,6 +17684,11 @@ if(BUILD_TESTING)
     add_native_matrix_runtime(qualified_array_members qualified-array-members frontend "frontend;feature.types")
     add_native_matrix_runtime(evaluated_string_addresses evaluated-string-addresses frontend "frontend;feature.initializer")
     add_native_matrix_runtime(string_address_integers string-address-integers frontend "frontend;feature.initializer")
+    add_test(NAME cross_inline_cycle_codegen
+        COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/test/middle/inline_cycle_codegen.py"
+                $<TARGET_FILE:cross_cc> "${CMAKE_SOURCE_DIR}/test/middle/inline_cycle.x")
+    set_tests_properties(cross_inline_cycle_codegen PROPERTIES
+        LABELS "check.codegen;middle;backend.native;arch.mips;arch.aarch64;arch.x86_64;feature.optimization")
     add_test(NAME cross_loop_fill_codegen
         COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/test/middle/loop_fill_codegen.py"
                 $<TARGET_FILE:cross_cc> "${CMAKE_SOURCE_DIR}/test/middle/loop_fill.x")
