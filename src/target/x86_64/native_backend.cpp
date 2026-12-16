@@ -16053,11 +16053,27 @@ private:
             std::size_t index{};
             machine::Instruction instruction;
         };
+        // For byte addressing, base + (bias + index) can use a live
+        // (base + bias) directly. Only reassociate full address-width
+        // sums: a narrower sum can wrap before extension.
+        const auto wide = [](machine::Register reg) {
+            return reg.kind == machine::RegisterKind::Virtual && reg.mode == machine::i64;
+        };
+        const auto sum_key = [](machine::Register a, machine::Register b) {
+            return std::pair{std::min(a.id, b.id), std::max(a.id, b.id)};
+        };
+        std::map<std::pair<std::uint32_t, std::uint32_t>, machine::Register> sums;
+        std::optional<native::MachineLiveness> live;
         std::unordered_map<std::uint32_t, IndexedAddress> addresses;
         for (const auto& block : current_.blocks) {
             for (std::size_t index = 0;
                  index < block.instructions.size(); ++index) {
                 const auto& instruction = block.instructions[index];
+                if (options_.optimize_for == OptimizationGoal::Speed && allocates_registers() &&
+                    instruction.opcode == Opcode::Add && !instruction.patch &&
+                    instruction.defs.size() == 1 && wide(instruction.defs.front()) &&
+                    instruction.uses.size() == 2 && wide(instruction.uses[0]) && wide(instruction.uses[1]))
+                    sums.emplace(sum_key(instruction.uses[0], instruction.uses[1]), instruction.defs.front());
                 if (instruction.opcode == Opcode::IndexedAddress &&
                     instruction.operands.size() == 3 && instruction.defs.size() == 1 &&
                     instruction.defs.front().kind ==
@@ -16205,6 +16221,23 @@ private:
                     continue;
                 }
                 const auto& additive = block.instructions[found->second];
+                if (additive.opcode == Opcode::Add && uses[index_id] == 1 && !additive.patch &&
+                    additive.uses.size() == 2 && wide(additive.uses[0]) && wide(additive.uses[1]) &&
+                    wide(consumer.uses[0]) && wide(consumer.uses[1]) &&
+                    consumer.opcode == Opcode::IndexedLoad && consumer.operands.size() == 2 &&
+                    consumer.defs.front().mode == machine::i8 && !consumer.patch) {
+                    for (unsigned i : {0U, 1U}) {
+                        const auto sum = sums.find(sum_key(consumer.uses[0], additive.uses[i]));
+                        if (sum == sums.end()) continue;
+                        if (!live) live = native::virtual_liveness(current_, phi_instruction);
+                        const auto& ranges = live->blocks[live->index(block.id)];
+                        if (!ranges.in.contains(sum->second.id) || !ranges.out.contains(sum->second.id)) continue;
+                        consumer.uses = {sum->second, additive.uses[1 - i]};
+                        consumer.operands = {register_operand(consumer.uses[0]), register_operand(consumer.uses[1])};
+                        break;
+                    }
+                    continue;
+                }
                 if ((additive.opcode != Opcode::AddImm &&
                      additive.opcode != Opcode::SubImm) ||
                     additive.uses.size() != 1 ||
