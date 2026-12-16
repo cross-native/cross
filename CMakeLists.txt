@@ -5779,6 +5779,38 @@ if(BUILD_TESTING)
     set_tests_properties(cross_mips_split_loop_views PROPERTIES
         LABELS "check.runtime;arch.mips;backend.native;feature.register_allocation;feature.calls;profile.o32;isa.vr4300;isa.r3000;endian.big;endian.little;opt.O2"
         SKIP_REGULAR_EXPRESSION "skipping MIPS")
+    foreach(recipe_abi o32 x32)
+        foreach(recipe_opt O2 Os O2-off)
+            if(recipe_opt STREQUAL O2-off)
+                set(recipe_level O2)
+                set(recipe_flag -fno-rematerialize)
+            else()
+                set(recipe_level ${recipe_opt})
+                set(recipe_flag -frematerialize)
+            endif()
+            set(name cross_mips_call_recipes_${recipe_abi}_${recipe_opt})
+            add_test(NAME ${name}
+                COMMAND "${CMAKE_COMMAND}" -DCC=$<TARGET_FILE:cross_cc>
+                    -DSOURCE=${CMAKE_SOURCE_DIR}/test/target/mips/call_recipes.x
+                    -DSTARTUP=${CMAKE_SOURCE_DIR}/test/support/mips_entry_start.s
+                    -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/${name}
+                    -DMIPS_CPUS=vr4300 -DEXPECTED=P
+                    "-DCC_FLAGS=-mabi=${recipe_abi};-${recipe_level};${recipe_flag};-fno-omit-frame-pointer;-fno-eval-calls"
+                    -P "${CMAKE_SOURCE_DIR}/test/language/semantics/mips.cmake")
+            set_tests_properties(${name} PROPERTIES
+                LABELS "check.runtime;arch.mips;backend.native;feature.register_allocation;feature.calls;profile.${recipe_abi};isa.vr4300;endian.big;endian.little;opt.${recipe_level}"
+                SKIP_REGULAR_EXPRESSION "skipping MIPS")
+        endforeach()
+    endforeach()
+    if(Python3_Interpreter_FOUND)
+        add_test(NAME cross_mips_call_recipes_codegen
+            COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/test/target/mips/call_recipes.py"
+                $<TARGET_FILE:cross_cc> "${CMAKE_SOURCE_DIR}/test/target/mips/call_recipes.x"
+                "${CMAKE_CURRENT_BINARY_DIR}/mips-call-recipes.s")
+        set_tests_properties(cross_mips_call_recipes_codegen PROPERTIES
+            LABELS "check.codegen;arch.mips;backend.native;feature.register_allocation;feature.calls;profile.o32;profile.x32;isa.vr4300;endian.big;endian.little;opt.O2;opt.Os")
+    endif()
+
     add_test(NAME cross_mips_call_splits_codegen
         COMMAND "${CMAKE_COMMAND}"
                 -DCC=$<TARGET_FILE:cross_cc>

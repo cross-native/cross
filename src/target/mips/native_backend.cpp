@@ -8350,8 +8350,7 @@ private:
     // waits for the result, a NOP where the CPU does not interlock
     // transfers. A reload itself costs what the colorings charge a frame
     // access, the access and its reader's load delay (frame_access_cycles),
-    // and a store its issue cycles (store_cycles). A size goal counts the
-    // instruction.
+    // and a store its issue cycles. A size goal counts the instruction.
     std::uint16_t transfer_cycles(Instruction move, bool reload) const {
         if (options_.optimize_for == OptimizationGoal::Size ||
             options_.optimize_for == OptimizationGoal::MinimumSize) {
@@ -8365,13 +8364,13 @@ private:
         return static_cast<std::uint16_t>(issue + wait);
     }
 
-    std::uint16_t store_cycles(Instruction store) const {
+    std::uint16_t memory_issue_cycles(Instruction op) const {
         if (options_.optimize_for == OptimizationGoal::Size ||
             options_.optimize_for == OptimizationGoal::MinimumSize) {
             return 1;
         }
         return static_cast<std::uint16_t>(
-            std::max(1U, static_cast<unsigned>(subtarget_.instruction_cost(store).issue)));
+            std::max(1U, static_cast<unsigned>(subtarget_.instruction_cost(op).issue)));
     }
 
     // Odd FPRs take values where the FPU register model names odd single
@@ -8963,11 +8962,9 @@ private:
         return bits > 32 ? machine::i64 : machine::i32;
     }
 
-    // The instructions that form a definition's value again where it is
-    // read, when that costs no more than reloading it from the frame (one
-    // instruction under a size goal): an integer constant, an object's
-    // address or high part outside PIC and the large code model, or a frame
-    // slot's address.
+    // Candidates for forming at reads or restoring a split color. Bound
+    // the full recipe by the load-to-use latency (one word at size goals).
+    // A read may fold an address's low part, a restore needs both words.
     std::optional<unsigned> formation_instructions(
         const machine::Function& function,
         const machine::Instruction& definition) const {
@@ -9022,8 +9019,6 @@ private:
     struct HomeAllocation {
         native::AllocationProblem problem;
         std::optional<ManagedSignatureLayout> layout;
-        // The values that reads may form again (formation_instructions).
-        std::vector<bool> formable;
     };
 
     HomeAllocation build_home_allocation(machine::Function& function, const native::RegisterFile& file,
@@ -9962,29 +9957,6 @@ private:
             }
             for (auto& [predecessor, moves] : edges) {
                 add_copy(std::move(moves));
-            }
-        }
-        // A PHI's operands keep their homes.
-        std::vector<bool> merged(count);
-        for (const auto& block : function.blocks) {
-            for (const auto& instruction : block.instructions) {
-                if (instruction.opcode != Opcode::Phi) continue;
-                for (const auto& operand : instruction.operands) {
-                    const auto* incoming = std::get_if<machine::RegisterOperand>(&operand);
-                    if (const auto id = incoming ? virtual_id(incoming->value) : std::nullopt) {
-                        merged[*id] = true;
-                    }
-                }
-            }
-        }
-        for (const auto& block : function.blocks) {
-            for (const auto& instruction : block.instructions) {
-                const auto id = instruction.defs.size() == 1
-                    ? virtual_id(instruction.defs.front()) : std::nullopt;
-                if (id && !merged[*id] && formation_instructions(function, instruction)) {
-                    if (prepared.formable.empty()) prepared.formable.resize(count);
-                    prepared.formable[*id] = true;
-                }
             }
         }
         return prepared;
@@ -12236,7 +12208,7 @@ private:
             // instead (formation_instructions), in cycles: an absolute
             // address read as an access's base, only its high part.
             std::vector<unsigned> formation(count);
-            std::vector<bool> high_part(count);
+            std::vector<bool> high_part(count), phi_input(count);
             std::vector<bool> expensive_literal(count), read_home(count);
             std::vector<std::uint64_t> formed(count);
             for (const auto& block : function.blocks) {
@@ -12254,7 +12226,7 @@ private:
                             subtarget_.integer_constant_materialization_cost(
                                 {bits, immediate->value, immediate->high, immediate->is_signed}) > *reload;
                     }
-                    if (id && *id < prepared.formable.size() && prepared.formable[*id]) {
+                    if (id) {
                         formation[*id] = formation_instructions(function, instruction).value_or(0U);
                         high_part[*id] = formation[*id] == 2 &&
                             decode_opcode(instruction.opcode) == Opcode::GlobalAddress;
@@ -12359,6 +12331,7 @@ private:
                             if (incoming) {
                                 if (const auto id =
                                         virtual_id(incoming->value)) {
+                                    phi_input[*id] = true;
                                     accesses[*id] += edge;
                                     reads[*id] += edge;
                                 }
@@ -12550,7 +12523,7 @@ private:
                     return color && is_scalar_staging(function, *color);
                 });
             for (std::uint32_t id = 0; id < count && !colored_scratch; ++id) {
-                if (!formation[id] || !problem.values[id].active) continue;
+                if (!formation[id] || phi_input[id] || !problem.values[id].active) continue;
                 const auto color = function.virtual_register_assignments[id];
                 const auto& candidates = problem.values[id].candidates;
                 const auto candidate = color
@@ -12683,6 +12656,27 @@ private:
                     }
                 }
             }
+            // A split restores the final color, including one taken in
+            // place of a callee save. Unlike a spill reloaded at a read,
+            // a post-call load can issue ahead of its consumer. Charge
+            // issue cycles for both transfers and count shared saves once.
+            // On a speed tie, avoid the dependency on the frame slot.
+            for (std::uint32_t id = 0; id < count; ++id) {
+                const auto& value = problem.values[id];
+                const auto color = function.virtual_register_assignments[id];
+                if (!formation[id] || !color || !value.active || value.calls.empty()) continue;
+                const auto candidate = std::ranges::find(value.candidates, color->value,
+                                                         &native::RegisterCandidate::first);
+                if (candidate == value.candidates.end()) continue;
+                const auto [reloads, saves] = split_accesses(id, *candidate);
+                if (!reloads) continue;
+                const bool wide = function.virtual_registers[id].bits > 32;
+                const auto load = memory_issue_cycles(wide ? Instruction::Ld : Instruction::Lw);
+                const auto store = memory_issue_cycles(wide ? Instruction::Sd : Instruction::Sw);
+                const auto frame = reloads * load + saves * store;
+                const auto restore = reloads * formation[id];
+                formed_values[id] = restore < frame || (!size && restore == frame);
+            }
             // A value left without a color may live in a free register of
             // the other bank instead of its frame home (GCC's spill classes,
             // -fspill-to-registers) when the moves there and back cost less
@@ -12766,7 +12760,7 @@ private:
                     const bool wide = function.virtual_registers[id].bits > 32;
                     const auto store = floating ? (wide ? Instruction::Sdc1 : Instruction::Swc1)
                                                 : (wide ? Instruction::Sd : Instruction::Sw);
-                    return reads[id] * access_cycles + writes[id] * store_cycles(store);
+                    return reads[id] * access_cycles + writes[id] * memory_issue_cycles(store);
                 };
                 const bool exact_clobbers = private_clobbers(entity);
                 const auto changed_anyway = exact_clobbers
@@ -12787,8 +12781,8 @@ private:
                     const auto [reloads, stores] = split_accesses(id, home);
                     auto cost = reads[id] * transfer.reload_cycles + writes[id] * transfer.store_cycles +
                         reloads * access_cycles +
-                        stores * store_cycles(fpr_home ? (wide ? Instruction::Sdc1 : Instruction::Swc1)
-                                                       : (wide ? Instruction::Sd : Instruction::Sw));
+                        stores * memory_issue_cycles(fpr_home ? (wide ? Instruction::Sdc1 : Instruction::Swc1)
+                                                              : (wide ? Instruction::Sd : Instruction::Sw));
                     const machine::PhysicalRegisterId physical{home.first};
                     if (costs_save(physical) &&
                         !saves_held.contains(save_register_identity(physical).value)) {
@@ -12919,20 +12913,14 @@ private:
             const auto& owner = function.stack_slots[slot].spill_for;
             if (owner && owner->value < count) homes[owner->value].push_back(slot);
         }
-        // A value that its reads form again needs no home. Nor does one
-        // that calls split and one instruction forms: it is formed again
-        // after each call that changes its register instead of stored before
-        // and reloaded after.
+        // Neither a recipe at each read nor one restoring a split
+        // register after a call needs a frame home.
         for (const auto& block : function.blocks) {
             for (const auto& instruction : block.instructions) {
                 const auto id = instruction.defs.size() == 1
                     ? virtual_id(instruction.defs.front()) : std::nullopt;
-                if (!id || (!formed_values[*id] &&
-                            (!call_live_homes.contains(*id) ||
-                             !function.virtual_register_assignments[*id] ||
-                             formation_instructions(function, instruction) != 1U))) {
-                    continue;
-                }
+                if (!id || !formed_values[*id] ||
+                    (function.virtual_register_assignments[*id] && !call_live_homes.contains(*id))) continue;
                 if (decode_opcode(instruction.opcode) == Opcode::Constant) {
                     auto immediate = std::get<machine::ImmediateOperand>(instruction.operands.front());
                     immediate.mode = instruction.defs.front().mode;
@@ -13511,8 +13499,13 @@ private:
                     if (machine::rematerialized(function, value.id)) {
                         if (!kept.contains(value.id)) {
                             auto restore = recipes.restore(value.id, restored_name(value), call);
-                            if (restore) restores.push_back(std::move(*restore));
-                            else diagnostics_.error(call.location, "MIPS call split lost its rematerialization");
+                            if (restore) {
+                                // A constant formed in its color needs no staging register.
+                                if (restore->opcode == Opcode::Constant) restore->clobbers.clear();
+                                restores.push_back(std::move(*restore));
+                            } else {
+                                diagnostics_.error(call.location, "MIPS call split lost its rematerialization");
+                            }
                         }
                         continue;
                     }
@@ -27250,7 +27243,7 @@ private:
                                               ? Instruction::Swc1 : Instruction::Sdc1)
                     : kept_register_bits(hir_, subtarget_, options_, function, reg) > 32
                         ? Instruction::Sd : Instruction::Sw;
-                const auto transfer = size ? 2 : frame_access_cycles + store_cycles(store);
+                const auto transfer = size ? 2 : frame_access_cycles + memory_issue_cycles(store);
                 saving += static_cast<unsigned __int128>(budget - costs[reg.value]) * transfer;
             }
             const auto adjust = hir_.address_bits > 32 ? Instruction::Daddiu : Instruction::Addiu;
