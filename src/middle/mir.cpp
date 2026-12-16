@@ -13169,7 +13169,11 @@ void inline_single_call_functions(ManagedModule& module, hir::Module& hir_module
                 if (has_function_attribute(entity, "noinline") ||
                     inline_blocker(*callee, entity, hir_module.function(caller.source),
                                    hir_module, options.floating_environment, false, false) ||
-                    allocates_dynamic_stack(*callee) || recursive(target)) continue;
+                    allocates_dynamic_stack(*callee)) continue;
+                // A single-use splice removes the private body even on a
+                // cycle. Reject a direct back edge that would become a self call.
+                if (once ? std::ranges::find(edges[target.value], caller.source) != edges[target.value].end()
+                         : recursive(target)) continue;
                 bool in_frame = caller.source == target;
                 for (auto parent = call.inline_site; parent; parent = caller.inline_sites[parent->value].parent)
                     in_frame |= caller.inline_sites[parent->value].callee == target;
