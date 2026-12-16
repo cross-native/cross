@@ -8,6 +8,17 @@ struct r36 { u32 x; u32 pad[8]; };
 
 [[noinline]] global u32 opaque(in u32 x) { return x; }
 
+// The bounds check and the call both need the biased subscript.
+[[noinline]] global u32 checked_lane(in const u32 *table, in i32 count, in i32 extent) {
+    u32 sum = 0;
+    for (i32 i = 0; i < count; ++i) {
+        i32 slot = i + 3;
+        if (slot >= extent) break;
+        sum += opaque(table[slot] + (u32)slot);
+    }
+    return sum;
+}
+
 global u32 down(in const struct body *b, in u32 n) {
     u32 c = 0u32;
     for (u32 j = n; j > 0u32; --j) c += (u32)b[j - 1u32].x;
@@ -311,6 +322,8 @@ global u32 test_entry() {
     for (u32 i = 0; i < 196u32; ++i) samples[i] = (f32)(i + seed);
     if (strided_group(samples) != (f32)(1560u32 + seed * 16u32)) return 39u32;
     for (u32 i = 0; i < 256u32; ++i) scalars[i] = i;
+    if (checked_lane(scalars, 10, 6) != 24u32 || checked_lane(scalars, 2, 10) != 14u32 ||
+        checked_lane(scalars, 10, 3) != 0u32) return 41u32;
     u32 expected_wrapped = 0;
     for (u32 i = 0; i < 8u32; ++i) {
         expected_wrapped = expected_wrapped * 5u32 + ((250u32 + 13u32 * i) & 255u32);
