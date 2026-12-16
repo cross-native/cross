@@ -217,12 +217,16 @@ enum class LoweringPass : std::uint16_t {
 // do not account for the memory operand.
 constexpr unsigned cache_hit_latency = 4;
 
-// Only a fixed-address small ELF image can name the table with a
-// signed disp32 and no base. Size goals keep the four-byte entries.
+// A fixed-address small ELF image can name an object or table with
+// a signed disp32 and no base.
+bool absolute_indexed_address(const Subtarget& subtarget, const CompilerOptions& options) {
+    return options.code_model == CodeModel::Small && !options.position_independent &&
+        subtarget.object_format() == ObjectFormat::Elf;
+}
+
 bool absolute_jump_tables(const Subtarget& subtarget, const CompilerOptions& options) {
     return options.optimize_for == OptimizationGoal::Speed && options.fold_memory_operands &&
-        options.code_model == CodeModel::Small && !options.position_independent &&
-        subtarget.object_format() == ObjectFormat::Elf;
+        absolute_indexed_address(subtarget, options);
 }
 
 native::JumpTableCosts jump_table_costs(const Subtarget& subtarget, const CompilerOptions& options) {
@@ -22831,6 +22835,24 @@ private:
         };
         const auto reads = allocated_value_reads(current_);
 
+        // A spilled local object address can be the displacement of an
+        // indexed load. Wait for allocation so a resident base keeps its
+        // shorter encoding and no other range is displaced.
+        std::unordered_map<std::uint32_t, machine::SymbolOperand> spilled_bases;
+        if (options_.optimize_for == OptimizationGoal::Speed && options_.combine_addresses &&
+            options_.fold_memory_operands && allocates_registers() && absolute_indexed_address(subtarget_, options_)) {
+            for (const auto& block : current_.blocks) for (const auto& op : block.instructions) {
+                if (op.opcode != Opcode::GlobalAddress || op.patch || op.defs.size() != 1 ||
+                    op.defs.front().kind != machine::RegisterKind::Virtual || assigned(op.defs.front())) continue;
+                const auto& symbol = std::get<machine::SymbolOperand>(op.operands.front());
+                if (!symbol.object || symbol.addend) continue;
+                const auto& object = hir_.object(*symbol.object);
+                if (object.linkage != Linkage::Global && object.definition && !object.is_thread_local &&
+                    !object.fixed_address && !object.weak)
+                    spilled_bases.emplace(op.defs.front().id, symbol);
+            }
+        }
+
         const auto scalar_result = [](const machine::Instruction& value) {
             return value.defs.size() == 1 && value.defs.front().mode.bits <= 64;
         };
@@ -23594,7 +23616,12 @@ private:
                 const auto rcx = fixed_gpr("rcx", machine::i64);
                 const auto rax = fixed_gpr("rax", machine::i64);
                 const auto base_color = assigned(base);
-                if (!base_color || (!indexed && store && !color && base_color->id == rcx.id)) {
+                const auto symbol = indexed && load && !base_color && !operation.patch &&
+                    operation.operands.size() <= 3 && base.kind == machine::RegisterKind::Virtual
+                    ? spilled_bases.find(base.id) : spilled_bases.end();
+                if (symbol != spilled_bases.end()) {
+                    operation.operands.front() = symbol->second;
+                } else if (!base_color || (!indexed && store && !color && base_color->id == rcx.id)) {
                     const auto scratch = !indexed && store && color && color->id == rax.id
                         ? fixed_gpr("r10", base.mode) : fixed_gpr("rax", base.mode);
                     use(0, load_into(base, scratch));
@@ -23626,6 +23653,7 @@ private:
                 }
                 operation.clobbers.clear();
                 if (load) {
+                    if (symbol != spilled_bases.end()) operation.uses.erase(operation.uses.begin());
                     operation.opcode = indexed ? Opcode::ScalarIndexedLoad : Opcode::ScalarPointerLoad;
                     if (!color) {
                         const auto scratch = fixed_gpr("rax", target.mode);
@@ -28702,6 +28730,11 @@ private:
 
     std::string scalar_address(const machine::Function& function,
                                const machine::Instruction& value, bool indexed, bool load) const {
+        if (const auto* symbol = std::get_if<machine::SymbolOperand>(&value.operands.front())) {
+            const auto scale = std::get<machine::ImmediateOperand>(value.operands[2]).value;
+            return symbol_with_addend(*symbol) + "(," + scalar_operand(function, value.operands[1]) +
+                   "," + std::to_string(scale) + ")";
+        }
         const auto base = selected_view(function, value.uses.front())->storage_name;
         const auto index = indexed ? selected_view(function, value.uses[1])->storage_name
                                    : std::string_view{};
@@ -29941,7 +29974,8 @@ private:
             break;
         }
         case Opcode::LayoutJumpIndirect:
-            if (const auto* symbol = std::get_if<machine::SymbolOperand>(&value.operands.front())) {
+            if (const auto* symbol = std::get_if<machine::SymbolOperand>(&value.operands.front());
+                symbol && symbol->jump_table) {
                 const auto label = jump_table_label(function, *symbol->jump_table);
                 const auto scale = std::get<machine::ImmediateOperand>(value.operands[2]).value;
                 instruction("jmp", "*" + label + "(," + scalar_operand(function, value.operands[1]) +
