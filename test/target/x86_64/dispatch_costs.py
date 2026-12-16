@@ -110,3 +110,21 @@ for flags in ([], ["-fno-ipa-ra"], ["-fno-register-allocation"],
     subprocess.run([*command, "-c", fixture, "-o", obj], check=True)
     subprocess.run([cxx, "-no-pie", "-DCROSS_ENTRY=test_entry", runner, obj, stub, "-o", exe], check=True)
     subprocess.run([exe], check=True)
+
+# Keep the frequently used table in a register across both dispatch forms.
+fixture = directory / "pressure.x"
+fixture.write_text((source.parents[2] / "backend/native/dispatch_pressure.x").read_text() +
+                   '\n[[abi("sysv_abi")]] global i32 run_pressure() { return (i32)test_entry(); }\n')
+for level in ("-Os", "-Oz"):
+    for allocate in (True, False):
+        command = [*args, level, "-fregister-allocation" if allocate else "-fno-register-allocation"]
+        asm = subprocess.check_output([*command, "-S", fixture, "-o", "-"], text=True)
+        for name in ("indirect", "selection"):
+            loop = body(name)
+            assert re.search(r"jmp\s+\*", loop), loop
+            assert len(re.findall(r"call\s+fold\b", loop)) == 2, loop
+            limit = 14 if abi == "ms_abi" else 18
+            assert (loop.count("(%rsp)") <= limit) == allocate, loop
+        subprocess.run([*command, "-c", fixture, "-o", obj], check=True)
+        subprocess.run([cxx, "-no-pie", "-DCROSS_ENTRY=run_pressure", runner, obj, "-o", exe], check=True)
+        subprocess.run([exe], check=True)
