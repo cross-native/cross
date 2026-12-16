@@ -3148,9 +3148,6 @@ static void improve_fallthroughs(machine::Function& function, bool speed) {
     function.layout.assign(order.begin(), order.end());
 }
 
-// Consecutive X-register copies preserve all 64 bits. Track which input
-// value each register holds so copying a saved argument back to its
-// unchanged ABI register can become the usual zero-word debug anchor.
 // NZCV can outlive a branch. Track the physical inputs as well as the
 // flags: a W write also kills an available comparison of its X register.
 void elide_redundant_comparisons(machine::Function& fn) {
@@ -3270,31 +3267,21 @@ static void elide_word_call_copies(machine::Block& block) {
 }
 
 void elide_redundant_copies(machine::Function& function) {
-    for (auto& block : function.blocks) {
-        elide_word_call_copies(block);
-        std::array<unsigned, stack_pointer> values;
-        bool tracking = false;
-        for (auto& instruction : block.instructions) {
-            if (!plain_copy(instruction) || !instruction.clobbers.empty() || instruction.patch ||
-                instruction.frame_effect) {
-                tracking = false;
-                continue;
-            }
-            const auto to = instruction.defs.front();
-            const auto from = instruction.uses.front();
-            if (to.id == from.id) continue;
-            if (to.id >= stack_pointer || from.id >= stack_pointer || to.mode.bits != 64 || from.mode.bits != 64) {
-                tracking = false;
-                continue;
-            }
-            if (!tracking) {
-                std::iota(values.begin(), values.end(), 0U);
-                tracking = true;
-            }
-            if (values[to.id] == values[from.id]) instruction.uses.front() = to;
-            values[to.id] = values[from.id];
-        }
-    }
+    for (auto& block : function.blocks) elide_word_call_copies(block);
+    // W and X share an id. A W write invalidates the X value, but a
+    // same-register copy already emits nothing, whatever its width.
+    const auto full_copy = [](const Instruction& i) {
+        if (!plain_copy(i) || !i.clobbers.empty()) return false;
+        const auto to = i.defs.front();
+        const auto from = i.uses.front();
+        return to.id == from.id || (to.id < stack_pointer && from.id < stack_pointer &&
+                                    to.mode == machine::i64 && from.mode == machine::i64);
+    };
+    const auto barrier = [](const Instruction& i) {
+        return i.kind == machine::InstructionKind::Call || i.opcode == Opcode::Builtin ||
+               i.opcode == Opcode::LocalLabel;
+    };
+    native::elide_redundant_physical_copies(function, stack_pointer, full_copy, barrier);
 }
 
 // A word ALU operation can read the source of a preceding copy directly

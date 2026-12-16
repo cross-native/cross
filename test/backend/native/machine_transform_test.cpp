@@ -153,6 +153,37 @@ bool loop_constant_pressure_test() {
     return ok;
 }
 
+bool physical_copy_test() {
+    using Kind = machine::InstructionKind;
+    const auto a = machine::Register::physical_register({0}, machine::i64);
+    const auto b = machine::Register::physical_register({1}, machine::i64);
+    const auto c = machine::Register::physical_register({2}, machine::i64);
+    const auto low = machine::Register::physical_register({1}, machine::i32);
+    const auto copy = [](machine::Register to, machine::Register from) {
+        machine::Instruction i;
+        i.kind = Kind::Copy;
+        i.defs = {to};
+        i.uses = {from};
+        return i;
+    };
+    auto function = function_with_registers(0);
+    function.blocks.resize(2);
+    auto& code = function.blocks[0].instructions;
+    auto implicit = target(1, {}, {});
+    implicit.clobbers = {a};
+    code = {copy(b, a), target(1, {c}, {}), copy(b, a), copy(c, b), copy(a, c),
+            target(1, {c, low}, {}), copy(a, b), implicit, copy(a, b)};
+    function.blocks[1].instructions = {copy(b, a)};
+    native::elide_redundant_physical_copies(function, 3,
+        [](const auto& i) { return i.kind == Kind::Copy; }, [](const auto&) { return false; });
+    return expect(code[2].uses.front() == b && code[4].uses.front() == a,
+                  "repeat and transitive copies should become self copies") &&
+           expect(code[6].uses.front() == b && code[8].uses.front() == b,
+                  "partial definitions and implicit writes must break equality") &&
+           expect(function.blocks[1].instructions[0].uses.front() == a,
+                  "a new block must start with distinct values");
+}
+
 bool copy_propagation_test() {
     auto function = function_with_registers(4);
     auto source = target(10, {reg(0)}, {});
@@ -1112,6 +1143,7 @@ int main() {
     bool ok = true;
     ok &= cold_partition_test();
     ok &= loop_constant_pressure_test();
+    ok &= physical_copy_test();
     ok &= copy_propagation_test();
     ok &= spill_forwarding_test();
     ok &= expression_elimination_test();

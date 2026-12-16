@@ -13,6 +13,7 @@
 #include <iterator>
 #include <list>
 #include <map>
+#include <numeric>
 #include <optional>
 #include <set>
 #include <type_traits>
@@ -22,6 +23,38 @@
 #include <vector>
 
 namespace cross::native {
+
+void elide_redundant_physical_copies(machine::Function& function, unsigned unit_count,
+                                     const MachineInstructionPredicate& full_copy,
+                                     const MachineInstructionPredicate& barrier) {
+    std::vector<unsigned> values(unit_count);
+    for (auto& block : function.blocks) {
+        unsigned next = 0;
+        for (auto& instruction : block.instructions) {
+            if (instruction.patch || instruction.frame_effect || instruction.local_program ||
+                instruction.delay_slot || barrier(instruction)) {
+                next = 0;
+                continue;
+            }
+            if (full_copy(instruction)) {
+                const auto to = instruction.defs.front();
+                const auto from = instruction.uses.front();
+                if (to.id == from.id) continue;
+                if (!next) {
+                    std::iota(values.begin(), values.end(), 0U);
+                    next = unit_count;
+                }
+                // Keep the instruction as a location anchor for debug info.
+                if (values[to.id] == values[from.id]) instruction.uses.front() = to;
+                values[to.id] = values[from.id];
+            } else if (next) {
+                for (const auto* writes : {&instruction.defs, &instruction.clobbers})
+                    for (const auto reg : *writes)
+                        if (reg.id < unit_count) values[reg.id] = next++;
+            }
+        }
+    }
+}
 
 void fold_frame_offsets(machine::Function& function, machine::TargetOpcodeId address,
                         machine::TargetOpcodeId add, machine::TargetOpcodeId subtract,

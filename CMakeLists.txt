@@ -8877,6 +8877,14 @@ if(BUILD_TESTING)
                 -P "${aarch64_codegen}/vector_forms.cmake")
     set_tests_properties(cross_aarch64_codegen_vector_forms PROPERTIES
         LABELS "check.compile;arch.aarch64;backend.native;feature.codegen;feature.vector;feature.optimization;feature.assembler;opt.O0;opt.O2;opt.O3")
+    add_test(NAME cross_aarch64_physical_copies
+        COMMAND "${CMAKE_COMMAND}" -DCC=$<TARGET_FILE:cross_cc> -DAS=$<TARGET_FILE:cross_as>
+            -DLD=$<TARGET_FILE:cross_ld>
+            -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/aarch64-codegen/physical-copies
+            -P "${aarch64_codegen}/physical_copies.cmake")
+    set_tests_properties(cross_aarch64_physical_copies PROPERTIES
+        LABELS "check.codegen;check.runtime;arch.aarch64;backend.native;feature.register-allocation;feature.abi;feature.model;feature.optimization;endian.little;opt.O2")
+
     foreach(ra_variant O0 O2 few)
         set(ra_flags "")
         set(ra_level -${ra_variant})

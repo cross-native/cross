@@ -24,6 +24,14 @@ using MachineInstructionPredicate =
 using MachineRegisterPredicate = std::function<bool(const machine::Register&)>;
 using MachineBlockPredicate = std::function<bool(machine::BlockId)>;
 
+// After physicalization, aliases share an id. Track the first unit_count
+// units. A full copy transfers one whole unit with no other effects and
+// lowers to zero words when its use equals its def. Stop at opaque writes
+// or internal control flow that defs and clobbers cannot describe.
+void elide_redundant_physical_copies(machine::Function& function, unsigned unit_count,
+                                     const MachineInstructionPredicate& full_copy,
+                                     const MachineInstructionPredicate& barrier);
+
 // Absorb a sole user's immediate into an allocated stack address. The
 // target checks the displacement in its final frame layout.
 void fold_frame_offsets(machine::Function& function, machine::TargetOpcodeId address,
