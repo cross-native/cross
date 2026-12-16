@@ -10039,6 +10039,21 @@ if(BUILD_TESTING)
                 -P "${CMAKE_SOURCE_DIR}/test/support/run_native.cmake")
     set_tests_properties(cross_runtime_x86_64_dword_views PROPERTIES
         LABELS "check.runtime;arch.x86_64;backend.native;feature.register_allocation;opt.O2")
+    foreach(abi x sysv_abi ms_abi)
+        foreach(level O0 O2 Os)
+            add_test(NAME cross_runtime_float_pointer_scratch_${abi}_${level}
+                COMMAND "${CMAKE_COMMAND}"
+                    -DCC=$<TARGET_FILE:cross_cc> -DHOST_CXX=${CMAKE_CXX_COMPILER}
+                    -DSOURCE=${CMAKE_SOURCE_DIR}/test/backend/native/float_pointer_scratch.x
+                    -DRUNNER=${CMAKE_SOURCE_DIR}/test/support/native_entry.cpp
+                    -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/float-pointer-scratch-${abi}-${level}
+                    -DENTRY=test_entry -DEXPECTED=0
+                    "-DCC_FLAGS=-${level};-fno-eval-calls;-fcheck-machine-writes;-DTEST_ABI=\"${abi}\""
+                    -P "${CMAKE_SOURCE_DIR}/test/support/run_native.cmake")
+            set_tests_properties(cross_runtime_float_pointer_scratch_${abi}_${level} PROPERTIES
+                LABELS "check.runtime;arch.x86_64;backend.native;feature.abi;feature.register_allocation;opt.${level}")
+        endforeach()
+    endforeach()
     # RAX and RCX as ordinary allocation colors under pressure.
     foreach(scratch_mode O0 O1 O2 O3 Os Oz O2-avx2 O2-no-register-allocation O2-no-schedule-insns)
         string(REGEX MATCH "^O[0-9sz]" scratch_level "${scratch_mode}")

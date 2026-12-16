@@ -10687,7 +10687,7 @@ private:
                 if (bytes >= 16U) append_fixed_clobber(instruction, "xmm0", machine::i128);
             } else {
                 if (instruction.opcode == Opcode::VpointerLoad ||
-                    reg(value.id).mode.bits > 64) {
+                    (instruction.opcode == Opcode::PointerLoad && reg(value.id).mode.bits > 64)) {
                     append_fixed_clobber(instruction, "rax", machine::i64);
                 } else {
                     declare_home_staging(instruction);
@@ -10722,10 +10722,10 @@ private:
             // a home-resident value through RCX.
             if (instruction.opcode == Opcode::AggregatePointerStore)
                 declare_record_copy_loop(instruction, value_size(hir_, source_->values[value.operands[1].value].type));
-            if (instruction.opcode == Opcode::PointerStore ||
-                instruction.opcode == Opcode::FpointerStore) {
+            if (instruction.opcode == Opcode::PointerStore)
                 declare_home_staging(instruction, {"rax", "rcx"});
-            }
+            if (instruction.opcode == Opcode::FpointerStore)
+                declare_home_staging(instruction);
             return instruction;
         }
         if (value.kind == ValueKind::IndexedLoad) {
@@ -20641,13 +20641,20 @@ private:
         const auto* r9 = find_register_view("r9");
         const auto* r10 = find_register_view("r10");
         const auto* r11 = find_register_view("r11");
+        // scalar_access uses only RAX for an unassigned floating
+        // pointer. Data stages in XMM0 or on the x87 stack, even when
+        // both operands have homes.
+        const auto floating_pointer = [](const machine::Instruction& instruction) {
+            return instruction.opcode == Opcode::FpointerLoad || instruction.opcode == Opcode::FpointerStore;
+        };
         const auto safe_without_extra_integer_scratch =
             [&](const machine::Instruction& instruction) {
                 if (instruction.kind != machine::InstructionKind::Target) {
                     return true;
                 }
                 const auto& opcode = instruction.opcode;
-                if (opcode == Opcode::ScalarMove || opcode == Opcode::ExtractField || fixed_arithmetic(opcode) ||
+                if (floating_pointer(instruction) ||
+                    opcode == Opcode::ScalarMove || opcode == Opcode::ExtractField || fixed_arithmetic(opcode) ||
                     !three_operand_shift(opcode).empty()) return true;
                 const auto base = binary_base_opcode(opcode);
                 const auto scalar_simd = [&] {
@@ -20686,9 +20693,7 @@ private:
                      base == Opcode::Fmul || base == Opcode::Fdiv) &&
                     scalar_simd()) {
                     // Ordinary f32/f64 paths use SIMD and, when needed,
-                    // RAX/RCX. R10/R11 are only implicit in the wide-float
-                    // and indirect-memory paths excluded here; a global
-                    // access declares its address scratch.
+                    // RAX/RCX. A global access declares its address scratch.
                     return true;
                 }
                 if (opcode == Opcode::Vphi ||
@@ -20799,6 +20804,7 @@ private:
         };
         const auto leaf_scratch_free =
             [&](const machine::Instruction& instruction) {
+                if (floating_pointer(instruction)) return true;
                 if (has_operand_of_class(
                         instruction, machine::VirtualRegisterClass::Memory)) {
                     return false;
@@ -20971,8 +20977,6 @@ private:
                         item->opcode == Opcode::IndexedAddress ||
                         item->opcode == Opcode::PointerLoad ||
                         item->opcode == Opcode::PointerStore ||
-                        item->opcode == Opcode::FpointerLoad ||
-                        item->opcode == Opcode::FpointerStore ||
                         item->opcode == Opcode::VbroadcastPointer ||
                         item->opcode == Opcode::VlaneStorePointer ||
                         item->opcode == Opcode::GlobalLoad ||
@@ -21007,7 +21011,9 @@ private:
                     // Only a variable shift or folded address needs RCX.
                     const auto base = x86_64::base_opcode(item->opcode);
                     const bool immediate = has_property(item->opcode, OpcodeProperty::Immediate);
-                    if (!wide_form && item->kind == machine::InstructionKind::Target &&
+                    if (floating_pointer(*item)) {
+                        effect.units = {{rax->storage_id}};
+                    } else if (!wide_form && item->kind == machine::InstructionKind::Target &&
                         (item->opcode == Opcode::Constant || item->opcode == Opcode::ExtractField || item->opcode == Opcode::Neg ||
                          item->opcode == Opcode::Not ||
                          (!has_property(item->opcode, OpcodeProperty::Memory) &&
