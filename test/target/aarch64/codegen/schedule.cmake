@@ -5,18 +5,24 @@ cmake_minimum_required(VERSION 3.20)
 set(root "${OUTPUT}")
 file(MAKE_DIRECTORY "${root}")
 file(WRITE "${root}/tune.xm" [=[
+cpu "stock" {
+    architecture = "aarch64";
+    inherits = ["armv8-a", "cost-gcc-cortexa57"];
+    per_site_indirect_prediction = true;
+}
 cpu "plain" { architecture = "aarch64"; inherits = "generic"; schedule = []; }
 cpu "inherited" { architecture = "aarch64"; inherits = "generic"; }
 ]=])
 set(QEMU_CPU cortex-a53)
 set(OPT_LEVEL -O2)
 set(off -fno-schedule-insns2)
+set(stock -mtune=stock -fschedule-insns2)
 set(plain -mtune=plain -fschedule-insns2)
 set(fixed -fschedule-insns2 -fno-rename-registers)
 set(inherited -mtune=inherited)
 set(a53 -mtune=cortex-a53)
 set(on -fschedule-insns2 -frename-registers)
-foreach(mode off plain fixed inherited a53 on)
+foreach(mode off stock plain fixed inherited a53 on)
     set(OUTPUT "${root}/${mode}")
     set(options "--model=${root}/tune.xm" -fcheck-machine-writes ${${mode}})
     list(JOIN options " " FLAGS)
@@ -39,7 +45,8 @@ foreach(mode off plain fixed inherited a53 on)
         message(FATAL_ERROR "changed effect order in ${mode}")
     endif()
 endforeach()
-if(NOT asm_plain STREQUAL asm_off OR NOT asm_inherited STREQUAL asm_on)
+if(NOT asm_stock STREQUAL asm_off OR NOT asm_plain STREQUAL asm_off OR
+   NOT asm_inherited STREQUAL asm_on)
     message(FATAL_ERROR "explicit or inherited schedule ignored")
 endif()
 if(NOT independent_off MATCHES "ldr [^\n]+\n\tadd [^\n]+, #3\n" OR
@@ -54,4 +61,18 @@ endif()
 if(NOT update_on STREQUAL update_off OR NOT choose_on MATCHES "\tbr x" OR
    NOT update_on MATCHES "\tstlr " OR NOT update_on MATCHES "\tldar ")
     message(FATAL_ERROR "missing indirect branch or changed ordered accesses")
+endif()
+# Debug anchors on expanded constants and elided copies must follow
+# their source word without changing any instruction in the schedule.
+run_checked(debug "${CC}" -target aarch64-none-elf -O2 ${options} -g
+            -S "${SOURCE}" -o "${OUTPUT}/debug.s")
+file(READ "${OUTPUT}/debug.s" described)
+string(FIND "${described}" "\n.section .debug_" cut)
+if(NOT cut EQUAL -1)
+    string(SUBSTRING "${described}" 0 ${cut} described)
+endif()
+string(REGEX MATCHALL "\n\t[^.\n][^\n]*" before "${asm_on}")
+string(REGEX MATCHALL "\n\t[^.\n][^\n]*" after "${described}")
+if(NOT before STREQUAL after)
+    message(FATAL_ERROR "debug records changed the schedule")
 endif()
