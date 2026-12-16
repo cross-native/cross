@@ -22,6 +22,16 @@ inline std::vector<InstructionCostId> integer_operation_instructions(
         operation != CostedIntegerOperation::MultiplyHigh) return {};
     using I = Instruction;
     switch (operation) {
+    case CostedIntegerOperation::SignExtend:
+        if (query.bits != 32) return {};
+        if (query.index_scale) {
+            // Indexed accesses and ADD (extended register) absorb SXTW.
+            // A long multiply-add can also take the word directly.
+            const auto scale = *query.index_scale;
+            if (std::has_single_bit(scale) ? scale <= 16 :
+                scale <= 0x7fffffff && subtarget.has_instruction(I::Smaddl)) return {};
+        }
+        return {I::Sxtw};
     case CostedIntegerOperation::Add:
         if (query.immediate && !arithmetic_immediate(*query.immediate)) {
             if (!arithmetic_immediate(-*query.immediate)) return {};

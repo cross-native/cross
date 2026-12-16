@@ -771,6 +771,9 @@ enum class CostedIntegerOperation {
     // as a full-width zero or one.
     CompareLess,
     CompareGreaterEqualResult,
+    // Extend a signed input of the queried width to a general register. Only
+    // report a separate instruction, excluding forms folded at the use.
+    SignExtend,
 };
 
 struct IntegerOperationCostQuery {
@@ -781,6 +784,8 @@ struct IntegerOperationCostQuery {
     // Require a native form, excluding decompositions into smaller products.
     // Targets may describe these forms before their scalar optimization costs.
     bool native_only{};
+    // Scale in bytes for an extension consumed by an indexed address.
+    std::optional<std::uint64_t> index_scale{};
 };
 
 // Bit operations on an unsigned operand, which MIR lowers to the target's

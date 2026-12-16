@@ -122,6 +122,9 @@ std::vector<InstructionCostId> integer_operation_instructions(
     if (query.native_only && query.bits > 64) return {};
     const bool wide = query.bits == 64;
     switch (operation) {
+    case CostedIntegerOperation::SignExtend:
+        if (query.bits != 32) return {};
+        return {Instruction::Movslq};
     case CostedIntegerOperation::Add:
         if (query.bits != 32 && !wide) return {};
         if (wide && query.immediate &&
@@ -376,6 +379,7 @@ constexpr std::string_view selected_mnemonics[] = {
     "setae",
     "setge",
     "sbbq",
+    "movslq",
     "shufps", "vshufps", "punpcklqdq", "cvtdq2ps",
 };
 static_assert(std::size(selected_mnemonics) ==

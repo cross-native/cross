@@ -16381,6 +16381,32 @@ private:
                         machine::RegisterKind::Virtual) {
                     continue;
                 }
+                // Each memory operand can absorb the same shifted index,
+                // including after folding a lane displacement.
+                const auto fold_scale = [&] {
+                    const auto found = definitions.find(consumer.uses[1].id);
+                    if (found == definitions.end() || found->second >= index) return;
+                    const auto& shift = block.instructions[found->second];
+                    if (shift.opcode != Opcode::ShlImm || shift.uses.size() != 1 ||
+                        shift.operands.size() != 2 || shift.uses[0].mode.bits != 64 ||
+                        shift.patch || shift.has_side_effects) return;
+                    const auto* amount = std::get_if<machine::ImmediateOperand>(&shift.operands[1]);
+                    if (!amount || amount->high || amount->value > 3) return;
+                    const unsigned slot = indexed_store ? 3 : 2;
+                    auto scale = mode_bytes(indexed_store ? consumer.uses[2].mode : consumer.defs[0].mode);
+                    if (consumer.operands.size() > slot) {
+                        const auto* old = std::get_if<machine::ImmediateOperand>(&consumer.operands[slot]);
+                        if (!old || old->high || old->value > 8) return;
+                        scale = static_cast<unsigned>(old->value);
+                    }
+                    scale <<= amount->value;
+                    if (!std::has_single_bit(scale) || scale > 8) return;
+                    consumer.uses[1] = shift.uses[0];
+                    consumer.operands[1] = shift.operands[0];
+                    if (consumer.operands.size() == slot) consumer.operands.emplace_back();
+                    consumer.operands[slot] = immediate_operand(scale, 0, machine::i64);
+                };
+                fold_scale();
                 const auto index_id = consumer.uses[1].id;
                 const auto found = definitions.find(index_id);
                 if (found == definitions.end() || found->second >= index ||
@@ -16459,6 +16485,7 @@ private:
                 consumer.operands.push_back(machine::ImmediateOperand{
                     static_cast<std::uint64_t>(displacement), 0,
                     machine::i64, true});
+                fold_scale();
                 // The same index+constant commonly feeds a paired load and
                 // store in a vector map loop. Fold it independently into
                 // every legal memory operand; the later dead-value pass
