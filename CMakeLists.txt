@@ -18530,6 +18530,24 @@ if(BUILD_TESTING)
         set_tests_properties(cross_runtime_vector_constant_lanes_${constant_mode} PROPERTIES
             LABELS "check.runtime;arch.x86_64;backend.native;feature.vector;opt.${constant_level}")
     endforeach()
+    foreach(isa sse2 avx avx2)
+        set(scratch_flags "-O3;-fno-eval-calls")
+        if(isa STREQUAL avx)
+            list(APPEND scratch_flags -mavx -mno-avx2)
+        elseif(isa STREQUAL avx2)
+            list(APPEND scratch_flags -march=x86-64-v3)
+        endif()
+        add_test(NAME cross_runtime_vector_scratch_live_${isa}
+            COMMAND "${CMAKE_COMMAND}"
+                -DCC=$<TARGET_FILE:cross_cc> -DHOST_CXX=${CMAKE_CXX_COMPILER}
+                -DSOURCE=${CMAKE_SOURCE_DIR}/test/backend/native/vector/scratch_live.x
+                -DRUNNER=${CMAKE_SOURCE_DIR}/test/support/native_entry.cpp
+                -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/runtime-vector-scratch-live-${isa}
+                -DENTRY=test_entry -DEXPECTED=0 "-DCC_FLAGS=${scratch_flags}"
+                -P "${CMAKE_SOURCE_DIR}/test/support/run_native.cmake")
+        set_tests_properties(cross_runtime_vector_scratch_live_${isa} PROPERTIES
+            LABELS "check.runtime;arch.x86_64;backend.native;feature.vector;feature.register_allocation;isa.${isa};opt.O3")
+    endforeach()
     # Values in the result register across vector staging through XMM0-XMM2.
     foreach(scratch_mode O0 O2 O3 O2-avx2 O3-avx2 O2-fma)
         string(REGEX MATCH "^O[0-9s]" scratch_level "${scratch_mode}")

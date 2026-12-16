@@ -1328,6 +1328,11 @@ struct VectorShape {
     bool signed_integer{};
 };
 
+bool vector_select_blend(const Subtarget& subtarget, unsigned element_bits) {
+    return subtarget.has_feature(Feature::Avx) &&
+           (element_bits >= 32 || subtarget.has_feature(Feature::Avx2));
+}
+
 VectorShape vector_shape(const machine::Instruction& value) {
     for (auto operand = value.operands.rbegin();
          operand != value.operands.rend(); ++operand) {
@@ -5024,7 +5029,7 @@ private:
     void select_vector(const VectorShape& shape) {
         const auto target = value_.defs.front();
         const bool byte_blend = shape.element_bits < 32;
-        const bool blend = avx() && (!byte_blend || subtarget_.has_feature(Feature::Avx2));
+        const bool blend = vector_select_blend(subtarget_, shape.element_bits);
         const auto width = blend && preferred_vector_width(options_) >= 256 &&
                            target.mode.bits >= 256 ? 256U : 128U;
         const bool positive = value_.opcode == Op::Vselect ||
@@ -11305,7 +11310,7 @@ private:
             }
             if (vector) {
                 instruction.operands.push_back(vector_metadata(value.type));
-                if (!subtarget_.has_feature(Feature::Avx)) {
+                if (!vector_select_blend(subtarget_, vector_shape(instruction).element_bits)) {
                     for (const auto name : {"xmm3", "xmm4"}) {
                         if (const auto* scratch = find_register_view(name)) {
                             instruction.clobbers.push_back(
@@ -11395,6 +11400,12 @@ private:
             auto instruction = target_instruction(
                 vector_binary_opcode(value.binary),
                 value.location);
+            // byte_multiply splits even and odd products even when all
+            // operands are resident in an AVX2 leaf.
+            if (instruction.opcode == Opcode::Vmul && type_bits(hir_, *hir_.type(source_type).element) == 8) {
+                for (const auto name : {"xmm0", "xmm1", "xmm2"})
+                    append_fixed_clobber(instruction, name, machine::i128);
+            }
             if ((instruction.opcode == Opcode::Vshl || instruction.opcode == Opcode::VshrU) &&
                 type_bits(hir_, source_type) == 128 &&
                 type_bits(hir_, *hir_.type(source_type).element) == 8) {
@@ -13391,7 +13402,8 @@ private:
                                vector.kind == machine::RegisterKind::Virtual &&
                                vector.id < count &&
                                vector.mode.bits == lanes * element_bits &&
-                               use_counts[vector.id] >= lanes;
+                               // integer_reduce reuses the source for shifted partials.
+                               (floating ? use_counts[vector.id] >= lanes : use_counts[vector.id] == lanes);
                 machine::Register initial{};
                 machine::Register previous{};
                 machine::Register final{};
