@@ -166,22 +166,23 @@ bool physical_copy_test() {
         i.uses = {from};
         return i;
     };
-    auto function = function_with_registers(0);
-    function.blocks.resize(2);
+    auto function = partition_fixture({{1, 2}, {2}, {}}, {{}, {}, {}});
     auto& code = function.blocks[0].instructions;
     auto implicit = target(1, {}, {});
     implicit.clobbers = {a};
     code = {copy(b, a), target(1, {c}, {}), copy(b, a), copy(c, b), copy(a, c),
             target(1, {c, low}, {}), copy(a, b), implicit, copy(a, b)};
-    function.blocks[1].instructions = {copy(b, a)};
+    function.blocks[1].instructions = {copy(b, a), target(1, {b}, {})};
+    function.blocks[2].instructions = {copy(b, a)};
     native::elide_redundant_physical_copies(function, 3,
         [](const auto& i) { return i.kind == Kind::Copy; }, [](const auto&) { return false; });
     return expect(code[2].uses.front() == b && code[4].uses.front() == a,
                   "repeat and transitive copies should become self copies") &&
            expect(code[6].uses.front() == b && code[8].uses.front() == b,
                   "partial definitions and implicit writes must break equality") &&
-           expect(function.blocks[1].instructions[0].uses.front() == a,
-                  "a new block must start with distinct values");
+           expect(function.blocks[1].instructions[0].uses.front() == b &&
+                  function.blocks[2].instructions[0].uses.front() == a,
+                  "only a single predecessor can supply a copy");
 }
 
 bool copy_propagation_test() {

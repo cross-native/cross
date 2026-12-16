@@ -27,32 +27,42 @@ namespace cross::native {
 void elide_redundant_physical_copies(machine::Function& function, unsigned unit_count,
                                      const MachineInstructionPredicate& full_copy,
                                      const MachineInstructionPredicate& barrier) {
-    std::vector<unsigned> values(unit_count);
+    std::unordered_map<unsigned, std::vector<unsigned>> outgoing;
+    unsigned next = unit_count;
     for (auto& block : function.blocks) {
-        unsigned next = 0;
+        // Unvisited predecessors and joins start fresh. A source label can
+        // have incoming transfers outside the ordinary CFG.
+        std::vector<unsigned> values;
+        if (block.id != function.entry && block.id != function.frame.prologue_block &&
+            block.predecessors.size() == 1 && function.labels.empty()) {
+            const auto pred = outgoing.find(block.predecessors.front().value);
+            if (pred != outgoing.end()) values = pred->second;
+        }
         for (auto& instruction : block.instructions) {
             if (instruction.patch || instruction.frame_effect || instruction.local_program ||
                 instruction.delay_slot || barrier(instruction)) {
-                next = 0;
+                values.clear();
                 continue;
             }
             if (full_copy(instruction)) {
                 const auto to = instruction.defs.front();
                 const auto from = instruction.uses.front();
                 if (to.id == from.id) continue;
-                if (!next) {
+                if (values.empty()) {
+                    values.resize(unit_count);
                     std::iota(values.begin(), values.end(), 0U);
-                    next = unit_count;
                 }
                 // Keep the instruction as a location anchor for debug info.
                 if (values[to.id] == values[from.id]) instruction.uses.front() = to;
                 values[to.id] = values[from.id];
-            } else if (next) {
+            } else if (!values.empty()) {
                 for (const auto* writes : {&instruction.defs, &instruction.clobbers})
                     for (const auto reg : *writes)
                         if (reg.id < unit_count) values[reg.id] = next++;
             }
         }
+        if (!values.empty() && block.edge_programs.empty())
+            outgoing.emplace(block.id.value, std::move(values));
     }
 }
 

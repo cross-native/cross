@@ -13,6 +13,11 @@ global u64 choose(in u64 x, in u64 y) {
     return mix(x, x < y ? y : x) + x;
 }
 
+global u64 branch(in u64 x, in u64 y) {
+    if (y == 3u64) return mix(x, 17u64) + x;
+    return mix(x + 1u64, y) + x;
+}
+
 global u64 merge(in u64 x, in u64 y) {
     u64 v;
     if (x < y) v = mix(x, 53u64);
@@ -56,5 +61,6 @@ global i32 test_main() {
     u64 bits = 0x13579bdf2468ace0u64;
     if (clear_high(bits) != bits || reverse_bits(bits) != bits) return 4;
     if (fixed_twice(2u64, 4u64, 9u64) != 50u64) return 5;
+    if (branch(9u64, 3u64) != 71u64 || branch(9u64, 2u64) != 61u64) return 6;
     return 0;
 }
