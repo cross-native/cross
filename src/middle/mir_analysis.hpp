@@ -356,6 +356,11 @@ private:
     std::vector<bool> local_derived_;
 };
 
+// Indexed by value ID. An optional tail transfer cannot discard an
+// addressable object that may still be alive at the call.
+[[nodiscard]] std::vector<bool> calls_with_live_frame_addresses(
+    const ManagedFunction& function, const hir::Module& module);
+
 // Which slots may share frame storage under -fstack-reuse. Each slot of a
 // function that may share has a `conflicts` list of the others it may not
 // share with: those live at one point with it. A slot is live from each

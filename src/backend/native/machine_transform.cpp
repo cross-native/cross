@@ -1127,12 +1127,13 @@ bool crossjump_allocated_tails(machine::Function& function,
             }
             if (host.value == function.blocks.size()) affected.push_back(host);
             ReplacementMap replacements;
-            const auto& kept = function.blocks[host_index].instructions;
+            auto& kept = function.blocks[host_index].instructions;
             const auto& removed = function.blocks[other_index].instructions;
             std::vector<std::size_t> ambiguous_calls;
             for (std::size_t i = 0; i < length; ++i) {
-                const auto& x = kept[kept.size() - length + i];
+                auto& x = kept[kept.size() - length + i];
                 const auto& y = removed[removed.size() - length + i];
+                x.may_access_frame |= y.may_access_frame;
                 if (x.call_probe && (x.call_probe != y.call_probe ||
                     x.inline_site != y.inline_site || x.probe_callee != y.probe_callee))
                     ambiguous_calls.push_back(i);

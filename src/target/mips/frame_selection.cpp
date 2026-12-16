@@ -1369,7 +1369,7 @@ bool FunctionPlanner::can_emit_tail_call(const machine::Function& function,
                         const machine::Instruction& result) {
     if (call.must_tail) return mandatory_tail_failure(function, call, result).empty();
     if (plan_.dynamic_stack || function.frame.realign_outgoing_arguments ||
-        (!options_.optimize_sibling_calls && !call.must_tail) ||
+        !options_.optimize_sibling_calls || call.may_access_frame ||
         !plan_.active_signature ||
         !call.direct_callee || call.operands.empty() ||
         call.kind != machine::InstructionKind::Call ||

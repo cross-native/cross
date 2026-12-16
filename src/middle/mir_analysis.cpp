@@ -271,13 +271,12 @@ const LocalPointerTargets& LocalPointerAnalysis::targets(ValueId value) const {
 
 namespace {
 
-// A set of the slots that may share frame storage, by their positions
-// among them.
 class SlotSet {
 public:
     explicit SlotSet(std::size_t count = 0) : words_((count + 63) / 64) {}
     void insert(std::size_t index) { words_[index / 64] |= std::uint64_t{1} << (index % 64); }
     void erase(std::size_t index) { words_[index / 64] &= ~(std::uint64_t{1} << (index % 64)); }
+    bool empty() const { return std::ranges::all_of(words_, [](auto word) { return word == 0; }); }
     void join(const SlotSet& other) {
         for (std::size_t word = 0; word < words_.size(); ++word) words_[word] |= other.words_[word];
     }
@@ -301,6 +300,54 @@ private:
 };
 
 } // namespace
+
+std::vector<bool> calls_with_live_frame_addresses(const ManagedFunction& function,
+                                                  const hir::Module& module) {
+    using enum ValueKind;
+    std::vector<bool> result(function.values.size());
+    std::vector<bool> addressed(function.slots.size());
+    std::vector<bool> starts(function.slots.size());
+    bool reentry = std::ranges::any_of(function.labels, &ManagedLabel::external);
+    for (const auto& value : function.values) {
+        if (value.kind == StackAddress) return std::vector<bool>(result.size(), true);
+        if (value.kind == LifetimeStart) starts[value.slot->value] = true;
+        if (value.kind == SlotAddress) addressed[value.slot->value] = true;
+        if (value.kind != Call) continue;
+        if (value.callee && module.function(*value.callee).returns_twice()) reentry = true;
+        for (const auto& argument : value.call_arguments)
+            if (argument.cell) addressed[argument.cell->value] = true;
+    }
+    if (std::ranges::none_of(addressed, std::identity{})) return result;
+    // A jump can bypass a distinct object's declaration. Without a reliable
+    // start, or with nonlocal reentry, assume the object is always live.
+    for (const auto& slot : function.slots)
+        if (addressed[slot.id.value] && (reentry || slot.distinct || !starts[slot.id.value]))
+            return std::vector<bool>(result.size(), true);
+
+    // An address can reach the callee through memory, even without pointer
+    // arguments. Track the object's lifetime, since the address computation
+    // itself can be hoisted out of the scope or loop that creates it.
+    std::vector<SlotSet> outgoing(function.blocks.size(), SlotSet(addressed.size()));
+    for (bool changed = true; changed;) {
+        changed = false;
+        for (const auto& block : function.blocks) {
+            SlotSet live(addressed.size());
+            for (const auto pred : block.predecessors) live.join(outgoing[pred.value]);
+            for (const auto id : block.values) {
+                const auto& value = function.values[id.value];
+                if (value.kind == LifetimeStart && addressed[value.slot->value])
+                    live.insert(value.slot->value);
+                if (value.kind == LifetimeEnd) live.erase(value.slot->value);
+                if (value.kind == Call) result[id.value] = !live.empty();
+            }
+            if (live != outgoing[block.id.value]) {
+                outgoing[block.id.value] = std::move(live);
+                changed = true;
+            }
+        }
+    }
+    return result;
+}
 
 SlotConflicts slot_conflicts(const ManagedFunction& function, const hir::Module& module,
                              StackReuse reuse) {

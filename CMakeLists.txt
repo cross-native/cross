@@ -2110,6 +2110,24 @@ if(BUILD_TESTING)
                 LABELS "check.compile;backend.native;arch.${tail_arch};endian.${tail_endian};feature.calls;feature.frame;opt.O2")
         endif()
     endforeach()
+    function(add_tail_frame_tests arch endian abi)
+        foreach(level O1 O2 O3 Os Oz)
+            set(name cross_tail_frame_${arch}_${abi}_${endian}_${level})
+            add_test(NAME ${name} COMMAND "${CMAKE_COMMAND}"
+                -DCC=$<TARGET_FILE:cross_cc> -DAS=$<TARGET_FILE:cross_as> -DLD=$<TARGET_FILE:cross_ld>
+                -DHOST_CXX=${CMAKE_CXX_COMPILER} -DARCH=${arch} -DENDIAN=${endian} -DABI=${abi}
+                -DLEVEL=${level} -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/${name}
+                -P "${CMAKE_SOURCE_DIR}/test/backend/native/tail_frame/check.cmake")
+            set_tests_properties(${name} PROPERTIES
+                LABELS "check.runtime;arch.${arch};endian.${endian};profile.${abi};backend.native;feature.calls;feature.frame;feature.musttail;opt.${level};${ARGN}"
+                SKIP_REGULAR_EXPRESSION "skipping")
+        endforeach()
+    endfunction()
+    add_tail_frame_tests(x86_64 little sysv_abi)
+    add_tail_frame_tests(x86_64 little ms_abi)
+    add_tail_frame_tests(aarch64 little aapcs64)
+    add_tail_frame_tests(mips big o32 isa.vr4300)
+    add_tail_frame_tests(mips little o32 isa.vr4300)
     # Each MIPS registration owns one CPU, byte order, and flag setting.
     foreach(cpu vr4300 r3000)
         foreach(endian big little)

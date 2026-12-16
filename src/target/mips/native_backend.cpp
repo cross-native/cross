@@ -7748,6 +7748,7 @@ private:
     }
 
     void lower_blocks(const mir::ManagedFunction& source) {
+        const auto frame_addresses = mir::calls_with_live_frame_addresses(source, hir_);
         const auto hard_live = hard_liveness(source);
         const auto floating_forms = select_floating_forms(source);
         const mir::AccessAnalysis accesses(
@@ -7836,6 +7837,8 @@ private:
                     instruction.uses = {temp};
                     instruction.operands = {register_operand(temp)};
                 }
+                if (instruction.kind == machine::InstructionKind::Call)
+                    instruction.may_access_frame = frame_addresses[value.value];
                 if (!hard_live.empty()) protect_hard_registers(instruction, hard_live[value.value]);
                 for (auto& before : prelude_) {
                     before.inline_site = managed_value.inline_site;

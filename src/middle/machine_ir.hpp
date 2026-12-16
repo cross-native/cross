@@ -522,6 +522,8 @@ struct Instruction {
     // function's exception behavior never runs where the source does not.
     bool may_trap{};
     bool must_tail{};
+    // A live caller object may be visible to the callee at this call.
+    bool may_access_frame{};
     bool noreturn_call{};
     // Selection has resolved the call as a tail transfer.
     bool tail_transfer{};

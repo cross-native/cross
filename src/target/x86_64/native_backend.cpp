@@ -11775,6 +11775,7 @@ private:
     }
 
     void lower_blocks(const mir::ManagedFunction& source) {
+        const auto frame_addresses = mir::calls_with_live_frame_addresses(source, hir_);
         const auto record_captures = mir::record_result_captures(source);
         std::optional<mir::AccessAnalysis> accesses;
         const auto& entity = hir_.function(source.source);
@@ -11882,6 +11883,7 @@ private:
                 instruction.inline_site = managed_value.inline_site;
                 std::optional<SignatureLayout> call_layout;
                 if (instruction.kind == machine::InstructionKind::Call) {
+                    instruction.may_access_frame = frame_addresses[value.value];
                     (void)call_outgoing_area(instruction, &call_layout, false);
                     promote_call_arguments(managed_value, instruction,
                                            call_layout, target.instructions);
@@ -25080,6 +25082,9 @@ std::string_view tail_call_failure(
     if (call.tail_transfer) return {};
     if (!options.optimize_sibling_calls && !call.must_tail) {
         return "sibling-call optimization is disabled";
+    }
+    if (!call.must_tail && call.may_access_frame) {
+        return "the callee may access the caller's frame";
     }
     const auto* caller_manual = manual_plans.find(function.source);
     const auto* callee_manual = manual_plans.find(call.direct_callee, call.call_signature);
