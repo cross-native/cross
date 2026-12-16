@@ -1453,11 +1453,18 @@ bool fold_boolean_selects(machine::Function& function) {
     return changed;
 }
 
+bool page_adjustment(const Instruction& instruction) {
+    return (instruction.opcode == Opcode::AddImmediate || instruction.opcode == Opcode::SubImmediate) &&
+           instruction.defs.front().mode.bits == 64 &&
+           std::get<machine::ImmediateOperand>(instruction.operands[1]).value >= 4096;
+}
+
 bool hoist_constants(machine::Function& function, const CompilerOptions& options,
                      const Subtarget& subtarget,
                      std::pair<unsigned, unsigned> colors, const native::RegisterFile& file,
                      const native::CallPreservation& own) {
     native::LoopConstantPolicy policy;
+    if (options.combine_addresses) policy.is_address = page_adjustment;
     policy.is_constant = [](const Instruction& instruction) {
         switch (decode_opcode(instruction.opcode)) {
         case Opcode::MovImmediate:
@@ -2891,8 +2898,9 @@ unsigned optimize_selected(machine::Function& function, const hir::Module& modul
         // Motion can put a loop's immediate next to the same constant
         // already selected for the initial value in its preheader.
         if (hoisted && options.machine_cse)
-            (void)native::eliminate_redundant_expressions(target, [](const Instruction& i) {
-                return i.opcode == Opcode::MovImmediate && i.uses.empty() && i.clobbers.empty();
+            (void)native::eliminate_redundant_expressions(target, [&](const Instruction& i) {
+                return (i.opcode == Opcode::MovImmediate && i.uses.empty() && i.clobbers.empty()) ||
+                       (options.combine_addresses && page_adjustment(i) && redundant_candidate(i));
             });
         return (options.machine_combine && fold_boolean_selects(target)) || hoisted;
     });

@@ -14,6 +14,7 @@
 #include "target/aarch64/abi.hpp"
 #include "target/aarch64/atomic.hpp"
 #include "target/aarch64/costs.hpp"
+#include "target/aarch64/final_words.hpp"
 #include "target/aarch64/frame.hpp"
 #include "target/aarch64/machine.hpp"
 #include "target/operand_encoders.hpp"
@@ -129,11 +130,14 @@ Condition floating_swapped(Condition condition) {
     }
 }
 
-// Whether an immediate offset fits a load or store of `bytes`: scaled and
-// unsigned, or unscaled from -256 to 255.
-bool encodable_offset(std::int64_t offset, unsigned bytes) {
-    if (offset >= -256 && offset <= 255) return true;
-    return offset >= 0 && offset % bytes == 0 && offset / bytes <= 4095;
+// Use the same 4 KiB window for every width. The signed unscaled range
+// lets neighbours on either side of a page boundary use the same base,
+// including pairs whose first element precedes it.
+std::int64_t address_bias(std::int64_t offset, unsigned bytes) {
+    constexpr std::int64_t limit = max_arithmetic_immediate;
+    if (offset < -limit - 256 || offset > limit + 4095 * bytes) return 0;
+    const auto bias = std::min(limit, (offset + 256) & ~std::int64_t{4095});
+    return encodable_memory_offset(offset - bias, bytes) ? bias : 0;
 }
 
 // How an indexed address extends its index: not at all (an x register), or
@@ -809,18 +813,19 @@ private:
         return function.stack_slots.back().id;
     }
 
+    Address displaced(Register base, std::int64_t offset, unsigned bytes) {
+        if (encodable_memory_offset(offset, bytes)) return Address::at(base, offset);
+        const auto bias = options_.combine_addresses ? address_bias(offset, bytes) : 0;
+        const auto sum = new_register(64);
+        add_offset(sum, base, bias ? bias : offset);
+        return Address::at(sum, bias ? offset - bias : 0);
+    }
+
     // `address` plus `delta`, in a form that reaches an access of `bytes`.
     Address advanced(const Address& address, std::int64_t delta, unsigned bytes) {
         switch (address.kind) {
         case Address::Kind::Slot: return Address::in_slot(address.slot, address.offset + delta);
-        case Address::Kind::Base: {
-            if (encodable_offset(address.offset + delta, bytes)) {
-                return Address::at(address.base, address.offset + delta);
-            }
-            const auto sum = new_register(64);
-            add_offset(sum, address.base, address.offset + delta);
-            return Address::at(sum);
-        }
+        case Address::Kind::Base: return displaced(address.base, address.offset + delta, bytes);
         case Address::Kind::Indexed: {
             const auto sum = new_register(64);
             if (address.extend != IndexExtend::None) {
@@ -3578,14 +3583,15 @@ private:
     }
 
     void add_offset(Register to, Register base, std::int64_t offset) {
-        const auto magnitude = static_cast<std::uint64_t>(offset < 0 ? -offset : offset);
+        const auto bits = static_cast<std::uint64_t>(offset);
+        const auto magnitude = offset < 0 ? -bits : bits;
         if (offset == 0) {
             copy(to, base);
         } else if (arithmetic_immediate(magnitude)) {
             define(offset < 0 ? Opcode::SubImmediate : Opcode::AddImmediate, to, {base},
                    {magnitude});
         } else {
-            define(Opcode::Add, to, {base, constant(64, static_cast<std::uint64_t>(offset))});
+            define(Opcode::Add, to, {base, constant(64, bits)});
         }
     }
 
@@ -3672,7 +3678,7 @@ private:
                     if (!constant || !*constant || uses_[pointer.value] != 1 ||
                         uses_[index.value] != 1 || uses_[narrow->value] != 1 ||
                         *constant > std::numeric_limits<std::uint32_t>::max() - extent / scale ||
-                        !encodable_offset(static_cast<std::int64_t>(*constant * scale), bytes)) continue;
+                        !encodable_memory_offset(static_cast<std::int64_t>(*constant * scale), bytes)) continue;
                     const auto found = groups.find({base.value, sum.operands[0].value, shift});
                     // The earlier zero-offset store requires a valid index
                     // into this frame object. Its extent bounds the unsigned
@@ -3738,13 +3744,14 @@ private:
                 const auto inner_known = inner.kind == mir::ValueKind::IndexedAddress
                     ? constant_of(inner.operands[1]) : std::nullopt;
                 if (!inner_known) break;
-                const auto sum = offset + static_cast<std::int64_t>(
-                                              *inner_known * element_size(inner));
+                const auto sum = static_cast<std::int64_t>(
+                    static_cast<std::uint64_t>(offset) + *inner_known * element_size(inner));
                 const bool slot =
                     value(through_casts(inner.operands[0])).kind ==
                         mir::ValueKind::SlotAddress &&
                     sum >= 0 && sum <= std::numeric_limits<std::int32_t>::max();
-                if (!slot && !encodable_offset(sum, bytes)) break;
+                if (!slot && !encodable_memory_offset(sum, bytes) &&
+                    !(options_.combine_addresses && address_bias(sum, bytes))) break;
                 offset = sum;
                 root = inner.operands[0];
             }
@@ -3753,9 +3760,7 @@ private:
                 offset <= std::numeric_limits<std::int32_t>::max()) {
                 return Address::in_slot({origin.slot->value}, offset);
             }
-            if (encodable_offset(offset, bytes)) {
-                return Address::at(reg(through_casts(root)), offset);
-            }
+            return displaced(reg(through_casts(root)), offset, bytes);
         } else if (size == bytes || size == 1) {
             const auto shift = size == 1 ? 0U : static_cast<unsigned>(std::countr_zero(size));
             // A 32-bit index that a cast extends, which the access extends.

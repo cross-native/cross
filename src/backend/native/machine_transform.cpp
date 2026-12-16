@@ -1545,6 +1545,7 @@ public:
             for (const auto& instruction : block.instructions) {
                 if (!constant(instruction)) continue;
                 ranges_[instruction.defs.front().id];
+                for (const auto reg : instruction.uses) ranges_[reg.id];
                 for (const auto reg : instruction.clobbers) {
                     if (banked(reg)) ranges_[reg.id];
                 }
@@ -1587,14 +1588,19 @@ public:
 
     bool empty() const { return ranges_.empty(); }
 
-    // Moving a kill or merging two values changes only their own live
-    // ranges. Rebuild those from actual reads so that removing the last
+    // A moved address may shorten its base's live range. live_in
+    // rechecks the original blocks for surviving reads.
+    void move_read(machine::Register base, std::uint32_t block) {
+        ranges_.at(base.id).reads.push_back(block);
+    }
+
+    // Rebuild changed ranges from actual reads so that removing the last
     // read on a cycle also removes its liveness.
-    void refresh(const std::vector<machine::Register>& writes,
+    void refresh(const std::vector<machine::Register>& edits,
                  const ReplacementMap& replacements,
                  std::vector<std::uint32_t> changed) {
         LiveSet values;
-        for (const auto reg : writes) {
+        for (const auto reg : edits) {
             if (banked(reg)) values.insert(reg.id);
         }
         for (const auto& [from, to] : replacements) {
@@ -1869,7 +1875,10 @@ bool hoist_loop_constants(machine::Function& function,
     }
     const auto constant = [&](const machine::Instruction& instruction) {
         return structurally_pure_single_definition(instruction) &&
-               instruction.uses.empty() && policy.is_constant(instruction) &&
+               (instruction.uses.empty() ? policy.is_constant(instruction) :
+                policy.is_address && instruction.uses.size() == 1 &&
+                instruction.uses.front().kind == machine::RegisterKind::Virtual &&
+                instruction.clobbers.empty() && policy.is_address(instruction)) &&
                instruction.defs.front().id < operand_use.size() &&
                operand_use[instruction.defs.front().id] &&
                policy.bank(instruction.defs.front()).has_value();
@@ -2013,11 +2022,16 @@ bool hoist_loop_constants(machine::Function& function,
         ReplacementMap replacements;
         std::vector<machine::Instruction> hoisted;
         std::vector<std::uint32_t> changed_blocks;
-        std::vector<machine::Register> writes;
+        std::vector<machine::Register> edits;
         const auto note_edit = [&](std::uint32_t block, const machine::Instruction& instruction) {
             changed_blocks.push_back(block);
-            writes.push_back(instruction.defs.front());
-            writes.insert(writes.end(), instruction.clobbers.begin(), instruction.clobbers.end());
+            edits.push_back(instruction.defs.front());
+            edits.insert(edits.end(), instruction.clobbers.begin(), instruction.clobbers.end());
+            if (!instruction.uses.empty()) {
+                const auto base = instruction.uses.front();
+                edits.push_back(base);
+                pressure.move_read(base, *preheader);
+            }
         };
         if (policy.prioritize_latch && !calls) {
             const auto& predecessors = function.blocks[loop.header].predecessors;
@@ -2041,7 +2055,11 @@ bool hoist_loop_constants(machine::Function& function,
             auto& instructions = function.blocks[block].instructions;
             for (auto instruction = instructions.begin();
                  instruction != instructions.end();) {
-                if (!constant(*instruction)) {
+                // A virtual SSA input live out of the unique preheader
+                // is available here and cannot be defined in the loop.
+                if (!constant(*instruction) ||
+                    (!instruction->uses.empty() &&
+                     !pressure.blocks[*preheader].out.contains(instruction->uses.front().id))) {
                     ++instruction;
                     continue;
                 }
@@ -2103,7 +2121,7 @@ bool hoist_loop_constants(machine::Function& function,
         // Outer loops see the constants in this loop's preheader.
         if (&loop != &loops.back()) {
             changed_blocks.push_back(*preheader);
-            pressure.refresh(writes, replacements, std::move(changed_blocks));
+            pressure.refresh(edits, replacements, std::move(changed_blocks));
         }
     }
     return changed;

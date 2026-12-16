@@ -255,6 +255,8 @@ elide_unused_virtual_spill_slots(machine::Function& function);
 // bank has; optionally block frequencies by block id.
 struct LoopConstantPolicy {
     MachineInstructionPredicate is_constant;
+    // An address adjustment with one SSA input already live on entry.
+    MachineInstructionPredicate is_address{};
     MachineInstructionPredicate is_phi;
     std::function<std::optional<unsigned>(const machine::Register&)> bank;
     std::vector<unsigned> capacity;
