@@ -15274,6 +15274,140 @@ private:
                 if (!erased[index]) kept.push_back(std::move(instructions[index]));
             instructions = std::move(kept);
         }
+        fold_truncated_clamps(uses);
+    }
+
+    // A clamp viewed through its low k bits needs only a sign mask
+    // outside [0, 2^k - 1]. Leave the full-width selects intact if
+    // another consumer needs them.
+    void fold_truncated_clamps(std::span<const unsigned> uses) {
+        if (!options_.machine_combine || !options_.machine_dce ||
+            options_.optimize_for != OptimizationGoal::Speed) return;
+        using Reg = machine::Register;
+        using Op = machine::Instruction;
+        std::vector<const Op*> definitions(uses.size());
+        for (const auto& block : current_.blocks)
+            for (const auto& op : block.instructions)
+                if (op.defs.size() == 1 && op.defs[0].kind == machine::RegisterKind::Virtual)
+                    definitions[op.defs[0].id] = &op;
+        const auto definition = [&](Reg reg) -> const Op* {
+            return reg.kind == machine::RegisterKind::Virtual && reg.id < definitions.size()
+                ? definitions[reg.id] : nullptr;
+        };
+        const auto constant = [&](Reg reg, std::uint64_t value) {
+            const auto* op = definition(reg);
+            if (!op || op->opcode != Opcode::Constant || op->patch || op->operands.size() != 1)
+                return false;
+            const auto* literal = std::get_if<machine::ImmediateOperand>(&op->operands[0]);
+            return literal && !literal->high && literal->value == value;
+        };
+        struct Clamp {
+            Reg result;
+            std::uint64_t limit;
+        };
+        std::unordered_map<const Op*, Clamp> clamps;
+        for (auto& block : current_.blocks) {
+            for (auto& trunc : block.instructions) {
+                if (trunc.opcode != Opcode::Trunc || trunc.uses.size() != 1 || trunc.defs.size() != 1)
+                    continue;
+                const unsigned bits = trunc.uses[0].mode.bits;
+                const auto k = trunc.defs[0].mode.bits;
+                if ((bits != 32 && bits != 64) || !k || k >= 32) continue;
+                const auto limit = (std::uint64_t{1} << k) - 1;
+                const auto select = [&](Reg reg) -> const Op* {
+                    const auto* op = definition(reg);
+                    if (!op || op->opcode != Opcode::Select || uses[reg.id] != 1 ||
+                        op->uses.size() != 3 || op->operands.size() != 4 ||
+                        !speculatable_guard_instruction(*op) || reg.mode.bits != bits ||
+                        op->uses[0].mode != reg.mode) return nullptr;
+                    return op;
+                };
+                const auto* outer = select(trunc.uses[0]);
+                if (!outer) continue;
+                const auto x = outer->uses[0];
+                if (x.kind != machine::RegisterKind::Virtual) continue;
+
+                // Partition x into negative, in-range and high. Each
+                // accepted predicate is constant on each whole interval.
+                const auto arm = [&](const Op& op, int interval) -> unsigned {
+                    const auto* bound = std::get_if<machine::ImmediateOperand>(&op.operands[1]);
+                    if (!bound || bound->high || op.uses[0] != x) return 0;
+                    const auto n = bound->value;
+                    const auto cmp = op.condition_predicate;
+                    if (n == 0 && (cmp == Opcode::CmpSltImm || cmp == Opcode::CmpSgeImm))
+                        return (interval < 0) == (cmp == Opcode::CmpSltImm) ? 1 : 2;
+                    if ((n == limit && (cmp == Opcode::CmpSgtImm || cmp == Opcode::CmpSleImm)) ||
+                        (n == limit + 1 && (cmp == Opcode::CmpSgeImm || cmp == Opcode::CmpSltImm)))
+                        return (interval > 0) == (cmp == Opcode::CmpSgtImm || cmp == Opcode::CmpSgeImm) ? 1 : 2;
+                    if ((n == limit && (cmp == Opcode::CmpUgtImm || cmp == Opcode::CmpUleImm)) ||
+                        (n == limit + 1 && (cmp == Opcode::CmpUgeImm || cmp == Opcode::CmpUltImm)))
+                        return (interval != 0) == (cmp == Opcode::CmpUgtImm || cmp == Opcode::CmpUgeImm) ? 1 : 2;
+                    return 0;
+                };
+                const auto matches = [&](int interval) {
+                    const auto a = arm(*outer, interval);
+                    if (!a) return false;
+                    auto leaf = outer->uses[a];
+                    if (const auto* inner = select(leaf); inner && leaf != x) {
+                        const auto b = arm(*inner, interval);
+                        if (!b) return false;
+                        leaf = inner->uses[b];
+                    }
+                    return interval == 0 ? leaf == x : constant(leaf, interval < 0 ? 0 : limit);
+                };
+                if (!matches(-1) || !matches(0) || !matches(1)) continue;
+                const bool wide = bits == 64;
+                const auto cmov = select_instructions(subtarget_, {bits});
+                if (cmov.empty() ||
+                    subtarget_.latency(wide ? Instruction::Shrq : Instruction::Shrl) +
+                    subtarget_.latency(wide ? Instruction::Subq : Instruction::Subl) >
+                    subtarget_.latency(wide ? Instruction::Cmpq : Instruction::Cmpl) +
+                    subtarget_.latency(cmov.front())) continue;
+
+                const auto result = integer_temporary(x.mode, outer->location);
+                clamps.emplace(outer, Clamp{result, limit});
+                trunc.uses[0] = result;
+                trunc.operands[0] = register_operand(result);
+            }
+        }
+        if (clamps.empty()) return;
+        // Keep the replacement at the select. The truncation may be
+        // across a call, a store or even a loop boundary.
+        for (auto& block : current_.blocks) {
+            if (std::ranges::none_of(block.instructions, [&](const Op& op) { return clamps.contains(&op); }))
+                continue;
+            std::vector<Op> code;
+            for (auto& op : block.instructions) {
+                const auto found = clamps.find(&op);
+                if (found == clamps.end()) {
+                    code.push_back(std::move(op));
+                    continue;
+                }
+                const auto [result, limit] = found->second;
+                const auto x = op.uses[0];
+                // (unsigned(x) >> (bits-1)) - 1 is zero or all ones.
+                const auto sign = integer_temporary(x.mode, op.location);
+                const auto mask = integer_temporary(x.mode, op.location);
+                const auto emit = [&](Opcode opcode, Reg dst, Reg src, std::uint64_t n) {
+                    auto step = target_instruction(opcode, op.location);
+                    step.inline_site = op.inline_site;
+                    step.debug_state = op.debug_state;
+                    step.defs = {dst};
+                    step.uses = {src};
+                    step.operands = {register_operand(src), immediate_operand(n, 0, x.mode)};
+                    code.push_back(std::move(step));
+                };
+                emit(Opcode::ShrUImm, sign, x, x.mode.bits - 1U);
+                emit(Opcode::SubImm, mask, sign, 1);
+                op.condition_predicate = Opcode::CmpUgtImm;
+                op.defs = {result};
+                op.uses = {x, mask, x};
+                op.operands = {register_operand(x), immediate_operand(limit, 0, x.mode),
+                               register_operand(mask), register_operand(x)};
+                code.push_back(std::move(op));
+            }
+            block.instructions = std::move(code);
+        }
     }
 
     // A floating select whose boolean comes from a comparison of values as
