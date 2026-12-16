@@ -8786,6 +8786,36 @@ if(BUILD_TESTING)
                 LABELS "check.runtime;arch.x86_64;backend.native;middle;feature.vector;feature.optimization;opt.${entry_level}")
         endif()
     endforeach()
+    foreach(clamp_target aarch64 mips_b mips_l x sysv_abi ms_abi)
+        set(clamp_args "")
+        if(clamp_target MATCHES "^mips_([bl])$")
+            set(clamp_arch mips)
+            set(clamp_args -DMIPS_ENDIANS=${CMAKE_MATCH_1})
+            set(clamp_labels "isa.vr4300;endian.big")
+            if(clamp_target STREQUAL "mips_l")
+                set(clamp_labels "isa.vr4300;endian.little")
+            endif()
+        elseif(clamp_target STREQUAL "aarch64")
+            set(clamp_arch aarch64)
+            set(clamp_labels "abi.aapcs64")
+        elseif(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
+            set(clamp_arch x86_64)
+            set(clamp_args -DABI=${clamp_target})
+            set(clamp_labels "abi.${clamp_target};check.codegen")
+        else()
+            continue()
+        endif()
+        set(clamp_test cross_range_clamps_${clamp_target})
+        add_test(NAME ${clamp_test} COMMAND "${CMAKE_COMMAND}"
+            -DCC=$<TARGET_FILE:cross_cc> -DAS=$<TARGET_FILE:cross_as> -DLD=$<TARGET_FILE:cross_ld>
+            -DHOST_CXX=${CMAKE_CXX_COMPILER} -DARCH=${clamp_arch} ${clamp_args}
+            -DSOURCE=${CMAKE_SOURCE_DIR}/test/middle/range_clamps.x
+            -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/${clamp_test}
+            -P "${CMAKE_SOURCE_DIR}/test/middle/range_clamps.cmake")
+        set_tests_properties(${clamp_test} PROPERTIES
+            LABELS "check.runtime;arch.${clamp_arch};${clamp_labels};backend.native;feature.optimization;opt.O2"
+            SKIP_REGULAR_EXPRESSION "skipping")
+    endforeach()
     add_test(NAME cross_interleaved_vr4300 COMMAND "${CMAKE_COMMAND}"
         -DCC=$<TARGET_FILE:cross_cc> -DSOURCE=${CMAKE_SOURCE_DIR}/test/middle/interleaved.x
         -DSTARTUP=${CMAKE_SOURCE_DIR}/test/support/mips_entry_start.s
