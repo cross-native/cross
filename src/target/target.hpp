@@ -966,6 +966,10 @@ struct TargetCostModel {
     // Can a memory operand of this access width encode this byte offset
     // from a base register?
     bool (*base_displacement)(std::uint64_t access_bytes, std::int64_t bytes){};
+    // Can a memory access at this byte offset also advance its base?
+    // Without writeback the pointer step costs one instruction.
+    bool (*address_writeback)(const CompilerOptions&, std::uint64_t access_bytes,
+                              std::int64_t offset, std::int64_t step){};
     MemoryAccessInstructions memory_access{};
     struct PolynomialByteInstruction {
         InstructionFormId form;

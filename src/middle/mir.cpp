@@ -28713,7 +28713,54 @@ bool reduce_affine_address_inductions(
                 }
                 return saving;
             };
-            std::vector<std::optional<unsigned>> offset_costs(groups.size());
+            // The target cannot move the latch update through a call.
+            // Require every call in this pass to precede the carrier.
+            const auto crosses_call = [&](const Access& carrier) {
+                for (const auto block : loop.blocks) {
+                    if (block != carrier.block.value &&
+                        dominators.dominates(BlockId{block}, carrier.block)) continue;
+                    const auto& values = function.blocks[block].values;
+                    for (auto it = values.rbegin(); it != values.rend() && *it != carrier.load; ++it) {
+                        if (function.values[it->value].kind == ValueKind::Call) return true;
+                    }
+                }
+                return false;
+            };
+            // A writeback must advance the base once per pass. Accesses
+            // are collected in instruction order within each block. Across
+            // blocks use dominance to distinguish the two base values.
+            const auto folds_step = [&](const Group& group) {
+                const auto& costs = target.cost_model;
+                if (!costs.address_writeback || !costs.base_displacement || !single_exit ||
+                    group.accesses.size() > 32 || std::ranges::any_of(group.accesses, &Access::member))
+                    return false;
+                const auto width = static_cast<std::int64_t>(group.element_size);
+                const auto step = step_elements * group.scale * width;
+                const auto offset = [&](const Access& access) {
+                    return (access.element_offset - group.anchor) * width;
+                };
+                for (const auto& carrier : group.accesses) {
+                    if (!costs.address_writeback(options, group.element_size, offset(carrier), step) ||
+                        (carrier.block == loop.header && !tests_update) ||
+                        !dominators.dominates(carrier.block, latch) ||
+                        forest.innermost_loop(carrier.block) != forest.innermost_loop(loop.header) ||
+                        crosses_call(carrier)) continue;
+                    if (std::ranges::all_of(group.accesses, [&](const Access& access) {
+                            if (&access == &carrier) return true;
+                            const bool before = access.block == carrier.block
+                                ? &access < &carrier : dominators.dominates(access.block, carrier.block);
+                            // If neither dominates, require both displacements.
+                            // The original was checked in offset_saving.
+                            return before || costs.base_displacement(group.element_size, offset(access) - step);
+                        })) return true;
+                }
+                return false;
+            };
+            struct OffsetCost {
+                unsigned gain;
+                bool writeback;
+            };
+            std::vector<std::optional<OffsetCost>> offset_costs(groups.size());
             const auto profitable_setup = [&](const std::vector<bool>& choices) {
                 const auto bound = counting_bound(index_phi_id, update_id, tests_update, loop,
                                                    latch, groups, choices, base_endpoint);
@@ -28778,16 +28825,20 @@ bool reduce_affine_address_inductions(
                         std::ranges::all_of(group.accesses, [](const Access& access) {
                             return access.element_offset == 0;
                         });
+                    bool writeback = false;
                     if (price_offsets && std::has_single_bit(group.element_size)) {
                         // A narrow subscript is computed before extension.
                         // Price the actual memory scale, not its product
                         // with the scale already paid in that subscript.
                         auto& cost = offset_costs[index];
-                        if (!cost) cost = offset_saving(group);
-                        const auto gain = *cost + addressing(subtarget, group.element_size,
-                            static_cast<unsigned>(group.element_size));
-                        if (!gain || (gain == 1 && !bound)) return false;
-                        saving += static_cast<std::int64_t>(gain) * risc_weight;
+                        if (!cost) {
+                            const auto gain = offset_saving(group) + addressing(subtarget, group.element_size,
+                                static_cast<unsigned>(group.element_size));
+                            cost = OffsetCost{gain, gain && folds_step(group)};
+                        }
+                        writeback = cost->writeback;
+                        if (!cost->gain || (cost->gain == 1 && !bound && !writeback)) return false;
+                        saving += static_cast<std::int64_t>(cost->gain) * risc_weight;
                         extended = true;
                     } else if ((new_shape || indexed_exit) && addressing) {
                         unsigned cost = 0;
@@ -28808,7 +28859,7 @@ bool reduce_affine_address_inductions(
                         saving += 100U * multiply_latency(bytes);
                     }
                     if (group.scale < 0) saving += 100;
-                    saving -= 100;
+                    if (!writeback) saving -= 100;
                     extended = extended || (indexed_exit && addressing);
                     if (!new_shape) continue;
                     extended = true;

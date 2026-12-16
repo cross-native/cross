@@ -125,6 +125,15 @@ inline unsigned indexed_address_cost(const Subtarget&, std::uint64_t scale,
     return scale == 1 || (scale == bytes && std::has_single_bit(bytes)) ? 0U : 1U;
 }
 
+// index_updates can write back a signed nine-bit byte step on a scalar
+// transfer at the old (post-index) or new (pre-index) base.
+inline bool address_writeback(const CompilerOptions& options, std::uint64_t bytes,
+                              std::int64_t offset, std::int64_t step) {
+    return options.peephole2 && options.register_allocation &&
+           bytes <= 8 && std::has_single_bit(bytes) && step >= -256 && step <= 255 &&
+           (offset == 0 || offset == step);
+}
+
 // One ldr or str moves a scalar of 1 to 8 bytes, or a vector of 8 or 16
 // bytes in a d or q register, at any alignment; under -mstrict-align a
 // scalar needs its natural alignment, and a vector below its own is one ld1
