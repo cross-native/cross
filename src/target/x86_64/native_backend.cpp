@@ -21558,7 +21558,11 @@ private:
         // reads its left operand in place unless it may fuse into an FMA.
         {
             const auto never_resident = [&](machine::Register reg) {
-                return is_simd_register(reg) && !eligible[reg.id];
+                // A rematerialized vector has no color even in an
+                // otherwise resident leaf. load_vector rebuilds zero
+                // in the scratch for its operand position.
+                return is_simd_register(reg) &&
+                       (!eligible[reg.id] || is_rematerialized_zero_vector(current_, reg));
             };
             const auto stages_simd =
                 [&](const machine::Instruction& instruction) {
