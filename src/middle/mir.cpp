@@ -27075,6 +27075,12 @@ bool reduce_affine_address_inductions(
              group.scale > 1 && group.anchor == 0);
     };
 
+    const auto price_signed_offsets = [&](hir::TypeId type) {
+        return target.cost_model.indexed_address && options.optimize_for == OptimizationGoal::Speed &&
+               !options.wrapv && hir_module.address_bits == 64 && type_bits(hir_module, type) == 32 &&
+               signed_type(hir_module, type);
+    };
+
     // The bound an index tests when the chosen groups' recurrences leave it
     // counting passes only: the loop tests it against an invariant bound,
     // a chosen group accesses in every pass and can test its endpoint,
@@ -27134,11 +27140,14 @@ bool reduce_affine_address_inductions(
         const bool exact_constant = single_exit && start && integer_constant(*start) == 0 &&
             integer_constant(bound).has_value();
         bool every_pass = false;
-        std::unordered_set<std::uint32_t> bases;
+        const bool exact_addresses = price_signed_offsets(type);
+        std::unordered_set<std::uint32_t> covered;
         for (std::size_t index = 0; index < groups.size(); ++index) {
             if (!selected[index]) continue;
             const auto& group = groups[index];
-            bases.insert(group.base.value);
+            if (exact_addresses) {
+                for (const auto& access : group.accesses) covered.insert(access.address.value);
+            } else covered.insert(group.base.value);
             every_pass |= exit_group(group, exact_constant) &&
                 (!base_endpoint || (group.scale == 1 && group.anchor == 0)) &&
                 std::ranges::any_of(group.accesses, [&](const Access& access) {
@@ -27174,7 +27183,7 @@ bool reduce_affine_address_inductions(
                            user.kind == ValueKind::IndexedLoad) {
                     counts = user.operands.size() == 2 &&
                              user.operands[1] == current &&
-                             bases.contains(user.operands[0].value);
+                             covered.contains(exact_addresses ? user_id.value : user.operands[0].value);
                 } else if (user.kind == ValueKind::Phi ||
                            is_effectful_value(user) ||
                            !definition_blocks[user_id.value] ||
@@ -27607,6 +27616,29 @@ bool reduce_affine_address_inductions(
             if (!offsets.empty()) definition_blocks = value_definition_blocks(function);
         }
     }
+    // A new live range needs a preserved register at a call. Use the
+    // same budget for additional indexed and pointer recurrences. Check
+    // enclosing loops too: allocating a register in an inner walk can
+    // displace an outer value held across calls elsewhere in that loop.
+    const auto fits_calls = [&](const CanonicalLoop& loop, unsigned added, bool enclosing) {
+        if (!added) return true;
+        std::optional<BlockLiveness> live;
+        for (const auto& region : loops) {
+            if (region.header != loop.header &&
+                (!enclosing || !region.blocks.contains(loop.header.value))) continue;
+            const auto calls = loop_call_abis(function, hir_module, target, region.blocks);
+            if (calls.empty()) continue;
+            const RegisterBudget budget(function, hir_module, subtarget, options);
+            if (!budget.modeled()) return true;
+            if (!live) live = block_liveness(function);
+            auto preserved = budget.capacity(calls).front();
+            preserved += preserved * std::min(options.risc_cisc_balance, 100U) / 100U;
+            if (loop_pressure(function, budget, *live, region.blocks).across.front() +
+                    added > preserved) return false;
+        }
+        return true;
+    };
+
     // Consider all address views of the controlling counter together. Either
     // pay for extensions at their uses, widen the counter, or rebase streams
     // of an equal-step counter on the first access and share one index.
@@ -27616,7 +27648,8 @@ bool reduce_affine_address_inductions(
         const auto test = branch.value;
         if (!test || branch.kind != TerminatorKind::ConditionalBranch ||
             !loop.blocks.contains(branch.successors[0].value) ||
-            loop.blocks.contains(branch.successors[1].value) || options.wrapv || options.optimize_for != OptimizationGoal::Speed ||
+            loop.blocks.contains(branch.successors[1].value) || options.wrapv ||
+            options.optimize_for != OptimizationGoal::Speed ||
             !options.combine_addresses || !options.machine_combine ||
             (!costs.indexed_address && !costs.indexed_displacement) ||
             hir_module.address_bits != 64 || !single_exit ||
@@ -27678,8 +27711,13 @@ bool reduce_affine_address_inductions(
         for (std::size_t i = 0; i < terms.size(); ++i) {
             const auto term = terms[i];
             for (const auto& use : users.uses(term)) {
-                if ((term == back.value && use.user == id) || use.user == test ||
-                    !loop.blocks.contains(use.block.value)) continue;
+                if ((term == back.value && use.user == id) || use.user == test) continue;
+                if (!loop.blocks.contains(use.block.value)) {
+                    // Only the controlling phi gets a narrow exit view.
+                    // Keeping a derived value would duplicate its arithmetic.
+                    if (term != id) return false;
+                    continue;
+                }
                 if (!use.user || use.kind != UseKind::Operand) return false;
                 const auto& user = function.values[use.user->value];
                 if (user.kind == ValueKind::Binary && user.type == phi.type &&
@@ -27761,8 +27799,8 @@ bool reduce_affine_address_inductions(
         if (bases.size() < 2 && calls.empty()) return false;
 
         // Score distinct extensions once. The wide update and comparison
-        // replace the narrow pair, but their invariant inputs can stay live
-        // at both widths. Charge a spill when such a register does not fit.
+        // replace the narrow pair. Charge additional registers only for
+        // invariants that are still needed at their original width.
         unsigned paid = 0;
         for (const auto& [source, price] : extensions) paid += price;
         std::unordered_set<std::uint32_t> setup;
@@ -27770,13 +27808,12 @@ bool reduce_affine_address_inductions(
             if (!integer_constant(input)) setup.insert(input.value);
         if (!integer_constant(limit)) setup.insert(limit.value);
         const auto passes = fixed ? static_cast<std::uint64_t>(*end) : 4U;
-        auto extra = setup.size();
-        if (extra && !rebase) {
-            const RegisterBudget budget(function, hir_module, subtarget, options);
-            const auto pressure = loop_pressure(function, budget, block_liveness(function), loop.blocks);
-            if (pressure.peak[0] + extra > budget.capacity()[0] ||
-                (!calls.empty() && pressure.across[0] + extra > budget.capacity(calls)[0]))
-                extra *= 2;
+        unsigned extra = 0;
+        for (const auto input : setup) {
+            if (std::ranges::any_of(users.uses(ValueId{input}), [&](const ValueUse& use) {
+                    return !use.user || (use.user != test &&
+                        std::ranges::find(terms, *use.user) == terms.end());
+                })) ++extra;
         }
         // Keep the narrow test when addressing absorbs its extension.
         // Rebasing eliminates the second update and each distinct bias
@@ -27787,6 +27824,13 @@ bool reduce_affine_address_inductions(
         const bool widen = paid >= 2 && passes * paid > wide_cost;
         if (rebase && shared_cost >= shared_gain) rebase = false;
         if (!rebase && (!widen || other)) return false;
+        // The wide phi replaces one word phi. With rebasing each biased
+        // stream needs a start, but the partner's update goes away.
+        if (rebase) {
+            extra = static_cast<unsigned>(std::ranges::count_if(views,
+                [](const View& view) { return view.bias.has_value(); })) - 1U;
+        }
+        if (!fits_calls(loop, extra, true)) return false;
 
         auto& header = function.blocks[loop.header.value].values;
         const auto emit = [&](ManagedValue value, BlockId block, std::optional<ValueId> before = {}) {
@@ -28103,12 +28147,9 @@ bool reduce_affine_address_inductions(
                         const bool preserves_sign = signed_extension == signed_type(hir_module, from_type);
                         if (term && (same_width || address_truncation ||
                             (extension && preserves_sign &&
-                             (extends_index || (signed_extension && !options.wrapv &&
-                              options.optimize_for == OptimizationGoal::Speed &&
-                              target.cost_model.indexed_address && index_bits == 32 &&
-                              index_bits < hir_module.address_bits && signed_type(hir_module, index_type) &&
-                              exact_signed(source, 6, exact_signed)) || (use_body_bounds &&
-                                               exact_affine(*term, from_type)))))) result = term;
+                             (extends_index || (signed_extension && price_signed_offsets(index_type) &&
+                                                exact_signed(source, 6, exact_signed)) ||
+                              (use_body_bounds && exact_affine(*term, from_type)))))) result = term;
                     } else if (value.kind == ValueKind::Binary &&
                                value.operands.size() == 2) {
                         const auto left = derive(value.operands[0]);
@@ -28611,6 +28652,61 @@ bool reduce_affine_address_inductions(
                     maximum_passes = *distance / step + (*distance % step != 0);
                 }
             }
+            // A register offset may absorb the whole address. Starting at
+            // the exact subscripts this pointer replaces, walk back only
+            // through operations whose last use disappears with the group.
+            // In particular, neither a bounds check's i+1 nor the counter
+            // update pays for another step. Shared operations count once.
+            // The new alternatives are for arithmetic done in the word
+            // domain. Leave plain-index and address-width walks to the
+            // existing pointer policy when no such alternative exists.
+            const bool price_offsets = price_signed_offsets(index_type) &&
+                std::ranges::any_of(groups, [&](const Group& group) {
+                    return std::ranges::any_of(group.accesses, [&](const Access& access) {
+                        const auto& address = function.values[access.address.value];
+                        const auto& offset = function.values[address.operands[1].value];
+                        return offset.kind == ValueKind::Cast && offset.cast == CastOperation::SignExtend &&
+                               offset.operands[0] != index_phi_id;
+                    });
+                });
+            std::optional<UseLists> offset_uses;
+            const auto offset_saving = [&](const Group& group) {
+                if (!offset_uses) offset_uses.emplace(function);
+                std::unordered_set<std::uint32_t> removed;
+                std::vector<ValueId> pending;
+                for (const auto& access : group.accesses) {
+                    if (!target.cost_model.base_displacement ||
+                        !target.cost_model.base_displacement(group.element_size,
+                            (access.element_offset - group.anchor) * static_cast<std::int64_t>(group.element_size)))
+                        return 0U;
+                    if (removed.insert(access.address.value).second)
+                        pending.push_back(function.values[access.address.value].operands[1]);
+                }
+                unsigned saving = 0;
+                while (!pending.empty()) {
+                    const auto id = pending.back();
+                    pending.pop_back();
+                    if (id == index_phi_id || id == update_id || removed.contains(id.value) ||
+                        invariant(loop, id)) continue;
+                    const auto& op = function.values[id.value];
+                    if (std::ranges::any_of(offset_uses->uses(id), [&](const ValueUse& use) {
+                            return !use.user || !removed.contains(use.user->value);
+                        })) continue;
+                    if (op.kind == ValueKind::Cast && op.cast == CastOperation::SignExtend &&
+                        function.values[op.operands[0].value].type == index_type) {
+                        saving += subtarget.integer_operation_instructions(CostedIntegerOperation::SignExtend,
+                            {index_bits, true, {}, true, group.element_size}).value_or(0);
+                    } else if (op.kind == ValueKind::Binary && op.type == index_type) {
+                        // affine_offset already restricted these to adds,
+                        // differences and constant products or shifts.
+                        ++saving;
+                    } else continue;
+                    removed.insert(id.value);
+                    pending.insert(pending.end(), op.operands.begin(), op.operands.end());
+                }
+                return saving;
+            };
+            std::vector<std::optional<unsigned>> offset_costs(groups.size());
             const auto profitable_setup = [&](const std::vector<bool>& choices) {
                 const auto bound = counting_bound(index_phi_id, update_id, tests_update, loop,
                                                    latch, groups, choices, base_endpoint);
@@ -28668,22 +28764,6 @@ bool reduce_affine_address_inductions(
                     const bool new_shape = edge_entry || group.header_access || !original ||
                                            group.scale < 0 || group.anchor != 0;
                     const auto addressing = target.cost_model.indexed_address;
-                    // Distinct narrow lanes add their displacements before
-                    // extension. A pointer can encode those offsets directly.
-                    if (addressing && group.scale > 1 && index_bits < hir_module.address_bits &&
-                        signed_type(hir_module, index_type) && !options.wrapv &&
-                        options.optimize_for == OptimizationGoal::Speed && target.cost_model.base_displacement) {
-                        std::unordered_set<std::uint32_t> lanes;
-                        for (const auto& access : group.accesses) {
-                            const auto& address = function.values[access.address.value];
-                            const auto& offset = function.values[address.operands[1].value];
-                            if (offset.kind == ValueKind::Cast && offset.cast == CastOperation::SignExtend &&
-                                target.cost_model.base_displacement(group.element_size,
-                                    (access.element_offset - group.anchor) * static_cast<std::int64_t>(group.element_size)))
-                                lanes.insert(offset.operands.front().value);
-                        }
-                        if (lanes.size() > 1) saving += static_cast<std::int64_t>(lanes.size() - 1) * 100;
-                    }
                     // With an early exit the integer index often survives as
                     // the search result. Charge the actual indexed operand
                     // before introducing a second loop-carried value.
@@ -28691,7 +28771,18 @@ bool reduce_affine_address_inductions(
                         std::ranges::all_of(group.accesses, [](const Access& access) {
                             return access.element_offset == 0;
                         });
-                    if ((new_shape || indexed_exit) && addressing) {
+                    if (price_offsets && std::has_single_bit(group.element_size)) {
+                        // A narrow subscript is computed before extension.
+                        // Price the actual memory scale, not its product
+                        // with the scale already paid in that subscript.
+                        auto& cost = offset_costs[index];
+                        if (!cost) cost = offset_saving(group);
+                        const auto gain = *cost + addressing(subtarget, group.element_size,
+                            static_cast<unsigned>(group.element_size));
+                        if (!gain || (gain == 1 && !bound)) return false;
+                        saving += static_cast<std::int64_t>(gain) * risc_weight;
+                        extended = true;
+                    } else if ((new_shape || indexed_exit) && addressing) {
                         unsigned cost = 0;
                         for (const auto& access : group.accesses) {
                             const auto& load = function.values[access.load.value];
@@ -28821,30 +28912,21 @@ bool reduce_affine_address_inductions(
                         }
                     }
                 }
-                // A recurrence of a base that the loop forms holds a value
-                // that no pass kept before, so in a loop with calls the
-                // recurrences live across them, in the registers the calls
-                // preserve beside the values already live there; where they
-                // do not fit, such groups keep their indices.
-                std::vector<std::size_t> formed;
-                for (std::size_t index = 0; index < groups.size(); ++index) {
-                    if (selected[index] &&
-                        loop.blocks.contains(definition_blocks[groups[index].base.value]->value)) {
-                        formed.push_back(index);
+                // A base formed in the loop adds a live range. The new
+                // narrow-offset choices also need a register when the
+                // integer step survives, even for an invariant base.
+                if (price_offsets) {
+                    if (!fits_calls(loop, added, true))
+                        std::fill(selected.begin(), selected.end(), false);
+                } else {
+                    std::vector<std::size_t> formed;
+                    for (std::size_t index = 0; index < groups.size(); ++index) {
+                        if (selected[index] &&
+                            loop.blocks.contains(definition_blocks[groups[index].base.value]->value))
+                            formed.push_back(index);
                     }
-                }
-                const auto calls = formed.empty() || added == 0
-                    ? std::vector<const AbiEntry*>{}
-                    : loop_call_abis(function, hir_module, target, loop.blocks);
-                if (!calls.empty()) {
-                    const RegisterBudget budget(function, hir_module, subtarget, options);
-                    auto preserved = budget.capacity(calls).front();
-                    preserved += preserved * std::min(options.risc_cisc_balance, 100U) / 100U;
-                    if (budget.modeled() &&
-                        loop_pressure(function, budget, block_liveness(function), loop.blocks)
-                                .across.front() + added > preserved) {
+                    if (!formed.empty() && !fits_calls(loop, added, false))
                         for (const auto index : formed) selected[index] = false;
-                    }
                 }
             }
 
