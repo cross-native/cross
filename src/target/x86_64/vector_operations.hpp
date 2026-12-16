@@ -92,6 +92,17 @@ inline std::vector<InstructionCostId> vector_operation_instructions(
     const Subtarget& subtarget, const VectorOperationCostQuery& query) {
     using I = Instruction;
     using O = CostedVectorOperation;
+    if (query.floating && query.vector_bits == 128 && query.element_bits == 32) {
+        if (query.operation == O::PackSignedToFloat)
+            return {I::Movd, I::Movd, I::Punpckldq, I::Movd, I::Movd, I::Punpckldq, I::Punpcklqdq, I::Cvtdq2ps};
+        if (query.operation == O::DeinterleaveTwo || query.operation == O::DeinterleaveFour) {
+            const auto pairs = query.operation == O::DeinterleaveTwo ? 1U : 4U;
+            const bool avx = subtarget.has_feature(Feature::Avx);
+            std::vector<InstructionCostId> cost(2 * pairs, avx ? I::Vshufps : I::Shufps);
+            if (!avx) cost.insert(cost.end(), pairs, I::Movdqa);
+            return cost;
+        }
+    }
     if (query.operation == O::PairedWideningMultiply && !query.floating && query.element_bits == 32 &&
         query.vector_bits == 128 && !subtarget.has_feature(Feature::Sse41))
         return {I::Movdqa, I::Pmullw, I::Pmulhw, I::Movdqa, I::Punpcklwd, I::Punpckhwd};

@@ -252,6 +252,7 @@ add_library(cross_middle
     src/middle/mir_debug.cpp
     src/middle/mir_memory.cpp
     src/middle/mir_memory_vectorize.cpp
+    src/middle/mir_interleaved.cpp
     src/middle/mir_output_vectorize.cpp
     src/middle/mir_pass.cpp
     src/middle/mir_fit_cache.cpp
@@ -8784,6 +8785,16 @@ if(BUILD_TESTING)
                 LABELS "check.runtime;arch.x86_64;backend.native;middle;feature.vector;feature.optimization;opt.${entry_level}")
         endif()
     endforeach()
+    add_test(NAME cross_interleaved_vr4300 COMMAND "${CMAKE_COMMAND}"
+        -DCC=$<TARGET_FILE:cross_cc> -DSOURCE=${CMAKE_SOURCE_DIR}/test/middle/interleaved.x
+        -DSTARTUP=${CMAKE_SOURCE_DIR}/test/support/mips_entry_start.s
+        -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/interleaved-vr4300
+        -DMIPS_CPUS=vr4300 -DMIPS_ENDIANS=b -DMIPS_SINGLE_CASE=ON
+        -DEXPECTED=P "-DCC_FLAGS=-O2;-ffp-contract=off"
+        -P "${CMAKE_SOURCE_DIR}/test/language/semantics/mips.cmake")
+    set_tests_properties(cross_interleaved_vr4300 PROPERTIES
+        LABELS "check.runtime;arch.mips;isa.vr4300;endian.big;backend.native;middle;feature.vector;feature.optimization"
+        SKIP_REGULAR_EXPRESSION "skipping MIPS")
     foreach(output_arch aarch64 x86-64 x86-64-v3)
         if(output_arch STREQUAL "aarch64")
             set(output_label arch.aarch64)
@@ -8794,6 +8805,14 @@ if(BUILD_TESTING)
         else()
             continue()
         endif()
+        add_test(NAME cross_interleaved_${output_arch}
+            COMMAND "${CMAKE_COMMAND}" -DCC=$<TARGET_FILE:cross_cc> -DAS=$<TARGET_FILE:cross_as>
+                -DLD=$<TARGET_FILE:cross_ld> -DHOST_CXX=${CMAKE_CXX_COMPILER}
+                -DSOURCE=${CMAKE_SOURCE_DIR}/test/middle/interleaved.x -DARCH=${output_arch}
+                -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/interleaved-${output_arch}
+                -P "${CMAKE_SOURCE_DIR}/test/middle/interleaved.cmake")
+        set_tests_properties(cross_interleaved_${output_arch} PROPERTIES
+            LABELS "check.runtime;${output_label};backend.native;middle;feature.codegen;feature.vector;feature.optimization")
         foreach(output_abi IN LISTS output_abis)
             set(output_name ${output_arch})
             if(output_abi STREQUAL "x" OR output_abi STREQUAL "ms_abi")

@@ -40547,7 +40547,9 @@ void optimize_after_inlining(ManagedModule& module, hir::Module& hir_context,
                 bool outputs = false;
                 if (!subtarget.target().native_vector_widths.empty() &&
                     options.optimize_for == OptimizationGoal::Speed) {
-                    while (vectorize_output_loops(function, hir_context, subtarget, options,
+                    while (vectorize_interleaved_loops(function, hir_context, subtarget, options,
+                               analyses.loops().canonical_loops(), analyses.uses()) ||
+                           vectorize_output_loops(function, hir_context, subtarget, options,
                                analyses.loops().canonical_loops(), analyses.dominators(), analyses.uses())) {
                         analyses.invalidate(PreservedAnalyses::none());
                         outputs = true;

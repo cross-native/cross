@@ -6332,13 +6332,16 @@ private:
         carried_.insert(id.value);
     }
 
-    // Whether every use of `id`, a splat of a floating scalar, multiplies it
-    // by element (element_of).
-    bool multiplied_by_element(mir::ValueId id) const {
+    // Keep a scalar load for element multiplies and two-lane pairs. A
+    // replicated load would hide the first field from structure selection.
+    bool scalar_lane_uses(mir::ValueId id) const {
         if (!shape_of(id) || !shape_of(id)->floating) return false;
         for (const auto& item : source_->values) {
             for (const auto operand : item.operands) {
                 if (operand != id) continue;
+                if (item.kind == mir::ValueKind::InsertElement && item.operands.front() == id &&
+                    shape_of(id)->lanes == 2 && shape_of(id)->element_bits == 32 &&
+                    constant_of(item.operands[1]) == 1) continue;
                 if (item.kind != mir::ValueKind::Binary || item.binary != mir::BinaryOperation::Multiply) {
                     return false;
                 }
@@ -6351,8 +6354,7 @@ private:
     // only it reads stores the lane itself (str of the b, h, s, or d view
     // for lane 0, st1 of the lane from a base register, or the lane's dup),
     // and a splat of a load through a pointer in a register that only it
-    // reads loads every lane (ld1r), unless multiplies read the splat's
-    // lane directly.
+    // reads loads every lane (ld1r), unless users read just one lane.
     void find_lane_accesses() {
         find_constant_vectors();
         if (!options_.machine_combine) return;
@@ -6365,7 +6367,7 @@ private:
                     const auto scalar = item.operands.front();
                     const auto loaded = through_copies(scalar);
                     if (shape && bits_of(scalar) == shape->element_bits &&
-                        lone_load(loaded, block.id.value, shape->element_bits / 8U) && !multiplied_by_element(id)) {
+                        lone_load(loaded, block.id.value, shape->element_bits / 8U) && !scalar_lane_uses(id)) {
                         carry(scalar, loaded);
                     }
                     continue;

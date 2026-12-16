@@ -861,6 +861,9 @@ enum class CostedVectorOperation {
     WideningMultiplySubtract,
     FloatToSignedInteger,
     FloatToUnsignedInteger,
+    PackSignedToFloat,
+    DeinterleaveTwo,
+    DeinterleaveFour,
 };
 
 struct VectorOperationCostQuery {

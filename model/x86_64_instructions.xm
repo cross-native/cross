@@ -6241,6 +6241,14 @@ instruction "sqrtsd" {
     writes = ["dst"];
 }
 
+instruction "cvtdq2ps" {
+    architecture = "x86-64";
+    operands = ["dst:xmm", "src:xmm"];
+    encoding = "forms";
+    reads = ["src"];
+    writes = ["dst"];
+}
+
 instruction "cvtss2sd" {
     architecture = "x86-64";
     operands = ["dst:xmm", "src:xmm"];
@@ -6751,6 +6759,14 @@ instruction "psrad" {
     operands = ["dst:xmm", "src:i8"];
     encoding = "forms";
     reads = ["dst"];
+    writes = ["dst"];
+}
+
+instruction "shufps" {
+    architecture = "x86-64";
+    operands = ["dst:xmm", "op1:xmm", "op2:i8"];
+    encoding = "forms";
+    reads = ["dst", "op1"];
     writes = ["dst"];
 }
 

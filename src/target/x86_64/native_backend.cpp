@@ -1719,6 +1719,41 @@ public:
             sign_mask(shape);
         } else if (value_.opcode == Op::VmulWordsSigned || value_.opcode == Op::VmulWordsUnsigned) {
             widening_word_product();
+        } else if (value_.opcode == Op::VshuffleSingles) {
+            const auto target = value_.defs.front();
+            const auto left = load_vector(value_.uses[0], 0);
+            const auto right = load_vector(value_.uses[1], 1);
+            const auto mask = value_.operands[2];
+            auto dest = resident(target, 128).value_or(xmm(2));
+            if (avx()) {
+                form(Op::SimdVshufps, {mask, r(right), r(left)}, r(dest));
+            } else {
+                if (dest == right && dest != left) dest = xmm(2);
+                move(Op::SimdMovaps, left, dest);
+                form(Op::SimdShufps, {mask, r(right)}, r(dest), true);
+            }
+            store_vector(target, dest);
+        } else if (value_.opcode == Op::VpackSignedToFloat) {
+            const auto target = value_.defs.front();
+            const auto dest = resident(target, 128).value_or(xmm(0));
+            const auto dword = [&](unsigned lane, Reg out) {
+                const auto input = value_.uses[lane];
+                auto from = color(input);
+                if (!from) {
+                    from = gpr("rax", 32);
+                    load_integer(input, *from);
+                }
+                form(Op::SimdMovd, {r(*from)}, r(out));
+            };
+            dword(0, dest);
+            dword(1, xmm(1));
+            form(Op::SimdPunpckldq, {r(xmm(1))}, r(dest), true);
+            dword(2, xmm(1));
+            dword(3, xmm(2));
+            form(Op::SimdPunpckldq, {r(xmm(2))}, r(xmm(1)), true);
+            form(Op::SimdPunpcklqdq, {r(xmm(1))}, r(dest), true);
+            form(Op::SimdCvtdq2ps, {r(dest)}, r(dest)).may_trap = value_.may_trap;
+            store_vector(target, dest);
         } else if (value_.opcode == Op::VwordHalf) {
             const auto source = load_vector(value_.uses.front(), 0);
             const auto target = value_.defs.front();
@@ -10133,6 +10168,55 @@ private:
         return words;
     }
 
+    // Recognize four ordered inserts over a splat. A two-source shuffle
+    // selects the low pair from one register and the high pair from another.
+    std::optional<machine::Instruction> select_four_singles(const mir::ManagedValue& value) {
+        using K = mir::ValueKind;
+        if (!options_.vector_combine || options_.optimize_for != OptimizationGoal::Speed ||
+            !is_vector(hir_, value.type) || !vector_is_floating(hir_, value.type) ||
+            hir_.type(value.type).lanes != 4 || type_bits(hir_, value.type) != 128) return {};
+        const bool convert = value.kind == K::Cast;
+        if (convert && value.cast != mir::CastOperation::SignedIntegerToFloat) return {};
+        const auto get = [&](mir::ValueId id) -> const auto& { return source_->values[id.value]; };
+        const auto* node = convert ? &get(value.operands.front()) : &value;
+        if (node->kind != K::InsertElement || type_bits(hir_, node->type) != 128 ||
+            hir_.type(node->type).lanes != 4) return {};
+        std::array<mir::ValueId, 4> lanes;
+        for (unsigned lane = 3; lane; --lane) {
+            if (node->kind != K::InsertElement) return {};
+            const auto& index = get(node->operands[1]);
+            if (index.kind != K::ConstantInteger || index.integer_high || index.integer != lane) return {};
+            lanes[lane] = node->operands[2];
+            node = &get(node->operands.front());
+        }
+        if (node->kind != K::Splat) return {};
+        lanes[0] = node->operands.front();
+        auto result = target_instruction(convert ? Opcode::VpackSignedToFloat : Opcode::VshuffleSingles,
+                                         value.location);
+        result.defs = {reg(value.id)};
+        unsigned mask = 0;
+        for (unsigned k = 0; k < lanes.size(); ++k) {
+            const auto& input = get(lanes[k]);
+            if (convert) {
+                if (input.kind != K::Cast || input.cast != mir::CastOperation::ZeroExtend) return {};
+                result.uses.push_back(reg(input.id));
+            } else {
+                if (input.kind != K::ExtractElement || get(input.operands[0]).type != value.type) return {};
+                const auto& index = get(input.operands[1]);
+                if (index.kind != K::ConstantInteger || index.integer_high || index.integer >= 4) return {};
+                mask |= static_cast<unsigned>(index.integer) << (2 * k);
+                if (k % 2 == 0) result.uses.push_back(reg(input.operands[0]));
+                else if (result.uses.back() != reg(input.operands[0])) return {};
+            }
+        }
+        for (auto use : result.uses) result.operands.push_back(register_operand(use));
+        if (!convert) result.operands.push_back(immediate_operand(mask, 0, machine::i32));
+        result.operands.push_back(vector_metadata(value.type));
+        for (auto name : {"xmm0", "xmm1", "xmm2"}) append_fixed_clobber(result, name, machine::i128);
+        if (convert) append_fixed_clobber(result, "rax", machine::i64);
+        return result;
+    }
+
     // Integer lane insertion uses a frame home. When every inserted lane is
     // the splatted base plus a constant, a packed add applies all offsets.
     std::optional<machine::Instruction> select_lane_offsets(
@@ -11075,6 +11159,7 @@ private:
             }
         }
         if (value.kind == ValueKind::Cast) {
+            if (auto packed = select_four_singles(value)) return *packed;
             if (const auto slice = word_half(value)) {
                 auto instruction = target_instruction(Opcode::VwordHalf, value.location);
                 const auto source = reg(slice->first);
@@ -11271,6 +11356,7 @@ private:
             return instruction;
         }
         if (value.kind == ValueKind::InsertElement) {
+            if (auto packed = select_four_singles(value)) return *packed;
             if (auto add = select_lane_offsets(value, before)) return *add;
             auto instruction = target_instruction(Opcode::Vinsert, value.location);
             const auto vector = reg(value.operands[0]);
@@ -19829,7 +19915,7 @@ private:
                     Opcode::VglobalLoad, Opcode::VglobalStore, Opcode::Vadd, Opcode::Vsub, Opcode::Vand, Opcode::Vor, Opcode::Vxor,
                     Opcode::VmulWordsSigned, Opcode::VmulWordsUnsigned, Opcode::VwordLowProduct,
                     Opcode::VwordSignedHigh, Opcode::VwordUnsignedHigh, Opcode::VwordZipLow, Opcode::VwordZipHigh,
-                    Opcode::VwordHalf,
+                    Opcode::VwordHalf, Opcode::VshuffleSingles, Opcode::VpackSignedToFloat,
                     Opcode::Vbswap16, Opcode::Vbswap16Mask, Opcode::VsignMask,
                     Opcode::Vselect, Opcode::VselectSign, Opcode::Vextremum, Opcode::VandNot,
                 };

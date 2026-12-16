@@ -176,6 +176,17 @@ inline std::vector<InstructionCostId> vector_operation_instructions(
         !lanes || (query.floating && query.element_bits < 32)) {
         return {};
     }
+    if (query.floating && query.element_bits == 32) {
+        if (query.operation == O::PackSignedToFloat && query.vector_bits == 128)
+            return {I::VectorDup, I::VectorIns, I::VectorIns, I::VectorIns, I::VectorScvtf};
+        // Two records. Charge the row shuffle fallback even if allocation
+        // lets lane packing use a single structure load.
+        if (query.vector_bits == 64) {
+            if (query.operation == O::DeinterleaveTwo) return {I::VectorZip1, I::VectorExt};
+            if (query.operation == O::DeinterleaveFour)
+                return {I::VectorZip1, I::VectorExt, I::VectorZip2, I::VectorExt};
+        }
+    }
     if (query.operation == O::WideningMultiply || query.operation == O::WideningMultiplyAdd ||
         query.operation == O::WideningMultiplySubtract) {
         if (query.vector_bits != 128 || query.floating || query.element_bits < 16) return {};

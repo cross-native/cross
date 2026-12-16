@@ -246,6 +246,11 @@ bool expand_wide_integers(ManagedFunction& function, hir::Module& hir_module,
                                              const CompilerOptions& options,
                                              bool floating, unsigned element_bits);
 
+// Pack independent floating stores across adjacent iterations.
+[[nodiscard]] bool vectorize_interleaved_loops(
+    ManagedFunction& function, hir::Module& module, const Subtarget& target,
+    const CompilerOptions& options, std::span<const CanonicalLoop> loops, const UseLists& uses);
+
 // Strip-mine independent output lanes around an ordered inner recurrence.
 [[nodiscard]] bool vectorize_output_loops(ManagedFunction& function, hir::Module& module,
                                           const Subtarget& target, const CompilerOptions& options,
