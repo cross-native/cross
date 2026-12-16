@@ -21559,11 +21559,7 @@ private:
         // reads its left operand in place unless it may fuse into an FMA.
         {
             const auto never_resident = [&](machine::Register reg) {
-                // A rematerialized vector has no color even in an
-                // otherwise resident leaf. load_vector rebuilds zero
-                // in the scratch for its operand position.
-                return is_simd_register(reg) &&
-                       (!eligible[reg.id] || is_rematerialized_zero_vector(current_, reg));
+                return is_simd_register(reg) && !eligible[reg.id];
             };
             const auto stages_simd =
                 [&](const machine::Instruction& instruction) {
@@ -21588,6 +21584,12 @@ private:
                                instruction,
                                machine::VirtualRegisterClass::Memory) ||
                            touches(never_resident) ||
+                           // load_vector rebuilds zero in its operand scratch.
+                           // The definition emits nothing and a resident phi
+                           // edge zeroes the destination directly.
+                           (!is_phi(instruction) && std::ranges::any_of(instruction.uses, [&](auto reg) {
+                               return is_simd_register(reg) && is_rematerialized_zero_vector(current_, reg);
+                           })) ||
                            (!extra_simd_colors_safe &&
                             touches(is_simd_register));
                 };
