@@ -17414,6 +17414,10 @@ if(BUILD_TESTING)
             LABELS "${edge_labels};arch.mips;isa.mips64;profile.n64;endian.big"
             SKIP_REGULAR_EXPRESSION "skipping MIPS")
     endfunction()
+    add_native_matrix_runtime(dispatch_pressure dispatch-pressure backend/native
+        "feature.register-allocation;feature.calls")
+    add_native_matrix_runtime(dispatch_pressure dispatch-pressure backend/native
+        "feature.register-allocation;feature.calls" -fno-register-allocation)
     set(register_record_dir "${CMAKE_SOURCE_DIR}/test/backend/native")
     set(register_record_labels "backend.native;feature.records;feature.abi;opt.O2")
     foreach(arch x86_64 aarch64 mips)
