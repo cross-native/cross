@@ -98,7 +98,8 @@ std::optional<MapLoop> map_loop(const ManagedFunction& f, const hir::Module& mod
 
 // Compare whole storage, never scalar offsets that may coincide on
 // different iterations. Keep unknown pointer pairs scalar.
-bool independent(const ManagedFunction& f, const MapLoop& plan, const AccessAnalysis& memory) {
+bool independent(const ManagedFunction& f, const hir::Module& module,
+                 const MapLoop& plan, const AccessAnalysis& memory) {
     std::vector<MemoryAccess> stores;
     for (auto id : plan.stores) {
         auto write = memory.access(f.values[id.value]);
@@ -112,6 +113,18 @@ bool independent(const ManagedFunction& f, const MapLoop& plan, const AccessAnal
     for (auto id : plan.loads) {
         auto read = memory.access(f.values[id.value]);
         if (!read) return false;
+        // An own slot that has not escaped at a pointer-returning call
+        // cannot be reached through its result, even if the slot escapes
+        // later in the loop. Follow only pointer-preserving operations.
+        auto root = f.values[id.value].operands[0];
+        while (true) {
+            const auto& v = f.values[root.value];
+            if (v.kind != K::IndexedAddress && !(v.kind == K::Cast && v.cast == CastOperation::Reinterpret))
+                break;
+            if (module.type(f.values[v.operands[0].value].type).kind != hir::Type::Kind::Pointer) break;
+            root = v.operands[0];
+        }
+        if (f.values[root.value].kind == K::Call) read->point = root;
         read->address.offset = 0;
         read->address.index.reset();
         read->address.scale = 0;
@@ -142,7 +155,8 @@ struct MapGroup {
     using Values = std::unordered_map<std::uint32_t, ValueId>;
     std::array<Values, 4> copies{};
     Values vectors{};
-    unsigned scalar{}, work{}, setup{}, loads{};
+    std::unordered_set<std::uint32_t> reads{};
+    unsigned scalar{}, work{}, setup{};
 
     bool inside(ValueId id) const {
         const auto block = uses.definition_block(id);
@@ -186,19 +200,20 @@ struct MapGroup {
 
     // Affine in the original index width. No intermediate extension or
     // narrowing is allowed inside this modular expression.
-    std::optional<unsigned> step(ValueId id) const {
+    std::optional<unsigned> step(ValueId id, unsigned depth = 0) const {
+        if (depth > 8) return {};
         const auto& v = f.values[id.value];
         if (!inside(id) || v.kind == K::ConstantInteger) return 0;
         if (v.kind == K::Phi) return 1;
         if (v.kind != K::Binary || (v.binary != B::Add && v.binary != B::Multiply)) return {};
-        const auto left = step(v.operands[0]);
+        const auto left = step(v.operands[0], depth + 1);
         if (!left) return {};
         if (v.binary == B::Multiply) {
             const auto& scale = f.values[v.operands[1].value];
-            if (scale.kind != K::ConstantInteger || scale.integer_high || scale.integer > 4) return {};
+            if (scale.kind != K::ConstantInteger || scale.integer_high || scale.integer > 4 || *left * scale.integer > 4) return {};
             return *left * static_cast<unsigned>(scale.integer);
         }
-        const auto right = step(v.operands[1]);
+        const auto right = step(v.operands[1], depth + 1);
         if (!right || *left + *right > 4) return {};
         return *left + *right;
     }
@@ -337,8 +352,10 @@ struct MapGroup {
                     columns[k] = unzip(rows[k % 2], rows[k % 2 + 2], k / 2);
             }
         }
-        for (unsigned k = 0; k < n; ++k) vectors.emplace(members[k].value, columns[k]);
-        loads += n;
+        for (unsigned k = 0; k < n; ++k) {
+            vectors.emplace(members[k].value, columns[k]);
+            reads.insert(members[k].value);
+        }
         return true;
     }
 
@@ -376,7 +393,7 @@ struct MapGroup {
             // A zero-extended byte is exactly representable as signed i32.
             const auto values = pack(module.vector_of(word, lanes), words);
             result = b.cast(at, packed, CastOperation::SignedIntegerToFloat, values);
-            ++loads;
+            if (!reads.insert(read.id.value).second) return {};
             ++scalar;
         } else if (v.kind == K::Binary) {
             if (v.binary != B::Add && v.binary != B::Subtract && v.binary != B::Multiply) return {};
@@ -416,7 +433,7 @@ struct MapGroup {
         // The scalar gathers and their address graphs cost the same on
         // both sides. Charge lane offsets, splats and the extra exit test.
         const auto groups = plan.trips / lanes;
-        return loads == plan.loads.size() && (work + 2) * std::uint64_t{groups} + setup + 2 <
+        return reads.size() == plan.loads.size() && (work + 2) * std::uint64_t{groups} + setup + 2 <
             (scalar + 2) * std::uint64_t{groups} * lanes;
     }
 };
@@ -470,7 +487,8 @@ bool build_map(ManagedFunction& trial, const ManagedFunction& f, hir::Module& mo
 bool vectorize_interleaved_loops(ManagedFunction& function, hir::Module& module,
                                  const Subtarget& target, const CompilerOptions& options,
                                  std::span<const CanonicalLoop> loops, const UseLists& uses) {
-    if (!options.vector_combine || !options.machine_combine ||
+    if (!options.vector_combine || !options.machine_combine || !options.machine_dce ||
+        !options.register_allocation ||
         exception_behavior(function, module, options.floating_environment) != floating::ExceptionBehavior::Ignore)
         return false;
     const auto bits = preferred_vector_bits(target, options, true, 32);
@@ -481,8 +499,9 @@ bool vectorize_interleaved_loops(ManagedFunction& function, hir::Module& module,
             const auto data = function.values[id.value].operands[1];
             return module.unqualified(function.values[data.value].type) != *module.builtin(BuiltinType::F32);
         })) continue;
-        if (!independent(function, *plan, AccessAnalysis(function, module, target.target()))) continue;
+        if (!independent(function, module, *plan, AccessAnalysis(function, module, target.target()))) continue;
         for (const auto lanes : {4U, 2U}) {
+            if (lanes == 2 && !options.tree_slp_vectorize) continue;
             if (lanes * 32 > bits || plan->trips < lanes || (plan->relative && plan->trips % lanes)) continue;
             auto trial = function;
             if (!build_map(trial, function, module, target, options, loop, uses, *plan, lanes)) continue;

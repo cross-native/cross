@@ -60,6 +60,29 @@ static u32 bits(in f32 x) {
         dst[i] = src[2*i] + src[2*i+1];
 }
 
+[[noinline]] global u8 *bytes_of(in f32 *p) {
+    return (u8 *)p;
+}
+
+// The input is the result of the very call that captures the output.
+// Each step must read the preceding step's store.
+[[noinline]] global i32 captured() {
+    f32 x[13], y[13];
+    for (i32 i = 0; i < 13; ++i) { x[i] = (f32)(i+1); y[i] = (f32)(i+1); }
+    const u8 *src = bytes_of(x);
+    for (i32 i = 0; i < 12; ++i) {
+        f32 a = src[i*4+1], b = src[i*4+2];
+        x[i+1] = 0.125f32*a + 0.25f32*b + 1.75f32;
+    }
+    const volatile u8 *v = bytes_of(y);
+    for (i32 i = 0; i < 12; ++i) {
+        f32 a = v[i*4+1], b = v[i*4+2];
+        y[i+1] = 0.125f32*a + 0.25f32*b + 1.75f32;
+        if (bits(x[i+1]) != bits(y[i+1])) return 9;
+    }
+    return 0;
+}
+
 global i32 test_main() {
     u8 bytes[64];
     for (i32 i = 0; i < 64; ++i) bytes[i] = (u8)(255-i*73);
@@ -72,7 +95,7 @@ global i32 test_main() {
     overlap(x+4, x);
     for (i32 i = 0; i < 9; ++i) y[i+4] = y[i*2]+y[i*2+1];
     for (i32 i = 0; i < 18; ++i) if (bits(x[i]) != bits(y[i])) return 8;
-    return 0;
+    return captured();
 }
 
 global i32 test_entry() { return test_main(); }

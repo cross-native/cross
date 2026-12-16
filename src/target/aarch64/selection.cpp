@@ -656,6 +656,7 @@ private:
     void count_uses() {
         uses_.assign(source_->values.size(), 0);
         phi_addresses_.clear();
+        pair_bases_.clear();
         const auto use = [&](mir::ValueId id) {
             if (id.value < uses_.size()) ++uses_[id.value];
         };
@@ -3724,7 +3725,10 @@ private:
             const auto size = element_size(source);
             // A PHI already needs this computed pointer. Reusing it allows
             // the preceding access to advance its base with writeback.
-            if (options_.peephole2 && phi_addresses_.contains(source.id.value))
+            // A shared pair base also lets all fields use the same
+            // register when selecting interleaved loads.
+            if ((options_.peephole2 && phi_addresses_.contains(source.id.value)) ||
+                pair_bases_.contains(source.id.value))
                 return Address::at(reg(source.id));
             if (!constant_of(source.operands[1]) && size != bytes && size != 1) {
                 return Address::at(reg(through_casts(pointer)));
@@ -6366,6 +6370,13 @@ private:
                     const auto shape = shape_of(id);
                     const auto scalar = item.operands.front();
                     const auto loaded = through_copies(scalar);
+                    if (shape && shape->lanes == 2 && shape->element_bits == 32 && shape->floating &&
+                        options_.tree_slp_vectorize && !strict && value(loaded).kind == mir::ValueKind::PointerLoad) {
+                        const auto base = through_casts(value(loaded).operands.front());
+                        if (uses_[base.value] > 1 && value(base).kind == mir::ValueKind::IndexedAddress &&
+                            !constant_of(value(base).operands[1]) && scalar_lane_uses(id))
+                            pair_bases_.insert(base.value);
+                    }
                     if (shape && bits_of(scalar) == shape->element_bits &&
                         lone_load(loaded, block.id.value, shape->element_bits / 8U) && !scalar_lane_uses(id)) {
                         carry(scalar, loaded);
@@ -7839,7 +7850,7 @@ private:
     // Gives the selected instructions what the variables hold, for -g.
     native::DebugBindingSelection* debug_selection_{};
     std::vector<std::uint32_t> uses_;
-    std::unordered_set<std::uint32_t> phi_addresses_;
+    std::unordered_set<std::uint32_t> phi_addresses_, pair_bases_;
     std::vector<std::uint32_t> value_blocks_;
     std::unordered_set<std::uint32_t> fused_;
     // Conditions that compare a chain of comparisons, by value, and the
