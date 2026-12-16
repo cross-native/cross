@@ -1289,6 +1289,58 @@ bool fold_negations(machine::Function& fn, const Subtarget& subtarget, Optimizat
     return changed;
 }
 
+// When a sign predicate is used only outside [0, bound], the signed
+// and unsigned conditions of the range comparison supply both tests.
+// The signed condition handles overflow even at the signed minimum.
+bool share_range_flags(machine::Function& fn) {
+    std::vector<unsigned> reads;
+    const auto private_result = [&](Register r) {
+        if (!virtual_register(r)) return false;
+        if (reads.empty()) {
+            reads.resize(fn.virtual_registers.size());
+            for (const auto& block : fn.blocks) for (const auto& op : block.instructions) {
+                for (auto use : op.uses) if (virtual_register(use)) ++reads[use.id];
+                for (auto use : op.live_across_call) if (virtual_register(use)) ++reads[use.id];
+            }
+            for (const auto& state : fn.debug_states) for (const auto& value : state)
+                if (value.value && virtual_register(*value.value)) ++reads[value.value->id];
+        }
+        return reads[r.id] == 1;
+    };
+    bool changed = false;
+    for (auto& block : fn.blocks) {
+        auto& code = block.instructions;
+        for (std::size_t i = 3; i < code.size(); ++i) {
+            const auto& select = code[i];
+            if (select.opcode != Opcode::Csel && select.opcode != Opcode::Csneg &&
+                select.opcode != Opcode::Csinv && select.opcode != Opcode::Csinc) continue;
+            auto& zero = code[i - 3];
+            auto& set = code[i - 2];
+            auto& range = code[i - 1];
+            if (zero.opcode != Opcode::CmpImmediate || range.opcode != Opcode::CmpImmediate ||
+                zero.patch || range.patch || set.patch || select.patch ||
+                (set.opcode != Opcode::Cset && set.opcode != Opcode::Csetm) ||
+                zero.uses.size() != 1 || zero.uses != range.uses ||
+                std::get<machine::ImmediateOperand>(zero.operands[1]).value != 0) continue;
+            const auto bits = zero.uses[0].mode.bits;
+            const auto bound = std::get<machine::ImmediateOperand>(range.operands[1]).value;
+            if ((bits != 32 && bits != 64) || bound >> (bits - 1)) continue;
+            const auto outer = condition_at(select, 2);
+            const auto sign = condition_at(set, 0);
+            if ((outer != Condition::Ls && outer != Condition::Hi) ||
+                (sign != Condition::Ge && sign != Condition::Lt)) continue;
+            const auto arm = outer == Condition::Hi ? 0 : 1;
+            const auto pred = std::get<machine::RegisterOperand>(select.operands[arm]).value;
+            if (pred != set.defs.front() || !private_result(pred)) continue;
+            set_condition(set, 0, sign == Condition::Ge ? Condition::Gt : Condition::Le);
+            zero = std::move(range);
+            code.erase(code.begin() + static_cast<std::ptrdiff_t>(i - 1));
+            changed = true;
+        }
+    }
+    return changed;
+}
+
 // ADDS and SUBS expose the result's N and Z. A signed comparison
 // of the wrapped result with zero reads its sign, irrespective of V.
 bool fold_arithmetic_flags(machine::Function& fn) {
@@ -2903,6 +2955,7 @@ unsigned optimize_selected(machine::Function& function, const hir::Module& modul
                                options.optimize_for == OptimizationGoal::MinimumSize;
         const bool negations = options.machine_combine && fold_negations(target, subtarget, options.optimize_for);
         const bool dead = eliminate_dead_definitions(target);
+        const bool shared = options.machine_combine && share_range_flags(target);
         const bool flags_folded = options.machine_combine && fold_arithmetic_flags(target);
         const auto strict = resolved_bool(options, "m.strict-align");
         const bool packed = options.tree_slp_vectorize && options.machine_combine &&
@@ -2914,7 +2967,7 @@ unsigned optimize_selected(machine::Function& function, const hir::Module& modul
             (void)eliminate_dead_definitions(target);
             return true;
         }
-        return dead || flags_folded || negations || products || fields;
+        return dead || shared || flags_folded || negations || products || fields;
     });
     // After dead values leave the ladder's blocks holding only their tests.
     passes.add(pass_infos[6], [&](machine::Function& target) {
@@ -3475,12 +3528,12 @@ static void fold_zero_branches(machine::Function& function, const Subtarget& sub
             if (code.size() < 3) continue;
             const auto& init = code[code.size() - 3];
             if (init.patch || init.defs.size() != 1) continue;
-            // A freshly loaded narrow index already has zero high bits.
+            // Both signed and unsigned loads extend zero to zero.
             // CBZ on W observes precisely what the width mask would test.
             const auto mask = std::get<machine::ImmediateOperand>(cmp.operands[1]).value;
             if (cmp.uses.size() != 1 || cmp.uses.front() != init.defs.front() ||
-                !((init.opcode == Opcode::LoadU16 && mask == 0xffff) ||
-                  (init.opcode == Opcode::LoadU8 && mask == 0xff))) continue;
+                !(((init.opcode == Opcode::LoadU16 || init.opcode == Opcode::LoadS16) && mask == 0xffff) ||
+                  ((init.opcode == Opcode::LoadU8 || init.opcode == Opcode::LoadS8) && mask == 0xff))) continue;
             other = cmp.uses.front();
         } else {
             if (code.size() < 3) continue;

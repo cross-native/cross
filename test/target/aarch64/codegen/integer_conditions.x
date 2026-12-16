@@ -86,6 +86,22 @@ global u32 live_after_mask(in u64 x, in u32 salt) {
     return count;
 }
 
+[[noinline, runtime_only]] global i32 outside_sign(in i32 x) {
+    i32 mask = 0 - (i32)(x >= 0);
+    return (u32)x > 81u32 ? mask : x;
+}
+
+[[noinline, runtime_only]] global i32 shared_sign(in i32 x) {
+    i32 mask = 0 - (i32)(x >= 0);
+    i32 selected = (u32)x > 81u32 ? mask : x;
+    return selected ^ mask;
+}
+
+[[noinline, runtime_only]] global u32 all_zero(in const i16 *p) {
+    if (p[0] == 0 && p[1] == 0 && p[2] == 0) return 3;
+    return 0;
+}
+
 global u32 test_main() {
     if (bounded_mask(1u32, 16u32, 2u32) != 22u32) return 1u32;
     if (bounded_mask(2u32, 16u32, 2u32) != 10u32) return 2u32;
@@ -113,5 +129,13 @@ global u32 test_main() {
     if (count_changes(cells, 3u32) != 0u32 || cells[1] != 10u32) return 20u32;
     if (mask_at_call(0xdeadbeef800000a3u64, 21u32) != 0xdeadbf64u32) return 21u32;
     if (live_after_mask(0xdeadbeef800000a3u64, 21u32) != 0x80000118u32) return 22u32;
+    if (outside_sign((i32)0x80000000u32) != 0 || outside_sign(-1) != 0 ||
+        outside_sign(0) != 0 || outside_sign(81) != 81 || outside_sign(82) != -1 ||
+        outside_sign(0x7fffffff) != -1) return 23u32;
+    if (shared_sign(12) != ~12 || shared_sign(-22) != 0 || shared_sign(101) != 0) return 24u32;
+    i16 items[3] = {0, 0, 0};
+    if (!all_zero(items)) return 25u32;
+    items[1] = -256;
+    if (all_zero(items)) return 26u32;
     return 0u32;
 }
