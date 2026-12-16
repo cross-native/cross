@@ -2625,9 +2625,30 @@ bool Link::order_sections(std::function<bool()>& finish) {
         const auto address_of = [](const OrderedRange& r) {
             return r.placement->output->address + r.item->order_offset;
         };
-        if (std::ranges::none_of(ranges, [&](const OrderedRange& r) {
-                return r.update.seed && r.item->order_anchor && address_of(r) > r.item->order_anchor->address;
-            })) return true;
+        const auto range_displaced = std::ranges::any_of(ranges, [&](const OrderedRange& r) {
+            return r.update.seed && r.item->order_anchor && address_of(r) > r.item->order_anchor->address;
+        });
+        // Shrinkage can move a hot line even when the range still fits.
+        // Only spend the part of the old slot that remains unoccupied.
+        const auto room_for_shift = [&](const OrderedRange& r, std::size_t pos) -> std::uint64_t {
+            const auto i = r.order[pos];
+            const auto match = r.update.match[i];
+            if (match == no_slot) return 0;
+            const auto& old = r.update.seed->slots[match];
+            const auto& slot = r.range.slots[i];
+            if (old.size <= slot.size || old.offset - r.update.seed->base != slot.offset - r.range.base ||
+                !temporal->pressure.contains(r.nodes[i].section)) return 0;
+            auto end = r.range.ends[slot.cluster];
+            if (pos + 1 < r.order.size()) end = std::min(end, r.range.slots[r.order[pos + 1]].offset);
+            return std::min(old.size - slot.size, end - slot.offset - slot.size);
+        };
+        const bool shifts = temporal && cache->ways == 1 && std::ranges::any_of(ranges, [&](const OrderedRange& r) {
+            if (!r.update.seed) return false;
+            for (std::size_t pos = 0; pos < r.order.size(); ++pos)
+                if (room_for_shift(r, pos) >= cache->line) return true;
+            return false;
+        });
+        if (!range_displaced && !shifts) return true;
 
         // Resolve the profile against the whole linked image. OVERLAY
         // members can meet resident code, but never each other.
@@ -2746,7 +2767,7 @@ bool Link::order_sections(std::function<bool()>& finish) {
         auto least = optimize();
         auto best = starts();
         for (auto& source : ranges) {
-            if (source.update.appends.empty()) continue;
+            if (!range_displaced || source.update.appends.empty()) continue;
             auto& last = *std::ranges::find_if(ranges.rbegin(), ranges.rend(), [&](const auto& r) {
                 return r.placement == source.placement && r.update.seed;
             });
@@ -2775,7 +2796,33 @@ bool Link::order_sections(std::function<bool()>& finish) {
             }
         }
         restore(best);
-        return true;
+        if (!shifts || !valid()) return true;
+        auto score = price.change(initial, positions());
+        for (auto& r : ranges) {
+            if (!r.update.seed) continue;
+            for (std::size_t pos = 0; pos < r.order.size(); ++pos) {
+                const auto room = room_for_shift(r, pos);
+                const auto i = r.order[pos];
+                const auto* section = r.nodes[i].section;
+                const auto step = std::max(cache->line, section->alignment);
+                if (room < step || step >= period) continue;
+                auto& offset = r.item->order_slots.at(section);
+                const auto start = offset;
+                std::uint64_t shift = 0;
+                for (auto delta = step; delta <= room && delta < period; delta += step) {
+                    offset = start + delta;
+                    if (!valid()) continue;
+                    const auto trial = price.change(initial, positions());
+                    if (trial < score) {
+                        score = trial;
+                        shift = delta;
+                    }
+                }
+                offset = start + shift;
+                r.range.slots[i].offset += shift;
+            }
+        }
+        return layout(false);
     };
     if (!refine()) return false;
     for (auto& r : ranges) {

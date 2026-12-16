@@ -148,3 +148,32 @@ foreach(offset 288 320)
 endforeach()
 expect_symbols("charge displaced slot" "${out}/following-288.elf" late=80004100 tail=80004120)
 expect_symbols("step fits in gap" "${out}/following-320.elf" late=80004120 tail=80004140)
+
+# The range still fits. The smaller body conflicts in set 0, then
+# set 1. Only its own released bytes are available for a shift.
+stable_object(shrink start:32:17 next:32:34 work:32:51 tail:32:68)
+file(WRITE "${out}/shrink.temporal"
+     "temporal 1\npiece 0 1000 start\npiece 1 500 next\npiece 2 1000 work\nedge 0 2 500\nedge 1 2 200\n")
+foreach(size 32 64 96)
+    temporal_seed(shrink-${size} "/* cross-order-range \".text\" 0 0 384 */\n"
+        "/* cross-order-slot 0 32 0 0 0 \"*(.text.start)\" */\n"
+        "/* cross-order-slot 32 32 0 0 0 \"*(.text.next)\" */\n"
+        "/* cross-order-slot 256 ${size} 0 0 0 \"*(.text.work)\" */\n"
+        "/* cross-order-slot 352 32 0 0 0 \"*(.text.tail)\" */\n")
+    temporal_update(shrink-${size} shrink shrink-${size} shrink "*(.text.*)" ${on} --section-order-padding=0)
+endforeach()
+expect_symbols("preserve unchanged slot" "${out}/shrink-32.elf" work=80004100 tail=80004160)
+expect_symbols("stay within old size" "${out}/shrink-64.elf" work=80004120 tail=80004160)
+expect_symbols("clear both sets" "${out}/shrink-96.elf" work=80004140 tail=80004160)
+temporal_update(shrink-off shrink shrink-96 shrink "*(.text.*)" ${off})
+temporal_update(shrink-ways shrink shrink-96 shrink "*(.text.*)" ${on} -march=tiny-twoway)
+temporal_update(shrink-tie shrink shrink-96 reuse "*(.text.*)" ${on})
+expect_symbols("disabled shift" "${out}/shrink-off.elf" work=80004100)
+expect_symbols("associative cache" "${out}/shrink-ways.elf" work=80004100)
+expect_symbols("prefer smaller shift" "${out}/shrink-tie.elf" work=80004120)
+configure_file("${out}/shrink-96.order" "${out}/shrunk.seed" COPYONLY)
+temporal_update(shrunk shrink shrunk shrink "*(.text.*)" ${on})
+foreach(suffix order elf)
+    run_checked("shrink reseed ${suffix}" "${CMAKE_COMMAND}" -E compare_files
+                "${out}/shrink-96.${suffix}" "${out}/shrunk.${suffix}")
+endforeach()

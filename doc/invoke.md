@@ -1764,8 +1764,9 @@ boundaries, and slots in versioned comments.
 cluster when it is first placed. With both slack and reserve set to
 zero, a fresh order records the placement of a profile link with an
 empty INCLUDE. A seed keeps its existing reserves.
-Fitting sections retain their offsets except when moved for a profile
-update or to make room for growth. Shrinkage and removal free space.
+Fitting sections retain their offsets except for a profile update,
+growth repair or the range conflict check on shrinkage described below.
+Shrinkage and removal free space.
 An unmatched section inherits an old slot when its bytes and relocation
 fingerprint match a single removed section and the match is unique in
 both directions.
@@ -1879,6 +1880,14 @@ place the section at the end of the last seeded range in the same output
 section across adjacent descriptions with matching `KEEP` semantics.
 The new seed records the original description of a section moved this
 way. Either setting of the option honors that record on subsequent links.
+
+With a temporal profile and a direct-mapped cache, this option also
+checks sections that shrank in place and have measured reuse with other
+sections. In layout order, the linker tries aligned line shifts forward
+within the unoccupied part of each section's old slot, up to one cache
+period. It keeps the smallest shift that minimizes whole-link interference,
+including zero. These shifts leave neighboring slots and range ends
+in place and consume no padding budget.
 
 The comparison uses the change in interference across the whole link,
 including lines of code outside ordered ranges. A pair contributes once
