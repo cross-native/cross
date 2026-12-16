@@ -14,6 +14,7 @@
 #include "backend/native/machine_liveness.hpp"
 #include "backend/native/machine_pass.hpp"
 #include "backend/native/machine_transform.hpp"
+#include "backend/native/private_registers.hpp"
 #include "backend/native/register_allocation.hpp"
 #include "backend/native/register_verifier.hpp"
 #include "common/control_flow.hpp"
@@ -28388,23 +28389,6 @@ bool lower_register_record_arguments(mir::ManagedFunction& function, hir::Module
 
 namespace {
 
-// A call of a function with the number of its integer and pointer values
-// that live across the call, and how often the call runs: as often as its
-// block in the function's sample profile, or, without one, relative to the
-// function: eight times in a block of a CFG cycle, once otherwise. Under a
-// size goal every call counts once. Constants and addresses are left out,
-// since the caller remakes them after the call.
-struct CallLiveness {
-    mir::ValueId call;
-    std::optional<hir::FunctionId> callee;
-    unsigned live{};
-    unsigned wide{};
-    unsigned floating{};
-    std::uint64_t frequency{1};
-    mir::BlockId block;
-    bool returning{};
-};
-
 // The planner also sees the shared return that native return duplication
 // may expose. Only consider the call immediately before that edge.
 bool forwards_call_result(const mir::ManagedFunction& function,
@@ -28430,168 +28414,6 @@ bool forwards_call_result(const mir::ManagedFunction& function,
            std::any_of(phi.incoming.begin(), phi.incoming.end(), [&](const auto& input) {
                return input.predecessor == block.id && input.value == call;
            });
-}
-
-std::vector<CallLiveness> call_liveness(const mir::ManagedModule& managed,
-                                        const hir::Module& module,
-                                        const mir::ManagedFunction& function,
-                                        bool size_goal) {
-    const auto values = function.values.size();
-    const auto words = (values + 63U) / 64U;
-    using Bits = std::vector<std::uint64_t>;
-    const auto tracked = [&](mir::ValueId id) {
-        if (id.value >= values) return false;
-        const auto& value = function.values[id.value];
-        switch (value.kind) {
-        case mir::ValueKind::ConstantInteger:
-        case mir::ValueKind::ConstantFloating:
-        case mir::ValueKind::GlobalAddress:
-        case mir::ValueKind::FunctionAddress:
-        case mir::ValueKind::SlotAddress:
-        case mir::ValueKind::LabelAddress:
-        case mir::ValueKind::VoidValue:
-            return false;
-        default:
-            break;
-        }
-        const auto& type = module.type(value.type);
-        return type.kind == hir::Type::Kind::Pointer ||
-               (type.kind == hir::Type::Kind::Builtin && !is_void(module, value.type) &&
-                type_bits(module, value.type) <= 64);
-    };
-    Bits wide(words), floating(words);
-    for (const auto& value : function.values) {
-        if (!tracked(value.id)) continue;
-        const auto mask = std::uint64_t{1} << (value.id.value % 64U);
-        if (is_floating(module, value.type)) floating[value.id.value / 64U] |= mask;
-        else if (type_bits(module, value.type) > 32) wide[value.id.value / 64U] |= mask;
-    }
-    const auto set = [&](Bits& bits, mir::ValueId id) {
-        if (tracked(id)) bits[id.value / 64U] |= std::uint64_t{1} << (id.value % 64U);
-    };
-    const auto clear = [&](Bits& bits, mir::ValueId id) {
-        if (id.value < values) bits[id.value / 64U] &= ~(std::uint64_t{1} << (id.value % 64U));
-    };
-    const auto read = [&](const mir::ManagedValue& value, Bits& live) {
-        if (value.kind == mir::ValueKind::Phi) return;
-        for (const auto operand : value.operands) set(live, operand);
-        for (const auto& argument : value.call_arguments) {
-            if (argument.value) set(live, *argument.value);
-        }
-    };
-
-    const auto blocks = function.blocks.size();
-    std::unordered_map<std::uint32_t, std::size_t> position;
-    for (std::size_t block = 0; block < blocks; ++block) {
-        position.emplace(function.blocks[block].id.value, block);
-    }
-    // Liveness over the CFG; a phi reads its incoming value at the end of
-    // that edge's predecessor.
-    std::vector<Bits> live_in(blocks, Bits(words));
-    std::vector<Bits> live_out(blocks, Bits(words));
-    const auto exit_live = [&](std::size_t index) {
-        const auto& block = function.blocks[index];
-        Bits out(words);
-        for (const auto successor : block.terminator.successors) {
-            const auto found = position.find(successor.value);
-            if (found == position.end()) continue;
-            Bits incoming = live_in[found->second];
-            for (const auto id : function.blocks[found->second].values) {
-                const auto& value = function.values[id.value];
-                if (value.kind != mir::ValueKind::Phi) continue;
-                for (const auto& entry : value.incoming) {
-                    if (entry.predecessor.value == block.id.value) set(incoming, entry.value);
-                }
-            }
-            for (std::size_t word = 0; word < words; ++word) out[word] |= incoming[word];
-        }
-        return out;
-    };
-    for (bool changed = true; changed;) {
-        changed = false;
-        for (std::size_t index = blocks; index-- > 0;) {
-            const auto& block = function.blocks[index];
-            auto out = exit_live(index);
-            auto in = out;
-            if (block.terminator.value) set(in, *block.terminator.value);
-            for (auto id = block.values.rbegin(); id != block.values.rend(); ++id) {
-                clear(in, *id);
-                read(function.values[id->value], in);
-            }
-            if (out != live_out[index] || in != live_in[index]) {
-                live_out[index] = std::move(out);
-                live_in[index] = std::move(in);
-                changed = true;
-            }
-        }
-    }
-    // Blocks in a CFG cycle (Tarjan's components).
-    std::vector<int> number(blocks, -1);
-    std::vector<int> low(blocks);
-    std::vector<bool> stacked(blocks);
-    std::vector<bool> looped(blocks);
-    std::vector<std::size_t> stack;
-    int next = 0;
-    std::function<void(std::size_t)> connect = [&](std::size_t block) {
-        number[block] = low[block] = next++;
-        stack.push_back(block);
-        stacked[block] = true;
-        for (const auto successor : function.blocks[block].terminator.successors) {
-            const auto found = position.find(successor.value);
-            if (found == position.end()) continue;
-            const auto target = found->second;
-            if (target == block) looped[block] = true;
-            if (number[target] < 0) {
-                connect(target);
-                low[block] = std::min(low[block], low[target]);
-            } else if (stacked[target]) {
-                low[block] = std::min(low[block], number[target]);
-            }
-        }
-        if (low[block] != number[block]) return;
-        std::vector<std::size_t> component;
-        std::size_t member = 0;
-        do {
-            member = stack.back();
-            stack.pop_back();
-            stacked[member] = false;
-            component.push_back(member);
-        } while (member != block);
-        if (component.size() > 1) {
-            for (const auto entry : component) looped[entry] = true;
-        }
-    };
-    for (std::size_t block = 0; block < blocks; ++block) {
-        if (number[block] < 0) connect(block);
-    }
-
-    const auto counts = size_goal ? std::vector<sample::BlockCount>{}
-                                  : mir::sample_block_counts(managed, function, module);
-    const auto paths = mir::return_paths(function, module);
-    std::vector<CallLiveness> result;
-    for (std::size_t index = 0; index < blocks; ++index) {
-        const auto& block = function.blocks[index];
-        auto live = live_out[index];
-        if (block.terminator.value) set(live, *block.terminator.value);
-        for (auto id = block.values.rbegin(); id != block.values.rend(); ++id) {
-            const auto& value = function.values[id->value];
-            clear(live, *id);
-            if (value.kind == mir::ValueKind::Call) {
-                unsigned count = 0, doublewords = 0, fp = 0;
-                for (std::size_t i = 0; i < words; ++i) {
-                    count += static_cast<unsigned>(std::popcount(live[i] & ~floating[i]));
-                    fp += static_cast<unsigned>(std::popcount(live[i] & floating[i]));
-                    doublewords += static_cast<unsigned>(std::popcount(live[i] & wide[i]));
-                }
-                const std::uint64_t frequency = index < counts.size() ? counts[index].executions
-                    : size_goal || !looped[index] ? 1U : 8U;
-                result.push_back({*id, value.callee, count, doublewords, fp, frequency,
-                                  block.id, paths.contains(block.id)});
-            }
-            read(value, live);
-        }
-    }
-    return result;
 }
 
 } // namespace
@@ -28790,19 +28612,7 @@ bool plan_dynamic_interfaces(const mir::ManagedModule& managed, hir::Module& mod
     // The calls each function makes, and the calls that reach each one.
     const bool size_goal = options.optimize_for == OptimizationGoal::Size ||
                            options.optimize_for == OptimizationGoal::MinimumSize;
-    struct CallSite : CallLiveness {
-        std::size_t caller;
-    };
-    std::vector<std::vector<CallLiveness>> calls_of(count);
-    std::vector<std::vector<CallSite>> sites_of(count);
-    for (std::size_t index = 0; index < count; ++index) {
-        calls_of[index] = call_liveness(managed, module, managed.functions[index], size_goal);
-        for (const auto& call : calls_of[index]) {
-            if (!call.callee) continue;
-            const auto found = indices.find(call.callee->value);
-            if (found != indices.end()) sites_of[found->second].push_back({call, index});
-        }
-    }
+    const auto [calls_of, sites_of] = mir::CallPressure(managed, module, indices, size_goal);
     static constexpr std::array<std::string_view, 8> preserved_registers{
         "s0", "s1", "s2", "s3", "s4", "s5", "s6", "s7"};
     // Only the entry and its direct callers have to place this interface.
@@ -28826,39 +28636,13 @@ bool plan_dynamic_interfaces(const mir::ManagedModule& managed, hir::Module& mod
 
     // Keep the original callee-first estimate so we can price the fixed
     // callers once their callees' feasible interfaces are known.
-    struct PreservationChoice {
-        std::array<std::uint64_t, preserved_registers.size() + 1> cost{};
-        std::array<std::size_t, preserved_registers.size()> rank{};
-        std::size_t kept{};
-    };
-    using RegisterMask = std::bitset<preserved_registers.size()>;
-    struct FixedCharge {
-        RegisterMask registers;
-        std::uint64_t runs;
-        std::size_t spare;
-    };
-    const auto spill_need = [](const CallLiveness& site, bool leaf) {
+    using PreservationChoice = native::PreservationChoice<preserved_registers.size()>;
+    using RegisterMask = PreservationChoice::RegisterMask;
+    using FixedCharge = PreservationChoice::FixedCharge;
+    const auto spill_need = [](const mir::CallLiveness& site, bool leaf) {
         return leaf ? site.live - std::min(site.live, 6U) : site.live;
     };
     std::vector<PreservationChoice> choices(count);
-    const auto choose = [&](const PreservationChoice& choice, std::span<const FixedCharge> charges) {
-        std::size_t kept = 0;
-        std::uint64_t best = std::numeric_limits<std::uint64_t>::max();
-        RegisterMask free;
-        free.set();
-        for (std::size_t trial = 0; trial < choice.cost.size(); ++trial) {
-            auto cost = choice.cost[trial];
-            for (const auto& charge : charges) {
-                cost += charge.runs * std::min((free & charge.registers).count(), charge.spare);
-            }
-            if (cost < best || (cost == best && size_goal)) {
-                best = cost;
-                kept = trial;
-            }
-            if (trial < choice.rank.size()) free.reset(choice.rank[trial]);
-        }
-        return kept;
-    };
     // A signature is shared by its direct calls until its plan changes.
     std::unordered_map<std::uint32_t, std::optional<ManagedSignatureLayout>> interfaces;
     const auto interface = [&](hir::FunctionId id) -> const std::optional<ManagedSignatureLayout>& {
@@ -29207,34 +28991,13 @@ bool plan_dynamic_interfaces(const mir::ManagedModule& managed, hir::Module& mod
                     !calls_of[found->second].empty();
                 if (wide) own_need = std::max(own_need, call.live);
             }
-            std::uint64_t runs = 0;
-            for (const auto& site : sites_of[index]) runs += site.frequency;
-            runs = std::max<std::uint64_t>(runs, 1);
+            RegisterMask unavailable;
+            for (std::size_t reg = 0; reg < preserved_registers.size(); ++reg)
+                unavailable[reg] = callee_free.contains(std::string(preserved_registers[reg]));
             const bool leaf = calls_of[index].empty();
-            const auto available =
-                static_cast<unsigned>(preserved_registers.size() - callee_free.size());
-            for (unsigned trial = 0; trial < choice.cost.size(); ++trial) {
-                const unsigned own_free = available > trial ? available - trial : 0;
-                const unsigned saves = (own_need > own_free ? own_need - own_free : 0) +
-                                       (trial > available ? trial - available : 0);
-                auto& cost = choice.cost[trial];
-                cost = runs * saves;
-                for (const auto& site : sites_of[index]) {
-                    const unsigned need = spill_need(site, leaf);
-                    if (need > trial) cost += site.frequency * (need - trial);
-                }
-            }
-            // Callers allocate s0 upward. Keep the lowest registers that the
-            // planned callees leave alone, then the lowest that they change.
-            auto next_rank = choice.rank.begin();
-            for (const bool clobbered : {false, true}) {
-                for (std::size_t reg = 0; reg < preserved_registers.size(); ++reg) {
-                    if (callee_free.contains(std::string(preserved_registers[reg])) == clobbered) {
-                        *next_rank++ = reg;
-                    }
-                }
-            }
-            choice.kept = choose(choice, {});
+            choice.price(own_need, unavailable, sites_of[index],
+                         [&](const auto& site) { return spill_need(site, leaf); });
+            choice.kept = choice.choose(size_goal);
         }
         RegisterMask keep;
         for (std::size_t rank = 0; rank < choice.kept; ++rank) keep.set(choice.rank[rank]);
@@ -29402,7 +29165,7 @@ bool plan_dynamic_interfaces(const mir::ManagedModule& managed, hir::Module& mod
             if (!movable[i] || formal.mode != ParameterMode::In || sites_of[index].empty()) continue;
             const auto bits = type_bits(module, formal.type);
             if (bits != 8 && bits != 16) continue;
-            if (!std::ranges::all_of(sites_of[index], [&](const CallSite& site) {
+            if (!std::ranges::all_of(sites_of[index], [&](const mir::CallSite& site) {
                 const auto& caller = managed.functions[site.caller];
                 const auto& args = caller.values[site.call.value].call_arguments;
                 if (i >= args.size() || !args[i].value) return false;
@@ -29476,20 +29239,9 @@ bool plan_dynamic_interfaces(const mir::ManagedModule& managed, hir::Module& mod
                              std::ranges::find(entity.clobbers, name) == entity.clobbers.end();
         }
         if (preserves.none()) continue;
-        std::uint64_t runs = 1;
-        if (!size_goal) {
-            const auto& function = managed.functions[index];
-            const auto samples = mir::sample_block_counts(managed, function, module);
-            if (!samples.empty()) {
-                runs = samples[function.entry.value].executions;
-            } else {
-                runs = 0;
-                for (const auto& site : sites_of[index]) runs += site.frequency;
-                runs = std::max<std::uint64_t>(runs, 1);
-            }
-        }
         auto& caller = fixed[index];
-        caller.runs = runs;
+        caller.runs = mir::entry_runs(managed, module, managed.functions[index],
+                                      sites_of[index], size_goal);
         for (const auto& call : calls_of[index]) {
             const auto callee = call.callee ? indices.find(call.callee->value) : indices.end();
             const bool leaf = callee != indices.end() && calls_of[callee->second].empty();
@@ -29517,7 +29269,7 @@ bool plan_dynamic_interfaces(const mir::ManagedModule& managed, hir::Module& mod
             charges.push_back({chargeable, entry.runs,
                 chargeable.count() - std::min(chargeable.count(), entry.demand)});
         }
-        const auto kept = choose(choice, charges);
+        const auto kept = choice.choose(size_goal, charges);
         replan |= kept != choice.kept;
         choice.kept = kept;
         RegisterMask free;

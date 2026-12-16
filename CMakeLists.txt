@@ -243,6 +243,7 @@ add_library(cross_middle
     src/middle/frame_ir.cpp
     src/middle/mir.cpp
     src/middle/mir_analysis.cpp
+    src/middle/mir_call_liveness.cpp
     src/middle/mir_aggregate.cpp
     src/middle/mir_immutable.cpp
     src/middle/mir_assignment.cpp
