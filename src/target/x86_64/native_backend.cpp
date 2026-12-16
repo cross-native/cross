@@ -13930,6 +13930,8 @@ private:
             for (auto& block : current_.blocks) {
                 std::unordered_map<std::uint32_t, std::size_t> definitions;
                 std::unordered_set<std::size_t> removed;
+                using Summand = std::pair<machine::Instruction*, unsigned>;
+                std::unordered_map<std::uint32_t, std::vector<Summand>> sums;
                 for (std::size_t index = 0;
                      index < block.instructions.size(); ++index) {
                     auto& instruction = block.instructions[index];
@@ -13977,16 +13979,30 @@ private:
                             }
                         }
                     }
-                    // LEA can absorb a single-use offset on either summand.
+                    // LEA can absorb an offset on either summand. For a
+                    // shared bias, commit only when every use can fold.
                     if (!optimizing_for_size(options_) && options_.combine_addresses &&
                         instruction.opcode == Opcode::Add &&
                         instruction.uses.size() == 2 && instruction.defs.size() == 1 &&
                         !instruction.patch && !instruction.has_side_effects &&
                         (instruction.defs[0].mode.bits == 32 || instruction.defs[0].mode.bits == 64)) {
-                        for (unsigned i = 0; i < 2; ++i) {
+                        // A tentative shared fold can fail at a later use.
+                        // Give an independent one-use offset first choice.
+                        const auto lhs = instruction.uses[0];
+                        const auto rhs = instruction.uses[1];
+                        const unsigned first = lhs.kind == machine::RegisterKind::Virtual &&
+                            rhs.kind == machine::RegisterKind::Virtual &&
+                            uses[lhs.id] > 1 && uses[rhs.id] == 1 ? 1U : 0U;
+                        for (const auto i : {first, 1U - first}) {
                             const auto reg = instruction.uses[i];
-                            if (reg.kind != machine::RegisterKind::Virtual ||
-                                uses[reg.id] != 1) continue;
+                            if (reg.kind != machine::RegisterKind::Virtual) continue;
+                            if (uses[reg.id] > 1) {
+                                const bool wide = reg.mode.bits == 64;
+                                if (options_.optimize_for != OptimizationGoal::Speed ||
+                                    subtarget_.instruction_cost(wide ? Instruction::Leaq : Instruction::Leal).issue >
+                                    subtarget_.instruction_cost(wide ? Instruction::Addq : Instruction::Addl).issue)
+                                    continue;
+                            }
                             const auto found = definitions.find(reg.id);
                             if (found == definitions.end() || removed.contains(found->second)) continue;
                             // Keep the independent offset when delaying it
@@ -14023,12 +14039,22 @@ private:
                             const auto bits = offset.opcode == Opcode::SubImm ? -literal.value : literal.value;
                             const auto displacement = static_cast<std::int32_t>(bits);
                             if (reg.mode.bits == 64 && static_cast<std::int64_t>(bits) != displacement) continue;
-                            instruction.opcode = Opcode::IndexedAddress;
-                            instruction.uses[i] = offset.uses[0];
-                            instruction.operands[i] = register_operand(offset.uses[0]);
-                            instruction.operands.push_back(immediate_operand(1, 0, machine::i64));
-                            instruction.operands.push_back(immediate_operand(
-                                static_cast<std::uint64_t>(displacement), 0, machine::i64));
+                            const auto fold = [&](machine::Instruction& sum, unsigned arm) {
+                                sum.opcode = Opcode::IndexedAddress;
+                                sum.uses[arm] = offset.uses[0];
+                                sum.operands[arm] = register_operand(offset.uses[0]);
+                                sum.operands.push_back(immediate_operand(1, 0, machine::i64));
+                                sum.operands.push_back(immediate_operand(
+                                    static_cast<std::uint64_t>(displacement), 0, machine::i64));
+                            };
+                            if (uses[reg.id] > 1) {
+                                auto& pending = sums[reg.id];
+                                pending.emplace_back(&instruction, i);
+                                if (pending.size() < uses[reg.id]) break;
+                                for (const auto& [sum, arm] : pending) fold(*sum, arm);
+                            } else {
+                                fold(instruction, i);
+                            }
                             removed.insert(found->second);
                             changed = true;
                             break;
