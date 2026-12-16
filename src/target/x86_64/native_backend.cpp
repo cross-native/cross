@@ -22019,11 +22019,11 @@ private:
             policy.priority = native::AllocationPriority::Degree;
             policy.prioritize_spill_cost = true;
             policy.frame_cost_unit = 16;
-            if (options_.optimize_for == OptimizationGoal::Speed &&
-                std::ranges::any_of(current_.blocks, [](const auto& block) {
-                    return block.successors.size() > 1 && !block.instructions.empty() &&
-                        block.instructions.back().kind == machine::InstructionKind::IndirectBranch;
-                })) {
+            const bool dispatch = std::ranges::any_of(current_.blocks, [](const auto& block) {
+                return block.successors.size() > 1 && !block.instructions.empty() &&
+                    block.instructions.back().kind == machine::InstructionKind::IndirectBranch;
+            });
+            if (options_.optimize_for == OptimizationGoal::Speed && dispatch) {
                 const auto move = subtarget_.instruction_cost(Instruction::Movq);
                 if (move.available)
                     policy.dispatch_load_cost = cache_hit_latency / std::max(1U, move.issue);
@@ -22154,6 +22154,17 @@ private:
                     const auto home_move = [](machine::Register reg) {
                         return 4U + (reg.mode.bits == 16 || reg.mode.bits == 64);
                     };
+                    // PHI transfers in a dispatch loop are separate instructions
+                    // on each changing edge, including repeated source values.
+                    if (dispatch && is_phi(inst) && inst.defs.size() == 1) {
+                        const auto result = inst.defs.front();
+                        for (auto source : inst.uses) {
+                            if (source == result) continue;
+                            if (is_integer(result)) integer_home_bytes[result.id] += home_move(result);
+                            if (is_integer(source)) integer_home_bytes[source.id] += home_move(source);
+                        }
+                        return;
+                    }
                     for (std::size_t i = 0; i < inst.uses.size(); ++i) {
                         const auto reg = inst.uses[i];
                         const auto earlier = std::span(inst.uses).first(i);

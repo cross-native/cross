@@ -1621,6 +1621,23 @@ std::size_t color_registers(machine::Function& function, const RegisterFile& fil
             return true;
         };
         if (!by_weight) retry(DegreeOrder::Density);
+        // A dispatch can have many edges but only a few shared values.
+        // Try their static home costs ahead of endpoint and depth ranks,
+        // comparing both colorings in the same units as call splits.
+        if (!by_weight && disjoint && policy.copy_move_bytes) {
+            dispatch = dispatch_values(function, problem);
+            if (spilled_dispatch()) {
+                traffic.reserve(problem.values.size());
+                for (const auto& value : problem.values)
+                    traffic.push_back(value.fresh_save_budget.value_or(0));
+                dispatch.each([&](std::size_t id) {
+                    if (!assignments[id] && !problem.values[id].calls.empty() && traffic[id])
+                        memory_bank[banks[id]] = true;
+                });
+                best = cost();
+                retry(DegreeOrder::Traffic);
+            }
+        }
         // ABI affinities can keep cold values in registers across a whole
         // loop. At speed, try paying more cold accesses to remove hot ones.
         if (disjoint && !policy.copy_move_bytes && std::ranges::any_of(best, [](const auto& bank) {
