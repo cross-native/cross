@@ -17,7 +17,8 @@ pressure = ["-ffixed-" + r for r in ("r15", "r14", "r13", "r12", "rbx", "rbp", "
 
 def check(level, flags, constrained):
     cmd = [cc, "-target", "x86_64-unknown-linux-gnu", "-mabi=" + abi, "-fcheck-machine-writes",
-           level, *flags, *(pressure if constrained else []), source]
+           *(["-DTEST_WIN64"] if abi == "ms_abi" else []), level, *flags,
+           *(pressure if constrained else []), source]
     asm = subprocess.check_output([*cmd, "-S", "-o", "-"], text=True)
 
     def body(name):
