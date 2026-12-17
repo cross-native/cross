@@ -8827,6 +8827,23 @@ if(BUILD_TESTING)
             LABELS "check.runtime;arch.${clamp_arch};${clamp_labels};backend.native;feature.optimization;opt.O2"
             SKIP_REGULAR_EXPRESSION "skipping")
     endforeach()
+    foreach(column_arch aarch64 x86-64 x86-64-v3 x86-64-v4)
+        if(column_arch STREQUAL "aarch64")
+            set(column_label arch.aarch64)
+        elseif(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
+            set(column_label arch.x86_64)
+        else()
+            continue()
+        endif()
+        add_test(NAME cross_column_map_${column_arch}
+            COMMAND "${CMAKE_COMMAND}" -DCC=$<TARGET_FILE:cross_cc> -DAS=$<TARGET_FILE:cross_as>
+                -DLD=$<TARGET_FILE:cross_ld> -DHOST_CXX=${CMAKE_CXX_COMPILER}
+                -DSOURCE=${CMAKE_SOURCE_DIR}/test/middle/column_map.x -DARCH=${column_arch}
+                -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/column-map-${column_arch}
+                -P "${CMAKE_SOURCE_DIR}/test/middle/column_map.cmake")
+        set_tests_properties(cross_column_map_${column_arch} PROPERTIES
+            LABELS "check.runtime;${column_label};backend.native;middle;feature.codegen;feature.vector;feature.inline;feature.optimization")
+    endforeach()
     add_test(NAME cross_interleaved_vr4300 COMMAND "${CMAKE_COMMAND}"
         -DCC=$<TARGET_FILE:cross_cc> -DSOURCE=${CMAKE_SOURCE_DIR}/test/middle/interleaved.x
         -DSTARTUP=${CMAKE_SOURCE_DIR}/test/support/mips_entry_start.s

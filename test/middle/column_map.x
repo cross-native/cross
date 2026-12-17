@@ -1,0 +1,164 @@
+// Copyright (C) 2026 Cross contributors
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+union image { f32 value; u32 bits; };
+
+static u32 bits(f32 x) {
+    union image u;
+    u.value = x;
+    return u.bits;
+}
+
+// Two callers with different trip counts share a pointwise transform.
+static void mix(f32 *a, f32 *b, f32 *c, f32 *d, f32 *e) {
+    f32 x = *a, y = *b, z = *c, w = *d, v = *e;
+    f32 sum = x+y, diff = x-y, hi = z+w, lo = z-w;
+    f32 s = sum * 0.25f32 + hi * 0.75f32;
+    f32 t = diff * 1.25f32 - lo * 0.5f32;
+    f32 u = v-s + t;
+    f32 r = v+t - s;
+    f32 m = (sum+hi) * 0.5f32;
+    f32 n = (diff-lo) * 0.25f32;
+    *b = s+u + m;
+    *d = t-r - n;
+    *a = (u+r)*0.5f32 - m;
+    *c = u-r + n;
+    *e = (s-t) + (m+n);
+}
+
+[[noinline]] global void columns(f32 *p, i32 step) {
+    for (i32 i = 0; i < 19; ++i)
+        mix(&p[i], &p[i+step], &p[i+step*2], &p[i+step*3], &p[i+step*4]);
+}
+
+[[noinline]] global void pair(f32 *p, u32 step) {
+    for (u32 i = 0; i < 2; ++i)
+        mix(&p[i], &p[i+step], &p[i+step*2], &p[i+step*3], &p[i+step*4]);
+}
+
+[[noinline]] global void independent(f32 *p, u32 step) {
+    for (u32 i = 0; i < 17; ++i) {
+        f32 x = p[i], y = p[i+step];
+        p[i] = (x+y)*0.5f32;
+        p[i+step] = x-y;
+    }
+}
+
+[[noinline]] global void dependent(f32 *p, i32 step, f32 seed) {
+    for (i32 i = 0; i < 19; ++i) {
+        f32 next = p[i+step];
+        p[i] = seed + next;
+        seed = next;
+    }
+}
+
+[[noinline]] global void small(f32 *p, i32 step, i32 n) {
+    for (i32 i = 0; i < n; ++i) p[i+step] = p[i]+p[i+step];
+}
+
+[[noinline]] global void separate(f32 *dst, f32 *src, i32 step) {
+    for (i32 i = 0; i < 19; ++i) dst[i] = src[i]+src[i+step];
+}
+
+[[noinline]] global void after_store(f32 *p, i32 step) {
+    for (i32 i = 0; i < 19; ++i) {
+        p[i+step] = p[i] + 1.0f32;
+        p[i] = p[i+step*2] - 1.0f32;
+    }
+}
+
+static void reference(volatile f32 *b, i32 k, i32 ncols) {
+    for (i32 i = 0; i < ncols; ++i) {
+        f32 x = b[i], y = b[i+k], z = b[i+2*k], w = b[i+3*k], v = b[i+4*k];
+        f32 sum = x+y, diff = x-y, hi = z+w, lo = z-w;
+        f32 s = sum * 0.25f32 + hi * 0.75f32;
+        f32 t = diff * 1.25f32 - lo * 0.5f32;
+        f32 u = v-s + t;
+        f32 r = v+t - s;
+        f32 m = (sum+hi) * 0.5f32;
+        f32 n = (diff-lo) * 0.25f32;
+        b[i+k] = s+u + m;
+        b[i+3*k] = t-r - n;
+        b[i] = (u+r)*0.5f32 - m;
+        b[i+2*k] = u-r + n;
+        b[i+4*k] = (s-t) + (m+n);
+    }
+}
+
+// Narrow integer carries must not enter a floating column map.
+[[noinline]] global void carries(i8 *p, u8 *q, i32 step, i8 a, u8 b) {
+    for (i32 i = 0; i < 19; ++i) {
+        i8 x = p[i+step];
+        u8 y = q[i+step];
+        p[i] = (i8)(x+a);
+        q[i] = (u8)(y-b);
+        a = x;
+        b = y;
+    }
+}
+
+global i32 test_main() {
+    f32 actual[240], expected[240];
+    f32 *a = actual + 101;
+    volatile f32 *b = expected + 101;
+    for (i32 k = -24; k <= 24; ++k) {
+        for (i32 j = 0; j < 240; ++j) {
+            i32 v = (k*117+j*7)%67;
+            actual[j] = expected[j] = (f32)v * 0.017f32;
+        }
+        columns(a,k);
+        reference(b,k,19);
+        for (i32 j = 0; j < 240; ++j) if (bits(actual[j]) != bits(expected[j])) return 1;
+        if (k >= 0) {
+            independent(a,(u32)k);
+            for (i32 i = 0; i < 17; ++i) {
+                f32 x = b[i], y = b[i+k];
+                b[i] = (x+y)*0.5f32;
+                b[i+k] = x-y;
+            }
+            pair(a,(u32)k);
+            reference(b,k,2);
+        }
+        for (i32 j = 0; j < 240; ++j) if (bits(actual[j]) != bits(expected[j])) return 2;
+        f32 seed = (f32)k;
+        dependent(a,k,seed);
+        for (i32 i = 0; i < 19; ++i) {
+            f32 next = b[i+k];
+            b[i] = seed + next;
+            seed = next;
+        }
+        for (i32 n = 0; n < 4; ++n) {
+            small(a,k,n);
+            for (i32 i = 0; i < n; ++i) b[i+k] = b[i]+b[i+k];
+        }
+        separate(a+1,a,k);
+        for (i32 i = 0; i < 19; ++i) b[i+1] = b[i]+b[i+k];
+        after_store(a,k);
+        for (i32 i = 0; i < 19; ++i) {
+            b[i+k] = b[i]+1.0f32;
+            b[i] = b[i+2*k]-1.0f32;
+        }
+        for (i32 j = 0; j < 240; ++j) if (bits(actual[j]) != bits(expected[j])) return 3;
+    }
+    for (i32 k = 0; k <= 20; ++k) {
+        i8 x[40];
+        u8 y[40];
+        for (i32 i = 0; i < 40; ++i) {
+            x[i] = (i8)(17*i-119);
+            y[i] = (u8)(47*i+19);
+        }
+        i8 prev = (i8)(k-128);
+        u8 last = (u8)(255-k);
+        carries(x,y,k,prev,last);
+        for (i32 i = 0; i < 19; ++i) {
+            i8 next = (i8)(17*(i+k)-119);
+            u8 byte = (u8)(47*(i+k)+19);
+            if (x[i] != (i8)(next+prev) || y[i] != (u8)(byte-last)) return 4;
+            prev = next;
+            last = byte;
+        }
+    }
+    return 0;
+}
+
+global i32 test_entry() { return test_main(); }
