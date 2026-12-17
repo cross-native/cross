@@ -133,6 +133,66 @@ bool independent(const ManagedFunction& f, const hir::Module& module,
     return true;
 }
 
+// An in-place column map has addresses base[i + k * pitch]. Checking
+// pitch once separates all rows and keeps the subscript in range even
+// when its arithmetic is narrower than the address.
+struct Rows {
+    ValueId pitch;
+    unsigned last;
+};
+
+std::optional<Rows> column_map(const ManagedFunction& f, const hir::Module& module,
+                               const TargetInfo& target, const MapLoop& plan,
+                               const CanonicalLoop& loop, const UseLists& uses) {
+    if (plan.relative || plan.counters.size() != 1 || module.address_bits != 64 ||
+        integer_bits(module, f.values[plan.index.value].type) != 32) return {};
+    const auto inside = [&](ValueId id) {
+        const auto block = uses.definition_block(id);
+        return block && loop.blocks.contains(block->value);
+    };
+    std::optional<ValueId> base, pitch;
+    unsigned last = 0;
+    bool writing = false;
+    for (auto id : f.blocks[plan.body.value].values) {
+        const auto& access = f.values[id.value];
+        if (access.kind != K::PointerStore && access.kind != K::PointerLoad) continue;
+        if (access.kind == K::PointerStore) writing = true;
+        else if (writing) return {};
+        const auto& addr = f.values[access.operands.front().value];
+        if (addr.kind != K::IndexedAddress || inside(addr.operands[0]) ||
+            (base && *base != addr.operands[0])) return {};
+        base = addr.operands[0];
+        const auto& type = module.type(f.values[base->value].type);
+        if (type.address_space || !type.pointee || module.type(*type.pointee).is_atomic ||
+            *type.pointee != *module.builtin(BuiltinType::F32) ||
+            hir::layout_size(module, *type.pointee, target) != 4) return {};
+        const auto& ext = f.values[addr.operands[1].value];
+        if (ext.kind != K::Cast || (ext.cast != CastOperation::SignExtend &&
+                                   ext.cast != CastOperation::ZeroExtend)) return {};
+        const auto& index = f.values[ext.operands[0].value];
+        if (index.id == plan.index) continue;
+        if (index.kind != K::Binary || index.binary != B::Add ||
+            integer_bits(module, index.type) != 32) return {};
+        auto delta = index.operands[1];
+        if (delta == plan.index) delta = index.operands[0];
+        else if (index.operands[0] != plan.index) return {};
+        const auto& product = f.values[delta.value];
+        unsigned row = 1;
+        if (product.kind == K::Binary && product.binary == B::Multiply) {
+            const auto& factor = f.values[product.operands[1].value];
+            if (factor.kind != K::ConstantInteger || factor.integer > INT32_MAX) return {};
+            row = static_cast<unsigned>(factor.integer);
+            delta = product.operands[0];
+        }
+        if (inside(delta) || integer_bits(module, f.values[delta.value].type) != 32 ||
+            (pitch && *pitch != delta)) return {};
+        pitch = delta;
+        last = std::max(last, row);
+    }
+    if (!pitch || !last) return {};
+    return Rows{*pitch, last};
+}
+
 struct Fields {
     ValueId base, index;
     std::uint64_t offset{};
@@ -409,11 +469,37 @@ struct MapGroup {
         return result;
     }
 
-    bool emit() {
+    bool emit(bool rows) {
+        // In-place maps read the entire group before writing any row.
+        if (rows) {
+            setup += 4;
+            for (auto id : plan.loads) {
+                auto read = f.values[id.value];
+                const auto address = copy(read.operands[0], 0);
+                if (!address) return false;
+                const auto alignment = read.memory_alignment ? read.memory_alignment : 4;
+                const auto cost = memory(lanes * 4, alignment, false, true);
+                if (!cost || module.unqualified(read.type) != *module.builtin(BuiltinType::F32)) return false;
+                work += cost;
+                scalar += memory(4, alignment, false, false);
+                read.type = packed;
+                const auto pointer = b.cast(at, module.pointer_to(packed), CastOperation::Reinterpret, *address);
+                read.operands = {pointer};
+                read.memory_alignment = alignment;
+                read.type_classes = 0;
+                read.access_offset.reset();
+                read.access_record.reset();
+                const auto value = b.operation(at, std::move(read), effect);
+                vectors.emplace(id.value, value);
+                reads.insert(id.value);
+            }
+        }
         for (auto id : plan.stores) {
             auto store = f.values[id.value];
-            const auto dest = fields(store.operands.front());
-            if (!dest || dest->stride != 1) return false;
+            if (!rows) {
+                const auto dest = fields(store.operands.front());
+                if (!dest || dest->stride != 1) return false;
+            }
             const auto data = vector(store.operands[1]);
             const auto address = copy(store.operands[0], 0);
             if (!data || !address) return false;
@@ -917,7 +1003,8 @@ bool vectorize_records(ManagedFunction& f, hir::Module& module, const Subtarget&
 
 bool build_map(ManagedFunction& trial, const ManagedFunction& f, hir::Module& module,
                const Subtarget& target, const CompilerOptions& options,
-               const CanonicalLoop& loop, const UseLists& uses, const MapLoop& plan, unsigned lanes) {
+               const CanonicalLoop& loop, const UseLists& uses, const MapLoop& plan, unsigned lanes,
+               std::optional<Rows> rows) {
     const auto pre = loop.preheader;
     LoopBuilder b{trial, module, f.blocks[plan.body.value].location};
     const auto head = b.block();
@@ -931,12 +1018,27 @@ bool build_map(ManagedFunction& trial, const ManagedFunction& f, hir::Module& mo
         const auto group = b.phi(head, phi.type, {{pre, initial}, {body, {}}});
         g.copies[0].emplace(id.value, group);
     }
-    if (!g.emit()) return false;
+    if (!g.emit(rows.has_value())) return false;
     const auto& index = f.values[plan.index.value];
     const auto count = b.constant(pre, index.type, plan.trips - plan.trips % lanes);
-    const auto limit = plan.relative
+    auto limit = plan.relative
         ? b.binary(pre, index.type, B::Add, *incoming_from(index, pre), count) : count;
     const auto& test = f.values[f.blocks[loop.header.value].terminator.value->value];
+    if (rows) {
+        const auto max_pitch = (INT32_MAX - (plan.trips - 1)) / rows->last;
+        if (max_pitch < plan.trips) return false;
+        const auto type = f.values[rows->pitch.value].type;
+        const auto low = b.constant(pre, type, plan.trips);
+        const auto range = b.constant(pre, type, max_pitch - plan.trips);
+        const auto delta = b.binary(pre, type, B::Subtract, rows->pitch, low);
+        const auto safe = b.binary(pre, test.type, B::UnsignedLessEqual, delta, range);
+        const auto zero = b.constant(pre, index.type, 0);
+        ManagedValue select;
+        select.kind = K::Select;
+        select.type = index.type;
+        select.operands = {safe, limit, zero};
+        limit = b.append(pre, std::move(select));
+    }
     const auto more = b.binary(head, test.type, test.binary, g.copies[0].at(plan.index.value), limit);
     auto& header = trial.blocks[loop.header.value];
     std::erase(header.predecessors, pre);
@@ -950,7 +1052,7 @@ bool build_map(ManagedFunction& trial, const ManagedFunction& f, hir::Module& mo
         for (auto& edge : trial.values[id.value].incoming)
             if (edge.predecessor == pre) edge = {head, group};
     }
-    if (plan.trips % lanes == 0) header.terminator.value = b.constant(loop.header, test.type, 0);
+    if (!rows && plan.trips % lanes == 0) header.terminator.value = b.constant(loop.header, test.type, 0);
     trial.blocks[head.value].copies_priced = true;
     b.branch(pre, {head}, f.blocks[pre.value].terminator.effect);
     b.branch(head, {body, loop.header}, trial.blocks[head.value].effect, more);
@@ -960,6 +1062,49 @@ bool build_map(ManagedFunction& trial, const ManagedFunction& f, hir::Module& mo
 }
 
 } // namespace
+
+bool inline_map_candidate(
+    const ManagedFunction& caller, const ManagedValue& call, const ManagedFunction& callee,
+    const hir::Module& module, const Subtarget& target, const CompilerOptions& options) {
+    const auto* limit = find_resolved_option(options, "f.inline-limit");
+    if (!limit || limit->origin != OptionOrigin::Preset || !options.vector_combine ||
+        !options.machine_combine || !options.machine_dce || !options.register_allocation ||
+        callee.blocks.size() != 1 || call.call_arguments.size() < 2 ||
+        preferred_vector_bits(target, options, true, 32) < 64 ||
+        exception_behavior(caller, module, options.floating_environment) != floating::ExceptionBehavior::Ignore)
+        return false;
+    std::optional<ValueId> base;
+    for (const auto& arg : call.call_arguments) {
+        if (!arg.value) return false;
+        const auto& addr = caller.values[arg.value->value];
+        if (addr.kind != K::IndexedAddress || (base && *base != addr.operands[0])) return false;
+        const auto& type = module.type(addr.type);
+        if (!type.pointee || *type.pointee != *module.builtin(BuiltinType::F32))
+            return false;
+        base = addr.operands[0];
+    }
+    bool load = false, store = false, arithmetic = false;
+    for (auto id : callee.blocks.front().values) {
+        const auto& v = callee.values[id.value];
+        if (v.is_volatile_access) return false;
+        switch (v.kind) {
+        case K::Parameter: case K::LifetimeStart: case K::LifetimeEnd:
+        case K::ConstantFloating: case K::Load: case K::Store: break;
+        case K::PointerLoad:
+            if (store) return false;
+            load = true;
+            break;
+        case K::PointerStore: store = true; break;
+        case K::Binary:
+            if (v.binary != B::Add && v.binary != B::Subtract && v.binary != B::Multiply)
+                return false;
+            arithmetic = true;
+            break;
+        default: return false;
+        }
+    }
+    return load && store && arithmetic;
+}
 
 bool vectorize_interleaved_loops(ManagedFunction& function, hir::Module& module,
                                  const Subtarget& target, const CompilerOptions& options,
@@ -980,12 +1125,15 @@ bool vectorize_interleaved_loops(ManagedFunction& function, hir::Module& module,
             const auto data = function.values[id.value].operands[1];
             return module.unqualified(function.values[data.value].type) != *module.builtin(BuiltinType::F32);
         })) continue;
-        if (!independent(function, module, *plan, AccessAnalysis(function, module, target.target()))) continue;
-        for (const auto lanes : {4U, 2U}) {
+        const auto rows = column_map(function, module, target.target(), *plan, loop, uses);
+        if (!rows && !independent(function, module, *plan, AccessAnalysis(function, module, target.target())))
+            continue;
+        for (const auto lanes : {16U, 8U, 4U, 2U}) {
+            if (!rows && lanes > 4) continue;
             if (lanes == 2 && !options.tree_slp_vectorize) continue;
             if (lanes * 32 > bits || plan->trips < lanes || (plan->relative && plan->trips % lanes)) continue;
             auto trial = function;
-            if (!build_map(trial, function, module, target, options, loop, uses, *plan, lanes)) continue;
+            if (!build_map(trial, function, module, target, options, loop, uses, *plan, lanes, rows)) continue;
             function = std::move(trial);
             return true;
         }

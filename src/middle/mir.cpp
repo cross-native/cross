@@ -12788,7 +12788,15 @@ std::vector<std::optional<std::size_t>> inline_managed_calls(ManagedModule& modu
             if (leaves_recursive_requirement(*call.callee, call_id))
                 return reject("recursive-requirement", &candidate);
             if (cold && growth > 0 && (cold_ws || overall > 0)) return reject("cold", &candidate);
-            if (weighted(cost) > (hot ? std::max(hot_limit, ordinary_limit) : ordinary_limit) * hint)
+            const auto limit = (hot ? std::max(hot_limit, ordinary_limit) : ordinary_limit) * hint;
+            // For an indexed map in a loop, also consider the total growth
+            // after retiring the helper. Keep the full expansion charge.
+            if (weighted(cost) > limit &&
+                !(sites && !sites->kept[call.callee->value] && options.tree_loop_vectorize &&
+                  options.optimize_for == OptimizationGoal::Speed && weighted(cost) <= 2 * limit &&
+                  (overall <= 0 || weighted(static_cast<std::size_t>(overall)) <= limit) &&
+                  loop_depth(state, block_index) &&
+                  inline_map_candidate(caller, call, *callee, hir_module, subtarget, options)))
                 return reject("limit", &candidate);
             if (!hot && state.expanded_units + cost > expansion_limit)
                 return reject("expansion", &candidate);
