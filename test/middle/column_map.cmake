@@ -39,7 +39,7 @@ foreach(mode O0-on O0-off O2-on O2-off O3-on Os-on Os-off O2-strict O2-noinline 
     execute_process(COMMAND "${CC}" ${target} -${level} ${flags} -S "${SOURCE}" -o "${OUTPUT}.s"
                     COMMAND_ERROR_IS_FATAL ANY)
     file(READ "${OUTPUT}.s" asm)
-    foreach(name columns pair independent dependent after_store separate)
+    foreach(name columns pair independent wrapped dependent after_store separate)
         string(FIND "${asm}" "\n${name}:\n" begin)
         string(FIND "${asm}" ".size ${name}," end)
         if(begin LESS 0 OR end LESS begin)
@@ -47,8 +47,8 @@ foreach(mode O0-on O0-off O2-on O2-off O3-on Os-on Os-off O2-strict O2-noinline 
         endif()
         math(EXPR length "${end}-${begin}")
         string(SUBSTRING "${asm}" ${begin} ${length} body)
-        if((name MATCHES "^(columns|independent)$" AND mode MATCHES "^O[23]-on$") OR
-           (name STREQUAL "independent" AND mode MATCHES "noinline|limit"))
+        if((name MATCHES "^(columns|independent|wrapped)$" AND mode MATCHES "^O[23]-on$") OR
+           (name MATCHES "^(independent|wrapped)$" AND mode MATCHES "noinline|limit"))
             if(NOT body MATCHES "${packed}")
                 message(FATAL_ERROR "missing column operation in ${name} at ${mode}")
             endif()

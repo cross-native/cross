@@ -44,6 +44,14 @@ static void mix(f32 *a, f32 *b, f32 *c, f32 *d, f32 *e) {
     }
 }
 
+[[noinline]] global void wrapped(f32 *p, u32 pitch) {
+    for (u32 i = 0; i < 17; ++i) {
+        f32 x = p[i], y = p[i+pitch*3];
+        p[i] = (x+y)*0.5f32;
+        p[i+pitch*3] = x-y;
+    }
+}
+
 [[noinline]] global void dependent(f32 *p, i32 step, f32 seed) {
     for (i32 i = 0; i < 19; ++i) {
         f32 next = p[i+step];
@@ -157,6 +165,20 @@ global i32 test_main() {
             prev = next;
             last = byte;
         }
+    }
+    // Three times this unsigned pitch wraps to 2 + 3*k. The first
+    // iteration can write an input of a later lane in the same group.
+    for (u32 k = 0; k < 16; ++k) {
+        f32 p[70], q[70];
+        volatile f32 *r = q;
+        for (u32 i = 0; i < 70; ++i) p[i] = q[i] = (f32)((i*31)%17)-7.25f32;
+        wrapped(p,(u32)0x55555556+k);
+        for (u32 j = 0; j < 17; ++j) {
+            f32 x = r[j], y = r[j+2+3*k];
+            r[j] = (x+y)*0.5f32;
+            r[j+2+3*k] = x-y;
+        }
+        for (u32 i = 0; i < 70; ++i) if (bits(p[i]) != bits(r[i])) return 5;
     }
     return 0;
 }
