@@ -18312,6 +18312,13 @@ if(BUILD_TESTING)
                 "${CMAKE_CURRENT_BINARY_DIR}/${pressure_test}" ${x86_fold_abi})
             set_tests_properties(${pressure_test} PROPERTIES
                 LABELS "arch.x86_64;backend.native;check.codegen;check.runtime;feature.optimization;opt.O2")
+            set(edge_test cross_x86_64_edge_operands_${x86_fold_abi})
+            add_test(NAME ${edge_test} COMMAND "${Python3_EXECUTABLE}"
+                "${CMAKE_SOURCE_DIR}/test/target/x86_64/edge_operands.py"
+                $<TARGET_FILE:cross_cc> "${CMAKE_CXX_COMPILER}"
+                "${CMAKE_CURRENT_BINARY_DIR}/${edge_test}" ${x86_fold_abi})
+            set_tests_properties(${edge_test} PROPERTIES
+                LABELS "arch.x86_64;backend.native;check.codegen;check.runtime;feature.optimization;opt.O0;opt.O2;opt.Os")
             set(index_test cross_x86_64_indexed_bases_${x86_fold_abi})
             add_test(NAME ${index_test} COMMAND "${Python3_EXECUTABLE}"
                 "${CMAKE_SOURCE_DIR}/test/target/x86_64/indexed_bases.py"
