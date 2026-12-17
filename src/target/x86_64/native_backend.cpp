@@ -22410,16 +22410,33 @@ private:
                     const auto input = op->uses.front().id;
                     const auto& range = problem.values[id];
                     const auto old = current_.virtual_register_assignments[id];
-                    const auto color = current_.virtual_register_assignments[input];
-                    if (!old || !color || old == color || !range.calls.empty() ||
-                        !defining[input] || !writes_dword_value(*defining[input]) ||
-                        !can_recolor(id, old, color, std::nullopt)) continue;
+                    auto color = current_.virtual_register_assignments[input];
+                    const auto* producer = defining[input];
+                    if (!old || !color || !range.calls.empty() || !producer || !writes_dword_value(*producer)) continue;
+                    // The extension can get its color first. Keep the pair
+                    // together if a destructive input can be overwritten.
+                    if (old == color) {
+                        if (!options_.cprop_registers || producer->uses.size() != 1 ||
+                            producer->uses.front().kind != machine::RegisterKind::Virtual ||
+                            problem.values[input].uses != 1 || !problem.values[input].calls.empty() ||
+                            overwritten_sources(*producer).empty()) continue;
+                        // MOVZX and LEA already take an independent source.
+                        if (producer->opcode == Opcode::AndImm || producer->opcode == Opcode::ShlImm) {
+                            const auto imm = std::get<machine::ImmediateOperand>(producer->operands[1]).value;
+                            if (producer->opcode == Opcode::AndImm ? imm == 255 || imm == 65535 : imm % 32 == 1) continue;
+                        }
+                        color = current_.virtual_register_assignments[producer->uses.front().id];
+                        if (!color || color == old || !can_recolor(input, old, color, std::nullopt)) continue;
+                    }
+                    if (!can_recolor(id, old, color, std::nullopt)) continue;
                     const auto coalesced = [&](auto other) {
-                        return current_.virtual_register_assignments[other] == old;
+                        return other != input && current_.virtual_register_assignments[other] == old;
                     };
                     if (std::ranges::none_of(range.destructive, coalesced) &&
-                        std::ranges::none_of(range.affinities, coalesced))
+                        std::ranges::none_of(range.affinities, coalesced)) {
+                        current_.virtual_register_assignments[input] = color;
                         current_.virtual_register_assignments[id] = color;
+                    }
                 }
             }
             return problem;
