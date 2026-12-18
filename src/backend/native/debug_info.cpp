@@ -841,6 +841,7 @@ void DebugInfo::begin_function(hir::FunctionId function, std::span<const mir::De
     instruction_since_label_ = true;
     writing_.reset();
     stem_ = hir::label_stem(module_.function(function));
+    function_location_ = module_.function(function).location;
     next_label_ = 0;
     instruction_ = 0;
     entry_end_ = {};
@@ -1129,9 +1130,14 @@ void DebugInfo::row(std::ostream& output, SourceLocation location,
     }
     ++instruction_;
     if (!lines()) return;
+    // Line zero, in the function's file, starts a function or cold part whose
+    // first instruction has no position; it also ends an inline scope that
+    // changes without one.
     auto current = position(location);
-    if (!current && last_site_ != site)
-        current = Position{last_row_ ? last_row_->file : 0, 0, 0, 0};
+    if (!current && (!last_row_ || last_site_ != site)) {
+        const auto start = last_row_ ? last_row_ : position(function_location_);
+        current = Position{start ? start->file : 0, 0, 0, 0};
+    }
     last_site_ = site;
     if (!current || current == last_row_) return;
     // Copies of parameters into their homes stay in the prologue.

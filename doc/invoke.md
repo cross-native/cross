@@ -745,7 +745,9 @@ written for different blocks carry different discriminators, which
 [sample profiles](#sample-profiles) read. An instruction with a source
 position in an inlined call belongs to that call and all its enclosing
 calls. When the inline scope changes without a source position, line zero
-ends the previous attribution. `-g` never changes the generated code.
+ends the previous attribution, and the code of a function or of its cold part
+starts at line zero when its first instruction has none. `-g` never changes
+the generated code.
 Paths in the debugging information are the inputs as written,
 after `-ffile-prefix-map`, and the compilation directory is `.`, so the
 output does not depend on the working directory. `-g` is an error with

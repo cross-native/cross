@@ -275,6 +275,7 @@ private:
     std::vector<std::size_t> open_scopes_;
     void prepare_scopes(hir::FunctionId function);
     std::optional<Position> last_row_;
+    SourceLocation function_location_;
     std::optional<mir::InlineSiteId> last_site_;
     // Where the hot part of the function being emitted ends and its cold
     // part starts, if it is split.

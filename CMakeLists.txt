@@ -16009,6 +16009,11 @@ if(BUILD_TESTING)
                 $<TARGET_FILE:cross_cc> runtime x86_64 "${CMAKE_CURRENT_BINARY_DIR}/debug-info-channels-gdb")
     set_tests_properties(cross_debug_info_channels_gdb PROPERTIES SKIP_RETURN_CODE 77
         LABELS "check.runtime;arch.x86_64;backend.native;feature.debug;opt.O0;opt.O2")
+    add_test(NAME cross_debug_info_cold_rows
+        COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/test/backend/native/debug_info_cold_rows.py"
+                $<TARGET_FILE:cross_cc> "${CMAKE_CURRENT_BINARY_DIR}/debug-info-cold-rows")
+    set_tests_properties(cross_debug_info_cold_rows PROPERTIES SKIP_RETURN_CODE 77
+        LABELS "check.compile;arch.mips;arch.x86_64;backend.native;feature.debug;feature.profile;opt.O2")
     add_test(NAME cross_debug_info_names_gdb
         COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/test/backend/native/debug_info_names.py"
                 $<TARGET_FILE:cross_cc> "${CMAKE_CURRENT_BINARY_DIR}/debug-info-names-gdb")
