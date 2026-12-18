@@ -1901,7 +1901,7 @@ cpu "cortex-a76.cortex-a55" {
 # Generic CPUs.
 cpu "generic" {
     architecture = "aarch64";
-    inherits = ["armv8-a", "cost-gcc-cortexa57", "cost-cross-a53"];
+    inherits = ["armv8-a", "cost-gcc-cortexa57"];
     per_site_indirect_prediction = true;
 }
 cpu "generic-armv8-a" {

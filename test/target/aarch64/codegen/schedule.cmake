@@ -5,24 +5,20 @@ cmake_minimum_required(VERSION 3.20)
 set(root "${OUTPUT}")
 file(MAKE_DIRECTORY "${root}")
 file(WRITE "${root}/tune.xm" [=[
-cpu "stock" {
-    architecture = "aarch64";
-    inherits = ["armv8-a", "cost-gcc-cortexa57"];
-    per_site_indirect_prediction = true;
-}
-cpu "plain" { architecture = "aarch64"; inherits = "generic"; schedule = []; }
-cpu "inherited" { architecture = "aarch64"; inherits = "generic"; }
+cpu "plain" { architecture = "aarch64"; inherits = "cortex-a53"; schedule = []; }
+cpu "inherited" { architecture = "aarch64"; inherits = "cortex-a53"; }
 ]=])
 set(QEMU_CPU cortex-a53)
 set(OPT_LEVEL -O2)
+# The generic tune keeps source order; Cortex-A53 tunes schedule.
 set(off -fno-schedule-insns2)
-set(stock -mtune=stock -fschedule-insns2)
+set(generic -fschedule-insns2 -frename-registers)
+set(a53off -mtune=cortex-a53 -fno-schedule-insns2)
 set(plain -mtune=plain -fschedule-insns2)
-set(fixed -fschedule-insns2 -fno-rename-registers)
+set(fixed -mtune=cortex-a53 -fschedule-insns2 -fno-rename-registers)
 set(inherited -mtune=inherited)
-set(a53 -mtune=cortex-a53)
-set(on -fschedule-insns2 -frename-registers)
-foreach(mode off stock plain fixed inherited a53 on)
+set(on -mtune=cortex-a53 -fschedule-insns2 -frename-registers)
+foreach(mode off generic a53off plain fixed inherited on)
     set(OUTPUT "${root}/${mode}")
     set(options "--model=${root}/tune.xm" -fcheck-machine-writes ${${mode}})
     list(JOIN options " " FLAGS)
@@ -39,26 +35,25 @@ foreach(mode off stock plain fixed inherited a53 on)
     # All memory, call, stack and transfer sites keep their order.
     string(REGEX MATCHALL "\t((ld[a-z]* [^,]+,|st[a-z]* [^,]+,|b[a-z.]*|ret|[a-z]+ sp)[^\n]*)" effects "${asm_${mode}}")
     string(REGEX REPLACE "ldr [wx][0-9]+," "ldr reg," effects "${effects}")
-    if(mode STREQUAL "off")
+    if(mode MATCHES "off$")
         set(original "${effects}")
-    elseif(NOT effects STREQUAL original AND NOT mode STREQUAL "a53")
+    elseif(NOT effects STREQUAL original)
         message(FATAL_ERROR "changed effect order in ${mode}")
     endif()
 endforeach()
-if(NOT asm_stock STREQUAL asm_off OR NOT asm_plain STREQUAL asm_off OR
+if(NOT asm_generic STREQUAL asm_off OR NOT asm_plain STREQUAL asm_a53off OR
    NOT asm_inherited STREQUAL asm_on)
-    message(FATAL_ERROR "explicit or inherited schedule ignored")
+    message(FATAL_ERROR "generic tune scheduled, or explicit or inherited schedule ignored")
 endif()
-if(NOT independent_off MATCHES "ldr [^\n]+\n\tadd [^\n]+, #3\n" OR
+if(NOT independent_a53off MATCHES "ldr [^\n]+\n\tadd [^\n]+, #3\n" OR
    NOT independent_fixed MATCHES "ldr [^\n]+\n\tadd [^\n]+, #1\n" OR
    NOT independent_fixed STREQUAL independent_on)
     message(FATAL_ERROR "expected the independent sum to hide a load\n${independent_fixed}")
 endif()
-if(NOT fields_fixed STREQUAL fields_off OR NOT fields_on MATCHES "ubfx [^\n]+\n\tubfx " OR
-   NOT fields_a53 MATCHES "ubfx [^\n]+\n\tubfx ")
+if(NOT fields_fixed STREQUAL fields_a53off OR NOT fields_on MATCHES "ubfx [^\n]+\n\tubfx ")
     message(FATAL_ERROR "expected both field extracts before their shifts\n${fields_on}")
 endif()
-if(NOT update_on STREQUAL update_off OR NOT choose_on MATCHES "\tbr x" OR
+if(NOT update_on STREQUAL update_a53off OR NOT choose_on MATCHES "\tbr x" OR
    NOT update_on MATCHES "\tstlr " OR NOT update_on MATCHES "\tldar ")
     message(FATAL_ERROR "missing indirect branch or changed ordered accesses")
 endif()
