@@ -8,6 +8,7 @@
 #include <algorithm>
 #include <fstream>
 #include <iterator>
+#include <ranges>
 #include <sstream>
 
 #ifdef _WIN32
@@ -1183,6 +1184,18 @@ bool Link::check_undefined() {
         }
     }
     return order.empty();
+}
+
+std::optional<std::uint64_t> Link::tombstone(const InputSection& section) const {
+    // COFF keeps its own convention for debugging data.
+    if (section.alloc() || section.file->object.format == assembler::Format::Coff) return std::nullopt;
+    for (const auto& [pattern, value] : std::views::reverse(options_.dead_relocations)) {
+        if (script::glob_match(pattern, section.name)) return value;
+    }
+    if (!section.name.starts_with(".debug")) return std::nullopt;
+    // 0 ends a DWARF 4 range or location list and -1 selects a base address.
+    if (section.name == ".debug_loc" || section.name == ".debug_ranges") return 1;
+    return ~std::uint64_t{};
 }
 
 SymbolValue Link::symbol_value(const InputFile& file, std::uint32_t index) const {

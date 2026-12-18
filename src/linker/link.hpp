@@ -154,6 +154,7 @@ public:
 
     // Relocation support.
     [[nodiscard]] SymbolValue symbol_value(const InputFile& file, std::uint32_t index) const;
+    [[nodiscard]] std::optional<std::uint64_t> tombstone(const InputSection& section) const;
     [[nodiscard]] std::uint64_t address(const InputSection& section) const {
         return section.output ? section.output->address + section.offset : 0;
     }

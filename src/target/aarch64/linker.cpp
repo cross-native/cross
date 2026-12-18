@@ -648,7 +648,8 @@ void Aarch64Linker::fill_sections(std::span<InputSection* const> /*sections*/, c
 void Aarch64Linker::relocate(const linker::RelocationContext& context, std::span<std::uint8_t> bytes) const {
     const auto& section = context.section();
     // Debugging and unwind tables may refer to removed code.
-    const bool tombstone = !section.alloc() || section.name == ".eh_frame";
+    const bool dead_code = !section.alloc() || section.name == ".eh_frame";
+    const auto tombstone = context.tombstone();
     const bool pie = context.position_independent();
     if (!section.rela && !section.relocations.empty()) {
         context.error(0, "REL relocations are not supported for AArch64");
@@ -675,9 +676,15 @@ void Aarch64Linker::relocate(const linker::RelocationContext& context, std::span
             context.error(offset, relocation_name(type) + " lies outside its section");
             continue;
         }
-        if (symbol.removed && !tombstone) {
+        if (symbol.removed && !dead_code) {
             context.error(offset, relocation_name(type) + " refers to '" + name +
                                       "', which is in a discarded section");
+            continue;
+        }
+        if (symbol.removed && tombstone &&
+            (type == r_aarch64_abs64 || type == r_aarch64_abs32 || type == r_aarch64_abs16 ||
+             type == r_aarch64_tls_dtprel64)) {
+            write_bytes(bytes, offset, *tombstone, size);
             continue;
         }
         const std::uint64_t p = context.place(offset);

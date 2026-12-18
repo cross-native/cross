@@ -266,6 +266,9 @@ public:
     [[nodiscard]] virtual std::uint64_t merged(const InputSection& section,
                                                std::uint64_t offset) const = 0;
     [[nodiscard]] virtual const InputSection& section() const = 0;
+    // What an absolute or DTP-relative field of this section holds when its
+    // symbol is in a removed section, or nullopt for the target's own value.
+    [[nodiscard]] virtual std::optional<std::uint64_t> tombstone() const = 0;
     virtual void error(std::uint64_t offset, std::string_view message) const = 0;
     virtual void warning(std::uint64_t offset, std::string_view message) const = 0;
 };
@@ -479,6 +482,8 @@ struct Options {
     bool binary_output{};
     bool gc_sections{};
     bool print_gc_sections{};
+    // `-z dead-reloc-in-nonalloc=GLOB=VALUE`, in order; the last match wins.
+    std::vector<std::pair<std::string, std::uint64_t>> dead_relocations;
     // `--gc-keep-exported`: global symbols of default or protected
     // visibility keep their sections.
     bool keep_exported{};

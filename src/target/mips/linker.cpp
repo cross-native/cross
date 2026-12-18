@@ -1512,7 +1512,8 @@ void MipsLinker::relocate(const linker::RelocationContext& context,
     // from fields that earlier relocations of the section already filled.
     const bool rel = !section.rela;
     // Debugging and unwind tables may refer to removed code.
-    const bool tombstone = !section.alloc() || section.name == ".eh_frame";
+    const bool dead_code = !section.alloc() || section.name == ".eh_frame";
+    const auto tombstone = context.tombstone();
     const bool wide = output_.elf64;
     for (std::size_t index = 0; index < relocations.size(); ++index) {
         const auto& relocation = relocations[index];
@@ -1554,9 +1555,15 @@ void MipsLinker::relocate(const linker::RelocationContext& context,
             context.error(offset, relocation_name(type) + " lies outside its section");
             continue;
         }
-        if (symbol.removed && !tombstone) {
+        if (symbol.removed && !dead_code) {
             context.error(offset, relocation_name(type) + " refers to '" + name +
                                       "', which is in a discarded section");
+            continue;
+        }
+        if (symbol.removed && tombstone && type == store_type &&
+            (standard == r_mips_32 || standard == r_mips_64 || standard == r_mips_tls_dtprel32 ||
+             standard == r_mips_tls_dtprel64)) {
+            write_field(bytes, offset, size, type, *tombstone);
             continue;
         }
         std::int64_t addend = relocation.addend;

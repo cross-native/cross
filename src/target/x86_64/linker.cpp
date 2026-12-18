@@ -25,6 +25,20 @@ void store(std::span<std::uint8_t> bytes, std::uint64_t at, std::uint64_t value,
     for (unsigned i = 0; i < size; ++i) bytes[at + i] = static_cast<std::uint8_t>(value >> (8 * i));
 }
 
+// The width of an absolute or DTP-relative data field, or 0.
+unsigned data_width(std::uint32_t type) {
+    switch (type) {
+    case r_x86_64_64:
+    case r_x86_64_dtpoff64: return 8;
+    case r_x86_64_32:
+    case r_x86_64_32s:
+    case r_x86_64_dtpoff32: return 4;
+    case r_x86_64_16: return 2;
+    case r_x86_64_8: return 1;
+    default: return 0;
+    }
+}
+
 bool moves(const linker::SymbolValue& symbol) {
     return !symbol.absolute && !symbol.undefined && !symbol.removed;
 }
@@ -396,6 +410,7 @@ void X86Linker::relax_tls(InputSection& section, Diagnostics& diagnostics) const
 
 void X86Linker::relocate(const RelocationContext& view, std::span<std::uint8_t> bytes) const {
     const auto& section = view.section();
+    const auto tombstone = view.tombstone();
     for (const auto& rel : section.relocations) {
         if (rel.type == r_x86_64_none) continue;
         const auto at = rel.offset;
@@ -417,6 +432,14 @@ void X86Linker::relocate(const RelocationContext& view, std::span<std::uint8_t> 
         }
         if (symbol.removed && section.alloc() && section.name != ".eh_frame") {
             view.error(at, "relocation refers to a discarded section");
+            continue;
+        }
+        if (const auto width = data_width(rel.type); symbol.removed && width && tombstone) {
+            if (at > bytes.size() || width > bytes.size() - at) {
+                view.error(at, "relocation lies outside its section");
+                continue;
+            }
+            store(bytes, at, *tombstone, width);
             continue;
         }
         const bool pie = section.alloc() && view.position_independent();

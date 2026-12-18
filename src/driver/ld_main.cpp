@@ -110,6 +110,9 @@ void print_help() {
   -z relro, -z norelro    enable or disable the GNU RELRO segment
   -z now, -z lazy        resolve PLT symbols at startup or on first call
   -z max-page-size=SIZE   align loadable segments in the file to SIZE
+  -z dead-reloc-in-nonalloc=GLOB=VALUE
+                          store VALUE in matching non-allocated sections for
+                          addresses of removed code (default: DWARF tombstones)
   -s, --strip-all         omit the symbol table
   --fatal-warnings        treat warnings as errors
   --start-group, --end-group
@@ -439,6 +442,20 @@ public:
                 }
                 if (*value == "now" || *value == "lazy") {
                     options.bind_now = *value == "now";
+                    continue;
+                }
+                if (value->starts_with("dead-reloc-in-nonalloc=")) {
+                    const auto rule = std::string_view(*value).substr(23);
+                    const auto equals = rule.find('=');
+                    const bool shaped = equals != std::string_view::npos && equals != 0 &&
+                                        equals + 1 < rule.size() && rule[equals + 1] != '-';
+                    const auto number = shaped ? parse_number(rule.substr(equals + 1)) : std::nullopt;
+                    if (!number) {
+                        diagnostics_.command_error("-z dead-reloc-in-nonalloc=: expected <section_glob>=<value> "
+                                                   "with a non-negative integer value, got '" + std::string(rule) + "'");
+                        return false;
+                    }
+                    options.dead_relocations.emplace_back(rule.substr(0, equals), *number);
                     continue;
                 }
                 const auto size = value->starts_with("max-page-size=")

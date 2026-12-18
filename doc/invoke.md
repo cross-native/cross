@@ -1478,6 +1478,7 @@ symbol with non-default visibility.
 | `--oformat=binary`, `--oformat binary` | Write the final link as a raw image to the ordinary output file. The first byte is at the lowest load address of a nonempty, allocated section with loadable contents. Gaps read as zero. `NOLOAD`, `NOBITS`, and nonallocated sections contribute no bytes. |
 | `-z relro`, `-z norelro` | Emit or disable the GNU RELRO segment for protected data. Dynamic links enable it by default. The last option wins. |
 | `-z max-page-size=SIZE` | The alignment of loadable segments in the file: by default 4 KiB on x86-64, 64 KiB on AArch64, and on MIPS 64 KiB for ELF64, the `ts` emulations and `trad` formats, otherwise 4 KiB. |
+| `-z dead-reloc-in-nonalloc=GLOB=VALUE` | Store the low-order bytes of VALUE, a non-negative integer, in place of each address of removed code in the nonallocated input sections whose names match the wildcard GLOB; see **Debugging data of removed code**. When several of these options match a section, the last one wins. |
 | `-s`, `--strip-all` | Omit the symbol table. |
 | `--fatal-warnings` | Treat warnings as errors. |
 | `--start-group`, `--end-group` | Accepted; archives are searched in any order. |
@@ -2670,6 +2671,21 @@ when referenced. Static PIE exposes the records through `DT_JMPREL`.
 `ELFCOMPRESS_ZLIB` and `ELFCOMPRESS_ZSTD` sections to their original size
 and alignment before applying relocations. Both final and partial links
 write them uncompressed. Zstandard frames use dictionary-free compression.
+
+**Debugging data of removed code.** In a final ELF link, an absolute or
+DTP-relative field of a nonallocated `.debug*` input section whose symbol is
+in a removed section (a duplicate COMDAT copy, a `/DISCARD/` match, or a
+section `--gc-sections` collects) holds a tombstone instead of an address,
+whatever its addend: 1 in `.debug_loc` and `.debug_ranges`, where 0 would end
+a DWARF 4 list and all ones would select a base address, and all ones in the
+other sections. LLVM's DWARF tools treat an all-ones address as no address,
+and GDB skips line-table sequences and functions that start there; GDB
+reports a range-list entry that starts there as an inverted range and
+ignores the rest of that list, while the functions' own ranges stay usable.
+In other nonallocated sections an absolute field keeps its addend alone.
+`-z dead-reloc-in-nonalloc` sets the value for the sections it matches, so
+`-z 'dead-reloc-in-nonalloc=.debug_*=0'` stores 0 for consumers that expect
+it. Sections from COFF objects take no tombstones.
 
 **Unwind tables.** The input sections of the `.eh_frame` output section are
 edited as GNU ld edits them: an FDE whose function is in a removed section

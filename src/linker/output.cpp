@@ -57,6 +57,7 @@ public:
         return link_.section_address(section, offset);
     }
     [[nodiscard]] const InputSection& section() const override { return section_; }
+    [[nodiscard]] std::optional<std::uint64_t> tombstone() const override { return link_.tombstone(section_); }
     void error(std::uint64_t offset, std::string_view message) const override {
         if (preview_) return;
         link_.diagnostics().command_error(section_.location(offset) + ": " + std::string(message));
