@@ -106,6 +106,9 @@ struct ManglingEntry {
     // absent: then a name derived from its source unit.
     std::optional<ManglingExpression> local;
     std::vector<ManglingHelper> helpers;
+    // Debuggers demangle the rules' names, so debug information gives the
+    // definitions they name these link names.
+    bool debug_linkage_names{};
 };
 
 struct ManglingArgument {

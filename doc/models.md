@@ -1027,9 +1027,21 @@ definition is named after its source unit, so that local definitions of
 several source units never share a name. With it, a name that a local
 definition shares with an earlier definition of the output takes the first
 free suffix `.1`, `.2`, ..., as C compilers number repeated local statics.
-Other rule names are errors. The shipped `plain` mangling is `cross` with
+An entry may also set `debug_linkage_names`, described below; other rule
+names are errors. The shipped `plain` mangling is `cross` with
 `local = name;`, which names local definitions as C compilers do, and the
 `n64` profile selects it.
+
+`debug_linkage_names = true;` states that debuggers demangle the names of
+the entry's rules into qualified names and signatures, as they demangle the
+Itanium C++ names of the shipped `itanium` mangling, the only shipped entry
+that sets it. Debugging information then also gives each function definition
+whose link name differs from its source name that link name (DWARF
+`DW_AT_linkage_name`), except a local definition of an entry without a
+`local` rule. With the default, `false`, a definition carries only its source
+name within its namespaces, from which C++ debuggers derive the qualified
+name. The declaration of a function that the output calls but does not define
+always carries its link name. The value is `true` or `false`.
 
 A `helper` is a named expression with a result type and typed parameters;
 the types are `text`, `integer`, and `boolean`. This helper, written inside

@@ -135,7 +135,7 @@ foreach(config
     run("info ${name}" "${LLVM_DWARFDUMP}" --debug-info "${object}")
     set(info "${stdout}")
     expect("info ${name}" "${info}" "addr_size = 0x0${address}"
-        "DW_AT_frame_base\t[(]DW_OP_call_frame_cfa[)]\n[^\n]*DW_AT_linkage_name\t[(]\"outer::inner::twice\"[)]"
+        "DW_AT_frame_base\t[(]DW_OP_call_frame_cfa[)]\n[^\n]*DW_AT_name\t[(]\"twice\"[)]"
         "DW_TAG_formal_parameter\n[^\n]*DW_AT_name\t[(]\"index\"[)]\n[^\n]*DW_AT_decl_file[^\n]*\n[^\n]*DW_AT_decl_line\t[(]45[)]\n[^\n]*DW_AT_type\t[(]0x[0-9a-f]+ \"i32\"[)]\n[^\n]*DW_AT_location\t[(]DW_OP_fbreg -[0-9]+[)]"
         "DW_TAG_variable\n[^\n]*DW_AT_name\t[(]\"local\"[)]\n[^\n]*DW_AT_decl_file[^\n]*\n[^\n]*DW_AT_decl_line\t[(]46[)]\n[^\n]*DW_AT_type\t[(]0x[0-9a-f]+ \"cell\"[)]\n[^\n]*DW_AT_location\t[(]DW_OP_fbreg -[0-9]+[)]"
         "DW_TAG_variable\n[^\n]*DW_AT_name\t[(]\"state\"[)]\n[^\n]*DW_AT_decl_file[^\n]*\n[^\n]*DW_AT_decl_line\t[(]43[)]\n[^\n]*DW_AT_type\t[(]0x[0-9a-f]+ \"mode\"[)]\n[^\n]*DW_AT_external\t[(]true[)]\n[^\n]*DW_AT_location\t[(]DW_OP_addr 0x0[)]")
@@ -232,8 +232,8 @@ foreach(config "mips-unknown-elf;o32" "mips64el-unknown-elf;n64")
     run("inline ${abi}" "${LLVM_DWARFDUMP}" --debug-info "${object}")
     expect("inline ${abi}" "${stdout}"
         "DW_AT_name\t[(]\"square\"[)]\n[^\n]*DW_AT_decl_file[^\n]*\n[^\n]*DW_AT_decl_line\t[(]10[)]\n[^\n]*DW_AT_type[^\n]*\n[^\n]*DW_AT_inline\t[(]DW_INL_inlined[)]"
-        "DW_TAG_inlined_subroutine\n[^\n]*DW_AT_abstract_origin\t[(]0x[0-9a-f]+ \"[^\"]*_twice_square\"[)]\n[^\n]*DW_AT_(low_pc|ranges)[^\n]*\n([^\n]*(DW_AT_high_pc|0x[0-9a-f]+, 0x)[^\n]*\n)+[^\n]*DW_AT_call_file[^\n]*\n[^\n]*DW_AT_call_line\t[(]20[)]\n[^\n]*DW_AT_call_column\t[(]13[)]"
-        "DW_AT_abstract_origin\t[(]0x[0-9a-f]+ \"[^\"]*_square\"[)]\n[^\n]*DW_AT_(low_pc|ranges)[^\n]*\n([^\n]*(DW_AT_high_pc|0x[0-9a-f]+, 0x)[^\n]*\n)+[^\n]*DW_AT_call_file[^\n]*\n[^\n]*DW_AT_call_line\t[(]16[)]\n[^\n]*DW_AT_call_column\t[(]24[)]")
+        "DW_TAG_inlined_subroutine\n[^\n]*DW_AT_abstract_origin\t[(]0x[0-9a-f]+ \"twice_square\"[)]\n[^\n]*DW_AT_(low_pc|ranges)[^\n]*\n([^\n]*(DW_AT_high_pc|0x[0-9a-f]+, 0x)[^\n]*\n)+[^\n]*DW_AT_call_file[^\n]*\n[^\n]*DW_AT_call_line\t[(]20[)]\n[^\n]*DW_AT_call_column\t[(]13[)]"
+        "DW_AT_abstract_origin\t[(]0x[0-9a-f]+ \"square\"[)]\n[^\n]*DW_AT_(low_pc|ranges)[^\n]*\n([^\n]*(DW_AT_high_pc|0x[0-9a-f]+, 0x)[^\n]*\n)+[^\n]*DW_AT_call_file[^\n]*\n[^\n]*DW_AT_call_line\t[(]16[)]\n[^\n]*DW_AT_call_column\t[(]24[)]")
     count("inline ${abi}" "${stdout}" "DW_TAG_inlined_subroutine" 3)
     run("inline lines ${abi}" "${LLVM_DWARFDUMP}" --debug-line "${object}")
     expect("inline lines ${abi}" "${stdout}" "\n0x[0-9a-f]+ +11 +[0-9]+ +0 ")

@@ -3,9 +3,9 @@
 
 # -g on MIPS, end to end: a program runs under QEMU's gdb stub (`-gdb stdio
 # -S`, the pipe form of `-s -S`), gdb-multiarch stops at a file:line
-# breakpoint, and the backtrace names the callers at their lines, an inlined
-# caller among them; at -O0 a record built in its caller's memory reads
-# through the hidden result pointer. At -Og and -O2 the variables of the
+# breakpoint, and the backtrace names the callers, an inlined one among them,
+# by their namespaces at their lines; at -O0 a record built in its caller's
+# memory reads through the hidden result pointer. At -Og and -O2 the variables of the
 # callers are where their values are: in registers, in the frame homes of
 # the values a call splits, and nowhere once a value is dead or before it is
 # computed.
@@ -74,8 +74,8 @@ foreach(level -O0 -O2)
     # the breakpoint to the branch, and doubled is inlined into entry.
     expect("gdb ${level}" "${session}"
         "Breakpoint 1, add_one [(]x="
-        "\n#1 +0x[0-9a-f]+ in twice [(][^\n]*[)] at [^\n]*debug_info_gdb[.]x:10\n#2 +0x[0-9a-f]+ in entry [(][^\n]*[)] at [^\n]*debug_info_gdb[.]x:19\n"
-        "\n#1 +0x[0-9a-f]+ in doubled [(][^\n]*[)] at [^\n]*debug_info_gdb[.]x:15\n#2 +(0x[0-9a-f]+ in )?entry [(][^\n]*[)] at [^\n]*debug_info_gdb[.]x:20\n")
+        "\n#1 +0x[0-9a-f]+ in calc::twice [(][^\n]*[)] at [^\n]*debug_info_gdb[.]x:10\n#2 +0x[0-9a-f]+ in entry [(][^\n]*[)] at [^\n]*debug_info_gdb[.]x:19\n"
+        "\n#1 +0x[0-9a-f]+ in calc::doubled [(][^\n]*[)] at [^\n]*debug_info_gdb[.]x:15\n#2 +(0x[0-9a-f]+ in )?entry [(][^\n]*[)] at [^\n]*debug_info_gdb[.]x:20\n")
     if(level STREQUAL "-O0")
         expect("gdb ${level}" "${session}"
             "Breakpoint 1, add_one [(]x=5[)] at [^\n]*debug_info_gdb[.]x:5\n"

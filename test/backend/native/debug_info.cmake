@@ -107,11 +107,20 @@ set(info "${stdout}")
 expect("info" "${info}"
     "DW_TAG_compile_unit\n[^\n]*DW_AT_producer[^\n]*\n[^\n]*DW_AT_language\t[(]DW_LANG_C_plus_plus_14[)]\n[^\n]*DW_AT_name\t[(]\"/work/src/debug_info[.]x\"[)]\n[^\n]*DW_AT_comp_dir\t[(]\"[.]\"[)]"
     "DW_AT_ranges"
-    "DW_TAG_namespace\n[^\n]*DW_AT_name\t[(]\"outer\"[)]\n\n[^\n]*DW_TAG_namespace\n[^\n]*DW_AT_name\t[(]\"inner\"[)]\n\n[^\n]*DW_TAG_subprogram\n[^\n]*DW_AT_low_pc[^\n]*\n[^\n]*DW_AT_high_pc[^\n]*\n[^\n]*DW_AT_frame_base\t[(]DW_OP_call_frame_cfa[)]\n[^\n]*DW_AT_linkage_name\t[(]\"outer::inner::twice\"[)]\n[^\n]*DW_AT_name\t[(]\"twice\"[)]\n[^\n]*DW_AT_decl_file\t[(]\"/work/src/debug_info[.]x\"[)]\n[^\n]*DW_AT_decl_line\t[(]4[)]\n[^\n]*DW_AT_type\t[(]0x[0-9a-f]+ \"i32\"[)]\n[^\n]*DW_AT_external\t[(]true[)]"
-    "DW_AT_linkage_name\t[(]\"__cross_static_[0-9]+_sum_to\"[)]\n[^\n]*DW_AT_name\t[(]\"sum_to\"[)]"
-    "DW_AT_linkage_name\t[(]\"__cross_static_[0-9]+_pick_G[0-9]+\"[)]\n[^\n]*DW_AT_name\t[(]\"pick\"[)]"
+    "DW_TAG_namespace\n[^\n]*DW_AT_name\t[(]\"outer\"[)]\n\n[^\n]*DW_TAG_namespace\n[^\n]*DW_AT_name\t[(]\"inner\"[)]\n\n[^\n]*DW_TAG_subprogram\n[^\n]*DW_AT_low_pc[^\n]*\n[^\n]*DW_AT_high_pc[^\n]*\n[^\n]*DW_AT_frame_base\t[(]DW_OP_call_frame_cfa[)]\n[^\n]*DW_AT_name\t[(]\"twice\"[)]\n[^\n]*DW_AT_decl_file\t[(]\"/work/src/debug_info[.]x\"[)]\n[^\n]*DW_AT_decl_line\t[(]4[)]\n[^\n]*DW_AT_type\t[(]0x[0-9a-f]+ \"i32\"[)]\n[^\n]*DW_AT_external\t[(]true[)]"
+    "DW_AT_frame_base[^\n]*\n[^\n]*DW_AT_name\t[(]\"sum_to\"[)]"
+    "DW_AT_frame_base[^\n]*\n[^\n]*DW_AT_name\t[(]\"pick\"[)]"
     "DW_AT_name\t[(]\"header_add\"[)]\n[^\n]*DW_AT_decl_file\t[(]\"/work/src/debug_info_header[.]x\"[)]"
     "DW_AT_name\t[(]\"exits\"[)]\n[^\n]*DW_AT_decl_file[^\n]*\n[^\n]*DW_AT_decl_line\t[(]22[)]\n[^\n]*DW_AT_type[^\n]*\n[^\n]*DW_AT_external\t[(]true[)]")
+# Debuggers would not demangle Cross link names, so definitions carry none;
+# under a mangling that declares debug_linkage_names, those that its rules
+# name do.
+reject("info" "${info}" "DW_AT_linkage_name")
+compile(itanium.o -g -O0 -mmangling=itanium -target ${linux} "${map}" "${input}")
+run("itanium info" "${LLVM_DWARFDUMP}" --debug-info "${OUTPUT}/itanium.o")
+expect("itanium info" "${stdout}"
+    "DW_AT_linkage_name\t[(]\"_ZN5outer5inner5twiceEi\"[)]\n[^\n]*DW_AT_name\t[(]\"twice\"[)]"
+    "DW_AT_frame_base[^\n]*\n[^\n]*DW_AT_name\t[(]\"sum_to\"[)]")
 string(REGEX MATCHALL "DW_TAG_subprogram" subprograms "${info}")
 string(REGEX MATCHALL "DW_TAG_subprogram\n[^\n]*DW_AT_low_pc[^\n]*\n[^\n]*DW_AT_high_pc" ranges "${info}")
 list(LENGTH subprograms subprogram_count)
@@ -355,8 +364,8 @@ endforeach()
 run("inlined calls" "${LLVM_DWARFDUMP}" --debug-info "${OUTPUT}/inline-${linux}.o")
 expect("inlined calls" "${stdout}"
     "DW_AT_name\t[(]\"square\"[)]\n[^\n]*DW_AT_decl_file[^\n]*\n[^\n]*DW_AT_decl_line\t[(]10[)]\n[^\n]*DW_AT_type[^\n]*\n[^\n]*DW_AT_inline\t[(]DW_INL_inlined[)]"
-    ": +DW_TAG_inlined_subroutine\n[^\n]*DW_AT_abstract_origin\t[(]0x[0-9a-f]+ \"[^\"]*_twice_square\"[)]\n[^\n]*DW_AT_low_pc[^\n]*\n[^\n]*DW_AT_high_pc[^\n]*\n[^\n]*DW_AT_call_file[^\n]*\n[^\n]*DW_AT_call_line\t[(]20[)]\n[^\n]*DW_AT_call_column\t[(]13[)]"
-    "[^\n]*: +DW_TAG_inlined_subroutine\n[^\n]*DW_AT_abstract_origin\t[(]0x[0-9a-f]+ \"[^\"]*_square\"[)]"
+    ": +DW_TAG_inlined_subroutine\n[^\n]*DW_AT_abstract_origin\t[(]0x[0-9a-f]+ \"twice_square\"[)]\n[^\n]*DW_AT_low_pc[^\n]*\n[^\n]*DW_AT_high_pc[^\n]*\n[^\n]*DW_AT_call_file[^\n]*\n[^\n]*DW_AT_call_line\t[(]20[)]\n[^\n]*DW_AT_call_column\t[(]13[)]"
+    "[^\n]*: +DW_TAG_inlined_subroutine\n[^\n]*DW_AT_abstract_origin\t[(]0x[0-9a-f]+ \"square\"[)]"
     "DW_AT_call_line\t[(]16[)]\n[^\n]*DW_AT_call_column\t[(]12[)]"
     "DW_AT_call_line\t[(]16[)]\n[^\n]*DW_AT_call_column\t[(]24[)]")
 string(REGEX MATCHALL "DW_TAG_inlined_subroutine" copies "${stdout}")

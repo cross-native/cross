@@ -6,18 +6,18 @@
     return y;
 }
 
-[[noinline]] global i32 twice(in i32 x) {
+namespace calc { [[noinline]] global i32 twice(in i32 x) {
     i32 a = add_one(x);
     return add_one(a) + a;
 }
 
 static i32 doubled(i32 x) {
     return add_one(x) * 2;
-}
+} }
 
 global i32 entry(in i32 seed) {
-    i32 total = twice(seed);
-    return doubled(total) + (i32)made((u32)total).v[1];
+    i32 total = calc::twice(seed);
+    return calc::doubled(total) + (i32)made((u32)total).v[1];
 }
 
 struct block { u32 v[16]; };

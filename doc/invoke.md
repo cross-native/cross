@@ -735,8 +735,12 @@ and `-fasynchronous-unwind-tables` keep the saves. For a function with no
 return, call-frame information marks the omitted values undefined.
 
 Debuggers read the compile unit as C++, so qualified names work as in
-`break app::run`; generic instances and the specialized copies of a function
-carry the function's own name beside their link names. Rows of one line
+`break app::run`, which also stops in the inlined copies, and backtraces show
+them. A function definition carries its link name only under a mangling that
+sets `debug_linkage_names` ([models.md](models.md#mangling-entries)), such as
+`itanium`, and the declaration of a called external function always carries
+it. Generic instances and the specialized copies of a function carry the
+function's own name. Rows of one line
 written for different blocks carry different discriminators, which
 [sample profiles](#sample-profiles) read. An instruction with a source
 position in an inlined call belongs to that call and all its enclosing

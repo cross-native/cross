@@ -157,6 +157,7 @@ mangling "itanium" {
             parameters("", parameter_type(text))
         )
     );
+    debug_linkage_names = true;
 }
 
 mangling "msvc" {

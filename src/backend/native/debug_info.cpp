@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "backend/native/debug_info.hpp"
 
+#include "model/model.hpp"
 #include "target/assembly_format.hpp"
 
 #include <algorithm>
@@ -1595,9 +1596,15 @@ std::string DebugInfo::finish(std::string assembly) {
         if (!found->second.shared) add_location(die, function, found->second, slot.rounded_alignment);
         else if (variable) (void)add_placements(die, function, *variable, scope);
     };
+    // A C++ debugger names a function by demangling its linkage name, so a
+    // definition carries one only when the mangling says debuggers demangle
+    // its names and one of its rules named the definition.
+    const auto* mangling = model_registry().find_mangling(options_.mangling);
     const auto add_identity = [&](Die& die, const hir::Function& entity,
-                                  const std::string& name) {
-        if (entity.link_symbol != name) {
+                                  const std::string& name, bool definition = true) {
+        const bool demangled = mangling && mangling->debug_linkage_names &&
+            (entity.linkage == Linkage::Global || mangling->local);
+        if (entity.link_symbol != name && (!definition || demangled)) {
             die.attributes.push_back({dw::at_linkage_name, dw::form_strp,
                                       writer.string(entity.link_symbol)});
         }
@@ -1855,7 +1862,7 @@ std::string DebugInfo::finish(std::string assembly) {
         const auto name = path.back();
         path.pop_back();
         Die declaration{dw::tag_subprogram, {}, {}, subprogram_label(callee.id)};
-        add_identity(declaration, callee, name);
+        add_identity(declaration, callee, name, false);
         // An external call target has no address in this unit. Give the
         // debugger the symbol even when the source name spells it verbatim.
         if (callee.link_symbol == name)

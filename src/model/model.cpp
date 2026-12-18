@@ -1332,7 +1332,8 @@ private:
         const auto& helpers = body.helpers;
         for (const auto& [rule_name, rule] : rules) {
             if (rule_name != "entity" && rule_name != "label" &&
-                rule_name != "generic" && rule_name != "local") {
+                rule_name != "generic" && rule_name != "local" &&
+                rule_name != "debug_linkage_names") {
                 fail(rule.line, "unknown mangler rule '" + rule_name + "'");
                 return std::nullopt;
             }
@@ -1393,6 +1394,13 @@ private:
             auto local = take("local", {});
             if (!local) return std::nullopt;
             result.local = std::move(*local);
+        }
+        if (const auto found = rules.find("debug_linkage_names"); found != rules.end()) {
+            if (found->second.expression.kind != ManglingExpressionKind::BooleanLiteral) {
+                fail(found->second.line, "'debug_linkage_names' must be true or false");
+                return std::nullopt;
+            }
+            result.debug_linkage_names = found->second.expression.boolean;
         }
         result.entity = std::move(*entity);
         result.label = std::move(*label);

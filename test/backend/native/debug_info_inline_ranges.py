@@ -30,7 +30,7 @@ calls = {"quantize": (source, 7), "portion": (header, 10),
 scopes = {}
 for die in re.split(r"^0x[\da-f]+:", info, flags=re.M):
     if die.lstrip().startswith("DW_TAG_inlined_subroutine"):
-        name = re.search(r'DW_AT_abstract_origin\s+\(0x[\da-f]+ "[^"]*_([a-z]+)"', die)[1]
+        name = re.search(r'DW_AT_abstract_origin\s+\(0x[\da-f]+ "([a-z]+)"', die)[1]
         path, line = calls[name]
         assert Path(re.search(r'DW_AT_call_file\s+\("([^"]+)"', die)[1]).name == path.name
         assert int(re.search(r'DW_AT_call_line\s+\((\d+)', die)[1]) == line
