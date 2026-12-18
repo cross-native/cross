@@ -190,9 +190,12 @@ template<class Visitor>
 void visit_source_expressions(const Expr* root, Visitor&& visitor);
 
 const Expr* first_unrepresentable_literal(const Expr& root, unsigned address_bits);
+const char* source_literal_error(const Expr& node, unsigned address_bits);
 
 constexpr const char* unrepresentable_integer_literal =
     "integer literal is not representable in its type";
+constexpr const char* invalid_floating_literal =
+    "floating literal is invalid or not representable";
 
 bool same_function_entity(const FunctionDecl& left, const FunctionDecl& right) {
     return left.name == right.name && left.fresh == right.fresh &&
@@ -2107,7 +2110,7 @@ bool deduce_generic_arguments(const FunctionDecl& generic,
             parameter.mode == ParameterMode::In);
         if (!actual) {
             if (const auto* literal = first_unrepresentable_literal(argument, program.address_bits))
-                diagnostics.error(literal->location, unrepresentable_integer_literal);
+                diagnostics.error(literal->location, source_literal_error(*literal, program.address_bits));
             else
                 diagnostics.error(argument.location,
                                   "cannot determine generic call argument type");
@@ -5135,9 +5138,12 @@ std::optional<EvalValue> parse_integer_value(const Expr& expression, unsigned ad
 
 // Every context that reads a literal, evaluated or not, rejects one that
 // names no value.
-const char* source_integer_literal_error(const Expr& node, unsigned address_bits) {
-    return node.kind == Expr::Kind::Integer && !parse_integer_value(node, address_bits)
-        ? unrepresentable_integer_literal : nullptr;
+const char* source_literal_error(const Expr& node, unsigned address_bits) {
+    if (node.kind == Expr::Kind::Integer && !parse_integer_value(node, address_bits))
+        return unrepresentable_integer_literal;
+    if (node.kind == Expr::Kind::Floating && !parse_floating_value(node, address_bits))
+        return invalid_floating_literal;
+    return nullptr;
 }
 
 TypePtr source_string_type(const Expr& expression, bool decay) {
@@ -7815,7 +7821,7 @@ private:
                 co_return;
             }
         }
-        if (const auto* reason = source_integer_literal_error(node, program_.address_bits)) {
+        if (const auto* reason = source_literal_error(node, program_.address_bits)) {
             error(node.location, reason);
             co_return;
         }
@@ -10649,8 +10655,7 @@ public:
             co_return std::nullopt;
         case Expr::Kind::Floating: {
             auto value = parse_floating_value(expression, program_.address_bits);
-            if (!value) fail(expression.location,
-                             "floating literal is invalid or not representable");
+            if (!value) fail(expression.location, invalid_floating_literal);
             co_return value;
         }
         case Expr::Kind::Character: {
@@ -11649,7 +11654,7 @@ private:
                                                                bool direct_callee = false,
                                                                SourceExpressionUse use = SourceExpressionUse::Value) {
         if (use == SourceExpressionUse::Discard) co_return true;
-        if (const auto* reason = source_integer_literal_error(node, program_.address_bits)) {
+        if (const auto* reason = source_literal_error(node, program_.address_bits)) {
             fail(node.location, reason);
             co_return false;
         }
@@ -11794,7 +11799,7 @@ private:
     EvaluationTask<bool> validate_required_tree_async(const Expr& node, bool direct_callee = false,
                                                      SourceExpressionUse use = SourceExpressionUse::Value) {
         if (use == SourceExpressionUse::Discard) co_return true;
-        if (const auto* reason = source_integer_literal_error(node, program_.address_bits)) {
+        if (const auto* reason = source_literal_error(node, program_.address_bits)) {
             fail(node.location, reason);
             co_return false;
         }
@@ -20785,7 +20790,7 @@ void visit_source_expressions(const Expr* root, Visitor&& visitor) {
 const Expr* first_unrepresentable_literal(const Expr& root, unsigned address_bits) {
     const Expr* found = nullptr;
     visit_source_expressions(&root, [&](const Expr& node) {
-        if (!found && source_integer_literal_error(node, address_bits)) found = &node;
+        if (!found && source_literal_error(node, address_bits)) found = &node;
     });
     return found;
 }

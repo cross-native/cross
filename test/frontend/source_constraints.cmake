@@ -286,9 +286,14 @@ check(incomplete_value_survival "value access requires a complete object type"
 
 # A suffixed literal names its type, which must represent its value, and an
 # unsuffixed one takes the first literal type that does: every context
-# reports the literal itself.
+# reports the literal itself. C's numeric suffixes do not exist.
 set(literal_error "integer literal is not representable in its type")
+set(floating_error "floating literal is invalid or not representable")
 function(reject_literal name literal source)
+    set(error "${literal_error}")
+    if(ARGC GREATER 3)
+        set(error "${ARGV3}")
+    endif()
     string(FIND "${source}" "${literal}" offset)
     string(SUBSTRING "${source}" 0 ${offset} before)
     string(FIND "${before}" "\n" line_start REVERSE)
@@ -296,7 +301,7 @@ function(reject_literal name literal source)
     string(REGEX MATCHALL "\n" newlines "${definitions}\n${before}")
     list(LENGTH newlines lines)
     math(EXPR line "${lines} + 1")
-    check(literal_${name} "literal_${name}[.]x:${line}:${column}: error: ${literal_error}" "${source}")
+    check(literal_${name} "literal_${name}[.]x:${line}:${column}: error: ${error}" "${source}")
 endfunction()
 reject_literal(return 128i8 "global i8 entry() { return 128i8; }")
 reject_literal(negated 128i8 "global i8 entry() { return -128i8; }")
@@ -328,6 +333,12 @@ reject_literal(macro 128i8 "[[macro]] static $::meta::tokens apply(in $::meta::t
 global u32 entry() { return apply!(1u32); }")
 reject_literal(generic_body 300u8 "static T add<T>(in T value) { return value + 300u8; }
 global u8 entry() { return add<u8>(1u8); }")
+reject_literal(float_suffix 0.5f "global f32 entry() { return (f32)0.5f; }" "${floating_error}")
+reject_literal(long_double 1.5L "global f64 entry() { return 1.5L; }" "${floating_error}")
+reject_literal(hex_float_suffix 0x1p3f "global f64 entry() { return 0x1p3f; }" "${floating_error}")
+reject_literal(unselected_float 2.f
+    "global f64 entry() { if (0u32) return 2.f; return 1.0; }" "${floating_error}")
+reject_literal(constant_float 1e3f "const f64 value = 1e3f;" "${floating_error}")
 reject_literal(generic_argument 300u8 "static T same<T>(in T value) { return value; }
 global u8 entry() { return same(300u8); }")
 set(pointer_width "global uptr entry() { return 0x100000000uptr; }")
