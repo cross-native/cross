@@ -13112,7 +13112,7 @@ if(BUILD_TESTING)
     add_test(NAME cross_selected_loads_codegen COMMAND "${Python3_EXECUTABLE}"
         "${CMAKE_SOURCE_DIR}/test/middle/selected_loads.py" $<TARGET_FILE:cross_cc>)
     set_tests_properties(cross_selected_loads_codegen PROPERTIES LABELS
-        "check.codegen;arch.x86_64;arch.mips;arch.aarch64;middle;backend.native;feature.optimization;isa.vr4300;endian.big;endian.little;opt.O2;opt.O3")
+        "check.codegen;arch.x86_64;arch.mips;arch.aarch64;middle;backend.native;feature.optimization;isa.vr4300;isa.r3000;isa.mips32r2;isa.mips4;endian.big;endian.little;opt.O2;opt.O3")
     add_test(NAME cross_link_walks_codegen COMMAND "${Python3_EXECUTABLE}"
         "${CMAKE_SOURCE_DIR}/test/middle/link_walks.py" $<TARGET_FILE:cross_cc>)
     set_tests_properties(cross_link_walks_codegen PROPERTIES LABELS
@@ -13120,38 +13120,73 @@ if(BUILD_TESTING)
     function(add_mir_scalar_runtime fixture level)
         set(source "${CMAKE_SOURCE_DIR}/test/middle/${fixture}.x")
         set(labels "check.runtime;middle;backend.native;feature.optimization;opt.${level}")
+        set(mode ${level})
+        set(flags -fno-eval-calls)
+        if(ARGC GREATER 2)
+            string(APPEND mode "_${ARGV2}")
+            list(APPEND flags "-fno-${ARGV2}")
+        endif()
+        string(REPLACE ";" " " arm_flags "${flags}")
+        list(PREPEND flags "-${level}")
         foreach(abi x sysv_abi ms_abi)
-            set(name cross_${fixture}_${abi}_${level})
+            set(name cross_${fixture}_${abi}_${mode})
             add_test(NAME ${name} COMMAND "${CMAKE_COMMAND}"
                 -DCC=$<TARGET_FILE:cross_cc> -DHOST_CXX=${CMAKE_CXX_COMPILER}
                 -DSOURCE=${source} -DRUNNER=${CMAKE_SOURCE_DIR}/test/support/native_entry.cpp
                 -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/${name}
-                -DENTRY=test_entry -DEXPECTED=0 "-DCC_FLAGS=-${level};-fno-eval-calls;-mabi=${abi}"
+                -DENTRY=test_entry -DEXPECTED=0 "-DCC_FLAGS=${flags};-mabi=${abi}"
                 -P "${CMAKE_SOURCE_DIR}/test/support/run_native.cmake")
             set_tests_properties(${name} PROPERTIES LABELS "${labels};arch.x86_64")
         endforeach()
-        set(name cross_${fixture}_mips_${level})
+        set(name cross_${fixture}_mips_${mode})
         add_test(NAME ${name} COMMAND "${CMAKE_COMMAND}"
             -DCC=$<TARGET_FILE:cross_cc> -DSOURCE=${source}
             -DSTARTUP=${CMAKE_SOURCE_DIR}/test/support/mips_entry_start.s
             -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/${name}
-            -DEXPECTED=P "-DCC_FLAGS=-${level};-fno-eval-calls"
+            -DEXPECTED=P "-DCC_FLAGS=${flags}"
             -P "${CMAKE_SOURCE_DIR}/test/language/semantics/mips.cmake")
         set_tests_properties(${name} PROPERTIES SKIP_REGULAR_EXPRESSION "skipping MIPS"
             LABELS "${labels};arch.mips;isa.r3000;isa.vr4300;endian.big;endian.little")
-        set(name cross_${fixture}_aarch64_${level})
+        if(fixture STREQUAL "selected_loads")
+            set(name cross_${fixture}_movn_${mode})
+            add_test(NAME ${name} COMMAND "${CMAKE_COMMAND}"
+                -DCC=$<TARGET_FILE:cross_cc> -DSOURCE=${source}
+                -DSTARTUP=${CMAKE_SOURCE_DIR}/test/support/mips_entry_start.s
+                -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/${name}
+                "-DMIPS_CPUS=mips32r2;mips4" -DQEMU_CPU=MIPS64R2-generic
+                -DEXPECTED=P "-DCC_FLAGS=${flags};-mno-fp64;-mfp32"
+                -P "${CMAKE_SOURCE_DIR}/test/language/semantics/mips.cmake")
+            set_tests_properties(${name} PROPERTIES SKIP_REGULAR_EXPRESSION "skipping MIPS"
+                LABELS "${labels};arch.mips;isa.mips32r2;isa.mips4;endian.big;endian.little")
+        endif()
+        set(name cross_${fixture}_aarch64_${mode})
         add_test(NAME ${name} COMMAND "${CMAKE_COMMAND}"
             -DCC=$<TARGET_FILE:cross_cc> -DAS=$<TARGET_FILE:cross_as> -DLD=$<TARGET_FILE:cross_ld>
-            -DSOURCE=${source} -DOPT_LEVEL=-${level} -DFLAGS=-fno-eval-calls
+            -DSOURCE=${source} -DOPT_LEVEL=-${level} "-DFLAGS=${arm_flags}"
             -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/${name}
             -P "${CMAKE_SOURCE_DIR}/test/target/aarch64/codegen/runtime.cmake")
         set_tests_properties(${name} PROPERTIES SKIP_REGULAR_EXPRESSION "skipping: qemu"
             LABELS "${labels};arch.aarch64;endian.little")
+        if(fixture STREQUAL "selected_loads")
+            set(name cross_${fixture}_aarch64_long_${mode})
+            set(model "${CMAKE_SOURCE_DIR}/test/middle/selected_loads.xm")
+            add_test(NAME ${name} COMMAND "${CMAKE_COMMAND}"
+                -DCC=$<TARGET_FILE:cross_cc> -DAS=$<TARGET_FILE:cross_as> -DLD=$<TARGET_FILE:cross_ld>
+                -DSOURCE=${source} -DOPT_LEVEL=-${level}
+                "-DFLAGS=${arm_flags} --model=\"${model}\" -mtune=long-load"
+                -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/${name}
+                -P "${CMAKE_SOURCE_DIR}/test/target/aarch64/codegen/runtime.cmake")
+            set_tests_properties(${name} PROPERTIES SKIP_REGULAR_EXPRESSION "skipping: qemu"
+                LABELS "${labels};arch.aarch64;endian.little;feature.model")
+        endif()
     endfunction()
     foreach(level O2 O3)
         add_mir_scalar_runtime(selected_loads ${level})
         add_mir_scalar_runtime(link_walks ${level})
         add_mir_scalar_runtime(peel_values ${level})
+    endforeach()
+    foreach(control if-conversion compare-select-fusion tree-pre)
+        add_mir_scalar_runtime(selected_loads O2 ${control})
     endforeach()
     function(add_link_walk_runtime cpu emulator)
         set(name cross_link_walks_${cpu}_scheduled)
