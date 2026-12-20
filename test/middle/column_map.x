@@ -68,6 +68,35 @@ static void mix(f32 *a, f32 *b, f32 *c, f32 *d, f32 *e) {
     }
 }
 
+// Pass scalars and return a word. The helper exceeds the O2 inline
+// limit, but after substitution both sites have profitable packs.
+static u32 advance(u32 a, u32 b) {
+    a += (a >> 1) + b;
+    a += (a >> 2) + b;
+    a += (a >> 3) + b;
+    a += (a >> 4) + b;
+    a += (a >> 5) + b;
+    a += (a >> 6) + b;
+    a += (a >> 7) + b;
+    a += (a >> 1) + b;
+    a += (a >> 2) + b;
+    a += (a >> 3) + b;
+    a += (a >> 4) + b;
+    a += (a >> 5) + b;
+    a += (a >> 6) + b;
+    return a;
+}
+
+[[noinline]] global void update(u32 *p, u32 step) {
+    for (u32 i = 0; i < 19; ++i)
+        p[i] = advance(p[i], p[i+step]);
+}
+
+[[noinline]] global void transpose(u32 *p, u32 step) {
+    for (u32 i = 0; i < 23; ++i)
+        p[i+step] = advance(p[i+step], p[i]);
+}
+
 [[noinline]] global void dependent(f32 *p, i32 step, f32 seed) {
     for (i32 i = 0; i < 19; ++i) {
         f32 next = p[i+step];
@@ -205,6 +234,25 @@ global i32 test_main() {
         }
         for (i32 i = 0; i < 72; ++i)
             if (sx[i] != sy[i] || ux[i] != uy[i]) return 6;
+    }
+    for (u32 k = 0; k <= 24; ++k) {
+        u32 words[48];
+        volatile u32 expected[48];
+        for (u32 i = 0; i < 48; ++i)
+            words[i] = expected[i] = (i-31u32) * 34567891u32;
+        update(words,k);
+        transpose(words,k);
+        for (u32 pass = 0; pass < 2; ++pass) {
+            for (u32 i = 0; i < (pass ? 23u32 : 19u32); ++i) {
+                u32 ix = pass ? i+k : i;
+                u32 a = expected[ix], b = expected[pass ? i : i+k];
+                for (u32 j = 0; j < 13; ++j)
+                    a += (a >> (j%7+1)) + b;
+                expected[ix] = a;
+            }
+        }
+        for (u32 i = 0; i < 48; ++i)
+            if (words[i] != expected[i]) return 7;
     }
     // Three times this unsigned pitch wraps to 2 + 3*k. The first
     // iteration can write an input of a later lane in the same group.
