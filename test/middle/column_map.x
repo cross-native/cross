@@ -52,6 +52,22 @@ static void mix(f32 *a, f32 *b, f32 *c, f32 *d, f32 *e) {
     }
 }
 
+[[noinline]] global void signed_columns(i32 *p, i32 step) {
+    for (i32 i = 0; i < 19; ++i) {
+        i32 x = p[i], y = p[i+step];
+        p[i] = x+y;
+        p[i+step] = x-y;
+    }
+}
+
+[[noinline]] global void unsigned_columns(u32 *p, u32 step) {
+    for (u32 i = 0; i < 19; ++i) {
+        u32 x = p[i], y = p[i+step];
+        p[i] = (x+y) >> 3;
+        p[i+step] = x-y;
+    }
+}
+
 [[noinline]] global void dependent(f32 *p, i32 step, f32 seed) {
     for (i32 i = 0; i < 19; ++i) {
         f32 next = p[i+step];
@@ -165,6 +181,30 @@ global i32 test_main() {
             prev = next;
             last = byte;
         }
+    }
+    for (i32 k = -24; k <= 24; ++k) {
+        i32 sx[72], sy[72];
+        u32 ux[72], uy[72];
+        volatile i32 *s = sy + 24;
+        volatile u32 *u = uy + 24;
+        for (i32 i = 0; i < 72; ++i) {
+            sx[i] = sy[i] = i - 36;
+            ux[i] = uy[i] = (u32)(i - 36) * 1234567u32;
+        }
+        signed_columns(sx+24,k);
+        if (k >= 0) unsigned_columns(ux+24,(u32)k);
+        for (i32 i = 0; i < 19; ++i) {
+            i32 x = s[i], y = s[i+k];
+            s[i] = x+y;
+            s[i+k] = x-y;
+            if (k >= 0) {
+                u32 a = u[i], b = u[i+k];
+                u[i] = (a+b) >> 3;
+                u[i+k] = a-b;
+            }
+        }
+        for (i32 i = 0; i < 72; ++i)
+            if (sx[i] != sy[i] || ux[i] != uy[i]) return 6;
     }
     // Three times this unsigned pitch wraps to 2 + 3*k. The first
     // iteration can write an input of a later lane in the same group.
