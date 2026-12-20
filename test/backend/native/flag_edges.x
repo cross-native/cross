@@ -88,6 +88,93 @@ global u64 intervening(in u64 x, in u64 y, in u64 z, in u64 t, in volatile u64 *
     return x < y ? z : t;
 }
 
+[[noinline, link_name("join_equal")]]
+global i32 join_equal(in i64 x, in i64 y, in i32 tag) {
+    if (tag != 0) {
+        if (x < y) return 1;
+    } else {
+        if (x > y) return 2;
+    }
+    return x == y ? 3 : 4;
+}
+
+[[noinline, link_name("join_different")]]
+global i32 join_different(in i64 x, in i64 y, in i32 tag, in i64 z) {
+    if (tag != 0) {
+        if (x < y) return 1;
+    } else {
+        if (x > z) return 2;
+    }
+    return x == y ? 3 : 4;
+}
+
+[[noinline, link_name("join_overwrite")]]
+global i32 join_overwrite(in i64 x, in i64 y, in i32 tag, in volatile i64 *p) {
+    if (tag != 0) {
+        if (x < y) return 1;
+    } else {
+        if (x > y) return 2;
+        x = *p;
+    }
+    return x == y ? 3 : 4;
+}
+
+[[noinline, link_name("join_call")]]
+global i32 join_call(in u64 x, in u64 y, in i32 tag, in volatile u64 *p) {
+    if (tag != 0) {
+        if (x < y) return 1;
+    } else {
+        if (x > y) return 2;
+        *p = scramble(y);
+    }
+    return x == y ? 3 : 4;
+}
+
+[[noinline, link_name("loop_exit")]]
+global i32 loop_exit(in i64 x, in i64 y, in volatile i64 *p) {
+    while (x < y) {
+        *p = x;
+        x += 1;
+    }
+    return x == y ? 3 : 4;
+}
+
+[[noinline, link_name("loop_header")]]
+global i32 loop_header(in i64 x, in i64 y, in volatile i64 *p) {
+    if (x < y) return 1;
+    do {
+        if (x == y) return 3;
+        x = *p;
+        p += 1;
+    } while (x > 0);
+    return 4;
+}
+
+[[noinline, link_name("join_zero")]]
+global i32 join_zero(in i64 x, in i32 tag, in volatile i64 *p) {
+    if (tag != 0) {
+        x = *p;
+        if (x < 0) return 1;
+    } else {
+        *p = x;
+        x = *p;
+        if (x < 0) return 2;
+    }
+    return x == 0 ? 3 : 4;
+}
+
+[[noinline, link_name("join_result")]]
+global i32 join_result(in u32 x, in u32 y, in i32 tag, in volatile u32 *p) {
+    if (tag != 0) {
+        x = *p + y;
+        *p = x;
+    } else {
+        *p = x;
+        x = *p + y;
+    }
+    return (i32)x < 0 ? 3 : 4;
+}
+
 global u32 test_entry() {
     volatile u64 wide = 0u64;
     volatile u32 narrow = 0u32;
@@ -111,6 +198,26 @@ global u32 test_entry() {
     if (combine_values(2, 1, 0xffffffffffffffffu64, 2, &wide) != 37 || wide != 1) return 14;
     if (intervening(1, 2, 9, 3, &wide) != 9 || wide != 0) return 15;
     if (intervening(2, 1, 3, 9, &wide) != 9 || wide != 1) return 16;
+    if (join_equal(2, 3, 1) != 1 || join_equal(3, 2, 0) != 2 ||
+        join_equal(3, 3, 1) != 3 || join_equal(3, 3, 0) != 3 ||
+        join_equal(3, 2, 1) != 4 || join_equal(2, 3, 0) != 4) return 17;
+    if (join_different(2, 3, 0, 2) != 4 || join_different(2, 2, 0, 3) != 3 ||
+        join_different(3, 3, 1, 2) != 3) return 18;
+    volatile i64 values[2] = {5, 0};
+    if (join_overwrite(2, 5, 0, values) != 3 || join_overwrite(2, 2, 0, values) != 4 ||
+        join_overwrite(5, 3, 1, values) != 4) return 19;
+    if (loop_header(9, 5, values) != 3 || loop_header(9, 6, values) != 4) return 20;
+    if (loop_exit(6, 5, values) != 4 || loop_exit(2, 5, values) != 3 ||
+        values[0] != 4) return 21;
+    if (join_zero(0, 1, values) != 4 || join_zero(0, 0, values) != 3 ||
+        join_zero(-1, 0, values) != 2 || join_zero(0, 1, values) != 1) return 22;
+    // ADD sets both OF and SF on signed overflow. Only SF describes the sign.
+    narrow = 0x7fffffffu32;
+    if (join_result(0, 1, 1, &narrow) != 3 || narrow != 0x80000000u32 ||
+        join_result(0xffffffffu32, 1, 0, &narrow) != 4 ||
+        join_result(0x7fffffffu32, 1, 0, &narrow) != 3) return 23;
+    if (join_call(5, 5, 0, &wide) != 3 || wide != 96 ||
+        join_call(5, 3, 1, &wide) != 4) return 24;
     return 0;
 }
 

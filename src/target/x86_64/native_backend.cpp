@@ -27390,6 +27390,8 @@ private:
             return op.defs.empty() ? Effect::Transfer : Effect::Barrier;
         if (op.kind == Kind::Return) return Effect::Preserve;
         if (op.kind != Kind::Target) return Effect::Barrier;
+        // prepare_edge_programs has already placed all physical phi copies.
+        if (phi_instruction(op)) return Effect::Phi;
         const auto form = op.opcode;
         if (integer_move_form(form) || lea_form(form) || form == Opcode::IntrinsicNoop ||
             form == Opcode::ScalarCmovl || form == Opcode::ScalarCmovq || form == Opcode::ScalarSetcc ||

@@ -12,7 +12,8 @@ namespace cross::native {
 // ordered, Test commutes, Zero compares the first input with zero.
 // Result sets flags describing its first physical def.
 // Transfer preserves flags but may leave the block before its last word.
-enum class FlagEffect { Barrier, Preserve, Transfer, Compare, Test, Zero, Result };
+// Phi emits nothing. Any physical copies must already be on the incoming edges.
+enum class FlagEffect { Barrier, Preserve, Transfer, Phi, Compare, Test, Zero, Result };
 enum class FlagRelation { Swapped, Result };
 
 struct FlagReusePolicy {

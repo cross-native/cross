@@ -26,7 +26,18 @@ def check(target, enabled):
     expect("across_call", compare, 2)
     expect("merge", compare, 3)
     expect("intervening", compare, 3)
+    # Exclude the 32-bit discriminator. Both arms compare before the join.
+    wide_compare = r"^\s*cmpq?\s"
+    expect("join_equal", wide_compare, 2 if enabled else 3)
+    for name in ("join_different", "join_overwrite", "join_call", "loop_header"):
+        expect(name, wide_compare, 3)
+    # AArch64 rotates the loop, so both the guard and latch feed its exit.
+    loop_count = 2 if target.startswith("x86_64") else 3
+    expect("loop_exit", wide_compare, loop_count - int(enabled))
     if enabled and target.startswith("x86_64"):
+        expect("join_zero", r"\btestq\s", 2)
+        expect("join_result", r"\btestl\s", 0)
+        expect("join_result", r"\bcmovsl\s", 1)
         expect("increment", r"\bleaq\s+19\(", 1)
         expect("retreat", r"\bleal\s+-13\(", 1)
         expect("zero", r"\b(?:testq|cmpq)\s", 1)
