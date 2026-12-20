@@ -150,7 +150,44 @@ static void reference(volatile f32 *b, i32 k, i32 ncols) {
     }
 }
 
+// A helper above the O2 limit contributes just one of the operations
+// in a pack. The other division and both products come from its callers.
+static f64 ratio(f64 a, f64 b, u32 *state) {
+    u32 x = *state;
+    x += (x >> 1) + 1;
+    x += (x >> 2) + 1;
+    x += (x >> 3) + 1;
+    x += (x >> 4) + 1;
+    x += (x >> 5) + 1;
+    x += (x >> 6) + 1;
+    x += (x >> 7) + 1;
+    x += (x >> 8) + 1;
+    x += (x >> 9) + 1;
+    x += (x >> 10) + 1;
+    x += (x >> 11) + 1;
+    x += (x >> 12) + 1;
+    *state = x;
+    return a / b;
+}
+[[noinline]] global f64 pair_sum(f64 a, f64 b, f64 c, u32 *p) {
+    f64 x = ratio(a*2.0, c, p);
+    f64 y = (b*2.0) / c;
+    return x + y;
+}
+[[noinline]] global f64 pair_diff(f64 a, f64 b, f64 c, u32 *p) {
+    f64 x = ratio(a*2.0, c, p);
+    f64 y = (b*2.0) / c;
+    return x - y;
+}
+
 global i32 test_main() {
+    u32 state = 43, expected_state = state;
+    if (pair_sum(8.0, 2.0, 4.0, &state) != 5.0) return 8;
+    if (pair_diff(8.0, 2.0, 4.0, &state) != 3.0) return 9;
+    for (u32 pass = 0; pass < 2; ++pass)
+        for (u32 shift = 1; shift <= 12; ++shift)
+            expected_state += (expected_state >> shift) + 1;
+    if (state != expected_state) return 10;
     f32 actual[240], expected[240];
     f32 *a = actual + 101;
     volatile f32 *b = expected + 101;

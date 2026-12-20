@@ -37639,11 +37639,69 @@ bool vectorize_slp(ManagedFunction& function, hir::Module& hir_module,
     return changed;
 }
 
+// The map matchers require a cycle of straight-line code with a single
+// conditional test, whose first edge stays in the loop. Merging branch
+// chains cannot remove a second test. A cycle through the call can also
+// get its only test from the callee.
+bool possible_map_cycle(const ManagedFunction& f, BlockId start) {
+    auto id = start;
+    bool tested = false;
+    for (auto left = f.blocks.size(); left; --left) {
+        const auto& term = f.blocks[id.value].terminator;
+        if (term.kind == TerminatorKind::ConditionalBranch && !tested) tested = true;
+        else if (term.kind != TerminatorKind::Branch) return false;
+        id = term.successors.front();
+        if (id == start) return true;
+    }
+    return false;
+}
+
+bool possible_inline_slp(const ManagedFunction& caller, BlockId block,
+                         const ManagedFunction& callee, const hir::Module& module) {
+    // Only arithmetic and the optional final conversions carry the
+    // source inline site into an SLP vector.
+    const ManagedValue* single = nullptr;
+    for (const auto& v : callee.values) {
+        if (v.kind == ValueKind::Cast && (v.cast == CastOperation::FloatToSignedInteger ||
+                                         v.cast == CastOperation::FloatToUnsignedInteger)) return true;
+        if (!slp_operation(v, module)) continue;
+        if (single) return true;
+        single = &v;
+    }
+    if (!single) return false;
+
+    // A lone operation needs a matching lane from the caller. Include
+    // adjacent blocks that cleanup may merge into the call's block.
+    const auto& site = caller.blocks[block.value];
+    if (std::ranges::any_of(site.predecessors, [&](BlockId pred) {
+            return caller.blocks[pred.value].terminator.kind == TerminatorKind::Branch;
+        })) return true;
+    for (auto left = caller.blocks.size(); left; --left) {
+        const auto& bb = caller.blocks[block.value];
+        for (auto id : bb.values)
+            if (same_slp_operation(*single, caller.values[id.value])) return true;
+        if (bb.terminator.kind != TerminatorKind::Branch) break;
+        block = bb.terminator.successors.front();
+    }
+    return false;
+}
+
 bool inline_enables_pack(const ManagedFunction& caller, BlockId block, std::size_t position,
                          const ManagedFunction& callee, hir::Module& module,
                          const Subtarget& subtarget, const CompilerOptions& options) {
     if ((!options.tree_loop_vectorize && !options.tree_slp_vectorize) ||
         subtarget.target().native_vector_widths.empty()) return false;
+
+    // A map either spans the call site or has a loop, including
+    // its output store, wholly inside the callee.
+    const bool map = options.tree_loop_vectorize && (possible_map_cycle(caller, block) ||
+        std::ranges::any_of(callee.blocks, [&](const ManagedBlock& bb) {
+            return std::ranges::any_of(bb.values, [&](ValueId id) {
+                return callee.values[id.value].kind == ValueKind::PointerStore;
+            }) && possible_map_cycle(callee, bb.id);
+        }));
+    if (!map && (!options.tree_slp_vectorize || !possible_inline_slp(caller, block, callee, module)))
+        return false;
 
     // Ask the enabled vectorizers about the actual arguments and memory
     // accesses after substitution. A pack elsewhere cannot justify this call.
