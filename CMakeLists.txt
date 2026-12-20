@@ -10831,7 +10831,8 @@ if(BUILD_TESTING)
         set_tests_properties(cross_inline_context_codegen_${arch} PROPERTIES
             LABELS "check.compile;arch.${arch};middle;backend.native;feature.optimization;feature.calls")
     endforeach()
-    foreach(mode O1 O2 O3 Os Oz O2-limit O2-growth O2-disabled O2-profile O2-zero)
+    foreach(mode O1 O2 O3 Os Oz O2-limit O2-growth O2-disabled O2-profile O2-zero
+                 O2-no-sra O2-no-fre O2-memory)
         string(REGEX MATCH "^O[123sz]" level "${mode}")
         set(flags "-${level}" -fno-eval-calls)
         if(mode STREQUAL "O2-limit")
@@ -10845,6 +10846,12 @@ if(BUILD_TESTING)
                 "-fprofile-sample-use=${CMAKE_SOURCE_DIR}/test/middle/inline_context.prof")
         elseif(mode STREQUAL "O2-zero")
             list(APPEND flags -finline-group-growth=0)
+        elseif(mode STREQUAL "O2-no-sra")
+            list(APPEND flags -fno-tree-sra)
+        elseif(mode STREQUAL "O2-no-fre")
+            list(APPEND flags -fno-tree-fre)
+        elseif(mode STREQUAL "O2-memory")
+            list(APPEND flags -fno-tree-sra -fno-tree-fre)
         endif()
         add_test(NAME cross_inline_context_runtime_x86_64_${mode}
             COMMAND "${CMAKE_COMMAND}" -DCC=$<TARGET_FILE:cross_cc> -DHOST_CXX=${CMAKE_CXX_COMPILER}

@@ -66,11 +66,27 @@ global u32 recur_entry(in u32 n) {
     return recur_entry(n - 1u32) + boundary(n);
 }
 
+// The helper alone takes the address. Inlining exposes all updates
+// to scalar replacement and memory forwarding.
+global void advance(in u32 *state, in u32 n) {
+    *state = *state * 5u32 + n;
+}
+
+[[noinline]]
+global u32 roll(in u32 seed, in u32 n) {
+    u32 state = seed;
+    for (u32 i = 0; i < n; ++i)
+        advance(&state, i);
+    return state;
+}
+
 global u32 test_entry() {
     if (loop_entry($::runtime(21u32), $::runtime(9u32)) != 2284032787u32) return 1u32;
     if (straight_entry($::runtime(21u32), $::runtime(10u32)) != 75031488u32) return 2u32;
     if (required_entry($::runtime(21u32), $::runtime(10u32)) != 75031494u32) return 3u32;
     if (recur_entry($::runtime(5u32)) != 97u32) return 4u32;
+    if (roll($::runtime(2u32), $::runtime(0u32)) != 2u32) return 5u32;
+    if (roll($::runtime(2u32), $::runtime(4u32)) != 1288u32) return 6u32;
     return 0u32;
 }
 

@@ -56,3 +56,21 @@ check("no inline", ["-O2", "-fno-inline"], {"bridge"}, {"straight_bridge"}, {"mi
 check("zero allowance", ["-O2", "-finline-group-allowance=0"], both, both, {"mix"}, "budget")
 check("positive allowance", ["-O2", "-finline-group-allowance=4096"], leaf, both, {"mix"}, "taken")
 check("profile", ["-O2", "-finline-hot-limit=0", "-fno-reorder-blocks-and-partition", profile], both, both, {"mix"}, "cold")
+
+
+def check_state(flags, call, memory):
+    subprocess.run([cc, "-target", target, "-O2", "-fno-eval-calls", *flags,
+                    "-S", source, "-o", output], check=True)
+    body = re.search(r"^roll:\n(.*?)^\s*\.size\s+roll,", Path(output).read_text(), re.M | re.S)
+    assert body, flags
+    update = re.search(r"^\s*(?:callq?|bl|jal)\s+advance\b", body[1], re.M)
+    stack = re.search(r"\(%rsp\)|\[sp[,\]]|\(\$sp\)", body[1])
+    assert bool(update) == call and bool(stack) == memory, (flags, body[1])
+
+
+check_state([], False, False)
+check_state(["-fno-inline"], True, True)
+check_state(["-finline-limit=0"], True, True)
+check_state(["-fno-tree-sra"], False, False)
+check_state(["-fno-tree-fre"], False, False)
+check_state(["-fno-tree-sra", "-fno-tree-fre"], False, True)
