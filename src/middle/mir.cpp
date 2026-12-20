@@ -12523,6 +12523,7 @@ std::vector<std::optional<std::size_t>> inline_managed_calls(ManagedModule& modu
         std::size_t callee_revision{};
         std::size_t cost{};
         std::ptrdiff_t growth{};
+        std::optional<bool> packs{};
     };
     struct Caller {
         ManagedFunction& body;
@@ -12728,7 +12729,7 @@ std::vector<std::optional<std::size_t>> inline_managed_calls(ManagedModule& modu
             }();
             return SiteCost{revision, cost, inline_growth(caller, *callee, call, cost, own, hir_module)};
         };
-        const auto [revision, cost, growth] = [&] {
+        const auto [revision, cost, growth, packs] = [&] {
             if (!budget) return price(0);
             // A queue refresh can change the charge without changing either
             // body. Reuse the site cost until a splice changes one of them.
@@ -12798,13 +12799,21 @@ std::vector<std::optional<std::size_t>> inline_managed_calls(ManagedModule& modu
             // A private body can disappear when all remaining calls expand.
             // Credit that saving against the ordinary size limit only
             // when a vectorizer can use the exposed operations.
+            const auto exposes_pack = [&] {
+                // A queue refresh can change the net growth but the pack
+                // depends only on the two bodies, like the site cost.
+                if (packs) return *packs;
+                const bool result = inline_enables_pack(caller, {block_index}, position, *callee,
+                                                        hir_module, subtarget, options);
+                if (budget) state.prices.at(call_id.value).packs = result;
+                return result;
+            };
             const auto limit = ordinary_limit * hint;
             if (weighted(cost) > (hot ? std::max(hot_limit * hint, limit) : limit) &&
                 !(credit_retirement && sites && !sites->kept[call.callee->value] &&
                   weighted(cost) <= 2 * limit &&
                   (overall <= 0 || weighted(static_cast<std::size_t>(overall)) <= limit) &&
-                  inline_enables_pack(caller, {block_index}, position, *callee,
-                                      hir_module, subtarget, options)))
+                  exposes_pack()))
                 return reject("limit", &candidate);
             if (!hot && state.expanded_units + cost > expansion_limit)
                 return reject("expansion", &candidate);
