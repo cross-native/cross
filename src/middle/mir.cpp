@@ -20729,14 +20729,18 @@ bool if_convert_one_diamond(ManagedFunction& function,
         }
         return cost.value_or(1U) * cost_scale;
     };
-    const auto profitable = [&](unsigned cost) {
+    const auto profitable = [&](unsigned cost, bool single_result) {
         const unsigned limit = selects_branch && !options.if_conversion_limit_explicit
             ? 0U : options.if_conversion_limit * cost_scale;
         if (cost <= limit) return true;
         if (cost > options.if_conversion_memory_limit * cost_scale ||
-            ((price_size || selects_branch) && !options.if_conversion_memory_limit_explicit) ||
-            (!unpredictable_memory_condition(function, hir_module, condition) &&
-             !computed_memory_sign(function, hir_module, condition))) return false;
+            ((price_size || selects_branch) && !options.if_conversion_memory_limit_explicit))
+            return false;
+        // Limit the sign heuristic to one result. Multiple selects keep
+        // both sets of operands live and can force extra saves in a loop.
+        if (!unpredictable_memory_condition(function, hir_module, condition) &&
+            !(single_result && computed_memory_sign(function, hir_module, condition)))
+            return false;
 
         // At 8:1 or stronger, predicting the common path misses at most
         // once in nine. Prefer observed counts to static odds. A triangle's
@@ -20798,7 +20802,7 @@ bool if_convert_one_diamond(ManagedFunction& function,
             if (function.values[falsity_value.value].type != type ||
                 !selection_cost ||
                 !profitable(arm_cost(truth) + arm_cost(falsity) +
-                            *selection_cost)) {
+                            *selection_cost, true)) {
                 return false;
             }
             ManagedValue value;
@@ -20864,6 +20868,7 @@ bool if_convert_one_diamond(ManagedFunction& function,
     };
     std::vector<Selection> selections;
     unsigned selections_cost{};
+    unsigned distinct_selections{};
     bool steps_only = true;
     for (const auto id : merge.values) {
         const auto& value = function.values[id.value];
@@ -20898,6 +20903,7 @@ bool if_convert_one_diamond(ManagedFunction& function,
                                     prior.falsity == falsity_value->value;
                          })) {
             selections_cost += *selection_cost;
+            ++distinct_selections;
         }
         selections.push_back(
             {id, truth_value->value, falsity_value->value});
@@ -20906,7 +20912,7 @@ bool if_convert_one_diamond(ManagedFunction& function,
 
     auto speculative_cost = selections_cost;
     for (const auto* arm : arms) speculative_cost += arm_cost(*arm);
-    if (!profitable(speculative_cost)) return false;
+    if (!profitable(speculative_cost, distinct_selections == 1)) return false;
     // A merged or compound predicate cannot feed the selects directly
     // from a comparison. On targets with expensive boolean materialization,
     // keep a branch when the selects alone cost more than both transfers.
