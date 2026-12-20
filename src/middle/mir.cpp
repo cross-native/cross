@@ -41741,6 +41741,20 @@ void optimize_after_inlining(ManagedModule& module, hir::Module& hir_context,
             });
     }
 
+    // Sinking stores can expose a counter carried through memory.
+    if (options.tree_loop_distribute_patterns && options.optimize_for == OptimizationGoal::Speed &&
+        (native || options.emit == EmitKind::LlvmTextDebug)) {
+        pipeline.add(PassId::ShiftCount, [&](ManagedFunction& function, FunctionAnalysisManager& analyses) {
+            const auto& loops = analyses.loops().canonical_loops();
+            if (loops.empty() || !fold_shift_counts(function, hir_module, subtarget, loops, analyses.uses()))
+                return PassResult::unchanged();
+            eliminate_unreachable_blocks(function);
+            eliminate_dead_values(function, hir_module, options.floating_environment);
+            if (options.tree_cfg_cleanup) (void)merge_block_chains(function);
+            return PassResult::changed_cfg();
+        });
+    }
+
     if (native && options.compare_branch_fusion) {
         pipeline.add(PassId::BranchFolding,
             [&](ManagedFunction& function, FunctionAnalysisManager& analyses) {

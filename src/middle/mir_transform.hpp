@@ -217,6 +217,11 @@ std::optional<std::pair<std::uint64_t, std::uint64_t>> unsigned_bounds_on_entry(
                                         ValueId test, bool exit_on_true,
                                         DominatingEdgeIndex* edges = nullptr);
 
+// Replace a shift-until-zero loop with a native zero count.
+[[nodiscard]] bool fold_shift_counts(ManagedFunction& function, const hir::Module& module,
+                                     const Subtarget& subtarget, std::span<const CanonicalLoop> loops,
+                                     const UseLists& uses);
+
 // Lowers each bit intrinsic and rotation to the target's instructions or to
 // an inline sequence, whichever the subtarget's costs favor; afterwards the
 // target lowers every remaining one itself.

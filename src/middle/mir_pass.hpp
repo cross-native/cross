@@ -37,6 +37,7 @@ enum class PassId : std::uint8_t {
     ArrayBounds,
     LoopInvariantMotion,
     LoopFill,
+    ShiftCount,
     MemoryVectorization,
     ReductionVectorization,
     EarlyExitVectorization,

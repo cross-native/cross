@@ -1,7 +1,7 @@
 // Copyright (C) 2026 Cross contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-#include "middle/mir_transform.hpp"
+#include "middle/mir_loop_builder.hpp"
 
 #include "target/subtarget.hpp"
 
@@ -562,6 +562,189 @@ bool lower_bit_operations(ManagedFunction& function,
                           const hir::Module& hir_module,
                           const Subtarget& subtarget) {
     return BitLowering(function, hir_module, subtarget).run();
+}
+
+namespace {
+
+// Match a unit step, including the promotion and truncation of small integers.
+struct Step {
+    ValueId phi;
+    BinaryOperation op;
+    bool arithmetic;
+};
+
+std::optional<Step> unit_step(const ManagedFunction& function, const hir::Module& module,
+                              ValueId id) {
+    const auto& result = function.values[id.value];
+    const auto bits = detail::integer_bits(module, result.type);
+    if (!bits) return {};
+    const bool narrow = result.kind == ValueKind::Cast && result.cast == CastOperation::Truncate;
+    const auto& op = narrow ? function.values[result.operands.front().value] : result;
+    if (op.kind != ValueKind::Binary || op.operands.size() != 2 ||
+        !detail::integer_bits(module, op.type)) return {};
+    const auto& one = function.values[op.operands[1].value];
+    if (one.kind != ValueKind::ConstantInteger || one.patch_sink || one.integer != 1 || one.integer_high) return {};
+    const auto& input = function.values[op.operands[0].value];
+    if (op.type != input.type) return {};
+    if (narrow && (input.kind != ValueKind::Cast ||
+                   (input.cast != CastOperation::ZeroExtend && input.cast != CastOperation::SignExtend)))
+        return {};
+    const auto& phi = narrow ? function.values[input.operands.front().value] : input;
+    if (phi.kind != ValueKind::Phi || phi.type != result.type) return {};
+    return Step{phi.id, op.binary, narrow ? input.cast == CastOperation::SignExtend
+                                          : op.binary == BinaryOperation::ShiftRightArithmetic};
+}
+
+bool fold_shift_count(ManagedFunction& function, const hir::Module& module, const Subtarget& subtarget,
+                      const CanonicalLoop& loop, const UseLists& uses, ValueReplacements& replacements) {
+    using B = BinaryOperation;
+    using K = ValueKind;
+    if (loop.blocks.size() != 2 || std::ranges::any_of(function.labels, [&](const ManagedLabel& label) {
+            return loop.blocks.contains(label.block.value);
+        })) return false;
+    auto& header = function.blocks[loop.header.value];
+    auto& term = header.terminator;
+    if (header.predecessors.size() != 2 || term.kind != TerminatorKind::ConditionalBranch) return false;
+    const auto& test = function.values[term.value->value];
+    if (test.kind != K::Binary || (test.binary != B::NotEqual && test.binary != B::Equal)) return false;
+    const auto& zero = function.values[test.operands[1].value];
+    if (zero.kind != K::ConstantInteger || zero.patch_sink || zero.integer || zero.integer_high) return false;
+    const bool inverted = test.binary == B::Equal;
+    const auto latch = term.successors[inverted];
+    const auto exit = term.successors[!inverted];
+    if (loop.blocks.contains(exit.value) || !loop.blocks.contains(latch.value) || latch == header.id) return false;
+    const auto& body = function.blocks[latch.value];
+    if (body.predecessors.size() != 1 || body.terminator.kind != TerminatorKind::Branch ||
+        body.terminator.successors.front() != header.id) return false;
+
+    const auto tested = test.operands.front();
+    const bool shifted = function.values[tested.value].kind != K::Phi;
+    const auto next = shifted ? std::optional{tested} : detail::incoming_from(function.values[tested.value], latch);
+    if (!next) return false;
+    const auto shift = unit_step(function, module, *next);
+    if (!shift || (shift->op != B::ShiftRightLogical && shift->op != B::ShiftRightArithmetic &&
+                   shift->op != B::ShiftLeft)) return false;
+    const auto& input = function.values[shift->phi.value];
+    const auto start = detail::incoming_from(input, loop.preheader);
+    if (!start || uses.definition_block(input.id) != header.id ||
+        detail::incoming_from(input, latch) != next || (!shifted && tested != input.id)) return false;
+    const auto bits = detail::integer_bits(module, input.type);
+    const auto width = std::max(32U, bits);
+    const bool left = shift->op == B::ShiftLeft;
+    const bool guard = !left && shift->arithmetic && !known_leading_zeros(function, module, *start);
+    const auto cost = subtarget.bit_operation_cost(
+        left ? Operation::CountTrailingZeros : Operation::CountLeadingZeros, width);
+    // Compare with four iterations of a shift, increment and fused test/branch.
+    const auto setup = 2U + shifted + guard + (bits < width) + (left && bits < width);
+    if (!cost || width > subtarget.selected_integer_bits() || *cost + setup >= 4 * 3) return false;
+
+    // Store promotion can leave more than one copy of the same recurrence.
+    std::optional<ValueId> seed, increment;
+    std::vector<ValueId> counters;
+    for (const auto block : {header.id, latch}) {
+        for (const auto id : function.blocks[block.value].values) {
+            const auto& v = function.values[id.value];
+            if (v.effect_input || v.patch_sink) return false;
+            // The promoted count may already be extended for both the
+            // increment and an exit use. It follows the same substitution.
+            if (v.kind == K::Cast && (v.cast == CastOperation::ZeroExtend ||
+                                      v.cast == CastOperation::SignExtend) &&
+                std::ranges::find(counters, v.operands.front()) != counters.end()) continue;
+            if (v.kind == K::Phi && id != input.id) {
+                const auto initial = detail::incoming_from(v, loop.preheader);
+                const auto update = detail::incoming_from(v, latch);
+                if (!initial || !update || function.values[initial->value].patch_sink) return false;
+                if (seed && *increment != *update) return false;
+                if (seed && *seed != *initial) {
+                    const auto& a = function.values[seed->value];
+                    const auto& b = function.values[initial->value];
+                    if (a.kind != K::ConstantInteger || b.kind != K::ConstantInteger ||
+                        a.type != b.type || a.integer != b.integer) return false;
+                }
+                seed = initial;
+                increment = update;
+                counters.push_back(id);
+                continue;
+            }
+            if (v.kind != K::ConstantInteger && v.kind != K::Binary && v.kind != K::Cast &&
+                id != input.id) return false;
+            for (const auto& use : uses.uses(id)) {
+                const auto owner = use.user ? uses.definition_block(*use.user) : use.block;
+                if (!owner || !loop.blocks.contains(owner->value)) return false;
+            }
+        }
+    }
+    if (!seed) return false;
+    const auto step = unit_step(function, module, *increment);
+    if (!step || step->op != B::Add || std::ranges::find(counters, step->phi) == counters.end()) return false;
+
+    const auto pre = loop.preheader;
+    const auto initial_type = input.type;
+    const auto test_type = test.type;
+    const auto count_type = function.values[seed->value].type;
+    const auto count_bits = detail::integer_bits(module, count_type);
+    const auto word = *module.builtin(BuiltinType::U32);
+    const auto scan_type = *module.builtin(width == 64 ? BuiltinType::U64 : BuiltinType::U32);
+    detail::LoopBuilder b{function, module, test.location};
+    const auto first = function.values.size();
+    auto x = *start;
+    if (initial_type != scan_type)
+        x = b.cast(pre, scan_type, bits < width ? CastOperation::ZeroExtend : CastOperation::Reinterpret, x);
+    if (left && bits < width) {
+        const auto align = b.constant(pre, scan_type, width - bits);
+        x = b.binary(pre, scan_type, B::ShiftLeft, x, align);
+    }
+    // Testing the shifted value skips one increment, saturating at zero.
+    // Set the low (high for left shifts) bit so that zero also takes one step.
+    if (shifted) {
+        const auto bit = b.constant(pre, scan_type, left ? 1ULL << (width - 1) : 1);
+        x = b.binary(pre, scan_type, B::BitOr, x, bit);
+    }
+    ManagedValue scan;
+    scan.kind = K::Intrinsic;
+    scan.intrinsic = left ? IntrinsicOperation::Ctz : IntrinsicOperation::Clz;
+    scan.type = word;
+    scan.operands = {x};
+    const auto zeros = b.append(pre, std::move(scan));
+    const auto& initial = function.values[seed->value];
+    const bool combined = initial.kind == K::ConstantInteger && initial.integer == unsigned(shifted);
+    const auto base = b.constant(pre, word, width - (shifted && !combined));
+    auto result = b.binary(pre, word, B::Subtract, base, zeros);
+    if (count_type != word)
+        result = b.cast(pre, count_type, count_bits < 32 ? CastOperation::Truncate :
+                        count_bits > 32 ? CastOperation::ZeroExtend : CastOperation::Reinterpret, result);
+    if (!combined) result = b.binary(pre, count_type, B::Add, *seed, result);
+    for (const auto id : counters) replacements.add(id, result);
+
+    if (guard) {
+        // Negative arithmetic shifts never reach zero. Keep that back edge.
+        const auto z = b.constant(header.id, initial_type, 0);
+        term.value = b.binary(header.id, test_type, B::SignedLess, *start, z);
+        term.successors = {latch, exit};
+    } else {
+        term.kind = TerminatorKind::Branch;
+        term.value.reset();
+        term.successors = {exit};
+    }
+    for (auto i = first; i < function.values.size(); ++i)
+        function.values[i].inline_site = term.inline_site;
+    return true;
+}
+
+} // namespace
+
+bool fold_shift_counts(ManagedFunction& function, const hir::Module& module,
+                       const Subtarget& subtarget, std::span<const CanonicalLoop> loops,
+                       const UseLists& uses) {
+    if (!subtarget.bit_operation_cost(Operation::CountLeadingZeros, 32) &&
+        !subtarget.bit_operation_cost(Operation::CountTrailingZeros, 32)) return false;
+    if (module.function(function.source).temperature == hir::FunctionTemperature::Cold) return false;
+    ValueReplacements replacements;
+    for (const auto& loop : loops)
+        fold_shift_count(function, module, subtarget, loop, uses, replacements);
+    if (replacements.empty()) return false;
+    replacements.apply(function);
+    return true;
 }
 
 } // namespace cross::mir
