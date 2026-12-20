@@ -6,6 +6,7 @@ from pathlib import Path
 import re
 import subprocess
 import sys
+import tempfile
 
 cc, arch = sys.argv[1:]
 target = {"x86_64": ["-target", "x86_64-unknown-linux-gnu"],
@@ -32,3 +33,16 @@ for level in ("-O2", "-Oz"):
             cascades[values, bits] = asm.split("\ncascade:\n")[1].split("\n.size")[0]
     for bits in (True, False):
         assert cascades[True, bits] == cascades[False, bits]
+
+# A speed lookup needs reuse in a sampled program. Give either squares
+# or an unrelated function the dominant share of the line counts.
+with tempfile.TemporaryDirectory() as tmp:
+    profile = Path(tmp) / "dispatch.prof"
+    for hot in (True, False):
+        a, b = (10000, 1) if hot else (1, 10000)
+        profile.write_text(f"squares:{3*a}:{a}\n 0: {a}\n 1: {a}\n 2: {a}\n"
+                           f"columns:{3*b}:{b}\n 0: {b}\n 1: {b}\n 2: {b}\n")
+        asm = subprocess.check_output([cc, *target, "-O2", "-fno-jump-tables",
+                                       f"-fprofile-sample-use={profile}",
+                                       "-S", source, "-o", "-"], text=True)
+        assert (".Lcross.switch.squares." in asm) == hot

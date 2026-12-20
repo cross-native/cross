@@ -3,6 +3,7 @@
 
 #include "middle/mir_loop_builder.hpp"
 #include "middle/mir_lookup.hpp"
+#include "middle/mir_profile.hpp"
 #include "target/dispatch.hpp"
 #include "target/subtarget.hpp"
 
@@ -70,10 +71,12 @@ struct Plan {
 // Keep the first block's other definitions, including the selector.
 class Switches {
 public:
-    Switches(ManagedFunction& f, hir::Module& hir, data::Module& data,
+    Switches(const ManagedModule& module, ManagedFunction& f, hir::Module& hir,
+             data::Module& data, std::uint64_t hot,
              const Subtarget& target, const CompilerOptions& options,
              const native::JumpTableCosts& costs)
-        : f_(f), hir_(hir), data_(data), target_(target), options_(options), costs_(costs),
+        : module_(module), f_(f), hir_(hir), data_(data), hot_(hot),
+          target_(target), options_(options), costs_(costs),
           size_(options.optimize_for == OptimizationGoal::Size ||
                 options.optimize_for == OptimizationGoal::MinimumSize),
           word_(target.integer_register_bits()) {}
@@ -332,7 +335,20 @@ private:
             else longest = std::max(longest, column);
         }
         if (!size_) cost += longest + copies - 1;
-        return cost <= original;
+        if (cost > original) return false;
+        // The speed price assumes a cache hit. A new read-only table
+        // outside the sampled working set may miss on every use. Keep
+        // those edges available for arithmetic or control-flow lowering.
+        if (!size_ && hot_ && std::ranges::any_of(plan.columns, [](const Column& c) {
+                return c.kind == Column::Table;
+            })) {
+            auto sampling = f_;
+            assign_discriminators(sampling);
+            const auto counts = sample_block_counts(module_, sampling, hir_);
+            if (counts.empty() || counts[l.tests.front().block.value].executions < hot_)
+                return false;
+        }
+        return true;
     }
 
     Destination destination(BlockId from, BlockId to) const {
@@ -531,9 +547,11 @@ private:
         if (plan.join) builder.branch(b, {*plan.join}, effect);
     }
 
+    const ManagedModule& module_;
     ManagedFunction& f_;
     hir::Module& hir_;
     data::Module& data_;
+    std::uint64_t hot_;
     const Subtarget& target_;
     const CompilerOptions& options_;
     const native::JumpTableCosts& costs_;
@@ -547,8 +565,9 @@ private:
 void convert_switches(ManagedModule& module, hir::Module& hir, data::Module& data,
                       const Subtarget& subtarget, const CompilerOptions& options,
                       const native::JumpTableCosts& costs) {
+    const auto hot = sample_working_set_count(module, 990);
     for (auto& function : module.functions)
-        Switches(function, hir, data, subtarget, options, costs).run();
+        Switches(module, function, hir, data, hot, subtarget, options, costs).run();
 }
 
 } // namespace cross::mir
