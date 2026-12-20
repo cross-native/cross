@@ -12459,8 +12459,12 @@ struct InlineWalkBudget {
     std::vector<std::size_t> expanded_units;
 };
 
+bool inline_enables_pack(const ManagedFunction& caller, BlockId block, std::size_t position,
+                         const ManagedFunction& callee, hir::Module& module,
+                         const Subtarget& subtarget, const CompilerOptions& options);
+
 std::vector<std::optional<std::size_t>> inline_managed_calls(ManagedModule& module,
-                          const hir::Module& hir_module,
+                          hir::Module& hir_module,
                           const Subtarget& subtarget,
                           const CompilerOptions& options,
                           Diagnostics& diagnostics,
@@ -12792,12 +12796,15 @@ std::vector<std::optional<std::size_t>> inline_managed_calls(ManagedModule& modu
                 return reject("recursive-requirement", &candidate);
             if (cold && growth > 0 && (cold_ws || overall > 0)) return reject("cold", &candidate);
             // A private body can disappear when all remaining calls expand.
-            // Credit that saving against the ordinary size limit only.
+            // Credit that saving against the ordinary size limit only
+            // when a vectorizer can use the exposed operations.
             const auto limit = ordinary_limit * hint;
             if (weighted(cost) > (hot ? std::max(hot_limit * hint, limit) : limit) &&
                 !(credit_retirement && sites && !sites->kept[call.callee->value] &&
                   weighted(cost) <= 2 * limit &&
-                  (overall <= 0 || weighted(static_cast<std::size_t>(overall)) <= limit)))
+                  (overall <= 0 || weighted(static_cast<std::size_t>(overall)) <= limit) &&
+                  inline_enables_pack(caller, {block_index}, position, *callee,
+                                      hir_module, subtarget, options)))
                 return reject("limit", &candidate);
             if (!hot && state.expanded_units + cost > expansion_limit)
                 return reject("expansion", &candidate);
@@ -37621,6 +37628,58 @@ bool vectorize_slp(ManagedFunction& function, hir::Module& hir_module,
             try_root(cursor, false);
     }
     return changed;
+}
+
+bool inline_enables_pack(const ManagedFunction& caller, BlockId block, std::size_t position,
+                         const ManagedFunction& callee, hir::Module& module,
+                         const Subtarget& subtarget, const CompilerOptions& options) {
+    if ((!options.tree_loop_vectorize && !options.tree_slp_vectorize) ||
+        subtarget.target().native_vector_widths.empty()) return false;
+
+    // Ask the enabled vectorizers about the actual arguments and memory
+    // accesses after substitution. A pack elsewhere cannot justify this call.
+    auto trial = caller;
+    const auto first = trial.inline_sites.size();
+    (void)inline_call(trial, block, position, callee, module);
+    prune_unreachable_blocks(trial);
+    compact_effects(trial);
+    compact_managed_values(trial);
+    if (options.tree_copy_prop || options.tree_sra) promote_scalar_slots(trial, module);
+    if (options.tree_cfg_cleanup) (void)merge_block_chains(trial);
+    if (options.tree_copy_prop) propagate_trivial_copies(trial, module);
+    if (options.tree_ccp) {
+        (void)fold_constants(trial, module, options.floating_environment, subtarget.nan_encoding());
+        simplify_integer_operations(trial, module, subtarget, options, false);
+    }
+    if (options.tree_dce) eliminate_dead_values(trial, module, options.floating_environment);
+
+    const auto from_call = [&](ValueId id) {
+        const auto site = trial.values[id.value].inline_site;
+        return site && site->value >= first;
+    };
+    FunctionAnalysisManager analyses(trial);
+    const auto& forest = analyses.loops();
+    if (options.tree_loop_vectorize) {
+        for (const auto& loop : forest.canonical_loops()) {
+            if (std::ranges::none_of(loop.blocks, [&](auto index) {
+                    return std::ranges::any_of(trial.blocks[index].values, from_call);
+                })) continue;
+            if (vectorize_interleaved_loops(trial, module, subtarget, options,
+                                             std::span(&loop, 1), analyses.uses())) return true;
+        }
+    }
+    if (!options.tree_slp_vectorize) return false;
+    const bool native = options.emit == EmitKind::Assembly || options.emit == EmitKind::Object ||
+                        options.emit == EmitKind::Link;
+    for (const auto& bb : trial.blocks) {
+        if (std::ranges::none_of(bb.values, from_call)) continue;
+        const auto before = trial.values.size();
+        if (!vectorize_slp(trial, module, subtarget, forest, options, native, bb.id)) continue;
+        for (auto id : bb.values)
+            if (id.value >= before && from_call(id) &&
+                module.type(trial.values[id.value].type).kind == hir::Type::Kind::Vector) return true;
+    }
+    return false;
 }
 
 // Bound the trial by one native pack, and commit the peeled CFG only
