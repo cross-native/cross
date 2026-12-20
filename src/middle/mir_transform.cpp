@@ -16,6 +16,32 @@
 #include <vector>
 
 namespace cross::mir {
+
+std::optional<std::pair<ValueId, ValueId>> match_previous_lane(
+    const ManagedFunction& function, const hir::Module& module, const ManagedValue& value) {
+    const auto& type = module.type(value.type);
+    if (type.kind != hir::Type::Kind::Vector || type.scalable || type.lanes < 2) return {};
+    const auto get = [&](ValueId id) -> const auto& { return function.values[id.value]; };
+    const auto index = [&](ValueId id, std::uint64_t n) {
+        const auto& i = get(id);
+        return i.kind == ValueKind::ConstantInteger && !i.integer_high && i.integer == n;
+    };
+    const auto* part = &value;
+    ValueId current;
+    for (auto i = type.lanes; i--;) {
+        if (i ? part->kind != ValueKind::InsertElement || !index(part->operands[1], i)
+              : part->kind != ValueKind::Splat) return {};
+        const auto& lane = get(part->operands[i ? 2 : 0]);
+        if (lane.kind != ValueKind::ExtractElement || get(lane.operands[0]).type != value.type ||
+            !index(lane.operands[1], i ? i - 1 : type.lanes - 1)) return {};
+        if (!i) return std::pair{lane.operands[0], current};
+        if (i == type.lanes - 1) current = lane.operands[0];
+        else if (lane.operands[0] != current) return {};
+        part = &get(part->operands[0]);
+    }
+    return {};
+}
+
 namespace {
 
 unsigned scalar_integer_bits(const hir::Module& module, hir::TypeId id) {

@@ -195,6 +195,14 @@ inline std::vector<InstructionCostId> vector_operation_instructions(
         !lanes || (query.floating && query.element_bits < 32)) {
         return {};
     }
+    if (!query.floating && query.vector_bits == 128 && query.element_bits == 16) {
+        switch (query.operation) {
+        case O::BroadcastWord: return {I::VectorDup};
+        case O::SplicePrevious: return {I::VectorExt};
+        case O::PackBytePairs: return {I::VectorAnd, I::VectorShl, I::VectorOrr};
+        default: break;
+        }
+    }
     if (!query.floating && query.element_bits == 32) {
         switch (query.operation) {
         case O::DeinterleaveTwo: return {I::VectorUzp1, I::VectorUzp2};

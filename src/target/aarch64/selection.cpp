@@ -5455,6 +5455,15 @@ private:
             literal(to, shape, *constant_lanes(item.id));
             return;
         }
+        if (options_.vector_combine && options_.machine_dce && shape.bits == 128 && !shape.floating &&
+            subtarget_.has_instruction(aarch64::Instruction::VectorExt)) {
+            if (const auto splice = mir::match_previous_lane(*source_, hir_, item);
+                splice && registers_[splice->first.value] && registers_[splice->second.value]) {
+                define(Opcode::VectorExt, to, {reg(splice->first), reg(splice->second)},
+                       {16 - shape.element_bits / 8, 1});
+                return;
+            }
+        }
         if (lower_unzip(item, shape)) return;
         const auto vector = reg(item.operands[0]);
         const auto scalar = item.operands[2];

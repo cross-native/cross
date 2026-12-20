@@ -1373,13 +1373,14 @@ bool packed_word_extension(const machine::Instruction& instruction, const machin
         instruction.uses.size() != 1 || instruction.defs.size() != 1) return false;
     const auto* from = std::get_if<machine::ImmediateOperand>(&instruction.operands[1]);
     const auto* to = std::get_if<machine::ImmediateOperand>(&instruction.operands[2]);
-    if (!from || !to || from->value != 16 || to->value != 32 || from->high != to->high) return false;
-    if (from->high == 4) {
+    if (!from || !to || from->high != to->high || to->value != 2 * from->value ||
+        (from->value != 16 && from->value != 8)) return false;
+    if (from->high * from->value == 64) {
         const auto input = instruction.uses.front();
         return input.kind == machine::RegisterKind::Virtual && input.mode.bits == 64 &&
                function.virtual_register_classes[input.id] == machine::VirtualRegisterClass::Floating;
     }
-    return from->high == 8 && subtarget.has_feature(Feature::Avx2) &&
+    return from->value == 16 && from->high == 8 && subtarget.has_feature(Feature::Avx2) &&
            preferred_vector_width(options) >= 256 && options.optimize_for == OptimizationGoal::Speed;
 }
 
@@ -1728,6 +1729,18 @@ public:
             sign_mask(shape);
         } else if (value_.opcode == Op::VmulWordsSigned || value_.opcode == Op::VmulWordsUnsigned) {
             widening_word_product();
+        } else if (value_.opcode == Op::Vsplice) {
+            const auto previous = load_vector(value_.uses[0], 0);
+            const auto current = load_vector(value_.uses[1], 1);
+            const auto target = value_.defs.front();
+            const auto dest = resident(target, 128).value_or(xmm(1));
+            const auto bytes = shape.element_bits / 8;
+            move(Op::SimdMovdqa, previous, xmm(0));
+            form(Op::SimdPsrldq, {imm(16 - bytes)}, r(xmm(0)), true);
+            move(Op::SimdMovdqa, current, dest);
+            form(Op::SimdPslldq, {imm(bytes)}, r(dest), true);
+            form(Op::SimdPor, {r(xmm(0))}, r(dest), true);
+            store_vector(target, dest);
         } else if (value_.opcode == Op::VshuffleSingles) {
             const auto target = value_.defs.front();
             const auto left = load_vector(value_.uses[0], 0);
@@ -5276,9 +5289,11 @@ private:
             const auto destination = resident(output, width).value_or(xmm(0, width));
             if (width == 128) {
                 load_float(input, destination);
-                form(Op::SimdPunpcklwd, {r(destination)}, r(destination), true);
-                form(metadata.is_signed ? Op::SimdPsrad : Op::SimdPsrld,
-                     {imm(16)}, r(destination), true);
+                const auto unpack = from_bits == 8 ? Op::SimdPunpcklbw : Op::SimdPunpcklwd;
+                const auto shift = from_bits == 8 ? (metadata.is_signed ? Op::SimdPsraw : Op::SimdPsrlw)
+                                                  : (metadata.is_signed ? Op::SimdPsrad : Op::SimdPsrld);
+                form(unpack, {r(destination)}, r(destination), true);
+                form(shift, {imm(from_bits)}, r(destination), true);
             } else {
                 const auto words = load_vector(input, 0);
                 form(metadata.is_signed ? Op::SimdVpmovsxwd : Op::SimdVpmovzxwd, {r(words)}, r(destination));
@@ -11369,6 +11384,18 @@ private:
             return instruction;
         }
         if (value.kind == ValueKind::InsertElement) {
+            if (options_.vector_combine && options_.machine_dce && type_bits(hir_, value.type) == 128 &&
+                !vector_is_floating(hir_, value.type)) {
+                if (const auto splice = mir::match_previous_lane(*source_, hir_, value)) {
+                    auto result = target_instruction(Opcode::Vsplice, value.location);
+                    result.uses = {reg(splice->first), reg(splice->second)};
+                    result.defs = {reg(value.id)};
+                    for (auto use : result.uses) result.operands.push_back(register_operand(use));
+                    result.operands.push_back(vector_metadata(value.type));
+                    for (auto name : {"xmm0", "xmm1"}) append_fixed_clobber(result, name, machine::i128);
+                    return result;
+                }
+            }
             if (auto packed = select_four_singles(value)) return *packed;
             if (auto add = select_lane_offsets(value, before)) return *add;
             auto instruction = target_instruction(Opcode::Vinsert, value.location);
@@ -20155,7 +20182,7 @@ private:
                     Opcode::VglobalLoad, Opcode::VglobalStore, Opcode::Vadd, Opcode::Vsub, Opcode::Vand, Opcode::Vor, Opcode::Vxor,
                     Opcode::VmulWordsSigned, Opcode::VmulWordsUnsigned, Opcode::VwordLowProduct,
                     Opcode::VwordSignedHigh, Opcode::VwordUnsignedHigh, Opcode::VwordZipLow, Opcode::VwordZipHigh,
-                    Opcode::VwordHalf, Opcode::VshuffleSingles, Opcode::VpackSignedToFloat,
+                    Opcode::VwordHalf, Opcode::Vsplice, Opcode::VshuffleSingles, Opcode::VpackSignedToFloat,
                     Opcode::Vbswap16, Opcode::Vbswap16Mask, Opcode::VsignMask,
                     Opcode::Vselect, Opcode::VselectSign, Opcode::Vextremum, Opcode::VandNot,
                 };
@@ -24603,8 +24630,10 @@ private:
                 if (!is_vector(hir_, value.type)) return false;
                 const auto bits = type_bits(hir_, value.type);
                 if (bits == 128 || bits == 256 || bits == 512) return false;
+                const bool bytes = bits == 64 && hir_.type(value.type).lanes == 8 &&
+                                   value.kind == mir::ValueKind::PointerLoad;
                 if (options_.optimize_for != OptimizationGoal::Speed ||
-                    (!word_quad_load(value) && !word_half(value))) return true;
+                    (!bytes && !word_quad_load(value) && !word_half(value))) return true;
                 if (!word_uses) word_uses.emplace(source);
                 const auto& users = word_uses->uses(value.id);
                 if (users.empty() || !std::ranges::all_of(users, [&](const mir::ValueUse& use) {
@@ -24613,7 +24642,8 @@ private:
                     const auto& to = hir_.type(cast.type);
                     return cast.kind == mir::ValueKind::Cast && (cast.cast == mir::CastOperation::SignExtend ||
                            cast.cast == mir::CastOperation::ZeroExtend) && to.kind == hir::Type::Kind::Vector &&
-                           to.lanes == 4 && to.element && type_bits(hir_, *to.element) == 32;
+                           to.lanes == (bytes ? 8U : 4U) && to.element &&
+                           type_bits(hir_, *to.element) == (bytes ? 16U : 32U);
                 })) return true;
                 word_loads.insert(value.id.value);
                 return false;

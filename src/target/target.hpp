@@ -870,6 +870,8 @@ enum class CostedVectorOperation {
     DeinterleaveTwo,
     DeinterleaveFour,
     BroadcastWord,
+    SplicePrevious,
+    PackBytePairs,
     ClampWordToByte,
     PackFourBytes,
     ExtractWordPairs,

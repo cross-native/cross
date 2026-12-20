@@ -92,6 +92,21 @@ inline std::vector<InstructionCostId> vector_operation_instructions(
     const Subtarget& subtarget, const VectorOperationCostQuery& query) {
     using I = Instruction;
     using O = CostedVectorOperation;
+    if (!query.floating && query.vector_bits == 128 && query.element_bits == 16) {
+        switch (query.operation) {
+        case O::ZeroExtendHalfWidth: return {I::Punpcklbw, I::Psrlw};
+        case O::SignExtendHalfWidth: return {I::Punpcklbw, I::Psraw};
+        case O::BroadcastWord: return {I::Movd, I::Pshuflw, I::Punpcklqdq};
+        case O::SplicePrevious: return {I::Movdqa, I::Psrldq, I::Movdqa, I::Pslldq, I::Por};
+        case O::PackBytePairs: return {I::Pand, I::Psllw, I::Por};
+        case O::Add: return {I::Paddw};
+        case O::Subtract: return {I::Psubw};
+        case O::ShiftLeft: if (query.uniform_shift) return {I::Psllw}; break;
+        case O::ShiftRightArithmetic: if (query.uniform_shift) return {I::Psraw}; break;
+        case O::ShiftRightLogical: if (query.uniform_shift) return {I::Psrlw}; break;
+        default: break;
+        }
+    }
     if (query.vector_bits == 128 && query.element_bits == 32) {
         if (!query.floating) {
             switch (query.operation) {

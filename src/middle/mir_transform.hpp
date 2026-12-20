@@ -246,7 +246,16 @@ bool expand_wide_integers(ManagedFunction& function, hir::Module& hir_module,
                                              const CompilerOptions& options,
                                              bool floating, unsigned element_bits);
 
-// Pack independent stores across adjacent iterations.
+// A group whose first lane comes from the previous group and whose
+// remaining lanes are the prefix of the current group.
+[[nodiscard]] std::optional<std::pair<ValueId, ValueId>> match_previous_lane(
+    const ManagedFunction& function, const hir::Module& module, const ManagedValue& value);
+
+[[nodiscard]] bool vectorize_byte_map(ManagedFunction& function, hir::Module& module,
+                                      const Subtarget& target, const CompilerOptions& options,
+                                      const CanonicalLoop& loop, const UseLists& uses);
+
+// Pack interleaved loads or stores across adjacent iterations.
 [[nodiscard]] bool vectorize_interleaved_loops(
     ManagedFunction& function, hir::Module& module, const Subtarget& target,
     const CompilerOptions& options, std::span<const CanonicalLoop> loops, const UseLists& uses);

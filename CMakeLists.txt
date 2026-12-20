@@ -253,6 +253,7 @@ add_library(cross_middle
     src/middle/mir_debug.cpp
     src/middle/mir_memory.cpp
     src/middle/mir_memory_vectorize.cpp
+    src/middle/mir_byte_map.cpp
     src/middle/mir_interleaved.cpp
     src/middle/mir_output_vectorize.cpp
     src/middle/mir_pass.cpp
@@ -8871,6 +8872,14 @@ if(BUILD_TESTING)
                 -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/interleaved-${output_arch}
                 -P "${CMAKE_SOURCE_DIR}/test/middle/interleaved.cmake")
         set_tests_properties(cross_interleaved_${output_arch} PROPERTIES
+            LABELS "check.runtime;${output_label};backend.native;middle;feature.codegen;feature.vector;feature.optimization")
+        add_test(NAME cross_byte_map_${output_arch}
+            COMMAND "${CMAKE_COMMAND}" -DCC=$<TARGET_FILE:cross_cc> -DAS=$<TARGET_FILE:cross_as>
+                -DLD=$<TARGET_FILE:cross_ld> -DHOST_CXX=${CMAKE_CXX_COMPILER}
+                -DSOURCE=${CMAKE_SOURCE_DIR}/test/middle/byte_map.x -DARCH=${output_arch}
+                -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/byte_map-${output_arch}
+                -P "${CMAKE_SOURCE_DIR}/test/middle/byte_map.cmake")
+        set_tests_properties(cross_byte_map_${output_arch} PROPERTIES
             LABELS "check.runtime;${output_label};backend.native;middle;feature.codegen;feature.vector;feature.optimization")
         foreach(output_abi IN LISTS output_abis)
             set(output_name ${output_arch})

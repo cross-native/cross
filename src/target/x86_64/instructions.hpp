@@ -120,6 +120,7 @@ enum class Instruction : std::uint16_t {
     Sbbq,
     Movslq,
     Shufps, Vshufps, Punpcklqdq, Cvtdq2ps,
+    Punpcklbw, Psraw, Pslldq, Psrldq, Paddw, Psubw, Pshuflw,
     Count,
 };
 

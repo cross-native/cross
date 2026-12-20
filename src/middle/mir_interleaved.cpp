@@ -1078,7 +1078,10 @@ bool vectorize_interleaved_loops(ManagedFunction& function, hir::Module& module,
     const auto integer = preferred_vector_bits(target, options, false, 32);
     const auto bits = preferred_vector_bits(target, options, true, 32);
     if (bits < 64 && integer < 64) return false;
+    const auto half = preferred_vector_bits(target, options, false, 16);
     for (const auto& loop : loops) {
+        if (half >= 128 && vectorize_byte_map(function, module, target, options, loop, uses))
+            return true;
         if (integer >= 64 && vectorize_records(function, module, target, options, loop, uses, integer))
             return true;
         const auto plan = map_loop(function, module, loop, uses);
