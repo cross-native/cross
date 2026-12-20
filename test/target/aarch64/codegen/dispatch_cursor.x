@@ -21,7 +21,9 @@ global u32 walk(const u32 *p, const u32 *data, const u32 *extra, u32 sum, u32 li
         case 8: {
             if ($::expect(w != 8u32, 1)) break;
             const u32 *q = p;
-            while (consume(*q)) ++q;
+            // Keep the outer cursor live in the nested loop. A PHI
+            // input alone only uses it on the incoming edge.
+            while (q - p < 2 && consume(*q)) ++q;
             sum += q[1] + w;
             break;
         }
@@ -34,6 +36,8 @@ global u32 test_main() {
     u32 b[2] = {13, 22};
     u32 first[9] = {1, 0, 2, 19, 4, 8, 7, 0, 11};
     u32 second[6] = {10, 5, 6, 24, 15, 0};
+    u32 bounded[5] = {8, 7, 7, 7, 0};
     if (walk(first, a, b, 1, 100) != 46u32) return 1u32;
-    return walk(second, a, b, 101, 10) == 7u32 ? 0u32 : 2u32;
+    if (walk(second, a, b, 101, 10) != 7u32) return 2u32;
+    return walk(bounded, a, b, 0, 100) == 17u32 ? 0u32 : 3u32;
 }
