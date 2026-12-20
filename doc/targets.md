@@ -1509,6 +1509,17 @@ at the stack arguments that follow them.
 
 ### AArch64 code generation
 
+For speed, `-fschedule-insns2` uses the tuning CPU's
+[`schedule` costs](models.md) to hide scalar instruction latencies.
+The generic and Cortex-A53 tunings supply these costs. A tuning with
+issue width above two and a positive `address.extra` can also move an
+add or subtract of a constant just past the last use of a loop index.
+The index must supply a memory address and the updated value must
+feed the loop test. The loop must have a straight-line body. A separate
+test block may supply the update only if its sole entry is by falling
+through from the body. The move must keep or reduce the estimated
+cycles, address stalls and other stalls.
+
 For speed, `-fthread-jumps` can give hot loop paths separate copies of a
 shared computed goto when the tuning CPU sets `per_site_indirect_prediction`.
 The generic, Cortex-A53 and Cortex-A57 tunings set it. The issue costs of

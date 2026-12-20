@@ -79,6 +79,35 @@ global u64 independent(const u64 *p, u64 x, u64 y) {
     return a > y ? b : c;
 }
 
+[[noinline, runtime_only]]
+global u32 dot(const u32 *a, const u32 *b, u32 n, u32 c) {
+    u32 sum = 0;
+    for (u32 i = 0; i < n; i = i + 1u32) {
+        u32 x = a[i];
+        u32 y = b[i];
+        sum = sum + x * (y + c) + y * (x ^ c);
+    }
+    return sum;
+}
+
+[[noinline, runtime_only]]
+global u32 skip(const u32 *a, const u32 *b, u32 n) {
+    u32 sum = 0;
+    for (u32 i = 0; i < n; i = i + 1u32) {
+        if (a[i] == 2u32) continue;
+        u32 y = b[i];
+        sum = sum + y * (y + 1u32);
+    }
+    return sum;
+}
+
+[[noinline, runtime_only]]
+global u32 scaled(u32 a, u32 b, u32 c, u32 d, u32 e) {
+    u32 shifted = a >> b;
+    u32 factor = c * d;
+    return (shifted ^ e) ^ (factor + 42u32);
+}
+
 global u32 test_main() {
     u64 a[16] = {7, 8, 0x100000003u64, 12};
     u64 b[16] = {9, 10, 11, 13};
@@ -97,5 +126,10 @@ global u32 test_main() {
     if (select_words(a, 7, 6, 5) != 0) return 10;
     if (fields(a, b, 520) != 0x100000008u64) return 11;
     if (independent(a, 9, 2) != 11 || independent(a, 3, 13) != 19) return 12;
+    u32 left[7] = {1, 2, 3, 4, 5, 6, 7};
+    u32 right[7] = {3, 4, 5, 6, 7, 8, 9};
+    if (dot(left, right, 7, 4) != 432 || dot(left, right, 0, 4) != 0) return 13;
+    if (scaled(48, 2, 3, 5, 9) != 60) return 14;
+    if (skip(left, right, 3) != 42) return 15;
     return 0;
 }

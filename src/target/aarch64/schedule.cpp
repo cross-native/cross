@@ -11,6 +11,7 @@
 #include <array>
 #include <bit>
 #include <cstdint>
+#include <iterator>
 #include <span>
 #include <vector>
 
@@ -159,8 +160,12 @@ struct Score {
     unsigned data_wait{};
     unsigned address_wait{};
 
+    bool no_worse(const Score& other) const {
+        return cycles <= other.cycles && data_wait <= other.data_wait && address_wait <= other.address_wait;
+    }
+
     bool improves(const Score& other) const {
-        return cycles < other.cycles && data_wait <= other.data_wait && address_wait <= other.address_wait;
+        return cycles < other.cycles && no_worse(other);
     }
 };
 
@@ -308,6 +313,87 @@ void schedule_run(machine::Function& function, std::span<Bundle> code,
     std::move(scratch.begin(), scratch.end(), code.front().data());
 }
 
+// Zero-width debug anchors travel with their word and never change a
+// boundary, a scheduling decision or the window size.
+Bundle take_word(Bundle& code) {
+    std::size_t i = 0;
+    while (i < code.size() && code[i].opcode == Opcode::DebugAnchor) ++i;
+    if (i == code.size()) return {};
+    const auto word = code.first(i + 1);
+    code = code.subspan(i + 1);
+    return word;
+}
+
+// The local plan ends at the back edge. A counter used in an address
+// also feeds the next iteration, even when only the comparison is left
+// to read it in this one. Try updating it just after its last old use.
+void schedule_counter(machine::Function& function, machine::Block& tail, Costs costs,
+                      std::span<Bundle> words, std::span<Op> ops) {
+    if (tail.successors.size() != 2 || tail.instructions.empty() ||
+        tail.instructions.back().opcode != Opcode::BCond) return;
+    auto& head = function.blocks[tail.successors.front().value];
+    const bool split = &head != &tail;
+    unsigned count = 0;
+    const auto collect = [&](machine::Block& block) {
+        auto code = Bundle(block.instructions).first(block.instructions.size() - 1);
+        while (!code.empty()) {
+            const auto word = take_word(code);
+            if (word.empty()) break;
+            if (count == words.size()) return false;
+            const auto op = describe(word.back());
+            if (op.kind == Kind::Stop || op.kind == Kind::Branch) return false;
+            ops[count] = op;
+            words[count++] = word;
+        }
+        return true;
+    };
+    // A separate latch must be reached solely by falling through from
+    // the header. An address-taken label would provide another entry.
+    if (split) {
+        if (tail.id == function.entry || tail.predecessors.size() != 1 ||
+            tail.predecessors.front() != head.id || head.successors.size() != 1 ||
+            head.successors.front() != tail.id || head.instructions.empty() ||
+            head.instructions.back().kind != machine::InstructionKind::Branch ||
+            head.instructions.back().opcode != Opcode::None ||
+            std::ranges::any_of(function.labels, [&](const auto& l) { return l.block == tail.id; }) ||
+            !collect(head)) return;
+    }
+    const auto body = count;
+    if (!collect(tail) || count < 4 ||
+        (split && count != body + 2) || ops[count - 1].kind != Kind::Compare) return;
+    const auto update = count - 2;
+    const auto opcode = words[update].back().opcode;
+    const auto reg = ops[update].writes;
+    if ((opcode != Opcode::AddImmediate && opcode != Opcode::SubImmediate) ||
+        !std::has_single_bit(reg) || ops[update].reads != reg || !(ops[update + 1].reads & reg)) return;
+    unsigned after = 0;
+    bool address = false;
+    for (unsigned i = 0; i < update; ++i) {
+        if (ops[i].writes & reg) return;
+        if (ops[i].reads & reg) after = i + 1;
+        if (ops[i].address & reg) address = true;
+    }
+    if (!address || after == update) return;
+    const auto old = plan(costs, ops.first(count), count, false).score;
+    std::rotate(ops.begin() + after, ops.begin() + update, ops.begin() + update + 1);
+    const auto next = plan(costs, ops.first(count), count, false).score;
+    if (!next.no_worse(old)) return;
+
+    if (!function.debug_states.empty()) restrict_locations(function, words.subspan(after, update + 1 - after));
+    const auto step = words[update];
+    auto* to = words[after].data();
+    if (!split) {
+        std::rotate(to, step.data(), step.data() + step.size());
+        return;
+    }
+    // A state from the latch need not hold in the header.
+    for (auto& word : step) word.debug_state = 0;
+    auto& code = head.instructions;
+    code.insert(code.begin() + (to - code.data()), std::make_move_iterator(step.begin()),
+                std::make_move_iterator(step.end()));
+    tail.instructions.erase(tail.instructions.begin(), tail.instructions.begin() + std::ssize(step));
+}
+
 } // namespace
 
 void schedule_words(machine::Function& function, const Subtarget& subtarget, bool rename) {
@@ -328,23 +414,25 @@ void schedule_words(machine::Function& function, const Subtarget& subtarget, boo
                              subtarget.schedule(), rename, scratch);
             count = 0;
         };
-        // Zero-width debug anchors travel with their word and never
-        // change a boundary, a scheduling decision or the window size.
-        std::size_t begin = 0;
-        for (std::size_t i = 0; i < code.size(); ++i) {
-            if (code[i].opcode == Opcode::DebugAnchor) continue;
-            const auto op = describe(code[i]);
+        while (!code.empty()) {
+            const auto word = take_word(code);
+            if (word.empty()) break;
+            const auto op = describe(word.back());
             window[count] = op;
             if (op.kind == Kind::Stop || op.kind == Kind::Branch) {
                 flush(op.kind == Kind::Branch);
             } else {
-                words[count++] = code.subspan(begin, i + 1 - begin);
+                words[count++] = word;
                 if (count + 1 == window.size()) flush(false);
             }
-            begin = i + 1;
         }
         flush(false);
     }
+    // Wider tunes can exploit more overlap than the pair model sees.
+    // Break its ties in favor of an earlier loop-carried address.
+    if (subtarget.issue_width() > 2 && subtarget.schedule()[AddressExtra])
+        for (auto& block : function.blocks)
+            schedule_counter(function, block, subtarget.schedule(), words, window);
 }
 
 } // namespace cross::aarch64
