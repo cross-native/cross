@@ -298,6 +298,9 @@ std::vector<InstructionCostId> integer_operation_instructions(
                 Instruction::Multu, Instruction::Mflo};
     }
     switch (operation) {
+    case CostedIntegerOperation::Load:
+        return {query.bits == 8 ? Instruction::Lbu : query.bits == 16 ? Instruction::Lhu :
+                wide ? Instruction::Ld : Instruction::Lw};
     case CostedIntegerOperation::SignExtend:
         // Word results are already sign-canonical in doubleword GPRs.
         return {};

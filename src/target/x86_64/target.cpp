@@ -116,12 +116,19 @@ unsigned integer_constant_materialization_cost(
 // IMUL, the one-operand MUL/IMUL, and DIV/IDIV; wider values are expanded
 // inline.
 std::vector<InstructionCostId> integer_operation_instructions(
-    const Subtarget&, CostedIntegerOperation operation,
+    const Subtarget& subtarget, CostedIntegerOperation operation,
     const IntegerOperationCostQuery& query) {
     using x86_64::Instruction;
     if (query.native_only && query.bits > 64) return {};
     const bool wide = query.bits == 64;
     switch (operation) {
+    case CostedIntegerOperation::Load: {
+        const auto name = query.bits == 8 ? "movzbl.2" : query.bits == 16 ? "movzwl.2" :
+                          wide ? "movq.2" : "movl.2";
+        const auto form = find_instruction_cost(subtarget.target(), name);
+        if (!form || !subtarget.latency(*form)) return {};
+        return {*form};
+    }
     case CostedIntegerOperation::SignExtend:
         if (query.bits != 32) return {};
         return {Instruction::Movslq};
@@ -391,6 +398,7 @@ const InstructionModel instruction_model = [] {
     for (const auto mnemonic : selected_mnemonics) {
         model.selected.push_back({mnemonic, {}});
     }
+    model.costed_forms = {"movzbl.2", "movzwl.2", "movl.2", "movq.2"};
     return model;
 }();
 

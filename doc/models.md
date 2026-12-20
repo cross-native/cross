@@ -2305,6 +2305,9 @@ The instruction table gives each instruction a default latency and issue
 cost, 1 unless it states otherwise; an instruction that neither the entry
 nor a base describes, or a property that its block omits, has the default. `cc --print-costs` shows
 the costs in effect and prints a range when a lower bound is specified.
+For x86-64, the `movzbl.2`, `movzwl.2`, `movl.2`, and `movq.2` costs
+describe integer loads of 8, 16, 32, and 64 bits separately from register
+moves. A zero latency leaves the load cost unspecified.
 
 `-march=NAME` (`m.arch`) selects the entry whose `features` and `available`
 properties decide which instructions are legal; explicit `-mFEATURE` and

@@ -774,6 +774,8 @@ enum class CostedIntegerOperation {
     // Extend a signed input of the queried width to a general register. Only
     // report a separate instruction, excluding forms folded at the use.
     SignExtend,
+    // A naturally aligned integer load, excluding address generation.
+    Load,
 };
 
 struct IntegerOperationCostQuery {

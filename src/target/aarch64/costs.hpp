@@ -17,11 +17,14 @@ namespace cross::aarch64 {
 inline std::vector<InstructionCostId> integer_operation_instructions(
     const Subtarget& subtarget, CostedIntegerOperation operation,
     const IntegerOperationCostQuery& query) {
-    if (query.bits != 32 && query.bits != 64) return {};
+    if (query.bits != 32 && query.bits != 64 &&
+        !(operation == CostedIntegerOperation::Load && (query.bits == 8 || query.bits == 16))) return {};
     if (!query.native_only && operation != CostedIntegerOperation::Divide &&
         operation != CostedIntegerOperation::MultiplyHigh) return {};
     using I = Instruction;
     switch (operation) {
+    case CostedIntegerOperation::Load:
+        return {query.bits == 8 ? I::Ldrb : query.bits == 16 ? I::Ldrh : I::Ldr};
     case CostedIntegerOperation::SignExtend:
         if (query.bits != 32) return {};
         if (query.index_scale) {

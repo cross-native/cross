@@ -1217,16 +1217,26 @@ abi "ms_abi" {
     }
 }
 
-# CPUs. Their instructions keep the target's default costs, which
-# cc --print-costs shows. A CPU that adds features to a CPU it inherits
+# CPUs. cc --print-costs shows the cost of each instruction.
+# A CPU that adds features to a CPU it inherits
 # takes them from its ext- entry; another name of a CPU only inherits it.
 # Skylake, Skylake-AVX512, Zen 3, and the CPUs that inherit them align
 # functions to 32 bytes when they are the -mtune CPU of a speed goal; the
 # others use the target's 16.
 # Issue widths follow LLVM's scheduling models: 4 by default, 6 from Skylake,
 # Alder Lake, and Zen 3, and 2 for Bonnell, Silvermont, and Bobcat.
+# Integer loads on the result path, separate from register moves.
+cpu "cost-integer-load" {
+    architecture = "x86-64";
+    instruction "movzbl.2" { latency = 4; }
+    instruction "movzwl.2" { latency = 4; }
+    instruction "movl.2" { latency = 4; }
+    instruction "movq.2" { latency = 4; }
+}
+
 cpu "generic" {
     architecture = "x86-64";
+    inherits = "cost-integer-load";
     per_site_indirect_prediction = true;
     issue_width = 4;
     features = ["base"];
@@ -1234,6 +1244,7 @@ cpu "generic" {
 
 cpu "x86-64" {
     architecture = "x86-64";
+    inherits = "cost-integer-load";
     per_site_indirect_prediction = true;
     issue_width = 4;
     features = ["base"];
@@ -1241,6 +1252,7 @@ cpu "x86-64" {
 
 cpu "x86-64-v2" {
     architecture = "x86-64";
+    inherits = "cost-integer-load";
     per_site_indirect_prediction = true;
     issue_width = 4;
     features = ["base", "sse3", "ssse3", "sse4.1", "sse4.2", "popcnt", "cx16"];
@@ -1248,6 +1260,7 @@ cpu "x86-64-v2" {
 
 cpu "x86-64-v3" {
     architecture = "x86-64";
+    inherits = "cost-integer-load";
     per_site_indirect_prediction = true;
     issue_width = 4;
     features = ["base", "sse3", "ssse3", "sse4.1", "sse4.2", "popcnt", "avx",
@@ -1257,6 +1270,7 @@ cpu "x86-64-v3" {
 
 cpu "x86-64-v4" {
     architecture = "x86-64";
+    inherits = "cost-integer-load";
     per_site_indirect_prediction = true;
     issue_width = 4;
     features = ["base", "sse3", "ssse3", "sse4.1", "sse4.2", "popcnt", "avx",
@@ -1362,6 +1376,7 @@ cpu "core-avx-i" {
 
 cpu "haswell" {
     architecture = "x86-64";
+    inherits = "cost-integer-load";
     per_site_indirect_prediction = true;
     issue_width = 4;
     features = ["base", "sse3", "ssse3", "sse4.1", "sse4.2", "popcnt",
@@ -1387,6 +1402,7 @@ cpu "broadwell" {
 
 cpu "skylake" {
     architecture = "x86-64";
+    inherits = "cost-integer-load";
     per_site_indirect_prediction = true;
     issue_width = 6;
     function_alignment = 32;
@@ -1399,6 +1415,7 @@ cpu "skylake" {
 
 cpu "skylake-avx512" {
     architecture = "x86-64";
+    inherits = "cost-integer-load";
     per_site_indirect_prediction = true;
     issue_width = 6;
     function_alignment = 32;
@@ -1825,6 +1842,7 @@ cpu "bdver4" {
 
 cpu "znver1" {
     architecture = "x86-64";
+    inherits = "cost-integer-load";
     per_site_indirect_prediction = true;
     issue_width = 4;
     features = ["base", "sse3", "ssse3", "sse4.1", "sse4.2", "popcnt", "aes",
@@ -1836,6 +1854,7 @@ cpu "znver1" {
 
 cpu "znver2" {
     architecture = "x86-64";
+    inherits = "cost-integer-load";
     per_site_indirect_prediction = true;
     # AMD Software Optimization Guide 56305 rev. 3.02, 2.6; GCC znver2_cost.
     cache "l1i" { level = 1; kind = "instruction"; size = 32768; line = 64; ways = 8; replacement = "lru"; }
@@ -1851,6 +1870,7 @@ cpu "znver2" {
 
 cpu "znver3" {
     architecture = "x86-64";
+    inherits = "cost-integer-load";
     per_site_indirect_prediction = true;
     issue_width = 6;
     function_alignment = 32;
