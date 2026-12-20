@@ -418,6 +418,9 @@ cross_tool(cross_ld)
 
 include(CTest)
 if(BUILD_TESTING)
+    # Optional reference tools that some tests compare against.
+    find_program(CROSS_TEST_CLANG NAMES clang)
+    find_program(CROSS_LLVM_MC NAMES llvm-mc)
     # Several test drivers and fixture generators are Python scripts.
     find_package(Python3 3.11 COMPONENTS Interpreter QUIET)
     # Give each target a separate CTest filter, working directory and output prefix.
@@ -8390,7 +8393,6 @@ if(BUILD_TESTING)
     set_tests_properties(cross_aarch64_jump_tables_codegen PROPERTIES
         LABELS "check.compile;arch.aarch64;backend.native;feature.control;feature.pic;endian.little;opt.O2;opt.O3;opt.Os;opt.Oz")
     # Calls to and from Clang-compiled C under aapcs64.
-    find_program(CROSS_TEST_CLANG NAMES clang)
     add_executable(cross_aarch64_relaxation_test
         test/target/aarch64/codegen/relaxation_test.cpp)
     target_link_libraries(cross_aarch64_relaxation_test PRIVATE cross_native_backend)
@@ -9619,7 +9621,6 @@ if(BUILD_TESTING)
     set_tests_properties(cross_aarch64_linker_runtime PROPERTIES
         LABELS "feature.linker;arch.aarch64;check.runtime;feature.tls;feature.pic;feature.floating;feature.atomics")
     # Clang-compiled freestanding C, static and position-independent.
-    find_program(CROSS_TEST_CLANG NAMES clang)
     add_test(NAME cross_aarch64_linker_clang
         COMMAND "${CMAKE_COMMAND}"
                 -DAS=$<TARGET_FILE:cross_as>
@@ -10140,7 +10141,6 @@ if(BUILD_TESTING)
         LABELS "check.compile;arch.x86_64;backend.native;feature.object")
     # The integrated x86-64 assembler: encodings, relaxation, relocations per
     # object format, Win64 unwind tables, the as tool, and diagnostics.
-    find_program(CROSS_LLVM_MC NAMES llvm-mc)
     if(CROSS_LLVM_MC)
         find_program(CROSS_AS_READOBJ NAMES llvm-readobj)
         if(Python3_Interpreter_FOUND AND CROSS_AS_READOBJ)
@@ -18071,7 +18071,6 @@ if(BUILD_TESTING)
     # Integers narrower than 32 bits between Cross and Clang-compiled C,
     # whose callees rely on sysv_abi callers extending them, and in the
     # carriers of a user model that also extends results.
-    find_program(CROSS_TEST_CLANG NAMES clang)
     if(cross_default_target MATCHES "^x86_64-.*-linux")
         foreach(level O0 O2)
             add_test(NAME cross_x86_64_narrow_promotion_${level}
@@ -19558,7 +19557,6 @@ if(BUILD_TESTING)
         set(c_runtime_labels "check.runtime;arch.x86_64;backend.native;feature.interop;opt.O0;opt.O2")
         set(c_runtime_clang "")
         if(CROSS_ENABLE_LLVM_TEXT)
-            find_program(CROSS_TEST_CLANG NAMES clang)
             if(CROSS_TEST_CLANG)
                 set(c_runtime_clang -DCLANG=${CROSS_TEST_CLANG})
                 string(APPEND c_runtime_labels ";backend.llvm")
