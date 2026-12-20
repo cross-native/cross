@@ -71,8 +71,8 @@ static volatile u32 visits;
 
 [[noinline]] global i32 distinct(in i64 x, in i32 y) {
     switch (x) {
-    case -4: case -3: case -2: case 2: case 3: case 4:
-    case 54: case 55: case 56: case 57: case 58: case 59:
+    case -4: case -2: case 0: case 2: case 4: case 6:
+    case 49: case 51: case 53: case 55: case 57: case 59:
         return y + 1;
     default: return y - 1;
     }
@@ -126,7 +126,8 @@ global i32 test_entry() {
         const bool first = (i >= -8 && i < 0) || i == 23;
         const bool second = i >= 0 && i <= 14 && (i & 1) == 0;
         if (shared(i, 19) != (first ? 19 + i : second ? 19 - i : 38)) return 6;
-        const bool in_set = (k >= 2 && k <= 4) || (i >= 54 && i <= 59);
+        const bool in_set = (i >= -4 && i <= 6 && (i & 1) == 0) ||
+                            (i >= 49 && i <= 59 && (i & 1) != 0);
         if (distinct((i64)i, 7) != (in_set ? 8 : 6)) return 7;
         const bool low = i >= 0 && i <= 30 && (i & 1) == 0;
         const bool upper = (i >= 33 && i <= 57 && (i & 3) == 1) || i == 63;

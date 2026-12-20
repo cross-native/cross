@@ -361,7 +361,14 @@ private:
             cost += weight * (bitmap_cost(l.span, group.bitmap) + price(costs_.landing));
             left -= count;
         }
-        return cost <= dispatch(l);
+        // The existing range simplifier can combine adjacent labels
+        // that share an edge. Compete against one test per run, not
+        // one per label, even before that simplification has happened.
+        unsigned runs = 0;
+        for (const auto& group : plan.groups)
+            runs += static_cast<unsigned>(std::popcount(group.bitmap & ~(group.bitmap << 1)));
+        const auto chain = price(costs_.step) * (size_ ? runs : (runs + 1) / 2.0);
+        return cost < std::min(chain, dispatch(l));
     }
 
     hir::TypeId unsigned_type(unsigned bits) const {
