@@ -33,6 +33,22 @@
     return a ^ (b + y);
 }
 
+// One modular interval straddles the sign bit of the selector.
+// The result wraps independently at sixteen bits.
+[[noinline]] global u16 affine(in u32 x) {
+    switch (x) {
+    case 0x7ffffffcu32: return 65533;
+    case 0x7ffffffdu32: return 65534;
+    case 0x7ffffffeu32: return 65535;
+    case 0x7fffffffu32: return 0;
+    case 0x80000000u32: return 1;
+    case 0x80000001u32: return 2;
+    case 0x80000002u32: return 3;
+    case 0x80000003u32: return 4;
+    default: return 100;
+    }
+}
+
 static volatile u32 visits;
 [[noinline]] global u64 effects(in u64 x, in u64 other) {
     switch (x) {
@@ -112,6 +128,8 @@ global i32 test_entry() {
         if (squares((i8)i) != (i >= -4 && i <= 4 && i != 2 ? i * i : 19)) return 1;
         const u32 j = (u32)i;
         const u32 y = j + 138;
+        if (affine(j + 0x80000000u32) != (i >= -4 && i < 4 ? (u16)(i + 1) : 100))
+            return 12;
         const u32 a = j < 10 ? 400 - 3 * j : y;
         const u32 b = j < 10 ? j * j : 9;
         if (columns((u16)(i + 65000), y) != (a ^ (b + y))) return 2;
