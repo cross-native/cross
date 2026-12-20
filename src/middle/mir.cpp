@@ -12477,7 +12477,9 @@ std::vector<std::optional<std::size_t>> inline_managed_calls(ManagedModule& modu
         static_cast<std::size_t>(options.inline_unit_limit);
     const auto* inline_limit = find_resolved_option(options, "f.inline-limit");
     const bool credit_retirement = options.optimize_for == OptimizationGoal::Speed &&
-        inline_limit && inline_limit->origin == OptionOrigin::Preset;
+        inline_limit && inline_limit->origin == OptionOrigin::Preset &&
+        (options.tree_loop_vectorize || options.tree_slp_vectorize) &&
+        !subtarget.target().native_vector_widths.empty();
     const auto outside_limit =
         static_cast<std::size_t>(options.inline_growth_outside_loops);
     const auto callee_limit = static_cast<std::size_t>(options.inline_callee_growth);
@@ -12548,6 +12550,7 @@ std::vector<std::optional<std::size_t>> inline_managed_calls(ManagedModule& modu
         std::uint64_t bytes{};
         std::uint64_t benefit{};
         std::size_t credit{};
+        bool needs_pack{};
     };
     const bool reporting = options.print_inlining && data_module;
     const auto instruction_bytes = subtarget.target().cost_model.inline_instruction_bytes;
@@ -12637,8 +12640,8 @@ std::vector<std::optional<std::size_t>> inline_managed_calls(ManagedModule& modu
         return state.loop_depth[block];
     };
     const auto evaluate = [&](Caller& state, std::uint32_t block_index,
-                              std::size_t position, bool required_only, bool explain)
-        -> std::optional<Candidate> {
+                              std::size_t position, bool required_only, bool explain,
+                              bool defer_pack = false) -> std::optional<Candidate> {
         auto& caller = state.body;
         const auto call_id = caller.blocks[block_index].values[position];
         const auto& call = caller.values[call_id.value];
@@ -12803,6 +12806,12 @@ std::vector<std::optional<std::size_t>> inline_managed_calls(ManagedModule& modu
                 // A queue refresh can change the net growth but the pack
                 // depends only on the two bodies, like the site cost.
                 if (packs) return *packs;
+                // A pack admits the call but never changes its rank. Wait
+                // until the queue actually selects it to try the splice.
+                if (defer_pack) {
+                    candidate.needs_pack = true;
+                    return true;
+                }
                 const bool result = inline_enables_pack(caller, {block_index}, position, *callee,
                                                         hir_module, subtarget, options);
                 if (budget) state.prices.at(call_id.value).packs = result;
@@ -12989,7 +12998,7 @@ std::vector<std::optional<std::size_t>> inline_managed_calls(ManagedModule& modu
             }
         }
         for (const auto& [block, pos] : *calls) {
-            auto candidate = evaluate(state, block.value, pos, false, false);
+            auto candidate = evaluate(state, block.value, pos, false, false, true);
             if (!candidate || candidate->mandatory || candidate->bytes > *budget) continue;
             candidate->caller = index;
             if (!best || better(*candidate, *best)) best = *candidate;
@@ -13005,6 +13014,11 @@ std::vector<std::optional<std::size_t>> inline_managed_calls(ManagedModule& modu
             continue;
         }
         auto& state = callers[next.caller];
+        if (next.needs_pack && !evaluate(state, next.block, next.position, false, false)) {
+            // The negative pack decision is now cached for this site.
+            refresh(next.caller);
+            continue;
+        }
         const auto index = state.body.source.value;
         auto& edges = sites->edges[index];
         std::map<std::uint32_t, int> changed_counts;
@@ -37689,9 +37703,6 @@ bool possible_inline_slp(const ManagedFunction& caller, BlockId block,
 bool inline_enables_pack(const ManagedFunction& caller, BlockId block, std::size_t position,
                          const ManagedFunction& callee, hir::Module& module,
                          const Subtarget& subtarget, const CompilerOptions& options) {
-    if ((!options.tree_loop_vectorize && !options.tree_slp_vectorize) ||
-        subtarget.target().native_vector_widths.empty()) return false;
-
     // A map either spans the call site or has a loop, including
     // its output store, wholly inside the callee.
     const bool map = options.tree_loop_vectorize && (possible_map_cycle(caller, block) ||
