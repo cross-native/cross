@@ -33,6 +33,19 @@ global u32 wide_mask(in const i32 *p, in u32 a, in u32 b) {
     else return ((b - a) ^ b) + a;
 }
 
+[[noinline, runtime_only, link_name("observe")]]
+global void observe(in i32 *p, in bool negative) {
+    p[0] = negative ? 8 : 2;
+}
+
+[[noinline, runtime_only, link_name("saved_sign")]]
+global f32 saved_sign(in const f32 *p, in f32 factor, in i32 *dest) {
+    f32 v = p[0] * factor;
+    bool negative = v < 0.0f32;
+    if (v < 16.0f32) observe(dest, negative);
+    return negative ? -v : v;
+}
+
 global u32 test_entry() {
     f32 f = 2.0f32;
     if (data_sign(&f, -3.0f32) != -8.0f32 || data_sign(&f, 0.0f32) != 3.0f32 ||
@@ -44,6 +57,9 @@ global u32 test_entry() {
     if (wide_mask(&x, 3, 8) != 16) return 5;
     x = 16;
     if (wide_mask(&x, 3, 8) != 0) return 6;
+    if (saved_sign(&f, -3.0f32, &x) != 6.0f32 || x != 8) return 7;
+    if (saved_sign(&f, 2.0f32, &x) != 4.0f32 || x != 2) return 8;
+    if (saved_sign(&f, 9.0f32, &x) != 18.0f32 || x != 2) return 9;
     return 0;
 }
 

@@ -20649,6 +20649,9 @@ bool if_convert_one_diamond(ManagedFunction& function,
         }
         return std::nullopt;
     };
+    const auto local_condition = [&] {
+        return std::find(owner.values.begin(), owner.values.end(), condition) != owner.values.end();
+    };
     bool selects_branch = false;
     std::optional<std::pair<ValueId, ValueId>> size_selection;
     const auto select_cost =
@@ -20688,9 +20691,7 @@ bool if_convert_one_diamond(ManagedFunction& function,
                           function.values[comparison.operands[0].value].type) &&
             type_bits(hir_module,
                       function.values[comparison.operands[0].value].type) ==
-                bits &&
-            std::find(owner.values.begin(), owner.values.end(), condition) !=
-                owner.values.end();
+                bits && local_condition();
         const auto cost =
             subtarget.select_cost({bits, floating, floating_comparison});
         if (!cost && floating) return std::nullopt;
@@ -20738,8 +20739,11 @@ bool if_convert_one_diamond(ManagedFunction& function,
             return false;
         // Limit the sign heuristic to one result. Multiple selects keep
         // both sets of operands live and can force extra saves in a loop.
+        // A sign already tested in another block can be correlated with
+        // earlier branches and need a fresh mask from a saved boolean.
         if (!unpredictable_memory_condition(function, hir_module, condition) &&
-            !(single_result && computed_memory_sign(function, hir_module, condition)))
+            !(single_result && computed_memory_sign(function, hir_module, condition) &&
+              local_condition()))
             return false;
 
         // At 8:1 or stronger, predicting the common path misses at most
