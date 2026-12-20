@@ -648,6 +648,62 @@ bool loop_split_test() {
                   "keep cold values in their homes across a repeated call");
 }
 
+bool phi_entry_cost_test() {
+    const auto file = tiny_file(2);
+    auto function = pressure_function(2, true);
+    function.layout = {{0}, {1}, {2}};
+    function.blocks.resize(3);
+    auto& entry = function.blocks[0];
+    auto& loop = function.blocks[1];
+    auto& exit = function.blocks[2];
+    entry.successors = {{1}};
+    loop.id = {1};
+    loop.predecessors = {{0}, {1}};
+    loop.successors = {{1}, {2}};
+    exit.id = {2};
+    exit.predecessors = {{1}};
+
+    // Two calls precede the loop. Only the initial value crosses them.
+    auto call = entry.instructions[2];
+    entry.instructions = {entry.instructions[0], call, call};
+    machine::Instruction phi, update, branch;
+    phi.opcode = 1;
+    phi.defs = {reg(1)};
+    phi.uses = {reg(0), reg(2)};
+    phi.operands = {machine::BlockOperand{{0}}, machine::RegisterOperand{reg(0)},
+                    machine::BlockOperand{{1}}, machine::RegisterOperand{reg(2)}};
+    update.defs = {reg(2)};
+    update.uses = {reg(1)};
+    branch.kind = machine::InstructionKind::IndirectBranch;
+    branch.uses = {reg(2)};
+    loop.instructions = {phi, update, branch};
+
+    native::AllocationPolicy policy;
+    policy.is_phi = is_phi;
+    policy.dispatch_load_cost = 1;
+    policy.priority = native::AllocationPriority::Weight;
+    policy.call_split = [](const native::CallSplitCosts& cost) {
+        return cost.use_weight + cost.hottest_use >= 2 * cost.call_weight;
+    };
+    auto problem = native::build_allocation_problem(function, file, policy);
+    const auto& initial = problem.values[0];
+    if (!expect(initial.use_weight == 1 && initial.hottest_use == 1 &&
+                initial.call_weight == 2 && problem.values[2].use_weight == 32,
+                "charge only the back edge at loop depth")) return false;
+    (void)native::color_registers(function, file, {{0, 0}}, policy, problem);
+    if (!expect(!function.virtual_register_assignments[0] &&
+                entry.instructions[1].live_across_call.empty() && entry.instructions[2].live_across_call.empty(),
+                "avoid two splits for a single incoming use")) return false;
+    policy.priority = native::AllocationPriority::Degree;
+    policy.prioritize_spill_cost = true;
+    problem = native::build_allocation_problem(function, file, policy);
+    if (!expect(problem.values[0].spill_cost == 2 && problem.values[2].spill_cost == 48,
+                "price the entry and back edge separately in spill priority")) return false;
+    policy.dispatch_load_cost = 0;
+    problem = native::build_allocation_problem(function, file, policy);
+    return expect(problem.values[0].spill_cost == 17, "leave non-dispatch pricing unchanged");
+}
+
 bool dispatch_split_test() {
     const auto file = tiny_file(2);
     auto function = pressure_function(2, true);
@@ -1323,4 +1379,4 @@ bool preservation_test() {
                   p.preserves({1}, 32) && !p.preserves({2}, 64), "preserved view widths");
 }
 }
-int main() { return liveness_test() && allocation_operands_test() && home_register_effect_test() && fixed_operands_test() && fixed_boundary_verifier_test() && reservation_test() && preservation_test() && register_file_test() && pair_candidate_test() && verifier_test() && phi_value_test() && dead_phi_test() && allocation_test() && constraint_test() && degree_eviction_test() && selection_inputs_test() && edge_program_cost_test() && common_copy_color_test() && endpoint_backedge_test() && shared_save_cost_test() && spill_priority_test() && loop_split_test() && dispatch_split_test() && spill_footprint_test() && split_eviction_test() && phi_cycle_test(false) && phi_cycle_test(true) && mixed_phi_cycle_test(false) && mixed_phi_cycle_test(true) && unswappable_phi_cycle_test() && parallel_verifier_test() && home_verifier_test() && spill_contract_test() && home_color_test() ? 0 : 1; }
+int main() { return liveness_test() && allocation_operands_test() && home_register_effect_test() && fixed_operands_test() && fixed_boundary_verifier_test() && reservation_test() && preservation_test() && register_file_test() && pair_candidate_test() && verifier_test() && phi_value_test() && dead_phi_test() && allocation_test() && constraint_test() && degree_eviction_test() && selection_inputs_test() && edge_program_cost_test() && common_copy_color_test() && endpoint_backedge_test() && shared_save_cost_test() && spill_priority_test() && loop_split_test() && phi_entry_cost_test() && dispatch_split_test() && spill_footprint_test() && split_eviction_test() && phi_cycle_test(false) && phi_cycle_test(true) && mixed_phi_cycle_test(false) && mixed_phi_cycle_test(true) && unswappable_phi_cycle_test() && parallel_verifier_test() && home_verifier_test() && spill_contract_test() && home_color_test() ? 0 : 1; }

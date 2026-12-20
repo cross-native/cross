@@ -65,6 +65,33 @@ next:
 }
 #undef HANDLE
 
+// Each inner loop starts at the same bias. The intervening calls must
+// preserve that input as well as the running totals and the two tables.
+[[noinline, runtime_only]]
+global u32 accumulate(const u32 *left, const u32 *right, u32 bias, u32 passes) {
+    u32 a = 1, b = 2, c = 3, d = 4, e = 5, f = 6, g = 7;
+    static const label targets[2] = {accumulate::done, accumulate::step};
+    u32 n = 0;
+next:
+    goto targets[n < passes];
+step: {
+        a += fold(b, c, d, n);
+        b ^= fold(e, f, g, n);
+        u32 value = bias;
+        for (u32 i = 0; i < (n & 3u32); ++i)
+            value = fold(value, left[i], right[i], i);
+        c += value + a;
+        d ^= b + value;
+        e += c ^ left[n & 3u32];
+        f ^= d + right[n & 3u32];
+        g += e + f;
+        ++n;
+        goto next;
+    }
+done:
+    return a + b + c + d + e + f + g;
+}
+
 global u32 test_entry() {
     u32 stream[146];
     u32 tail[] = {1, 18, 35, 4, 5, 6, 39, 8, 25, 42, 1, 2, 3, 59, 17, 34, 51, 0};
@@ -75,6 +102,9 @@ global u32 test_entry() {
     for (u32 i = 0; i < 18; ++i) stream[128 + i] = tail[i];
     if (indirect(stream, data, extra, 1, 20, 5) != 4957u32 || visits != 4) return 1;
     if (selection(stream, data, extra, 1, 20, 5) != 4957u32 || visits != 8) return 2;
+    if (accumulate(data, extra, 97, 0) != 28 || visits != 8) return 3;
+    if (accumulate(data, extra, 97, 1) != 750 || visits != 10) return 4;
+    if (accumulate(data, extra, 97, 15) != 1626028795u32 || visits != 61) return 5;
     return 0;
 }
 
