@@ -551,6 +551,20 @@ public:
         }
     }
 
+    // A dominating lo <= hi also orders the operands when their
+    // individual intervals overlap. Signed hi - lo cannot wrap in a
+    // defined execution unless the program requested wrapping arithmetic.
+    bool nonnegative(ValueId id, bool wrap) {
+        if (const auto range = bounds(id); range && range->smin >= 0) return true;
+        const auto& v = function_.values[id.value];
+        if (wrap || v.kind != ValueKind::Binary || v.binary != BinaryOperation::Subtract)
+            return false;
+        const auto type = module_.type(v.type).builtin;
+        if (type != BuiltinType::I32 && type != BuiltinType::I64 && type != BuiltinType::Iptr)
+            return false;
+        return related(BinaryOperation::SignedLessEqual, v.operands[1], v.operands[0]) == true;
+    }
+
     // The greatest possible quotient, when it is zero or one.
     std::optional<unsigned> small_quotient(ValueId x, ValueId n, bool sign) {
         const auto& value = function_.values[x.value];
@@ -3713,6 +3727,7 @@ bool simplify_relational_ranges(ManagedFunction& function, const hir::Module& mo
     }
     struct Rewrite { BlockId block; ValueId id; unsigned maximum; };
     std::vector<Rewrite> divisions;
+    std::vector<ValueId> nonnegative_divisions;
     std::vector<std::pair<ValueId, bool>> tests;
     DominatingEdgeIndex edges;
     RangeContext context(function, module, dom);
@@ -3782,14 +3797,23 @@ bool simplify_relational_ranges(ManagedFunction& function, const hir::Module& mo
             const bool sign = v.binary == B::SignedDivide || v.binary == B::SignedRemainder;
             const bool quotient = v.binary == B::SignedDivide || v.binary == B::UnsignedDivide;
             const auto maximum = context.small_quotient(l, r, sign);
-            if (!maximum || context.infeasible()) continue;
             const auto& divisor = function.values[r.value];
-            if (*maximum && divisor.kind == ValueKind::ConstantInteger &&
-                std::has_single_bit(divisor.integer)) continue;
+            if (divisor.kind == ValueKind::ConstantInteger && std::has_single_bit(divisor.integer) &&
+                maximum != 0) {
+                if (sign && quotient && options.div_by_constant && bits >= 32 &&
+                    divisor.integer > 1 && divisor.integer <= static_cast<std::uint64_t>(signed_max(bits)) &&
+                    context.nonnegative(l, options.wrapv) && !context.infeasible())
+                    nonnegative_divisions.push_back(id);
+                continue;
+            }
+            if (!maximum || context.infeasible()) continue;
             if (profitable_small_quotient(subtarget, options, bits, sign, quotient, *maximum))
                 divisions.push_back({block.id, id, *maximum});
         }
     }
+    // Reuse the ordinary power-of-two lowering, including word splitting.
+    for (const auto id : nonnegative_divisions)
+        function.values[id.value].binary = B::UnsignedDivide;
     for (const auto& [id, truth] : tests) {
         auto& value = function.values[id.value];
         value.kind = ValueKind::ConstantInteger;
@@ -3838,7 +3862,7 @@ bool simplify_relational_ranges(ManagedFunction& function, const hir::Module& mo
         }
     }
     replacements.apply(function);
-    return !tests.empty() || !divisions.empty();
+    return !tests.empty() || !divisions.empty() || !nonnegative_divisions.empty();
 }
 
 // A peeled exit can get the same count from different computations.

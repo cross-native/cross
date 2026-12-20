@@ -13339,29 +13339,44 @@ if(BUILD_TESTING)
     # Check scalar comparisons and short-circuit tests at every level on
     # the host, AArch64, and MIPS (VR4300 both byte orders, R3000,
     # MIPS32r2, n64).
-    foreach(fixture quotient_comparisons widened_truth masked_thresholds narrow_masks short_circuit_counter loop_kernel_edges static_branch_odds)
+    foreach(fixture divide_idioms quotient_comparisons widened_truth masked_thresholds narrow_masks short_circuit_counter loop_kernel_edges static_branch_odds)
         set(source ${CMAKE_SOURCE_DIR}/test/middle/${fixture}.x)
         set(levels O0 O2 O3 Os Oz)
         if(fixture MATCHES "^(loop_kernel_edges|static_branch_odds)$")
             set(levels O2 O3)
         endif()
-        foreach(level IN LISTS levels)
-            set(prefix ${CMAKE_CURRENT_BINARY_DIR}/${fixture}-${level})
+        if(fixture STREQUAL divide_idioms)
+            set(levels O2 O3 O2-no-div O2-no-wide O2-no-ccp O2-wrap)
+        endif()
+        foreach(mode IN LISTS levels)
+            string(REGEX MATCH "^O[0-9sz]" level "${mode}")
+            set(extra -fno-eval-calls)
+            if(mode STREQUAL O2-no-div)
+                list(APPEND extra -fno-div-by-constant)
+            elseif(mode STREQUAL O2-no-wide)
+                list(APPEND extra -fno-wide-digit-division)
+            elseif(mode STREQUAL O2-no-ccp)
+                list(APPEND extra -fno-tree-ccp)
+            elseif(mode STREQUAL O2-wrap)
+                list(APPEND extra -fwrapv -DWRAP)
+            endif()
+            string(JOIN " " flags_text ${extra})
+            set(prefix ${CMAKE_CURRENT_BINARY_DIR}/${fixture}-${mode})
             set(labels "check.runtime;backend.native;middle;feature.optimization;opt.${level}")
-            add_test(NAME cross_${fixture}_host_${level} COMMAND "${CMAKE_COMMAND}"
+            add_test(NAME cross_${fixture}_host_${mode} COMMAND "${CMAKE_COMMAND}"
                 -DCC=$<TARGET_FILE:cross_cc> -DHOST_CXX=${CMAKE_CXX_COMPILER}
                 -DSOURCE=${source} -DRUNNER=${CMAKE_SOURCE_DIR}/test/support/native_entry.cpp
                 -DOUTPUT=${prefix}-host -DENTRY=test_entry -DEXPECTED=0
-                "-DCC_FLAGS=-target;x86_64-unknown-linux-gnu;-${level};-fno-eval-calls"
+                "-DCC_FLAGS=-target;x86_64-unknown-linux-gnu;-${level};${extra}"
                 -P ${CMAKE_SOURCE_DIR}/test/support/run_native.cmake)
-            set_tests_properties(cross_${fixture}_host_${level} PROPERTIES
+            set_tests_properties(cross_${fixture}_host_${mode} PROPERTIES
                 LABELS "${labels};arch.x86_64")
-            add_test(NAME cross_${fixture}_aarch64_${level} COMMAND "${CMAKE_COMMAND}"
+            add_test(NAME cross_${fixture}_aarch64_${mode} COMMAND "${CMAKE_COMMAND}"
                 -DCC=$<TARGET_FILE:cross_cc> -DAS=$<TARGET_FILE:cross_as>
                 -DLD=$<TARGET_FILE:cross_ld> -DSOURCE=${source}
-                -DOUTPUT=${prefix}-aarch64 -DOPT_LEVEL=-${level} -DFLAGS=-fno-eval-calls
+                -DOUTPUT=${prefix}-aarch64 -DOPT_LEVEL=-${level} "-DFLAGS=${flags_text}"
                 -P ${CMAKE_SOURCE_DIR}/test/target/aarch64/codegen/runtime.cmake)
-            set_tests_properties(cross_${fixture}_aarch64_${level} PROPERTIES
+            set_tests_properties(cross_${fixture}_aarch64_${mode} PROPERTIES
                 LABELS "${labels};arch.aarch64;endian.little"
                 SKIP_REGULAR_EXPRESSION "skipping:")
             set(configs vr4300,b vr4300,l r3000,b mips32r2,l n64,b)
@@ -13377,7 +13392,7 @@ if(BUILD_TESTING)
                 else()
                     set(byte_order little)
                 endif()
-                set(name cross_${fixture}_${cpu}_${endian}_${level})
+                set(name cross_${fixture}_${cpu}_${endian}_${mode})
                 set(mips_labels "${labels};arch.mips;endian.${byte_order}")
                 if(cpu STREQUAL n64)
                     add_test(NAME ${name} COMMAND "${CMAKE_COMMAND}"
@@ -13385,7 +13400,7 @@ if(BUILD_TESTING)
                         -DSTARTUP=${CMAKE_SOURCE_DIR}/test/support/mips_n64_entry_start.s
                         -DLINKER=${CMAKE_SOURCE_DIR}/test/target/mips/bare-n64.ld
                         -DOUTPUT=${prefix}-${cpu}-${endian} -DN64_ENDIAN=${byte_order}
-                        -DRUNTIME_TIMEOUT=90 "-DEXTRA_FLAGS=-${level} -fno-eval-calls"
+                        -DRUNTIME_TIMEOUT=90 "-DEXTRA_FLAGS=-${level} ${flags_text}"
                         -P ${CMAKE_SOURCE_DIR}/test/target/mips/n64_runtime.cmake)
                     set_tests_properties(${name} PROPERTIES
                         LABELS "${mips_labels};profile.n64;isa.mips64"
@@ -13393,7 +13408,7 @@ if(BUILD_TESTING)
                 else()
                     set(arch_cpu ${cpu})
                     set(profile o32)
-                    set(flags -${level} -fno-eval-calls)
+                    set(flags -${level} ${extra})
                     if(cpu STREQUAL promoted32)
                         set(arch_cpu vr4300)
                         set(profile promoted32)

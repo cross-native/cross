@@ -59,6 +59,14 @@
 namespace cross::x86_64 {
 namespace {
 
+bool selects_digit_division(const Subtarget& subtarget, const CompilerOptions& options) {
+    return options.wide_digit_division &&
+           options.optimize_for != OptimizationGoal::Size &&
+           options.optimize_for != OptimizationGoal::MinimumSize &&
+           subtarget.has_instruction(Instruction::Divq) &&
+           subtarget.latency(Instruction::Divq) < 64U * subtarget.latency(Instruction::Shlq);
+}
+
 // BMI2 shifts take their count in any register where the -march CPU has
 // them; the legacy forms take it in CL.
 bool selects_bmi2_shifts(const Subtarget& subtarget) {
@@ -6404,19 +6412,18 @@ private:
         }
         // Each shift consumes one numerator bit and vacates its low bit.
         // Accumulate the quotient there; a remainder needs no quotient bits.
-        const bool word_divide = options_.wide_digit_division &&
-            options_.optimize_for != OptimizationGoal::Size &&
-            options_.optimize_for != OptimizationGoal::MinimumSize &&
-            subtarget_.has_instruction(Instruction::Divq) &&
-            subtarget_.latency(Instruction::Divq) < 64U * subtarget_.latency(Instruction::Shlq);
+        const bool word_divide = selects_digit_division(subtarget_, options_);
         std::optional<unsigned> divided;
         wide_form(Op::SimdXorl, {r(view(rdx, 32))}, r(view(rdx, 32)), true);
         if (word_divide) {
             divided = new_label();
             const auto wide = new_label();
             form(Op::SimdMovq, {r(r9)}, r(rax));
-            wide_form(Op::SimdTestq, {r(r11), r(r11)});
-            branch(Op::FlagsNe, wide);
+            const bool single_word = paired && value_.uses.size() == 3;
+            if (!single_word) {
+                wide_form(Op::SimdTestq, {r(r11), r(r11)});
+                branch(Op::FlagsNe, wide);
+            }
 
             // Divide high:low by a single word. The first remainder is
             // strictly below the divisor, so the second quotient fits RAX.
@@ -6437,6 +6444,7 @@ private:
                 form(Op::SimdMovq, {r(rdx)}, r(rax));
                 wide_form(Op::SimdXorl, {r(view(rdx, 32))}, r(view(rdx, 32)), true);
             }
+            if (single_word) return;
             jump(*divided);
             place_label(wide);
             // A two-word divisor exceeds the first numerator word. Start
@@ -19058,12 +19066,14 @@ private:
                     const bool both = opcode == Opcode::Udivrem || opcode == Opcode::Sdivrem;
                     op.opcode = both ? Opcode::PairUdivrem :
                         (opcode == Opcode::Urem || opcode == Opcode::Srem) ? Opcode::PairUrem : Opcode::PairUdiv;
-                    const auto needs_sign = [&](Reg input) {
-                        return signed_pair &&
-                            mir::known_leading_zeros(*source_, hir_, *origins[input.id]) == 0;
+                    const auto zeros = [&](Reg input) {
+                        return mir::known_leading_zeros(*source_, hir_, *origins[input.id]);
                     };
-                    const bool left_sign = needs_sign(op.uses[0]);
-                    const bool right_sign = needs_sign(op.uses[1]);
+                    const bool left_sign = signed_pair && zeros(op.uses[0]) == 0;
+                    const auto divisor_zeros = zeros(op.uses[1]);
+                    const bool right_sign = signed_pair && divisor_zeros == 0;
+                    const bool single_word = divisor_zeros >= 64 &&
+                        selects_digit_division(subtarget_, options_);
                     op.uses = {left[0], left[1], right[0], right[1]};
                     op.defs = {dst[0], dst[1]};
                     if (both) op.defs.insert(op.defs.end(), last.begin(), last.end());
@@ -19071,6 +19081,7 @@ private:
                     for (const auto word : op.uses) op.operands.push_back(register_operand(word));
                     op.operands.push_back(immediate_operand(left_sign, 0, machine::i8));
                     op.operands.push_back(immediate_operand(right_sign, 0, machine::i8));
+                    op.operands.push_back(immediate_operand(single_word, 0, machine::i8));
                     code.push_back(std::move(op));
                 } else if (opcode == Opcode::WideningMultiply || opcode == Opcode::WideningMultiplySigned) {
                     op.defs = {dst[0], dst[1]};
@@ -19790,8 +19801,12 @@ private:
                         combine.operands = {register_operand(left_sign), register_operand(right_sign)};
                         selected.push_back(std::move(combine));
                     }
+                    // A three-input digit divide needs neither the divisor's
+                    // high word in R11 nor the restoring loop for that case.
+                    if (std::get<machine::ImmediateOperand>(operation.operands[6]).value)
+                        operation.uses.pop_back();
                     const std::array inputs{"r8", "r9", "r10", "r11"};
-                    for (unsigned i = 0; i < inputs.size(); ++i) {
+                    for (unsigned i = 0; i < operation.uses.size(); ++i) {
                         const auto fixed = fixed_gpr(inputs[i], machine::i64);
                         selected.push_back(integer_copy(operation, fixed, operation.uses[i], true));
                         operation.uses[i] = fixed;

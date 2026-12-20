@@ -48,6 +48,12 @@ std::optional<std::pair<ValueId, UInt128>> constant_address_offset(
     const ManagedFunction& function, const hir::Module& module,
     const TargetInfo& target, ValueId id);
 
+std::uint64_t odd_inverse(std::uint64_t odd) {
+    auto inverse = odd;
+    for (int step = 0; step < 6; ++step) inverse *= 2U - odd * inverse;
+    return inverse;
+}
+
 unsigned type_bits(const hir::Module& module, hir::TypeId id) {
     const auto& type = module.type(id);
     if (type.kind == hir::Type::Kind::Pointer) return hir::pointer_bits(module, type.address_space);
@@ -6060,8 +6066,7 @@ private:
                         expression.location);
                 }
                 if (odd != 1) {
-                    std::uint64_t inverse = odd;
-                    for (int step = 0; step < 6; ++step) inverse *= 2U - odd * inverse;
+                    const auto inverse = odd_inverse(odd);
                     quotient = integer_binary(
                         BinaryOperation::Multiply, iptr, quotient,
                         constant(mask_to(UInt128{inverse}, hir_.address_bits), iptr,
@@ -15369,7 +15374,7 @@ void fold_range_tests(ManagedFunction& function, const hir::Module& hir_module,
                       const TargetCostModel& costs);
 void fold_quotient_comparisons(ManagedFunction& function,
                                const hir::Module& hir_module, bool size_goal,
-                               bool removes_dead);
+                               const Subtarget& subtarget, const CompilerOptions& options);
 void simplify_demanded_bits(ManagedFunction& function,
                             const hir::Module& hir_module);
 std::optional<UInt128> folded_integer_constant(
@@ -16205,7 +16210,7 @@ void simplify_integer_operations(ManagedFunction& function,
     remove_replaced_values(function, removed);
     simplify_demanded_bits(function, hir_module);
     fold_masked_thresholds(function, hir_module, options.tree_dce);
-    fold_quotient_comparisons(function, hir_module, size_goal, options.tree_dce);
+    fold_quotient_comparisons(function, hir_module, size_goal, subtarget, options);
     fold_range_tests(function, hir_module, target.cost_model);
 }
 
@@ -16803,9 +16808,16 @@ std::optional<IntegerRange> quotient_preimage(IntegerRange range,
 // constant for equality, tests the dividend's low bits and, for a nonzero
 // constant, its sign. Lineage: LLVM InstCombine foldICmpDivConstant and
 // foldICmpSRemConstant; GCC match.pd range tests of X / C1 op C2.
+bool fold_divisibility(ManagedFunction& function, const hir::Module& module,
+                       const Subtarget& subtarget, const CompilerOptions& options,
+                       const UseLists& uses, const ManagedValue& compare,
+                       ValueId remainder, std::uint64_t divisor, unsigned bits,
+                       std::uint64_t expected, std::vector<ValueId>& inserted);
+
 void fold_quotient_comparisons(ManagedFunction& function,
                                const hir::Module& hir_module, bool size_goal,
-                               bool removes_dead) {
+                               const Subtarget& subtarget, const CompilerOptions& options) {
+    const bool removes_dead = options.tree_dce;
     const auto boolean = hir_module.builtin(BuiltinType::Bool);
     if (!boolean) return;
     std::optional<UseLists> uses;
@@ -16899,18 +16911,27 @@ void fold_quotient_comparisons(ManagedFunction& function,
                                         : compare.operands[0];
                 const auto constant =
                     folded_integer_constant(function, hir_module, tested);
-                if (!division->is_signed || !constant ||
-                    (!equal && compare.binary != BinaryOperation::NotEqual) ||
+                if (!constant || (!equal && compare.binary != BinaryOperation::NotEqual) ||
                     (compare.operands[0] != range->tested &&
                      compare.operands[1] != range->tested) ||
-                    !std::has_single_bit(divisor) ||
-                    (divisor >> (bits - 1U)) != 0 || divisor < 2 ||
                     !dies_with(compare, range->tested)) {
                     continue;
                 }
                 const auto all = mask_to(bit_not(UInt128{}), bits).low;
                 const auto sign = std::uint64_t{1} << (bits - 1U);
                 const auto value = constant->low & all;
+                if (!division->is_signed || !std::has_single_bit(divisor) ||
+                    (divisor & sign) != 0 || divisor < 2) {
+                    if (!size_goal && options.div_by_constant && bits >= 32 &&
+                        fold_divisibility(function, hir_module, subtarget, options, *uses,
+                                          compare, range->tested, divisor, bits, value, inserted)) {
+                        uses.reset();
+                        values.insert(values.begin() + static_cast<std::ptrdiff_t>(position),
+                                      inserted.begin(), inserted.end());
+                        position += inserted.size();
+                    }
+                    continue;
+                }
                 // A nonzero remainder has the sign of the dividend.
                 const auto magnitude = (value & sign) != 0 ? ((~value + 1U) & all)
                                                            : value;
@@ -18314,6 +18335,100 @@ unsigned significant_bits(const ManagedFunction& function,
         }
     }
     return bits;
+}
+
+// Write |d| = odd * 2^s. The matching x are c + q * |d| for a
+// contiguous interval [-below, above] of quotients. Multiply by the
+// inverse of odd modulo 2^bits, then translate the first match to zero.
+// Rotating right by s puts any nonzero low bits above the largest
+// possible index. All arithmetic here and in the test is unsigned.
+bool fold_divisibility(ManagedFunction& function, const hir::Module& module,
+                       const Subtarget& subtarget, const CompilerOptions& options,
+                       const UseLists& uses, const ManagedValue& compare,
+                       ValueId remainder, std::uint64_t divisor, unsigned bits,
+                       std::uint64_t expected, std::vector<ValueId>& inserted) {
+    using B = BinaryOperation;
+    const auto source = function.values[remainder.value];
+    const bool sign = source.binary == B::SignedRemainder;
+    const auto top = std::uint64_t{1} << (bits - 1);
+    const auto mask = top + (top - 1);
+    const auto d = sign && (divisor & top) ? -divisor & mask : divisor;
+    const bool negative = sign && (expected & top);
+    const auto c = negative ? -expected & mask : expected;
+    const bool equal = compare.binary == B::Equal;
+    if (c >= d) {
+        make_integer_constant(function.values[compare.id.value], UInt128{!equal});
+        return true;
+    }
+    if (std::has_single_bit(d)) return false;
+    const auto type = modular_multiply_type(module, source.type);
+    if (!type) return false;
+    const auto x = source.operands[0];
+    // Keep the shared reciprocal when a quotient also needs it.
+    for (const auto& use : uses.uses(x)) {
+        if (!use.user) continue;
+        const auto& other = function.values[use.user->value];
+        if (other.kind == ValueKind::Binary &&
+            other.binary == (sign ? B::SignedDivide : B::UnsignedDivide) &&
+            other.operands[0] == x &&
+            folded_integer_constant(function, module, other.operands[1]) == UInt128{divisor})
+            return false;
+    }
+    const auto shift = static_cast<unsigned>(std::countr_zero(d));
+    const auto inverse = odd_inverse(d >> shift) & mask;
+    const auto below = sign && (negative || !c) ? (top - c) / d : 0;
+    const auto above = negative ? 0 : ((sign ? top - 1 : mask) - c) / d;
+    const auto bias = ((below << shift) - expected * inverse) & mask;
+    const auto limit = below + above;
+
+    // The final comparison replaces the equality. Charge the low product,
+    // optional offset and rotate against both remainder implementations.
+    using O = CostedIntegerOperation;
+    const auto mul = subtarget.integer_operation_cost(O::Multiply, {bits, false, inverse, true});
+    if (!mul) return false;
+    const auto rotate = shift ? subtarget.bit_operation_cost(CostedBitOperation::RotateRight, bits) : 0U;
+    if (!rotate) return false;
+    const auto materialize = [&](std::uint64_t value) {
+        return subtarget.integer_constant_materialization_cost({bits, value, 0, false});
+    };
+    const auto weight = 100U - std::min(options.risc_cisc_balance, 100U);
+    const auto price = (*mul + *rotate + (bias != 0)) * 100U +
+        (materialize(inverse) + (bias ? materialize(bias) : 0) + materialize(limit)) * weight;
+    const IntegerOperationCostQuery query{bits, sign};
+    if (const auto divide = subtarget.integer_operation_cost(O::Divide, query);
+        divide && price >= *divide * 100U + materialize(divisor) * weight) return false;
+    const auto high = subtarget.integer_operation_cost(O::MultiplyHigh, query);
+    const ConstantDivision division{x, UInt128{divisor}, bits,
+        significant_bits(function, module, x, bits), sign,
+        subtarget.integer_operation_cost(O::MultiplyHigh, {bits, false}).has_value(),
+        sign && high.has_value()};
+    DivisionSequence estimate(nullptr, nullptr, source, bits, compare.type, subtarget, sign);
+    const auto result = sign ? signed_remainder(estimate, division)
+                             : unsigned_remainder(estimate, division, division.divisor);
+    if (result && price >= (estimate.multiplies * high.value_or(0) + estimate.operations) * 100U +
+                            estimate.constant_cost * weight) return false;
+
+    auto input = x;
+    if (function.values[x.value].type != *type) {
+        auto cast = make_cast(function, module, *type, CastOperation::Reinterpret, x);
+        cast.id = {static_cast<std::uint32_t>(function.values.size())};
+        cast.location = compare.location;
+        cast.inline_site = compare.inline_site;
+        input = cast.id;
+        inserted.push_back(input);
+        function.values.push_back(std::move(cast));
+    }
+    auto arithmetic = source;
+    arithmetic.type = *type;
+    DivisionSequence sequence(&function, &inserted, arithmetic, bits, compare.type, subtarget, false);
+    auto index = sequence.binary(B::Multiply, input, sequence.constant(inverse));
+    if (bias) index = sequence.binary(B::Add, index, sequence.constant(bias));
+    index = sequence.shift(B::RotateRight, index, shift);
+    const auto bound = sequence.constant(limit);
+    auto& rewritten = function.values[compare.id.value];
+    rewritten.binary = equal ? B::UnsignedLessEqual : B::UnsignedGreater;
+    rewritten.operands = {index, bound};
+    return true;
 }
 
 // A size objective admits at most one simple operation, which no divide
