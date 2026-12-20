@@ -9,6 +9,25 @@ foreach(required CC SOURCE ERROR_SOURCE OUTPUT)
     endif()
 endforeach()
 
+if(TEST_ARCH STREQUAL "mips")
+    execute_process(
+        COMMAND "${CC}" -S -target mips-unknown-elf "${SOURCE}"
+                -o "${OUTPUT}-mips.s"
+        RESULT_VARIABLE mips_status
+        OUTPUT_VARIABLE mips_stdout
+        ERROR_VARIABLE mips_stderr
+    )
+    if(NOT mips_status EQUAL 0)
+        message(FATAL_ERROR "MIPS rejected the managed $::_nop\n${mips_stderr}")
+    endif()
+    file(READ "${OUTPUT}-mips.s" mips_assembly)
+    if(NOT mips_assembly MATCHES
+       "\ncontrol_machine_nop:\n[^\n]*\n[^\n]*\n\tnop\n\tjr\t[$]ra\n")
+        message(FATAL_ERROR "MIPS did not keep the managed $::_nop\n${mips_assembly}")
+    endif()
+    return()
+endif()
+
 execute_process(
     COMMAND "${CC}" -S -O2 "${SOURCE}" -o "${OUTPUT}.s"
     RESULT_VARIABLE assembly_status
@@ -49,22 +68,6 @@ list(LENGTH traps trap_count)
 if(NOT trap_count EQUAL 2)
     message(FATAL_ERROR
         "trap and the otherwise empty unreachable function must each emit one ud2\n${assembly}")
-endif()
-
-execute_process(
-    COMMAND "${CC}" -S -target mips-unknown-elf "${SOURCE}"
-            -o "${OUTPUT}-mips.s"
-    RESULT_VARIABLE mips_status
-    OUTPUT_VARIABLE mips_stdout
-    ERROR_VARIABLE mips_stderr
-)
-if(NOT mips_status EQUAL 0)
-    message(FATAL_ERROR "MIPS rejected the managed $::_nop\n${mips_stderr}")
-endif()
-file(READ "${OUTPUT}-mips.s" mips_assembly)
-if(NOT mips_assembly MATCHES
-   "\ncontrol_machine_nop:\n[^\n]*\n[^\n]*\n\tnop\n\tjr\t[$]ra\n")
-    message(FATAL_ERROR "MIPS did not keep the managed $::_nop\n${mips_assembly}")
 endif()
 
 if(GIMPLE_TEXT)

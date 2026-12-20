@@ -3,10 +3,11 @@
 
 from pathlib import Path
 import re
+import shutil
 import subprocess
 import sys
 
-cc, work = sys.argv[1:]
+cc, work, *inputs, test_arch = sys.argv[1:]
 work = Path(work)
 work.mkdir(parents=True, exist_ok=True)
 
@@ -21,12 +22,14 @@ def write(name, text):
     (work / name).write_text(text)
 
 
-write("part.h", '''#line 008 "generator/header.def"
+mapping = "-ffile-prefix-map=generator/=mapped/"
+if test_arch == "prepare":
+    write("part.h", '''#line 008 "generator/header.def"
 #pragma once
 global const u8 header_file[] = FILE_AT_USE;
 global i32 header_line = LINE_AT_USE;
 ''')
-write("main.x", '''#define LINE_AT_USE $::source::line
+    write("main.x", '''#define LINE_AT_USE $::source::line
 #define FILE_AT_USE $::source::file
 #define MARK(n) n "generator/main.def"
 # line MARK(041)
@@ -45,27 +48,40 @@ global i32 after_include = LINE_AT_USE;
 global const u8 retained_file[] = FILE_AT_USE;
 global i32 reset_line = LINE_AT_USE;
 ''')
-mapping = "-ffile-prefix-map=generator/=mapped/"
-expanded = run(cc, "-E", mapping, "main.x", "-o", "-")
-for declaration in ('first_line = 41;', 'first_file[] = "mapped/main.def";',
-                    'header_file[] = "mapped/header.def";', 'header_line = 10;',
-                    'after_include = 47;', 'retained_file[] = "mapped/main.def";',
-                    'reset_line = 11;'):
-    assert expanded.count(declaration) == 1, expanded
 
-assert run(cc, "-M", "-MT", "result", "main.x").split() == ["result:", "main.x", "part.h"]
+    expanded = run(cc, "-E", mapping, "main.x", "-o", "-")
+    for declaration in ('first_line = 41;', 'first_file[] = "mapped/main.def";',
+                        'header_file[] = "mapped/header.def";', 'header_line = 10;',
+                        'after_include = 47;', 'retained_file[] = "mapped/main.def";',
+                        'reset_line = 11;'):
+        assert expanded.count(declaration) == 1, expanded
 
-# Saving a single-input -E stream with either suffix preserves its code.
-write("saved.x", expanded)
-write("saved.i", expanded)
-for target in (("-target", "x86_64-unknown-linux-gnu"), ("-target", "aarch64-none-elf"),
-               ("-mprofile=vr4300-o32",)):
-    def object_bytes(name):
-        output = name + ".o"
-        run(cc, "-c", *target, mapping, name, "-o", output)
-        return (work / output).read_bytes()
+    assert run(cc, "-M", "-MT", "result", "main.x").split() == ["result:", "main.x", "part.h"]
 
-    assert object_bytes("saved.x") == object_bytes("main.x") == object_bytes("saved.i")
+    # Saving a single-input -E stream with either suffix preserves its code.
+    write("saved.x", expanded)
+    write("saved.i", expanded)
+    sys.exit(0)
+
+(input_dir,) = inputs
+for name in ("main.x", "part.h", "saved.x", "saved.i"):
+    shutil.copyfile(Path(input_dir) / name, work / name)
+targets = {
+    "x86_64": ("-target", "x86_64-unknown-linux-gnu"),
+    "aarch64": ("-target", "aarch64-none-elf"),
+    "mips": ("-mprofile=vr4300-o32",),
+}
+
+
+def object_bytes(name):
+    output = name + ".o"
+    run(cc, "-c", *targets[test_arch], mapping, name, "-o", output)
+    return (work / output).read_bytes()
+
+
+assert object_bytes("saved.x") == object_bytes("main.x") == object_bytes("saved.i")
+if test_arch != "x86_64":
+    sys.exit(0)
 
 # A presumed name can span units. Each definition still binds its own static.
 for index in (1, 2):

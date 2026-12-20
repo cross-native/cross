@@ -10,9 +10,12 @@ def compile_for(flags, output="-S"):
                                     sys.argv[2], "-o", "-"], text=True)
 
 
+test_arch = sys.argv[3]
 for target, scan in [("x86_64-unknown-linux-gnu", r"bs[rf][lq]"),
                      ("aarch64-none-elf", "clz"),
                      ("mips-unknown-elf", "clz")]:
+    if not target.startswith(test_arch):
+        continue
     mips = target.startswith("mips")
     cpu = ["-march=mips32r2", "-mabi=o32"] if mips else []
     for level in ("-O2", "-O3"):
@@ -30,6 +33,7 @@ for target, scan in [("x86_64-unknown-linux-gnu", r"bs[rf][lq]"),
         signed = ir.split('@"signed_steps"(', 1)[1].split("\n}", 1)[0]
         assert "llvm.ctlz" in signed and "icmp slt" in signed and "br i1" in signed, signed
 
-for profile in ("vr4300-o32", "r3000-o32"):
-    flags = ["-mprofile=" + profile, "-O2"]
-    assert compile_for(flags) == compile_for([*flags, "-fno-tree-loop-distribute-patterns"])
+if test_arch == "mips":
+    for profile in ("vr4300-o32", "r3000-o32"):
+        flags = ["-mprofile=" + profile, "-O2"]
+        assert compile_for(flags) == compile_for([*flags, "-fno-tree-loop-distribute-patterns"])

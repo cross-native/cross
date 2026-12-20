@@ -53,8 +53,12 @@ global void store(u32 *a, const u32 *b, u32 i) {
     a[b[i]] = a[b[b[i]]] + 1u32;
 }
 ]=])
+if(TEST_ARCH STREQUAL "mips")
+    accept(nested_mips "${nested}" -target mips-unknown-elf)
+    return()
+endif()
+
 accept(nested_x86_64 "${nested}")
-accept(nested_mips "${nested}" -target mips-unknown-elf)
 file(READ "${OUTPUT}/nested_x86_64.s" assembly)
 if(NOT assembly MATCHES "nested:")
     message(FATAL_ERROR "nested subscripts emitted no function\n${assembly}")

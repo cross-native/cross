@@ -19,6 +19,21 @@ function(reject name source expected)
     endif()
 endfunction()
 
+if(TEST_ARCH STREQUAL "mips")
+    set(pointer_source "static uptr g<uptr N>() { return N; } global uptr f() { return g::<1u64 << 32>(); }")
+    reject(pointer32 "${pointer_source}" "not representable in parameter type 'uptr'" -mprofile=vr4300-o32)
+    file(WRITE "${OUTPUT}/pointer64.x" "${pointer_source}\n")
+    foreach(profile mips64-n64 mips64el-n64)
+        execute_process(COMMAND "${CC}" -S -O0 -fno-eval-calls -mprofile=${profile}
+            "${OUTPUT}/pointer64.x" -o "${OUTPUT}/${profile}.s"
+            RESULT_VARIABLE s OUTPUT_VARIABLE out ERROR_VARIABLE err)
+        if(NOT s EQUAL 0)
+            message(FATAL_ERROR "64-bit generic value rejected for ${profile}\n${out}\n${err}")
+        endif()
+    endforeach()
+    return()
+endif()
+
 reject(divzero "global i32 value = 9 / 0;" "division by zero")
 reject(overflow "global i32 value = 2147483647i32 + 1;" "signed overflow")
 reject(shift "global u32 value = 1u32 << 32;" "invalid shift count")
@@ -66,15 +81,3 @@ reject(generic_const_write "static i32 g<i32 N>() { return N; } global i32 f(in 
     "cannot write a const cell")
 reject(budget "static i32 g<uptr N>() { return g::<N + 1>(); } global i32 f() { return g::<0>(); }"
     "generic instantiation budget exceeded")
-
-set(pointer_source "static uptr g<uptr N>() { return N; } global uptr f() { return g::<1u64 << 32>(); }")
-reject(pointer32 "${pointer_source}" "not representable in parameter type 'uptr'" -mprofile=vr4300-o32)
-file(WRITE "${OUTPUT}/pointer64.x" "${pointer_source}\n")
-foreach(profile mips64-n64 mips64el-n64)
-    execute_process(COMMAND "${CC}" -S -O0 -fno-eval-calls -mprofile=${profile}
-        "${OUTPUT}/pointer64.x" -o "${OUTPUT}/${profile}.s"
-        RESULT_VARIABLE s OUTPUT_VARIABLE out ERROR_VARIABLE err)
-    if(NOT s EQUAL 0)
-        message(FATAL_ERROR "64-bit generic value rejected for ${profile}\n${out}\n${err}")
-    endif()
-endforeach()

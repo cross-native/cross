@@ -54,47 +54,48 @@ function(cpu_facts label target cpu enabled)
     endif()
 endfunction()
 
-set(interlocks "load-interlocks;fpu-transfer-interlocks;fpu-compare-interlocks;hilo-interlocks")
-cpu_facts(r6-32 mips-unknown-elf mips32r6 "mips1;mips32r6;${interlocks}")
-cpu_facts(r6-64 mips64-unknown-elf mips64r6 "mips1;mips64r6;${interlocks}")
-cpu_facts(r3000 mips-unknown-elf r3000 mips1 -mtune=mips32r6)
-file(WRITE "${OUTPUT}-cpu.xm" "cpu \"derived-core\" { architecture = \"mips\"; inherits = \"allegrex\"; }\n")
-cpu_facts(derived mipsel-unknown-elf derived-core
-          "mips1;allegrex;load-interlocks;fpu-transfer-interlocks;hilo-interlocks"
-          "--model=${OUTPUT}-cpu.xm" -mtune=r3000)
+if(TEST_ARCH STREQUAL "mips")
+    set(interlocks "load-interlocks;fpu-transfer-interlocks;fpu-compare-interlocks;hilo-interlocks")
+    cpu_facts(r6-32 mips-unknown-elf mips32r6 "mips1;mips32r6;${interlocks}")
+    cpu_facts(r6-64 mips64-unknown-elf mips64r6 "mips1;mips64r6;${interlocks}")
+    cpu_facts(r3000 mips-unknown-elf r3000 mips1 -mtune=mips32r6)
+    file(WRITE "${OUTPUT}-cpu.xm" "cpu \"derived-core\" { architecture = \"mips\"; inherits = \"allegrex\"; }\n")
+    cpu_facts(derived mipsel-unknown-elf derived-core
+              "mips1;allegrex;load-interlocks;fpu-transfer-interlocks;hilo-interlocks"
+              "--model=${OUTPUT}-cpu.xm" -mtune=r3000)
+    preprocess(mips mips_features.x -target mips64-unknown-elf -mno-llsc)
+    preprocess(mips-llsc mips_llsc_features.x -mprofile=vr4300-o32 -mllsc)
 
-preprocess(x86 x86_64_features.x)
-preprocess(mips mips_features.x -target mips64-unknown-elf -mno-llsc)
-preprocess(mips-llsc mips_llsc_features.x -mprofile=vr4300-o32 -mllsc)
-
-execute_process(
-    COMMAND "${CC}" --print-features -target mips64-unknown-elf -mno-llsc
-    RESULT_VARIABLE status OUTPUT_VARIABLE features ERROR_VARIABLE stderr)
-if(NOT status EQUAL 0)
-    message(FATAL_ERROR "MIPS --print-features failed\n${stderr}")
-endif()
-foreach(feature binary128_storage binary128_arithmetic fixed_vectors
-                atomics variadics address_spaces)
-    if(features MATCHES "[$]::feature::${feature}([\r\n]|$)")
-        message(FATAL_ERROR
-            "MIPS --print-features over-reports ${feature}\n${features}")
+    execute_process(
+        COMMAND "${CC}" --print-features -target mips64-unknown-elf -mno-llsc
+        RESULT_VARIABLE status OUTPUT_VARIABLE features ERROR_VARIABLE stderr)
+    if(NOT status EQUAL 0)
+        message(FATAL_ERROR "MIPS --print-features failed\n${stderr}")
     endif()
-endforeach()
-if(NOT features MATCHES "[$]::feature::integer128([\r\n]|$)")
-    message(FATAL_ERROR "MIPS --print-features omits integer128\n${features}")
-endif()
-if(NOT features MATCHES "[$]::feature::thread_local([\r\n]|$)")
-    message(FATAL_ERROR "MIPS --print-features omits thread_local\n${features}")
-endif()
-
-execute_process(
-    COMMAND "${CC}" --print-features
-    RESULT_VARIABLE status OUTPUT_VARIABLE features ERROR_VARIABLE stderr)
-if(NOT status EQUAL 0 OR
-   NOT features MATCHES "[$]::feature::thread_local([\r\n]|$)")
-    message(FATAL_ERROR
-        "x86-64 --print-features omits thread_local\n${features}\n${stderr}")
-endif()
-if(NOT features MATCHES "[$]::feature::embedded_assets([\r\n]|$)")
-    message(FATAL_ERROR "--print-features omits embedded_assets\n${features}")
+    foreach(feature binary128_storage binary128_arithmetic fixed_vectors
+                    atomics variadics address_spaces)
+        if(features MATCHES "[$]::feature::${feature}([\r\n]|$)")
+            message(FATAL_ERROR
+                "MIPS --print-features over-reports ${feature}\n${features}")
+        endif()
+    endforeach()
+    if(NOT features MATCHES "[$]::feature::integer128([\r\n]|$)")
+        message(FATAL_ERROR "MIPS --print-features omits integer128\n${features}")
+    endif()
+    if(NOT features MATCHES "[$]::feature::thread_local([\r\n]|$)")
+        message(FATAL_ERROR "MIPS --print-features omits thread_local\n${features}")
+    endif()
+elseif(TEST_ARCH STREQUAL "x86_64")
+    preprocess(x86 x86_64_features.x)
+    execute_process(
+        COMMAND "${CC}" --print-features
+        RESULT_VARIABLE status OUTPUT_VARIABLE features ERROR_VARIABLE stderr)
+    if(NOT status EQUAL 0 OR
+       NOT features MATCHES "[$]::feature::thread_local([\r\n]|$)")
+        message(FATAL_ERROR
+            "x86-64 --print-features omits thread_local\n${features}\n${stderr}")
+    endif()
+    if(NOT features MATCHES "[$]::feature::embedded_assets([\r\n]|$)")
+        message(FATAL_ERROR "--print-features omits embedded_assets\n${features}")
+    endif()
 endif()

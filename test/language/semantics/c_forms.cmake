@@ -9,6 +9,19 @@ foreach(required CC HOST_CXX SOURCE DRIVER OUTPUT)
         message(FATAL_ERROR "${required} must name a path")
     endif()
 endforeach()
+if(TEST_ARCH STREQUAL "mips")
+    # The variadic promotions are ABI-neutral; the MIPS o32 C ABI compiles them too.
+    foreach(target mips-unknown-elf mipsel-unknown-elf)
+        execute_process(COMMAND "${CC}" -target ${target} -mprofile=r3000-o32 -mabi=o32 -O2
+            -S "${SOURCE}" -o "${OUTPUT}-${target}.s"
+            RESULT_VARIABLE status OUTPUT_VARIABLE out ERROR_VARIABLE err)
+        if(NOT status EQUAL 0)
+            message(FATAL_ERROR "C forms do not compile for ${target}\n${out}\n${err}")
+        endif()
+    endforeach()
+    return()
+endif()
+
 if(WIN32)
     set(ABI ms_abi)
 else()
@@ -37,13 +50,4 @@ foreach(level O0 O2)
             message(FATAL_ERROR "C forms differ from C++ (${level}/${mode})\n${out}\n${err}")
         endif()
     endforeach()
-endforeach()
-# The variadic promotions are ABI-neutral; the MIPS o32 C ABI compiles them too.
-foreach(target mips-unknown-elf mipsel-unknown-elf)
-    execute_process(COMMAND "${CC}" -target ${target} -mprofile=r3000-o32 -mabi=o32 -O2
-        -S "${SOURCE}" -o "${OUTPUT}-${target}.s"
-        RESULT_VARIABLE status OUTPUT_VARIABLE out ERROR_VARIABLE err)
-    if(NOT status EQUAL 0)
-        message(FATAL_ERROR "C forms do not compile for ${target}\n${out}\n${err}")
-    endif()
 endforeach()

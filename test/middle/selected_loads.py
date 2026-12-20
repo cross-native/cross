@@ -77,24 +77,29 @@ def check(target, *flags):
         assert "csel w" not in narrow("follow") and "csel w" not in narrow("insert"), flags
 
 
+test_arch = sys.argv[2]
 for level in ("-O2", "-O3"):
-    for abi in ("x", "sysv_abi", "ms_abi"):
-        check("x86", "-target", "x86_64-unknown-linux-gnu", "-mabi=" + abi, level)
-    for arch in ("mips", "mipsel"):
-        check("mips", "-target", arch + "-unknown-elf", "-march=vr4300", "-mabi=o32", level)
-        for cpu in ("mips32r2", "mips4", "vr4300", "r3000"):
-            asm, _ = compile_case("-target", arch + "-unknown-elf", "-march=" + cpu, "-mabi=o32", level)
-            moves = [len(re.findall(r"# mov[nz] ", asm(name))) for name in ("follow", "insert", "sift")]
-            assert moves == ([0, 1, 2] if cpu in ("mips32r2", "mips4") else [0, 0, 0]), (cpu, moves)
-    check("aarch64", "-target", "aarch64-none-elf", level)
+    if test_arch == "x86_64":
+        for abi in ("x", "sysv_abi", "ms_abi"):
+            check("x86", "-target", "x86_64-unknown-linux-gnu", "-mabi=" + abi, level)
+    if test_arch == "mips":
+        for arch in ("mips", "mipsel"):
+            check("mips", "-target", arch + "-unknown-elf", "-march=vr4300", "-mabi=o32", level)
+            for cpu in ("mips32r2", "mips4", "vr4300", "r3000"):
+                asm, _ = compile_case("-target", arch + "-unknown-elf", "-march=" + cpu, "-mabi=o32", level)
+                moves = [len(re.findall(r"# mov[nz] ", asm(name))) for name in ("follow", "insert", "sift")]
+                assert moves == ([0, 1, 2] if cpu in ("mips32r2", "mips4") else [0, 0, 0]), (cpu, moves)
+    if test_arch == "aarch64":
+        check("aarch64", "-target", "aarch64-none-elf", level)
 
 
-# A five-cycle value select ties a one-cycle address select and a
-# four-cycle dependent load. One more cycle for the load breaks the tie.
-with tempfile.TemporaryDirectory() as directory:
-    for latency in (4, 5):
-        model = Path(directory) / "load.xm"
-        model.write_text(f'''cpu "walk" {{
+if test_arch == "x86_64":
+    # A five-cycle value select ties a one-cycle address select and a
+    # four-cycle dependent load. One more cycle for the load breaks the tie.
+    with tempfile.TemporaryDirectory() as directory:
+        for latency in (4, 5):
+            model = Path(directory) / "load.xm"
+            model.write_text(f'''cpu "walk" {{
     architecture = "x86-64";
     inherits = "x86-64-v3";
     instruction "movl.2" {{ latency = 6; }}
@@ -102,6 +107,6 @@ with tempfile.TemporaryDirectory() as directory:
     instruction "movzwl.2" {{ latency = {latency}; }}
 }}
 ''')
-        asm, _ = compile_case("-target", "x86_64-unknown-linux-gnu", "-O2", f"--model={model}",
-                              "-mtune=walk", "-fif-conversion-limit=16")
-        assert re.search("sbbq" if latency == 4 else r"cmov(?:b|ae)l", asm("follow")), latency
+            asm, _ = compile_case("-target", "x86_64-unknown-linux-gnu", "-O2", f"--model={model}",
+                                  "-mtune=walk", "-fif-conversion-limit=16")
+            assert re.search("sbbq" if latency == 4 else r"cmov(?:b|ae)l", asm("follow")), latency

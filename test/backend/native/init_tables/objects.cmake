@@ -40,6 +40,24 @@ endfunction()
 
 # An adapter is named after its function and the ABI it bridges to.
 set(adapter "[^\n]*_[a-z0-9]+_abi\n")
+if(TEST_ARCH STREQUAL "mips")
+    # NAME, the entry size, its relocation, then the compiler's target flags.
+    function(check_elf name size relocation)
+        run_checked(${name} "${CC}" -O2 -DPRIORITIES=1 ${ARGN} -c "${SOURCE}"
+                    -o "${OUTPUT}/${name}.o")
+        run_checked(${name}-sections "${LLVM_READELF}" -S -r -W "${OUTPUT}/${name}.o")
+        foreach(section "[.]init_array +INIT_ARRAY" "[.]init_array[.]00101 +INIT_ARRAY"
+                "[.]fini_array +FINI_ARRAY" "[.]fini_array[.]00101 +FINI_ARRAY")
+            expect(${name} "${stdout}" "${section} +0+ [0-9a-f]+ 0+${size} 00 +WA ")
+        endforeach()
+        expect(${name} "${stdout}"
+            "Relocation section '[.]rela?[.]init_array' [^\n]*\n[^\n]*\n[^\n]* ${relocation}")
+    endfunction()
+    check_elf(o32 4 R_MIPS_32 -mprofile=vr4300-o32)
+    check_elf(n64 8 R_MIPS_64 -target mips64el-unknown-elf -mabi=n64)
+    return()
+endif()
+
 run_checked(coff "${CC}" -O2 -DPRIORITIES=1 -target x86_64-w64-windows-gnu
             -c "${SOURCE}" -o "${OUTPUT}/coff.o")
 run_checked(coff-relocations "${LLVM_OBJDUMP}" -r "${OUTPUT}/coff.o")
@@ -65,21 +83,6 @@ if(status EQUAL 0 OR NOT stderr MATCHES
    "error: the constructor table 'x86_64-darwin-init' has no priorities")
     message(FATAL_ERROR "a Mach-O priority was not diagnosed\n${stderr}")
 endif()
-
-# NAME, the entry size, its relocation, then the compiler's target flags.
-function(check_elf name size relocation)
-    run_checked(${name} "${CC}" -O2 -DPRIORITIES=1 ${ARGN} -c "${SOURCE}"
-                -o "${OUTPUT}/${name}.o")
-    run_checked(${name}-sections "${LLVM_READELF}" -S -r -W "${OUTPUT}/${name}.o")
-    foreach(section "[.]init_array +INIT_ARRAY" "[.]init_array[.]00101 +INIT_ARRAY"
-            "[.]fini_array +FINI_ARRAY" "[.]fini_array[.]00101 +FINI_ARRAY")
-        expect(${name} "${stdout}" "${section} +0+ [0-9a-f]+ 0+${size} 00 +WA ")
-    endforeach()
-    expect(${name} "${stdout}"
-        "Relocation section '[.]rela?[.]init_array' [^\n]*\n[^\n]*\n[^\n]* ${relocation}")
-endfunction()
-check_elf(o32 4 R_MIPS_32 -mprofile=vr4300-o32)
-check_elf(n64 8 R_MIPS_64 -target mips64el-unknown-elf -mabi=n64)
 
 get_filename_component(source_dir "${SOURCE}" DIRECTORY)
 run_checked(elf-interface "${CC}" -O2 -target x86_64-unknown-linux-gnu

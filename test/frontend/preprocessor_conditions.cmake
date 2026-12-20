@@ -10,6 +10,18 @@ endforeach()
 # -D and -U apply in command-line order.
 set(flags -DCOMMAND_PRESENT=23 -DCOMMAND_DISABLED -UCOMMAND_DISABLED
     -UCOMMAND_RESTORED -DCOMMAND_RESTORED=5)
+if(TEST_ARCH STREQUAL "mips")
+    foreach(profile vr4300-o32 mips64-n64)
+        execute_process(COMMAND "${CPP}" -mprofile=${profile} ${flags} "${SOURCE}"
+            -o "${OUTPUT}.${profile}.x"
+            RESULT_VARIABLE status OUTPUT_VARIABLE out ERROR_VARIABLE err)
+        if(NOT status EQUAL 0)
+            message(FATAL_ERROR "target-aware condition test failed: ${profile}\n${out}\n${err}")
+        endif()
+    endforeach()
+    return()
+endif()
+
 foreach(tool CPP CC)
     execute_process(COMMAND "${${tool}}" -E ${flags} "${SOURCE}" -o "${OUTPUT}.${tool}.x"
         RESULT_VARIABLE status OUTPUT_VARIABLE out ERROR_VARIABLE err)
@@ -22,14 +34,6 @@ file(READ "${OUTPUT}.CC.x" cc)
 if(NOT cpp STREQUAL cc)
     message(FATAL_ERROR "standalone and integrated preprocessing disagree")
 endif()
-foreach(profile vr4300-o32 mips64-n64)
-    execute_process(COMMAND "${CPP}" -mprofile=${profile} ${flags} "${SOURCE}"
-        -o "${OUTPUT}.${profile}.x"
-        RESULT_VARIABLE status OUTPUT_VARIABLE out ERROR_VARIABLE err)
-    if(NOT status EQUAL 0)
-        message(FATAL_ERROR "target-aware condition test failed: ${profile}\n${out}\n${err}")
-    endif()
-endforeach()
 foreach(name correct_branch selected_elif continued_condition after_undef empty_expansion spliced_comment)
     if(NOT cpp MATCHES "global i32 ${name}")
         message(FATAL_ERROR "missing selected output: ${name}")

@@ -55,7 +55,9 @@ function(reject text suffix)
 endfunction()
 
 # The label of each object follows the directive of its section.
-foreach(target x86_64-unknown-linux-gnu mips-unknown-elf)
+set(targets_x86_64 x86_64-unknown-linux-gnu)
+set(targets_mips mips-unknown-elf)
+foreach(target IN LISTS targets_${TEST_ARCH})
     compile(text "${OUTPUT}.x" ${target} ${target}-default)
     expect("${text}" ${target}-default "\n[.]bss\n[^:]*zero_global:" "\n[.]bss\n[^:]*zero_explicit:"
         "\n[.]bss\n[^:]*zero_floats:" "\n[.]bss\n[^:]*null_pointer:"
@@ -73,6 +75,10 @@ foreach(target x86_64-unknown-linux-gnu mips-unknown-elf)
         "\"[.]noinit[.]noinit_value\",\"aw\",@nobits")
     reject("${text}" ${target}-split-data "[.]bss")
 endforeach()
+
+if(NOT TEST_ARCH STREQUAL "x86_64")
+    return()
+endif()
 
 compile(text "${OUTPUT}-tls.x" x86_64-unknown-linux-gnu tls-default)
 expect("${text}" tls-default "\"[.]tbss\",\"awT\",@nobits\n[^:]*zero_tls:")

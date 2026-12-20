@@ -51,7 +51,9 @@ set(aarch64 -target aarch64-unknown-linux-gnu)
 set(mips -target mips-unknown-elf -march=vr4300 -mabi=o32)
 set(mips_branch "\tb(eq|ne|eql|nel|gez|gtz|lez|ltz|gezl|gtzl|lezl|ltzl)\t")
 
-foreach(target x86 mips)
+set(targets_x86_64 x86)
+set(targets_mips mips)
+foreach(target IN LISTS targets_${TEST_ARCH})
     foreach(mode O2 O3 Os Oz)
         compile(${target}-${mode} -${mode} ${${target}})
         expect_count(${target}-${mode} dominated "${${target}_branch}" 1)
@@ -61,14 +63,35 @@ foreach(target x86 mips)
     expect_count(${target}-no-thread dominated "${${target}_branch}" 2)
 endforeach()
 
-compile(aarch64-O2 -O2 ${aarch64})
-compile(aarch64-no-thread -O2 -fno-thread-jumps -fno-reorder-blocks ${aarch64})
-foreach(target x86 aarch64 mips)
+if(TEST_ARCH STREQUAL "aarch64")
+    compile(aarch64-O2 -O2 ${aarch64})
+    compile(aarch64-no-thread -O2 -fno-thread-jumps -fno-reorder-blocks ${aarch64})
+endif()
+set(targets_x86_64 x86)
+set(targets_aarch64 aarch64)
+set(targets_mips mips)
+foreach(target IN LISTS targets_${TEST_ARCH})
     foreach(name related related_signed)
         expect_count(${target}-O2 ${name} "unexpected_relation" 0)
         expect_count(${target}-no-thread ${name} "unexpected_relation" 1)
     endforeach()
 endforeach()
+
+if(TEST_ARCH STREQUAL "aarch64")
+    # Both failing comparisons in overlap() return 47. Even an empty MIR
+    # exit copy can duplicate the literal and jump after inlining into checks().
+    get_filename_component(test_dir "${SOURCE}" DIRECTORY)
+    set(SOURCE "${test_dir}/../backend/native/aggregate_copies.x")
+    compile(aarch64-shared-exit -Os ${aarch64})
+    file(READ "${OUTPUT}/aarch64-shared-exit.s" shared_exit)
+    string(REGEX MATCH "\n(__cross_static_[0-9]+_checks):\n" definition "${shared_exit}")
+    expect_count(aarch64-shared-exit "${CMAKE_MATCH_1}" "\tmovz w[0-9]+, #0x2f\n" 1)
+    return()
+endif()
+
+if(NOT TEST_ARCH STREQUAL "mips")
+    return()
+endif()
 
 # The equality may feed a register branch on each loop exit. The store
 # of the short-circuit result takes a literal on both continuations.
@@ -123,12 +146,3 @@ if(threaded GREATER unthreaded)
     message(FATAL_ERROR
         "a copy-free thread grew release from ${unthreaded} to ${threaded} instructions")
 endif()
-
-# Both failing comparisons in overlap() return 47. Even an empty MIR
-# exit copy can duplicate the literal and jump after inlining into checks().
-get_filename_component(test_dir "${SOURCE}" DIRECTORY)
-set(SOURCE "${test_dir}/../backend/native/aggregate_copies.x")
-compile(aarch64-shared-exit -Os ${aarch64})
-file(READ "${OUTPUT}/aarch64-shared-exit.s" shared_exit)
-string(REGEX MATCH "\n(__cross_static_[0-9]+_checks):\n" definition "${shared_exit}")
-expect_count(aarch64-shared-exit "${CMAKE_MATCH_1}" "\tmovz w[0-9]+, #0x2f\n" 1)

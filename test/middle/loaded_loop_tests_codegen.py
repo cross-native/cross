@@ -50,6 +50,7 @@ def check(flags, copied):
         raise AssertionError(f"{flags} observed changed the volatile reads")
 
 
+test_arch = sys.argv[3]
 targets = [
     ["-target", "x86_64-unknown-linux-gnu", "-mabi=sysv_abi", "-march=x86-64-v3"],
     ["-target", "aarch64-none-elf", "-march=cortex-a57"],
@@ -58,13 +59,16 @@ for arch in ("mips", "mipsel"):
     for likely in ("-mbranch-likely", "-mno-branch-likely"):
         targets.append(["-target", arch + "-unknown-elf", "-march=vr4300", "-mabi=o32", likely])
 for target in targets:
+    if not target[1].startswith(test_arch):
+        continue
     for level in ("-O2", "-O3"):
         check([*target, level], True)
         check([*target, level, "-fno-tree-loop-rotate"], False)
     for level in ("-Os", "-Oz"):
         check([*target, level], False)
 
-for arch in ("mips", "mipsel"):
-    for cpu in ("r3000", "mips32r2"):
-        flags = ["-target", arch + "-unknown-elf", "-march=" + cpu, "-mabi=o32", "-O3"]
-        check_exit_loads(flags, emit(flags))
+if test_arch == "mips":
+    for arch in ("mips", "mipsel"):
+        for cpu in ("r3000", "mips32r2"):
+            flags = ["-target", arch + "-unknown-elf", "-march=" + cpu, "-mabi=o32", "-O3"]
+            check_exit_loads(flags, emit(flags))

@@ -25,6 +25,31 @@ function(check name required forbidden)
     endif()
 endfunction()
 
+if(TEST_ARCH STREQUAL "aarch64")
+    file(WRITE "${OUTPUT}/costs.xm" [=[
+cpu "costly-long" {
+    architecture = "aarch64";
+    inherits = "cortex-a57";
+    instruction "smaddl" { latency = 20; }
+}
+]=])
+    set(triple aarch64-none-elf)
+    compile(long -fmachine-combine -DLARGE_STRIDES)
+    check(relative "\tsmaddl " "\tsxtw ")
+    check(absolute "\tumaddl " "\tsxtw ")
+    check(wide "\tmadd " "\t[us]maddl ")
+    check(next_signed "\tmadd " "\t[us]maddl ")
+    check(next_unsigned "\tumaddl " "\tsmaddl ")
+    check(next_wide "\tmadd " "\t[us]maddl ")
+    compile(plain -fno-machine-combine -DLARGE_STRIDES)
+    check(next_wide "\tmadd " "\t[us]maddl ")
+    check(relative "\tmadd " "\tsmaddl ")
+    check(absolute "\tmadd " "\tumaddl ")
+    compile(costly "--model=${OUTPUT}/costs.xm" -mtune=costly-long)
+    check(relative "\tmadd " "\tsmaddl ")
+    return()
+endif()
+
 compile(default)
 check(follow "\tj[a-z]+" "\tset")
 check(scan "\ttestb\t[$]239," "\tset")
@@ -38,25 +63,3 @@ compile(risc -mrisc-cisc-balance=0)
 check(follow "\tset" "")
 compile(explicit -fif-conversion-limit=32)
 check(follow "\tset" "")
-
-file(WRITE "${OUTPUT}/costs.xm" [=[
-cpu "costly-long" {
-    architecture = "aarch64";
-    inherits = "cortex-a57";
-    instruction "smaddl" { latency = 20; }
-}
-]=])
-set(triple aarch64-none-elf)
-compile(long -fmachine-combine -DLARGE_STRIDES)
-check(relative "\tsmaddl " "\tsxtw ")
-check(absolute "\tumaddl " "\tsxtw ")
-check(wide "\tmadd " "\t[us]maddl ")
-check(next_signed "\tmadd " "\t[us]maddl ")
-check(next_unsigned "\tumaddl " "\tsmaddl ")
-check(next_wide "\tmadd " "\t[us]maddl ")
-compile(plain -fno-machine-combine -DLARGE_STRIDES)
-check(next_wide "\tmadd " "\t[us]maddl ")
-check(relative "\tmadd " "\tsmaddl ")
-check(absolute "\tmadd " "\tumaddl ")
-compile(costly "--model=${OUTPUT}/costs.xm" -mtune=costly-long)
-check(relative "\tmadd " "\tsmaddl ")

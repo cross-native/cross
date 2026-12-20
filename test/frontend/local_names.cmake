@@ -56,6 +56,16 @@ function(expect name)
     endforeach()
 endfunction()
 
+if(TEST_ARCH STREQUAL "x86_64")
+    compile(user -target x86_64-unknown-linux-gnu --model=${OUTPUT}/user.xm -mmangling=prefixed
+        "${OUTPUT}/first.x")
+    if(NOT status EQUAL 0)
+        message(FATAL_ERROR "user mangling failed\n${diagnostics}")
+    endif()
+    expect(user "\nL_bump:\n" "\nfirst:\n")
+    return()
+endif()
+
 compile(n64 -mprofile=n64 -ffunction-sections -fdata-sections "${OUTPUT}/first.x")
 if(NOT status EQUAL 0)
     message(FATAL_ERROR "n64 failed\n${diagnostics}")
@@ -78,10 +88,3 @@ endif()
 
 compile(cross -mprofile=vr4300-o32 "${OUTPUT}/first.x")
 expect(cross "\n__cross_static_[0-9]+_bump:\n")
-
-compile(user -target x86_64-unknown-linux-gnu --model=${OUTPUT}/user.xm -mmangling=prefixed
-    "${OUTPUT}/first.x")
-if(NOT status EQUAL 0)
-    message(FATAL_ERROR "user mangling failed\n${diagnostics}")
-endif()
-expect(user "\nL_bump:\n" "\nfirst:\n")

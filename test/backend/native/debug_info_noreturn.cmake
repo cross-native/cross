@@ -63,6 +63,18 @@ function(reject label text)
     endforeach()
 endfunction()
 
+if(TEST_ARCH STREQUAL "mips")
+    # MIPS also loses the incoming $ra at the first call.
+    spin_rows(mips -O2 -target mips-unknown-elf)
+    expect("MIPS" "${rows}" "DW_CFA_undefined: S0_64\n" "S0_64=undefined, RA_64=undefined")
+    spin_rows(mips_o32 -O2 -DO32 -target mips-unknown-elf)
+    # Realigning once keeps the incoming FP recoverable when FP anchors the CFA.
+    expect("MIPS o32" "${rows}"
+        "S0_64=undefined, GP_64=undefined, (FP_64=(undefined|[[]CFA-[0-9]+[]]), )?RA_64=undefined, D20_64=undefined"
+        "D31_64=undefined")
+    return()
+endif()
+
 set(x86 -target x86_64-unknown-linux-gnu)
 spin_rows(plain -O2 ${x86})
 expect("x86-64" "${rows}" "DW_CFA_undefined: RBX\n" "\n  0x[0-9a-f]+: CFA=RSP[+]16: RBX=undefined, RIP=[[]CFA-8[]]\n")
@@ -80,14 +92,6 @@ spin_rows(saved -O0 ${x86})
 reject("x86-64 -O0" "${rows}" "undefined")
 spin_rows(unwind -O2 -funwind-tables ${x86})
 reject("x86-64 -funwind-tables" "${rows}" "undefined")
-# MIPS also loses the incoming $ra at the first call.
-spin_rows(mips -O2 -target mips-unknown-elf)
-expect("MIPS" "${rows}" "DW_CFA_undefined: S0_64\n" "S0_64=undefined, RA_64=undefined")
-spin_rows(mips_o32 -O2 -DO32 -target mips-unknown-elf)
-# Realigning once keeps the incoming FP recoverable when FP anchors the CFA.
-expect("MIPS o32" "${rows}"
-    "S0_64=undefined, GP_64=undefined, (FP_64=(undefined|[[]CFA-[0-9]+[]]), )?RA_64=undefined, D20_64=undefined"
-    "D31_64=undefined")
 
 find_program(GDB NAMES gdb)
 if(NOT GDB OR NOT HOST_TARGET STREQUAL "x86_64-unknown-linux-gnu")

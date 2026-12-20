@@ -59,6 +59,40 @@ function(reject label)
     endforeach()
 endfunction()
 
+if(TEST_ARCH STREQUAL "mips")
+    # MIPS I and III have no instruction for any of them but the rotations.
+    foreach(profile vr4300-o32 r3000-o32)
+        compile(${profile} -mprofile=${profile})
+        expect(${profile} "[\t ]sltu[\t ]")
+        reject(${profile} "[\t ](clz|clo|dclz|wsbh|rotr)[\t ]" "[.]word")
+    endforeach()
+    set(mips -target mips-unknown-elf -mabi=o32)
+    compile(mips32 ${mips} -march=mips32)
+    expect(mips32 "[\t ]clz[\t ]" "[\t ]clo[\t ]")
+    reject(mips32 "[\t ](wsbh|rotr)[\t ]")
+    compile(mips32r2 ${mips} -march=mips32r2)
+    expect(mips32r2 "[\t ]clz[\t ]" "[\t ]wsbh[\t ]" "[\t ]rotr[\t ]" "# rotrv"
+           "# rotr [^\n]*,27\n")
+    compile(mips64 -mprofile=mips64-n64)
+    expect(mips64 "[\t ]clz[\t ]" "[\t ]dclz[\t ]" "[\t ]clo[\t ]" "[\t ]dclo[\t ]")
+    # Allegrex's CLZ, WSBH, WSBW, and ROTRV are words, CLZ as SPECIAL 0x16.
+    compile(allegrex -mprofile=psp-allegrex)
+    expect(allegrex "[.]word[\t ]+0x0[0-9a-f]+16[\t ]+# clz"
+           "[.]word[\t ]+0x0[0-9a-f]+17[\t ]+# clo"
+           "[.]word[\t ]+0x7c0[0-9a-f]+a0[\t ]+# wsbh"
+           "[.]word[\t ]+0x7c0[0-9a-f]+e0[\t ]+# wsbw" "# rotrv"
+           "[.]word[\t ]+0x002[0-9a-f]+c2[\t ]+# rotr [^\n]*,27\n")
+    reject(allegrex "\n[\t ]+(clz|clo|wsbh|wsbw|rotr|rotrv)[\t ]")
+    # A CPU without CLZ, or whose -mtune costs make it slow, uses sequences.
+    compile(mips32-noclz ${mips} -march=mips32-noclz)
+    reject(mips32-noclz "[\t ](clz|wsbh)[\t ]")
+    expect(mips32-noclz "[\t ]sltu[\t ]")
+    compile(mips32-slowclz ${mips} -march=mips32r2 -mtune=mips32-slowclz)
+    reject(mips32-slowclz "[\t ]clz[\t ]")
+    expect(mips32-slowclz "[\t ]wsbh[\t ]")
+    return()
+endif()
+
 set(x86 -target x86_64-unknown-linux-gnu)
 set(scan "[\t ]bsrl[\t ]" "[\t ]bsrq[\t ]" "[\t ]bsfl[\t ]" "[\t ]bsfq[\t ]"
          "[\t ]cmovnel[\t ]")
@@ -86,34 +120,3 @@ reject(x86-slow "lzcnt" "popcnt")
 # Without BSR, BSF, BSWAP, ROL, and ROR every operation is a sequence.
 compile(x86-none ${x86} -march=x86-no-bit-instructions)
 reject(x86-none "[\t ]bs[fr][lq][\t ]" "[\t ]bswap" "[\t ]ro[lr][bwlq][\t ]")
-
-# MIPS I and III have no instruction for any of them but the rotations.
-foreach(profile vr4300-o32 r3000-o32)
-    compile(${profile} -mprofile=${profile})
-    expect(${profile} "[\t ]sltu[\t ]")
-    reject(${profile} "[\t ](clz|clo|dclz|wsbh|rotr)[\t ]" "[.]word")
-endforeach()
-set(mips -target mips-unknown-elf -mabi=o32)
-compile(mips32 ${mips} -march=mips32)
-expect(mips32 "[\t ]clz[\t ]" "[\t ]clo[\t ]")
-reject(mips32 "[\t ](wsbh|rotr)[\t ]")
-compile(mips32r2 ${mips} -march=mips32r2)
-expect(mips32r2 "[\t ]clz[\t ]" "[\t ]wsbh[\t ]" "[\t ]rotr[\t ]" "# rotrv"
-       "# rotr [^\n]*,27\n")
-compile(mips64 -mprofile=mips64-n64)
-expect(mips64 "[\t ]clz[\t ]" "[\t ]dclz[\t ]" "[\t ]clo[\t ]" "[\t ]dclo[\t ]")
-# Allegrex's CLZ, WSBH, WSBW, and ROTRV are words, CLZ as SPECIAL 0x16.
-compile(allegrex -mprofile=psp-allegrex)
-expect(allegrex "[.]word[\t ]+0x0[0-9a-f]+16[\t ]+# clz"
-       "[.]word[\t ]+0x0[0-9a-f]+17[\t ]+# clo"
-       "[.]word[\t ]+0x7c0[0-9a-f]+a0[\t ]+# wsbh"
-       "[.]word[\t ]+0x7c0[0-9a-f]+e0[\t ]+# wsbw" "# rotrv"
-       "[.]word[\t ]+0x002[0-9a-f]+c2[\t ]+# rotr [^\n]*,27\n")
-reject(allegrex "\n[\t ]+(clz|clo|wsbh|wsbw|rotr|rotrv)[\t ]")
-# A CPU without CLZ, or whose -mtune costs make it slow, uses sequences.
-compile(mips32-noclz ${mips} -march=mips32-noclz)
-reject(mips32-noclz "[\t ](clz|wsbh)[\t ]")
-expect(mips32-noclz "[\t ]sltu[\t ]")
-compile(mips32-slowclz ${mips} -march=mips32r2 -mtune=mips32-slowclz)
-reject(mips32-slowclz "[\t ]clz[\t ]")
-expect(mips32-slowclz "[\t ]wsbh[\t ]")

@@ -43,14 +43,17 @@ function(expect_report path)
     endif()
 endfunction()
 
-# x86-64 counts the return address, as GCC does.
-run("x86-64 -S" "${CC}" -S -O2 -fstack-usage -DX86_64 -target x86_64-unknown-linux-gnu
-    "${map}" "${input}" -o "${OUTPUT}/x86.s")
-expect_report("${OUTPUT}/x86.su"
-    "^/src/stack_usage[.]x:4:21:leaf\t8\tstatic\n"
-    "\n/src/stack_usage[.]x:12:8:framed\t1[0-9][0-9]\tstatic\n"
-    "\n/src/stack_usage[.]x:18:8:dynamic\t[0-9]+\tdynamic\n"
-    "\n/src/stack_usage[.]x:27:8:pushes\t16\tstatic\n")
+if(TEST_ARCH STREQUAL "x86_64")
+    # x86-64 counts the return address, as GCC does.
+    run("x86-64 -S" "${CC}" -S -O2 -fstack-usage -DX86_64 -target x86_64-unknown-linux-gnu
+        "${map}" "${input}" -o "${OUTPUT}/x86.s")
+    expect_report("${OUTPUT}/x86.su"
+        "^/src/stack_usage[.]x:4:21:leaf\t8\tstatic\n"
+        "\n/src/stack_usage[.]x:12:8:framed\t1[0-9][0-9]\tstatic\n"
+        "\n/src/stack_usage[.]x:18:8:dynamic\t[0-9]+\tdynamic\n"
+        "\n/src/stack_usage[.]x:27:8:pushes\t16\tstatic\n")
+    return()
+endif()
 
 # MIPS frames, in an object's report; a naked function has no stack.
 foreach(config "o32;mips-unknown-elf;o32" "n64;mips64el-unknown-elf;n64")

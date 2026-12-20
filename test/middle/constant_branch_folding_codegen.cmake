@@ -4,7 +4,10 @@
 cmake_minimum_required(VERSION 3.20)
 
 file(MAKE_DIRECTORY "${OUTPUT}")
-foreach(target mips aarch64 host)
+set(targets_mips mips)
+set(targets_aarch64 aarch64)
+set(targets_x86_64 host)
+foreach(target IN LISTS targets_${TEST_ARCH})
     if(target STREQUAL mips)
         set(flags -mprofile=vr4300-o32)
         set(arithmetic "add[.]s|trunc[.]w[.]s")

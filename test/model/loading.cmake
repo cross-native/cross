@@ -59,7 +59,9 @@ endfunction()
 
 # A profile selects its architecture before CPU and instruction validation,
 # including forward references, nested blocks, and a late architecture key.
-foreach(profile lazy-mips lazy-arm)
+set(profiles_mips lazy-mips)
+set(profiles_aarch64 lazy-arm)
+foreach(profile IN LISTS profiles_${TEST_ARCH})
     set(flags "--model=${model}" "--model=${OUTPUT}/later.xm" -mprofile=${profile})
     run(${profile}-costs "${CC}" ${flags} --print-costs)
     if(NOT stdout MATCHES "\nnop  latency: (7|9)  issue: 1  available: yes\n")
@@ -68,11 +70,18 @@ foreach(profile lazy-mips lazy-arm)
     run(${profile}-as "${AS}" ${flags} "${OUTPUT}/nop.s" -o "${OUTPUT}/${profile}.o")
     run(${profile}-cpp "${CPP}" ${flags} "${OUTPUT}/source.x" -o "${OUTPUT}/${profile}.i")
 endforeach()
-run(mips-compile "${CC}" "--model=${model}" "--model=${OUTPUT}/later.xm"
-    -mprofile=lazy-mips -S "${OUTPUT}/source.x" -o "${OUTPUT}/mips.s")
-run(explicit-target "${CC}" "--model=${model}" "--model=${OUTPUT}/later.xm"
-    -mprofile=lazy-arm -target x86_64-unknown-linux-gnu -march=generic
-    -S "${OUTPUT}/source.x" -o "${OUTPUT}/x86.s")
+if(TEST_ARCH STREQUAL "mips")
+    run(mips-compile "${CC}" "--model=${model}" "--model=${OUTPUT}/later.xm"
+        -mprofile=lazy-mips -S "${OUTPUT}/source.x" -o "${OUTPUT}/mips.s")
+elseif(TEST_ARCH STREQUAL "x86_64")
+    run(explicit-target "${CC}" "--model=${model}" "--model=${OUTPUT}/later.xm"
+        -mprofile=lazy-arm -target x86_64-unknown-linux-gnu -march=generic
+        -S "${OUTPUT}/source.x" -o "${OUTPUT}/x86.s")
+endif()
+
+if(NOT TEST_ARCH STREQUAL "all")
+    return()
+endif()
 
 # A bad instruction of an unselected architecture is deferred. The exact
 # same entry is diagnosed when selected, and by architecture-wide queries.

@@ -117,10 +117,15 @@ function(load arch triple)
     endforeach()
     set(${arch}_names "${names}" PARENT_SCOPE)
 endfunction()
-load(mips mips-unknown-elf)
-load(x86 x86_64-unknown-linux-gnu)
+if(TEST_ARCH STREQUAL "mips")
+    load(mips mips-unknown-elf)
+elseif(TEST_ARCH STREQUAL "x86_64")
+    load(x86 x86_64-unknown-linux-gnu)
+endif()
 
-foreach(arch mips x86)
+set(architectures_mips mips)
+set(architectures_x86_64 x86)
+foreach(arch IN LISTS architectures_${TEST_ARCH})
     foreach(name IN LISTS ${arch}_present)
         if(NOT name IN_LIST ${arch}_names)
             message(FATAL_ERROR "${arch} CPU '${name}' is not shipped")
@@ -132,8 +137,9 @@ foreach(arch mips x86)
         endif()
     endforeach()
 endforeach()
-foreach(case "x86_64-unknown-linux-gnu;i686;unknown x86-64 architecture CPU 'i686'"
-             "mips-unknown-elf;i7200;unknown mips architecture CPU 'i7200'")
+set(cases_x86_64 "x86_64-unknown-linux-gnu\;i686\;unknown x86-64 architecture CPU 'i686'")
+set(cases_mips "mips-unknown-elf\;i7200\;unknown mips architecture CPU 'i7200'")
+foreach(case IN LISTS cases_${TEST_ARCH})
     list(GET case 0 triple)
     list(GET case 1 cpu)
     list(GET case 2 message)
@@ -146,7 +152,9 @@ foreach(case "x86_64-unknown-linux-gnu;i686;unknown x86-64 architecture CPU 'i68
 endforeach()
 
 # Another spelling or name of a CPU only inherits it.
-foreach(arch mips x86)
+set(architectures_mips mips)
+set(architectures_x86_64 x86)
+foreach(arch IN LISTS architectures_${TEST_ARCH})
     if(arch STREQUAL "mips")
         set(pairs ${mips_spellings})
     else()
@@ -175,87 +183,90 @@ function(expect_features arch name)
         message(FATAL_ERROR "${arch} '${name}' has features '${have}', not '${want}'")
     endif()
 endfunction()
-expect_features(mips mips1 fp32 hard-float mips1)
-expect_features(mips generic fp32 hard-float mips1)
-expect_features(mips r3000 fp32 hard-float load-merge-forwarding mips1)
-expect_features(mips r2000 fp32 hard-float load-merge-forwarding mips1)
-expect_features(mips mips2 branch-likely fp32 hard-float llsc load-interlocks
-    mips2)
-expect_features(mips r6000 branch-likely fp32 hard-float llsc load-interlocks
-    mips2)
-expect_features(mips allegrex allegrex branch-likely cond-move fp32
-    fpu-transfer-interlocks hard-float hilo-interlocks llsc load-interlocks
-    mips2 odd-spreg rotate single-float)
-expect_features(mips mips32 branch-likely cond-move fp32
-    fpu-compare-interlocks fpu-transfer-interlocks hard-float hilo-interlocks
-    llsc load-interlocks mips32 odd-spreg)
-expect_features(mips mips32r2 branch-likely cond-move fp32
-    fpu-compare-interlocks fpu-transfer-interlocks hard-float hilo-interlocks
-    llsc load-interlocks mips32r2 odd-spreg rotate)
-expect_features(mips mips3 branch-likely fp32 hard-float limited-long-conversion llsc
-    load-interlocks mips3 paired-long-conversion)
-# Release 6 has no branch-likely or conditional moves, misaligned ordinary
-# accesses work, and the FPU has 64-bit registers and 2008 sign operations.
-foreach(cpu mips32r6 mips64r6 i6400 i6500 p6600)
-    if(cpu STREQUAL "mips32r6")
-        set(level mips32r6)
-    else()
-        set(level mips64r6)
-    endif()
-    set(extensions "")
-    if(cpu MATCHES "^(i6400|i6500|p6600)$")
-        set(extensions crc ginv)
-    endif()
-    expect_features(mips ${cpu} ${level} abs2008 fp64 fpu-compare-interlocks
+if(TEST_ARCH STREQUAL "mips")
+    expect_features(mips mips1 fp32 hard-float mips1)
+    expect_features(mips generic fp32 hard-float mips1)
+    expect_features(mips r3000 fp32 hard-float load-merge-forwarding mips1)
+    expect_features(mips r2000 fp32 hard-float load-merge-forwarding mips1)
+    expect_features(mips mips2 branch-likely fp32 hard-float llsc load-interlocks
+        mips2)
+    expect_features(mips r6000 branch-likely fp32 hard-float llsc load-interlocks
+        mips2)
+    expect_features(mips allegrex allegrex branch-likely cond-move fp32
         fpu-transfer-interlocks hard-float hilo-interlocks llsc load-interlocks
-        odd-spreg rotate unaligned-access ${extensions})
-endforeach()
-expect_features(mips r4000 branch-likely fix-r4000 fp32 hard-float
-    limited-long-conversion llsc load-interlocks mips3 paired-long-conversion)
-expect_features(mips r4400 branch-likely fix-r4400 fp32 hard-float
-    limited-long-conversion llsc load-interlocks mips3 paired-long-conversion)
-expect_features(mips r4600 branch-likely fp32 hard-float
-    limited-long-conversion llsc load-interlocks mips3 paired-long-conversion)
-expect_features(mips vr4300 branch-likely fp32 fpu-compare-interlocks
-    fpu-transfer-interlocks hard-float llsc load-interlocks
-    long-conversion-55-53 mips3 paired-long-conversion)
-expect_features(mips mips4 branch-likely cond-move fp64 fpu-compare-interlocks
-    fpu-transfer-interlocks hard-float limited-long-conversion llsc
-    load-interlocks mips4 paired-long-conversion)
-expect_features(mips mips5 branch-likely cond-move fp64 fpu-compare-interlocks
-    fpu-transfer-interlocks hard-float llsc load-interlocks mips5)
-expect_features(mips mips64 branch-likely cond-move fp64
-    fpu-compare-interlocks fpu-transfer-interlocks hard-float hilo-interlocks
-    llsc load-interlocks mips64 odd-spreg)
-expect_features(x86 generic base)
-expect_features(x86 x86-64 base)
-expect_features(x86 x86-64-v2 base cx16 popcnt sse3 sse4.1 sse4.2 ssse3)
-expect_features(x86 x86-64-v3 avx avx2 base bmi bmi2 cx16 f16c fma lzcnt movbe
-    popcnt sse3 sse4.1 sse4.2 ssse3 xsave)
-expect_features(x86 x86-64-v4 avx avx2 avx512bw avx512cd avx512dq avx512f
-    avx512vl base bmi bmi2 cx16 f16c fma lzcnt movbe popcnt sse3 sse4.1 sse4.2
-    ssse3 xsave)
-expect_features(x86 haswell avx avx2 base bmi bmi2 cx16 f16c fma fsgsbase
-    invpcid lzcnt movbe pclmul popcnt rdrnd rdtscp sse3 sse4.1 sse4.2 ssse3
-    xsave xsaveopt)
-expect_features(x86 skylake adx aes avx avx2 base bmi bmi2 clflushopt cx16 f16c
-    fma fsgsbase invpcid lzcnt movbe pclmul popcnt prefetchw rdrnd rdseed
-    rdtscp sse3 sse4.1 sse4.2 ssse3 xsave xsavec xsaveopt xsaves)
-expect_features(x86 skylake-avx512 adx aes avx avx2 avx512bw avx512cd avx512dq
-    avx512f avx512vl base bmi bmi2 clflushopt clwb cx16 f16c fma fsgsbase
-    invpcid lzcnt movbe pclmul pku popcnt prefetchw rdrnd rdseed rdtscp sse3
-    sse4.1 sse4.2 ssse3 xsave xsavec xsaveopt xsaves)
-expect_features(x86 znver1 adx aes avx avx2 base bmi bmi2 clflushopt cx16 f16c
-    fma fsgsbase lzcnt monitor movbe pclmul popcnt prefetchw rdrnd rdseed
-    rdtscp sha sse3 sse4.1 sse4.2 ssse3 xsave xsavec xsaveopt xsaves)
-expect_features(x86 znver2 adx aes avx avx2 base bmi bmi2 clflushopt clwb cx16
-    f16c fma fsgsbase lzcnt monitor movbe pclmul popcnt prefetchw rdpid rdrnd
-    rdseed rdtscp sha sse3 sse4.1 sse4.2 ssse3 wbnoinvd xsave xsavec xsaveopt
-    xsaves)
-expect_features(x86 znver3 adx aes avx avx2 base bmi bmi2 clflushopt clwb cx16
-    f16c fma fsgsbase invpcid lzcnt monitor movbe pclmul pku popcnt prefetchw
-    rdpid rdrnd rdseed rdtscp sha sse3 sse4.1 sse4.2 ssse3 vaes vpclmulqdq
-    wbnoinvd xsave xsavec xsaveopt xsaves)
+        mips2 odd-spreg rotate single-float)
+    expect_features(mips mips32 branch-likely cond-move fp32
+        fpu-compare-interlocks fpu-transfer-interlocks hard-float hilo-interlocks
+        llsc load-interlocks mips32 odd-spreg)
+    expect_features(mips mips32r2 branch-likely cond-move fp32
+        fpu-compare-interlocks fpu-transfer-interlocks hard-float hilo-interlocks
+        llsc load-interlocks mips32r2 odd-spreg rotate)
+    expect_features(mips mips3 branch-likely fp32 hard-float limited-long-conversion llsc
+        load-interlocks mips3 paired-long-conversion)
+    # Release 6 has no branch-likely or conditional moves, misaligned ordinary
+    # accesses work, and the FPU has 64-bit registers and 2008 sign operations.
+    foreach(cpu mips32r6 mips64r6 i6400 i6500 p6600)
+        if(cpu STREQUAL "mips32r6")
+            set(level mips32r6)
+        else()
+            set(level mips64r6)
+        endif()
+        set(extensions "")
+        if(cpu MATCHES "^(i6400|i6500|p6600)$")
+            set(extensions crc ginv)
+        endif()
+        expect_features(mips ${cpu} ${level} abs2008 fp64 fpu-compare-interlocks
+            fpu-transfer-interlocks hard-float hilo-interlocks llsc load-interlocks
+            odd-spreg rotate unaligned-access ${extensions})
+    endforeach()
+    expect_features(mips r4000 branch-likely fix-r4000 fp32 hard-float
+        limited-long-conversion llsc load-interlocks mips3 paired-long-conversion)
+    expect_features(mips r4400 branch-likely fix-r4400 fp32 hard-float
+        limited-long-conversion llsc load-interlocks mips3 paired-long-conversion)
+    expect_features(mips r4600 branch-likely fp32 hard-float
+        limited-long-conversion llsc load-interlocks mips3 paired-long-conversion)
+    expect_features(mips vr4300 branch-likely fp32 fpu-compare-interlocks
+        fpu-transfer-interlocks hard-float llsc load-interlocks
+        long-conversion-55-53 mips3 paired-long-conversion)
+    expect_features(mips mips4 branch-likely cond-move fp64 fpu-compare-interlocks
+        fpu-transfer-interlocks hard-float limited-long-conversion llsc
+        load-interlocks mips4 paired-long-conversion)
+    expect_features(mips mips5 branch-likely cond-move fp64 fpu-compare-interlocks
+        fpu-transfer-interlocks hard-float llsc load-interlocks mips5)
+    expect_features(mips mips64 branch-likely cond-move fp64
+        fpu-compare-interlocks fpu-transfer-interlocks hard-float hilo-interlocks
+        llsc load-interlocks mips64 odd-spreg)
+elseif(TEST_ARCH STREQUAL "x86_64")
+    expect_features(x86 generic base)
+    expect_features(x86 x86-64 base)
+    expect_features(x86 x86-64-v2 base cx16 popcnt sse3 sse4.1 sse4.2 ssse3)
+    expect_features(x86 x86-64-v3 avx avx2 base bmi bmi2 cx16 f16c fma lzcnt movbe
+        popcnt sse3 sse4.1 sse4.2 ssse3 xsave)
+    expect_features(x86 x86-64-v4 avx avx2 avx512bw avx512cd avx512dq avx512f
+        avx512vl base bmi bmi2 cx16 f16c fma lzcnt movbe popcnt sse3 sse4.1 sse4.2
+        ssse3 xsave)
+    expect_features(x86 haswell avx avx2 base bmi bmi2 cx16 f16c fma fsgsbase
+        invpcid lzcnt movbe pclmul popcnt rdrnd rdtscp sse3 sse4.1 sse4.2 ssse3
+        xsave xsaveopt)
+    expect_features(x86 skylake adx aes avx avx2 base bmi bmi2 clflushopt cx16 f16c
+        fma fsgsbase invpcid lzcnt movbe pclmul popcnt prefetchw rdrnd rdseed
+        rdtscp sse3 sse4.1 sse4.2 ssse3 xsave xsavec xsaveopt xsaves)
+    expect_features(x86 skylake-avx512 adx aes avx avx2 avx512bw avx512cd avx512dq
+        avx512f avx512vl base bmi bmi2 clflushopt clwb cx16 f16c fma fsgsbase
+        invpcid lzcnt movbe pclmul pku popcnt prefetchw rdrnd rdseed rdtscp sse3
+        sse4.1 sse4.2 ssse3 xsave xsavec xsaveopt xsaves)
+    expect_features(x86 znver1 adx aes avx avx2 base bmi bmi2 clflushopt cx16 f16c
+        fma fsgsbase lzcnt monitor movbe pclmul popcnt prefetchw rdrnd rdseed
+        rdtscp sha sse3 sse4.1 sse4.2 ssse3 xsave xsavec xsaveopt xsaves)
+    expect_features(x86 znver2 adx aes avx avx2 base bmi bmi2 clflushopt clwb cx16
+        f16c fma fsgsbase lzcnt monitor movbe pclmul popcnt prefetchw rdpid rdrnd
+        rdseed rdtscp sha sse3 sse4.1 sse4.2 ssse3 wbnoinvd xsave xsavec xsaveopt
+        xsaves)
+    expect_features(x86 znver3 adx aes avx avx2 base bmi bmi2 clflushopt clwb cx16
+        f16c fma fsgsbase invpcid lzcnt monitor movbe pclmul pku popcnt prefetchw
+        rdpid rdrnd rdseed rdtscp sha sse3 sse4.1 sse4.2 ssse3 vaes vpclmulqdq
+        wbnoinvd xsave xsavec xsaveopt xsaves)
+endif()
 
 # Features of composed CPUs.
 function(has arch name)
@@ -272,64 +283,71 @@ function(lacks arch name)
         endif()
     endforeach()
 endfunction()
-has(mips r3900 mips1 soft-float load-interlocks)
-lacks(mips r3900 branch-likely hard-float)
-has(mips vr4100 mips3 soft-float branch-likely)
-lacks(mips vr4100 llsc hard-float)
-has(mips vr4181 mips3 soft-float)
-has(mips r4650 mips3 single-float llsc)
-has(mips loongson2f mips3 cond-move hilo-interlocks fpu-compare-interlocks)
-has(mips r10000 mips4 fp64 cond-move fix-r10000)
-lacks(mips r12000 fix-r10000)
-has(mips r5900 mips3 soft-float branch-likely cond-move hilo-interlocks fix-r5900)
-lacks(mips r5900 llsc hard-float)
-has(mips vr5400 mips4 cond-move rotate)
-has(mips vr5500 mips4 rotate hilo-interlocks)
-lacks(mips vr5500 cond-move)
-has(mips 4kp mips32 soft-float hilo-interlocks)
-has(mips 24kc mips32r2 soft-float rotate)
-lacks(mips 24kc odd-spreg hard-float)
-has(mips 74kf3_2 mips32r2 hard-float odd-spreg)
-has(mips mips32r5 mips32r2 hard-float)
-has(mips m5100 mips32r2 nan2008)
-has(mips m5101 mips32r2 soft-float)
-has(mips 5kc mips64 soft-float)
-has(mips sr71000 mips64 fp64 rotate)
-has(mips mips64r2 mips64r2 fp64 odd-spreg rotate)
-has(mips gs464 mips64r2 fp64 fix-loongson3-llsc)
-lacks(mips gs464 odd-spreg)
-has(mips gs464e mips64r2 fix-loongson3-llsc)
-lacks(mips octeon3 fix-loongson3-llsc)
-has(mips octeon+ mips64r2 soft-float)
-has(mips octeon2 mips64r2 soft-float)
-has(mips octeon3 mips64r2 hard-float)
-has(mips isa-mips32 mips32 llsc)
-lacks(mips isa-mips32 hard-float soft-float)
-has(x86 core2 ssse3 cx16)
-lacks(x86 core2 sse4.1 popcnt)
-has(x86 broadwell adx rdseed prefetchw avx2)
-has(x86 cascadelake avx512vnni clwb)
-has(x86 cannonlake avx512vbmi sha)
-has(x86 knl avx512f avx512cd)
-lacks(x86 knl avx512bw avx512dq avx512vl)
-has(x86 tremont gfni cldemote movdiri movdir64b waitpkg)
-has(x86 alderlake avx2 vaes serialize invpcid)
-lacks(x86 alderlake avx512f cldemote enqcmd)
-lacks(x86 arrowlake enqcmd)
-has(x86 sierraforest cldemote enqcmd)
-has(x86 cooperlake avx512bw avx512bf16)
-has(x86 sapphirerapids avx512fp16 avx512vl)
-has(x86 graniterapids avx512fp16 avx512vl avx10.1)
-has(x86 diamondrapids avx512fp16 avx512vl avx10.2 apx-f)
-has(x86 novalake avx512bw avx512vbmi2 avx10.2 apx-f)
-has(x86 btver1 ssse3 popcnt lzcnt)
-lacks(x86 btver1 xsave sse4.1)
-has(x86 bdver4 avx2 bmi2 fma)
-has(x86 znver4 avx512f avx512vbmi2 pku invpcid wbnoinvd)
-has(x86 znver5 movdiri movdir64b)
-has(x86 lujiazui bmi2 adx)
-lacks(x86 lujiazui avx)
-lacks(x86 intel sse3)
+if(TEST_ARCH STREQUAL "mips")
+    has(mips r3900 mips1 soft-float load-interlocks)
+    lacks(mips r3900 branch-likely hard-float)
+    has(mips vr4100 mips3 soft-float branch-likely)
+    lacks(mips vr4100 llsc hard-float)
+    has(mips vr4181 mips3 soft-float)
+    has(mips r4650 mips3 single-float llsc)
+    has(mips loongson2f mips3 cond-move hilo-interlocks fpu-compare-interlocks)
+    has(mips r10000 mips4 fp64 cond-move fix-r10000)
+    lacks(mips r12000 fix-r10000)
+    has(mips r5900 mips3 soft-float branch-likely cond-move hilo-interlocks fix-r5900)
+    lacks(mips r5900 llsc hard-float)
+    has(mips vr5400 mips4 cond-move rotate)
+    has(mips vr5500 mips4 rotate hilo-interlocks)
+    lacks(mips vr5500 cond-move)
+    has(mips 4kp mips32 soft-float hilo-interlocks)
+    has(mips 24kc mips32r2 soft-float rotate)
+    lacks(mips 24kc odd-spreg hard-float)
+    has(mips 74kf3_2 mips32r2 hard-float odd-spreg)
+    has(mips mips32r5 mips32r2 hard-float)
+    has(mips m5100 mips32r2 nan2008)
+    has(mips m5101 mips32r2 soft-float)
+    has(mips 5kc mips64 soft-float)
+    has(mips sr71000 mips64 fp64 rotate)
+    has(mips mips64r2 mips64r2 fp64 odd-spreg rotate)
+    has(mips gs464 mips64r2 fp64 fix-loongson3-llsc)
+    lacks(mips gs464 odd-spreg)
+    has(mips gs464e mips64r2 fix-loongson3-llsc)
+    lacks(mips octeon3 fix-loongson3-llsc)
+    has(mips octeon+ mips64r2 soft-float)
+    has(mips octeon2 mips64r2 soft-float)
+    has(mips octeon3 mips64r2 hard-float)
+    has(mips isa-mips32 mips32 llsc)
+    lacks(mips isa-mips32 hard-float soft-float)
+elseif(TEST_ARCH STREQUAL "x86_64")
+    has(x86 core2 ssse3 cx16)
+    lacks(x86 core2 sse4.1 popcnt)
+    has(x86 broadwell adx rdseed prefetchw avx2)
+    has(x86 cascadelake avx512vnni clwb)
+    has(x86 cannonlake avx512vbmi sha)
+    has(x86 knl avx512f avx512cd)
+    lacks(x86 knl avx512bw avx512dq avx512vl)
+    has(x86 tremont gfni cldemote movdiri movdir64b waitpkg)
+    has(x86 alderlake avx2 vaes serialize invpcid)
+    lacks(x86 alderlake avx512f cldemote enqcmd)
+    lacks(x86 arrowlake enqcmd)
+    has(x86 sierraforest cldemote enqcmd)
+    has(x86 cooperlake avx512bw avx512bf16)
+    has(x86 sapphirerapids avx512fp16 avx512vl)
+    has(x86 graniterapids avx512fp16 avx512vl avx10.1)
+    has(x86 diamondrapids avx512fp16 avx512vl avx10.2 apx-f)
+    has(x86 novalake avx512bw avx512vbmi2 avx10.2 apx-f)
+    has(x86 btver1 ssse3 popcnt lzcnt)
+    lacks(x86 btver1 xsave sse4.1)
+    has(x86 bdver4 avx2 bmi2 fma)
+    has(x86 znver4 avx512f avx512vbmi2 pku invpcid wbnoinvd)
+    has(x86 znver5 movdiri movdir64b)
+    has(x86 lujiazui bmi2 adx)
+    lacks(x86 lujiazui avx)
+    lacks(x86 intel sse3)
+endif()
+
+if(NOT TEST_ARCH STREQUAL "mips")
+    return()
+endif()
 
 # Costs: composition keeps the costs of the entries that had them, and a
 # CPU without costs of its own has those of the entry it names.

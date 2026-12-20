@@ -21,7 +21,9 @@ foreach(case "TWO_CALLERS|9:49|10:41: note: inlined here|11:42: note: inlined he
     list(GET fields 0 name)
     list(GET fields 1 position)
     list(SUBLIST fields 2 -1 notes)
-    foreach(target x86_64-unknown-linux-gnu mips-unknown-elf)
+    set(targets_x86_64 x86_64-unknown-linux-gnu)
+    set(targets_mips mips-unknown-elf)
+    foreach(target IN LISTS targets_${TEST_ARCH})
         foreach(level O0 O2)
             execute_process(
                 COMMAND "${CC}" -S -${level} -target ${target} -D${name} "${SOURCE}"
@@ -43,7 +45,9 @@ foreach(case "TWO_CALLERS|9:49|10:41: note: inlined here|11:42: note: inlined he
     endforeach()
 endforeach()
 
-foreach(flags "" "-DOPERAND" "-DEXPORTED" "-DOPERAND;-DEXPORTED" "-DMIPS;-mprofile=mips64-n64")
+set(flag_sets_x86_64 "" "-DOPERAND" "-DEXPORTED" "-DOPERAND\;-DEXPORTED")
+set(flag_sets_mips "-DMIPS\;-mprofile=mips64-n64")
+foreach(flags IN LISTS flag_sets_${TEST_ARCH})
     if("-DMIPS" IN_LIST flags)
         set(target)
     else()

@@ -10,8 +10,9 @@ foreach(required CC SOURCE MODEL OUTPUT)
 endforeach()
 file(MAKE_DIRECTORY "${OUTPUT}")
 
-foreach(target default custom mips-unknown-elf mipsel-unknown-elf
-        mips64-unknown-elf mips64el-unknown-elf)
+set(targets_x86_64 default custom)
+set(targets_mips mips-unknown-elf mipsel-unknown-elf mips64-unknown-elf mips64el-unknown-elf)
+foreach(target IN LISTS targets_${TEST_ARCH})
     set(flags -S -O0 -fno-eval-calls)
     if(target MATCHES "^mips")
         list(APPEND flags -target "${target}")
@@ -30,6 +31,10 @@ foreach(target default custom mips-unknown-elf mipsel-unknown-elf
         message(FATAL_ERROR "${target} generic assertions failed\n${out}\n${err}")
     endif()
 endforeach()
+
+if(TEST_ARCH STREQUAL "mips")
+    return()
+endif()
 
 set(chain "static T layer0<T>(in T value) { return value; }\n")
 foreach(index RANGE 1 40)

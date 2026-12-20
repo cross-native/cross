@@ -35,6 +35,12 @@ endfunction()
 set(pointer "implicit pointer conversion discards qualifiers or uses incompatible pointee types")
 set(floating "conversion cannot convert between a pointer and a floating type")
 set(cast_floating "explicit cast cannot convert between a pointer and a non-integer type")
+if(TEST_ARCH STREQUAL "mips")
+    reject(mips "${floating}" "static $::meta::tokens helper(in $::meta::tokens input) { u32 *pointer = 1.5f64; return input; }\nglobal u32 entry() { return 9u32; }"
+        -mprofile=mips64-n64)
+    return()
+endif()
+
 set(deep_types "typedef u32 DeepMutable0; typedef const u32 DeepQualified0; typedef const u32 DeepUnsafe0; typedef u16 DeepOther0;\n")
 foreach(index RANGE 0 39)
     math(EXPR next "${index} + 1")
@@ -102,8 +108,6 @@ global u32 entry() { return apply!(9u32); }
 ]=])
 reject(custom_model "${pointer}" "static $::meta::tokens helper(in $::meta::tokens input) { const u32 *source; u32 *destination = source; return input; }\nglobal u32 entry() { return 9u32; }"
     "--model=${MODEL}" -mabi=odd_abi)
-reject(mips "${floating}" "static $::meta::tokens helper(in $::meta::tokens input) { u32 *pointer = 1.5f64; return input; }\nglobal u32 entry() { return 9u32; }"
-    -mprofile=mips64-n64)
 
 # Nested qualification permits read-only pointer-value conversion, not pointer
 # type punning or writing through the protected intermediate pointer cell.

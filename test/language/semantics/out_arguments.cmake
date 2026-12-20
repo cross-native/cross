@@ -5,12 +5,12 @@
 # `_` names nothing else.
 cmake_minimum_required(VERSION 3.20)
 
-foreach(required CC OUTPUT_DIR)
+foreach(required CC OUTPUT)
     if(NOT DEFINED ${required} OR "${${required}}" STREQUAL "")
         message(FATAL_ERROR "${required} must name a path")
     endif()
 endforeach()
-file(MAKE_DIRECTORY "${OUTPUT_DIR}")
+file(MAKE_DIRECTORY "${OUTPUT}")
 set(prelude [=[
 static void get(out i32 v) { v = 5; }
 static void bump(inout i32 v) { v += 1; }
@@ -18,13 +18,14 @@ static T fill<T>(out T v) { v = (T)3; return v; }
 struct Pair { i32 first; i32 second; };
 global const i32 fixed = 1;
 ]=])
-set(targets x86_64-unknown-linux-gnu mips-unknown-elf)
+set(targets_x86_64 x86_64-unknown-linux-gnu)
+set(targets_mips mips-unknown-elf)
 
 function(check name expected body)
-    file(WRITE "${OUTPUT_DIR}/${name}.x" "${prelude}${body}\n")
-    foreach(target IN LISTS targets)
-        execute_process(COMMAND "${CC}" -target ${target} -S "${OUTPUT_DIR}/${name}.x"
-            -o "${OUTPUT_DIR}/${name}-${target}.s"
+    file(WRITE "${OUTPUT}/${name}.x" "${prelude}${body}\n")
+    foreach(target IN LISTS targets_${TEST_ARCH})
+        execute_process(COMMAND "${CC}" -target ${target} -S "${OUTPUT}/${name}.x"
+            -o "${OUTPUT}/${name}-${target}.s"
             RESULT_VARIABLE status OUTPUT_VARIABLE out ERROR_VARIABLE err)
         if(expected STREQUAL pass)
             if(NOT status EQUAL 0)

@@ -26,24 +26,27 @@ function(check_source target source expected)
     endif()
 endfunction()
 
-check_source(x86_64-unknown-linux-gnu "${LANES}" "")
-check_source(aarch64-none-elf "${LANES}" "")
-check_source(mips64-unknown-elf "${LANES}"
-    "this operation on a 128-bit integer has no runtime-free lowering for the target")
+if(TEST_ARCH STREQUAL "x86_64")
+    check_source(x86_64-unknown-linux-gnu "${LANES}" "")
+    check_source(x86_64-unknown-linux-gnu "${OUTPUT}/manual.x" "")
+    check_source(x86_64-unknown-linux-gnu "${OUTPUT}/indirect.x" "")
+elseif(TEST_ARCH STREQUAL "aarch64")
+    check_source(aarch64-none-elf "${LANES}" "")
+    check_source(aarch64-none-elf "${OUTPUT}/manual.x"
+        "invalid or overlapping AArch64 manual register endpoints")
+    check_source(aarch64-none-elf "${OUTPUT}/indirect.x"
+        "the AArch64 ABI 'x' cannot place this call's arguments")
+elseif(TEST_ARCH STREQUAL "mips")
+    check_source(mips64-unknown-elf "${LANES}"
+        "this operation on a 128-bit integer has no runtime-free lowering for the target")
+    check_source(mips64-unknown-elf "${OUTPUT}/manual.x"
+        "manual MIPS input requires a compatible location")
+    check_source(mips64-unknown-elf "${OUTPUT}/indirect.x"
+        "manual MIPS input requires a compatible location")
 
-check_source(x86_64-unknown-linux-gnu "${OUTPUT}/manual.x" "")
-check_source(x86_64-unknown-linux-gnu "${OUTPUT}/indirect.x" "")
-check_source(aarch64-none-elf "${OUTPUT}/manual.x"
-    "invalid or overlapping AArch64 manual register endpoints")
-check_source(mips64-unknown-elf "${OUTPUT}/manual.x"
-    "manual MIPS input requires a compatible location")
-check_source(aarch64-none-elf "${OUTPUT}/indirect.x"
-    "the AArch64 ABI 'x' cannot place this call's arguments")
-check_source(mips64-unknown-elf "${OUTPUT}/indirect.x"
-    "manual MIPS input requires a compatible location")
-
-file(WRITE "${OUTPUT}/overlap.x" [=[
+    file(WRITE "${OUTPUT}/overlap.x" [=[
 global u64 illegal(in u64 first "a1", ...) { return first; }
 ]=])
-check_source(mips64-unknown-elf "${OUTPUT}/overlap.x"
-    "manual endpoint overlaps an unnamed argument register")
+    check_source(mips64-unknown-elf "${OUTPUT}/overlap.x"
+        "manual endpoint overlaps an unnamed argument register")
+endif()

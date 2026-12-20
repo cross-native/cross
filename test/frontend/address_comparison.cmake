@@ -66,12 +66,18 @@ $::static_assert(by_call == 1 && by_condition == 1 && by_not == 0, "addresses as
 $::static_assert((const i32 *)0x1000 == (const i32 *)0x1000 && (const i32 *)0x1000 < (const i32 *)0x2000 &&
                  (const i32 *)0x1008 - (const i32 *)0x1000 == 2, "absolute addresses");
 ]=])
-foreach(target x86_64-unknown-linux-gnu mips-unknown-elf mips64-unknown-elf)
+set(targets_x86_64 x86_64-unknown-linux-gnu)
+set(targets_mips mips-unknown-elf mips64-unknown-elf)
+foreach(target IN LISTS targets_${TEST_ARCH})
     compile(accepted_${target} "${accepted}" -target ${target})
     if(NOT status EQUAL 0)
         message(FATAL_ERROR "accepted (${target}): unexpected rejection\n${diagnostics}")
     endif()
 endforeach()
+
+if(NOT TEST_ARCH STREQUAL "x86_64")
+    return()
+endif()
 
 # `location` is the line and column that the diagnostic names, counted from
 # the first line after the declarations.

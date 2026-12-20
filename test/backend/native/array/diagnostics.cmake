@@ -9,6 +9,23 @@ foreach(required CC SOURCE_DIR OUTPUT)
     endif()
 endforeach()
 
+if(TEST_ARCH STREQUAL "mips")
+    execute_process(
+        COMMAND "${CC}" -S -target mips-unknown-elf
+                "${SOURCE_DIR}/vla_nonempty_mips_index_error.x"
+                -o "${OUTPUT}-vla-nonempty-mips-index.s"
+        RESULT_VARIABLE mips_index_status
+        OUTPUT_VARIABLE mips_index_stdout
+        ERROR_VARIABLE mips_index_stderr)
+    if(mips_index_status EQUAL 0 OR NOT mips_index_stderr MATCHES
+       "array initializer designator is out of range")
+        message(FATAL_ERROR
+            "MIPS oversized VLA initializer designator was not diagnosed\n"
+            "${mips_index_stdout}\n${mips_index_stderr}")
+    endif()
+    return()
+endif()
+
 function(expect_array_error source needle)
     execute_process(
         COMMAND "${CC}" -S "${SOURCE_DIR}/${source}.x"
@@ -68,17 +85,3 @@ foreach(message
             "${vla_errors_stdout}\n${vla_errors_stderr}")
     endif()
 endforeach()
-
-execute_process(
-    COMMAND "${CC}" -S -target mips-unknown-elf
-            "${SOURCE_DIR}/vla_nonempty_mips_index_error.x"
-            -o "${OUTPUT}-vla-nonempty-mips-index.s"
-    RESULT_VARIABLE mips_index_status
-    OUTPUT_VARIABLE mips_index_stdout
-    ERROR_VARIABLE mips_index_stderr)
-if(mips_index_status EQUAL 0 OR NOT mips_index_stderr MATCHES
-   "array initializer designator is out of range")
-    message(FATAL_ERROR
-        "MIPS oversized VLA initializer designator was not diagnosed\n"
-        "${mips_index_stdout}\n${mips_index_stderr}")
-endif()

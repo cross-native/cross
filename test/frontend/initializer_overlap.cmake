@@ -26,7 +26,9 @@ foreach(case "CONTAINER_AFTER_MEMBER|18:34" "MEMBER_AFTER_CONTAINER|23:41"
     if(count EQUAL 3)
         set(message "${duplicate}")
     endif()
-    foreach(target x86_64-unknown-linux-gnu mips-unknown-elf)
+    set(targets_x86_64 x86_64-unknown-linux-gnu)
+    set(targets_mips mips-unknown-elf)
+    foreach(target IN LISTS targets_${TEST_ARCH})
         execute_process(
             COMMAND "${CC}" -S -O0 -target ${target} -D${name} "${SOURCE}"
                     -o "${OUTPUT}-${name}-${target}.s"

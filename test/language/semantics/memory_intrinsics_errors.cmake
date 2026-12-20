@@ -6,7 +6,10 @@ cmake_minimum_required(VERSION 3.20)
 file(MAKE_DIRECTORY "${OUTPUT}")
 function(reject name expected source)
     file(WRITE "${OUTPUT}/${name}.x" "${source}\n")
-    foreach(target x86_64-unknown-linux-gnu aarch64-none-elf mips-unknown-elf)
+    set(targets_x86_64 x86_64-unknown-linux-gnu)
+    set(targets_aarch64 aarch64-none-elf)
+    set(targets_mips mips-unknown-elf)
+    foreach(target IN LISTS targets_${TEST_ARCH})
         execute_process(COMMAND "${CC}" -S -target ${target} "${OUTPUT}/${name}.x"
                         -o "${OUTPUT}/${name}.s"
             RESULT_VARIABLE status OUTPUT_VARIABLE out ERROR_VARIABLE err)

@@ -8,7 +8,7 @@ import shutil
 import subprocess
 import sys
 
-cc, ld, directory = sys.argv[1:]
+cc, ld, directory, test_arch = sys.argv[1:]
 out = Path(directory).resolve()
 out.mkdir(parents=True, exist_ok=True)
 
@@ -64,7 +64,8 @@ static i32 explicit_ie = 40;
 x86 = "x86_64-unknown-linux-gnu"
 arm = "aarch64-unknown-linux-gnu"
 mips = "mips-unknown-elf"
-for target in (x86, arm):
+if test_arch != "mips":
+    target = x86 if test_arch == "x86_64" else arm
     build(target, "-fPIC", "models.x", target + ".o")
     pic = compile_unit(target, "-fPIC", "-S", "models.x", "-")
     # Only the explicit dynamic models call the loader's resolver.
@@ -86,21 +87,22 @@ for target in (x86, arm):
         assert any(le in line and name in line for line in pie.splitlines()), pie
     assert any(ie in line and "explicit_ie" in line for line in pie.splitlines()), pie
 
-for mode in ("-fPIC", "-fPIE"):
-    build(mips, mode, "static-models.x", "mips" + mode + ".o")
-    assembly = run(cc, "-target", mips, mode, "-O2", "-S", "static-models.x", "-o", "-")
-    assert "%gottprel(remote_tls)" in assembly
-    assert "%gottprel(explicit_ie)" in assembly
-    for name in ("exported_tls", "private_tls"):
-        marker = "%gottprel" if mode == "-fPIC" else "%tprel_hi"
-        assert f"{marker}({name})" in assembly, assembly
+if test_arch == "mips":
+    for mode in ("-fPIC", "-fPIE"):
+        build(mips, mode, "static-models.x", "mips" + mode + ".o")
+        assembly = run(cc, "-target", mips, mode, "-O2", "-S", "static-models.x", "-o", "-")
+        assert "%gottprel(remote_tls)" in assembly
+        assert "%gottprel(explicit_ie)" in assembly
+        for name in ("exported_tls", "private_tls"):
+            marker = "%gottprel" if mode == "-fPIC" else "%tprel_hi"
+            assert f"{marker}({name})" in assembly, assembly
 
 write("remote.x", """
 [[thread_local, link_name("remote_tls")]] global i32 remote_tls = 50;
 """)
 qemu = shutil.which("qemu-aarch64")
 assembler = Path(ld).with_name("as")
-if qemu and assembler.is_file():
+if test_arch == "aarch64" and qemu and assembler.is_file():
     write("arm-start.s", """
 .text
 .global _start
@@ -124,6 +126,9 @@ _start:
     build(arm, "-fPIC", "remote.x", "arm-remote.o")
     run(ld, "arm-start.o", arm + ".o", "arm-remote.o", "-o", "arm-static")
     run(qemu, "./arm-static")
+
+if test_arch != "x86_64":
+    sys.exit(0)
 
 gcc = shutil.which("gcc")
 if sys.platform != "linux" or platform.machine() != "x86_64" or not gcc:

@@ -42,6 +42,47 @@ function(expect mode function terminator pattern present)
     endif()
 endfunction()
 
+if(TEST_ARCH STREQUAL "mips")
+    set(r3000 -target mips-unknown-elf -march=r3000 -mabi=o32)
+    compile(r3000-O2 ${r3000} -O2)
+    # Scheduling may run independent work before the MFHI.
+    expect(r3000-O2 quotient_508 ".end" "\tdivu?\t" FALSE)
+    expect(r3000-O2 quotient_508 ".end" "\tmultu\t[^\n]*\n(\t[a-z]+\t[^\n]*\n)*\tmfhi\t" TRUE)
+    expect(r3000-O2 quotient_609 ".end" "\tmult\t[^\n]*\n(\t[a-z]+\t[^\n]*\n)*\tmfhi\t" TRUE)
+    expect(r3000-O2 remainder_613 ".end" "\tdivu?\t" FALSE)
+    # 64-bit quotients multiply the words of their pairs instead of running the
+    # shift-and-subtract loop, which a size goal keeps.
+    set(pair_loop "\tli\t[$][a-z0-9]+,64\n")
+    foreach(function quotient_707 remainder_707 quotient_810 remainder_811)
+        expect(r3000-O2 ${function} ".end" "${pair_loop}" FALSE)
+        expect(r3000-O2 ${function} ".end" "\tmultu\t" TRUE)
+    endforeach()
+    compile(r3000-Os ${r3000} -Os)
+    expect(r3000-Os quotient_707 ".end" "${pair_loop}" TRUE)
+
+    set(vr4300 -target mips-unknown-elf -march=vr4300 -mabi=o32)
+    compile(vr4300-O2 ${vr4300} -O2)
+    expect(vr4300-O2 quotient_707 ".end" "\tddivu\t" FALSE)
+    expect(vr4300-O2 quotient_707 ".end" "\tdmultu\t" TRUE)
+    expect(vr4300-O2 quotient_810 ".end" "\tdmult\t" TRUE)
+
+    # sample's fifth argument occupies t0 in x32. Its callers still need the
+    # conditional colors of the staging palette inside the quotient loops.
+    compile(x32-pressure -target mips-unknown-elf -march=mips32r2 -mabi=x32 -O2 -g)
+    body(check_701 ".end")
+    string(REGEX MATCHALL "\tlw\t" loads "${text}")
+    string(REGEX MATCHALL "\tsw\t" stores "${text}")
+    list(LENGTH loads load_count)
+    list(LENGTH stores store_count)
+    if(NOT text MATCHES "\tli\t[$]t0,0\n")
+        message(FATAL_ERROR "check_701 did not form the fifth argument in t0")
+    endif()
+    if(load_count GREATER 12 OR store_count GREATER 11)
+        message(FATAL_ERROR "x32 staging introduced spills in check_701 (${load_count} lw, ${store_count} sw)")
+    endif()
+    return()
+endif()
+
 set(x86 -target x86_64-unknown-linux-gnu)
 set(x86_divide "\t(i)?div[lq]\t")
 
@@ -93,41 +134,3 @@ expect(x86-Os remainder_518 ".size" "${x86_divide}" FALSE)
 
 compile(x86-O0-enabled ${x86} -O0 -fdiv-by-constant)
 expect(x86-O0-enabled quotient_508 ".size" "${x86_divide}" FALSE)
-
-set(r3000 -target mips-unknown-elf -march=r3000 -mabi=o32)
-compile(r3000-O2 ${r3000} -O2)
-# Scheduling may run independent work before the MFHI.
-expect(r3000-O2 quotient_508 ".end" "\tdivu?\t" FALSE)
-expect(r3000-O2 quotient_508 ".end" "\tmultu\t[^\n]*\n(\t[a-z]+\t[^\n]*\n)*\tmfhi\t" TRUE)
-expect(r3000-O2 quotient_609 ".end" "\tmult\t[^\n]*\n(\t[a-z]+\t[^\n]*\n)*\tmfhi\t" TRUE)
-expect(r3000-O2 remainder_613 ".end" "\tdivu?\t" FALSE)
-# 64-bit quotients multiply the words of their pairs instead of running the
-# shift-and-subtract loop, which a size goal keeps.
-set(pair_loop "\tli\t[$][a-z0-9]+,64\n")
-foreach(function quotient_707 remainder_707 quotient_810 remainder_811)
-    expect(r3000-O2 ${function} ".end" "${pair_loop}" FALSE)
-    expect(r3000-O2 ${function} ".end" "\tmultu\t" TRUE)
-endforeach()
-compile(r3000-Os ${r3000} -Os)
-expect(r3000-Os quotient_707 ".end" "${pair_loop}" TRUE)
-
-set(vr4300 -target mips-unknown-elf -march=vr4300 -mabi=o32)
-compile(vr4300-O2 ${vr4300} -O2)
-expect(vr4300-O2 quotient_707 ".end" "\tddivu\t" FALSE)
-expect(vr4300-O2 quotient_707 ".end" "\tdmultu\t" TRUE)
-expect(vr4300-O2 quotient_810 ".end" "\tdmult\t" TRUE)
-
-# sample's fifth argument occupies t0 in x32. Its callers still need the
-# conditional colors of the staging palette inside the quotient loops.
-compile(x32-pressure -target mips-unknown-elf -march=mips32r2 -mabi=x32 -O2 -g)
-body(check_701 ".end")
-string(REGEX MATCHALL "\tlw\t" loads "${text}")
-string(REGEX MATCHALL "\tsw\t" stores "${text}")
-list(LENGTH loads load_count)
-list(LENGTH stores store_count)
-if(NOT text MATCHES "\tli\t[$]t0,0\n")
-    message(FATAL_ERROR "check_701 did not form the fifth argument in t0")
-endif()
-if(load_count GREATER 12 OR store_count GREATER 11)
-    message(FATAL_ERROR "x32 staging introduced spills in check_701 (${load_count} lw, ${store_count} sw)")
-endif()

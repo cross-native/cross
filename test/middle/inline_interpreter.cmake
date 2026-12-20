@@ -19,6 +19,15 @@ if(GENERATE_ONLY)
     return()
 endif()
 
+if(TEST_ARCH STREQUAL "x86_64")
+    set(SOURCE "${OUTPUT}.x")
+    set(ENTRY test_entry)
+    set(EXPECTED 0)
+    set(CC_FLAGS -O2)
+    include("${CMAKE_CURRENT_LIST_DIR}/../support/run_native.cmake")
+    return()
+endif()
+
 # Exercise the percentage and size independently on the same source.
 function(remaining name)
     execute_process(COMMAND "${CC}" -mprofile=n64 -O2 -fno-inline-functions
@@ -37,9 +46,3 @@ remaining(large -finline-once-insns=1048576)
 if(NOT default GREATER relaxed OR NOT relaxed GREATER large OR NOT large EQUAL 0)
     message(FATAL_ERROR "remaining handlers with default/relaxed/high threshold: ${default}/${relaxed}/${large}")
 endif()
-
-set(SOURCE "${OUTPUT}.x")
-set(ENTRY test_entry)
-set(EXPECTED 0)
-set(CC_FLAGS -O2)
-include("${CMAKE_CURRENT_LIST_DIR}/../support/run_native.cmake")

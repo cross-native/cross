@@ -45,10 +45,9 @@ function(code_lines output path)
 endfunction()
 
 set(location "DW_TAG_variable\n[^\n]*DW_AT_name\t[(]\"r\"[)]\n[^\n]*DW_AT_decl_file[^\n]*\n[^\n]*DW_AT_decl_line\t[(]11[)]\n[^\n]*DW_AT_type[^\n]*\n[^\n]*DW_AT_location\t[(]DW_OP_[a-z0-9]+ [^,\n]+, DW_OP_deref[)]")
-foreach(config
-        "x86_64;-target;x86_64-unknown-linux-gnu"
-        "o32;-mprofile=vr4300-o32"
-        "n64;-target;mips64-unknown-elf;-mabi=n64")
+set(configs_x86_64 "x86_64\;-target\;x86_64-unknown-linux-gnu")
+set(configs_mips "o32\;-mprofile=vr4300-o32" "n64\;-target\;mips64-unknown-elf\;-mabi=n64")
+foreach(config IN LISTS configs_${TEST_ARCH})
     list(POP_FRONT config name)
     foreach(level -O0 -O2)
         set(base "${OUTPUT}/${name}${level}")
@@ -64,6 +63,10 @@ foreach(config
         endif()
     endforeach()
 endforeach()
+
+if(NOT TEST_ARCH STREQUAL "x86_64")
+    return()
+endif()
 
 find_program(GDB NAMES gdb)
 if(NOT GDB OR NOT HOST_TARGET STREQUAL "x86_64-unknown-linux-gnu")

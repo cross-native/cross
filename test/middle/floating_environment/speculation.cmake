@@ -94,7 +94,9 @@ set(mips_divide "\tdiv[.]s\t")
 set(mips_compare "\tc[.][a-z]+[.]s\t")
 set(mips_subtract "\tsub[.]s\t")
 set(trapping "--model=${MODEL}" -mprofile=trapping-fp)
-foreach(architecture x86_64 mips)
+set(architectures_x86_64 x86_64)
+set(architectures_mips mips)
+foreach(architecture IN LISTS architectures_${TEST_ARCH})
     foreach(level O2 O3)
         foreach(behavior strict maytrap)
             set(label ${behavior}-${architecture}-${level})
@@ -137,6 +139,10 @@ foreach(architecture x86_64 mips)
         endforeach()
     endforeach()
 endforeach()
+
+if(NOT TEST_ARCH STREQUAL "x86_64")
+    return()
+endif()
 
 # -ffast-math reassociates a sum into packed partial sums only when no
 # exception but divide-by-zero traps, and fuses a multiply and an add only

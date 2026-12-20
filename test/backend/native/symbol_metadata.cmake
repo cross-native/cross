@@ -22,15 +22,19 @@ function(compile_assembly output_var source target suffix)
     set(${output_var} "${text}" PARENT_SCOPE)
 endfunction()
 
-compile_assembly(binding_elf "${BINDING}" x86_64-unknown-linux-gnu binding-elf)
-compile_assembly(binding_coff "${BINDING}" x86_64-w64-windows-gnu binding-coff)
-compile_assembly(binding_macho "${BINDING}" x86_64-apple-darwin binding-macho)
-compile_assembly(binding_mips "${BINDING}" mips64el-unknown-elf binding-mips)
-foreach(pair
-        "binding_elf;[.]weak cross_weak_function;[.]weak cross_weak_object"
-        "binding_coff;[.]weak cross_weak_function;[.]weak cross_weak_object"
-        "binding_macho;[.]weak_definition _cross_weak_function;[.]weak_definition _cross_weak_object"
-        "binding_mips;[.]weak cross_weak_function;[.]weak cross_weak_object")
+if(TEST_ARCH STREQUAL "x86_64")
+    compile_assembly(binding_elf "${BINDING}" x86_64-unknown-linux-gnu binding-elf)
+    compile_assembly(binding_coff "${BINDING}" x86_64-w64-windows-gnu binding-coff)
+    compile_assembly(binding_macho "${BINDING}" x86_64-apple-darwin binding-macho)
+elseif(TEST_ARCH STREQUAL "mips")
+    compile_assembly(binding_mips "${BINDING}" mips64el-unknown-elf binding-mips)
+endif()
+set(pairs_x86_64
+    "binding_elf\;[.]weak cross_weak_function\;[.]weak cross_weak_object"
+    "binding_coff\;[.]weak cross_weak_function\;[.]weak cross_weak_object"
+    "binding_macho\;[.]weak_definition _cross_weak_function\;[.]weak_definition _cross_weak_object")
+set(pairs_mips "binding_mips\;[.]weak cross_weak_function\;[.]weak cross_weak_object")
+foreach(pair IN LISTS pairs_${TEST_ARCH})
     list(GET pair 0 variable)
     list(GET pair 1 function_pattern)
     list(GET pair 2 object_pattern)
@@ -41,9 +45,14 @@ foreach(pair
     endif()
 endforeach()
 
-compile_assembly(visibility_elf "${VISIBILITY}" x86_64-unknown-linux-gnu visibility-elf)
-compile_assembly(visibility_mips "${VISIBILITY}" mips64el-unknown-elf visibility-mips)
-foreach(variable visibility_elf visibility_mips)
+if(TEST_ARCH STREQUAL "x86_64")
+    compile_assembly(visibility_elf "${VISIBILITY}" x86_64-unknown-linux-gnu visibility-elf)
+elseif(TEST_ARCH STREQUAL "mips")
+    compile_assembly(visibility_mips "${VISIBILITY}" mips64el-unknown-elf visibility-mips)
+endif()
+set(variables_x86_64 visibility_elf)
+set(variables_mips visibility_mips)
+foreach(variable IN LISTS variables_${TEST_ARCH})
     foreach(kind hidden protected internal)
         if(NOT "${${variable}}" MATCHES
            "[.]${kind} cross_${kind}_function" OR
@@ -54,18 +63,21 @@ foreach(variable visibility_elf visibility_mips)
     endforeach()
 endforeach()
 
-compile_assembly(hidden_macho "${HIDDEN}" x86_64-apple-darwin hidden-macho)
-foreach(pattern
-        "[.]private_extern _cross_hidden_function"
-        "[.]private_extern _cross_hidden_object")
-    if(NOT hidden_macho MATCHES "${pattern}")
-        message(FATAL_ERROR "Mach-O lacks hidden symbol directive ${pattern}")
-    endif()
-endforeach()
+if(TEST_ARCH STREQUAL "x86_64")
+    compile_assembly(hidden_macho "${HIDDEN}" x86_64-apple-darwin hidden-macho)
+    foreach(pattern
+            "[.]private_extern _cross_hidden_function"
+            "[.]private_extern _cross_hidden_object")
+        if(NOT hidden_macho MATCHES "${pattern}")
+            message(FATAL_ERROR "Mach-O lacks hidden symbol directive ${pattern}")
+        endif()
+    endforeach()
+endif()
 
 find_program(LLVM_READOBJ NAMES llvm-readobj REQUIRED)
-foreach(target x86_64-unknown-linux-gnu x86_64-w64-windows-gnu
-               x86_64-apple-darwin mips64el-unknown-elf)
+set(targets_x86_64 x86_64-unknown-linux-gnu x86_64-w64-windows-gnu x86_64-apple-darwin)
+set(targets_mips mips64el-unknown-elf)
+foreach(target IN LISTS targets_${TEST_ARCH})
     execute_process(
         COMMAND "${CC}" -c -O2 -target "${target}" "${BINDING}"
                 -o "${OUTPUT}-binding-${target}.o"
@@ -75,6 +87,35 @@ foreach(target x86_64-unknown-linux-gnu x86_64-w64-windows-gnu
             "${target} weak object compile failed\n${stdout}\n${stderr}")
     endif()
 endforeach()
+# A relocation in code or data imports the symbol on each native format.
+find_program(LLVM_NM NAMES llvm-nm REQUIRED)
+set(targets_x86_64 x86_64-unknown-linux-gnu x86_64-w64-windows-gnu x86_64-apple-darwin)
+set(targets_mips mips-unknown-elf mips64el-unknown-elf)
+set(targets_aarch64 aarch64-none-elf)
+foreach(target IN LISTS targets_${TEST_ARCH})
+    set(source "${CMAKE_CURRENT_LIST_DIR}/object_imports.x")
+    compile_assembly(assembly "${source}" "${target}" "imports-${target}")
+    if(assembly MATCHES "[.]extern " OR assembly MATCHES "spare_(count|palette)")
+        message(FATAL_ERROR "${target} emitted an external declaration")
+    endif()
+    execute_process(COMMAND "${CC}" -c -O2 -target ${target} "${source}"
+                            -o "${OUTPUT}-imports-${target}.o" COMMAND_ERROR_IS_FATAL ANY)
+    execute_process(COMMAND "${LLVM_NM}" -u "${OUTPUT}-imports-${target}.o"
+                    OUTPUT_VARIABLE imports COMMAND_ERROR_IS_FATAL ANY)
+    foreach(name sample_count palette)
+        if(NOT imports MATCHES "(^|[ \n])_?${name}(\n|$)")
+            message(FATAL_ERROR "${target} is missing import ${name}: ${imports}")
+        endif()
+    endforeach()
+    if(imports MATCHES "spare_")
+        message(FATAL_ERROR "${target} imported an unreferenced declaration")
+    endif()
+endforeach()
+
+if(NOT TEST_ARCH STREQUAL "x86_64")
+    return()
+endif()
+
 execute_process(
     COMMAND "${CC}" -c -O2 -target x86_64-unknown-linux-gnu "${VISIBILITY}"
             -o "${OUTPUT}-visibility-elf.o"
@@ -219,27 +260,4 @@ foreach(pattern
             "symbol metadata diagnostic lacks '${pattern}'\n${error_stderr}")
     endif()
     math(EXPR error_case "${error_case} + 1")
-endforeach()
-
-# A relocation in code or data imports the symbol on each native format.
-find_program(LLVM_NM NAMES llvm-nm REQUIRED)
-foreach(target x86_64-unknown-linux-gnu x86_64-w64-windows-gnu x86_64-apple-darwin
-               mips-unknown-elf mips64el-unknown-elf aarch64-none-elf)
-    set(source "${CMAKE_CURRENT_LIST_DIR}/object_imports.x")
-    compile_assembly(assembly "${source}" "${target}" "imports-${target}")
-    if(assembly MATCHES "[.]extern " OR assembly MATCHES "spare_(count|palette)")
-        message(FATAL_ERROR "${target} emitted an external declaration")
-    endif()
-    execute_process(COMMAND "${CC}" -c -O2 -target ${target} "${source}"
-                            -o "${OUTPUT}-imports-${target}.o" COMMAND_ERROR_IS_FATAL ANY)
-    execute_process(COMMAND "${LLVM_NM}" -u "${OUTPUT}-imports-${target}.o"
-                    OUTPUT_VARIABLE imports COMMAND_ERROR_IS_FATAL ANY)
-    foreach(name sample_count palette)
-        if(NOT imports MATCHES "(^|[ \n])_?${name}(\n|$)")
-            message(FATAL_ERROR "${target} is missing import ${name}: ${imports}")
-        endif()
-    endforeach()
-    if(imports MATCHES "spare_")
-        message(FATAL_ERROR "${target} imported an unreferenced declaration")
-    endif()
 endforeach()

@@ -13,6 +13,21 @@ foreach(required CC SOURCE OUTPUT)
 endforeach()
 file(MAKE_DIRECTORY "${OUTPUT}")
 
+if(TEST_ARCH STREQUAL "mips")
+    foreach(target "mips-unknown-elf;-mabi=o32" "mipsel-unknown-elf;-mabi=o32"
+            "mips64-unknown-elf;-mabi=n64" "mips64el-unknown-elf;-mabi=n64")
+        list(GET target 0 triple)
+        list(GET target 1 abi)
+        execute_process(COMMAND "${CC}" -S -O2 -target "${triple}" "${abi}" "${SOURCE}"
+                                -o "${OUTPUT}/${triple}.s"
+            RESULT_VARIABLE status OUTPUT_VARIABLE out ERROR_VARIABLE err)
+        if(NOT status EQUAL 0)
+            message(FATAL_ERROR "${triple} rejected may_alias accesses\n${out}\n${err}")
+        endif()
+    endforeach()
+    return()
+endif()
+
 function(reject case expected source)
     set(input "${OUTPUT}/${case}.x")
     file(WRITE "${input}" "${source}")
@@ -37,15 +52,3 @@ static u32 first(in u64 bits) { u64 copy = bits; return ((struct Pair *)(void *)
 reject(plain_view "meta pointer read violates effective type" "
 static u32 float_bits(in f32 value) { f32 copy = value; return *(u32 *)(void *)&copy; }
 \$::static_assert(float_bits(1.0f32) == 0x3f800000u32, \"plain view\");\n")
-
-foreach(target "mips-unknown-elf;-mabi=o32" "mipsel-unknown-elf;-mabi=o32"
-        "mips64-unknown-elf;-mabi=n64" "mips64el-unknown-elf;-mabi=n64")
-    list(GET target 0 triple)
-    list(GET target 1 abi)
-    execute_process(COMMAND "${CC}" -S -O2 -target "${triple}" "${abi}" "${SOURCE}"
-                            -o "${OUTPUT}/${triple}.s"
-        RESULT_VARIABLE status OUTPUT_VARIABLE out ERROR_VARIABLE err)
-    if(NOT status EQUAL 0)
-        message(FATAL_ERROR "${triple} rejected may_alias accesses\n${out}\n${err}")
-    endif()
-endforeach()

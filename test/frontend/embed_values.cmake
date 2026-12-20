@@ -3,7 +3,7 @@
 
 cmake_minimum_required(VERSION 3.20)
 
-foreach(required CC HOST_CXX SOURCE DRIVER GENERATOR OUTPUT)
+foreach(required CC HOST_CXX SOURCE DRIVER PAYLOAD OUTPUT)
     if(NOT DEFINED ${required} OR "${${required}}" STREQUAL "")
         message(FATAL_ERROR "${required} must name a path")
     endif()
@@ -17,15 +17,117 @@ endif()
 set(directory "${OUTPUT}.assets")
 file(MAKE_DIRECTORY "${directory}")
 configure_file("${SOURCE}" "${directory}/embed_values.x" COPYONLY)
-execute_process(COMMAND "${HOST_CXX}" "${GENERATOR}" -o "${OUTPUT}-generator.exe"
-    RESULT_VARIABLE status OUTPUT_VARIABLE out ERROR_VARIABLE err)
-if(NOT status EQUAL 0)
-    message(FATAL_ERROR "embedded asset generator build failed\n${out}\n${err}")
-endif()
-execute_process(COMMAND "${OUTPUT}-generator.exe" "${directory}/payload.bin"
-    RESULT_VARIABLE status OUTPUT_VARIABLE out ERROR_VARIABLE err)
-if(NOT status EQUAL 0)
-    message(FATAL_ERROR "embedded asset generator failed\n${out}\n${err}")
+configure_file("${PAYLOAD}" "${directory}/payload.bin" COPYONLY)
+
+if(TEST_ARCH STREQUAL "mips")
+    # Byte materialization is independent of scalar byte order and target uptr
+    # width. The scalar length still follows the selected target's layout.
+    foreach(target mips-unknown-elf mipsel-unknown-elf
+            mips64-unknown-elf mips64el-unknown-elf)
+        set(flags -target "${target}")
+        if(target MATCHES "^mips64")
+            list(APPEND flags -mabi=n64)
+            set(length_directive "[.]quad 5")
+            set(success_directive "[.]quad 1")
+            set(distance_directive "[.]quad 2")
+            if(target STREQUAL mips64el-unknown-elf)
+                set(packed_record_bytes "165,120,86,52,18,0,0,0,0")
+            else()
+                set(packed_record_bytes "165,0,0,0,0,18,52,86,120")
+            endif()
+        else()
+            list(APPEND flags -mabi=o32)
+            set(length_directive "[.]long 5")
+            set(success_directive "[.]long 1")
+            set(distance_directive "[.]long 2")
+            if(target STREQUAL mipsel-unknown-elf)
+                set(packed_record_bytes "165,120,86,52,18")
+            else()
+                set(packed_record_bytes "165,18,52,86,120")
+            endif()
+        endif()
+        execute_process(COMMAND "${CC}" -S ${flags}
+            "${directory}/embed_values.x" -o "${OUTPUT}-${target}.s"
+            RESULT_VARIABLE status OUTPUT_VARIABLE out ERROR_VARIABLE err)
+        if(NOT status EQUAL 0)
+            message(FATAL_ERROR "${target} embedded value compile failed\n${out}\n${err}")
+        endif()
+        file(READ "${OUTPUT}-${target}.s" assembly)
+        if(target STREQUAL mipsel-unknown-elf OR target STREQUAL mips64el-unknown-elf)
+            set(word_bytes "120,86,52,18,240,222,188,154")
+            set(row_bytes "34,17,68,51,102,85,136,119")
+            set(source_word "4286578753")
+            set(float_bytes "0,0,192,63")
+            set(union_bytes "0,0,192,63")
+            set(bit_field_bytes "141,171")
+            set(double_bytes "0,0,0,0,0,0,0,128")
+            set(quad_bytes "0,0,0,0,0,0,0,0,0,0,0,0,0,128,255,63")
+            set(extended_bytes "0,0,0,0,0,0,0,192,255,63,0,0,0,0,0,0")
+        else()
+            set(word_bytes "18,52,86,120,154,188,222,240")
+            set(row_bytes "17,34,51,68,85,102,119,136")
+            set(source_word "1090552063")
+            set(float_bytes "63,192,0,0")
+            set(union_bytes "63,192,0,0")
+            set(bit_field_bytes "177,171")
+            set(double_bytes "128,0,0,0,0,0,0,0")
+            set(quad_bytes "63,255,128,0,0,0,0,0,0,0,0,0,0,0,0,0")
+            set(extended_bytes "0,0,0,0,0,0,63,255,192,0,0,0,0,0,0,0")
+        endif()
+        if(target STREQUAL mips-unknown-elf)
+            set(pointer_scalars "18,52,86,120,63,192,0,0")
+        elseif(target STREQUAL mipsel-unknown-elf)
+            set(pointer_scalars "120,86,52,18,0,0,192,63")
+        elseif(target STREQUAL mips64-unknown-elf)
+            set(pointer_scalars "0,0,0,0,18,52,86,120,63,248,0,0,0,0,0,0")
+        else()
+            set(pointer_scalars "120,86,52,18,0,0,0,0,0,0,0,0,0,0,248,63")
+        endif()
+        if(NOT assembly MATCHES "original:\n[^\n]*[.]byte 65,0,128,255,33" OR
+           NOT assembly MATCHES "copied:\n[^\n]*[.]byte 65,0,128,255,33" OR
+           NOT assembly MATCHES "rotated:\n[^\n]*[.]byte 0,128,255,33,65" OR
+           NOT assembly MATCHES "asset_size:\n[^\n]*${length_directive}" OR
+           NOT assembly MATCHES "static_size:\n[^\n]*${length_directive}" OR
+           NOT assembly MATCHES "words:\n[^\n]*[.]byte ${word_bytes}" OR
+           NOT assembly MATCHES "rows:\n[^\n]*[.]byte ${row_bytes}" OR
+           NOT assembly MATCHES "array_view_checked:\n[^\n]*${success_directive}" OR
+           NOT assembly MATCHES "target_sized_array_checked:\n[^\n]*${success_directive}" OR
+           NOT assembly MATCHES "target_record_layout_checked:\n[^\n]*${success_directive}" OR
+           NOT assembly MATCHES "record_member_checked:\n[^\n]*${success_directive}" OR
+           NOT assembly MATCHES "packed_record:\n[^\n]*[.]byte ${packed_record_bytes}" OR
+           NOT assembly MATCHES "packed_record_member_checked:\n[^\n]*${success_directive}" OR
+           NOT assembly MATCHES "nested_packed_record_checked:\n[^\n]*${success_directive}" OR
+           NOT assembly MATCHES "union_bytes:\n[^\n]*[.]byte ${union_bytes}" OR
+           NOT assembly MATCHES "union_member_checked:\n[^\n]*${success_directive}" OR
+           NOT assembly MATCHES "nested_union_member_checked:\n[^\n]*${success_directive}" OR
+           NOT assembly MATCHES "record_value_copy_checked:\n[^\n]*${success_directive}" OR
+           NOT assembly MATCHES "packed_record_value_checked:\n[^\n]*${success_directive}" OR
+           NOT assembly MATCHES "union_record_value_checked:\n[^\n]*${success_directive}" OR
+           NOT assembly MATCHES "bit_field_record_value_checked:\n[^\n]*${success_directive}" OR
+           NOT assembly MATCHES "nested_record_value_checked:\n[^\n]*${success_directive}" OR
+           NOT assembly MATCHES "meta_modifying_operators_checked:\n[^\n]*${success_directive}" OR
+           NOT assembly MATCHES "bit_fields:\n[^\n]*[.]byte ${bit_field_bytes}" OR
+           NOT assembly MATCHES "bit_field_checked:\n[^\n]*${success_directive}" OR
+           NOT assembly MATCHES "record_array_member_checked:\n[^\n]*${success_directive}" OR
+           NOT assembly MATCHES "nested_record_member_checked:\n[^\n]*${success_directive}" OR
+           NOT assembly MATCHES "direct_nested_record_checked:\n[^\n]*${success_directive}" OR
+           NOT assembly MATCHES "float_bytes:\n[^\n]*[.]byte ${float_bytes}" OR
+           NOT assembly MATCHES "double_bytes:\n[^\n]*[.]byte ${double_bytes}" OR
+           NOT assembly MATCHES "quad_bytes:\n[^\n]*[.]byte ${quad_bytes}" OR
+           NOT assembly MATCHES "extended_bytes:\n[^\n]*[.]byte ${extended_bytes}" OR
+           NOT assembly MATCHES "pointer_scalars:\n[^\n]*[.]byte ${pointer_scalars}" OR
+           NOT assembly MATCHES "source_word:\n[^\n]*[.]long ${source_word}" OR
+           NOT assembly MATCHES "opaque_word:\n[^\n]*[.]long ${source_word}" OR
+           NOT assembly MATCHES "opaque_equal:\n[^\n]*${success_directive}" OR
+           NOT assembly MATCHES "endian_read_ok:\n[^\n]*[.]long 1" OR
+           NOT assembly MATCHES "endian_write_ok:\n[^\n]*[.]long 1" OR
+           NOT assembly MATCHES "extended_padding_ok:\n[^\n]*${success_directive}" OR
+           NOT assembly MATCHES "meta_pointer_distance:\n[^\n]*${distance_directive}" OR
+           NOT assembly MATCHES "meta_pointer_order_ok:\n[^\n]*${success_directive}")
+            message(FATAL_ERROR "${target} emitted incorrect embedded values or target-sized length\n${assembly}")
+        endif()
+    endforeach()
+    return()
 endif()
 
 foreach(level O0 O2)
@@ -672,114 +774,6 @@ execute_process(COMMAND "${CC}" -S "${void_escape}"
 if(status EQUAL 0 OR NOT err MATCHES "translation-time pointer|runtime scalar|not a scalar translation-time value")
     message(FATAL_ERROR "opaque meta pointer escaped to runtime storage\n${out}\n${err}")
 endif()
-
-# Byte materialization is independent of scalar byte order and target uptr
-# width. The scalar length still follows the selected target's layout.
-foreach(target mips-unknown-elf mipsel-unknown-elf
-        mips64-unknown-elf mips64el-unknown-elf)
-    set(flags -target "${target}")
-    if(target MATCHES "^mips64")
-        list(APPEND flags -mabi=n64)
-        set(length_directive "[.]quad 5")
-        set(success_directive "[.]quad 1")
-        set(distance_directive "[.]quad 2")
-        if(target STREQUAL mips64el-unknown-elf)
-            set(packed_record_bytes "165,120,86,52,18,0,0,0,0")
-        else()
-            set(packed_record_bytes "165,0,0,0,0,18,52,86,120")
-        endif()
-    else()
-        list(APPEND flags -mabi=o32)
-        set(length_directive "[.]long 5")
-        set(success_directive "[.]long 1")
-        set(distance_directive "[.]long 2")
-        if(target STREQUAL mipsel-unknown-elf)
-            set(packed_record_bytes "165,120,86,52,18")
-        else()
-            set(packed_record_bytes "165,18,52,86,120")
-        endif()
-    endif()
-    execute_process(COMMAND "${CC}" -S ${flags}
-        "${directory}/embed_values.x" -o "${OUTPUT}-${target}.s"
-        RESULT_VARIABLE status OUTPUT_VARIABLE out ERROR_VARIABLE err)
-    if(NOT status EQUAL 0)
-        message(FATAL_ERROR "${target} embedded value compile failed\n${out}\n${err}")
-    endif()
-    file(READ "${OUTPUT}-${target}.s" assembly)
-    if(target STREQUAL mipsel-unknown-elf OR target STREQUAL mips64el-unknown-elf)
-        set(word_bytes "120,86,52,18,240,222,188,154")
-        set(row_bytes "34,17,68,51,102,85,136,119")
-        set(source_word "4286578753")
-        set(float_bytes "0,0,192,63")
-        set(union_bytes "0,0,192,63")
-        set(bit_field_bytes "141,171")
-        set(double_bytes "0,0,0,0,0,0,0,128")
-        set(quad_bytes "0,0,0,0,0,0,0,0,0,0,0,0,0,128,255,63")
-        set(extended_bytes "0,0,0,0,0,0,0,192,255,63,0,0,0,0,0,0")
-    else()
-        set(word_bytes "18,52,86,120,154,188,222,240")
-        set(row_bytes "17,34,51,68,85,102,119,136")
-        set(source_word "1090552063")
-        set(float_bytes "63,192,0,0")
-        set(union_bytes "63,192,0,0")
-        set(bit_field_bytes "177,171")
-        set(double_bytes "128,0,0,0,0,0,0,0")
-        set(quad_bytes "63,255,128,0,0,0,0,0,0,0,0,0,0,0,0,0")
-        set(extended_bytes "0,0,0,0,0,0,63,255,192,0,0,0,0,0,0,0")
-    endif()
-    if(target STREQUAL mips-unknown-elf)
-        set(pointer_scalars "18,52,86,120,63,192,0,0")
-    elseif(target STREQUAL mipsel-unknown-elf)
-        set(pointer_scalars "120,86,52,18,0,0,192,63")
-    elseif(target STREQUAL mips64-unknown-elf)
-        set(pointer_scalars "0,0,0,0,18,52,86,120,63,248,0,0,0,0,0,0")
-    else()
-        set(pointer_scalars "120,86,52,18,0,0,0,0,0,0,0,0,0,0,248,63")
-    endif()
-    if(NOT assembly MATCHES "original:\n[^\n]*[.]byte 65,0,128,255,33" OR
-       NOT assembly MATCHES "copied:\n[^\n]*[.]byte 65,0,128,255,33" OR
-       NOT assembly MATCHES "rotated:\n[^\n]*[.]byte 0,128,255,33,65" OR
-       NOT assembly MATCHES "asset_size:\n[^\n]*${length_directive}" OR
-       NOT assembly MATCHES "static_size:\n[^\n]*${length_directive}" OR
-       NOT assembly MATCHES "words:\n[^\n]*[.]byte ${word_bytes}" OR
-       NOT assembly MATCHES "rows:\n[^\n]*[.]byte ${row_bytes}" OR
-       NOT assembly MATCHES "array_view_checked:\n[^\n]*${success_directive}" OR
-       NOT assembly MATCHES "target_sized_array_checked:\n[^\n]*${success_directive}" OR
-       NOT assembly MATCHES "target_record_layout_checked:\n[^\n]*${success_directive}" OR
-       NOT assembly MATCHES "record_member_checked:\n[^\n]*${success_directive}" OR
-       NOT assembly MATCHES "packed_record:\n[^\n]*[.]byte ${packed_record_bytes}" OR
-       NOT assembly MATCHES "packed_record_member_checked:\n[^\n]*${success_directive}" OR
-       NOT assembly MATCHES "nested_packed_record_checked:\n[^\n]*${success_directive}" OR
-       NOT assembly MATCHES "union_bytes:\n[^\n]*[.]byte ${union_bytes}" OR
-       NOT assembly MATCHES "union_member_checked:\n[^\n]*${success_directive}" OR
-       NOT assembly MATCHES "nested_union_member_checked:\n[^\n]*${success_directive}" OR
-       NOT assembly MATCHES "record_value_copy_checked:\n[^\n]*${success_directive}" OR
-       NOT assembly MATCHES "packed_record_value_checked:\n[^\n]*${success_directive}" OR
-       NOT assembly MATCHES "union_record_value_checked:\n[^\n]*${success_directive}" OR
-       NOT assembly MATCHES "bit_field_record_value_checked:\n[^\n]*${success_directive}" OR
-       NOT assembly MATCHES "nested_record_value_checked:\n[^\n]*${success_directive}" OR
-       NOT assembly MATCHES "meta_modifying_operators_checked:\n[^\n]*${success_directive}" OR
-       NOT assembly MATCHES "bit_fields:\n[^\n]*[.]byte ${bit_field_bytes}" OR
-       NOT assembly MATCHES "bit_field_checked:\n[^\n]*${success_directive}" OR
-       NOT assembly MATCHES "record_array_member_checked:\n[^\n]*${success_directive}" OR
-       NOT assembly MATCHES "nested_record_member_checked:\n[^\n]*${success_directive}" OR
-       NOT assembly MATCHES "direct_nested_record_checked:\n[^\n]*${success_directive}" OR
-       NOT assembly MATCHES "float_bytes:\n[^\n]*[.]byte ${float_bytes}" OR
-       NOT assembly MATCHES "double_bytes:\n[^\n]*[.]byte ${double_bytes}" OR
-       NOT assembly MATCHES "quad_bytes:\n[^\n]*[.]byte ${quad_bytes}" OR
-       NOT assembly MATCHES "extended_bytes:\n[^\n]*[.]byte ${extended_bytes}" OR
-       NOT assembly MATCHES "pointer_scalars:\n[^\n]*[.]byte ${pointer_scalars}" OR
-       NOT assembly MATCHES "source_word:\n[^\n]*[.]long ${source_word}" OR
-       NOT assembly MATCHES "opaque_word:\n[^\n]*[.]long ${source_word}" OR
-       NOT assembly MATCHES "opaque_equal:\n[^\n]*${success_directive}" OR
-       NOT assembly MATCHES "endian_read_ok:\n[^\n]*[.]long 1" OR
-       NOT assembly MATCHES "endian_write_ok:\n[^\n]*[.]long 1" OR
-       NOT assembly MATCHES "extended_padding_ok:\n[^\n]*${success_directive}" OR
-       NOT assembly MATCHES "meta_pointer_distance:\n[^\n]*${distance_directive}" OR
-       NOT assembly MATCHES "meta_pointer_order_ok:\n[^\n]*${success_directive}")
-        message(FATAL_ERROR "${target} emitted incorrect embedded values or target-sized length\n${assembly}")
-    endif()
-endforeach()
 
 execute_process(COMMAND "${CC}" -E "${directory}/embed_values.x"
     -o "${directory}/replay.i"

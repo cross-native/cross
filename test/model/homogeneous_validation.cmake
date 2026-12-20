@@ -12,12 +12,14 @@ foreach(required CC MODEL OUTPUT)
 endforeach()
 file(MAKE_DIRECTORY "${OUTPUT}")
 
-execute_process(
-    COMMAND "${CC}" "--model=${MODEL}" -target x86_64-unknown-linux-gnu --print-abis
-    RESULT_VARIABLE status OUTPUT_VARIABLE out ERROR_VARIABLE err)
-if(NOT status EQUAL 0 OR NOT out MATCHES "\n  homogeneous_test  aliases: " OR
-   NOT out MATCHES "\n  homogeneous_stack  aliases: ")
-    message(FATAL_ERROR "the homogeneous ABIs did not load\n${out}\n${err}")
+if(TEST_ARCH STREQUAL "x86_64")
+    execute_process(
+        COMMAND "${CC}" "--model=${MODEL}" -target x86_64-unknown-linux-gnu --print-abis
+        RESULT_VARIABLE status OUTPUT_VARIABLE out ERROR_VARIABLE err)
+    if(NOT status EQUAL 0 OR NOT out MATCHES "\n  homogeneous_test  aliases: " OR
+       NOT out MATCHES "\n  homogeneous_stack  aliases: ")
+        message(FATAL_ERROR "the homogeneous ABIs did not load\n${out}\n${err}")
+    endif()
 endif()
 
 # The model `text` must fail to load with `expected` at `line` of its file.
@@ -40,6 +42,32 @@ function(expect_accepted label text)
         message(FATAL_ERROR "${label} was rejected\n${out}\n${err}")
     endif()
 endfunction()
+
+if(TEST_ARCH STREQUAL "aarch64")
+    # m.arch takes feature modifiers; m.tune names a cpu entry only.
+    expect_accepted(modifiers [=[
+profile "board" {
+    target = "aarch64-none-elf";
+    m.arch = "cortex-a57+crypto+nofp";
+    m.tune = "cortex-a72";
+}
+]=])
+    expect_rejected(modifier 3
+        "unknown aarch64 feature 'nothing' in 'armv8-a[+]nothing' for option 'm[.]arch'" [=[
+profile "board" {
+    target = "aarch64-none-elf";
+    m.arch = "armv8-a+nothing";
+}
+]=])
+    expect_rejected(tune-modifier 3
+        "unknown cpu 'cortex-a57[+]crc' for option 'm[.]tune'" [=[
+profile "board" {
+    target = "aarch64-none-elf";
+    m.tune = "cortex-a57+crc";
+}
+]=])
+    return()
+endif()
 
 expect_rejected(uniform-coerce 7
     "ABI model 'a' rule 'records' uses uniform_members or max_members without flatten" [=[
@@ -134,26 +162,3 @@ foreach(case "unknown;xmm32" "twice;xmm6\", \"ymm6")
 }
 ")
 endforeach()
-
-# m.arch takes feature modifiers; m.tune names a cpu entry only.
-expect_accepted(modifiers [=[
-profile "board" {
-    target = "aarch64-none-elf";
-    m.arch = "cortex-a57+crypto+nofp";
-    m.tune = "cortex-a72";
-}
-]=])
-expect_rejected(modifier 3
-    "unknown aarch64 feature 'nothing' in 'armv8-a[+]nothing' for option 'm[.]arch'" [=[
-profile "board" {
-    target = "aarch64-none-elf";
-    m.arch = "armv8-a+nothing";
-}
-]=])
-expect_rejected(tune-modifier 3
-    "unknown cpu 'cortex-a57[+]crc' for option 'm[.]tune'" [=[
-profile "board" {
-    target = "aarch64-none-elf";
-    m.tune = "cortex-a57+crc";
-}
-]=])

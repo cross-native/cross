@@ -75,8 +75,12 @@ global i32 cases(in i32 x) {
 }
 global i32 forced() { return $::eval(k * k2); }
 ]=])
+if(TEST_ARCH STREQUAL "mips")
+    accept(contexts_mips "${contexts}" -target mips-unknown-elf)
+    return()
+endif()
+
 accept(contexts "${contexts}")
-accept(contexts_mips "${contexts}" -target mips-unknown-elf)
 returns(contexts generic_value 12)
 returns(contexts forced 30)
 

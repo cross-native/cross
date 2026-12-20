@@ -10,9 +10,11 @@ def name(symbol):
     return re.sub(r"^__cross_static_[0-9]+_", "", symbol)
 
 
-cc, source = sys.argv[1:]
+cc, source, test_arch = sys.argv[1:]
 for target in ("x86_64-unknown-linux-gnu", "aarch64-none-elf",
                "mips-unknown-elf", "mipsel-unknown-elf"):
+    if not target.startswith(test_arch):
+        continue
     for level in ("-O1", "-O2", "-O3", "-Os", "-Oz"):
         for enabled in (True, False):
             args = [cc, "-target", target, level, "-finline-limit=0", "-fno-eval-calls"]

@@ -28,6 +28,7 @@ def check(flags, extra_guard):
         raise AssertionError(f"{flags}: {joined} and {indexed} selected branches")
 
 
+test_arch = sys.argv[3]
 targets = [
     (["-target", "x86_64-unknown-linux-gnu", "-mabi=sysv_abi", "-march=x86-64-v3"], False),
     (["-target", "aarch64-none-elf", "-march=cortex-a57"], False),
@@ -36,6 +37,8 @@ for arch in ("mips", "mipsel"):
     for likely in ("-mbranch-likely", "-mno-branch-likely"):
         targets.append((["-target", arch + "-unknown-elf", "-march=vr4300", "-mabi=o32", likely], True))
 for target, wide_iv in targets:
+    if not target[1].startswith(test_arch):
+        continue
     for level in ("-O2", "-O3", "-Os", "-Oz"):
         flags = [*target, level]
         speed = level in ("-O2", "-O3")
@@ -50,12 +53,13 @@ for target, wide_iv in targets:
                 if actual != expected:
                     raise AssertionError(f"{flags + order}: triangle has {actual} branches, expected {expected}")
 
-# The samples on offsets seven and nine belong to the two unconditional
-# arms of the inner diamond. A layout can give the hotter arm fallthrough.
-with tempfile.TemporaryDirectory() as folder:
-    profile = Path(folder) / "trip.prof"
-    for first, second, expected in ((10000, 10000, 1), (10000, 100, 0), (100, 100, 0)):
-        counts = {7: first, 9: second}
-        samples = "".join(f" {offset}: {counts.get(offset, 100)}\n" for offset in range(16))
-        profile.write_text(f"join_scores:{first + second + 1400}:100\n" + samples)
-        check(["-mprofile=vr4300-o32", "-O2", "-fprofile-sample-use=" + str(profile)], expected)
+if test_arch == "mips":
+    # The samples on offsets seven and nine belong to the two unconditional
+    # arms of the inner diamond. A layout can give the hotter arm fallthrough.
+    with tempfile.TemporaryDirectory() as folder:
+        profile = Path(folder) / "trip.prof"
+        for first, second, expected in ((10000, 10000, 1), (10000, 100, 0), (100, 100, 0)):
+            counts = {7: first, 9: second}
+            samples = "".join(f" {offset}: {counts.get(offset, 100)}\n" for offset in range(16))
+            profile.write_text(f"join_scores:{first + second + 1400}:100\n" + samples)
+            check(["-mprofile=vr4300-o32", "-O2", "-fprofile-sample-use=" + str(profile)], expected)

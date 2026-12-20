@@ -47,11 +47,10 @@ function(code_lines output path)
     set(${output} "${lines}" PARENT_SCOPE)
 endfunction()
 
-foreach(config
-        "o32;mips-unknown-elf;-mabi=o32"
-        "n64;mips64el-unknown-elf;-mabi=n64"
-        "x86_64;x86_64-unknown-linux-gnu;"
-        "aarch64;aarch64-none-elf;")
+set(configs_mips "o32\;mips-unknown-elf\;-mabi=o32" "n64\;mips64el-unknown-elf\;-mabi=n64")
+set(configs_x86_64 "x86_64\;x86_64-unknown-linux-gnu\;")
+set(configs_aarch64 "aarch64\;aarch64-none-elf\;")
+foreach(config IN LISTS configs_${TEST_ARCH})
     list(GET config 0 name)
     list(GET config 1 triple)
     list(GET config 2 abi)

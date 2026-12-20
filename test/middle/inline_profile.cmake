@@ -81,10 +81,10 @@ set(hot_inlined hot_once:scramble rare_loop:pick widen_loop:widen twice:relay
     twice:scramble reached:reach reached:scramble bits_once:count_bits)
 set(static_kept hot_once:scramble warm_once:scramble widen_loop:widen twice:scramble
     reached:scramble)
-foreach(config "x86_64|call|jmp|-target;x86_64-unknown-linux-gnu"
-               "mips|jal|j|-mprofile=vr4300-o32"
-               "n64|jal|j|-mprofile=mips64-n64;-mabi=n64"
-               "aarch64|bl|b|-target;aarch64-unknown-linux-gnu")
+set(configs_x86_64 "x86_64|call|jmp|-target\;x86_64-unknown-linux-gnu")
+set(configs_mips "mips|jal|j|-mprofile=vr4300-o32" "n64|jal|j|-mprofile=mips64-n64\;-mabi=n64")
+set(configs_aarch64 "aarch64|bl|b|-target\;aarch64-unknown-linux-gnu")
+foreach(config IN LISTS configs_${TEST_ARCH})
     string(REPLACE "|" ";" fields "${config}")
     list(GET fields 0 name)
     list(GET fields 1 call)
@@ -125,40 +125,43 @@ foreach(config "x86_64|call|jmp|-target;x86_64-unknown-linux-gnu"
           INLINED rare_loop:pick)
 endforeach()
 
-# A sampled line without a nested record does not make the inlined
-# loop cold. If there is a standalone record, take 20/100 of its 700 runs.
-file(READ "${PROFILE}" missing)
-file(WRITE "${OUTPUT}.own.prof" "${missing}accumulate:1500:100\n 0: 100\n 1: 100\n 3: 700\n 4: 700\n 5: 700\n 6: 100\n")
-foreach(cpu vr4300 r4000)
-    set(flags -target mips-unknown-elf -march=${cpu} -mabi=o32 -O2 -ffunction-sections)
-    check(${cpu}-missing "jal|j" FLAGS ${flags} ${profile}
-          INLINED walk_buffer:accumulate WHOLE walk_buffer)
-    execute_process(COMMAND "${CC}" -S ${flags} "-fprofile-sample-use=${OUTPUT}.own.prof"
-                    --print-machine-after=selection "${SOURCE}" -o "${OUTPUT}.${cpu}-own.s"
-                    ERROR_VARIABLE listing COMMAND_ERROR_IS_FATAL ANY)
-    string(REGEX MATCH "function walk_buffer[^#]*" walk "${listing}")
-    if(NOT walk MATCHES " count 140\n")
-        message(FATAL_ERROR "${cpu}: missing scaled loop count\n${walk}")
-    endif()
-endforeach()
+if(TEST_ARCH STREQUAL "mips")
+    # A sampled line without a nested record does not make the inlined
+    # loop cold. If there is a standalone record, take 20/100 of its 700 runs.
+    file(READ "${PROFILE}" missing)
+    file(WRITE "${OUTPUT}.own.prof" "${missing}accumulate:1500:100\n 0: 100\n 1: 100\n 3: 700\n 4: 700\n 5: 700\n 6: 100\n")
+    foreach(cpu vr4300 r4000)
+        set(flags -target mips-unknown-elf -march=${cpu} -mabi=o32 -O2 -ffunction-sections)
+        check(${cpu}-missing "jal|j" FLAGS ${flags} ${profile}
+              INLINED walk_buffer:accumulate WHOLE walk_buffer)
+        execute_process(COMMAND "${CC}" -S ${flags} "-fprofile-sample-use=${OUTPUT}.own.prof"
+                        --print-machine-after=selection "${SOURCE}" -o "${OUTPUT}.${cpu}-own.s"
+                        ERROR_VARIABLE listing COMMAND_ERROR_IS_FATAL ANY)
+        string(REGEX MATCH "function walk_buffer[^#]*" walk "${listing}")
+        if(NOT walk MATCHES " count 140\n")
+            message(FATAL_ERROR "${cpu}: missing scaled loop count\n${walk}")
+        endif()
+    endforeach()
 
-# A zstd-compressed profile reads the same.
-file(ARCHIVE_CREATE OUTPUT "${OUTPUT}.profile.zst" PATHS "${PROFILE}" FORMAT raw COMPRESSION Zstd)
-check(mips-hot-zstd "jal|j" FLAGS -O2 -mprofile=vr4300-o32 "-fprofile-sample-use=${OUTPUT}.profile.zst"
-      CALLS ${hot_kept} INLINED ${hot_inlined} WHOLE bits_once)
-file(READ "${OUTPUT}.mips-hot.s" plain)
-file(READ "${OUTPUT}.mips-hot-zstd.s" compressed)
-if(NOT plain STREQUAL compressed)
-    message(FATAL_ERROR "the zstd-compressed profile changed the code")
+    # A zstd-compressed profile reads the same.
+    file(ARCHIVE_CREATE OUTPUT "${OUTPUT}.profile.zst" PATHS "${PROFILE}" FORMAT raw COMPRESSION Zstd)
+    check(mips-hot-zstd "jal|j" FLAGS -O2 -mprofile=vr4300-o32 "-fprofile-sample-use=${OUTPUT}.profile.zst"
+          CALLS ${hot_kept} INLINED ${hot_inlined} WHOLE bits_once)
+    file(READ "${OUTPUT}.mips-hot.s" plain)
+    file(READ "${OUTPUT}.mips-hot-zstd.s" compressed)
+    if(NOT plain STREQUAL compressed)
+        message(FATAL_ERROR "the zstd-compressed profile changed the code")
+    endif()
 endif()
 
 # Each caller can afford the copy by itself. The later caller ranks first
 # across the group with samples. Ties without samples follow source order.
 set(SOURCE "${CMAKE_CURRENT_LIST_DIR}/inline_group_growth.x")
 set(profile "-fprofile-sample-use=${CMAKE_CURRENT_LIST_DIR}/inline_group_growth.prof")
-foreach(config "x86_64|call|jmp|-target;x86_64-unknown-linux-gnu"
-               "mips|jal|j|-mprofile=vr4300-o32"
-               "aarch64|bl|b|-target;aarch64-unknown-linux-gnu")
+set(configs_x86_64 "x86_64|call|jmp|-target\;x86_64-unknown-linux-gnu")
+set(configs_mips "mips|jal|j|-mprofile=vr4300-o32")
+set(configs_aarch64 "aarch64|bl|b|-target\;aarch64-unknown-linux-gnu")
+foreach(config IN LISTS configs_${TEST_ARCH})
     string(REPLACE "|" ";" fields "${config}")
     list(POP_FRONT fields name call jump)
     set(pattern "${call}|${jump}")

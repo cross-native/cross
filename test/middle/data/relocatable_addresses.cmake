@@ -9,8 +9,9 @@ foreach(required CC SOURCE BAD_SOURCE BAD_CAST_SOURCE OUTPUT)
     endif()
 endforeach()
 
-foreach(target IN ITEMS x86-linux x86-windows x86-macos
-                        mips mipsel mips64 mips64el)
+set(targets_x86_64 x86-linux x86-windows x86-macos)
+set(targets_mips mips mipsel mips64 mips64el)
+foreach(target IN LISTS targets_${TEST_ARCH})
     if(target STREQUAL x86-linux)
         set(flags -target x86_64-unknown-linux-gnu)
     elseif(target STREQUAL x86-windows)
@@ -41,6 +42,10 @@ foreach(target IN ITEMS x86-linux x86-windows x86-macos
         endif()
     endforeach()
 endforeach()
+
+if(NOT TEST_ARCH STREQUAL "x86_64")
+    return()
+endif()
 
 execute_process(
     COMMAND "${CC}" -S "${BAD_SOURCE}" -o "${OUTPUT}-bad.s"

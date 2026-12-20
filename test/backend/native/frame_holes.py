@@ -11,6 +11,7 @@ p = argparse.ArgumentParser()
 p.add_argument('--cc', required=True)
 p.add_argument('--source', required=True)
 p.add_argument('--output', type=Path, required=True)
+p.add_argument('arch')
 a = p.parse_args()
 a.output.mkdir(parents=True, exist_ok=True)
 configs = {
@@ -20,6 +21,8 @@ configs = {
     'x86_64': ['-target', 'x86_64-unknown-linux-gnu'],
 }
 for target, flags in configs.items():
+    if ('mips' if target in ('o32', 'n64') else target) != a.arch:
+        continue
     for level in ('O0', 'O2'):
         result = subprocess.run([a.cc, '-S', *flags, '-' + level,
                                  '-fno-eval-calls', '--print-machine-after=final',

@@ -38,9 +38,11 @@ function(expect label text)
     endforeach()
 endfunction()
 
-run(print-data-bases --print-data-bases)
-expect(print-data-bases "${stdout}"
-    "(^|\n)mips-gp  base: gp  sections: [.]sdata,[.]sbss  max_size: 8  kinds: writable  external: yes  source: shipped:mips[.]xm:[0-9]+\n")
+if(TEST_ARCH STREQUAL "mips")
+    run(print-data-bases --print-data-bases)
+    expect(print-data-bases "${stdout}"
+        "(^|\n)mips-gp  base: gp  sections: [.]sdata,[.]sbss  max_size: 8  kinds: writable  external: yes  source: shipped:mips[.]xm:[0-9]+\n")
+endif()
 
 set(model "${OUTPUT}/data-bases.xm")
 file(WRITE "${model}" [=[
@@ -80,39 +82,41 @@ profile "any-small-data" {
     data_bases = ["mips-gp"];
 }
 ]=])
-run(user-print "--model=${model}" --print-data-bases)
-expect(user-print "${stdout}"
-    "\ngp-all  base: gp  sections: [.]sdata  max_size: 16  kinds: writable,readonly,literal  external: no  source: [^\n]*data-bases[.]xm:1\n"
-    "\ngp-ro  base: gp  sections: [.]srodata  max_size: 4  kinds: readonly  external: yes  source: [^\n]*data-bases[.]xm:8\n"
-    "\ngp-none  base: gp  sections: [.]gpdata,[.]gpbss  max_size: 0  kinds: none  external: no  source: [^\n]*data-bases[.]xm:16\n")
-run(user-profiles "--model=${model}" --print-profiles)
-expect(user-profiles "${stdout}" "\nsmall-data  target: mips-unknown-elf  abi: o32\n    m[.]data-bases = mips-gp\n")
+if(TEST_ARCH STREQUAL "mips")
+    run(user-print "--model=${model}" --print-data-bases)
+    expect(user-print "${stdout}"
+        "\ngp-all  base: gp  sections: [.]sdata  max_size: 16  kinds: writable,readonly,literal  external: no  source: [^\n]*data-bases[.]xm:1\n"
+        "\ngp-ro  base: gp  sections: [.]srodata  max_size: 4  kinds: readonly  external: yes  source: [^\n]*data-bases[.]xm:8\n"
+        "\ngp-none  base: gp  sections: [.]gpdata,[.]gpbss  max_size: 0  kinds: none  external: no  source: [^\n]*data-bases[.]xm:16\n")
+    run(user-profiles "--model=${model}" --print-profiles)
+    expect(user-profiles "${stdout}" "\nsmall-data  target: mips-unknown-elf  abi: o32\n    m[.]data-bases = mips-gp\n")
 
-# --print-options reports the selection and where it comes from.
-function(expect_selection label value origin)
-    run(${label} "--model=${model}" -target mips-unknown-elf ${ARGN}
-        --print-options=target)
-    if(NOT stdout MATCHES "(^|\n)m[.]data-bases  type: text  value: ${value}  origin: ${origin}  ")
-        message(FATAL_ERROR "${label}: expected m.data-bases = '${value}' (${origin})\n${stdout}")
+    # --print-options reports the selection and where it comes from.
+    function(expect_selection label value origin)
+        run(${label} "--model=${model}" -target mips-unknown-elf ${ARGN}
+            --print-options=target)
+        if(NOT stdout MATCHES "(^|\n)m[.]data-bases  type: text  value: ${value}  origin: ${origin}  ")
+            message(FATAL_ERROR "${label}: expected m.data-bases = '${value}' (${origin})\n${stdout}")
+        endif()
+        set(stdout "${stdout}" PARENT_SCOPE)
+    endfunction()
+    expect_selection(default none default)
+    expect_selection(command mips-gp command-line -mdata-bases=mips-gp)
+    expect_selection(last none command-line -mdata-bases=mips-gp -mdata-bases=none)
+    expect_selection(two "mips-gp,gp-ro" command-line -mdata-bases=mips-gp,gp-ro)
+    expect_selection(profile mips-gp profile -mprofile=small-data)
+    expect(profile "${stdout}" "source: [^\n]*data-bases[.]xm:25\n")
+    expect_selection(profile-override none command-line -mprofile=small-data
+                     -mdata-bases=none)
+    expect_selection(profile-empty none profile -mprofile=no-data-bases)
+
+    # cpp resolves the same selection.
+    execute_process(COMMAND "${CPP}" -target mips-unknown-elf -mdata-bases=mips-gp
+            "${source}"
+        RESULT_VARIABLE status OUTPUT_VARIABLE stdout ERROR_VARIABLE stderr)
+    if(NOT status EQUAL 0)
+        message(FATAL_ERROR "cpp rejected -mdata-bases\n${stderr}")
     endif()
-    set(stdout "${stdout}" PARENT_SCOPE)
-endfunction()
-expect_selection(default none default)
-expect_selection(command mips-gp command-line -mdata-bases=mips-gp)
-expect_selection(last none command-line -mdata-bases=mips-gp -mdata-bases=none)
-expect_selection(two "mips-gp,gp-ro" command-line -mdata-bases=mips-gp,gp-ro)
-expect_selection(profile mips-gp profile -mprofile=small-data)
-expect(profile "${stdout}" "source: [^\n]*data-bases[.]xm:25\n")
-expect_selection(profile-override none command-line -mprofile=small-data
-                 -mdata-bases=none)
-expect_selection(profile-empty none profile -mprofile=no-data-bases)
-
-# cpp resolves the same selection.
-execute_process(COMMAND "${CPP}" -target mips-unknown-elf -mdata-bases=mips-gp
-        "${source}"
-    RESULT_VARIABLE status OUTPUT_VARIABLE stdout ERROR_VARIABLE stderr)
-if(NOT status EQUAL 0)
-    message(FATAL_ERROR "cpp rejected -mdata-bases\n${stderr}")
 endif()
 
 # A selection error names the option or profile property that made it.
@@ -130,6 +134,14 @@ function(expect_error label expected)
         endif()
     endforeach()
 endfunction()
+if(TEST_ARCH STREQUAL "x86_64")
+    expect_error(x86 "error: target x86-64 has no base-relative data addressing; data_base 'mips-gp' from -mdata-bases=mips-gp"
+        -target x86_64-unknown-linux-gnu -mdata-bases=mips-gp)
+    expect_error(x86-profile "error: target x86-64 has no base-relative data addressing; data_base 'mips-gp' from [^\n]*data-bases[.]xm:34"
+        -target x86_64-unknown-linux-gnu -mprofile=any-small-data)
+    return()
+endif()
+
 expect_error(unknown "error: unknown data_base entry 'nope' from -mdata-bases=nope"
     -target mips-unknown-elf -mdata-bases=nope)
 expect_error(twice "error: -mdata-bases lists 'mips-gp' twice from -mdata-bases=mips-gp,mips-gp"
@@ -141,10 +153,6 @@ expect_error(none-mixed "error: -mdata-bases expects 'none' or data_base entry n
 expect_error(shared-section
     "error: data_base entries 'mips-gp' and 'gp-all' both name section '[.]sdata' from -mdata-bases=mips-gp,gp-all"
     -target mips-unknown-elf -mdata-bases=mips-gp,gp-all)
-expect_error(x86 "error: target x86-64 has no base-relative data addressing; data_base 'mips-gp' from -mdata-bases=mips-gp"
-    -target x86_64-unknown-linux-gnu -mdata-bases=mips-gp)
-expect_error(x86-profile "error: target x86-64 has no base-relative data addressing; data_base 'mips-gp' from [^\n]*data-bases[.]xm:34"
-    -target x86_64-unknown-linux-gnu -mprofile=any-small-data)
 
 # Load-time checks report the file and line of the entry or property.
 function(expect_rejected label line expected text)

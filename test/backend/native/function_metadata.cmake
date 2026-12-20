@@ -21,48 +21,50 @@ function(compile_assembly name target)
     set(${name} "${${name}}" PARENT_SCOPE)
 endfunction()
 
-compile_assembly(elf x86_64-unknown-linux-gnu)
-foreach(pattern
-        "[.]section \"[.]text[.]hot[.]metadata_hot\",\"ax\",@progbits"
-        "[.]section \"[.]text[.]unlikely[.]metadata_cold\",\"axR\",@progbits")
-    if(NOT elf MATCHES "${pattern}")
-        message(FATAL_ERROR "ELF function metadata lacks ${pattern}\n${elf}")
-    endif()
-endforeach()
+if(TEST_ARCH STREQUAL "x86_64")
+    compile_assembly(elf x86_64-unknown-linux-gnu)
+    foreach(pattern
+            "[.]section \"[.]text[.]hot[.]metadata_hot\",\"ax\",@progbits"
+            "[.]section \"[.]text[.]unlikely[.]metadata_cold\",\"axR\",@progbits")
+        if(NOT elf MATCHES "${pattern}")
+            message(FATAL_ERROR "ELF function metadata lacks ${pattern}\n${elf}")
+        endif()
+    endforeach()
 
-compile_assembly(coff x86_64-w64-windows-gnu)
-foreach(pattern
-        "[.]section \"[.]text[$]hot[.]metadata_hot\",\"xr\""
-        "[.]section \"[.]text[$]cold[.]metadata_cold\",\"xr\""
-        "-include:metadata_cold")
-    if(NOT coff MATCHES "${pattern}")
-        message(FATAL_ERROR "COFF function metadata lacks ${pattern}\n${coff}")
-    endif()
-endforeach()
-
-compile_assembly(mips mips64el-unknown-elf)
-foreach(pattern
-        "[.]text[.]hot[.]metadata_hot"
-        "[.]text[.]unlikely[.]metadata_cold"
-        "\"axR\"")
-    if(NOT mips MATCHES "${pattern}")
-        message(FATAL_ERROR "MIPS function metadata lacks ${pattern}\n${mips}")
-    endif()
-endforeach()
-
-compile_assembly(macho x86_64-apple-darwin)
-foreach(pattern
-        "[.]section __TEXT,__text_hot,regular,pure_instructions"
-        "[.]section __TEXT,__text_cold,regular,pure_instructions"
-        "[.]no_dead_strip _metadata_cold")
-    if(NOT macho MATCHES "${pattern}")
-        message(FATAL_ERROR "Mach-O function metadata lacks ${pattern}\n${macho}")
-    endif()
-endforeach()
+    compile_assembly(coff x86_64-w64-windows-gnu)
+    foreach(pattern
+            "[.]section \"[.]text[$]hot[.]metadata_hot\",\"xr\""
+            "[.]section \"[.]text[$]cold[.]metadata_cold\",\"xr\""
+            "-include:metadata_cold")
+        if(NOT coff MATCHES "${pattern}")
+            message(FATAL_ERROR "COFF function metadata lacks ${pattern}\n${coff}")
+        endif()
+    endforeach()
+    compile_assembly(macho x86_64-apple-darwin)
+    foreach(pattern
+            "[.]section __TEXT,__text_hot,regular,pure_instructions"
+            "[.]section __TEXT,__text_cold,regular,pure_instructions"
+            "[.]no_dead_strip _metadata_cold")
+        if(NOT macho MATCHES "${pattern}")
+            message(FATAL_ERROR "Mach-O function metadata lacks ${pattern}\n${macho}")
+        endif()
+    endforeach()
+elseif(TEST_ARCH STREQUAL "mips")
+    compile_assembly(mips mips64el-unknown-elf)
+    foreach(pattern
+            "[.]text[.]hot[.]metadata_hot"
+            "[.]text[.]unlikely[.]metadata_cold"
+            "\"axR\"")
+        if(NOT mips MATCHES "${pattern}")
+            message(FATAL_ERROR "MIPS function metadata lacks ${pattern}\n${mips}")
+        endif()
+    endforeach()
+endif()
 
 find_program(LLVM_READOBJ NAMES llvm-readobj REQUIRED)
-foreach(target x86_64-unknown-linux-gnu x86_64-w64-windows-gnu
-               x86_64-apple-darwin mips64el-unknown-elf)
+set(targets_x86_64 x86_64-unknown-linux-gnu x86_64-w64-windows-gnu x86_64-apple-darwin)
+set(targets_mips mips64el-unknown-elf)
+foreach(target IN LISTS targets_${TEST_ARCH})
     execute_process(
         COMMAND "${CC}" -c -O2 -target "${target}" "${SOURCE}"
                 -o "${OUTPUT}-${target}.o"
@@ -73,19 +75,23 @@ foreach(target x86_64-unknown-linux-gnu x86_64-w64-windows-gnu
             "${target} function metadata object failed\n${object_stdout}\n${object_stderr}")
     endif()
 endforeach()
-execute_process(
-    COMMAND "${LLVM_READOBJ}" --sections
-            "${OUTPUT}-x86_64-unknown-linux-gnu.o"
-    RESULT_VARIABLE read_status OUTPUT_VARIABLE elf_sections
-    ERROR_VARIABLE read_stderr)
-if(NOT read_status EQUAL 0 OR
-   NOT elf_sections MATCHES
-       "Name: [.]text[.]unlikely[.]metadata_cold[^}]*SHF_GNU_RETAIN")
-    message(FATAL_ERROR "ELF function retain flag missing\n${elf_sections}\n${read_stderr}")
+if(TEST_ARCH STREQUAL "x86_64")
+    execute_process(
+        COMMAND "${LLVM_READOBJ}" --sections
+                "${OUTPUT}-x86_64-unknown-linux-gnu.o"
+        RESULT_VARIABLE read_status OUTPUT_VARIABLE elf_sections
+        ERROR_VARIABLE read_stderr)
+    if(NOT read_status EQUAL 0 OR
+       NOT elf_sections MATCHES
+           "Name: [.]text[.]unlikely[.]metadata_cold[^}]*SHF_GNU_RETAIN")
+        message(FATAL_ERROR "ELF function retain flag missing\n${elf_sections}\n${read_stderr}")
+    endif()
 endif()
 # Entities that share a named section with a retained one assemble into the
 # same retained section.
-foreach(target x86_64-unknown-linux-gnu mips64el-unknown-elf)
+set(targets_x86_64 x86_64-unknown-linux-gnu)
+set(targets_mips mips64el-unknown-elf)
+foreach(target IN LISTS targets_${TEST_ARCH})
     execute_process(
         COMMAND "${CC}" -c -O2 -target "${target}" -DSHARED_SECTIONS=1 "${SOURCE}"
                 -o "${OUTPUT}-shared-${target}.o"
@@ -102,6 +108,10 @@ foreach(target x86_64-unknown-linux-gnu mips64el-unknown-elf)
         endif()
     endforeach()
 endforeach()
+
+if(NOT TEST_ARCH STREQUAL "x86_64")
+    return()
+endif()
 
 execute_process(
     COMMAND "${CC}" -emit-llvm -O2 "${SOURCE}" -o "${OUTPUT}.ll"

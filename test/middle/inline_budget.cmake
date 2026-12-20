@@ -33,8 +33,10 @@ function(expect_calls label ir caller name count)
     endif()
 endfunction()
 
-foreach(target "-target;x86_64-unknown-linux-gnu" "-mprofile=vr4300-o32"
-               "-target;aarch64-none-elf")
+set(targets_x86_64 "-target\;x86_64-unknown-linux-gnu")
+set(targets_mips "-mprofile=vr4300-o32")
+set(targets_aarch64 "-target\;aarch64-none-elf")
+foreach(target IN LISTS targets_${TEST_ARCH})
     string(REGEX REPLACE "[^a-z0-9]+" "-" name "${target}")
     foreach(variant O2 unlimited per-call0 per-callee0)
         set(flags -O2)

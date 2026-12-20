@@ -9,34 +9,36 @@ foreach(required CC SOURCE ERROR_SOURCE NOP_SOURCE OUTPUT)
     endif()
 endforeach()
 
-execute_process(
-    COMMAND "${CC}" -S -O0 -target x86_64-unknown-linux-gnu
-            "${NOP_SOURCE}" -o "${OUTPUT}-nop.s"
-    RESULT_VARIABLE nop_status
-    OUTPUT_VARIABLE nop_stdout
-    ERROR_VARIABLE nop_stderr
-)
-if(NOT nop_status EQUAL 0)
-    message(FATAL_ERROR
-        "global-label managed-nop probe failed\n${nop_stdout}\n${nop_stderr}")
-endif()
-file(READ "${OUTPUT}-nop.s" nop_assembly)
-if(NOT nop_assembly MATCHES "global_label_nop_owner::resume" OR
-   NOT nop_assembly MATCHES "[\t ]nop([\t\r\n ]|$)")
-    message(FATAL_ERROR
-        "global-label managed-nop output is incomplete\n${nop_assembly}")
-endif()
-execute_process(
-    COMMAND "${CC}" -c -O0 -target x86_64-unknown-linux-gnu
-            "${NOP_SOURCE}" -o "${OUTPUT}-nop.o"
-    RESULT_VARIABLE nop_object_status
-    OUTPUT_VARIABLE nop_object_stdout
-    ERROR_VARIABLE nop_object_stderr
-)
-if(NOT nop_object_status EQUAL 0)
-    message(FATAL_ERROR
-        "global-label managed-nop object assembly failed\n"
-        "${nop_object_stdout}\n${nop_object_stderr}")
+if(TEST_ARCH STREQUAL "x86_64")
+    execute_process(
+        COMMAND "${CC}" -S -O0 -target x86_64-unknown-linux-gnu
+                "${NOP_SOURCE}" -o "${OUTPUT}-nop.s"
+        RESULT_VARIABLE nop_status
+        OUTPUT_VARIABLE nop_stdout
+        ERROR_VARIABLE nop_stderr
+    )
+    if(NOT nop_status EQUAL 0)
+        message(FATAL_ERROR
+            "global-label managed-nop probe failed\n${nop_stdout}\n${nop_stderr}")
+    endif()
+    file(READ "${OUTPUT}-nop.s" nop_assembly)
+    if(NOT nop_assembly MATCHES "global_label_nop_owner::resume" OR
+       NOT nop_assembly MATCHES "[\t ]nop([\t\r\n ]|$)")
+        message(FATAL_ERROR
+            "global-label managed-nop output is incomplete\n${nop_assembly}")
+    endif()
+    execute_process(
+        COMMAND "${CC}" -c -O0 -target x86_64-unknown-linux-gnu
+                "${NOP_SOURCE}" -o "${OUTPUT}-nop.o"
+        RESULT_VARIABLE nop_object_status
+        OUTPUT_VARIABLE nop_object_stdout
+        ERROR_VARIABLE nop_object_stderr
+    )
+    if(NOT nop_object_status EQUAL 0)
+        message(FATAL_ERROR
+            "global-label managed-nop object assembly failed\n"
+            "${nop_object_stdout}\n${nop_object_stderr}")
+    endif()
 endif()
 
 function(compile output target)
@@ -53,14 +55,16 @@ function(compile output target)
     endif()
 endfunction()
 
-compile("${OUTPUT}-elf.s" x86_64-unknown-linux-gnu)
-compile("${OUTPUT}-coff.s" x86_64-w64-windows-gnu)
-compile("${OUTPUT}-mips.s" mips64-unknown-elf)
+if(TEST_ARCH STREQUAL "x86_64")
+    compile("${OUTPUT}-elf.s" x86_64-unknown-linux-gnu)
+    compile("${OUTPUT}-coff.s" x86_64-w64-windows-gnu)
+elseif(TEST_ARCH STREQUAL "mips")
+    compile("${OUTPUT}-mips.s" mips64-unknown-elf)
+endif()
 
-foreach(target_output
-        "elf;x86_64-unknown-linux-gnu"
-        "coff;x86_64-w64-windows-gnu"
-        "mips;mips64-unknown-elf")
+set(target_outputs_x86_64 "elf\;x86_64-unknown-linux-gnu" "coff\;x86_64-w64-windows-gnu")
+set(target_outputs_mips "mips\;mips64-unknown-elf")
+foreach(target_output IN LISTS target_outputs_${TEST_ARCH})
     list(GET target_output 0 kind)
     list(GET target_output 1 target)
     execute_process(
@@ -76,7 +80,9 @@ foreach(target_output
     endif()
 endforeach()
 
-foreach(kind elf coff mips)
+set(kinds_x86_64 elf coff)
+set(kinds_mips mips)
+foreach(kind IN LISTS kinds_${TEST_ARCH})
     file(READ "${OUTPUT}-${kind}.s" assembly)
     foreach(pattern
             "cross_global_resume:"
@@ -91,6 +97,10 @@ foreach(kind elf coff mips)
         endif()
     endforeach()
 endforeach()
+
+if(NOT TEST_ARCH STREQUAL "x86_64")
+    return()
+endif()
 
 file(READ "${OUTPUT}-elf.s" elf)
 foreach(pattern

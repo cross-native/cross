@@ -45,28 +45,31 @@ function(reject_body name expected body)
     endforeach()
 endfunction()
 
-reject_body(duplicate "duplicate case value"
-    "switch (0u32) { case 1u8: break; case 1u64: break; }")
-reject_body(nested_duplicate "duplicate case value"
-    "switch (0u32) { if (0u32) { case 1u8: ; } while (0u32) { case 1u64: break; } }")
-reject_body(unrepresentable "case value is not representable"
-    "switch (0u32) { case (1u128 << 100u32): break; }")
-reject_body(negative_unsigned "case value is not representable"
-    "switch (0u32) { case -1i32: break; }")
-reject_body(invalid_case_call "division by zero"
-    "switch (0u32) { case 1u32 / 0u32: break; }")
-reject_body(case_floating "integer|constant"
-    "switch (0u32) { case 1.5f64: break; }")
+if(TEST_ARCH STREQUAL "x86_64")
+    reject_body(duplicate "duplicate case value"
+        "switch (0u32) { case 1u8: break; case 1u64: break; }")
+    reject_body(nested_duplicate "duplicate case value"
+        "switch (0u32) { if (0u32) { case 1u8: ; } while (0u32) { case 1u64: break; } }")
+    reject_body(unrepresentable "case value is not representable"
+        "switch (0u32) { case (1u128 << 100u32): break; }")
+    reject_body(negative_unsigned "case value is not representable"
+        "switch (0u32) { case -1i32: break; }")
+    reject_body(invalid_case_call "division by zero"
+        "switch (0u32) { case 1u32 / 0u32: break; }")
+    reject_body(case_floating "integer|constant"
+        "switch (0u32) { case 1.5f64: break; }")
+endif()
 
 foreach(level O0 O2)
-    check(nested_budget_${level} "instruction budget exceeded" [=[
+    if(TEST_ARCH STREQUAL "x86_64")
+        check(nested_budget_${level} "instruction budget exceeded" [=[
 [[eval_only]] static u32 forever() {
     switch (1u32) { while (1u32) { case 1u32: continue; } }
     return 0u32;
 }
 global u32 entry() { return forever(); }
 ]=] -${level} -feval-step-limit=256)
-    check(nested_expired_${level} "lifetime|expired|dead" [=[
+        check(nested_expired_${level} "lifetime|expired|dead" [=[
 [[eval_only]] static u32 escaped() {
     u32 *pointer;
     switch (1u32) {
@@ -76,7 +79,7 @@ global u32 entry() { return forever(); }
 }
 global u32 entry() { return escaped(); }
 ]=] -${level})
-    check(invoked_duplicate_${level} "duplicate case value" [=[
+        check(invoked_duplicate_${level} "duplicate case value" [=[
 static $::meta::tokens helper(in $::meta::tokens input) {
     u32 value = 1u32;
     switch (1u32) { case value: break; case 1u8: break; }
@@ -85,20 +88,20 @@ static $::meta::tokens helper(in $::meta::tokens input) {
 [[macro]] static $::meta::tokens apply(in $::meta::tokens input) { return helper(input); }
 global u32 entry() { return apply!(7u32); }
 ]=] -${level})
-    check(runtime_local_${level} "runtime local or parameter is not a translation-time value" [=[
+        check(runtime_local_${level} "runtime local or parameter is not a translation-time value" [=[
 global u32 entry() {
     u32 value = 1u32;
     switch (1u32) { case value: break; }
     return 7u32;
 }
 ]=] -${level})
-    check(runtime_parameter_${level} "runtime local or parameter is not a translation-time value" [=[
+        check(runtime_parameter_${level} "runtime local or parameter is not a translation-time value" [=[
 global u32 entry(in const u32 value) {
     switch (1u32) { case value: break; }
     return 7u32;
 }
 ]=] -${level})
-    check(generic_${level} "duplicate case value" [=[
+        check(generic_${level} "duplicate case value" [=[
 static T helper<T>(in T input) {
     if (0u32) { switch (0u32) { case sizeof(T): break; case sizeof(T): break; } }
     return input;
@@ -106,11 +109,14 @@ static T helper<T>(in T input) {
 [[macro]] static $::meta::tokens apply(in $::meta::tokens input) { u32 value = helper(7u32); return input; }
 global u32 entry() { return apply!(7u32); }
 ]=] -${level})
-    check(recursive_${level} "recursion depth exceeded" [=[
+        check(recursive_${level} "recursion depth exceeded" [=[
 static u32 value() { switch (0u32) { case value(): break; } return 1u32; }
 global u32 entry() { return 7u32; }
 ]=] -${level} -feval-depth-limit=8)
-    foreach(target x86_64-unknown-linux-gnu mips-unknown-elf mipsel-unknown-elf mips64-unknown-elf mips64el-unknown-elf)
+    endif()
+    set(targets_x86_64 x86_64-unknown-linux-gnu)
+    set(targets_mips mips-unknown-elf mipsel-unknown-elf mips64-unknown-elf mips64el-unknown-elf)
+    foreach(target IN LISTS targets_${TEST_ARCH})
         if(target MATCHES "^mips(el)?-")
             set(expected "case value is not representable")
         else()

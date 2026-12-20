@@ -7,6 +7,8 @@ import sys
 
 for target in ("x86_64-unknown-linux-gnu", "aarch64-none-elf",
                "mips-unknown-elf", "mipsel-unknown-elf"):
+    if not target.startswith(sys.argv[3]):
+        continue
     cpu = ["-march=vr4300", "-mabi=o32"] if target.startswith("mips") else []
     # Use a range long enough to resist ordinary peeling at both levels.
     for level in ("-O2", "-O3"):

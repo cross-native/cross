@@ -56,30 +56,37 @@ function(expect_loop name symbol pattern expected why)
     endif()
 endfunction()
 
-set(mips_load "\t(lw|lwc1)\t")
-compile(mips -O2 -mprofile=vr4300-o32)
-compile(mips_no_licm -O2 -mprofile=vr4300-o32 -fno-move-loop-invariants)
-compile(mips_no_pre -O2 -mprofile=vr4300-o32 -fno-tree-pre)
-compile(mips_size -Os -mprofile=vr4300-o32)
-compile(n64 -O2 -mprofile=n64 -ffp-exception-behavior=strict)
-compile(n64_maytrap -O2 -mprofile=n64 -ffp-exception-behavior=maytrap)
-compile(x86 -O2 -target x86_64-unknown-linux-gnu)
-compile(aarch64 -O2 -target aarch64-none-elf -mstrict-align)
-
-# The count, read in the loop's test, and the items pointer, read in its
-# body, both leave. The guard may read the items field in its slot:
-# reading the count has already witnessed the span record. The pointer's
-# possibly invalid target is accessed only when the loop runs.
-expect_loop(mips span_total "${mips_load}" 1 "count and items were not hoisted")
-expect_loop(mips span_total "\tsll\t" 0 "the element index was not a pointer recurrence")
-function_body(mips span_total span_body)
-if(NOT span_body MATCHES "\tblez\t[^\n]*\n([^\n]*\n[^\n]*\n)?\tlw\t[^\n]*,4\\(")
-    message(FATAL_ERROR "the items field should be read in or after the guard's slot\n${span_body}")
+if(TEST_ARCH STREQUAL "mips")
+    set(mips_load "\t(lw|lwc1)\t")
+    compile(mips -O2 -mprofile=vr4300-o32)
+    compile(mips_no_licm -O2 -mprofile=vr4300-o32 -fno-move-loop-invariants)
+    compile(mips_no_pre -O2 -mprofile=vr4300-o32 -fno-tree-pre)
+    compile(mips_size -Os -mprofile=vr4300-o32)
+    compile(n64 -O2 -mprofile=n64 -ffp-exception-behavior=strict)
+    compile(n64_maytrap -O2 -mprofile=n64 -ffp-exception-behavior=maytrap)
+    # The count, read in the loop's test, and the items pointer, read in its
+    # body, both leave. The guard may read the items field in its slot:
+    # reading the count has already witnessed the span record. The pointer's
+    # possibly invalid target is accessed only when the loop runs.
+    expect_loop(mips span_total "${mips_load}" 1 "count and items were not hoisted")
+    expect_loop(mips span_total "\tsll\t" 0 "the element index was not a pointer recurrence")
+    function_body(mips span_total span_body)
+    if(NOT span_body MATCHES "\tblez\t[^\n]*\n([^\n]*\n[^\n]*\n)?\tlw\t[^\n]*,4\\(")
+        message(FATAL_ERROR "the items field should be read in or after the guard's slot\n${span_body}")
+    endif()
+    expect_loop(mips_no_licm span_total "${mips_load}" 3
+                "-fno-move-loop-invariants moved a load")
+elseif(TEST_ARCH STREQUAL "x86_64")
+    compile(x86 -O2 -target x86_64-unknown-linux-gnu)
+    expect_loop(x86 span_total "\\(%" 1 "x86-64 rereads count or items")
+elseif(TEST_ARCH STREQUAL "aarch64")
+    compile(aarch64 -O2 -target aarch64-none-elf -mstrict-align)
+    expect_loop(aarch64 span_total "\tldr" 1 "AArch64 rereads count or items")
 endif()
-expect_loop(mips_no_licm span_total "${mips_load}" 3
-            "-fno-move-loop-invariants moved a load")
-expect_loop(x86 span_total "\\(%" 1 "x86-64 rereads count or items")
-expect_loop(aarch64 span_total "\tldr" 1 "AArch64 rereads count or items")
+if(NOT TEST_ARCH STREQUAL "mips")
+    return()
+endif()
+
 # A guard costs a test where a loop is entered; under a size goal only the
 # test's read of the count leaves, and the items pointer stays.
 function_body(mips_size span_total size_body)

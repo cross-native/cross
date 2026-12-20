@@ -126,6 +126,24 @@ optimization "agreed" {
 ]=])
 
 # A union of features in base order, and the blocks of both bases.
+if(TEST_ARCH STREQUAL "x86_64")
+    run(tuned "--model=${model}" -target x86_64-unknown-linux-gnu -O=tuned
+        --print-options=all)
+    expect(tuned "${stdout}"
+        "\nm[.]tune  type: text  value: znver3  origin: preset  "
+        "\nf[.]inline-limit  type: [^\n]*  value: 36  origin: preset  ")
+    run(print-optimizations "--model=${model}" --print-optimizations)
+    expect(print-optimizations "${stdout}" "\ntuned  inherits: O2, tuning  targets: x86-64\n")
+    execute_process(COMMAND "${CC}" "--model=${model}"
+            -target x86_64-unknown-linux-gnu -O=tuning --print-options
+        RESULT_VARIABLE status OUTPUT_VARIABLE stdout ERROR_VARIABLE stderr)
+    if(status EQUAL 0 OR NOT stderr MATCHES
+       "composed[.]xm:66: error: optimization preset 'tuning' sets 'm[.]tune', so it or a base needs a targets restriction")
+        message(FATAL_ERROR "a selected preset without targets was accepted\n${stderr}")
+    endif()
+    return()
+endif()
+
 run(print-cpus "--model=${model}" -target mips-unknown-elf --print-cpus)
 expect(print-cpus "${stdout}"
     "\nboard  inherits: isa, fpu  features: mips3,llsc,branch-likely,load-interlocks,hard-float,fp32  issue_width: 1  source: [^\n]*composed[.]xm:12\n"
@@ -172,20 +190,6 @@ expect(speedy "${stdout}"
 run(agreed "--model=${model}" -target mips-unknown-elf -O=agreed
     --print-options=optimization)
 expect(agreed "${stdout}" "\nf[.]peel-limit  type: [^\n]*  value: 40  origin: preset  ")
-run(tuned "--model=${model}" -target x86_64-unknown-linux-gnu -O=tuned
-    --print-options=all)
-expect(tuned "${stdout}"
-    "\nm[.]tune  type: text  value: znver3  origin: preset  "
-    "\nf[.]inline-limit  type: [^\n]*  value: 36  origin: preset  ")
-run(print-optimizations "--model=${model}" --print-optimizations)
-expect(print-optimizations "${stdout}" "\ntuned  inherits: O2, tuning  targets: x86-64\n")
-execute_process(COMMAND "${CC}" "--model=${model}"
-        -target x86_64-unknown-linux-gnu -O=tuning --print-options
-    RESULT_VARIABLE status OUTPUT_VARIABLE stdout ERROR_VARIABLE stderr)
-if(status EQUAL 0 OR NOT stderr MATCHES
-   "composed[.]xm:66: error: optimization preset 'tuning' sets 'm[.]tune', so it or a base needs a targets restriction")
-    message(FATAL_ERROR "a selected preset without targets was accepted\n${stderr}")
-endif()
 execute_process(COMMAND "${CC}" "--model=${model}" -target mips-unknown-elf
         -O=tuned --print-options
     RESULT_VARIABLE status OUTPUT_VARIABLE stdout ERROR_VARIABLE stderr)

@@ -12,7 +12,10 @@ function(body name)
     set(text "${found}" PARENT_SCOPE)
 endfunction()
 foreach(level O0 O2 Os)
-    foreach(profile x86_64 vr4300-o32 n64 r3000-o32 aarch64)
+    set(profiles_x86_64 x86_64)
+    set(profiles_mips vr4300-o32 n64 r3000-o32)
+    set(profiles_aarch64 aarch64)
+    foreach(profile IN LISTS profiles_${TEST_ARCH})
         if(profile STREQUAL x86_64)
             set(flags -target x86_64-unknown-linux-gnu)
         elseif(profile STREQUAL aarch64)
@@ -86,6 +89,10 @@ foreach(level O0 O2 Os)
         endif()
     endforeach()
 endforeach()
+
+if(NOT TEST_ARCH STREQUAL "mips")
+    return()
+endif()
 
 # The sampled function has a never-taken variable copy and an executed fixed
 # copy. Keep only the fixed copy's wide straight-line accesses in the profile

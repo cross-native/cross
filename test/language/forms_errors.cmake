@@ -41,6 +41,13 @@ function(accept name source)
     endif()
 endfunction()
 
+if(TEST_ARCH STREQUAL "mips")
+    reject(address_width "address requires a positive integer constant that fits the target address width"
+        "u32 cell [[address(0x100000000)]];\nglobal u32 f() { return cell; }"
+        -target mips-unknown-elf -mabi=o32)
+    return()
+endif()
+
 # $::offsetof
 set(record "struct inner { u16 x; };\nstruct s { u8 a; u32 b : 3; u32 list[2]; struct inner nested; };\nstruct opaque;")
 reject(offsetof_bit_field "$::offsetof cannot be applied to a bit-field"
@@ -128,9 +135,6 @@ reject(address_zero "address requires a positive integer constant that fits the 
     "u32 cell [[address(0)]];")
 reject(address_negative "address requires a positive integer constant that fits the target address width"
     "u32 cell [[address(-4)]];")
-reject(address_width "address requires a positive integer constant that fits the target address width"
-    "u32 cell [[address(0x100000000)]];\nglobal u32 f() { return cell; }"
-    -target mips-unknown-elf -mabi=o32)
 reject(address_arguments "address requires one integer argument"
     "u32 cell [[address(1, 2)]];")
 reject(address_conflict "conflicting address attributes"

@@ -32,10 +32,10 @@ function(function_body name symbol result)
 endfunction()
 
 set(stack "\\(%rsp\\)|\\[sp[],]|\\(\\$(sp|29)\\)")
-foreach(config
-        "x86_64|-target;x86_64-unknown-linux-gnu"
-        "aarch64|-target;aarch64-none-elf"
-        "mips|-mprofile=vr4300-o32")
+set(configs_x86_64 "x86_64|-target\;x86_64-unknown-linux-gnu")
+set(configs_aarch64 "aarch64|-target\;aarch64-none-elf")
+set(configs_mips "mips|-mprofile=vr4300-o32")
+foreach(config IN LISTS configs_${TEST_ARCH})
     string(REPLACE "|" ";" fields "${config}")
     list(GET fields 0 name)
     list(REMOVE_AT fields 0)
@@ -72,6 +72,10 @@ foreach(config
         endif()
     endforeach()
 endforeach()
+
+if(TEST_ARCH STREQUAL "mips")
+    return()
+endif()
 
 # A tune can keep a single site even on an ISA that permits copying.
 set(model "${OUTPUT}.xm")
@@ -114,7 +118,9 @@ function(check_jumps tag symbol expected)
     endif()
 endfunction()
 
-foreach(arch x86_64 aarch64)
+set(tuned_architectures_x86_64 x86_64)
+set(tuned_architectures_aarch64 aarch64)
+foreach(arch IN LISTS tuned_architectures_${TEST_ARCH})
     if(arch STREQUAL x86_64)
         set(triple x86_64-unknown-linux-gnu)
         set(pattern "jmp[ \t]+[*]")
@@ -128,6 +134,25 @@ foreach(arch x86_64 aarch64)
     check_jumps(disabled process 1 -fno-thread-jumps)
     check_jumps(shared process 1 -mtune=shared)
 endforeach()
+
+if(TEST_ARCH STREQUAL "x86_64")
+    # The cursor update and its phi can share a register across the call.
+    function_body(cursor scan body -O2 -target x86_64-unknown-linux-gnu -fno-eval-calls
+                  -fcheck-machine-writes)
+    if(NOT body MATCHES "call[ \t]+advance" OR body MATCHES "4\\(%" OR
+       NOT body MATCHES "addq[ \t]+\\$4,")
+        message(FATAL_ERROR "scan did not reuse the updated cursor\n${body}")
+    endif()
+
+    # An independently live index still belongs in the addressing mode.
+    function_body(carried pick body -O2 -target x86_64-unknown-linux-gnu -fno-eval-calls
+                  -fcheck-machine-writes)
+    if(NOT body MATCHES "call[ \t]+advance" OR
+       NOT body MATCHES "movl[ \t]+\\(%[a-z0-9]+,%[a-z0-9]+,4\\)")
+        message(FATAL_ERROR "pick did not retain the indexed load\n${body}")
+    endif()
+    return()
+endif()
 
 set(arch aarch64)
 # The longer tail has a load with writeback, a mask and table addressing.
@@ -191,20 +216,4 @@ function_body(test_slow guarded slow ${guard} -mtune=slow-test)
 if(NOT fused MATCHES "cbn?z w" OR fused MATCHES "cmp w[0-9]+, #0" OR
    NOT separate MATCHES "cmp w[0-9]+, #0" OR NOT slow MATCHES "cmp w[0-9]+, #0")
     message(FATAL_ERROR "Unexpected zero test\n${fused}\n${separate}\n${slow}")
-endif()
-
-# The cursor update and its phi can share a register across the call.
-function_body(cursor scan body -O2 -target x86_64-unknown-linux-gnu -fno-eval-calls
-              -fcheck-machine-writes)
-if(NOT body MATCHES "call[ \t]+advance" OR body MATCHES "4\\(%" OR
-   NOT body MATCHES "addq[ \t]+\\$4,")
-    message(FATAL_ERROR "scan did not reuse the updated cursor\n${body}")
-endif()
-
-# An independently live index still belongs in the addressing mode.
-function_body(carried pick body -O2 -target x86_64-unknown-linux-gnu -fno-eval-calls
-              -fcheck-machine-writes)
-if(NOT body MATCHES "call[ \t]+advance" OR
-   NOT body MATCHES "movl[ \t]+\\(%[a-z0-9]+,%[a-z0-9]+,4\\)")
-    message(FATAL_ERROR "pick did not retain the indexed load\n${body}")
 endif()

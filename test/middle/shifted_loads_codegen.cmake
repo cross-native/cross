@@ -33,7 +33,10 @@ set(aarch64_flags -target aarch64-none-elf)
 set(mips_shift "\t(sra|srl)\t")
 set(x86_shift "\t(sar|shr)[bwlq]?\t")
 set(aarch64_shift "(\t(asr|lsr|sbfx|ubfx) |, (asr|lsr) #[0-9])")
-foreach(target mips_be mips_le x86 aarch64)
+set(targets_mips mips_be mips_le)
+set(targets_x86_64 x86)
+set(targets_aarch64 aarch64)
+foreach(target IN LISTS targets_${TEST_ARCH})
     execute_process(COMMAND "${CC}" -S -O2 ${${target}_flags} "${SOURCE}"
                             -o "${OUTPUT}-${target}.s"
         RESULT_VARIABLE status OUTPUT_VARIABLE stdout ERROR_VARIABLE stderr)

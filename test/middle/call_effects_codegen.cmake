@@ -59,7 +59,10 @@ function(expect_loop name symbol pattern expected why)
     endif()
 endfunction()
 
-foreach(target x86 mips a64 vr4300)
+set(targets_x86_64 x86)
+set(targets_mips mips vr4300)
+set(targets_aarch64 a64)
+foreach(target IN LISTS targets_${TEST_ARCH})
     if(target STREQUAL "x86")
         set(flags -target x86_64-unknown-linux-gnu)
         set(limit_load "limit\\(%rip\\)")
@@ -116,13 +119,15 @@ foreach(target x86 mips a64 vr4300)
         "the link may replace a weak callee")
 endforeach()
 
-# The stores to the local leave the pointer argument's member known: one
-# load of h->data and three of its elements before the first call.
-function_body(mips parameter_and_local body)
-string(FIND "${body}" "\tjal\tkeep" call)
-string(SUBSTRING "${body}" 0 ${call} before)
-count_in("${before}" "\tlw\t" loads)
-if(NOT loads EQUAL 4)
-    message(FATAL_ERROR
-        "mips: parameter_and_local: ${loads} loads before the call, expected 4\n${body}")
+if(TEST_ARCH STREQUAL "mips")
+    # The stores to the local leave the pointer argument's member known: one
+    # load of h->data and three of its elements before the first call.
+    function_body(mips parameter_and_local body)
+    string(FIND "${body}" "\tjal\tkeep" call)
+    string(SUBSTRING "${body}" 0 ${call} before)
+    count_in("${before}" "\tlw\t" loads)
+    if(NOT loads EQUAL 4)
+        message(FATAL_ERROR
+            "mips: parameter_and_local: ${loads} loads before the call, expected 4\n${body}")
+    endif()
 endif()

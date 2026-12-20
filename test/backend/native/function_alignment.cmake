@@ -26,16 +26,20 @@ function(compile_and_check name alignment_64 alignment_128)
     endforeach()
 endfunction()
 
-compile_and_check(x86_elf 6 7 -S -O0 -target x86_64-unknown-linux-gnu)
-compile_and_check(x86_coff 6 7 -S -O2 -target x86_64-w64-windows-gnu)
-compile_and_check(x86_flag 8 8 -S -O0 -falign-functions=256
-                  -target x86_64-unknown-linux-gnu)
-compile_and_check(mips_o32 6 7 -S -O0 -target mips-unknown-elf)
-compile_and_check(mips_n64_le 6 7 -S -O2 -target mips64el-unknown-elf)
+if(TEST_ARCH STREQUAL "x86_64")
+    compile_and_check(x86_elf 6 7 -S -O0 -target x86_64-unknown-linux-gnu)
+    compile_and_check(x86_coff 6 7 -S -O2 -target x86_64-w64-windows-gnu)
+    compile_and_check(x86_flag 8 8 -S -O0 -falign-functions=256
+                      -target x86_64-unknown-linux-gnu)
+elseif(TEST_ARCH STREQUAL "mips")
+    compile_and_check(mips_o32 6 7 -S -O0 -target mips-unknown-elf)
+    compile_and_check(mips_n64_le 6 7 -S -O2 -target mips64el-unknown-elf)
+endif()
 
 find_program(LLVM_READOBJ NAMES llvm-readobj REQUIRED)
-foreach(target x86_64-unknown-linux-gnu x86_64-w64-windows-gnu
-               mips64el-unknown-elf)
+set(targets_x86_64 x86_64-unknown-linux-gnu x86_64-w64-windows-gnu)
+set(targets_mips mips64el-unknown-elf)
+foreach(target IN LISTS targets_${TEST_ARCH})
     execute_process(
         COMMAND "${CC}" -c -O0 -target "${target}" "${SOURCE}"
                 -o "${OUTPUT}-${target}.o"
@@ -60,6 +64,10 @@ foreach(target x86_64-unknown-linux-gnu x86_64-w64-windows-gnu
         message(FATAL_ERROR "${target} text section lost 128-byte alignment")
     endif()
 endforeach()
+
+if(NOT TEST_ARCH STREQUAL "x86_64")
+    return()
+endif()
 
 if(WIN32)
     set(host_target x86_64-w64-windows-gnu)

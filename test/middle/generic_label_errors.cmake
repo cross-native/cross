@@ -9,6 +9,32 @@ foreach(required CC SOURCE POSITIVE_SOURCE OUTPUT)
     endif()
 endforeach()
 
+if(TEST_ARCH STREQUAL "mips")
+    foreach(case
+            "mips-unknown-elf,vr4300,o32,O0"
+            "mipsel-unknown-elf,vr4300,o32,O3"
+            "mips64-unknown-elf,mips64,n64,O0"
+            "mips64el-unknown-elf,mips64,n64,O3")
+        string(REPLACE "," ";" fields "${case}")
+        list(GET fields 0 triple)
+        list(GET fields 1 march)
+        list(GET fields 2 abi)
+        list(GET fields 3 level)
+        execute_process(
+            COMMAND "${CC}" -target "${triple}" "-march=${march}"
+                    "-mabi=${abi}" -DTEST_MIPS -${level} -c
+                    "${POSITIVE_SOURCE}" -o "${OUTPUT}.${triple}.o"
+            RESULT_VARIABLE mips_status
+            OUTPUT_VARIABLE mips_stdout
+            ERROR_VARIABLE mips_stderr
+        )
+        if(NOT mips_status EQUAL 0)
+            message(FATAL_ERROR "label generic failed on ${triple} ${level}\n${mips_stdout}\n${mips_stderr}")
+        endif()
+    endforeach()
+    return()
+endif()
+
 function(reject_label_expression case expected source)
     file(WRITE "${OUTPUT}.${case}.x" "${source}")
     execute_process(COMMAND "${CC}" -S ${ARGN} "${OUTPUT}.${case}.x" -o "${OUTPUT}.${case}.s"
@@ -144,29 +170,6 @@ global uptr numeric_entry(in uptr input) {
         endif()
     endforeach()
 endif()
-
-foreach(case
-        "mips-unknown-elf,vr4300,o32,O0"
-        "mipsel-unknown-elf,vr4300,o32,O3"
-        "mips64-unknown-elf,mips64,n64,O0"
-        "mips64el-unknown-elf,mips64,n64,O3")
-    string(REPLACE "," ";" fields "${case}")
-    list(GET fields 0 triple)
-    list(GET fields 1 march)
-    list(GET fields 2 abi)
-    list(GET fields 3 level)
-    execute_process(
-        COMMAND "${CC}" -target "${triple}" "-march=${march}"
-                "-mabi=${abi}" -DTEST_MIPS -${level} -c
-                "${POSITIVE_SOURCE}" -o "${OUTPUT}.${triple}.o"
-        RESULT_VARIABLE mips_status
-        OUTPUT_VARIABLE mips_stdout
-        ERROR_VARIABLE mips_stderr
-    )
-    if(NOT mips_status EQUAL 0)
-        message(FATAL_ERROR "label generic failed on ${triple} ${level}\n${mips_stdout}\n${mips_stderr}")
-    endif()
-endforeach()
 
 execute_process(
     COMMAND "${CC}" -c "${SOURCE}" -o "${OUTPUT}"

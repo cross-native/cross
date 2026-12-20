@@ -9,36 +9,40 @@ endif()
 set(directory "${OUTPUT}.cases")
 file(MAKE_DIRECTORY "${directory}")
 
-foreach(target mips-unknown-linux-gnu mipsel-unknown-linux-gnu
-               mips64-unknown-linux-gnu mips64el-unknown-linux-gnu)
-    execute_process(COMMAND "${CC}" -S -target "${target}" "${SOURCE}"
-        -o "${directory}/${target}.s"
-        RESULT_VARIABLE status OUTPUT_VARIABLE out ERROR_VARIABLE err)
-    if(NOT status EQUAL 0)
-        message(FATAL_ERROR "${target} meta object evaluation failed\n${out}\n${err}")
-    endif()
-    file(READ "${directory}/${target}.s" assembly)
-    if(NOT assembly MATCHES "pointer_objects_checked:\n[^\n]*[.](word|dword|long|quad) 1" OR
-       NOT assembly MATCHES "initialized_objects_checked:\n[^\n]*[.](word|dword|long|quad) 1" OR
-       NOT assembly MATCHES "conditional_object_checked:\n[^\n]*[.](word|dword|long|quad) 1")
-        message(FATAL_ERROR "${target} pointer object evaluation produced an incorrect value")
-    endif()
-endforeach()
+if(TEST_ARCH STREQUAL "mips")
+    foreach(target mips-unknown-linux-gnu mipsel-unknown-linux-gnu
+                   mips64-unknown-linux-gnu mips64el-unknown-linux-gnu)
+        execute_process(COMMAND "${CC}" -S -target "${target}" "${SOURCE}"
+            -o "${directory}/${target}.s"
+            RESULT_VARIABLE status OUTPUT_VARIABLE out ERROR_VARIABLE err)
+        if(NOT status EQUAL 0)
+            message(FATAL_ERROR "${target} meta object evaluation failed\n${out}\n${err}")
+        endif()
+        file(READ "${directory}/${target}.s" assembly)
+        if(NOT assembly MATCHES "pointer_objects_checked:\n[^\n]*[.](word|dword|long|quad) 1" OR
+           NOT assembly MATCHES "initialized_objects_checked:\n[^\n]*[.](word|dword|long|quad) 1" OR
+           NOT assembly MATCHES "conditional_object_checked:\n[^\n]*[.](word|dword|long|quad) 1")
+            message(FATAL_ERROR "${target} pointer object evaluation produced an incorrect value")
+        endif()
+    endforeach()
+endif()
 
 get_filename_component(source_directory "${SOURCE}" DIRECTORY)
-foreach(target mips-unknown-linux-gnu mipsel-unknown-linux-gnu
-               mips64-unknown-linux-gnu mips64el-unknown-linux-gnu)
-    execute_process(COMMAND "${CC}" -S -DMETA_COMPILE_ONLY=1 -target "${target}" "${source_directory}/meta_vectors.x"
-        -o "${directory}/vectors-${target}.s"
-        RESULT_VARIABLE status OUTPUT_VARIABLE out ERROR_VARIABLE err)
-    if(NOT status EQUAL 0)
-        message(FATAL_ERROR "${target} vector evaluation failed\n${out}\n${err}")
-    endif()
-    file(READ "${directory}/vectors-${target}.s" assembly)
-    if(NOT assembly MATCHES "vector_unary_checked:\n[^\n]*[.](word|dword|long|quad) 1")
-        message(FATAL_ERROR "${target} vector unary evaluation produced an incorrect value")
-    endif()
-endforeach()
+if(TEST_ARCH STREQUAL "mips")
+    foreach(target mips-unknown-linux-gnu mipsel-unknown-linux-gnu
+                   mips64-unknown-linux-gnu mips64el-unknown-linux-gnu)
+        execute_process(COMMAND "${CC}" -S -DMETA_COMPILE_ONLY=1 -target "${target}" "${source_directory}/meta_vectors.x"
+            -o "${directory}/vectors-${target}.s"
+            RESULT_VARIABLE status OUTPUT_VARIABLE out ERROR_VARIABLE err)
+        if(NOT status EQUAL 0)
+            message(FATAL_ERROR "${target} vector evaluation failed\n${out}\n${err}")
+        endif()
+        file(READ "${directory}/vectors-${target}.s" assembly)
+        if(NOT assembly MATCHES "vector_unary_checked:\n[^\n]*[.](word|dword|long|quad) 1")
+            message(FATAL_ERROR "${target} vector unary evaluation produced an incorrect value")
+        endif()
+    endforeach()
+endif()
 
 foreach(case lifetime_scalar lifetime_array lifetime_record frozen_loaded opaque_byte
              opaque_scalar opaque_freeze partial_pointer pointer_alias pointer_unassigned
@@ -126,8 +130,13 @@ foreach(case lifetime_scalar lifetime_array lifetime_record frozen_loaded opaque
     endif()
     set(input "${directory}/${case}.x")
     file(WRITE "${input}" "${source}")
-    foreach(target x86_64-unknown-linux-gnu mips-unknown-linux-gnu mipsel-unknown-linux-gnu
-                   mips64-unknown-linux-gnu mips64el-unknown-linux-gnu)
+    set(targets_x86_64 x86_64-unknown-linux-gnu)
+    set(targets_mips
+        mips-unknown-linux-gnu
+        mipsel-unknown-linux-gnu
+        mips64-unknown-linux-gnu
+        mips64el-unknown-linux-gnu)
+    foreach(target IN LISTS targets_${TEST_ARCH})
         execute_process(COMMAND "${CC}" -S -target "${target}" "${input}"
             -o "${directory}/${case}-${target}.s"
             RESULT_VARIABLE status OUTPUT_VARIABLE out ERROR_VARIABLE err)

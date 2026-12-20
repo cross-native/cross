@@ -10,8 +10,9 @@ foreach(required CC SOURCE OUTPUT)
         message(FATAL_ERROR "${required} must name a path")
     endif()
 endforeach()
-foreach(target x86_64-unknown-linux-gnu x86_64-w64-windows-gnu x86_64-apple-darwin
-               mips-unknown-elf mipsel-unknown-elf)
+set(targets_x86_64 x86_64-unknown-linux-gnu x86_64-w64-windows-gnu x86_64-apple-darwin)
+set(targets_mips mips-unknown-elf mipsel-unknown-elf)
+foreach(target IN LISTS targets_${TEST_ARCH})
     set(assembly_file "${OUTPUT}-${target}.s")
     execute_process(COMMAND "${CC}" -target ${target} -O2 -S "${SOURCE}" -o "${assembly_file}"
         RESULT_VARIABLE status OUTPUT_VARIABLE out ERROR_VARIABLE err)

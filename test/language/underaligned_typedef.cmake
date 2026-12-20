@@ -83,6 +83,23 @@ function(require_bytes target body opcode)
     endif()
 endfunction()
 
+if(TEST_ARCH STREQUAL "x86_64")
+    compile(x86_64 "${accesses}" -target x86_64-unknown-linux-gnu)
+    if(NOT status EQUAL 0 OR diagnostics MATCHES "warning")
+        message(FATAL_ERROR "x86-64: unexpected diagnostics\n${diagnostics}")
+    endif()
+
+    # An atomic access needs the natural alignment that the typedef gave up.
+    compile(atomic [=[
+typedef u32 u32_any [[aligned(1)]];
+global u32 load(in u32_any [[atomic]] *p) { return *p; }
+]=] -target x86_64-unknown-linux-gnu)
+    if(status EQUAL 0 OR NOT diagnostics MATCHES "atomic\\.x:[0-9]+:[0-9]+: error: an atomic object cannot be accessed through an under-aligned")
+        message(FATAL_ERROR "atomic access through a lowered typedef was not diagnosed\n${diagnostics}")
+    endif()
+    return()
+endif()
+
 foreach(target mips-unknown-elf mipsel-unknown-elf "mips-unknown-elf -march=r3000"
                "mipsel-unknown-elf -march=r3000" "mips64-unknown-elf -mabi=n64"
                "mips64el-unknown-elf -mabi=n64")
@@ -111,17 +128,3 @@ foreach(target mips-unknown-elf mipsel-unknown-elf "mips-unknown-elf -march=r300
     function_body("${assembly}" put16 body)
     require_bytes("${target} put16" "${body}" "sb")
 endforeach()
-
-compile(x86_64 "${accesses}" -target x86_64-unknown-linux-gnu)
-if(NOT status EQUAL 0 OR diagnostics MATCHES "warning")
-    message(FATAL_ERROR "x86-64: unexpected diagnostics\n${diagnostics}")
-endif()
-
-# An atomic access needs the natural alignment that the typedef gave up.
-compile(atomic [=[
-typedef u32 u32_any [[aligned(1)]];
-global u32 load(in u32_any [[atomic]] *p) { return *p; }
-]=] -target x86_64-unknown-linux-gnu)
-if(status EQUAL 0 OR NOT diagnostics MATCHES "atomic\\.x:[0-9]+:[0-9]+: error: an atomic object cannot be accessed through an under-aligned")
-    message(FATAL_ERROR "atomic access through a lowered typedef was not diagnosed\n${diagnostics}")
-endif()

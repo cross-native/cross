@@ -16,11 +16,15 @@ def check(flags, enabled):
         assert loads == expected, (flags, name, body)
 
 
+test_arch = sys.argv[3]
 for level in ("-O2", "-O3"):
     for target in ("aarch64-none-elf", "x86_64-unknown-linux-gnu"):
+        if not target.startswith(test_arch):
+            continue
         common = ["-target", target, level]
         check(common, True)
         check([*common, "-fno-tree-loop-distribute-patterns"], False)
         if target.startswith("aarch64"):
             check([*common, "-mstrict-align"], False)
-    check(["-mprofile=vr4300-o32", level], False)
+    if test_arch == "mips":
+        check(["-mprofile=vr4300-o32", level], False)

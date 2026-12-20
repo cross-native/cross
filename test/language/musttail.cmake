@@ -57,43 +57,48 @@ function(compile_tail kind target)
     endif()
 endfunction()
 
-compile_tail(x86-elf x86_64-unknown-linux-gnu)
-compile_tail(x86-coff x86_64-w64-windows-gnu)
-compile_tail(mips-be mips-unknown-elf)
-compile_tail(mips-le mipsel-unknown-elf)
-compile_tail(vr4300-be mips-unknown-elf -mabi=o32 -march=vr4300)
-compile_tail(vr4300-le mipsel-unknown-elf -mabi=o32 -march=vr4300)
-compile_tail(allegrex mipsallegrexel-sony-psp-elf)
-compile_tail(mips64-be mips64-unknown-elf)
-compile_tail(mips64-le mips64el-unknown-elf)
-
-execute_process(
-    COMMAND "${CC}" -emit-llvm -O0 -fno-optimize-sibling-calls
-            -fno-eval-calls -target x86_64-unknown-linux-gnu "${SOURCE}"
-            -o "${OUTPUT}.ll"
-    RESULT_VARIABLE llvm_status
-    OUTPUT_VARIABLE llvm_stdout
-    ERROR_VARIABLE llvm_stderr
-)
-if(NOT llvm_status EQUAL 0)
-    message(FATAL_ERROR
-        "musttail LLVM serialization failed\n${llvm_stdout}\n${llvm_stderr}")
+if(TEST_ARCH STREQUAL "x86_64")
+    compile_tail(x86-elf x86_64-unknown-linux-gnu)
+    compile_tail(x86-coff x86_64-w64-windows-gnu)
+    execute_process(
+        COMMAND "${CC}" -emit-llvm -O0 -fno-optimize-sibling-calls
+                -fno-eval-calls -target x86_64-unknown-linux-gnu "${SOURCE}"
+                -o "${OUTPUT}.ll"
+        RESULT_VARIABLE llvm_status
+        OUTPUT_VARIABLE llvm_stdout
+        ERROR_VARIABLE llvm_stderr
+    )
+    if(NOT llvm_status EQUAL 0)
+        message(FATAL_ERROR
+            "musttail LLVM serialization failed\n${llvm_stdout}\n${llvm_stderr}")
+    endif()
+elseif(TEST_ARCH STREQUAL "mips")
+    compile_tail(mips-be mips-unknown-elf)
+    compile_tail(mips-le mipsel-unknown-elf)
+    compile_tail(vr4300-be mips-unknown-elf -mabi=o32 -march=vr4300)
+    compile_tail(vr4300-le mipsel-unknown-elf -mabi=o32 -march=vr4300)
+    compile_tail(allegrex mipsallegrexel-sony-psp-elf)
+    compile_tail(mips64-be mips64-unknown-elf)
+    compile_tail(mips64-le mips64el-unknown-elf)
+    execute_process(
+        COMMAND "${CC}" -S -O0 -fno-optimize-sibling-calls
+                -target mips-unknown-elf "${CLOBBER_ERROR}"
+                -o "${OUTPUT}-clobber-error.s"
+        RESULT_VARIABLE clobber_status
+        OUTPUT_VARIABLE clobber_stdout
+        ERROR_VARIABLE clobber_stderr
+    )
+    if(clobber_status EQUAL 0 OR NOT clobber_stderr MATCHES
+       "MIPS cannot satisfy musttail: the callee clobber contract exceeds the caller contract")
+        message(FATAL_ERROR
+            "MIPS musttail accepted a callee clobber outside the caller contract\n"
+            "${clobber_stdout}\n${clobber_stderr}")
+    endif()
+endif()
+if(NOT TEST_ARCH STREQUAL "x86_64")
+    return()
 endif()
 
-execute_process(
-    COMMAND "${CC}" -S -O0 -fno-optimize-sibling-calls
-            -target mips-unknown-elf "${CLOBBER_ERROR}"
-            -o "${OUTPUT}-clobber-error.s"
-    RESULT_VARIABLE clobber_status
-    OUTPUT_VARIABLE clobber_stdout
-    ERROR_VARIABLE clobber_stderr
-)
-if(clobber_status EQUAL 0 OR NOT clobber_stderr MATCHES
-   "MIPS cannot satisfy musttail: the callee clobber contract exceeds the caller contract")
-    message(FATAL_ERROR
-        "MIPS musttail accepted a callee clobber outside the caller contract\n"
-        "${clobber_stdout}\n${clobber_stderr}")
-endif()
 file(READ "${OUTPUT}.ll" llvm)
 foreach(callee musttail_callee musttail_void_callee)
     if(NOT llvm MATCHES "musttail call [^\r\n]*${callee}")

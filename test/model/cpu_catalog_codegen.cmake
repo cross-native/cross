@@ -87,49 +87,52 @@ function(reject label text)
     endforeach()
 endfunction()
 
-# x86-64.
-foreach(cpu k8 opteron core2 nocona)
-    x86(${cpu})
-    expect(x86-${cpu} "${assembly}" "[\t ]bsrl[\t ]" "[\t ]bsfq[\t ]")
-    reject(x86-${cpu} "${assembly}" "lzcnt" "tzcnt" "popcnt" "vfmadd"
-        "%[yz]mm")
-endforeach()
-foreach(cpu nehalem corei7 silvermont goldmont)
-    x86(${cpu})
-    expect(x86-${cpu} "${assembly}" "[\t ]popcntq[\t ]" "[\t ]bsrl[\t ]")
-    reject(x86-${cpu} "${assembly}" "lzcnt" "tzcnt" "vfmadd")
-endforeach()
-foreach(cpu amdfam10 barcelona btver1)
-    x86(${cpu})
-    expect(x86-${cpu} "${assembly}" "[\t ]lzcntl[\t ]" "[\t ]popcntq[\t ]"
-        "[\t ]bsfq[\t ]")
-    reject(x86-${cpu} "${assembly}" "tzcnt" "vfmadd")
-endforeach()
-foreach(cpu btver2 lujiazui)
-    x86(${cpu})
-    expect(x86-${cpu} "${assembly}" "[\t ]lzcntl[\t ]" "[\t ]tzcntq[\t ]"
-        "[\t ]popcntq[\t ]")
-    reject(x86-${cpu} "${assembly}" "vfmadd")
-endforeach()
-foreach(cpu bdver2 bdver4 broadwell core-avx2 alderlake arrowlake-s
-            sierraforest yongfeng c86-4g-m4)
-    x86(${cpu})
-    expect(x86-${cpu} "${assembly}" "[\t ]lzcntl[\t ]" "[\t ]tzcntq[\t ]"
-        "[\t ]vfmadd[0-9]+sd[\t ]" "[\t ]vfmadd[0-9]+ps[\t ]+%ymm")
-    reject(x86-${cpu} "${assembly}" "%zmm")
-endforeach()
-# Xeon Phi has AVX-512F without AVX-512DQ's VPMULLQ.
-foreach(cpu knl knm)
-    x86(${cpu})
-    expect(x86-${cpu} "${assembly}" "[\t ]vfmadd[0-9]+ps[\t ]+%zmm")
-    reject(x86-${cpu} "${assembly}" "vpmullq")
-endforeach()
-foreach(cpu skx cascadelake cooperlake cannonlake icelake-client tigerlake
-            sapphirerapids graniterapids novalake znver4 znver5 c86-4g-m7)
-    x86(${cpu})
-    expect(x86-${cpu} "${assembly}" "[\t ]vfmadd[0-9]+ps[\t ]+%zmm"
-        "[\t ]vpmullq[\t ]+%zmm")
-endforeach()
+if(TEST_ARCH STREQUAL "x86_64")
+    # x86-64.
+    foreach(cpu k8 opteron core2 nocona)
+        x86(${cpu})
+        expect(x86-${cpu} "${assembly}" "[\t ]bsrl[\t ]" "[\t ]bsfq[\t ]")
+        reject(x86-${cpu} "${assembly}" "lzcnt" "tzcnt" "popcnt" "vfmadd"
+            "%[yz]mm")
+    endforeach()
+    foreach(cpu nehalem corei7 silvermont goldmont)
+        x86(${cpu})
+        expect(x86-${cpu} "${assembly}" "[\t ]popcntq[\t ]" "[\t ]bsrl[\t ]")
+        reject(x86-${cpu} "${assembly}" "lzcnt" "tzcnt" "vfmadd")
+    endforeach()
+    foreach(cpu amdfam10 barcelona btver1)
+        x86(${cpu})
+        expect(x86-${cpu} "${assembly}" "[\t ]lzcntl[\t ]" "[\t ]popcntq[\t ]"
+            "[\t ]bsfq[\t ]")
+        reject(x86-${cpu} "${assembly}" "tzcnt" "vfmadd")
+    endforeach()
+    foreach(cpu btver2 lujiazui)
+        x86(${cpu})
+        expect(x86-${cpu} "${assembly}" "[\t ]lzcntl[\t ]" "[\t ]tzcntq[\t ]"
+            "[\t ]popcntq[\t ]")
+        reject(x86-${cpu} "${assembly}" "vfmadd")
+    endforeach()
+    foreach(cpu bdver2 bdver4 broadwell core-avx2 alderlake arrowlake-s
+                sierraforest yongfeng c86-4g-m4)
+        x86(${cpu})
+        expect(x86-${cpu} "${assembly}" "[\t ]lzcntl[\t ]" "[\t ]tzcntq[\t ]"
+            "[\t ]vfmadd[0-9]+sd[\t ]" "[\t ]vfmadd[0-9]+ps[\t ]+%ymm")
+        reject(x86-${cpu} "${assembly}" "%zmm")
+    endforeach()
+    # Xeon Phi has AVX-512F without AVX-512DQ's VPMULLQ.
+    foreach(cpu knl knm)
+        x86(${cpu})
+        expect(x86-${cpu} "${assembly}" "[\t ]vfmadd[0-9]+ps[\t ]+%zmm")
+        reject(x86-${cpu} "${assembly}" "vpmullq")
+    endforeach()
+    foreach(cpu skx cascadelake cooperlake cannonlake icelake-client tigerlake
+                sapphirerapids graniterapids novalake znver4 znver5 c86-4g-m7)
+        x86(${cpu})
+        expect(x86-${cpu} "${assembly}" "[\t ]vfmadd[0-9]+ps[\t ]+%zmm"
+            "[\t ]vpmullq[\t ]+%zmm")
+    endforeach()
+    return()
+endif()
 
 # MIPS, o32.
 set(atomic "[\t ]ll[\t ]+[$]t1")

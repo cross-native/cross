@@ -15,9 +15,17 @@ function(check_choice target compare)
     endforeach()
 endfunction()
 
+if(TEST_ARCH STREQUAL "mips")
+    check_choice(mips-unknown-elf "c[.]eq[.]d")
+    return()
+endif()
+
+if(TEST_ARCH STREQUAL "aarch64")
+    check_choice(aarch64-none-elf "fcmp ")
+    return()
+endif()
+
 check_choice(x86_64-unknown-linux-gnu "ucomisd")
-check_choice(aarch64-none-elf "fcmp ")
-check_choice(mips-unknown-elf "c[.]eq[.]d")
 
 # With no duplication budget, only the two input decisions are needed.
 execute_process(COMMAND "${CC}" -S -O2 -target x86_64-unknown-linux-gnu

@@ -30,6 +30,21 @@ function(compile case level source)
     endif()
 endfunction()
 
+if(TEST_ARCH STREQUAL "aarch64")
+    # Each loop forms an address that occupies a register on AArch64.
+    # Moving it to the preheader must only refresh its own live range.
+    set(address_loops "")
+    foreach(index RANGE 1 640)
+        math(EXPR lane "${index} % 32")
+        string(APPEND address_loops
+            "    for (u32 k = 0; k < n; ++k) sum += table[${lane}] ^ k ^ ${index};\n")
+    endforeach()
+    compile(native_address_loops -O2
+        "global volatile u32 table[32];\nglobal u32 chain(in u32 n) {\n    u32 sum = n;\n${address_loops}    return sum;\n}\n"
+        aarch64-unknown-linux-gnu)
+    return()
+endif()
+
 string(REPEAT " + x" 16000 chain)
 compile(operator_chain -O0 "global u32 f(in u32 x) {\n    return x${chain};\n}\n")
 
@@ -198,15 +213,3 @@ compile(computed_table_readers -O2 "static const u32 scale = 2u32;\n\
 static u32 twice(in u32 x) { return x * 2u32; }\n\
 static const u32 table[1024] = { ${computed_entries}};\n\
 static u32 pick<u32 N>() { return N; }\n${readers}${generic_readers}")
-
-# Each loop forms an address that occupies a register on AArch64.
-# Moving it to the preheader must only refresh its own live range.
-set(address_loops "")
-foreach(index RANGE 1 640)
-    math(EXPR lane "${index} % 32")
-    string(APPEND address_loops
-        "    for (u32 k = 0; k < n; ++k) sum += table[${lane}] ^ k ^ ${index};\n")
-endforeach()
-compile(native_address_loops -O2
-    "global volatile u32 table[32];\nglobal u32 chain(in u32 n) {\n    u32 sum = n;\n${address_loops}    return sum;\n}\n"
-    aarch64-unknown-linux-gnu)

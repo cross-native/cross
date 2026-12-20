@@ -33,9 +33,9 @@ set(nan2008 -target mips-unknown-elf -march=mips32r2 -mnan2008)
 set(x86 -target x86_64-unknown-linux-gnu)
 
 # encoding, f32 default NaN, f64 default NaN
-foreach(case "vr4300|2143289343|9221120237041090559"
-             "nan2008|2143289344|9221120237041090560"
-             "x86|4290772992|18444492273895866368")
+set(cases_mips "vr4300|2143289343|9221120237041090559" "nan2008|2143289344|9221120237041090560")
+set(cases_x86_64 "x86|4290772992|18444492273895866368")
+foreach(case IN LISTS cases_${TEST_ARCH})
     string(REPLACE "|" ";" fields "${case}")
     list(GET fields 0 encoding)
     list(GET fields 1 single)
@@ -63,7 +63,9 @@ endforeach()
 # evaluated; that of a quiet NaN is, except on a legacy MIPS FPU, which may
 # trap on it.
 set(trapping "--model=${MODEL}" -mprofile=trapping-fp)
-foreach(case "legacy|QUIET_BIT_SET" "nan2008|QUIET_BIT_CLEAR" "x86|QUIET_BIT_CLEAR")
+set(cases_mips "legacy|QUIET_BIT_SET" "nan2008|QUIET_BIT_CLEAR")
+set(cases_x86_64 "x86|QUIET_BIT_CLEAR")
+foreach(case IN LISTS cases_${TEST_ARCH})
     string(REPLACE "|" ";" fields "${case}")
     list(GET fields 0 encoding)
     list(GET fields 1 signaling)
@@ -87,7 +89,9 @@ endforeach()
 
 # encoding, the quotient of a quiet by a signaling NaN, their widened
 # signaling NaN
-foreach(case "nan2008|2145386498" "x86|2143289345")
+set(cases_mips "nan2008|2145386498")
+set(cases_x86_64 "x86|2143289345")
+foreach(case IN LISTS cases_${TEST_ARCH})
     string(REPLACE "|" ";" fields "${case}")
     list(GET fields 0 encoding)
     list(GET fields 1 quotient)
@@ -98,6 +102,10 @@ foreach(case "nan2008|2145386498" "x86|2143289345")
         message(FATAL_ERROR "${encoding}: NaN operands do not propagate\n${stderr}\n${assembly}")
     endif()
 endforeach()
+
+if(NOT TEST_ARCH STREQUAL "mips")
+    return()
+endif()
 
 # A legacy MIPS FPU produces the default NaN for a signaling NaN operand
 # alone, but a quiet NaN operand of an arithmetic operation or any NaN

@@ -23,8 +23,9 @@ function(compile_assembly output_var source target suffix)
     set(${output_var} "${text}" PARENT_SCOPE)
 endfunction()
 
-foreach(target x86_64-unknown-linux-gnu x86_64-w64-windows-gnu
-               x86_64-apple-darwin mips64el-unknown-elf)
+set(targets_x86_64 x86_64-unknown-linux-gnu x86_64-w64-windows-gnu x86_64-apple-darwin)
+set(targets_mips mips64el-unknown-elf)
+foreach(target IN LISTS targets_${TEST_ARCH})
     string(REPLACE "-" "_" suffix "${target}")
     # Mach-O spells link names with a leading underscore.
     set(prefix "")
@@ -58,8 +59,9 @@ foreach(target x86_64-unknown-linux-gnu x86_64-w64-windows-gnu
     endforeach()
 endforeach()
 
-foreach(target x86_64-unknown-linux-gnu x86_64-w64-windows-gnu
-               mips64el-unknown-elf)
+set(targets_x86_64 x86_64-unknown-linux-gnu x86_64-w64-windows-gnu)
+set(targets_mips mips64el-unknown-elf)
+foreach(target IN LISTS targets_${TEST_ARCH})
     string(REPLACE "-" "_" suffix "${target}")
     compile_assembly(weak_alias_${suffix} "${WEAK_ALIAS}" "${target}"
                      weak-alias-${suffix})
@@ -70,23 +72,26 @@ foreach(target x86_64-unknown-linux-gnu x86_64-w64-windows-gnu
         endif()
     endforeach()
 endforeach()
-execute_process(
-    COMMAND "${CC}" -S -target x86_64-apple-darwin "${WEAK_ALIAS}"
-            -o "${OUTPUT}-weak-alias-macho.s"
-    RESULT_VARIABLE macho_weak_status OUTPUT_VARIABLE macho_weak_stdout
-    ERROR_VARIABLE macho_weak_stderr)
-if(macho_weak_status EQUAL 0 OR
-   NOT macho_weak_stderr MATCHES
-       "weak aliases are not representable in Mach-O")
-    message(FATAL_ERROR
-        "Mach-O weak alias was not diagnosed\n${macho_weak_stdout}\n${macho_weak_stderr}")
+if(TEST_ARCH STREQUAL "x86_64")
+    execute_process(
+        COMMAND "${CC}" -S -target x86_64-apple-darwin "${WEAK_ALIAS}"
+                -o "${OUTPUT}-weak-alias-macho.s"
+        RESULT_VARIABLE macho_weak_status OUTPUT_VARIABLE macho_weak_stdout
+        ERROR_VARIABLE macho_weak_stderr)
+    if(macho_weak_status EQUAL 0 OR
+       NOT macho_weak_stderr MATCHES
+           "weak aliases are not representable in Mach-O")
+        message(FATAL_ERROR
+            "Mach-O weak alias was not diagnosed\n${macho_weak_stdout}\n${macho_weak_stderr}")
+    endif()
 endif()
 
 find_program(LLVM_READOBJ NAMES llvm-readobj REQUIRED)
 foreach(source_name alias weakref)
     string(TOUPPER "${source_name}" source_variable)
-    foreach(target x86_64-unknown-linux-gnu x86_64-w64-windows-gnu
-                   x86_64-apple-darwin mips64el-unknown-elf)
+    set(targets_x86_64 x86_64-unknown-linux-gnu x86_64-w64-windows-gnu x86_64-apple-darwin)
+    set(targets_mips mips64el-unknown-elf)
+    foreach(target IN LISTS targets_${TEST_ARCH})
         execute_process(
             COMMAND "${CC}" -c -O2 -target "${target}"
                     "${${source_variable}}"
@@ -98,6 +103,67 @@ foreach(source_name alias weakref)
         endif()
     endforeach()
 endforeach()
+set(group_dir "${CMAKE_CURRENT_LIST_DIR}/alias_group")
+set(profiles_mips n64)
+set(profiles_aarch64 aarch64-linux)
+set(profiles_x86_64 x86_64-elf)
+foreach(profile IN LISTS profiles_${TEST_ARCH})
+    foreach(first left right)
+        if(first STREQUAL "left")
+            set(second right)
+        else()
+            set(second left)
+        endif()
+        execute_process(
+            COMMAND "${CC}" -S -O2 -mprofile=${profile}
+                    "${group_dir}/${first}.x" "${group_dir}/${second}.x"
+                    "${group_dir}/limits.x" -o -
+            RESULT_VARIABLE status OUTPUT_VARIABLE assembly ERROR_VARIABLE errors)
+        if(NOT status EQUAL 0)
+            message(FATAL_ERROR "${profile} alias group failed: ${errors}")
+        endif()
+        foreach(pair "adjusted_left,adjust_left" "adjusted_right,adjust_right" "shared_reading,reading_value")
+            string(REGEX REPLACE ",.*" "" alias_name "${pair}")
+            if(NOT assembly MATCHES "[.]set ${pair}" OR NOT assembly MATCHES "[.]weak ${alias_name}")
+                message(FATAL_ERROR "${profile} missing weak alias ${pair}")
+            endif()
+        endforeach()
+    endforeach()
+endforeach()
+
+set(invalid "${group_dir}/private_alias.x")
+set(pointers "${group_dir}/addresses.x")
+set(profiles_mips n64)
+set(profiles_aarch64 aarch64-linux)
+set(profiles_x86_64 x86_64-elf)
+foreach(profile IN LISTS profiles_${TEST_ARCH})
+    execute_process(COMMAND "${CC}" -S -O2 -mprofile=${profile} "${pointers}" -o -
+                    RESULT_VARIABLE status OUTPUT_QUIET ERROR_VARIABLE errors)
+    if(NOT status EQUAL 0)
+        message(FATAL_ERROR "${profile} address initializers failed: ${errors}")
+    endif()
+    foreach(inputs IN ITEMS "${invalid}" "${invalid};${pointers}" "${pointers};${invalid}")
+        execute_process(COMMAND "${CC}" -S -O2 -mprofile=${profile} ${inputs} -o -
+                        RESULT_VARIABLE status OUTPUT_QUIET ERROR_VARIABLE errors)
+        if(status EQUAL 0)
+            message(FATAL_ERROR "${profile} accepted a private weak alias")
+        endif()
+        if(inputs STREQUAL invalid)
+            set(alone "${errors}")
+            string(REGEX MATCHALL "error: [^\n]+" messages "${alone}")
+            if(NOT messages STREQUAL "error: weak requires global linkage;error: alias requires global linkage")
+                message(FATAL_ERROR "unexpected private alias diagnostics: ${alone}")
+            endif()
+        elseif(NOT errors STREQUAL alone)
+            message(FATAL_ERROR "${profile} group changed alias diagnostics: ${errors}")
+        endif()
+    endforeach()
+endforeach()
+
+if(NOT TEST_ARCH STREQUAL "x86_64")
+    return()
+endif()
+
 execute_process(
     COMMAND "${CC}" -c -O2 -target x86_64-unknown-linux-gnu "${WEAK_ALIAS}"
             -o "${OUTPUT}-weak-alias-elf.o"
@@ -287,55 +353,4 @@ foreach(pattern
         message(FATAL_ERROR
             "symbol-indirection diagnostic lacks '${pattern}'\n${error_stderr}")
     endif()
-endforeach()
-
-set(group_dir "${CMAKE_CURRENT_LIST_DIR}/alias_group")
-foreach(profile n64 aarch64-linux x86_64-elf)
-    foreach(first left right)
-        if(first STREQUAL "left")
-            set(second right)
-        else()
-            set(second left)
-        endif()
-        execute_process(
-            COMMAND "${CC}" -S -O2 -mprofile=${profile}
-                    "${group_dir}/${first}.x" "${group_dir}/${second}.x"
-                    "${group_dir}/limits.x" -o -
-            RESULT_VARIABLE status OUTPUT_VARIABLE assembly ERROR_VARIABLE errors)
-        if(NOT status EQUAL 0)
-            message(FATAL_ERROR "${profile} alias group failed: ${errors}")
-        endif()
-        foreach(pair "adjusted_left,adjust_left" "adjusted_right,adjust_right" "shared_reading,reading_value")
-            string(REGEX REPLACE ",.*" "" alias_name "${pair}")
-            if(NOT assembly MATCHES "[.]set ${pair}" OR NOT assembly MATCHES "[.]weak ${alias_name}")
-                message(FATAL_ERROR "${profile} missing weak alias ${pair}")
-            endif()
-        endforeach()
-    endforeach()
-endforeach()
-
-set(invalid "${group_dir}/private_alias.x")
-set(pointers "${group_dir}/addresses.x")
-foreach(profile n64 aarch64-linux x86_64-elf)
-    execute_process(COMMAND "${CC}" -S -O2 -mprofile=${profile} "${pointers}" -o -
-                    RESULT_VARIABLE status OUTPUT_QUIET ERROR_VARIABLE errors)
-    if(NOT status EQUAL 0)
-        message(FATAL_ERROR "${profile} address initializers failed: ${errors}")
-    endif()
-    foreach(inputs IN ITEMS "${invalid}" "${invalid};${pointers}" "${pointers};${invalid}")
-        execute_process(COMMAND "${CC}" -S -O2 -mprofile=${profile} ${inputs} -o -
-                        RESULT_VARIABLE status OUTPUT_QUIET ERROR_VARIABLE errors)
-        if(status EQUAL 0)
-            message(FATAL_ERROR "${profile} accepted a private weak alias")
-        endif()
-        if(inputs STREQUAL invalid)
-            set(alone "${errors}")
-            string(REGEX MATCHALL "error: [^\n]+" messages "${alone}")
-            if(NOT messages STREQUAL "error: weak requires global linkage;error: alias requires global linkage")
-                message(FATAL_ERROR "unexpected private alias diagnostics: ${alone}")
-            endif()
-        elseif(NOT errors STREQUAL alone)
-            message(FATAL_ERROR "${profile} group changed alias diagnostics: ${errors}")
-        endif()
-    endforeach()
 endforeach()

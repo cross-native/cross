@@ -24,6 +24,14 @@ function(expect_error description expected)
     set(reported "${stderr}" PARENT_SCOPE)
 endfunction()
 
+if(TEST_ARCH STREQUAL "aarch64")
+    expect_error("a MIPS pass on AArch64"
+        "cc: error: unknown Machine IR pass 'fold-narrow-extensions' in '--print-machine-after'"
+        -S -target aarch64-none-elf -O2 "${SOURCE}" -o "${OUTPUT}-aarch64.s"
+        --print-machine-after=fold-narrow-extensions)
+    return()
+endif()
+
 expect_error("a misspelled MIPS pass"
     "cc: error: unknown Machine IR pass 'fold-narow-extensions' in '--print-machine-after'; did you mean 'fold-narrow-extensions'?"
     -S -mprofile=vr4300-o32 -O2 "${SOURCE}" -o "${OUTPUT}-mips.s"
@@ -34,10 +42,6 @@ list(LENGTH reports count)
 if(NOT count EQUAL 1)
     message(FATAL_ERROR "the unknown pass was reported ${count} times\n${reported}")
 endif()
-expect_error("a MIPS pass on AArch64"
-    "cc: error: unknown Machine IR pass 'fold-narrow-extensions' in '--print-machine-after'"
-    -S -target aarch64-none-elf -O2 "${SOURCE}" -o "${OUTPUT}-aarch64.s"
-    --print-machine-after=fold-narrow-extensions)
 expect_error("an empty pass name"
     "cc: error: missing pass name in '--print-machine-after=final,'"
     -S -mprofile=vr4300-o32 "${SOURCE}" -o "${OUTPUT}-empty.s"

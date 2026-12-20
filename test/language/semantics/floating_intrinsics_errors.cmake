@@ -19,6 +19,12 @@ function(reject label expected)
     endif()
 endfunction()
 
+if(TEST_ARCH STREQUAL "mips")
+    reject(mips1 "[$]::sqrt requires feature 'mips2'"
+           -target mips-unknown-elf -march=r3000)
+    return()
+endif()
+
 reject(integer "[$]::sqrt requires floating operands"
        -target x86_64-unknown-linux-gnu -DINTEGER)
 reject(mixed "[$]::fmin requires operands of one floating type"
@@ -27,5 +33,3 @@ reject(arity "[$]::copysign requires two arguments"
        -target x86_64-unknown-linux-gnu -DARITY)
 reject(evaluated "[$]::fmax requires operands of one floating type"
        -target x86_64-unknown-linux-gnu -DEVALUATED)
-reject(mips1 "[$]::sqrt requires feature 'mips2'"
-       -target mips-unknown-elf -march=r3000)

@@ -25,6 +25,13 @@ function(reject_body name expected body)
     reject(${name}_unused "${expected}" "${helper}\nglobal u32 entry() { return 9u32; }")
     reject(${name}_called "${expected}" "${helper}\n[[macro]] static $::meta::tokens apply(in $::meta::tokens input) { return helper(input); }\nglobal u32 entry() { return apply!(9u32); }")
 endfunction()
+if(TEST_ARCH STREQUAL "mips")
+    reject(pointer_mips "pointer arithmetic requires a complete pointed-to object type"
+        "static $::meta::tokens helper(in $::meta::tokens input) { if (0u32) { void *p; ++p; } return input; }\nglobal u32 entry() { return 9u32; }"
+        -mprofile=mips64-n64)
+    return()
+endif()
+
 foreach(operator "%" "&" "|" "^" "<<" ">>")
     string(SHA256 key "${operator}")
     string(SUBSTRING "${key}" 0 10 key)
@@ -76,9 +83,6 @@ syntax Form : expression { prefix "form"; match "(" ")"; expand expand; }
 syntax Form;
 global u32 entry() { return form (); }
 ]=])
-reject(pointer_mips "pointer arithmetic requires a complete pointed-to object type"
-    "static $::meta::tokens helper(in $::meta::tokens input) { if (0u32) { void *p; ++p; } return input; }\nglobal u32 entry() { return 9u32; }"
-    -mprofile=mips64-n64)
 
 # ABI aliases are model entities, not distinct callable types. Exercise both
 # ordinary lowering and a reached meta helper, including a user model alias.

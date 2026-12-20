@@ -11,9 +11,10 @@ global u32 output;
 ]=])
 
 # Overlap and omission spell the same contract on every native target.
-foreach(config "x86-64;x86_64-unknown-linux-gnu;r12d;r12;64"
-               "mips;mipsel-unknown-elf;s0;s0;32"
-               "aarch64;aarch64-unknown-linux-gnu;w19;x19;64")
+set(configs_x86_64 "x86-64\;x86_64-unknown-linux-gnu\;r12d\;r12\;64")
+set(configs_mips "mips\;mipsel-unknown-elf\;s0\;s0\;32")
+set(configs_aarch64 "aarch64\;aarch64-unknown-linux-gnu\;w19\;x19\;64")
+foreach(config IN LISTS configs_${TEST_ARCH})
     list(GET config 0 architecture)
     list(GET config 1 triple)
     list(GET config 2 view)

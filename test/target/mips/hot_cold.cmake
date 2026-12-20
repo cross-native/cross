@@ -59,8 +59,10 @@ endfunction()
 set(split cold_returns cold_calls cold_loops cold_frame cold_likely cold_table)
 set(profile "-fprofile-sample-use=${PROFILE}")
 
-foreach(config "vr4300|-mprofile=vr4300-o32" "x86_64|-target;x86_64-unknown-linux-gnu"
-               "aarch64|-target;aarch64-none-elf")
+set(configs_mips "vr4300|-mprofile=vr4300-o32")
+set(configs_x86_64 "x86_64|-target\;x86_64-unknown-linux-gnu")
+set(configs_aarch64 "aarch64|-target\;aarch64-none-elf")
+foreach(config IN LISTS configs_${TEST_ARCH})
     string(REPLACE "|" ";" target_flags "${config}")
     list(GET target_flags 0 target)
     list(REMOVE_AT target_flags 0)

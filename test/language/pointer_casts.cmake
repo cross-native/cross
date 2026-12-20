@@ -67,9 +67,13 @@ static u32 read_through() {
 global u32 evaluated = read_through();
 $::static_assert(read_through() == 6u32, "a read through a cast-away const pointer");
 ]=])
+if(TEST_ARCH STREQUAL "mips")
+    string(REPLACE "[[abi(\"sysv_abi\")]] " "" mips_casts "${casts}")
+    accept(casts_mips "${mips_casts}" -target mips-unknown-elf)
+    return()
+endif()
+
 accept(casts_x86_64 "${casts}")
-string(REPLACE "[[abi(\"sysv_abi\")]] " "" mips_casts "${casts}")
-accept(casts_mips "${mips_casts}" -target mips-unknown-elf)
 file(READ "${OUTPUT}/casts_x86_64.s" assembly)
 if(NOT assembly MATCHES "table_view:\n\t\\.quad [A-Za-z0-9_]*table\\+4\n" OR
    NOT assembly MATCHES "evaluated:\n\t\\.long 6\n")

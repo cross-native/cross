@@ -8,7 +8,7 @@ import shutil
 import subprocess
 import sys
 
-cc, directory = sys.argv[1:]
+cc, directory, test_arch = sys.argv[1:]
 work = Path(directory).resolve()
 work.mkdir(parents=True, exist_ok=True)
 dump = shutil.which("llvm-dwarfdump")
@@ -18,6 +18,8 @@ source = Path(__file__).with_suffix(".x")
 profile = Path(__file__).with_suffix(".prof")
 for name, target in (("o32", ["-target", "mips-unknown-elf"]), ("n64", ["-mprofile=n64"]),
                      ("x86_64", ["-target", "x86_64-unknown-linux-gnu"])):
+    if ("x86_64" if name == "x86_64" else "mips") != test_arch:
+        continue
     obj = work / (name + ".o")
     subprocess.run([cc, *target, "-c", "-O2", "-g", "-ffunction-sections", "-fno-eval-calls",
                     f"-fprofile-sample-use={profile}", source, "-o", obj], check=True)

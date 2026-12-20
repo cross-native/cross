@@ -28,6 +28,38 @@ function(reject case expected source)
     endif()
 endfunction()
 
+set(attributed_helper [=[
+[[cold, noinline]] static $::meta::tokens helper(in $::meta::tokens input) { return input; }
+[[eval_only]] static u32 constant() { return 9u32; }
+[[macro]] static $::meta::tokens apply(in $::meta::tokens input) {
+    if (constant() != 9u32) return $::quote { invalid_result };
+    return helper(input);
+}
+global u32 entry() { return apply!(9u32); }
+]=])
+set(modes_x86_64 native custom)
+set(modes_mips mips mipsel mips64 mips64el)
+foreach(mode IN LISTS modes_${TEST_ARCH})
+    set(flags -O2)
+    if(mode STREQUAL custom)
+        list(APPEND flags "--model=${CMAKE_CURRENT_LIST_DIR}/../model/custom.y" -mprofile=test-profile)
+    elseif(NOT mode STREQUAL native)
+        list(APPEND flags -target "${mode}-unknown-linux-gnu")
+    endif()
+    compile(attributed_helper_${mode} "${attributed_helper}" ${flags})
+    if(NOT result EQUAL 0)
+        message(FATAL_ERROR "${mode} valid attributed helpers failed\n${err}")
+    endif()
+    file(READ "${directory}/attributed_helper_${mode}.s" assembly)
+    if(assembly MATCHES "helper|constant|apply")
+        message(FATAL_ERROR "${mode} attributed translation-only helper acquired a runtime symbol\n${assembly}")
+    endif()
+endforeach()
+
+if(NOT TEST_ARCH STREQUAL "x86_64")
+    return()
+endif()
+
 foreach(level O0 O2)
     foreach(attribute IN ITEMS always_inline cold eval_only hot may_alias musttail naked
             no_stack_protector noinit noinline noreturn packed raw_inline retain returns_twice
@@ -972,29 +1004,3 @@ syntax Keep;
 keep [[eval_only(123u32)]] static u32 retained() { return 9u32; }
 global u32 entry() { return 9u32; }
 ]=])
-
-set(attributed_helper [=[
-[[cold, noinline]] static $::meta::tokens helper(in $::meta::tokens input) { return input; }
-[[eval_only]] static u32 constant() { return 9u32; }
-[[macro]] static $::meta::tokens apply(in $::meta::tokens input) {
-    if (constant() != 9u32) return $::quote { invalid_result };
-    return helper(input);
-}
-global u32 entry() { return apply!(9u32); }
-]=])
-foreach(mode native custom mips mipsel mips64 mips64el)
-    set(flags -O2)
-    if(mode STREQUAL custom)
-        list(APPEND flags "--model=${CMAKE_CURRENT_LIST_DIR}/../model/custom.y" -mprofile=test-profile)
-    elseif(NOT mode STREQUAL native)
-        list(APPEND flags -target "${mode}-unknown-linux-gnu")
-    endif()
-    compile(attributed_helper_${mode} "${attributed_helper}" ${flags})
-    if(NOT result EQUAL 0)
-        message(FATAL_ERROR "${mode} valid attributed helpers failed\n${err}")
-    endif()
-    file(READ "${directory}/attributed_helper_${mode}.s" assembly)
-    if(assembly MATCHES "helper|constant|apply")
-        message(FATAL_ERROR "${mode} attributed translation-only helper acquired a runtime symbol\n${assembly}")
-    endif()
-endforeach()

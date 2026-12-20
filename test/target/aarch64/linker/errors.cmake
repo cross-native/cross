@@ -29,6 +29,15 @@ set(text "-Ttext=0x40080000")
 set(far "--section-start=.far=")
 set(head "\t.text\n\t.globl _start\n_start:\n")
 
+if(TEST_ARCH STREQUAL "mips")
+    # PIE needs a target with relative relocations.
+    file(WRITE "${OUTPUT}/mips.s" "${head}\tjr $ra\n")
+    run_checked("as for MIPS" "${AS}" -target mips-unknown-elf "${OUTPUT}/mips.s" -o "${OUTPUT}/mips.o")
+    run_failing("ld -pie for MIPS" "${LD}" -pie "${OUTPUT}/mips.o" -o "${OUTPUT}/mips.elf")
+    expect("ld -pie for MIPS" "${run_stderr}" "position-independent executables are not supported for ELF machine 8")
+    return()
+endif()
+
 # Out of range, each just past its limit.
 link_fails(condbr19 "${head}\tnop\n\tb.eq target\n\t.section .far,\"ax\"\n\t.globl target\ntarget:\n\tret\n"
            "${text};${far}0x40180004"
@@ -112,8 +121,3 @@ foreach(triple aarch64_be aarch64-linux-gnu_ilp32)
     run_failing("ld ${triple}" "${LD}" "${OUTPUT}/${triple}.o" -o "${OUTPUT}/${triple}.elf")
     expect("${triple}" "${run_stderr}" "${triple}\\.o: only little-endian ELF64 AArch64 objects are supported")
 endforeach()
-# PIE needs a target with relative relocations.
-file(WRITE "${OUTPUT}/mips.s" "${head}\tjr $ra\n")
-run_checked("as for MIPS" "${AS}" -target mips-unknown-elf "${OUTPUT}/mips.s" -o "${OUTPUT}/mips.o")
-run_failing("ld -pie for MIPS" "${LD}" -pie "${OUTPUT}/mips.o" -o "${OUTPUT}/mips.elf")
-expect("ld -pie for MIPS" "${run_stderr}" "position-independent executables are not supported for ELF machine 8")

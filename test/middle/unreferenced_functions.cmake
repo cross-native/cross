@@ -38,8 +38,12 @@ function(check name)
     endforeach()
 endfunction()
 
+if(TEST_ARCH STREQUAL "mips")
+    check(vr4300 -S -mprofile=vr4300-o32)
+    return()
+endif()
+
 check(x86_64 -S -target x86_64-unknown-linux-gnu)
-check(vr4300 -S -mprofile=vr4300-o32)
 if(LLVM_TEXT)
     check(llvm -emit-llvm -target x86_64-unknown-linux-gnu)
 endif()

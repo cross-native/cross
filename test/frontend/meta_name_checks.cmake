@@ -43,6 +43,76 @@ function(reject_body name body)
         check(${name}_${use} "unresolved name 'missing'" "${helper}\n${suffix}")
     endforeach()
 endfunction()
+set(valid [=[
+namespace Names {
+    enum Choice { item = 3u32 };
+    static u32 object = 4u32;
+    static T identity<T>(in T value) { return value; }
+}
+struct Record { u32 field; };
+[[macro]] static $::meta::tokens private_labels(in $::meta::tokens input) {
+    return $::quote { private_point: ; };
+}
+[[macro]] static $::meta::tokens fresh_labels(in $::meta::tokens input) {
+    $::meta::tokens first = $::meta::gensym("same");
+    $::meta::tokens second = $::meta::gensym("same");
+    return $::quote { $::unquote(first): ; $::unquote(second): ; };
+}
+static $::meta::tokens helper(in $::meta::tokens input) {
+    using Names;
+    bool true = 1u32, false = 0u32;
+    struct Record value = {item};
+    uptr size = sizeof(value.field) + $::alignof(value.field);
+    u32 result = identity(value.field);
+    { u32 result = 5u32; ++result; }
+    if (0u32) {
+        private_labels!() private_labels!() fresh_labels!()
+        object; Names::object;
+        u32 end = 0u32;
+        goto end; // A direct label wins over the ordinary scalar object.
+        end: ;
+        label destination = (label)0uptr;
+        goto destination;
+        goto (destination);
+        goto (1u32 ? destination : destination);
+    }
+    // Raw tokens and strings need no ordinary declaration until used as code.
+    $::meta::tokens raw = $::quote { not_declared() + not_a_value };
+    $::meta::tokens parsed = $::meta::parse("still_not_declared");
+    $::meta::tokens composed = $::quote { $::unquote(raw) };
+    if (!true || false || result != 3u32 || size == 0uptr) return $::quote { 0u32 };
+    if (!$::has_attribute(syntax_expander) || !$::has_builtin($::meta::parse)) return $::quote { 0u32 };
+    return input;
+}
+[[macro]] static $::meta::tokens apply(in $::meta::tokens input) { return helper(input); }
+$::static_assert(apply!(9u32) == 9u32, "ordinary lookup and quotation");
+global u32 entry() { goto done; done: return apply!(9u32); }
+global bool query(in uptr value) {
+    return $::atomic_is_lock_free(uptr) && $::atomic_is_lock_free(value);
+}
+]=])
+set(profiles_x86_64 host custom)
+set(profiles_mips o32 n64 n64_le)
+foreach(profile IN LISTS profiles_${TEST_ARCH})
+    set(flags)
+    if(profile STREQUAL custom)
+        list(APPEND flags "--model=${MODEL}" -mabi=odd_abi)
+    elseif(profile STREQUAL o32)
+        list(APPEND flags -mprofile=r3000-o32)
+    elseif(profile STREQUAL n64)
+        list(APPEND flags -mprofile=mips64-n64)
+    elseif(profile STREQUAL n64_le)
+        list(APPEND flags -mprofile=mips64el-n64)
+    endif()
+    check(valid_${profile} accept "${valid}" ${flags})
+    check(missing_${profile} "unresolved name 'missing'"
+        "static $::meta::tokens helper(in $::meta::tokens input) { if (0u32) missing(); return input; }\nglobal u32 entry() { return 9u32; }" ${flags})
+endforeach()
+
+if(NOT TEST_ARCH STREQUAL "x86_64")
+    return()
+endif()
+
 reject_body(value "missing + 1u32;")
 reject_body(function "missing();")
 reject_body(initializer "u32 value = missing;")
@@ -276,70 +346,6 @@ check(member_selector "record has no member named 'missing'"
     "struct Record { u32 field; }; static $::meta::tokens helper(in $::meta::tokens input) { if (0u32) { struct Record value; value.missing; } return input; }\nglobal u32 entry() { return 9u32; }")
 check(atomic_expression "unresolved name 'missing'"
     "global bool query() { return $::atomic_is_lock_free(missing); }")
-
-set(valid [=[
-namespace Names {
-    enum Choice { item = 3u32 };
-    static u32 object = 4u32;
-    static T identity<T>(in T value) { return value; }
-}
-struct Record { u32 field; };
-[[macro]] static $::meta::tokens private_labels(in $::meta::tokens input) {
-    return $::quote { private_point: ; };
-}
-[[macro]] static $::meta::tokens fresh_labels(in $::meta::tokens input) {
-    $::meta::tokens first = $::meta::gensym("same");
-    $::meta::tokens second = $::meta::gensym("same");
-    return $::quote { $::unquote(first): ; $::unquote(second): ; };
-}
-static $::meta::tokens helper(in $::meta::tokens input) {
-    using Names;
-    bool true = 1u32, false = 0u32;
-    struct Record value = {item};
-    uptr size = sizeof(value.field) + $::alignof(value.field);
-    u32 result = identity(value.field);
-    { u32 result = 5u32; ++result; }
-    if (0u32) {
-        private_labels!() private_labels!() fresh_labels!()
-        object; Names::object;
-        u32 end = 0u32;
-        goto end; // A direct label wins over the ordinary scalar object.
-        end: ;
-        label destination = (label)0uptr;
-        goto destination;
-        goto (destination);
-        goto (1u32 ? destination : destination);
-    }
-    // Raw tokens and strings need no ordinary declaration until used as code.
-    $::meta::tokens raw = $::quote { not_declared() + not_a_value };
-    $::meta::tokens parsed = $::meta::parse("still_not_declared");
-    $::meta::tokens composed = $::quote { $::unquote(raw) };
-    if (!true || false || result != 3u32 || size == 0uptr) return $::quote { 0u32 };
-    if (!$::has_attribute(syntax_expander) || !$::has_builtin($::meta::parse)) return $::quote { 0u32 };
-    return input;
-}
-[[macro]] static $::meta::tokens apply(in $::meta::tokens input) { return helper(input); }
-$::static_assert(apply!(9u32) == 9u32, "ordinary lookup and quotation");
-global u32 entry() { goto done; done: return apply!(9u32); }
-global bool query(in uptr value) {
-    return $::atomic_is_lock_free(uptr) && $::atomic_is_lock_free(value);
-}
-]=])
-foreach(profile host custom o32 n64 n64_le)
-    set(flags)
-    if(profile STREQUAL custom)
-        list(APPEND flags "--model=${MODEL}" -mabi=odd_abi)
-    elseif(profile STREQUAL o32)
-        list(APPEND flags -mprofile=r3000-o32)
-    elseif(profile STREQUAL n64)
-        list(APPEND flags -mprofile=mips64-n64)
-    elseif(profile STREQUAL n64_le)
-        list(APPEND flags -mprofile=mips64el-n64)
-    endif()
-    check(valid_${profile} accept "${valid}" ${flags})
-    check(missing_${profile} "unresolved name 'missing'"
-        "static $::meta::tokens helper(in $::meta::tokens input) { if (0u32) missing(); return input; }\nglobal u32 entry() { return 9u32; }" ${flags})
-endforeach()
 
 # Bind by declaration identity, not a shipped ABI or variadic-state spelling.
 file(READ "${MODEL}" model_source)

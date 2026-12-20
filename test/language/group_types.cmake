@@ -28,6 +28,12 @@ function(compile name)
     endif()
 endfunction()
 
+if(TEST_ARCH STREQUAL "mips")
+    compile(mips -target mips-unknown-elf -mprofile=r3000-o32 -mabi=o32 -S ${one} ${two} ${three}
+        -o "${OUTPUT}/mips.s")
+    return()
+endif()
+
 foreach(order "one;two;three" "three;one;two" "two;three;one")
     string(REPLACE ";" "_" stem "${order}")
     set(inputs)
@@ -46,8 +52,6 @@ foreach(order "one;two;three" "three;one;two" "two;three;one")
         message(FATAL_ERROR "${stem}: shared types produced wrong values")
     endif()
 endforeach()
-compile(mips -target mips-unknown-elf -mprofile=r3000-o32 -mabi=o32 -S ${one} ${two} ${three}
-    -o "${OUTPUT}/mips.s")
 
 # The example of a header shared by two inputs: link names, under any
 # mangling, are those of the inputs compiled separately.

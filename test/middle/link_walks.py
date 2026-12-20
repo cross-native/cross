@@ -59,14 +59,18 @@ def check_delay(*flags):
         assert re.search(r"\blw\s+[^\n]+\n\s+nop\n\s+beq\s", body), flags
 
 
+test_arch = sys.argv[2]
 for level in ("-O2", "-O3"):
-    for abi in ("x", "sysv_abi", "ms_abi"):
-        check_loads("-target", "x86_64-unknown-linux-gnu", "-mabi=" + abi, level)
-    check_loads("-target", "aarch64-none-elf", level)
-    for arch in ("mips", "mipsel"):
-        for cpu in ("r3000", "vr4300", "mips32r2"):
-            flags = ("-target", arch + "-unknown-elf", "-march=" + cpu, "-mabi=o32", level)
-            check_loads(*flags)
-            check_mips(*flags)
-            if cpu == "r3000":
-                check_delay(*flags)
+    if test_arch == "x86_64":
+        for abi in ("x", "sysv_abi", "ms_abi"):
+            check_loads("-target", "x86_64-unknown-linux-gnu", "-mabi=" + abi, level)
+    if test_arch == "aarch64":
+        check_loads("-target", "aarch64-none-elf", level)
+    if test_arch == "mips":
+        for arch in ("mips", "mipsel"):
+            for cpu in ("r3000", "vr4300", "mips32r2"):
+                flags = ("-target", arch + "-unknown-elf", "-march=" + cpu, "-mabi=o32", level)
+                check_loads(*flags)
+                check_mips(*flags)
+                if cpu == "r3000":
+                    check_delay(*flags)

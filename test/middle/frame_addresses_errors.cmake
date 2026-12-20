@@ -3,6 +3,17 @@
 cmake_minimum_required(VERSION 3.20)
 
 file(MAKE_DIRECTORY "${OUTPUT}")
+if(TEST_ARCH STREQUAL "mips")
+    # MIPS uses a hard-bound local for the raw exit register as well.
+    file(WRITE "${OUTPUT}/naked-mips.x" "[[naked, clobber(\"v0\")]] global void probe(in uptr link \"ra\") { register uptr value \"v0\" = $::stack_address(); $::_jr(link); $::_nop(); }")
+    execute_process(COMMAND "${CC}" -S -O2 -mprofile=vr4300-o32 "${OUTPUT}/naked-mips.x"
+        -o "${OUTPUT}/naked-mips.s" RESULT_VARIABLE status ERROR_VARIABLE stderr)
+    if(NOT status EQUAL 0)
+        message(FATAL_ERROR "MIPS naked stack read failed\n${stderr}")
+    endif()
+    return()
+endif()
+
 function(reject name source pattern)
     file(WRITE "${OUTPUT}/${name}.x" "${source}")
     execute_process(COMMAND "${CC}" -S -target x86_64-unknown-linux-gnu
@@ -31,11 +42,4 @@ endif()
 file(READ "${OUTPUT}/naked.s" assembly)
 if(NOT assembly MATCHES "movq[^\n]*%rsp[^\n]*%rax" OR assembly MATCHES "(pushq|subq|%rbp)")
     message(FATAL_ERROR "raw stack read requires exactly its declared registers\n${assembly}")
-endif()
-# MIPS uses a hard-bound local for the raw exit register as well.
-file(WRITE "${OUTPUT}/naked-mips.x" "[[naked, clobber(\"v0\")]] global void probe(in uptr link \"ra\") { register uptr value \"v0\" = $::stack_address(); $::_jr(link); $::_nop(); }")
-execute_process(COMMAND "${CC}" -S -O2 -mprofile=vr4300-o32 "${OUTPUT}/naked-mips.x"
-    -o "${OUTPUT}/naked-mips.s" RESULT_VARIABLE status ERROR_VARIABLE stderr)
-if(NOT status EQUAL 0)
-    message(FATAL_ERROR "MIPS naked stack read failed\n${stderr}")
 endif()

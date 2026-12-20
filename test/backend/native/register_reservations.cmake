@@ -10,15 +10,20 @@ profile "ra-reserved" {
 }
 ]=])
 file(WRITE "${OUTPUT}/simple.x" "global u64 sum(in u64 a, in u64 b) { return (a + b) * (a - b); }\n")
-foreach(level O0 O2)
-    execute_process(COMMAND "${CC}" -S -${level} "--model=${OUTPUT}/reserve.xm"
-                    -mprofile=ra-reserved -ffixed-x10 "${OUTPUT}/simple.x" -o -
-                    RESULT_VARIABLE status OUTPUT_VARIABLE assembly ERROR_VARIABLE errors)
-    if(NOT status EQUAL 0 OR assembly MATCHES "[wx](9|10|18)[, \\n]")
-        message(FATAL_ERROR "reserved AArch64 storage was used: ${errors}\n${assembly}")
-    endif()
-endforeach()
-foreach(target aarch64-none-elf x86_64-unknown-linux-gnu mips-unknown-elf)
+if(TEST_ARCH STREQUAL "aarch64")
+    foreach(level O0 O2)
+        execute_process(COMMAND "${CC}" -S -${level} "--model=${OUTPUT}/reserve.xm"
+                        -mprofile=ra-reserved -ffixed-x10 "${OUTPUT}/simple.x" -o -
+                        RESULT_VARIABLE status OUTPUT_VARIABLE assembly ERROR_VARIABLE errors)
+        if(NOT status EQUAL 0 OR assembly MATCHES "[wx](9|10|18)[, \\n]")
+            message(FATAL_ERROR "reserved AArch64 storage was used: ${errors}\n${assembly}")
+        endif()
+    endforeach()
+endif()
+set(targets_aarch64 aarch64-none-elf)
+set(targets_x86_64 x86_64-unknown-linux-gnu)
+set(targets_mips mips-unknown-elf)
+foreach(target IN LISTS targets_${TEST_ARCH})
     execute_process(COMMAND "${CC}" -target ${target} -ffixed-no_such_register
                     -S "${OUTPUT}/simple.x" -o -
                     RESULT_VARIABLE status OUTPUT_QUIET ERROR_VARIABLE errors)
@@ -26,7 +31,8 @@ foreach(target aarch64-none-elf x86_64-unknown-linux-gnu mips-unknown-elf)
         message(FATAL_ERROR "unknown reservation accepted: ${target}: ${errors}")
     endif()
 endforeach()
-file(WRITE "${OUTPUT}/distinct.xm" [=[
+if(TEST_ARCH STREQUAL "aarch64")
+    file(WRITE "${OUTPUT}/distinct.xm" [=[
 instruction "ra-distinct" {
     architecture = "aarch64";
     mnemonic = "radistinct";
@@ -38,19 +44,20 @@ instruction "ra-distinct" {
     builtin = false;
 }
 ]=])
-file(WRITE "${OUTPUT}/good.s" "radistinct x1, x2\n")
-file(WRITE "${OUTPUT}/bad.s" "radistinct x1, x1\n")
-execute_process(COMMAND "${AS}" -target aarch64-none-elf "--model=${OUTPUT}/distinct.xm"
-                "${OUTPUT}/good.s" -o "${OUTPUT}/good.o"
-                RESULT_VARIABLE status ERROR_VARIABLE errors)
-if(NOT status EQUAL 0)
-    message(FATAL_ERROR "distinct model rejected: ${errors}")
-endif()
-execute_process(COMMAND "${AS}" -target aarch64-none-elf "--model=${OUTPUT}/distinct.xm"
-                "${OUTPUT}/bad.s" -o "${OUTPUT}/bad.o"
-                RESULT_VARIABLE status ERROR_VARIABLE errors)
-if(status EQUAL 0 OR NOT errors MATCHES "distinct registers")
-    message(FATAL_ERROR "equal distinct operands accepted: ${errors}")
+    file(WRITE "${OUTPUT}/good.s" "radistinct x1, x2\n")
+    file(WRITE "${OUTPUT}/bad.s" "radistinct x1, x1\n")
+    execute_process(COMMAND "${AS}" -target aarch64-none-elf "--model=${OUTPUT}/distinct.xm"
+                    "${OUTPUT}/good.s" -o "${OUTPUT}/good.o"
+                    RESULT_VARIABLE status ERROR_VARIABLE errors)
+    if(NOT status EQUAL 0)
+        message(FATAL_ERROR "distinct model rejected: ${errors}")
+    endif()
+    execute_process(COMMAND "${AS}" -target aarch64-none-elf "--model=${OUTPUT}/distinct.xm"
+                    "${OUTPUT}/bad.s" -o "${OUTPUT}/bad.o"
+                    RESULT_VARIABLE status ERROR_VARIABLE errors)
+    if(status EQUAL 0 OR NOT errors MATCHES "distinct registers")
+        message(FATAL_ERROR "equal distinct operands accepted: ${errors}")
+    endif()
 endif()
 
 # Keep enough independent values alive across a call to exercise preserved
@@ -76,7 +83,9 @@ profile "ra-x86" {
     reserved_registers = ["r13d"];
 }
 ]=])
-foreach(architecture mips x86)
+set(architectures_mips mips)
+set(architectures_x86_64 x86)
+foreach(architecture IN LISTS architectures_${TEST_ARCH})
     if(architecture STREQUAL "mips")
         set(abi o32)
         set(target mips-unknown-elf)
@@ -105,62 +114,65 @@ foreach(architecture mips x86)
     endif()
 endforeach()
 
-foreach(reg eax r11 xmm3)
-    execute_process(COMMAND "${CC}" -target x86_64-unknown-linux-gnu -ffixed-${reg}
+if(TEST_ARCH STREQUAL "x86_64")
+    foreach(reg eax r11 xmm3)
+        execute_process(COMMAND "${CC}" -target x86_64-unknown-linux-gnu -ffixed-${reg}
+                        -O2 -S "${OUTPUT}/simple.x" -o -
+                        RESULT_VARIABLE status OUTPUT_QUIET ERROR_VARIABLE errors)
+        if(NOT status EQUAL 0)
+            message(FATAL_ERROR "unused x86-64 staging reservation -ffixed-${reg} rejected: ${errors}")
+        endif()
+    endforeach()
+elseif(TEST_ARCH STREQUAL "mips")
+    execute_process(COMMAND "${CC}" -target mips-unknown-elf -ffixed-t0
                     -O2 -S "${OUTPUT}/simple.x" -o -
                     RESULT_VARIABLE status OUTPUT_QUIET ERROR_VARIABLE errors)
     if(NOT status EQUAL 0)
-        message(FATAL_ERROR "unused x86-64 staging reservation -ffixed-${reg} rejected: ${errors}")
+        message(FATAL_ERROR "MIPS could not replace a reserved staging register: ${errors}")
     endif()
-endforeach()
-execute_process(COMMAND "${CC}" -target mips-unknown-elf -ffixed-t0
-                -O2 -S "${OUTPUT}/simple.x" -o -
-                RESULT_VARIABLE status OUTPUT_QUIET ERROR_VARIABLE errors)
-if(NOT status EQUAL 0)
-    message(FATAL_ERROR "MIPS could not replace a reserved staging register: ${errors}")
-endif()
 
-# A reserved FR=0 register still names its pair in a save: an o32 entry that
-# calls a function preserving no FPR saves each even/odd pair as a doubleword,
-# also the pair whose even register is outside the palette.
-file(WRITE "${OUTPUT}/fixed_pair.x" "[[noinline]] global u32 xcallee(in u32 a) { return a * 3u32; }\n[[abi(\"o32\"), noinline]] global u32 entry(in u32 a) { return xcallee(a) + 1u32; }\n")
-foreach(fixed_case "mips32r2;-mfp32;-O2;f20" "mips32;-O2;f24" "mips2;-O0;f30")
-    list(POP_BACK fixed_case reg)
-    list(POP_FRONT fixed_case march)
-    execute_process(COMMAND "${CC}" -target mips-unknown-elf -march=${march} ${fixed_case}
-                    -ffixed-${reg} -S "${OUTPUT}/fixed_pair.x" -o -
+    # A reserved FR=0 register still names its pair in a save: an o32 entry that
+    # calls a function preserving no FPR saves each even/odd pair as a doubleword,
+    # also the pair whose even register is outside the palette.
+    file(WRITE "${OUTPUT}/fixed_pair.x" "[[noinline]] global u32 xcallee(in u32 a) { return a * 3u32; }\n[[abi(\"o32\"), noinline]] global u32 entry(in u32 a) { return xcallee(a) + 1u32; }\n")
+    foreach(fixed_case "mips32r2;-mfp32;-O2;f20" "mips32;-O2;f24" "mips2;-O0;f30")
+        list(POP_BACK fixed_case reg)
+        list(POP_FRONT fixed_case march)
+        execute_process(COMMAND "${CC}" -target mips-unknown-elf -march=${march} ${fixed_case}
+                        -ffixed-${reg} -S "${OUTPUT}/fixed_pair.x" -o -
+                        RESULT_VARIABLE status OUTPUT_VARIABLE assembly ERROR_VARIABLE errors)
+        if(NOT status EQUAL 0 OR NOT assembly MATCHES "sdc1[\t ]+[$]${reg},")
+            message(FATAL_ERROR "${march} -ffixed-${reg} lost its pair save: ${errors}\n${assembly}")
+        endif()
+    endforeach()
+elseif(TEST_ARCH STREQUAL "aarch64")
+    # A conservative PHI-cycle estimate must not reject encodable wide accesses.
+    set(wide "global volatile u64 wide_data[700];\nglobal u64 wide(in u64 n) {\n")
+    foreach(index RANGE 0 699)
+        string(APPEND wide "  u64 s${index} = wide_data[${index}];\n")
+    endforeach()
+    string(APPEND wide "  for (u64 k = 0u64; k < n; ++k) {\n")
+    foreach(index RANGE 0 699)
+        math(EXPR next "(${index} + 1) % 700")
+        string(APPEND wide "    s${index} = s${index} + s${next};\n")
+    endforeach()
+    string(APPEND wide "  }\n  return 0u64")
+    foreach(index RANGE 0 699)
+        string(APPEND wide " + s${index}")
+    endforeach()
+    string(APPEND wide ";\n}\n")
+    file(WRITE "${OUTPUT}/wide.x" "${wide}")
+    execute_process(COMMAND "${CC}" -target aarch64-none-elf -mabi=aapcs64 -O2
+                    -ffixed-x16 -fcheck-machine-writes -S "${OUTPUT}/wide.x" -o -
                     RESULT_VARIABLE status OUTPUT_VARIABLE assembly ERROR_VARIABLE errors)
-    if(NOT status EQUAL 0 OR NOT assembly MATCHES "sdc1[\t ]+[$]${reg},")
-        message(FATAL_ERROR "${march} -ffixed-${reg} lost its pair save: ${errors}\n${assembly}")
+    if(NOT status EQUAL 0 OR assembly MATCHES "[wx]16[, \n]")
+        message(FATAL_ERROR "encodable wide PHI homes incorrectly require x16: ${errors}")
     endif()
-endforeach()
-
-# A conservative PHI-cycle estimate must not reject encodable wide accesses.
-set(wide "global volatile u64 wide_data[700];\nglobal u64 wide(in u64 n) {\n")
-foreach(index RANGE 0 699)
-    string(APPEND wide "  u64 s${index} = wide_data[${index}];\n")
-endforeach()
-string(APPEND wide "  for (u64 k = 0u64; k < n; ++k) {\n")
-foreach(index RANGE 0 699)
-    math(EXPR next "(${index} + 1) % 700")
-    string(APPEND wide "    s${index} = s${index} + s${next};\n")
-endforeach()
-string(APPEND wide "  }\n  return 0u64")
-foreach(index RANGE 0 699)
-    string(APPEND wide " + s${index}")
-endforeach()
-string(APPEND wide ";\n}\n")
-file(WRITE "${OUTPUT}/wide.x" "${wide}")
-execute_process(COMMAND "${CC}" -target aarch64-none-elf -mabi=aapcs64 -O2
-                -ffixed-x16 -fcheck-machine-writes -S "${OUTPUT}/wide.x" -o -
-                RESULT_VARIABLE status OUTPUT_VARIABLE assembly ERROR_VARIABLE errors)
-if(NOT status EQUAL 0 OR assembly MATCHES "[wx]16[, \n]")
-    message(FATAL_ERROR "encodable wide PHI homes incorrectly require x16: ${errors}")
-endif()
-set(frame_repro "${CMAKE_CURRENT_LIST_DIR}/../../target/aarch64/codegen/allocator/regressions")
-execute_process(COMMAND "${CC}" -target aarch64-none-elf "--model=${frame_repro}/models.xm"
-                -ffixed-x16 -O2 -S "${frame_repro}/preserved_x16_frame_scratch.x" -o -
-                RESULT_VARIABLE status OUTPUT_QUIET ERROR_VARIABLE errors)
-if(status EQUAL 0 OR NOT errors MATCHES "large AArch64 frame access requires reserved register x16")
-    message(FATAL_ERROR "a required reserved x16 was not diagnosed: ${errors}")
+    set(frame_repro "${CMAKE_CURRENT_LIST_DIR}/../../target/aarch64/codegen/allocator/regressions")
+    execute_process(COMMAND "${CC}" -target aarch64-none-elf "--model=${frame_repro}/models.xm"
+                    -ffixed-x16 -O2 -S "${frame_repro}/preserved_x16_frame_scratch.x" -o -
+                    RESULT_VARIABLE status OUTPUT_QUIET ERROR_VARIABLE errors)
+    if(status EQUAL 0 OR NOT errors MATCHES "large AArch64 frame access requires reserved register x16")
+        message(FATAL_ERROR "a required reserved x16 was not diagnosed: ${errors}")
+    endif()
 endif()

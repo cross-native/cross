@@ -420,6 +420,31 @@ include(CTest)
 if(BUILD_TESTING)
     # Several test drivers and fixture generators are Python scripts.
     find_package(Python3 3.11 COMPONENTS Interpreter QUIET)
+    # Give each target a separate CTest filter, working directory and output prefix.
+    function(cross_target_tests name script)
+        cmake_parse_arguments(PARSE_ARGV 2 test "" "SKIP_RETURN_CODE"
+            "ARCHS;LABELS;MIPS_LABELS;X86_64_LABELS;AARCH64_LABELS;ARGS")
+        foreach(arch IN LISTS test_ARCHS)
+            set(case "${name}_${arch}")
+            set(dir "${CMAKE_CURRENT_BINARY_DIR}/${case}")
+            file(MAKE_DIRECTORY "${dir}")
+            if(script MATCHES "[.]py$")
+                add_test(NAME ${case} WORKING_DIRECTORY "${dir}"
+                    COMMAND "${Python3_EXECUTABLE}" "${script}" ${test_ARGS} ${arch})
+            else()
+                add_test(NAME ${case} WORKING_DIRECTORY "${dir}"
+                    COMMAND "${CMAKE_COMMAND}" ${test_ARGS}
+                            -DTEST_ARCH=${arch} "-DOUTPUT=${dir}/out" -P "${script}")
+            endif()
+            string(TOUPPER "${arch}" key)
+            set_property(TEST ${case} PROPERTY LABELS
+                arch.${arch} ${test_LABELS} ${test_${key}_LABELS})
+            if(test_SKIP_RETURN_CODE)
+                set_property(TEST ${case} PROPERTY SKIP_RETURN_CODE ${test_SKIP_RETURN_CODE})
+            endif()
+        endforeach()
+    endfunction()
+
     function(cross_syntax_test_labels name arch profile)
         set_property(TEST ${name} APPEND PROPERTY LABELS
             frontend feature.syntax arch.${arch} profile.${profile} ${ARGN})
@@ -490,13 +515,10 @@ if(BUILD_TESTING)
                      -P "${CMAKE_SOURCE_DIR}/test/language/musttail_evaluation.cmake")
     set_tests_properties(cross_musttail_evaluation PROPERTIES
         LABELS "feature.musttail;feature.evaluation;arch.x86_64;check.compile")
-    add_test(NAME cross_compile_scaling
-             COMMAND "${CMAKE_COMMAND}"
-                     -DCC=$<TARGET_FILE:cross_cc>
-                     -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/compile-scaling
-                     -P "${CMAKE_SOURCE_DIR}/test/language/compile_scaling.cmake")
-    set_tests_properties(cross_compile_scaling PROPERTIES
-        LABELS "feature.resources;arch.x86_64;arch.aarch64;check.compile;opt.O0;opt.O2")
+    cross_target_tests(cross_compile_scaling "${CMAKE_SOURCE_DIR}/test/language/compile_scaling.cmake"
+        ARCHS x86_64 aarch64
+        LABELS feature.resources check.compile opt.O0 opt.O2
+        ARGS -DCC=$<TARGET_FILE:cross_cc>)
     add_test(NAME cross_storage_constraints
              COMMAND "${CMAKE_COMMAND}"
                      -DCC=$<TARGET_FILE:cross_cc>
@@ -547,30 +569,22 @@ if(BUILD_TESTING)
         set_tests_properties(cross_runtime_abi_alias_redeclaration_${level} PROPERTIES
             LABELS "backend.native;arch.x86_64;check.runtime;feature.abi;feature.linkage;opt.${level}")
     endforeach()
-    add_test(NAME cross_evaluation_union_member_pointer
-             COMMAND "${CMAKE_COMMAND}"
-                     -DCC=$<TARGET_FILE:cross_cc>
-                     -DSOURCE=${CMAKE_SOURCE_DIR}/test/frontend/union_member_pointer.x
-                     -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/evaluation-union-member-pointer
-                     -P "${CMAKE_SOURCE_DIR}/test/frontend/union_member_pointer.cmake")
-    set_tests_properties(cross_evaluation_union_member_pointer PROPERTIES
-        LABELS "frontend;arch.x86_64;arch.aarch64;arch.mips;check.compile;diagnostics;feature.evaluation")
-    add_test(NAME cross_may_alias_checks
-             COMMAND "${CMAKE_COMMAND}"
-                     -DCC=$<TARGET_FILE:cross_cc>
-                     -DSOURCE=${CMAKE_SOURCE_DIR}/test/language/may_alias.x
-                     -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/may-alias-checks
-                     -P "${CMAKE_SOURCE_DIR}/test/language/may_alias_checks.cmake")
-    set_tests_properties(cross_may_alias_checks PROPERTIES
-        LABELS "frontend;arch.x86_64;arch.mips;endian.big;endian.little;check.compile;diagnostics;feature.attributes;feature.evaluation")
-    add_test(NAME cross_record_copy_overlap
-             COMMAND "${CMAKE_COMMAND}"
-                     -DCC=$<TARGET_FILE:cross_cc>
-                     -DSOURCE=${CMAKE_SOURCE_DIR}/test/language/record_copy_overlap.x
-                     -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/record-copy-overlap
-                     -P "${CMAKE_SOURCE_DIR}/test/language/record_copy_overlap.cmake")
-    set_tests_properties(cross_record_copy_overlap PROPERTIES
-        LABELS "frontend;arch.x86_64;arch.mips;endian.big;endian.little;check.compile;diagnostics;feature.records;feature.evaluation")
+    cross_target_tests(cross_evaluation_union_member_pointer "${CMAKE_SOURCE_DIR}/test/frontend/union_member_pointer.cmake"
+        ARCHS x86_64 aarch64 mips
+        LABELS frontend check.compile diagnostics feature.evaluation
+        ARGS -DCC=$<TARGET_FILE:cross_cc>
+             -DSOURCE=${CMAKE_SOURCE_DIR}/test/frontend/union_member_pointer.x)
+    cross_target_tests(cross_may_alias_checks "${CMAKE_SOURCE_DIR}/test/language/may_alias_checks.cmake"
+        ARCHS x86_64 mips
+        LABELS frontend endian.little check.compile diagnostics feature.attributes feature.evaluation
+        MIPS_LABELS endian.big
+        ARGS -DCC=$<TARGET_FILE:cross_cc> -DSOURCE=${CMAKE_SOURCE_DIR}/test/language/may_alias.x)
+    cross_target_tests(cross_record_copy_overlap "${CMAKE_SOURCE_DIR}/test/language/record_copy_overlap.cmake"
+        ARCHS x86_64 mips
+        LABELS frontend check.compile diagnostics feature.records feature.evaluation
+        MIPS_LABELS endian.big
+        X86_64_LABELS endian.little
+        ARGS -DCC=$<TARGET_FILE:cross_cc> -DSOURCE=${CMAKE_SOURCE_DIR}/test/language/record_copy_overlap.x)
     foreach(arch x86_64 mips)
         add_test(NAME cross_aligned_typedef_${arch}
                  COMMAND "${CMAKE_COMMAND}"
@@ -789,24 +803,19 @@ if(BUILD_TESTING)
         set_tests_properties(cross_runtime_generic_noalloc_${profile} PROPERTIES
             LABELS "check.runtime;arch.x86_64;backend.native;feature.generic")
     endforeach()
-    add_test(NAME cross_generic_actual_floats
-             COMMAND "${CMAKE_COMMAND}"
-                     -DCC=$<TARGET_FILE:cross_cc>
-                     -DSOURCE=${CMAKE_SOURCE_DIR}/test/language/generic_actual_floats.x
-                     -DMODEL=${CMAKE_SOURCE_DIR}/test/model/custom.y
-                     -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/generic-actual-floats
-                     -P "${CMAKE_SOURCE_DIR}/test/language/generic_actual_floats.cmake")
-    set_tests_properties(cross_generic_actual_floats PROPERTIES
-        LABELS "check.compile;arch.x86_64;arch.mips;feature.generic;profile.custom")
-    add_test(NAME cross_generic_assertions
-             COMMAND "${CMAKE_COMMAND}"
-                     -DCC=$<TARGET_FILE:cross_cc>
-                     -DSOURCE=${CMAKE_SOURCE_DIR}/test/language/generic_assertions.x
-                     -DMODEL=${CMAKE_SOURCE_DIR}/test/model/custom.y
-                     -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/generic-assertions
-                     -P "${CMAKE_SOURCE_DIR}/test/language/generic_assertions.cmake")
-    set_tests_properties(cross_generic_assertions PROPERTIES
-        LABELS "check.compile;arch.x86_64;arch.mips;feature.generic;feature.assertions;profile.custom")
+    cross_target_tests(cross_generic_actual_floats "${CMAKE_SOURCE_DIR}/test/language/generic_actual_floats.cmake"
+        ARCHS x86_64 mips
+        LABELS check.compile feature.generic
+        X86_64_LABELS profile.custom
+        ARGS -DCC=$<TARGET_FILE:cross_cc>
+             -DSOURCE=${CMAKE_SOURCE_DIR}/test/language/generic_actual_floats.x
+             -DMODEL=${CMAKE_SOURCE_DIR}/test/model/custom.y)
+    cross_target_tests(cross_generic_assertions "${CMAKE_SOURCE_DIR}/test/language/generic_assertions.cmake"
+        ARCHS x86_64 mips
+        LABELS check.compile feature.generic feature.assertions
+        X86_64_LABELS profile.custom
+        ARGS -DCC=$<TARGET_FILE:cross_cc> -DSOURCE=${CMAKE_SOURCE_DIR}/test/language/generic_assertions.x
+             -DMODEL=${CMAKE_SOURCE_DIR}/test/model/custom.y)
     add_test(NAME cross_block_assertion_checks
              COMMAND "${CMAKE_COMMAND}"
                      -DCC=$<TARGET_FILE:cross_cc>
@@ -1166,45 +1175,30 @@ if(BUILD_TESTING)
                      -P "${CMAKE_SOURCE_DIR}/test/frontend/meta_record_checks.cmake")
     set_tests_properties(cross_meta_record_checks PROPERTIES
         LABELS "check.compile;arch.x86_64;frontend;feature.meta;feature.records")
-    add_test(NAME cross_meta_switch_checks
-             COMMAND "${CMAKE_COMMAND}"
-                     -DCC=$<TARGET_FILE:cross_cc>
-                     -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/meta-switches
-                     -P "${CMAKE_SOURCE_DIR}/test/frontend/meta_switch_checks.cmake")
-    set_tests_properties(cross_meta_switch_checks PROPERTIES
-        LABELS "check.compile;arch.x86_64;arch.mips;frontend;feature.meta;feature.control")
-    add_test(NAME cross_target_source_capabilities
-        COMMAND "${CMAKE_COMMAND}"
-                -DCC=$<TARGET_FILE:cross_cc>
-                -DLANES=${CMAKE_SOURCE_DIR}/test/backend/native/vector/wide_integer_lanes.x
-                -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/target-source-capabilities
-                -P "${CMAKE_SOURCE_DIR}/test/frontend/target_source_capabilities.cmake")
-    set_tests_properties(cross_target_source_capabilities PROPERTIES
-        LABELS "check.compile;arch.x86_64;arch.aarch64;arch.mips;frontend;feature.abi;feature.variadic;feature.vector")
-    add_test(NAME cross_meta_operator_checks
-             COMMAND "${CMAKE_COMMAND}"
-                     -DCC=$<TARGET_FILE:cross_cc>
-                     -DMODEL=${CMAKE_SOURCE_DIR}/test/model/custom.y
-                     -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/meta-operators
-                     -P "${CMAKE_SOURCE_DIR}/test/frontend/meta_operator_checks.cmake")
-    set_tests_properties(cross_meta_operator_checks PROPERTIES
-        LABELS "check.compile;arch.x86_64;arch.mips;frontend;feature.meta;profile.custom")
-    add_test(NAME cross_meta_conversion_checks
-             COMMAND "${CMAKE_COMMAND}"
-                     -DCC=$<TARGET_FILE:cross_cc>
-                     -DMODEL=${CMAKE_SOURCE_DIR}/test/model/custom.y
-                     -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/meta-conversions
-                     -P "${CMAKE_SOURCE_DIR}/test/frontend/meta_conversion_checks.cmake")
-    set_tests_properties(cross_meta_conversion_checks PROPERTIES
-        LABELS "check.compile;arch.x86_64;arch.mips;frontend;feature.meta;profile.custom")
-    add_test(NAME cross_meta_comparison_checks
-             COMMAND "${CMAKE_COMMAND}"
-                     -DCC=$<TARGET_FILE:cross_cc>
-                     -DMODEL=${CMAKE_SOURCE_DIR}/test/model/custom.y
-                     -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/meta-comparisons
-                     -P "${CMAKE_SOURCE_DIR}/test/frontend/meta_comparison_checks.cmake")
-    set_tests_properties(cross_meta_comparison_checks PROPERTIES
-        LABELS "check.compile;arch.x86_64;arch.mips;frontend;feature.meta;profile.custom")
+    cross_target_tests(cross_meta_switch_checks "${CMAKE_SOURCE_DIR}/test/frontend/meta_switch_checks.cmake"
+        ARCHS x86_64 mips
+        LABELS check.compile frontend feature.meta feature.control
+        ARGS -DCC=$<TARGET_FILE:cross_cc>)
+    cross_target_tests(cross_target_source_capabilities "${CMAKE_SOURCE_DIR}/test/frontend/target_source_capabilities.cmake"
+        ARCHS x86_64 aarch64 mips
+        LABELS check.compile frontend feature.abi feature.variadic feature.vector
+        ARGS -DCC=$<TARGET_FILE:cross_cc>
+             -DLANES=${CMAKE_SOURCE_DIR}/test/backend/native/vector/wide_integer_lanes.x)
+    cross_target_tests(cross_meta_operator_checks "${CMAKE_SOURCE_DIR}/test/frontend/meta_operator_checks.cmake"
+        ARCHS x86_64 mips
+        LABELS check.compile frontend feature.meta
+        X86_64_LABELS profile.custom
+        ARGS -DCC=$<TARGET_FILE:cross_cc> -DMODEL=${CMAKE_SOURCE_DIR}/test/model/custom.y)
+    cross_target_tests(cross_meta_conversion_checks "${CMAKE_SOURCE_DIR}/test/frontend/meta_conversion_checks.cmake"
+        ARCHS x86_64 mips
+        LABELS check.compile frontend feature.meta
+        X86_64_LABELS profile.custom
+        ARGS -DCC=$<TARGET_FILE:cross_cc> -DMODEL=${CMAKE_SOURCE_DIR}/test/model/custom.y)
+    cross_target_tests(cross_meta_comparison_checks "${CMAKE_SOURCE_DIR}/test/frontend/meta_comparison_checks.cmake"
+        ARCHS x86_64 mips
+        LABELS check.compile frontend feature.meta
+        X86_64_LABELS profile.custom
+        ARGS -DCC=$<TARGET_FILE:cross_cc> -DMODEL=${CMAKE_SOURCE_DIR}/test/model/custom.y)
     add_test(NAME cross_meta_callable_checks
              COMMAND "${CMAKE_COMMAND}"
                      -DCC=$<TARGET_FILE:cross_cc>
@@ -1213,14 +1207,11 @@ if(BUILD_TESTING)
                      -P "${CMAKE_SOURCE_DIR}/test/frontend/meta_callable_checks.cmake")
     set_tests_properties(cross_meta_callable_checks PROPERTIES
         LABELS "check.compile;arch.x86_64;frontend;feature.meta;feature.calls;profile.custom")
-    add_test(NAME cross_meta_name_checks
-             COMMAND "${CMAKE_COMMAND}"
-                     -DCC=$<TARGET_FILE:cross_cc>
-                     -DMODEL=${CMAKE_SOURCE_DIR}/test/model/custom.y
-                     -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/meta-names
-                     -P "${CMAKE_SOURCE_DIR}/test/frontend/meta_name_checks.cmake")
-    set_tests_properties(cross_meta_name_checks PROPERTIES
-        LABELS "check.compile;arch.x86_64;arch.mips;frontend;feature.meta;profile.custom")
+    cross_target_tests(cross_meta_name_checks "${CMAKE_SOURCE_DIR}/test/frontend/meta_name_checks.cmake"
+        ARCHS x86_64 mips
+        LABELS check.compile frontend feature.meta
+        X86_64_LABELS profile.custom
+        ARGS -DCC=$<TARGET_FILE:cross_cc> -DMODEL=${CMAKE_SOURCE_DIR}/test/model/custom.y)
     foreach(mode shipped custom diagnostics)
         add_test(NAME cross_variadic_binding_checks_${mode}
                  COMMAND "${CMAKE_COMMAND}"
@@ -1460,20 +1451,16 @@ if(BUILD_TESTING)
         -P "${CMAKE_SOURCE_DIR}/test/language/semantics/errors.cmake")
     set_tests_properties(cross_semantic_errors PROPERTIES
         LABELS "check.compile;diagnostics;arch.x86_64;feature.semantics")
-    add_test(NAME cross_c_forms_runtime COMMAND "${CMAKE_COMMAND}"
-        -DCC=$<TARGET_FILE:cross_cc> -DHOST_CXX=${CMAKE_CXX_COMPILER}
-        -DSOURCE=${CMAKE_SOURCE_DIR}/test/language/semantics/c_forms.x
-        -DDRIVER=${CMAKE_SOURCE_DIR}/test/language/semantics/c_forms_driver.cpp
-        -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/c-forms-runtime
-        -P "${CMAKE_SOURCE_DIR}/test/language/semantics/c_forms.cmake")
-    set_tests_properties(cross_c_forms_runtime PROPERTIES
-        LABELS "check.runtime;arch.x86_64;arch.mips;backend.native;feature.semantics;feature.variadic;feature.parameters")
-    add_test(NAME cross_out_arguments COMMAND "${CMAKE_COMMAND}"
-        -DCC=$<TARGET_FILE:cross_cc>
-        -DOUTPUT_DIR=${CMAKE_CURRENT_BINARY_DIR}/out-arguments
-        -P "${CMAKE_SOURCE_DIR}/test/language/semantics/out_arguments.cmake")
-    set_tests_properties(cross_out_arguments PROPERTIES
-        LABELS "check.compile;diagnostics;frontend;feature.parameters;arch.x86_64;arch.mips")
+    cross_target_tests(cross_c_forms_runtime "${CMAKE_SOURCE_DIR}/test/language/semantics/c_forms.cmake"
+        ARCHS x86_64 mips
+        LABELS check.runtime backend.native feature.semantics feature.variadic feature.parameters
+        ARGS -DCC=$<TARGET_FILE:cross_cc> -DHOST_CXX=${CMAKE_CXX_COMPILER}
+             -DSOURCE=${CMAKE_SOURCE_DIR}/test/language/semantics/c_forms.x
+             -DDRIVER=${CMAKE_SOURCE_DIR}/test/language/semantics/c_forms_driver.cpp)
+    cross_target_tests(cross_out_arguments "${CMAKE_SOURCE_DIR}/test/language/semantics/out_arguments.cmake"
+        ARCHS x86_64 mips
+        LABELS check.compile diagnostics frontend feature.parameters
+        ARGS -DCC=$<TARGET_FILE:cross_cc>)
     foreach(mode native custom mips mipsel mips64 mips64el)
         if(mode MATCHES "^mips")
             set(out_arch mips)
@@ -1512,27 +1499,23 @@ if(BUILD_TESTING)
             endif()
         endforeach()
     endforeach()
-    add_test(NAME cross_out_alias_assignment COMMAND "${CMAKE_COMMAND}"
-        -DCC=$<TARGET_FILE:cross_cc>
-        -DHOST_CXX=${CMAKE_CXX_COMPILER}
-        -DLLVM_TEXT=${CROSS_ENABLE_LLVM_TEXT}
-        -DSOURCE_DIR=${CMAKE_SOURCE_DIR}/test/language/semantics
-        -DMODEL=${CMAKE_SOURCE_DIR}/test/model/custom.y
-        -DRUNNER=${CMAKE_SOURCE_DIR}/test/support/native_entry.cpp
-        -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/out-alias-assignment
-        -P "${CMAKE_SOURCE_DIR}/test/language/semantics/out_alias.cmake")
-    set_tests_properties(cross_out_alias_assignment PROPERTIES
-        LABELS "check.compile;arch.x86_64;arch.mips;feature.semantics;profile.custom")
-    add_test(NAME cross_procedural_scalar COMMAND "${CMAKE_COMMAND}"
-        -DCC=$<TARGET_FILE:cross_cc>
-        -DHOST_CXX=${CMAKE_CXX_COMPILER}
-        -DSOURCE_DIR=${CMAKE_SOURCE_DIR}/test/frontend
-        -DMODEL=${CMAKE_SOURCE_DIR}/test/model/custom.y
-        -DRUNNER=${CMAKE_SOURCE_DIR}/test/support/native_entry.cpp
-        -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/procedural-scalar
-        -P "${CMAKE_SOURCE_DIR}/test/frontend/procedural_scalar.cmake")
-    set_tests_properties(cross_procedural_scalar PROPERTIES
-        LABELS "check.compile;arch.x86_64;arch.mips;frontend;feature.procedural;profile.custom")
+    cross_target_tests(cross_out_alias_assignment "${CMAKE_SOURCE_DIR}/test/language/semantics/out_alias.cmake"
+        ARCHS x86_64 mips
+        LABELS check.compile feature.semantics
+        X86_64_LABELS profile.custom
+        ARGS -DCC=$<TARGET_FILE:cross_cc> -DHOST_CXX=${CMAKE_CXX_COMPILER}
+             -DLLVM_TEXT=${CROSS_ENABLE_LLVM_TEXT}
+             -DSOURCE_DIR=${CMAKE_SOURCE_DIR}/test/language/semantics
+             -DMODEL=${CMAKE_SOURCE_DIR}/test/model/custom.y
+             -DRUNNER=${CMAKE_SOURCE_DIR}/test/support/native_entry.cpp)
+    cross_target_tests(cross_procedural_scalar "${CMAKE_SOURCE_DIR}/test/frontend/procedural_scalar.cmake"
+        ARCHS x86_64 mips
+        LABELS check.compile frontend feature.procedural
+        X86_64_LABELS profile.custom
+        ARGS -DCC=$<TARGET_FILE:cross_cc> -DHOST_CXX=${CMAKE_CXX_COMPILER}
+             -DSOURCE_DIR=${CMAKE_SOURCE_DIR}/test/frontend
+             -DMODEL=${CMAKE_SOURCE_DIR}/test/model/custom.y
+             -DRUNNER=${CMAKE_SOURCE_DIR}/test/support/native_entry.cpp)
     foreach(level IN ITEMS O0 O1 O2 O3 Os Oz)
         add_test(NAME cross_runtime_f80_promote_${level}
             COMMAND "${CMAKE_COMMAND}"
@@ -1563,25 +1546,21 @@ if(BUILD_TESTING)
         set_tests_properties(cross_runtime_relocatable_addresses_${level} PROPERTIES
             LABELS "check.runtime;arch.x86_64;backend.native;middle;feature.object;feature.pointer;opt.${level}")
     endforeach()
-    add_test(NAME cross_relocatable_addresses_targets
-        COMMAND "${CMAKE_COMMAND}"
-            -DCC=$<TARGET_FILE:cross_cc>
-            -DSOURCE=${CMAKE_SOURCE_DIR}/test/middle/data/relocatable_addresses.x
-            -DBAD_SOURCE=${CMAKE_SOURCE_DIR}/test/middle/data/relocatable_addresses_bad.x
-            -DBAD_CAST_SOURCE=${CMAKE_SOURCE_DIR}/test/middle/data/relocatable_addresses_bad_cast.x
-            -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/relocatable-addresses
-            -DLLVM_TEXT=${CROSS_ENABLE_LLVM_TEXT}
-            -P "${CMAKE_SOURCE_DIR}/test/middle/data/relocatable_addresses.cmake")
-    set_tests_properties(cross_relocatable_addresses_targets PROPERTIES
-        LABELS "check.compile;arch.x86_64;arch.mips;middle;feature.object;feature.pointer")
-    add_test(NAME cross_initializer_values
-        COMMAND "${CMAKE_COMMAND}"
-            -DCC=$<TARGET_FILE:cross_cc>
-            -DSOURCE=${CMAKE_SOURCE_DIR}/test/middle/data/initializer_values.x
-            -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/initializer-values
-            -P "${CMAKE_SOURCE_DIR}/test/middle/data/initializer_values.cmake")
-    set_tests_properties(cross_initializer_values PROPERTIES
-        LABELS "check.compile;arch.x86_64;arch.mips;middle;feature.initializer;feature.evaluation;feature.object;endian.big;endian.little")
+    cross_target_tests(cross_relocatable_addresses_targets "${CMAKE_SOURCE_DIR}/test/middle/data/relocatable_addresses.cmake"
+        ARCHS x86_64 mips
+        LABELS check.compile middle feature.object feature.pointer
+        ARGS -DCC=$<TARGET_FILE:cross_cc>
+             -DSOURCE=${CMAKE_SOURCE_DIR}/test/middle/data/relocatable_addresses.x
+             -DBAD_SOURCE=${CMAKE_SOURCE_DIR}/test/middle/data/relocatable_addresses_bad.x
+             -DBAD_CAST_SOURCE=${CMAKE_SOURCE_DIR}/test/middle/data/relocatable_addresses_bad_cast.x
+             -DLLVM_TEXT=${CROSS_ENABLE_LLVM_TEXT})
+    cross_target_tests(cross_initializer_values "${CMAKE_SOURCE_DIR}/test/middle/data/initializer_values.cmake"
+        ARCHS x86_64 mips
+        LABELS check.compile middle feature.initializer feature.evaluation feature.object
+        MIPS_LABELS endian.big
+        X86_64_LABELS endian.little
+        ARGS -DCC=$<TARGET_FILE:cross_cc>
+             -DSOURCE=${CMAKE_SOURCE_DIR}/test/middle/data/initializer_values.x)
     foreach(level IN ITEMS O0 O2)
         add_test(NAME cross_runtime_patch_relocatable_${level}
             COMMAND "${CMAKE_COMMAND}"
@@ -1597,17 +1576,13 @@ if(BUILD_TESTING)
         set_tests_properties(cross_runtime_patch_relocatable_${level} PROPERTIES
             LABELS "check.runtime;arch.x86_64;backend.native;middle;feature.patch;feature.object;opt.${level}")
     endforeach()
-    add_test(NAME cross_patch_relocatable_targets
-        COMMAND "${CMAKE_COMMAND}"
-            -DCC=$<TARGET_FILE:cross_cc>
-            -DSOURCE=${CMAKE_SOURCE_DIR}/test/middle/patch_relocatable.x
-            -DBAD_SOURCE=${CMAKE_SOURCE_DIR}/test/middle/patch_relocatable_shadow.x
-            -DTLS_SOURCE=${CMAKE_SOURCE_DIR}/test/middle/patch_relocatable_tls.x
-            -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/patch-relocatable
-            -DLLVM_TEXT=${CROSS_ENABLE_LLVM_TEXT}
-            -P "${CMAKE_SOURCE_DIR}/test/middle/patch_relocatable.cmake")
-    set_tests_properties(cross_patch_relocatable_targets PROPERTIES
-        LABELS "check.compile;arch.x86_64;arch.mips;middle;feature.patch;feature.object")
+    cross_target_tests(cross_patch_relocatable_targets "${CMAKE_SOURCE_DIR}/test/middle/patch_relocatable.cmake"
+        ARCHS x86_64 mips
+        LABELS check.compile middle feature.patch feature.object
+        ARGS -DCC=$<TARGET_FILE:cross_cc> -DSOURCE=${CMAKE_SOURCE_DIR}/test/middle/patch_relocatable.x
+             -DBAD_SOURCE=${CMAKE_SOURCE_DIR}/test/middle/patch_relocatable_shadow.x
+             -DTLS_SOURCE=${CMAKE_SOURCE_DIR}/test/middle/patch_relocatable_tls.x
+             -DLLVM_TEXT=${CROSS_ENABLE_LLVM_TEXT})
     if(WIN32)
         set(cross_patch_host_abi ms_abi)
     else()
@@ -1678,20 +1653,14 @@ if(BUILD_TESTING)
         -P "${CMAKE_SOURCE_DIR}/test/support/run_native.cmake")
     set_tests_properties(cross_semantic_mandatory PROPERTIES
         LABELS "check.runtime;arch.x86_64;backend.native;feature.semantics;opt.O2")
-    add_test(NAME cross_feature_consistency COMMAND "${CMAKE_COMMAND}"
-        -DCC=$<TARGET_FILE:cross_cc>
-        -DSOURCE_DIR=${CMAKE_SOURCE_DIR}/test/frontend
-        -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/feature-consistency
-        -P "${CMAKE_SOURCE_DIR}/test/frontend/feature_consistency.cmake")
-    set_tests_properties(cross_feature_consistency PROPERTIES
-        LABELS "check.compile;arch.x86_64;arch.mips;frontend;feature.driver")
-    add_test(NAME cross_address_spaces COMMAND "${CMAKE_COMMAND}"
-                -DCC=$<TARGET_FILE:cross_cc>
-                -DSOURCE_DIR=${CMAKE_SOURCE_DIR}/test/frontend
-                -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/address-spaces
-                -P "${CMAKE_SOURCE_DIR}/test/frontend/address_spaces.cmake")
-    set_tests_properties(cross_address_spaces PROPERTIES
-        LABELS "check.compile;arch.x86_64;arch.mips;frontend;feature.address_space")
+    cross_target_tests(cross_feature_consistency "${CMAKE_SOURCE_DIR}/test/frontend/feature_consistency.cmake"
+        ARCHS x86_64 mips
+        LABELS check.compile frontend feature.driver
+        ARGS -DCC=$<TARGET_FILE:cross_cc> -DSOURCE_DIR=${CMAKE_SOURCE_DIR}/test/frontend)
+    cross_target_tests(cross_address_spaces "${CMAKE_SOURCE_DIR}/test/frontend/address_spaces.cmake"
+        ARCHS x86_64 mips
+        LABELS check.compile frontend feature.address_space
+        ARGS -DCC=$<TARGET_FILE:cross_cc> -DSOURCE_DIR=${CMAKE_SOURCE_DIR}/test/frontend)
     foreach(level O0 O2)
         add_test(NAME cross_runtime_address_spaces_${level}
             COMMAND "${CMAKE_COMMAND}"
@@ -2284,19 +2253,15 @@ if(BUILD_TESTING)
         PRIVATE cross_native_backend)
     cross_component(cross_machine_transform_test)
 
-    add_test(NAME cross_register_reservations
-        COMMAND "${CMAKE_COMMAND}" -DCC=$<TARGET_FILE:cross_cc> -DAS=$<TARGET_FILE:cross_as>
-            -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/register-reservations
-            -P "${CMAKE_SOURCE_DIR}/test/backend/native/register_reservations.cmake")
-    set_tests_properties(cross_register_reservations PROPERTIES
-        LABELS "check.compile;arch.aarch64;arch.mips;arch.x86_64;feature.model;feature.register-allocation")
+    cross_target_tests(cross_register_reservations "${CMAKE_SOURCE_DIR}/test/backend/native/register_reservations.cmake"
+        ARCHS aarch64 mips x86_64
+        LABELS check.compile feature.model feature.register-allocation
+        ARGS -DCC=$<TARGET_FILE:cross_cc> -DAS=$<TARGET_FILE:cross_as>)
 
-    add_test(NAME cross_distinct_storage
-        COMMAND "${CMAKE_COMMAND}" -DAS=$<TARGET_FILE:cross_as>
-            -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/distinct-storage
-            -P "${CMAKE_SOURCE_DIR}/test/backend/native/distinct_storage.cmake")
-    set_tests_properties(cross_distinct_storage PROPERTIES
-        LABELS "check.compile;arch.aarch64;arch.mips;feature.model;feature.register-allocation")
+    cross_target_tests(cross_distinct_storage "${CMAKE_SOURCE_DIR}/test/backend/native/distinct_storage.cmake"
+        ARCHS aarch64 mips
+        LABELS check.compile feature.model feature.register-allocation
+        ARGS -DAS=$<TARGET_FILE:cross_as>)
 
     add_executable(cross_register_allocation_test test/backend/native/register_allocation_test.cpp)
     target_link_libraries(cross_register_allocation_test PRIVATE cross_native_backend)
@@ -4096,11 +4061,11 @@ if(BUILD_TESTING)
     endforeach()
     set(offset_source "${CMAKE_SOURCE_DIR}/test/middle/offset_values.x")
     set(offset_model "${CMAKE_SOURCE_DIR}/test/target/mips/offset_values.xm")
-    add_test(NAME cross_offset_values_codegen COMMAND "${CMAKE_COMMAND}"
-        -DCC=$<TARGET_FILE:cross_cc> -DSOURCE=${offset_source} -DMODEL=${offset_model}
-        -P "${CMAKE_SOURCE_DIR}/test/middle/offset_values.cmake")
-    set_tests_properties(cross_offset_values_codegen PROPERTIES
-        LABELS "check.compile;middle;arch.mips;arch.x86_64;arch.aarch64;backend.native;feature.raw;feature.pointer;feature.abi;isa.vr4300;isa.mips64;opt.O2")
+    cross_target_tests(cross_offset_values_codegen "${CMAKE_SOURCE_DIR}/test/middle/offset_values.cmake"
+        ARCHS mips x86_64 aarch64
+        LABELS check.compile middle backend.native feature.raw feature.pointer feature.abi opt.O2
+        MIPS_LABELS isa.vr4300 isa.mips64
+        ARGS -DCC=$<TARGET_FILE:cross_cc> -DSOURCE=${offset_source} -DMODEL=${offset_model})
     add_test(NAME cross_runtime_offset_values_host COMMAND "${CMAKE_COMMAND}"
         -DCC=$<TARGET_FILE:cross_cc> -DHOST_CXX=${CMAKE_CXX_COMPILER}
         -DSOURCE=${offset_source} -DRUNNER=${CMAKE_SOURCE_DIR}/test/support/native_entry.cpp
@@ -5548,16 +5513,14 @@ if(BUILD_TESTING)
             LABELS "check.runtime;arch.mips;backend.native;feature.profile;feature.register_allocation;profile.n64;isa.mips64;endian.big;opt.O2"
             SKIP_REGULAR_EXPRESSION "skipping MIPS")
     endforeach()
-    add_test(NAME cross_mips_sample_profile_codegen
-        COMMAND "${CMAKE_COMMAND}"
-                -DCC=$<TARGET_FILE:cross_cc>
-                -DSOURCE=${sample_profile_dir}/sample_profile.x
-                -DHOT=${sample_profile_dir}/sample_profile_hot.prof
-                -DCOLD=${sample_profile_dir}/sample_profile_cold.prof
-                -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/mips-sample-profile
-                -P "${sample_profile_dir}/sample_profile.cmake")
-    set_tests_properties(cross_mips_sample_profile_codegen PROPERTIES
-        LABELS "check.compile;arch.mips;arch.x86_64;backend.native;feature.profile;feature.debug;feature.register_allocation;profile.o32;profile.n64;isa.vr4300;isa.mips64;endian.big;opt.O2")
+    cross_target_tests(cross_mips_sample_profile_codegen "${sample_profile_dir}/sample_profile.cmake"
+        ARCHS mips x86_64
+        LABELS check.compile backend.native feature.profile feature.debug feature.register_allocation
+               opt.O2
+        MIPS_LABELS profile.o32 profile.n64 isa.vr4300 isa.mips64 endian.big
+        ARGS -DCC=$<TARGET_FILE:cross_cc> -DSOURCE=${sample_profile_dir}/sample_profile.x
+             -DHOT=${sample_profile_dir}/sample_profile_hot.prof
+             -DCOLD=${sample_profile_dir}/sample_profile_cold.prof)
     add_test(NAME cross_runtime_sample_profile_x86_64
         COMMAND "${CMAKE_COMMAND}"
                 -DCC=$<TARGET_FILE:cross_cc>
@@ -5620,15 +5583,13 @@ if(BUILD_TESTING)
     set_tests_properties(cross_mips_hot_cold_n64_runtime PROPERTIES
         LABELS "check.runtime;arch.mips;backend.native;feature.profile;feature.optimization;profile.n64;isa.mips64;endian.big;opt.O2"
         SKIP_REGULAR_EXPRESSION "skipping MIPS")
-    add_test(NAME cross_mips_hot_cold_codegen
-        COMMAND "${CMAKE_COMMAND}"
-            -DCC=$<TARGET_FILE:cross_cc>
-            -DSOURCE=${hot_cold_dir}/hot_cold.x
-            -DPROFILE=${hot_cold_dir}/hot_cold.prof
-            -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/mips-hot-cold
-            -P "${hot_cold_dir}/hot_cold.cmake")
-    set_tests_properties(cross_mips_hot_cold_codegen PROPERTIES
-        LABELS "check.compile;arch.mips;arch.x86_64;arch.aarch64;backend.native;feature.profile;feature.optimization;feature.debug;profile.o32;isa.vr4300;endian.big;opt.O2;opt.Os")
+    cross_target_tests(cross_mips_hot_cold_codegen "${hot_cold_dir}/hot_cold.cmake"
+        ARCHS mips x86_64 aarch64
+        LABELS check.compile backend.native feature.profile feature.optimization feature.debug opt.O2
+               opt.Os
+        MIPS_LABELS profile.o32 isa.vr4300 endian.big
+        ARGS -DCC=$<TARGET_FILE:cross_cc> -DSOURCE=${hot_cold_dir}/hot_cold.x
+             -DPROFILE=${hot_cold_dir}/hot_cold.prof)
     foreach(hot_cold_variant "|" "_unwind|-funwind-tables")
         string(REPLACE "|" ";" hot_cold_fields "${hot_cold_variant}")
         list(GET hot_cold_fields 0 hot_cold_name)
@@ -6495,14 +6456,13 @@ if(BUILD_TESTING)
         set_tests_properties(cross_runtime_dynamic_abi_aarch64_${dynamic_level} PROPERTIES
             LABELS "check.runtime;arch.aarch64;backend.native;feature.abi;feature.calls;endian.little;opt.${dynamic_level}")
     endforeach()
-    add_test(NAME cross_mips_dynamic_abi_codegen
-        COMMAND "${CMAKE_COMMAND}"
-            -DCC=$<TARGET_FILE:cross_cc>
-            -DSOURCE=${CMAKE_SOURCE_DIR}/test/target/mips/dynamic_abi.x
-            -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/mips-dynamic-abi
-            -P "${CMAKE_SOURCE_DIR}/test/target/mips/dynamic_abi.cmake")
-    set_tests_properties(cross_mips_dynamic_abi_codegen PROPERTIES
-        LABELS "check.compile;arch.mips;arch.aarch64;backend.native;feature.abi;feature.calls;feature.register_allocation;isa.vr4300;endian.big;endian.little;opt.O2;opt.O3")
+    cross_target_tests(cross_mips_dynamic_abi_codegen "${CMAKE_SOURCE_DIR}/test/target/mips/dynamic_abi.cmake"
+        ARCHS mips aarch64
+        LABELS check.compile backend.native feature.abi feature.calls feature.register_allocation opt.O2
+               opt.O3
+        MIPS_LABELS isa.vr4300 endian.big
+        AARCH64_LABELS endian.little
+        ARGS -DCC=$<TARGET_FILE:cross_cc> -DSOURCE=${CMAKE_SOURCE_DIR}/test/target/mips/dynamic_abi.x)
     foreach(call_variant "frame_pointer|-O2;-fno-omit-frame-pointer" "debug|-O2;-g"
                          "gcc|-O2;-DGCC_CALLER" "gcc_O3|-O3;-DGCC_CALLER" "gcc_Oz|-Oz;-DGCC_CALLER")
         string(REPLACE "|" ";" call_fields "${call_variant}")
@@ -6600,14 +6560,11 @@ if(BUILD_TESTING)
             LABELS "check.runtime;arch.mips;backend.native;middle;feature.labels;feature.optimization;profile.o32;isa.vr4300;isa.r3000;endian.big;endian.little;opt.${goto_level}"
             SKIP_REGULAR_EXPRESSION "skipping MIPS")
     endforeach()
-    add_test(NAME cross_goto_promotion_codegen
-        COMMAND "${CMAKE_COMMAND}"
-                -DCC=$<TARGET_FILE:cross_cc>
-                -DSOURCE=${CMAKE_SOURCE_DIR}/test/middle/goto_promotion.x
-                -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/goto-promotion
-                -P "${CMAKE_SOURCE_DIR}/test/middle/goto_promotion.cmake")
-    set_tests_properties(cross_goto_promotion_codegen PROPERTIES
-        LABELS "check.compile;arch.x86_64;arch.aarch64;arch.mips;backend.native;middle;feature.labels;feature.optimization;profile.o32;isa.vr4300;endian.big;opt.O0;opt.O2")
+    cross_target_tests(cross_goto_promotion_codegen "${CMAKE_SOURCE_DIR}/test/middle/goto_promotion.cmake"
+        ARCHS x86_64 aarch64 mips
+        LABELS check.compile backend.native middle feature.labels feature.optimization opt.O0 opt.O2
+        MIPS_LABELS profile.o32 isa.vr4300 endian.big
+        ARGS -DCC=$<TARGET_FILE:cross_cc> -DSOURCE=${CMAKE_SOURCE_DIR}/test/middle/goto_promotion.x)
     # Values in frame homes and the code around them: a scan of byte keys
     # at a record's constant offset, loops with calls that a goto skips,
     # and branches on comparisons' falsity, against an independent C
@@ -8106,14 +8063,16 @@ if(BUILD_TESTING)
     add_test(NAME cross_model_shipped_validation COMMAND $<TARGET_FILE:cross_cc> --print-targets)
     set_tests_properties(cross_model_shipped_validation PROPERTIES
         LABELS "check.compile;arch.x86_64;arch.mips;arch.aarch64;feature.model;diagnostics")
-    add_test(NAME cross_model_loading_user
-        COMMAND "${CMAKE_COMMAND}"
-                -DCC=$<TARGET_FILE:cross_cc>
-                -DCPP=$<TARGET_FILE:cross_cpp>
-                -DAS=$<TARGET_FILE:cross_as>
-                -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/model-loading
+    cross_target_tests(cross_model_loading_user "${CMAKE_SOURCE_DIR}/test/model/loading.cmake"
+        ARCHS x86_64 mips aarch64
+        LABELS check.compile feature.model feature.driver feature.assembler diagnostics
+        ARGS -DCC=$<TARGET_FILE:cross_cc> -DCPP=$<TARGET_FILE:cross_cpp> -DAS=$<TARGET_FILE:cross_as>)
+    add_test(NAME cross_model_loading_deferred
+        COMMAND "${CMAKE_COMMAND}" -DTEST_ARCH=all -DCC=$<TARGET_FILE:cross_cc>
+                -DCPP=$<TARGET_FILE:cross_cpp> -DAS=$<TARGET_FILE:cross_as>
+                -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/model-loading-deferred
                 -P "${CMAKE_SOURCE_DIR}/test/model/loading.cmake")
-    set_tests_properties(cross_model_loading_user PROPERTIES
+    set_tests_properties(cross_model_loading_deferred PROPERTIES
         LABELS "check.compile;arch.x86_64;arch.mips;arch.aarch64;feature.model;feature.driver;feature.assembler;diagnostics")
     add_test(NAME cross_model_validation
         COMMAND "${CMAKE_COMMAND}"
@@ -8139,23 +8098,15 @@ if(BUILD_TESTING)
                 -P "${CMAKE_SOURCE_DIR}/test/model/debug_entries.cmake")
     set_tests_properties(cross_model_debug_entries PROPERTIES
         LABELS "check.compile;diagnostics;arch.x86_64;feature.model;feature.driver;feature.debug")
-    add_test(NAME cross_model_cpu_entries
-        COMMAND "${CMAKE_COMMAND}"
-                -DCC=$<TARGET_FILE:cross_cc>
-                -DCPP=$<TARGET_FILE:cross_cpp>
-                -DROTATE_SOURCE=${CMAKE_SOURCE_DIR}/test/target/mips/allegrex.x
-                -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/model-cpu-entries
-                -P "${CMAKE_SOURCE_DIR}/test/model/cpu_entries.cmake")
-    set_tests_properties(cross_model_cpu_entries PROPERTIES
-        LABELS "check.compile;diagnostics;arch.x86_64;arch.mips;feature.model;feature.driver;feature.optimization")
-    add_test(NAME cross_model_cache_geometry
-        COMMAND "${CMAKE_COMMAND}"
-                -DCC=$<TARGET_FILE:cross_cc>
-                -DCPP=$<TARGET_FILE:cross_cpp>
-                -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/model-cache-geometry
-                -P "${CMAKE_SOURCE_DIR}/test/model/cache_geometry.cmake")
-    set_tests_properties(cross_model_cache_geometry PROPERTIES
-        LABELS "check.compile;diagnostics;arch.x86_64;arch.mips;arch.aarch64;feature.model;feature.driver;feature.preprocessor")
+    cross_target_tests(cross_model_cpu_entries "${CMAKE_SOURCE_DIR}/test/model/cpu_entries.cmake"
+        ARCHS x86_64 mips
+        LABELS check.compile diagnostics feature.model feature.driver feature.optimization
+        ARGS -DCC=$<TARGET_FILE:cross_cc> -DCPP=$<TARGET_FILE:cross_cpp>
+             -DROTATE_SOURCE=${CMAKE_SOURCE_DIR}/test/target/mips/allegrex.x)
+    cross_target_tests(cross_model_cache_geometry "${CMAKE_SOURCE_DIR}/test/model/cache_geometry.cmake"
+        ARCHS x86_64 mips aarch64
+        LABELS check.compile diagnostics feature.model feature.driver feature.preprocessor
+        ARGS -DCC=$<TARGET_FILE:cross_cc> -DCPP=$<TARGET_FILE:cross_cpp>)
     foreach(cache_case "x86_64|znver2|64"
                        "x86_64|generic|0"
                        "aarch64|cortex-a76|64"
@@ -8181,28 +8132,19 @@ if(BUILD_TESTING)
             LABELS "check.runtime;arch.${cache_arch};backend.native;feature.model;feature.preprocessor;opt.O2"
             SKIP_REGULAR_EXPRESSION "skipping")
     endforeach()
-    add_test(NAME cross_model_function_alignment
-        COMMAND "${CMAKE_COMMAND}"
-                -DCC=$<TARGET_FILE:cross_cc>
-                -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/model-function-alignment
-                -P "${CMAKE_SOURCE_DIR}/test/model/function_alignment.cmake")
-    set_tests_properties(cross_model_function_alignment PROPERTIES
-        LABELS "check.compile;diagnostics;arch.x86_64;arch.mips;feature.model;feature.alignment;opt.O2;opt.Os")
-    add_test(NAME cross_model_cpu_catalog
-        COMMAND "${CMAKE_COMMAND}"
-                -DCC=$<TARGET_FILE:cross_cc>
-                -DAS=$<TARGET_FILE:cross_as>
-                -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/model-cpu-catalog
-                -P "${CMAKE_SOURCE_DIR}/test/model/cpu_catalog.cmake")
-    set_tests_properties(cross_model_cpu_catalog PROPERTIES
-        LABELS "check.compile;diagnostics;arch.x86_64;arch.mips;feature.model;feature.driver;feature.assembler")
-    add_test(NAME cross_model_cpu_catalog_codegen
-        COMMAND "${CMAKE_COMMAND}"
-                -DCC=$<TARGET_FILE:cross_cc>
-                -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/model-cpu-catalog-codegen
-                -P "${CMAKE_SOURCE_DIR}/test/model/cpu_catalog_codegen.cmake")
-    set_tests_properties(cross_model_cpu_catalog_codegen PROPERTIES
-        LABELS "check.compile;diagnostics;arch.x86_64;arch.mips;backend.native;feature.model;feature.codegen;feature.intrinsics;feature.atomics;feature.vector;feature.floating")
+    cross_target_tests(cross_model_function_alignment "${CMAKE_SOURCE_DIR}/test/model/function_alignment.cmake"
+        ARCHS x86_64 mips
+        LABELS check.compile diagnostics feature.model feature.alignment opt.O2 opt.Os
+        ARGS -DCC=$<TARGET_FILE:cross_cc>)
+    cross_target_tests(cross_model_cpu_catalog "${CMAKE_SOURCE_DIR}/test/model/cpu_catalog.cmake"
+        ARCHS x86_64 mips
+        LABELS check.compile diagnostics feature.model feature.driver feature.assembler
+        ARGS -DCC=$<TARGET_FILE:cross_cc> -DAS=$<TARGET_FILE:cross_as>)
+    cross_target_tests(cross_model_cpu_catalog_codegen "${CMAKE_SOURCE_DIR}/test/model/cpu_catalog_codegen.cmake"
+        ARCHS x86_64 mips
+        LABELS check.compile diagnostics backend.native feature.model feature.codegen feature.intrinsics
+               feature.atomics feature.vector feature.floating
+        ARGS -DCC=$<TARGET_FILE:cross_cc>)
     add_test(NAME cross_model_replacement
         COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/test/model/replacement.py"
                 $<TARGET_FILE:cross_cc> "${CMAKE_CURRENT_BINARY_DIR}/model-replacement")
@@ -8217,13 +8159,10 @@ if(BUILD_TESTING)
                 "${CMAKE_CURRENT_BINARY_DIR}/abi-profile-inheritance")
     set_tests_properties(cross_abi_profile_inheritance PROPERTIES
         LABELS "check.codegen;diagnostics;arch.mips;feature.abi;feature.model;feature.driver;isa.vr4300;opt.O0;opt.O2")
-    add_test(NAME cross_model_inheritance
-        COMMAND "${CMAKE_COMMAND}"
-                -DCC=$<TARGET_FILE:cross_cc>
-                -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/model-inheritance
-                -P "${CMAKE_SOURCE_DIR}/test/model/model_inheritance.cmake")
-    set_tests_properties(cross_model_inheritance PROPERTIES
-        LABELS "check.compile;diagnostics;arch.x86_64;arch.mips;feature.model;feature.optimization")
+    cross_target_tests(cross_model_inheritance "${CMAKE_SOURCE_DIR}/test/model/model_inheritance.cmake"
+        ARCHS x86_64 mips
+        LABELS check.compile diagnostics feature.model feature.optimization
+        ARGS -DCC=$<TARGET_FILE:cross_cc>)
     # The AArch64 architecture: registers, features and their implications,
     # -march modifiers, the CPU catalog, ABIs, and profiles.
     add_test(NAME cross_aarch64_models
@@ -9651,7 +9590,7 @@ if(BUILD_TESTING)
     set_property(TEST cross_aarch64_linker_relocations_got APPEND PROPERTY LABELS feature.pic)
     set_property(TEST cross_aarch64_linker_relocations_tls cross_aarch64_linker_relocations_tls_checked
                  APPEND PROPERTY LABELS feature.tls)
-    foreach(linker_test veneers pie errors layout)
+    foreach(linker_test veneers pie layout)
         add_test(NAME cross_aarch64_linker_${linker_test}
             COMMAND "${CMAKE_COMMAND}"
                     -DAS=$<TARGET_FILE:cross_as>
@@ -9663,8 +9602,10 @@ if(BUILD_TESTING)
         LABELS "feature.linker;arch.aarch64;check.runtime;endian.little")
     set_tests_properties(cross_aarch64_linker_pie PROPERTIES
         LABELS "feature.linker;feature.pic;feature.tls;arch.aarch64;check.runtime;endian.little")
-    set_tests_properties(cross_aarch64_linker_errors PROPERTIES
-        LABELS "feature.linker;feature.pic;feature.tls;arch.aarch64;arch.mips;diagnostics")
+    cross_target_tests(cross_aarch64_linker_errors "${aarch64_linker}/errors.cmake"
+        ARCHS aarch64 mips
+        LABELS feature.linker feature.pic feature.tls diagnostics
+        ARGS -DAS=$<TARGET_FILE:cross_as> -DLD=$<TARGET_FILE:cross_ld>)
     set_tests_properties(cross_aarch64_linker_layout PROPERTIES
         LABELS "feature.linker;feature.debug;arch.aarch64;check.compile;endian.little")
     add_test(NAME cross_aarch64_linker_runtime
@@ -9698,36 +9639,22 @@ if(BUILD_TESTING)
         LABELS "feature.model;feature.assembler;arch.aarch64;diagnostics")
     # Loading checks of uniform_members, max_members, exhaust, implications,
     # and call_preserved_views.
-    add_test(NAME cross_model_homogeneous_validation
-        COMMAND "${CMAKE_COMMAND}"
-                -DCC=$<TARGET_FILE:cross_cc>
-                -DMODEL=${CMAKE_SOURCE_DIR}/test/model/homogeneous.xm
-                -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/model-homogeneous-validation
-                -P "${CMAKE_SOURCE_DIR}/test/model/homogeneous_validation.cmake")
-    set_tests_properties(cross_model_homogeneous_validation PROPERTIES
-        LABELS "check.compile;diagnostics;arch.x86_64;arch.aarch64;feature.model;feature.abi")
-    add_test(NAME cross_model_preserved_views
-        COMMAND "${CMAKE_COMMAND}"
-                -DCC=$<TARGET_FILE:cross_cc>
-                -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/model-preserved-views
-                -P "${CMAKE_SOURCE_DIR}/test/model/preserved_views.cmake")
-    set_tests_properties(cross_model_preserved_views PROPERTIES
-        LABELS "check.compile;arch.x86_64;arch.mips;arch.aarch64;feature.model;feature.abi")
-    add_test(NAME cross_model_march_modifiers
-        COMMAND "${CMAKE_COMMAND}"
-                -DCC=$<TARGET_FILE:cross_cc>
-                -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/model-march-modifiers
-                -P "${CMAKE_SOURCE_DIR}/test/model/march_modifiers.cmake")
-    set_tests_properties(cross_model_march_modifiers PROPERTIES
-        LABELS "check.compile;diagnostics;arch.x86_64;arch.mips;feature.model;feature.driver")
-    add_test(NAME cross_model_data_base_entries
-        COMMAND "${CMAKE_COMMAND}"
-                -DCC=$<TARGET_FILE:cross_cc>
-                -DCPP=$<TARGET_FILE:cross_cpp>
-                -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/model-data-base-entries
-                -P "${CMAKE_SOURCE_DIR}/test/model/data_base_entries.cmake")
-    set_tests_properties(cross_model_data_base_entries PROPERTIES
-        LABELS "check.compile;diagnostics;arch.x86_64;arch.mips;feature.model;feature.driver;feature.small_data")
+    cross_target_tests(cross_model_homogeneous_validation "${CMAKE_SOURCE_DIR}/test/model/homogeneous_validation.cmake"
+        ARCHS x86_64 aarch64
+        LABELS check.compile diagnostics feature.model feature.abi
+        ARGS -DCC=$<TARGET_FILE:cross_cc> -DMODEL=${CMAKE_SOURCE_DIR}/test/model/homogeneous.xm)
+    cross_target_tests(cross_model_preserved_views "${CMAKE_SOURCE_DIR}/test/model/preserved_views.cmake"
+        ARCHS x86_64 mips aarch64
+        LABELS check.compile feature.model feature.abi
+        ARGS -DCC=$<TARGET_FILE:cross_cc>)
+    cross_target_tests(cross_model_march_modifiers "${CMAKE_SOURCE_DIR}/test/model/march_modifiers.cmake"
+        ARCHS x86_64 mips
+        LABELS check.compile diagnostics feature.model feature.driver
+        ARGS -DCC=$<TARGET_FILE:cross_cc>)
+    cross_target_tests(cross_model_data_base_entries "${CMAKE_SOURCE_DIR}/test/model/data_base_entries.cmake"
+        ARCHS x86_64 mips
+        LABELS check.compile diagnostics feature.model feature.driver feature.small_data
+        ARGS -DCC=$<TARGET_FILE:cross_cc> -DCPP=$<TARGET_FILE:cross_cpp>)
     add_test(NAME cross_model_init_table_entries
         COMMAND "${CMAKE_COMMAND}"
                 -DCC=$<TARGET_FILE:cross_cc>
@@ -9910,28 +9837,19 @@ if(BUILD_TESTING)
         set_tests_properties(cross_namespace_declarations_${arch} PROPERTIES
             LABELS "frontend;feature.names;arch.${arch};check.compile;diagnostics")
     endforeach()
-    add_test(NAME cross_namespace_macros
-        COMMAND "${CMAKE_COMMAND}" -DCC=$<TARGET_FILE:cross_cc>
-                -DCPP=$<TARGET_FILE:cross_cpp>
-                -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/namespace-macros
-                -P "${CMAKE_SOURCE_DIR}/test/frontend/namespace_macros.cmake")
-    set_tests_properties(cross_namespace_macros PROPERTIES
-        LABELS "frontend;feature.names;feature.preprocessor;arch.x86_64;arch.aarch64;arch.mips;check.compile")
-    add_test(NAME cross_namespace_absolute
-        COMMAND "${CMAKE_COMMAND}" -DCC=$<TARGET_FILE:cross_cc>
-                -DCPP=$<TARGET_FILE:cross_cpp>
-                -DHOST_CXX=${CMAKE_CXX_COMPILER}
-                -DRUNNER=${CMAKE_SOURCE_DIR}/test/support/native_entry.cpp
-                -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/namespace-absolute
-                -P "${CMAKE_SOURCE_DIR}/test/frontend/namespace_absolute.cmake")
-    set_tests_properties(cross_namespace_absolute PROPERTIES
-        LABELS "frontend;feature.names;feature.preprocessor;arch.x86_64;arch.aarch64;arch.mips;check.compile;check.runtime;diagnostics")
-    add_test(NAME cross_namespace_shadow_warning
-        COMMAND "${CMAKE_COMMAND}" -DCC=$<TARGET_FILE:cross_cc>
-                -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/namespace-shadow-warning
-                -P "${CMAKE_SOURCE_DIR}/test/frontend/namespace_shadow_warning.cmake")
-    set_tests_properties(cross_namespace_shadow_warning PROPERTIES
-        LABELS "frontend;feature.names;arch.x86_64;arch.aarch64;arch.mips;check.compile;diagnostics")
+    cross_target_tests(cross_namespace_macros "${CMAKE_SOURCE_DIR}/test/frontend/namespace_macros.cmake"
+        ARCHS x86_64 aarch64 mips
+        LABELS frontend feature.names feature.preprocessor check.compile
+        ARGS -DCC=$<TARGET_FILE:cross_cc> -DCPP=$<TARGET_FILE:cross_cpp>)
+    cross_target_tests(cross_namespace_absolute "${CMAKE_SOURCE_DIR}/test/frontend/namespace_absolute.cmake"
+        ARCHS x86_64 aarch64 mips
+        LABELS frontend feature.names feature.preprocessor check.compile check.runtime diagnostics
+        ARGS -DCC=$<TARGET_FILE:cross_cc> -DCPP=$<TARGET_FILE:cross_cpp> -DHOST_CXX=${CMAKE_CXX_COMPILER}
+             -DRUNNER=${CMAKE_SOURCE_DIR}/test/support/native_entry.cpp)
+    cross_target_tests(cross_namespace_shadow_warning "${CMAKE_SOURCE_DIR}/test/frontend/namespace_shadow_warning.cmake"
+        ARCHS x86_64 aarch64 mips
+        LABELS frontend feature.names check.compile diagnostics
+        ARGS -DCC=$<TARGET_FILE:cross_cc>)
     add_test(NAME cross_namespace
         COMMAND $<TARGET_FILE:cross_cc> -S -O2
                 "${CMAKE_SOURCE_DIR}/test/language/namespace.x"
@@ -10311,12 +10229,10 @@ if(BUILD_TESTING)
                 -P "${CMAKE_SOURCE_DIR}/test/middle/managed_mir.cmake")
     set_tests_properties(cross_managed_mir PROPERTIES
         LABELS "check.compile;arch.x86_64;middle;feature.ir")
-    add_test(NAME cross_frame_addresses_errors
-        COMMAND "${CMAKE_COMMAND}" -DCC=$<TARGET_FILE:cross_cc>
-            -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/frame-addresses/errors
-            -P "${CMAKE_SOURCE_DIR}/test/middle/frame_addresses_errors.cmake")
-    set_tests_properties(cross_frame_addresses_errors PROPERTIES
-        LABELS "check.compile;arch.x86_64;arch.mips;feature.intrinsics")
+    cross_target_tests(cross_frame_addresses_errors "${CMAKE_SOURCE_DIR}/test/middle/frame_addresses_errors.cmake"
+        ARCHS x86_64 mips
+        LABELS check.compile feature.intrinsics
+        ARGS -DCC=$<TARGET_FILE:cross_cc>)
     foreach(address_arch x86_64 aarch64 o32-be o32-le n64-be x32-be x64-be eabi32-be)
         if(address_arch STREQUAL "x86_64" OR address_arch STREQUAL "aarch64")
             set(address_label "arch.${address_arch}")
@@ -10349,17 +10265,12 @@ if(BUILD_TESTING)
         set_tests_properties(cross_frame_addresses_x86_64_${address_variant} PROPERTIES
             LABELS "check.runtime;arch.x86_64;feature.intrinsics;feature.stack;backend.native")
     endforeach()
-    add_test(NAME cross_control_intrinsics
-        COMMAND "${CMAKE_COMMAND}"
-                -DCC=$<TARGET_FILE:cross_cc>
-                -DSOURCE=${CMAKE_SOURCE_DIR}/test/middle/control_intrinsics.x
-                -DERROR_SOURCE=${CMAKE_SOURCE_DIR}/test/middle/control_intrinsics_errors.x
-                -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/control-intrinsics
-                -DLLVM_TEXT=${CROSS_ENABLE_LLVM_TEXT}
-                -DGIMPLE_TEXT=${CROSS_ENABLE_GCC_GIMPLE_TEXT}
-                -P "${CMAKE_SOURCE_DIR}/test/middle/control_intrinsics.cmake")
-    set_tests_properties(cross_control_intrinsics PROPERTIES
-        LABELS "check.compile;arch.x86_64;arch.mips;middle;feature.intrinsics")
+    cross_target_tests(cross_control_intrinsics "${CMAKE_SOURCE_DIR}/test/middle/control_intrinsics.cmake"
+        ARCHS x86_64 mips
+        LABELS check.compile middle feature.intrinsics
+        ARGS -DCC=$<TARGET_FILE:cross_cc> -DSOURCE=${CMAKE_SOURCE_DIR}/test/middle/control_intrinsics.x
+             -DERROR_SOURCE=${CMAKE_SOURCE_DIR}/test/middle/control_intrinsics_errors.x
+             -DLLVM_TEXT=${CROSS_ENABLE_LLVM_TEXT} -DGIMPLE_TEXT=${CROSS_ENABLE_GCC_GIMPLE_TEXT})
     add_test(NAME cross_data_ir
         COMMAND "${CMAKE_COMMAND}"
                 -DCC=$<TARGET_FILE:cross_cc>
@@ -10395,13 +10306,10 @@ if(BUILD_TESTING)
         -P "${CMAKE_SOURCE_DIR}/test/middle/data/null_pointer_errors.cmake")
     set_tests_properties(cross_null_pointer_errors PROPERTIES
         LABELS "frontend;feature.initializer;feature.pointer;arch.x86_64;diagnostics")
-    add_test(NAME cross_initializer_overlap_errors COMMAND "${CMAKE_COMMAND}"
-        -DCC=$<TARGET_FILE:cross_cc>
-        -DSOURCE=${CMAKE_SOURCE_DIR}/test/frontend/initializer_overlap.x
-        -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/initializer-overlap-errors
-        -P "${CMAKE_SOURCE_DIR}/test/frontend/initializer_overlap.cmake")
-    set_tests_properties(cross_initializer_overlap_errors PROPERTIES
-        LABELS "frontend;feature.initializer;feature.evaluation;arch.x86_64;arch.mips;check.compile;diagnostics")
+    cross_target_tests(cross_initializer_overlap_errors "${CMAKE_SOURCE_DIR}/test/frontend/initializer_overlap.cmake"
+        ARCHS x86_64 mips
+        LABELS frontend feature.initializer feature.evaluation check.compile diagnostics
+        ARGS -DCC=$<TARGET_FILE:cross_cc> -DSOURCE=${CMAKE_SOURCE_DIR}/test/frontend/initializer_overlap.x)
     foreach(level O0 O2)
         add_test(NAME cross_runtime_initializer_overlap_${level} COMMAND "${CMAKE_COMMAND}"
             -DCC=$<TARGET_FILE:cross_cc> -DHOST_CXX=${CMAKE_CXX_COMPILER}
@@ -10521,22 +10429,14 @@ if(BUILD_TESTING)
                 -P "${CMAKE_SOURCE_DIR}/test/middle/inlining.cmake")
     set_tests_properties(cross_managed_inlining PROPERTIES
         LABELS "check.compile;arch.x86_64;middle;feature.optimization")
-    add_test(NAME cross_inlining_errors
-        COMMAND "${CMAKE_COMMAND}"
-                -DCC=$<TARGET_FILE:cross_cc>
-                -DSOURCE=${CMAKE_SOURCE_DIR}/test/middle/inlining_errors.x
-                -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/inlining-errors
-                -P "${CMAKE_SOURCE_DIR}/test/middle/inlining_errors.cmake")
-    set_tests_properties(cross_inlining_errors PROPERTIES
-        LABELS "check.compile;diagnostics;arch.x86_64;arch.mips;middle;feature.optimization;feature.calls")
-    add_test(NAME cross_patch_inlining_errors
-        COMMAND "${CMAKE_COMMAND}"
-                -DCC=$<TARGET_FILE:cross_cc>
-                -DSOURCE=${CMAKE_SOURCE_DIR}/test/middle/patch_inlining.x
-                -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/patch-inlining-errors
-                -P "${CMAKE_SOURCE_DIR}/test/middle/patch_inlining.cmake")
-    set_tests_properties(cross_patch_inlining_errors PROPERTIES
-        LABELS "check.compile;diagnostics;arch.x86_64;arch.mips;middle;feature.patch;feature.optimization;opt.O0;opt.O2")
+    cross_target_tests(cross_inlining_errors "${CMAKE_SOURCE_DIR}/test/middle/inlining_errors.cmake"
+        ARCHS x86_64 mips
+        LABELS check.compile diagnostics middle feature.optimization feature.calls
+        ARGS -DCC=$<TARGET_FILE:cross_cc> -DSOURCE=${CMAKE_SOURCE_DIR}/test/middle/inlining_errors.x)
+    cross_target_tests(cross_patch_inlining_errors "${CMAKE_SOURCE_DIR}/test/middle/patch_inlining.cmake"
+        ARCHS x86_64 mips
+        LABELS check.compile diagnostics middle feature.patch feature.optimization opt.O0 opt.O2
+        ARGS -DCC=$<TARGET_FILE:cross_cc> -DSOURCE=${CMAKE_SOURCE_DIR}/test/middle/patch_inlining.x)
     foreach(level O0 O2)
         add_test(NAME cross_runtime_patch_inlining_${level} COMMAND "${CMAKE_COMMAND}"
             -DCC=$<TARGET_FILE:cross_cc> -DHOST_CXX=${CMAKE_CXX_COMPILER}
@@ -10559,24 +10459,19 @@ if(BUILD_TESTING)
     set_tests_properties(cross_runtime_patch_inlining_mips PROPERTIES
         LABELS "check.runtime;arch.mips;backend.native;middle;feature.patch;feature.optimization;isa.vr4300;isa.r3000;endian.big;endian.little;opt.O2"
         SKIP_REGULAR_EXPRESSION "skipping MIPS")
-    add_test(NAME cross_unreferenced_functions
-        COMMAND "${CMAKE_COMMAND}"
-                -DCC=$<TARGET_FILE:cross_cc>
-                -DSOURCE=${CMAKE_SOURCE_DIR}/test/middle/unreferenced_functions.x
-                -DLLVM_TEXT=${CROSS_ENABLE_LLVM_TEXT}
-                -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/unreferenced-functions
-                -P "${CMAKE_SOURCE_DIR}/test/middle/unreferenced_functions.cmake")
-    set_tests_properties(cross_unreferenced_functions PROPERTIES
-        LABELS "check.compile;arch.x86_64;arch.mips;middle;backend.native;backend.llvm;feature.optimization;opt.O0;opt.O2")
-    add_test(NAME cross_write_only_objects
-        COMMAND "${CMAKE_COMMAND}"
-                -DCC=$<TARGET_FILE:cross_cc>
-                -DSOURCE=${CMAKE_SOURCE_DIR}/test/middle/write_only_objects.x
-                -DLLVM_TEXT=${CROSS_ENABLE_LLVM_TEXT}
-                -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/write-only-objects
-                -P "${CMAKE_SOURCE_DIR}/test/middle/write_only_objects.cmake")
-    set_tests_properties(cross_write_only_objects PROPERTIES
-        LABELS "check.compile;arch.x86_64;arch.mips;middle;backend.native;backend.llvm;feature.optimization;feature.object;feature.debug;isa.vr4300;opt.O0;opt.O2;opt.O3;opt.Os")
+    cross_target_tests(cross_unreferenced_functions "${CMAKE_SOURCE_DIR}/test/middle/unreferenced_functions.cmake"
+        ARCHS x86_64 mips
+        LABELS check.compile middle backend.native backend.llvm feature.optimization opt.O0 opt.O2
+        ARGS -DCC=$<TARGET_FILE:cross_cc>
+             -DSOURCE=${CMAKE_SOURCE_DIR}/test/middle/unreferenced_functions.x
+             -DLLVM_TEXT=${CROSS_ENABLE_LLVM_TEXT})
+    cross_target_tests(cross_write_only_objects "${CMAKE_SOURCE_DIR}/test/middle/write_only_objects.cmake"
+        ARCHS x86_64 mips
+        LABELS check.compile middle backend.native backend.llvm feature.optimization feature.object
+               feature.debug opt.O0 opt.O2 opt.O3 opt.Os
+        MIPS_LABELS isa.vr4300
+        ARGS -DCC=$<TARGET_FILE:cross_cc> -DSOURCE=${CMAKE_SOURCE_DIR}/test/middle/write_only_objects.x
+             -DLLVM_TEXT=${CROSS_ENABLE_LLVM_TEXT})
     if(CROSS_ENABLE_GCC_GIMPLE_TEXT AND CROSS_TEST_GCC)
         add_test(NAME cross_gcc_gimple_unreferenced_functions
             COMMAND "${CMAKE_COMMAND}"
@@ -10707,14 +10602,11 @@ if(BUILD_TESTING)
     endforeach()
     # Called-once inlining measures growth from the bodies that ordinary and
     # required inlining leave.
-    add_test(NAME cross_inline_interpreter
-        COMMAND "${CMAKE_COMMAND}"
-                -DCC=$<TARGET_FILE:cross_cc> -DHOST_CXX=${CMAKE_CXX_COMPILER}
-                -DRUNNER=${CMAKE_SOURCE_DIR}/test/support/native_entry.cpp
-                -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/inline-interpreter
-                -P "${CMAKE_SOURCE_DIR}/test/middle/inline_interpreter.cmake")
-    set_tests_properties(cross_inline_interpreter PROPERTIES
-        LABELS "check.runtime;arch.x86_64;arch.mips;middle;feature.optimization;feature.calls;opt.O2")
+    cross_target_tests(cross_inline_interpreter "${CMAKE_SOURCE_DIR}/test/middle/inline_interpreter.cmake"
+        ARCHS x86_64 mips
+        LABELS check.runtime middle feature.optimization feature.calls opt.O2
+        ARGS -DCC=$<TARGET_FILE:cross_cc> -DHOST_CXX=${CMAKE_CXX_COMPILER}
+             -DRUNNER=${CMAKE_SOURCE_DIR}/test/support/native_entry.cpp)
     add_test(NAME cross_inline_once_growth
         COMMAND "${CMAKE_COMMAND}"
                 -DCC=$<TARGET_FILE:cross_cc>
@@ -10907,15 +10799,11 @@ if(BUILD_TESTING)
         set_tests_properties(cross_inline_report_${inline_arch} PROPERTIES
             LABELS "check.compile;arch.${inline_arch};middle;feature.optimization;feature.calls;feature.profile;opt.O2")
     endforeach()
-    add_test(NAME cross_inline_profile_codegen
-        COMMAND "${CMAKE_COMMAND}"
-                -DCC=$<TARGET_FILE:cross_cc>
-                -DSOURCE=${inline_profile_source}
-                -DPROFILE=${inline_profile}
-                -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/inline-profile
-                -P "${CMAKE_SOURCE_DIR}/test/middle/inline_profile.cmake")
-    set_tests_properties(cross_inline_profile_codegen PROPERTIES
-        LABELS "check.compile;arch.x86_64;arch.mips;arch.aarch64;middle;feature.optimization;feature.calls;feature.profile;profile.o32;profile.n64;isa.r4000;isa.vr4300;isa.mips64;opt.O2;opt.Os")
+    cross_target_tests(cross_inline_profile_codegen "${CMAKE_SOURCE_DIR}/test/middle/inline_profile.cmake"
+        ARCHS x86_64 mips aarch64
+        LABELS check.compile middle feature.optimization feature.calls feature.profile opt.O2 opt.Os
+        MIPS_LABELS profile.o32 profile.n64 isa.r4000 isa.vr4300 isa.mips64
+        ARGS -DCC=$<TARGET_FILE:cross_cc> -DSOURCE=${inline_profile_source} -DPROFILE=${inline_profile})
     foreach(mode O2 O3 O2-budget)
         set(level ${mode})
         set(inline_profile_budget "")
@@ -10979,14 +10867,11 @@ if(BUILD_TESTING)
     # x86-64, MIPS, and AArch64; the inlined probe computes the same results
     # on each (o32 on both CPUs and byte orders, and n64).
     set(inline_numbering_source ${CMAKE_SOURCE_DIR}/test/middle/inline_numbering.x)
-    add_test(NAME cross_inline_numbering_codegen
-        COMMAND "${CMAKE_COMMAND}"
-                -DCC=$<TARGET_FILE:cross_cc>
-                -DSOURCE=${inline_numbering_source}
-                -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/inline-numbering
-                -P "${CMAKE_SOURCE_DIR}/test/middle/inline_numbering.cmake")
-    set_tests_properties(cross_inline_numbering_codegen PROPERTIES
-        LABELS "check.compile;arch.x86_64;arch.mips;arch.aarch64;middle;feature.optimization;feature.calls;profile.o32;isa.vr4300;opt.O2")
+    cross_target_tests(cross_inline_numbering_codegen "${CMAKE_SOURCE_DIR}/test/middle/inline_numbering.cmake"
+        ARCHS x86_64 mips aarch64
+        LABELS check.compile middle feature.optimization feature.calls opt.O2
+        MIPS_LABELS profile.o32 isa.vr4300
+        ARGS -DCC=$<TARGET_FILE:cross_cc> -DSOURCE=${inline_numbering_source})
     set(inline_numbering_flags "-O2;-fno-eval-calls;-finline-limit=20")
     add_test(NAME cross_inline_numbering_runtime_x86_64
         COMMAND "${CMAKE_COMMAND}"
@@ -11040,14 +10925,11 @@ if(BUILD_TESTING)
     # each preset inlines on x86-64, MIPS, and AArch64; every preset
     # computes the same results.
     foreach(case size budget)
-        add_test(NAME cross_inline_${case}_codegen
-            COMMAND "${CMAKE_COMMAND}"
-                    -DCC=$<TARGET_FILE:cross_cc>
-                    -DSOURCE=${CMAKE_SOURCE_DIR}/test/middle/inline_${case}.x
-                    -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/inline-${case}
-                    -P "${CMAKE_SOURCE_DIR}/test/middle/inline_${case}.cmake")
-        set_tests_properties(cross_inline_${case}_codegen PROPERTIES
-            LABELS "check.compile;arch.x86_64;arch.mips;arch.aarch64;middle;feature.optimization;feature.calls;isa.vr4300;opt.O2;opt.O3;opt.Os")
+        cross_target_tests(cross_inline_${case}_codegen "${CMAKE_SOURCE_DIR}/test/middle/inline_${case}.cmake"
+            ARCHS x86_64 mips aarch64
+            LABELS check.compile middle feature.optimization feature.calls opt.O2 opt.O3 opt.Os
+            MIPS_LABELS isa.vr4300
+            ARGS -DCC=$<TARGET_FILE:cross_cc> -DSOURCE=${CMAKE_SOURCE_DIR}/test/middle/inline_${case}.x)
         foreach(level O0 Og O1 O2 O3 Os Oz)
             add_test(NAME cross_inline_${case}_runtime_x86_64_${level}
                 COMMAND "${CMAKE_COMMAND}"
@@ -11108,14 +10990,10 @@ if(BUILD_TESTING)
                 -P "${CMAKE_SOURCE_DIR}/test/middle/optimization_flags.cmake")
     set_tests_properties(cross_optimization_flags PROPERTIES
         LABELS "check.compile;arch.x86_64;middle;feature.optimization")
-    add_test(NAME cross_division_by_constant_codegen
-        COMMAND "${CMAKE_COMMAND}"
-                -DCC=$<TARGET_FILE:cross_cc>
-                -DSOURCE=${CMAKE_SOURCE_DIR}/test/middle/division_by_constant.x
-                -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/division-by-constant
-                -P "${CMAKE_SOURCE_DIR}/test/middle/division_by_constant.cmake")
-    set_tests_properties(cross_division_by_constant_codegen PROPERTIES
-        LABELS "check.compile;arch.x86_64;arch.mips;middle;backend.native;feature.optimization")
+    cross_target_tests(cross_division_by_constant_codegen "${CMAKE_SOURCE_DIR}/test/middle/division_by_constant.cmake"
+        ARCHS x86_64 mips
+        LABELS check.compile middle backend.native feature.optimization
+        ARGS -DCC=$<TARGET_FILE:cross_cc> -DSOURCE=${CMAKE_SOURCE_DIR}/test/middle/division_by_constant.x)
     foreach(division_mode O0 O2 O3 Os O0-enabled O2-disabled)
         if(division_mode STREQUAL "O0-enabled")
             set(division_flags "-O0;-fdiv-by-constant")
@@ -11503,24 +11381,20 @@ if(BUILD_TESTING)
                 LABELS "check.runtime;arch.x86_64;middle;backend.native;feature.optimization;feature.floating;feature.model;feature.abi;opt.O2")
         endforeach()
     endif()
-    add_test(NAME cross_floating_identities_codegen
-        COMMAND "${CMAKE_COMMAND}"
-                -DCC=$<TARGET_FILE:cross_cc>
-                -DSOURCE=${CMAKE_SOURCE_DIR}/test/middle/floating_identities.x
-                -DMODEL=${CMAKE_SOURCE_DIR}/test/middle/floating_environment/environments.xm
-                -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/floating-identities-codegen
-                -P "${CMAKE_SOURCE_DIR}/test/middle/floating_identities.cmake")
-    set_tests_properties(cross_floating_identities_codegen PROPERTIES
-        LABELS "check.compile;arch.x86_64;arch.mips;arch.aarch64;middle;backend.native;feature.optimization;feature.floating;feature.model;isa.vr4300;isa.mips32r6;endian.big;endian.little;opt.O2")
-    add_test(NAME cross_mir_folding_codegen
-        COMMAND "${CMAKE_COMMAND}"
-                -DCC=$<TARGET_FILE:cross_cc>
-                -DSOURCE=${CMAKE_SOURCE_DIR}/test/middle/mir_folding_codegen.x
-                -DMODEL=${CMAKE_SOURCE_DIR}/test/middle/floating_environment/environments.xm
-                -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/mir-folding-codegen
-                -P "${CMAKE_SOURCE_DIR}/test/middle/mir_folding_codegen.cmake")
-    set_tests_properties(cross_mir_folding_codegen PROPERTIES
-        LABELS "check.compile;arch.x86_64;arch.mips;middle;backend.native;feature.optimization;feature.floating;feature.model;isa.vr4300;opt.O2")
+    cross_target_tests(cross_floating_identities_codegen "${CMAKE_SOURCE_DIR}/test/middle/floating_identities.cmake"
+        ARCHS x86_64 mips aarch64
+        LABELS check.compile middle backend.native feature.optimization feature.floating feature.model
+               endian.little opt.O2
+        MIPS_LABELS isa.vr4300 isa.mips32r6 endian.big
+        ARGS -DCC=$<TARGET_FILE:cross_cc> -DSOURCE=${CMAKE_SOURCE_DIR}/test/middle/floating_identities.x
+             -DMODEL=${CMAKE_SOURCE_DIR}/test/middle/floating_environment/environments.xm)
+    cross_target_tests(cross_mir_folding_codegen "${CMAKE_SOURCE_DIR}/test/middle/mir_folding_codegen.cmake"
+        ARCHS x86_64 mips
+        LABELS check.compile middle backend.native feature.optimization feature.floating feature.model
+               opt.O2
+        MIPS_LABELS isa.vr4300
+        ARGS -DCC=$<TARGET_FILE:cross_cc> -DSOURCE=${CMAKE_SOURCE_DIR}/test/middle/mir_folding_codegen.x
+             -DMODEL=${CMAKE_SOURCE_DIR}/test/middle/floating_environment/environments.xm)
     foreach(folding_test floating_folding floating_folding_wide memory_forwarding capture_availability constant_branch_folding join_availability
                          conditional_replacement shared_conditions equal_choices call_restores floating_guards floating_identities)
         string(REPLACE "_" "-" folding_name "${folding_test}")
@@ -11900,15 +11774,12 @@ if(BUILD_TESTING)
     set_tests_properties(cross_runtime_speculated_alignment_mips32r2_O3 PROPERTIES
         LABELS "check.runtime;arch.mips;backend.native;middle;feature.optimization;feature.memory;profile.o32;isa.mips32r2;endian.big;endian.little;opt.O3"
         SKIP_REGULAR_EXPRESSION "skipping MIPS")
-    add_test(NAME cross_speculated_alignment_codegen
-        COMMAND "${CMAKE_COMMAND}"
-                -DPYTHON=${Python3_EXECUTABLE}
-                -DCC=$<TARGET_FILE:cross_cc>
-                -DSOURCE=${CMAKE_SOURCE_DIR}/test/middle/speculated_alignment.x
-                -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/speculated-alignment-codegen
-                -P "${CMAKE_SOURCE_DIR}/test/middle/speculated_alignment_codegen.cmake")
-    set_tests_properties(cross_speculated_alignment_codegen PROPERTIES
-        LABELS "check.compile;arch.x86_64;arch.aarch64;arch.mips;middle;backend.native;feature.optimization;feature.memory;isa.vr4300;isa.mips32r2;profile.o32;opt.O2;opt.O3")
+    cross_target_tests(cross_speculated_alignment_codegen "${CMAKE_SOURCE_DIR}/test/middle/speculated_alignment_codegen.cmake"
+        ARCHS x86_64 aarch64 mips
+        LABELS check.compile middle backend.native feature.optimization feature.memory opt.O2 opt.O3
+        MIPS_LABELS isa.vr4300 isa.mips32r2 profile.o32
+        ARGS -DPYTHON=${Python3_EXECUTABLE} -DCC=$<TARGET_FILE:cross_cc>
+             -DSOURCE=${CMAKE_SOURCE_DIR}/test/middle/speculated_alignment.x)
     # Truncated loads shifted right by whole bytes, which load the selected
     # bytes narrower, at each level and in both byte orders.
     foreach(shifted_level O0 O2 O3)
@@ -12271,15 +12142,12 @@ if(BUILD_TESTING)
         set_tests_properties(cross_runtime_call_effects_aarch64_${effects_level} PROPERTIES
             LABELS "check.runtime;arch.aarch64;backend.native;middle;feature.optimization;feature.memory;endian.little;opt.${effects_level}")
     endforeach()
-    add_test(NAME cross_call_effects_codegen
-        COMMAND "${CMAKE_COMMAND}"
-                -DPYTHON=${Python3_EXECUTABLE}
-                -DCC=$<TARGET_FILE:cross_cc>
-                -DSOURCE=${CMAKE_SOURCE_DIR}/test/middle/call_effects.x
-                -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/call-effects-codegen
-                -P "${CMAKE_SOURCE_DIR}/test/middle/call_effects_codegen.cmake")
-    set_tests_properties(cross_call_effects_codegen PROPERTIES
-        LABELS "check.compile;arch.x86_64;arch.mips;arch.aarch64;middle;backend.native;feature.optimization;feature.memory;isa.vr4300;profile.n64;opt.O2")
+    cross_target_tests(cross_call_effects_codegen "${CMAKE_SOURCE_DIR}/test/middle/call_effects_codegen.cmake"
+        ARCHS x86_64 mips aarch64
+        LABELS check.compile middle backend.native feature.optimization feature.memory opt.O2
+        MIPS_LABELS isa.vr4300 profile.n64
+        ARGS -DPYTHON=${Python3_EXECUTABLE} -DCC=$<TARGET_FILE:cross_cc>
+             -DSOURCE=${CMAKE_SOURCE_DIR}/test/middle/call_effects.x)
     # Expressions that every successor of a branch computes run once
     # before it (-fcode-hoisting).
     foreach(hoist_mode O2 O3 Os O2-no-code-hoisting)
@@ -12408,14 +12276,12 @@ if(BUILD_TESTING)
             LABELS "check.runtime;arch.mips;backend.native;middle;feature.optimization;feature.memory;feature.floating;isa.mips64;profile.n64;endian.${sink_endian};opt.O2"
             SKIP_REGULAR_EXPRESSION "skipping MIPS")
     endforeach()
-    add_test(NAME cross_code_sinking_codegen
-        COMMAND "${CMAKE_COMMAND}"
-                -DCC=$<TARGET_FILE:cross_cc>
-                -DSOURCE=${CMAKE_SOURCE_DIR}/test/middle/code_sinking.x
-                -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/code-sinking-codegen
-                -P "${CMAKE_SOURCE_DIR}/test/middle/code_sinking_codegen.cmake")
-    set_tests_properties(cross_code_sinking_codegen PROPERTIES
-        LABELS "check.compile;arch.x86_64;arch.aarch64;arch.mips;middle;backend.native;feature.optimization;feature.memory;isa.vr4300;opt.O1;opt.O2;opt.Os")
+    cross_target_tests(cross_code_sinking_codegen "${CMAKE_SOURCE_DIR}/test/middle/code_sinking_codegen.cmake"
+        ARCHS x86_64 aarch64 mips
+        LABELS check.compile middle backend.native feature.optimization feature.memory opt.O1 opt.O2
+               opt.Os
+        MIPS_LABELS isa.vr4300
+        ARGS -DCC=$<TARGET_FILE:cross_cc> -DSOURCE=${CMAKE_SOURCE_DIR}/test/middle/code_sinking.x)
     # Stores to locals move to the paths that may read them (-ftree-sink).
     foreach(store_mode O1 O2 O3 Os O2-no-tree-sink O2-no-tree-dse)
         string(REGEX MATCH "^O[0-9s]" store_level "${store_mode}")
@@ -12477,57 +12343,45 @@ if(BUILD_TESTING)
             LABELS "check.runtime;arch.mips;backend.native;middle;feature.optimization;feature.memory;feature.floating;isa.mips64;profile.n64;endian.${store_endian};opt.O2"
             SKIP_REGULAR_EXPRESSION "skipping MIPS")
     endforeach()
-    add_test(NAME cross_store_sinking_codegen
-        COMMAND "${CMAKE_COMMAND}"
-                -DCC=$<TARGET_FILE:cross_cc>
-                -DSOURCE=${CMAKE_SOURCE_DIR}/test/middle/store_sinking.x
-                -DMODEL=${CMAKE_SOURCE_DIR}/test/middle/floating_environment/environments.xm
-                -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/store-sinking-codegen
-                -P "${CMAKE_SOURCE_DIR}/test/middle/store_sinking_codegen.cmake")
-    set_tests_properties(cross_store_sinking_codegen PROPERTIES
-        LABELS "check.compile;arch.x86_64;arch.aarch64;arch.mips;middle;backend.native;feature.optimization;feature.memory;feature.floating;feature.model;isa.vr4300;opt.O2;opt.O3")
-    add_test(NAME cross_load_motion_codegen
-        COMMAND "${CMAKE_COMMAND}"
-                -DPYTHON=${Python3_EXECUTABLE}
-                -DCC=$<TARGET_FILE:cross_cc>
-                -DSOURCE=${CMAKE_SOURCE_DIR}/test/middle/load_motion.x
-                -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/load-motion-codegen
-                -P "${CMAKE_SOURCE_DIR}/test/middle/load_motion_codegen.cmake")
-    set_tests_properties(cross_load_motion_codegen PROPERTIES
-        LABELS "check.compile;arch.x86_64;arch.mips;arch.aarch64;middle;backend.native;feature.optimization;feature.memory;feature.floating;isa.vr4300;profile.n64;opt.O2;opt.Os")
-    add_test(NAME cross_load_pre_codegen
-        COMMAND "${CMAKE_COMMAND}"
-                -DPYTHON=${Python3_EXECUTABLE}
-                -DCC=$<TARGET_FILE:cross_cc>
-                -DSOURCE=${CMAKE_SOURCE_DIR}/test/middle/load_pre.x
-                -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/load-pre-codegen
-                -P "${CMAKE_SOURCE_DIR}/test/middle/load_pre_codegen.cmake")
-    set_tests_properties(cross_load_pre_codegen PROPERTIES
-        LABELS "check.compile;arch.x86_64;arch.mips;arch.aarch64;middle;backend.native;feature.optimization;feature.memory;isa.vr4300;opt.O2;opt.Os")
-    add_test(NAME cross_shifted_loads_codegen
-        COMMAND "${CMAKE_COMMAND}"
-                -DCC=$<TARGET_FILE:cross_cc>
-                -DSOURCE=${CMAKE_SOURCE_DIR}/test/middle/shifted_loads.x
-                -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/shifted-loads-codegen
-                -P "${CMAKE_SOURCE_DIR}/test/middle/shifted_loads_codegen.cmake")
-    set_tests_properties(cross_shifted_loads_codegen PROPERTIES
-        LABELS "check.compile;arch.x86_64;arch.mips;arch.aarch64;middle;backend.native;feature.optimization;feature.memory;isa.vr4300;isa.mips32r2;endian.big;endian.little;opt.O2")
-    add_test(NAME cross_constant_branch_folding_codegen
-        COMMAND "${CMAKE_COMMAND}"
-            -DCC=$<TARGET_FILE:cross_cc>
-            -DSOURCE=${CMAKE_SOURCE_DIR}/test/middle/constant_branch_folding.x
-            -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/constant-branch-folding-codegen
-            -P "${CMAKE_SOURCE_DIR}/test/middle/constant_branch_folding_codegen.cmake")
-    set_tests_properties(cross_constant_branch_folding_codegen PROPERTIES
-        LABELS "check.compile;arch.x86_64;arch.aarch64;arch.mips;middle;backend.native;feature.optimization;feature.floating;feature.control;isa.vr4300;opt.O2")
-    add_test(NAME cross_join_availability_codegen
-        COMMAND "${CMAKE_COMMAND}"
-            -DCC=$<TARGET_FILE:cross_cc>
-            -DSOURCE=${CMAKE_SOURCE_DIR}/test/middle/join_availability.x
-            -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/join-availability-codegen
-            -P "${CMAKE_SOURCE_DIR}/test/middle/join_availability_codegen.cmake")
-    set_tests_properties(cross_join_availability_codegen PROPERTIES
-        LABELS "check.compile;arch.mips;arch.aarch64;middle;backend.native;feature.optimization;feature.memory;feature.control;isa.vr4300;opt.O2")
+    cross_target_tests(cross_store_sinking_codegen "${CMAKE_SOURCE_DIR}/test/middle/store_sinking_codegen.cmake"
+        ARCHS x86_64 aarch64 mips
+        LABELS check.compile middle backend.native feature.optimization feature.memory feature.floating
+               feature.model opt.O2 opt.O3
+        MIPS_LABELS isa.vr4300
+        ARGS -DCC=$<TARGET_FILE:cross_cc> -DSOURCE=${CMAKE_SOURCE_DIR}/test/middle/store_sinking.x
+             -DMODEL=${CMAKE_SOURCE_DIR}/test/middle/floating_environment/environments.xm)
+    cross_target_tests(cross_load_motion_codegen "${CMAKE_SOURCE_DIR}/test/middle/load_motion_codegen.cmake"
+        ARCHS x86_64 mips aarch64
+        LABELS check.compile middle backend.native feature.optimization feature.memory feature.floating
+               opt.O2 opt.Os
+        MIPS_LABELS isa.vr4300 profile.n64
+        ARGS -DPYTHON=${Python3_EXECUTABLE} -DCC=$<TARGET_FILE:cross_cc>
+             -DSOURCE=${CMAKE_SOURCE_DIR}/test/middle/load_motion.x)
+    cross_target_tests(cross_load_pre_codegen "${CMAKE_SOURCE_DIR}/test/middle/load_pre_codegen.cmake"
+        ARCHS x86_64 mips aarch64
+        LABELS check.compile middle backend.native feature.optimization feature.memory opt.O2 opt.Os
+        MIPS_LABELS isa.vr4300
+        ARGS -DPYTHON=${Python3_EXECUTABLE} -DCC=$<TARGET_FILE:cross_cc>
+             -DSOURCE=${CMAKE_SOURCE_DIR}/test/middle/load_pre.x)
+    cross_target_tests(cross_shifted_loads_codegen "${CMAKE_SOURCE_DIR}/test/middle/shifted_loads_codegen.cmake"
+        ARCHS x86_64 mips aarch64
+        LABELS check.compile middle backend.native feature.optimization feature.memory endian.little
+               opt.O2
+        MIPS_LABELS isa.vr4300 isa.mips32r2 endian.big
+        ARGS -DCC=$<TARGET_FILE:cross_cc> -DSOURCE=${CMAKE_SOURCE_DIR}/test/middle/shifted_loads.x)
+    cross_target_tests(cross_constant_branch_folding_codegen "${CMAKE_SOURCE_DIR}/test/middle/constant_branch_folding_codegen.cmake"
+        ARCHS x86_64 aarch64 mips
+        LABELS check.compile middle backend.native feature.optimization feature.floating feature.control
+               opt.O2
+        MIPS_LABELS isa.vr4300
+        ARGS -DCC=$<TARGET_FILE:cross_cc>
+             -DSOURCE=${CMAKE_SOURCE_DIR}/test/middle/constant_branch_folding.x)
+    cross_target_tests(cross_join_availability_codegen "${CMAKE_SOURCE_DIR}/test/middle/join_availability_codegen.cmake"
+        ARCHS mips aarch64
+        LABELS check.compile middle backend.native feature.optimization feature.memory feature.control
+               opt.O2
+        MIPS_LABELS isa.vr4300
+        ARGS -DCC=$<TARGET_FILE:cross_cc> -DSOURCE=${CMAKE_SOURCE_DIR}/test/middle/join_availability.x)
     add_test(NAME cross_join_availability_n64
         COMMAND "${CMAKE_COMMAND}"
             -DCC=$<TARGET_FILE:cross_cc>
@@ -12548,15 +12402,13 @@ if(BUILD_TESTING)
             -P "${CMAKE_SOURCE_DIR}/test/middle/capture_availability_codegen.cmake")
     set_tests_properties(cross_capture_availability_codegen PROPERTIES
         LABELS "check.compile;arch.mips;middle;backend.native;feature.optimization;feature.pointer;feature.memory;feature.floating;isa.vr4300;opt.O2")
-    add_test(NAME cross_strict_aliasing_codegen
-        COMMAND "${CMAKE_COMMAND}"
-                -DCC=$<TARGET_FILE:cross_cc>
-                -DSOURCE=${CMAKE_SOURCE_DIR}/test/middle/strict_aliasing.x
-                -DMODEL=${CMAKE_SOURCE_DIR}/test/middle/strict_aliasing.xm
-                -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/strict-aliasing-codegen
-                -P "${CMAKE_SOURCE_DIR}/test/middle/strict_aliasing_codegen.cmake")
-    set_tests_properties(cross_strict_aliasing_codegen PROPERTIES
-        LABELS "check.compile;arch.x86_64;arch.mips;arch.aarch64;middle;backend.native;feature.optimization;feature.memory;feature.model;isa.vr4300;opt.O0;opt.O1;opt.O2;opt.O3;opt.Os;opt.Oz")
+    cross_target_tests(cross_strict_aliasing_codegen "${CMAKE_SOURCE_DIR}/test/middle/strict_aliasing_codegen.cmake"
+        ARCHS x86_64 mips aarch64
+        LABELS check.compile middle backend.native feature.optimization feature.memory feature.model
+               opt.O0 opt.O1 opt.O2 opt.O3 opt.Os opt.Oz
+        MIPS_LABELS isa.vr4300
+        ARGS -DCC=$<TARGET_FILE:cross_cc> -DSOURCE=${CMAKE_SOURCE_DIR}/test/middle/strict_aliasing.x
+             -DMODEL=${CMAKE_SOURCE_DIR}/test/middle/strict_aliasing.xm)
     add_test(NAME cross_struct_path_codegen
         COMMAND "${CMAKE_COMMAND}"
                 -DCC=$<TARGET_FILE:cross_cc>
@@ -12635,15 +12487,13 @@ if(BUILD_TESTING)
         set_tests_properties(cross_runtime_store_promotion_mips_${promotion_mode}
             PROPERTIES SKIP_REGULAR_EXPRESSION "skipping MIPS")
     endforeach()
-    add_test(NAME cross_store_motion_codegen
-        COMMAND "${CMAKE_COMMAND}"
-                -DCC=$<TARGET_FILE:cross_cc>
-                -DSOURCE=${CMAKE_SOURCE_DIR}/test/middle/store_motion_codegen.x
-                -DMODEL=${CMAKE_SOURCE_DIR}/test/middle/floating_environment/environments.xm
-                -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/store-motion-codegen
-                -P "${CMAKE_SOURCE_DIR}/test/middle/store_motion_codegen.cmake")
-    set_tests_properties(cross_store_motion_codegen PROPERTIES
-        LABELS "check.compile;arch.x86_64;arch.mips;middle;backend.native;feature.optimization;feature.object;feature.floating;feature.model;isa.vr4300;opt.O2;opt.O3;opt.Os")
+    cross_target_tests(cross_store_motion_codegen "${CMAKE_SOURCE_DIR}/test/middle/store_motion_codegen.cmake"
+        ARCHS x86_64 mips
+        LABELS check.compile middle backend.native feature.optimization feature.object feature.floating
+               feature.model opt.O2 opt.O3 opt.Os
+        MIPS_LABELS isa.vr4300
+        ARGS -DCC=$<TARGET_FILE:cross_cc> -DSOURCE=${CMAKE_SOURCE_DIR}/test/middle/store_motion_codegen.x
+             -DMODEL=${CMAKE_SOURCE_DIR}/test/middle/floating_environment/environments.xm)
     if(WIN32)
         set(perf_target x86_64-w64-windows-gnu)
     else()
@@ -13118,14 +12968,16 @@ if(BUILD_TESTING)
         set_tests_properties(cross_runtime_loop_peeling_aarch64_${peel_mode} PROPERTIES
             LABELS "check.runtime;arch.aarch64;backend.native;middle;feature.optimization;endian.little;opt.${peel_level}")
     endforeach()
-    add_test(NAME cross_selected_loads_codegen COMMAND "${Python3_EXECUTABLE}"
-        "${CMAKE_SOURCE_DIR}/test/middle/selected_loads.py" $<TARGET_FILE:cross_cc>)
-    set_tests_properties(cross_selected_loads_codegen PROPERTIES LABELS
-        "check.codegen;arch.x86_64;arch.mips;arch.aarch64;middle;backend.native;feature.optimization;isa.vr4300;isa.r3000;isa.mips32r2;isa.mips4;endian.big;endian.little;opt.O2;opt.O3")
-    add_test(NAME cross_link_walks_codegen COMMAND "${Python3_EXECUTABLE}"
-        "${CMAKE_SOURCE_DIR}/test/middle/link_walks.py" $<TARGET_FILE:cross_cc>)
-    set_tests_properties(cross_link_walks_codegen PROPERTIES LABELS
-        "check.codegen;arch.x86_64;arch.mips;arch.aarch64;middle;backend.native;feature.optimization;isa.vr4300;isa.r3000;isa.mips32r2;endian.big;endian.little;opt.O2;opt.O3")
+    cross_target_tests(cross_selected_loads_codegen "${CMAKE_SOURCE_DIR}/test/middle/selected_loads.py"
+        ARCHS x86_64 mips aarch64
+        LABELS check.codegen middle backend.native feature.optimization endian.little opt.O2 opt.O3
+        MIPS_LABELS isa.vr4300 isa.r3000 isa.mips32r2 isa.mips4 endian.big
+        ARGS $<TARGET_FILE:cross_cc>)
+    cross_target_tests(cross_link_walks_codegen "${CMAKE_SOURCE_DIR}/test/middle/link_walks.py"
+        ARCHS x86_64 mips aarch64
+        LABELS check.codegen middle backend.native feature.optimization endian.little opt.O2 opt.O3
+        MIPS_LABELS isa.vr4300 isa.r3000 isa.mips32r2 endian.big
+        ARGS $<TARGET_FILE:cross_cc>)
     function(add_mir_scalar_runtime fixture level)
         set(source "${CMAKE_SOURCE_DIR}/test/middle/${fixture}.x")
         set(labels "check.runtime;middle;backend.native;feature.optimization;opt.${level}")
@@ -13239,47 +13091,33 @@ if(BUILD_TESTING)
         "isa.vr4300;isa.r3000;isa.mips32r2;endian.big")
     set_tests_properties(cross_runtime_nested_loops_mips PROPERTIES
         SKIP_REGULAR_EXPRESSION "skipping MIPS")
-    add_test(NAME cross_loop_peeling_codegen
-        COMMAND "${CMAKE_COMMAND}"
-                -DCC=$<TARGET_FILE:cross_cc>
-                -DSOURCE=${CMAKE_SOURCE_DIR}/test/middle/loop_peeling_codegen.x
-                -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/loop-peeling-codegen
-                -P "${CMAKE_SOURCE_DIR}/test/middle/loop_peeling_codegen.cmake")
-    set_tests_properties(cross_loop_peeling_codegen PROPERTIES
-        LABELS "check.compile;arch.x86_64;arch.mips;arch.aarch64;middle;backend.native;feature.optimization;isa.vr4300;opt.O1;opt.O2;opt.O3;opt.Os")
-    add_test(NAME cross_divide_idioms_codegen
-        COMMAND "${CMAKE_COMMAND}"
-                -DCC=$<TARGET_FILE:cross_cc>
-                -DSOURCE=${CMAKE_SOURCE_DIR}/test/middle/divide_idioms.x
-                -P "${CMAKE_SOURCE_DIR}/test/middle/divide_idioms_codegen.cmake")
-    set_tests_properties(cross_divide_idioms_codegen PROPERTIES
-        LABELS "check.compile;arch.x86_64;arch.mips;arch.aarch64;middle;backend.native;feature.division;feature.optimization;feature.integer128;isa.vr4300;opt.O2")
-    add_test(NAME cross_quotient_comparisons_codegen
-        COMMAND "${CMAKE_COMMAND}"
-                -DCC=$<TARGET_FILE:cross_cc>
-                -DSOURCE=${CMAKE_SOURCE_DIR}/test/middle/quotient_comparisons.x
-                -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/quotient-comparisons-codegen
-                -P "${CMAKE_SOURCE_DIR}/test/middle/quotient_comparisons_codegen.cmake")
-    set_tests_properties(cross_quotient_comparisons_codegen PROPERTIES
-        LABELS "check.compile;arch.x86_64;arch.mips;arch.aarch64;middle;backend.native;feature.optimization;isa.vr4300;opt.O2")
-    add_test(NAME cross_widened_truth_codegen
-        COMMAND "${CMAKE_COMMAND}"
-                -DCC=$<TARGET_FILE:cross_cc>
-                -DSOURCE=${CMAKE_SOURCE_DIR}/test/middle/widened_truth.x
-                -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/widened-truth-codegen
-                -P "${CMAKE_SOURCE_DIR}/test/middle/widened_truth_codegen.cmake")
-    set_tests_properties(cross_widened_truth_codegen PROPERTIES
-        LABELS "check.compile;arch.x86_64;arch.mips;arch.aarch64;middle;backend.native;feature.optimization;isa.vr4300;opt.O2;opt.Os")
-    add_test(NAME cross_narrow_masks_codegen
-        COMMAND "${CMAKE_COMMAND}"
-                -DCC=$<TARGET_FILE:cross_cc>
-                -DSOURCE=${CMAKE_SOURCE_DIR}/test/middle/narrow_masks.x
-                -DMODEL=${CMAKE_SOURCE_DIR}/test/middle/narrow_masks.xm
-                -DLLVM_TEXT=${CROSS_ENABLE_LLVM_TEXT}
-                -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/narrow-masks-codegen
-                -P "${CMAKE_SOURCE_DIR}/test/middle/narrow_masks_codegen.cmake")
-    set_tests_properties(cross_narrow_masks_codegen PROPERTIES
-        LABELS "check.compile;arch.x86_64;arch.mips;arch.aarch64;middle;backend.native;feature.optimization;isa.vr4300;isa.mips32r2;isa.mips64;opt.O1;opt.O2")
+    cross_target_tests(cross_loop_peeling_codegen "${CMAKE_SOURCE_DIR}/test/middle/loop_peeling_codegen.cmake"
+        ARCHS x86_64 mips aarch64
+        LABELS check.compile middle backend.native feature.optimization opt.O1 opt.O2 opt.O3 opt.Os
+        MIPS_LABELS isa.vr4300
+        ARGS -DCC=$<TARGET_FILE:cross_cc> -DSOURCE=${CMAKE_SOURCE_DIR}/test/middle/loop_peeling_codegen.x)
+    cross_target_tests(cross_divide_idioms_codegen "${CMAKE_SOURCE_DIR}/test/middle/divide_idioms_codegen.cmake"
+        ARCHS x86_64 mips aarch64
+        LABELS check.compile middle backend.native feature.division feature.optimization
+               feature.integer128 opt.O2
+        MIPS_LABELS isa.vr4300
+        ARGS -DCC=$<TARGET_FILE:cross_cc> -DSOURCE=${CMAKE_SOURCE_DIR}/test/middle/divide_idioms.x)
+    cross_target_tests(cross_quotient_comparisons_codegen "${CMAKE_SOURCE_DIR}/test/middle/quotient_comparisons_codegen.cmake"
+        ARCHS x86_64 mips aarch64
+        LABELS check.compile middle backend.native feature.optimization opt.O2
+        MIPS_LABELS isa.vr4300
+        ARGS -DCC=$<TARGET_FILE:cross_cc> -DSOURCE=${CMAKE_SOURCE_DIR}/test/middle/quotient_comparisons.x)
+    cross_target_tests(cross_widened_truth_codegen "${CMAKE_SOURCE_DIR}/test/middle/widened_truth_codegen.cmake"
+        ARCHS x86_64 mips aarch64
+        LABELS check.compile middle backend.native feature.optimization opt.O2 opt.Os
+        MIPS_LABELS isa.vr4300
+        ARGS -DCC=$<TARGET_FILE:cross_cc> -DSOURCE=${CMAKE_SOURCE_DIR}/test/middle/widened_truth.x)
+    cross_target_tests(cross_narrow_masks_codegen "${CMAKE_SOURCE_DIR}/test/middle/narrow_masks_codegen.cmake"
+        ARCHS x86_64 mips aarch64
+        LABELS check.compile middle backend.native feature.optimization opt.O1 opt.O2
+        MIPS_LABELS isa.vr4300 isa.mips32r2 isa.mips64
+        ARGS -DCC=$<TARGET_FILE:cross_cc> -DSOURCE=${CMAKE_SOURCE_DIR}/test/middle/narrow_masks.x
+             -DMODEL=${CMAKE_SOURCE_DIR}/test/middle/narrow_masks.xm -DLLVM_TEXT=${CROSS_ENABLE_LLVM_TEXT})
     add_test(NAME cross_masked_thresholds_codegen
         COMMAND "${CMAKE_COMMAND}"
                 -DCC=$<TARGET_FILE:cross_cc>
@@ -13547,13 +13385,11 @@ if(BUILD_TESTING)
             LABELS "check.runtime;arch.mips;backend.native;middle;feature.frame;feature.optimization;profile.o32;isa.vr4300;endian.big;endian.little"
             SKIP_REGULAR_EXPRESSION "skipping MIPS")
     endforeach()
-    add_test(NAME cross_threaded_lifetimes_codegen
-        COMMAND "${CMAKE_COMMAND}" -DCC=$<TARGET_FILE:cross_cc>
-            -DSOURCE=${CMAKE_SOURCE_DIR}/test/middle/threaded_lifetimes.x
-            -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/threaded-lifetimes-codegen
-            -P "${CMAKE_SOURCE_DIR}/test/middle/threaded_lifetimes.cmake")
-    set_tests_properties(cross_threaded_lifetimes_codegen PROPERTIES
-        LABELS "check.compile;arch.mips;arch.x86_64;arch.aarch64;middle;backend.native;feature.frame;feature.optimization;isa.vr4300;opt.O2")
+    cross_target_tests(cross_threaded_lifetimes_codegen "${CMAKE_SOURCE_DIR}/test/middle/threaded_lifetimes.cmake"
+        ARCHS mips x86_64 aarch64
+        LABELS check.compile middle backend.native feature.frame feature.optimization opt.O2
+        MIPS_LABELS isa.vr4300
+        ARGS -DCC=$<TARGET_FILE:cross_cc> -DSOURCE=${CMAKE_SOURCE_DIR}/test/middle/threaded_lifetimes.x)
     # Loop phis that exchange and rotate 64-bit values, word pairs before
     # MIPS III and single registers from it.
     foreach(pair_level O1 O2 Os)
@@ -13911,14 +13747,12 @@ if(BUILD_TESTING)
     set_tests_properties(cross_runtime_mips_low_scratch_calls PROPERTIES
         LABELS "check.runtime;arch.mips;backend.native;feature.abi;feature.model;isa.vr4300;isa.r3000;endian.big;endian.little;opt.O2"
         SKIP_REGULAR_EXPRESSION "skipping MIPS")
-    add_test(NAME cross_jump_threading_codegen
-        COMMAND "${CMAKE_COMMAND}"
-                -DCC=$<TARGET_FILE:cross_cc>
-                -DSOURCE=${CMAKE_SOURCE_DIR}/test/middle/jump_threading_codegen.x
-                -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/jump-threading-codegen
-                -P "${CMAKE_SOURCE_DIR}/test/middle/jump_threading_codegen.cmake")
-    set_tests_properties(cross_jump_threading_codegen PROPERTIES
-        LABELS "check.compile;arch.x86_64;arch.mips;arch.aarch64;middle;backend.native;feature.optimization;isa.vr4300;opt.O2;opt.O3;opt.Os;opt.Oz")
+    cross_target_tests(cross_jump_threading_codegen "${CMAKE_SOURCE_DIR}/test/middle/jump_threading_codegen.cmake"
+        ARCHS x86_64 mips aarch64
+        LABELS check.compile middle backend.native feature.optimization opt.O2 opt.O3 opt.Os opt.Oz
+        MIPS_LABELS isa.vr4300
+        ARGS -DCC=$<TARGET_FILE:cross_cc>
+             -DSOURCE=${CMAKE_SOURCE_DIR}/test/middle/jump_threading_codegen.x)
     # Floating selects from if-conversion: SSE logic, SSE4.1 BLENDV, and AVX
     # VBLENDV masks, a boolean mask, and the branches they replace.
     foreach(select_mode O0 O2 O3 Os O2-sse41 O2-avx O3-avx O2-no-if-conversion
@@ -14141,14 +13975,11 @@ if(BUILD_TESTING)
             LABELS "check.runtime;arch.mips;backend.native;middle;feature.optimization;isa.vr4300;isa.r3000;endian.big;endian.little;opt.${store_level}"
             SKIP_REGULAR_EXPRESSION "skipping MIPS")
     endforeach()
-    add_test(NAME cross_dead_local_stores_codegen
-        COMMAND "${CMAKE_COMMAND}"
-                -DCC=$<TARGET_FILE:cross_cc>
-                -DSOURCE=${CMAKE_SOURCE_DIR}/test/middle/dead_local_stores.x
-                -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/dead-local-stores-codegen
-                -P "${CMAKE_SOURCE_DIR}/test/middle/dead_local_stores.cmake")
-    set_tests_properties(cross_dead_local_stores_codegen PROPERTIES
-        LABELS "check.compile;arch.x86_64;arch.mips;middle;backend.native;feature.optimization;isa.vr4300;opt.O2")
+    cross_target_tests(cross_dead_local_stores_codegen "${CMAKE_SOURCE_DIR}/test/middle/dead_local_stores.cmake"
+        ARCHS x86_64 mips
+        LABELS check.compile middle backend.native feature.optimization opt.O2
+        MIPS_LABELS isa.vr4300
+        ARGS -DCC=$<TARGET_FILE:cross_cc> -DSOURCE=${CMAKE_SOURCE_DIR}/test/middle/dead_local_stores.x)
     # Conditions joined by && and || that combine into one branch or none.
     foreach(combine_mode O0 O2 O3 Os O3-avx2 O3-no-if-conversion)
         string(REGEX MATCH "^O[0-9s]" combine_level "${combine_mode}")
@@ -14191,13 +14022,10 @@ if(BUILD_TESTING)
     set_tests_properties(cross_branch_combining_codegen PROPERTIES
         LABELS "check.compile;arch.x86_64;middle;backend.native;feature.optimization;opt.O3")
     set(search_source ${CMAKE_SOURCE_DIR}/test/middle/indexed_search.x)
-    add_test(NAME cross_indexed_search_codegen
-        COMMAND "${CMAKE_COMMAND}"
-            -DCC=$<TARGET_FILE:cross_cc> -DSOURCE=${search_source}
-            -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/indexed-search-codegen
-            -P "${CMAKE_SOURCE_DIR}/test/middle/indexed_search.cmake")
-    set_tests_properties(cross_indexed_search_codegen PROPERTIES
-        LABELS "check.compile;arch.x86_64;arch.aarch64;middle;backend.native;feature.optimization;opt.O2")
+    cross_target_tests(cross_indexed_search_codegen "${CMAKE_SOURCE_DIR}/test/middle/indexed_search.cmake"
+        ARCHS x86_64 aarch64
+        LABELS check.compile middle backend.native feature.optimization opt.O2
+        ARGS -DCC=$<TARGET_FILE:cross_cc> -DSOURCE=${search_source})
     foreach(mode O2 O3 controls)
         if(mode STREQUAL "controls")
             set(flags -O2 -fno-ivopts -fno-if-conversion -fno-tree-reassoc -fno-tree-loop-vectorize)
@@ -14353,11 +14181,10 @@ if(BUILD_TESTING)
             LABELS "check.runtime;arch.aarch64;backend.native;feature.machine_ir;feature.optimization;opt.O2"
             SKIP_REGULAR_EXPRESSION "skipping: qemu-system-aarch64")
     endforeach()
-    add_test(NAME cross_flag_edges_codegen
-        COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/test/backend/native/flag_edges.py"
-            $<TARGET_FILE:cross_cc> "${flag_edges_source}")
-    set_tests_properties(cross_flag_edges_codegen PROPERTIES
-        LABELS "check.compile;arch.x86_64;arch.aarch64;backend.native;feature.machine_ir;feature.optimization;opt.O2")
+    cross_target_tests(cross_flag_edges_codegen "${CMAKE_SOURCE_DIR}/test/backend/native/flag_edges.py"
+        ARCHS x86_64 aarch64
+        LABELS check.compile backend.native feature.machine_ir feature.optimization opt.O2
+        ARGS $<TARGET_FILE:cross_cc> "${flag_edges_source}")
 
     # Bounded index additions that join address displacements.
     foreach(bounded_level O0 O2 O3 Os)
@@ -14414,14 +14241,11 @@ if(BUILD_TESTING)
         set_tests_properties(cross_runtime_bounded_indices_aarch64_${bounded_level} PROPERTIES
             LABELS "check.runtime;arch.aarch64;backend.native;middle;feature.optimization;endian.little;opt.${bounded_level}")
     endforeach()
-    add_test(NAME cross_bounded_indices_codegen
-        COMMAND "${CMAKE_COMMAND}"
-                -DCC=$<TARGET_FILE:cross_cc>
-                -DSOURCE=${CMAKE_SOURCE_DIR}/test/middle/bounded_indices.x
-                -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/bounded-indices-codegen
-                -P "${CMAKE_SOURCE_DIR}/test/middle/bounded_indices.cmake")
-    set_tests_properties(cross_bounded_indices_codegen PROPERTIES
-        LABELS "check.compile;arch.x86_64;arch.mips;arch.aarch64;middle;backend.native;feature.optimization;isa.mips64;profile.n64;opt.O2")
+    cross_target_tests(cross_bounded_indices_codegen "${CMAKE_SOURCE_DIR}/test/middle/bounded_indices.cmake"
+        ARCHS x86_64 mips aarch64
+        LABELS check.compile middle backend.native feature.optimization opt.O2
+        MIPS_LABELS isa.mips64 profile.n64
+        ARGS -DCC=$<TARGET_FILE:cross_cc> -DSOURCE=${CMAKE_SOURCE_DIR}/test/middle/bounded_indices.x)
     add_test(NAME cross_x86_64_loop_operand_folds COMMAND "${CMAKE_COMMAND}"
         -DCC=$<TARGET_FILE:cross_cc> -DHOST_CXX=${CMAKE_CXX_COMPILER}
         -DSOURCE=${CMAKE_SOURCE_DIR}/test/target/x86_64/loop_operand_folds.x
@@ -14482,29 +14306,23 @@ if(BUILD_TESTING)
             $<TARGET_FILE:cross_cc> "${CMAKE_CXX_COMPILER}" "${CMAKE_CURRENT_BINARY_DIR}/call-restores")
     set_tests_properties(cross_x86_64_call_restores PROPERTIES
         LABELS "check.codegen;check.runtime;arch.x86_64;backend.native;feature.model;feature.register_allocation;opt.O2")
-    add_test(NAME cross_equal_choices_codegen
-        COMMAND "${CMAKE_COMMAND}" -DCC=$<TARGET_FILE:cross_cc>
-            -DSOURCE=${CMAKE_SOURCE_DIR}/test/middle/equal_choices.x
-            -DMODEL=${CMAKE_SOURCE_DIR}/test/middle/floating_environment/environments.xm
-            -P "${CMAKE_SOURCE_DIR}/test/middle/equal_choices.cmake")
-    set_tests_properties(cross_equal_choices_codegen PROPERTIES
-        LABELS "check.compile;arch.mips;arch.aarch64;arch.x86_64;backend.native;middle;feature.control;feature.floating;opt.O2")
-    add_test(NAME cross_floating_guards_codegen
-        COMMAND "${CMAKE_COMMAND}" -DCC=$<TARGET_FILE:cross_cc>
-            -DSOURCE=${CMAKE_SOURCE_DIR}/test/middle/floating_guards.x
-            -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/floating-guards-codegen
-            -P "${CMAKE_SOURCE_DIR}/test/middle/floating_guards.cmake")
-    set_tests_properties(cross_floating_guards_codegen PROPERTIES
-        LABELS "check.compile;arch.mips;arch.aarch64;arch.x86_64;backend.native;middle;feature.control;feature.floating;opt.O2")
-    add_test(NAME cross_floating_select_codegen
-        COMMAND "${CMAKE_COMMAND}"
-                -DCC=$<TARGET_FILE:cross_cc>
-                -DSOURCE=${CMAKE_SOURCE_DIR}/test/middle/floating_select_codegen.x
-                -DMODEL=${CMAKE_SOURCE_DIR}/test/middle/floating_environment/environments.xm
-                -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/floating-select-codegen
-                -P "${CMAKE_SOURCE_DIR}/test/middle/floating_select_codegen.cmake")
-    set_tests_properties(cross_floating_select_codegen PROPERTIES
-        LABELS "check.compile;arch.x86_64;arch.mips;middle;backend.native;feature.optimization;feature.floating;feature.model;isa.mips4;isa.vr4300;opt.O0;opt.O2")
+    cross_target_tests(cross_equal_choices_codegen "${CMAKE_SOURCE_DIR}/test/middle/equal_choices.cmake"
+        ARCHS mips aarch64 x86_64
+        LABELS check.compile backend.native middle feature.control feature.floating opt.O2
+        ARGS -DCC=$<TARGET_FILE:cross_cc> -DSOURCE=${CMAKE_SOURCE_DIR}/test/middle/equal_choices.x
+             -DMODEL=${CMAKE_SOURCE_DIR}/test/middle/floating_environment/environments.xm)
+    cross_target_tests(cross_floating_guards_codegen "${CMAKE_SOURCE_DIR}/test/middle/floating_guards.cmake"
+        ARCHS mips aarch64 x86_64
+        LABELS check.compile backend.native middle feature.control feature.floating opt.O2
+        ARGS -DCC=$<TARGET_FILE:cross_cc> -DSOURCE=${CMAKE_SOURCE_DIR}/test/middle/floating_guards.x)
+    cross_target_tests(cross_floating_select_codegen "${CMAKE_SOURCE_DIR}/test/middle/floating_select_codegen.cmake"
+        ARCHS x86_64 mips
+        LABELS check.compile middle backend.native feature.optimization feature.floating feature.model
+               opt.O0 opt.O2
+        MIPS_LABELS isa.mips4 isa.vr4300
+        ARGS -DCC=$<TARGET_FILE:cross_cc>
+             -DSOURCE=${CMAKE_SOURCE_DIR}/test/middle/floating_select_codegen.x
+             -DMODEL=${CMAKE_SOURCE_DIR}/test/middle/floating_environment/environments.xm)
     add_test(NAME cross_x86_64_loop_codegen
         COMMAND "${CMAKE_COMMAND}" -DCC=$<TARGET_FILE:cross_cc>
             -DSOURCE=${CMAKE_SOURCE_DIR}/test/backend/machine/x86_loops.x
@@ -14944,22 +14762,16 @@ if(BUILD_TESTING)
     set_tests_properties(cross_runtime_address_induction_mips_formed_O2 PROPERTIES
         LABELS "check.runtime;arch.mips;backend.native;middle;feature.optimization;feature.records;feature.pointer;isa.vr4300;isa.r3000;endian.big;endian.little;opt.O2"
         SKIP_REGULAR_EXPRESSION "skipping MIPS")
-    add_test(NAME cross_address_induction_codegen
-        COMMAND "${CMAKE_COMMAND}"
-                -DCC=$<TARGET_FILE:cross_cc>
-                -DSOURCE=${CMAKE_SOURCE_DIR}/test/middle/address_induction.x
-                -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/address-induction-codegen
-                -P "${CMAKE_SOURCE_DIR}/test/middle/address_induction_codegen.cmake")
-    set_tests_properties(cross_address_induction_codegen PROPERTIES
-        LABELS "check.compile;arch.mips;isa.vr4300;arch.aarch64;backend.native;middle;feature.optimization;feature.records;feature.pointer;opt.O2")
-    add_test(NAME cross_record_loops_codegen
-        COMMAND "${CMAKE_COMMAND}"
-                -DCC=$<TARGET_FILE:cross_cc>
-                -DSOURCE=${CMAKE_SOURCE_DIR}/test/middle/record_loops.x
-                -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/record-loops-codegen
-                -P "${CMAKE_SOURCE_DIR}/test/middle/record_loops_codegen.cmake")
-    set_tests_properties(cross_record_loops_codegen PROPERTIES
-        LABELS "check.compile;arch.x86_64;arch.aarch64;backend.native;middle;feature.optimization;feature.records;opt.O2")
+    cross_target_tests(cross_address_induction_codegen "${CMAKE_SOURCE_DIR}/test/middle/address_induction_codegen.cmake"
+        ARCHS x86_64 aarch64 mips
+        LABELS check.compile backend.native middle feature.optimization feature.records feature.pointer
+               opt.O2
+        MIPS_LABELS isa.vr4300
+        ARGS -DCC=$<TARGET_FILE:cross_cc> -DSOURCE=${CMAKE_SOURCE_DIR}/test/middle/address_induction.x)
+    cross_target_tests(cross_record_loops_codegen "${CMAKE_SOURCE_DIR}/test/middle/record_loops_codegen.cmake"
+        ARCHS x86_64 aarch64
+        LABELS check.compile backend.native middle feature.optimization feature.records opt.O2
+        ARGS -DCC=$<TARGET_FILE:cross_cc> -DSOURCE=${CMAKE_SOURCE_DIR}/test/middle/record_loops.x)
     # Addresses at constant offsets from one base compare equal by their
     # offsets: x86-64, AArch64, and MIPS o32 on the VR4300.
     foreach(level O0 O2 Os)
@@ -14997,14 +14809,10 @@ if(BUILD_TESTING)
     set_tests_properties(cross_runtime_address_offsets_mips_O2 PROPERTIES
         LABELS "check.runtime;arch.mips;backend.native;middle;feature.optimization;feature.pointer;isa.vr4300;endian.big;endian.little;opt.O2"
         SKIP_REGULAR_EXPRESSION "skipping MIPS")
-    add_test(NAME cross_address_offsets_codegen
-        COMMAND "${CMAKE_COMMAND}"
-                -DCC=$<TARGET_FILE:cross_cc>
-                -DSOURCE=${CMAKE_SOURCE_DIR}/test/middle/address_offsets.x
-                -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/address-offsets-codegen
-                -P "${CMAKE_SOURCE_DIR}/test/middle/address_offsets_codegen.cmake")
-    set_tests_properties(cross_address_offsets_codegen PROPERTIES
-        LABELS "check.compile;arch.aarch64;arch.mips;backend.native;middle;feature.optimization;feature.pointer;opt.O2")
+    cross_target_tests(cross_address_offsets_codegen "${CMAKE_SOURCE_DIR}/test/middle/address_offsets_codegen.cmake"
+        ARCHS aarch64 mips
+        LABELS check.compile backend.native middle feature.optimization feature.pointer opt.O2
+        ARGS -DCC=$<TARGET_FILE:cross_cc> -DSOURCE=${CMAKE_SOURCE_DIR}/test/middle/address_offsets.x)
     set(frame_slot_source ${CMAKE_SOURCE_DIR}/test/backend/native/frame_slot_addresses.x)
     foreach(arch mips x86_64)
         add_test(NAME cross_frame_slot_addresses_codegen_${arch}
@@ -15087,14 +14895,10 @@ if(BUILD_TESTING)
     set_tests_properties(cross_inferred_bound_queries_mips PROPERTIES
         LABELS "check.compile;arch.mips;frontend;feature.array;feature.evaluation;feature.enum")
     # Static pointers initialized from integers.
-    add_test(NAME cross_integer_pointer_initializers
-        COMMAND "${CMAKE_COMMAND}"
-            -DCC=$<TARGET_FILE:cross_cc>
-            -DSOURCE=${CMAKE_SOURCE_DIR}/test/middle/data/integer_pointers.x
-            -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/integer-pointers
-            -P "${CMAKE_SOURCE_DIR}/test/middle/data/integer_pointers.cmake")
-    set_tests_properties(cross_integer_pointer_initializers PROPERTIES
-        LABELS "check.compile;arch.x86_64;arch.mips;middle;backend.native;feature.initializer;feature.pointer")
+    cross_target_tests(cross_integer_pointer_initializers "${CMAKE_SOURCE_DIR}/test/middle/data/integer_pointers.cmake"
+        ARCHS x86_64 mips
+        LABELS check.compile middle backend.native feature.initializer feature.pointer
+        ARGS -DCC=$<TARGET_FILE:cross_cc> -DSOURCE=${CMAKE_SOURCE_DIR}/test/middle/data/integer_pointers.x)
     foreach(level O0 O2)
         add_test(NAME cross_runtime_integer_pointer_initializers_${level}
             COMMAND "${CMAKE_COMMAND}"
@@ -15264,14 +15068,11 @@ if(BUILD_TESTING)
         set_tests_properties(cross_runtime_floating_flags_${level} PROPERTIES
             LABELS "check.runtime;arch.x86_64;backend.native;middle;feature.floating;feature.model;opt.${level}")
     endforeach()
-    add_test(NAME cross_floating_intrinsic_errors
-        COMMAND "${CMAKE_COMMAND}"
-            -DCC=$<TARGET_FILE:cross_cc>
-            -DSOURCE=${CMAKE_SOURCE_DIR}/test/language/semantics/floating_intrinsics_errors.x
-            -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/floating-intrinsic-errors
-            -P "${CMAKE_SOURCE_DIR}/test/language/semantics/floating_intrinsics_errors.cmake")
-    set_tests_properties(cross_floating_intrinsic_errors PROPERTIES
-        LABELS "check.compile;diagnostics;arch.x86_64;arch.mips;feature.floating;feature.intrinsics")
+    cross_target_tests(cross_floating_intrinsic_errors "${CMAKE_SOURCE_DIR}/test/language/semantics/floating_intrinsics_errors.cmake"
+        ARCHS x86_64 mips
+        LABELS check.compile diagnostics feature.floating feature.intrinsics
+        ARGS -DCC=$<TARGET_FILE:cross_cc>
+             -DSOURCE=${CMAKE_SOURCE_DIR}/test/language/semantics/floating_intrinsics_errors.x)
     # Memory intrinsics: byte counts around each unit and loop boundary
     # through 70 and every pair of pointer alignments, constant and
     # variable, including overlapping moves.
@@ -15334,17 +15135,14 @@ if(BUILD_TESTING)
             endforeach()
         endforeach()
     endforeach()
-    add_test(NAME cross_memory_intrinsics_errors COMMAND "${CMAKE_COMMAND}"
-        -DCC=$<TARGET_FILE:cross_cc> -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/memory-errors
-        -P "${memory_scripts}/memory_intrinsics_errors.cmake")
-    set_tests_properties(cross_memory_intrinsics_errors PROPERTIES
-        LABELS "check.compile;diagnostics;feature.intrinsics;feature.memory;feature.evaluation;arch.x86_64;arch.aarch64;arch.mips")
-    add_test(NAME cross_memory_intrinsics_codegen COMMAND "${CMAKE_COMMAND}"
-        -DCC=$<TARGET_FILE:cross_cc> -DSOURCE=${memory_scripts}/memory_intrinsics_codegen.x
-        -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/memory-codegen
-        -P "${memory_scripts}/memory_intrinsics_codegen.cmake")
-    set_tests_properties(cross_memory_intrinsics_codegen PROPERTIES
-        LABELS "check.compile;feature.intrinsics;feature.memory;feature.optimization;arch.x86_64;arch.aarch64;arch.mips")
+    cross_target_tests(cross_memory_intrinsics_errors "${memory_scripts}/memory_intrinsics_errors.cmake"
+        ARCHS x86_64 aarch64 mips
+        LABELS check.compile diagnostics feature.intrinsics feature.memory feature.evaluation
+        ARGS -DCC=$<TARGET_FILE:cross_cc>)
+    cross_target_tests(cross_memory_intrinsics_codegen "${memory_scripts}/memory_intrinsics_codegen.cmake"
+        ARCHS x86_64 aarch64 mips
+        LABELS check.compile feature.intrinsics feature.memory feature.optimization
+        ARGS -DCC=$<TARGET_FILE:cross_cc> -DSOURCE=${memory_scripts}/memory_intrinsics_codegen.x)
 
     # Bit intrinsics at run time and in evaluation: x86-64 with and without
     # LZCNT, TZCNT, and POPCNT, with no bit instructions at all, and through
@@ -15422,21 +15220,15 @@ if(BUILD_TESTING)
                 SKIP_REGULAR_EXPRESSION "skipping MIPS")
         endforeach()
     endforeach()
-    add_test(NAME cross_bit_intrinsics_codegen
-        COMMAND "${CMAKE_COMMAND}"
-            -DCC=$<TARGET_FILE:cross_cc> -DMODEL=${bit_intrinsics_cpus}
-            -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/bit-intrinsics-codegen
-            -P "${CMAKE_SOURCE_DIR}/test/language/semantics/bit_intrinsics_codegen.cmake")
-    set_tests_properties(cross_bit_intrinsics_codegen PROPERTIES
-        LABELS "check.compile;arch.x86_64;arch.mips;backend.native;feature.intrinsics;feature.model")
-    add_test(NAME cross_bit_intrinsic_errors
-        COMMAND "${CMAKE_COMMAND}"
-            -DCC=$<TARGET_FILE:cross_cc>
-            -DSOURCE=${CMAKE_SOURCE_DIR}/test/language/semantics/bit_intrinsics_errors.x
-            -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/bit-intrinsic-errors
-            -P "${CMAKE_SOURCE_DIR}/test/language/semantics/bit_intrinsics_errors.cmake")
-    set_tests_properties(cross_bit_intrinsic_errors PROPERTIES
-        LABELS "check.compile;diagnostics;arch.x86_64;arch.mips;feature.intrinsics")
+    cross_target_tests(cross_bit_intrinsics_codegen "${CMAKE_SOURCE_DIR}/test/language/semantics/bit_intrinsics_codegen.cmake"
+        ARCHS x86_64 mips
+        LABELS check.compile backend.native feature.intrinsics feature.model
+        ARGS -DCC=$<TARGET_FILE:cross_cc> -DMODEL=${bit_intrinsics_cpus})
+    cross_target_tests(cross_bit_intrinsic_errors "${CMAKE_SOURCE_DIR}/test/language/semantics/bit_intrinsics_errors.cmake"
+        ARCHS x86_64 mips
+        LABELS check.compile diagnostics feature.intrinsics
+        ARGS -DCC=$<TARGET_FILE:cross_cc>
+             -DSOURCE=${CMAKE_SOURCE_DIR}/test/language/semantics/bit_intrinsics_errors.x)
     if(CROSS_ENABLE_GCC_GIMPLE_TEXT AND CROSS_TEST_GCC)
         add_test(NAME cross_gcc_gimple_wrapv
             COMMAND "${CMAKE_COMMAND}"
@@ -15452,15 +15244,13 @@ if(BUILD_TESTING)
             LABELS "check.runtime;arch.x86_64;backend.gcc;feature.semantics;opt.O0;opt.O2;opt.O3")
     endif()
     # -fbounds-trap instrumentation.
-    add_test(NAME cross_runtime_bounds_trap
-        COMMAND "${CMAKE_COMMAND}"
-            -DCC=$<TARGET_FILE:cross_cc> -DHOST_CXX=${CMAKE_CXX_COMPILER}
-            -DSOURCE=${CMAKE_SOURCE_DIR}/test/middle/bounds_trap.x
-            -DRUNNER=${CMAKE_SOURCE_DIR}/test/support/native_entry.cpp
-            -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/runtime-bounds-trap
-            -P "${CMAKE_SOURCE_DIR}/test/middle/bounds_trap.cmake")
-    set_tests_properties(cross_runtime_bounds_trap PROPERTIES
-        LABELS "check.runtime;check.compile;arch.x86_64;arch.mips;backend.native;middle;feature.array;feature.array_bounds;opt.O0;opt.O2;opt.O3")
+    cross_target_tests(cross_runtime_bounds_trap "${CMAKE_SOURCE_DIR}/test/middle/bounds_trap.cmake"
+        ARCHS x86_64 mips
+        LABELS check.runtime check.compile backend.native middle feature.array feature.array_bounds opt.O0
+               opt.O2 opt.O3
+        ARGS -DCC=$<TARGET_FILE:cross_cc> -DHOST_CXX=${CMAKE_CXX_COMPILER}
+             -DSOURCE=${CMAKE_SOURCE_DIR}/test/middle/bounds_trap.x
+             -DRUNNER=${CMAKE_SOURCE_DIR}/test/support/native_entry.cpp)
     set(bounds_source ${CMAKE_SOURCE_DIR}/test/middle/bounds_trap.x)
     set(bounds_loops_source ${CMAKE_SOURCE_DIR}/test/middle/bounds_trap_loops.x)
     add_test(NAME cross_runtime_bounds_trap_loops
@@ -15512,15 +15302,12 @@ if(BUILD_TESTING)
         SKIP_REGULAR_EXPRESSION "skipping: qemu-system-aarch64")
     # Profile floating environments: speculation, evaluation, and traps.
     set(floating_environment ${CMAKE_SOURCE_DIR}/test/middle/floating_environment)
-    add_test(NAME cross_floating_environment_speculation
-        COMMAND "${CMAKE_COMMAND}"
-            -DCC=$<TARGET_FILE:cross_cc>
-            -DSOURCE=${floating_environment}/speculation.x
-            -DMODEL=${floating_environment}/environments.xm
-            -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/floating-environment-speculation
-            -P "${floating_environment}/speculation.cmake")
-    set_tests_properties(cross_floating_environment_speculation PROPERTIES
-        LABELS "check.compile;arch.x86_64;arch.mips;middle;backend.native;feature.floating;feature.optimization;feature.model;opt.O2;opt.O3")
+    cross_target_tests(cross_floating_environment_speculation "${floating_environment}/speculation.cmake"
+        ARCHS x86_64 mips
+        LABELS check.compile middle backend.native feature.floating feature.optimization feature.model
+               opt.O2 opt.O3
+        ARGS -DCC=$<TARGET_FILE:cross_cc> -DSOURCE=${floating_environment}/speculation.x
+             -DMODEL=${floating_environment}/environments.xm)
     add_test(NAME cross_floating_environment_evaluation
         COMMAND "${CMAKE_COMMAND}"
             -DCC=$<TARGET_FILE:cross_cc>
@@ -15530,15 +15317,12 @@ if(BUILD_TESTING)
             -P "${floating_environment}/evaluation.cmake")
     set_tests_properties(cross_floating_environment_evaluation PROPERTIES
         LABELS "check.compile;diagnostics;arch.x86_64;frontend;feature.floating;feature.evaluation;feature.model;opt.O2")
-    add_test(NAME cross_floating_nan_encoding
-        COMMAND "${CMAKE_COMMAND}"
-            -DCC=$<TARGET_FILE:cross_cc>
-            -DSOURCE=${floating_environment}/nan_encoding.x
-            -DMODEL=${floating_environment}/environments.xm
-            -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/floating-nan-encoding
-            -P "${floating_environment}/nan_encoding.cmake")
-    set_tests_properties(cross_floating_nan_encoding PROPERTIES
-        LABELS "check.compile;diagnostics;arch.x86_64;arch.mips;frontend;feature.floating;feature.evaluation;feature.model;isa.vr4300;isa.mips32r2;opt.O2")
+    cross_target_tests(cross_floating_nan_encoding "${floating_environment}/nan_encoding.cmake"
+        ARCHS x86_64 mips
+        LABELS check.compile diagnostics frontend feature.floating feature.evaluation feature.model opt.O2
+        MIPS_LABELS isa.vr4300 isa.mips32r2
+        ARGS -DCC=$<TARGET_FILE:cross_cc> -DSOURCE=${floating_environment}/nan_encoding.x
+             -DMODEL=${floating_environment}/environments.xm)
     foreach(level O0 O2)
         add_test(NAME cross_runtime_floating_nan_x86_64_${level} COMMAND "${CMAKE_COMMAND}"
             -DCC=$<TARGET_FILE:cross_cc> -DHOST_CXX=${CMAKE_CXX_COMPILER}
@@ -15581,15 +15365,13 @@ if(BUILD_TESTING)
     set_tests_properties(cross_runtime_floating_nan_propagation_mips_nan2008 PROPERTIES
         LABELS "check.runtime;arch.mips;backend.native;frontend;middle;feature.floating;feature.evaluation;isa.mips32r2;endian.big;endian.little;opt.O2"
         SKIP_REGULAR_EXPRESSION "skipping MIPS")
-    add_test(NAME cross_floating_environment_lowering
-        COMMAND "${CMAKE_COMMAND}"
-            -DCC=$<TARGET_FILE:cross_cc>
-            -DSOURCE=${floating_environment}/lowering.x
-            -DMODEL=${floating_environment}/environments.xm
-            -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/floating-environment-lowering
-            -P "${floating_environment}/lowering.cmake")
-    set_tests_properties(cross_floating_environment_lowering PROPERTIES
-        LABELS "check.compile;arch.x86_64;arch.mips;middle;backend.native;feature.floating;feature.model;isa.avx;isa.vr4300;isa.r6000;opt.O2")
+    cross_target_tests(cross_floating_environment_lowering "${floating_environment}/lowering.cmake"
+        ARCHS x86_64 mips
+        LABELS check.compile middle backend.native feature.floating feature.model opt.O2
+        X86_64_LABELS isa.avx
+        MIPS_LABELS isa.vr4300 isa.r6000
+        ARGS -DCC=$<TARGET_FILE:cross_cc> -DSOURCE=${floating_environment}/lowering.x
+             -DMODEL=${floating_environment}/environments.xm)
     if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64)$" AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
         foreach(case gradual flush trap)
             add_test(NAME cross_runtime_floating_x87_${case}
@@ -15642,16 +15424,14 @@ if(BUILD_TESTING)
     endforeach()
     # The floating exception behavior of options, profiles, and
     # [[fp_exceptions]], and inlining across behaviors.
-    add_test(NAME cross_floating_environment_behavior
-        COMMAND "${CMAKE_COMMAND}"
-            -DCC=$<TARGET_FILE:cross_cc>
-            -DSOURCE=${floating_environment}/behavior.x
-            -DERRORS=${floating_environment}/behavior_errors.x
-            -DMODEL=${floating_environment}/environments.xm
-            -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/floating-environment-behavior
-            -P "${floating_environment}/behavior.cmake")
-    set_tests_properties(cross_floating_environment_behavior PROPERTIES
-        LABELS "check.compile;arch.x86_64;arch.mips;frontend;middle;backend.native;feature.floating;feature.model;feature.optimization;isa.vr4300;opt.O2")
+    cross_target_tests(cross_floating_environment_behavior "${floating_environment}/behavior.cmake"
+        ARCHS x86_64 mips
+        LABELS check.compile frontend middle backend.native feature.floating feature.model
+               feature.optimization opt.O2
+        MIPS_LABELS isa.vr4300
+        ARGS -DCC=$<TARGET_FILE:cross_cc> -DSOURCE=${floating_environment}/behavior.x
+             -DERRORS=${floating_environment}/behavior_errors.x
+             -DMODEL=${floating_environment}/environments.xm)
     # Under strict, and under maytrap where a case says so: a guarded
     # operation runs only behind its guard, and one that runs traps.
     foreach(case guarded_O2 guarded_O3 guarded_maytrap_O2 guarded_maytrap_O3
@@ -15841,14 +15621,12 @@ if(BUILD_TESTING)
         set_tests_properties(cross_machine_print_${print_arch} PROPERTIES
             LABELS "check.compile;arch.${print_arch};backend.native;feature.ir;feature.driver;opt.O2;${print_labels}")
     endforeach()
-    add_test(NAME cross_machine_print_errors
-        COMMAND "${CMAKE_COMMAND}"
-                -DCC=$<TARGET_FILE:cross_cc>
-                -DSOURCE=${CMAKE_SOURCE_DIR}/test/backend/machine/machine_print.x
-                -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/machine-print-errors
-                -P "${CMAKE_SOURCE_DIR}/test/backend/machine/machine_print_errors.cmake")
-    set_tests_properties(cross_machine_print_errors PROPERTIES
-        LABELS "check.compile;diagnostics;arch.mips;arch.aarch64;backend.native;feature.ir;feature.driver;isa.vr4300")
+    cross_target_tests(cross_machine_print_errors "${CMAKE_SOURCE_DIR}/test/backend/machine/machine_print_errors.cmake"
+        ARCHS mips aarch64
+        LABELS check.compile diagnostics backend.native feature.ir feature.driver
+        MIPS_LABELS isa.vr4300
+        ARGS -DCC=$<TARGET_FILE:cross_cc>
+             -DSOURCE=${CMAKE_SOURCE_DIR}/test/backend/machine/machine_print.x)
     add_test(NAME cross_x86_64_block_layout
         COMMAND "${CMAKE_COMMAND}"
                 -DCC=$<TARGET_FILE:cross_cc>
@@ -15983,37 +15761,28 @@ if(BUILD_TESTING)
                 -P "${CMAKE_SOURCE_DIR}/test/backend/machine/stack_alignment.cmake")
     set_tests_properties(cross_x86_64_stack_alignment PROPERTIES
         LABELS "check.compile;arch.x86_64;backend.native;feature.frame")
-    add_test(NAME cross_function_alignment
-        COMMAND "${CMAKE_COMMAND}"
-                -DCC=$<TARGET_FILE:cross_cc>
-                -DSOURCE=${CMAKE_SOURCE_DIR}/test/backend/native/function_alignment.x
-                -DERRORS=${CMAKE_SOURCE_DIR}/test/backend/native/function_alignment_errors.x
-                -DHARNESS=${CMAKE_SOURCE_DIR}/test/backend/native/function_alignment_harness.cpp
-                -DHOST_CXX=${CMAKE_CXX_COMPILER}
-                -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/function-alignment
-                -P "${CMAKE_SOURCE_DIR}/test/backend/native/function_alignment.cmake")
-    set_tests_properties(cross_function_alignment PROPERTIES
-        LABELS "check.compile;arch.x86_64;arch.mips;backend.native;feature.frame;feature.object")
-    add_test(NAME cross_function_metadata
-        COMMAND "${CMAKE_COMMAND}"
-                -DCC=$<TARGET_FILE:cross_cc>
-                -DSOURCE=${CMAKE_SOURCE_DIR}/test/backend/native/function_metadata.x
-                -DERRORS=${CMAKE_SOURCE_DIR}/test/backend/native/function_metadata_errors.x
-                -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/function-metadata
-                -P "${CMAKE_SOURCE_DIR}/test/backend/native/function_metadata.cmake")
-    set_tests_properties(cross_function_metadata PROPERTIES
-        LABELS "check.compile;arch.x86_64;arch.mips;backend.native;feature.object")
-    add_test(NAME cross_symbol_metadata
-        COMMAND "${CMAKE_COMMAND}"
-                -DCC=$<TARGET_FILE:cross_cc>
-                -DBINDING=${CMAKE_SOURCE_DIR}/test/backend/native/symbol_binding.x
-                -DHIDDEN=${CMAKE_SOURCE_DIR}/test/backend/native/symbol_hidden.x
-                -DVISIBILITY=${CMAKE_SOURCE_DIR}/test/backend/native/symbol_visibility.x
-                -DERRORS=${CMAKE_SOURCE_DIR}/test/backend/native/symbol_metadata_errors.x
-                -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/symbol-metadata
-                -P "${CMAKE_SOURCE_DIR}/test/backend/native/symbol_metadata.cmake")
-    set_tests_properties(cross_symbol_metadata PROPERTIES
-        LABELS "check.compile;arch.x86_64;arch.mips;arch.aarch64;backend.native;feature.object")
+    cross_target_tests(cross_function_alignment "${CMAKE_SOURCE_DIR}/test/backend/native/function_alignment.cmake"
+        ARCHS x86_64 mips
+        LABELS check.compile backend.native feature.frame feature.object
+        ARGS -DCC=$<TARGET_FILE:cross_cc>
+             -DSOURCE=${CMAKE_SOURCE_DIR}/test/backend/native/function_alignment.x
+             -DERRORS=${CMAKE_SOURCE_DIR}/test/backend/native/function_alignment_errors.x
+             -DHARNESS=${CMAKE_SOURCE_DIR}/test/backend/native/function_alignment_harness.cpp
+             -DHOST_CXX=${CMAKE_CXX_COMPILER})
+    cross_target_tests(cross_function_metadata "${CMAKE_SOURCE_DIR}/test/backend/native/function_metadata.cmake"
+        ARCHS x86_64 mips
+        LABELS check.compile backend.native feature.object
+        ARGS -DCC=$<TARGET_FILE:cross_cc>
+             -DSOURCE=${CMAKE_SOURCE_DIR}/test/backend/native/function_metadata.x
+             -DERRORS=${CMAKE_SOURCE_DIR}/test/backend/native/function_metadata_errors.x)
+    cross_target_tests(cross_symbol_metadata "${CMAKE_SOURCE_DIR}/test/backend/native/symbol_metadata.cmake"
+        ARCHS x86_64 mips aarch64
+        LABELS check.compile backend.native feature.object
+        ARGS -DCC=$<TARGET_FILE:cross_cc>
+             -DBINDING=${CMAKE_SOURCE_DIR}/test/backend/native/symbol_binding.x
+             -DHIDDEN=${CMAKE_SOURCE_DIR}/test/backend/native/symbol_hidden.x
+             -DVISIBILITY=${CMAKE_SOURCE_DIR}/test/backend/native/symbol_visibility.x
+             -DERRORS=${CMAKE_SOURCE_DIR}/test/backend/native/symbol_metadata_errors.x)
     # Static functions whose addresses are taken: tables, a conditional
     # choice, and a pointer of another ABI through an adapter.
     foreach(level O0 O2)
@@ -16056,25 +15825,18 @@ if(BUILD_TESTING)
                 -P "${CMAKE_SOURCE_DIR}/test/frontend/address_taken_statics.cmake")
     set_tests_properties(cross_address_taken_statics PROPERTIES
         LABELS "check.compile;arch.mips;frontend;feature.abi;feature.calls;profile.n64")
-    add_test(NAME cross_local_names
-        COMMAND "${CMAKE_COMMAND}"
-                -DCC=$<TARGET_FILE:cross_cc>
-                -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/local-names
-                -P "${CMAKE_SOURCE_DIR}/test/frontend/local_names.cmake")
-    set_tests_properties(cross_local_names PROPERTIES
-        LABELS "check.compile;arch.x86_64;arch.mips;frontend;feature.model;feature.object")
-    add_test(NAME cross_merge_strings_sections
-        COMMAND "${CMAKE_COMMAND}" -DCC=$<TARGET_FILE:cross_cc>
-                -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/merge-strings-sections
-                -P "${CMAKE_SOURCE_DIR}/test/backend/native/merge_strings_sections.cmake")
-    set_tests_properties(cross_merge_strings_sections PROPERTIES
-        LABELS "check.compile;arch.mips;arch.x86_64;backend.native;feature.object")
-    add_test(NAME cross_linker_tls_defaults
-        COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/test/linker/tls_defaults.py"
-                $<TARGET_FILE:cross_cc> $<TARGET_FILE:cross_ld>
-                "${CMAKE_CURRENT_BINARY_DIR}/linker-tls-defaults")
-    set_tests_properties(cross_linker_tls_defaults PROPERTIES
-        LABELS "check.runtime;arch.x86_64;arch.aarch64;arch.mips;feature.linker;feature.pic;feature.tls")
+    cross_target_tests(cross_local_names "${CMAKE_SOURCE_DIR}/test/frontend/local_names.cmake"
+        ARCHS x86_64 mips
+        LABELS check.compile frontend feature.model feature.object
+        ARGS -DCC=$<TARGET_FILE:cross_cc>)
+    cross_target_tests(cross_merge_strings_sections "${CMAKE_SOURCE_DIR}/test/backend/native/merge_strings_sections.cmake"
+        ARCHS mips x86_64
+        LABELS check.compile backend.native feature.object
+        ARGS -DCC=$<TARGET_FILE:cross_cc>)
+    cross_target_tests(cross_linker_tls_defaults "${CMAKE_SOURCE_DIR}/test/linker/tls_defaults.py"
+        ARCHS x86_64 aarch64 mips
+        LABELS check.runtime feature.linker feature.pic feature.tls
+        ARGS $<TARGET_FILE:cross_cc> $<TARGET_FILE:cross_ld> out)
     foreach(arch x86_64 aarch64 mips)
         add_test(NAME cross_${arch}_linker_undefined_weak
             COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/test/linker/undefined_weak.py"
@@ -16169,13 +15931,10 @@ if(BUILD_TESTING)
         set_tests_properties(cross_merge_constants_${arch} PROPERTIES SKIP_RETURN_CODE 77
             LABELS "check.runtime;arch.${arch};backend.native;feature.object;feature.linker")
     endforeach()
-    add_test(NAME cross_zero_init_in_data
-        COMMAND "${CMAKE_COMMAND}"
-                -DCC=$<TARGET_FILE:cross_cc>
-                -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/zero-init-in-data
-                -P "${CMAKE_SOURCE_DIR}/test/backend/native/zero_init_in_data.cmake")
-    set_tests_properties(cross_zero_init_in_data PROPERTIES
-        LABELS "check.compile;arch.x86_64;arch.mips;backend.native;feature.object")
+    cross_target_tests(cross_zero_init_in_data "${CMAKE_SOURCE_DIR}/test/backend/native/zero_init_in_data.cmake"
+        ARCHS x86_64 mips
+        LABELS check.compile backend.native feature.object
+        ARGS -DCC=$<TARGET_FILE:cross_cc>)
     add_test(NAME cross_debug_info_macho_frames
         COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/test/backend/native/debug_info_macho_frames.py"
                 $<TARGET_FILE:cross_cc> "${CMAKE_CURRENT_BINARY_DIR}/debug-info-macho-frames")
@@ -16194,11 +15953,11 @@ if(BUILD_TESTING)
                 $<TARGET_FILE:cross_cc> runtime x86_64 "${CMAKE_CURRENT_BINARY_DIR}/debug-info-channels-gdb")
     set_tests_properties(cross_debug_info_channels_gdb PROPERTIES SKIP_RETURN_CODE 77
         LABELS "check.runtime;arch.x86_64;backend.native;feature.debug;opt.O0;opt.O2")
-    add_test(NAME cross_debug_info_cold_rows
-        COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/test/backend/native/debug_info_cold_rows.py"
-                $<TARGET_FILE:cross_cc> "${CMAKE_CURRENT_BINARY_DIR}/debug-info-cold-rows")
-    set_tests_properties(cross_debug_info_cold_rows PROPERTIES SKIP_RETURN_CODE 77
-        LABELS "check.compile;arch.mips;arch.x86_64;backend.native;feature.debug;feature.profile;opt.O2")
+    cross_target_tests(cross_debug_info_cold_rows "${CMAKE_SOURCE_DIR}/test/backend/native/debug_info_cold_rows.py"
+        ARCHS mips x86_64
+        LABELS check.compile backend.native feature.debug feature.profile opt.O2
+        ARGS $<TARGET_FILE:cross_cc> out
+        SKIP_RETURN_CODE 77)
     add_test(NAME cross_debug_info_names_gdb
         COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/test/backend/native/debug_info_names.py"
                 $<TARGET_FILE:cross_cc> "${CMAKE_CURRENT_BINARY_DIR}/debug-info-names-gdb")
@@ -16455,34 +16214,27 @@ if(BUILD_TESTING)
             LABELS "check.runtime;arch.mips;backend.native;feature.frame;isa.${frame_cpu};profile.o32;endian.big;opt.O2"
             SKIP_REGULAR_EXPRESSION "skipping MIPS")
     endforeach()
-    add_test(NAME cross_debug_info_noreturn
-        COMMAND "${CMAKE_COMMAND}"
-                -DCC=$<TARGET_FILE:cross_cc> -DHOST_CXX=${CMAKE_CXX_COMPILER}
-                -DSOURCE=${CMAKE_SOURCE_DIR}/test/backend/native/debug_info_noreturn.x
-                -DRUNNER=${CMAKE_SOURCE_DIR}/test/support/native_entry.cpp
-                -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/debug-info-noreturn
-                -DHOST_TARGET=${cross_default_target}
-                -P "${CMAKE_SOURCE_DIR}/test/backend/native/debug_info_noreturn.cmake")
-    set_tests_properties(cross_debug_info_noreturn PROPERTIES
-        LABELS "check.compile;check.runtime;arch.x86_64;arch.mips;backend.native;feature.debug;feature.frame;opt.O0;opt.O2")
-    add_test(NAME cross_debug_info_result
-        COMMAND "${CMAKE_COMMAND}"
-                -DCC=$<TARGET_FILE:cross_cc> -DHOST_CXX=${CMAKE_CXX_COMPILER}
-                -DSOURCE=${CMAKE_SOURCE_DIR}/test/backend/native/debug_info_result.x
-                -DRUNNER=${CMAKE_SOURCE_DIR}/test/support/native_entry.cpp
-                -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/debug-info-result
-                -DHOST_TARGET=${cross_default_target}
-                -P "${CMAKE_SOURCE_DIR}/test/backend/native/debug_info_result.cmake")
-    set_tests_properties(cross_debug_info_result PROPERTIES
-        LABELS "check.compile;check.runtime;arch.x86_64;arch.mips;backend.native;feature.debug;feature.records;profile.o32;profile.n64;opt.O0;opt.O2")
-    add_test(NAME cross_debug_info_locations
-        COMMAND "${CMAKE_COMMAND}"
-                -DCC=$<TARGET_FILE:cross_cc>
-                -DSOURCE=${CMAKE_SOURCE_DIR}/test/backend/native/debug_info_gdb_values.x
-                -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/debug-info-locations
-                -P "${CMAKE_SOURCE_DIR}/test/backend/native/debug_info_locations.cmake")
-    set_tests_properties(cross_debug_info_locations PROPERTIES
-        LABELS "check.compile;arch.mips;arch.x86_64;arch.aarch64;backend.native;feature.debug;endian.big;endian.little;opt.Og;opt.O2")
+    cross_target_tests(cross_debug_info_noreturn "${CMAKE_SOURCE_DIR}/test/backend/native/debug_info_noreturn.cmake"
+        ARCHS x86_64 mips
+        LABELS check.compile check.runtime backend.native feature.debug feature.frame opt.O0 opt.O2
+        ARGS -DCC=$<TARGET_FILE:cross_cc> -DHOST_CXX=${CMAKE_CXX_COMPILER}
+             -DSOURCE=${CMAKE_SOURCE_DIR}/test/backend/native/debug_info_noreturn.x
+             -DRUNNER=${CMAKE_SOURCE_DIR}/test/support/native_entry.cpp
+             -DHOST_TARGET=${cross_default_target})
+    cross_target_tests(cross_debug_info_result "${CMAKE_SOURCE_DIR}/test/backend/native/debug_info_result.cmake"
+        ARCHS x86_64 mips
+        LABELS check.compile check.runtime backend.native feature.debug feature.records opt.O0 opt.O2
+        MIPS_LABELS profile.o32 profile.n64
+        ARGS -DCC=$<TARGET_FILE:cross_cc> -DHOST_CXX=${CMAKE_CXX_COMPILER}
+             -DSOURCE=${CMAKE_SOURCE_DIR}/test/backend/native/debug_info_result.x
+             -DRUNNER=${CMAKE_SOURCE_DIR}/test/support/native_entry.cpp
+             -DHOST_TARGET=${cross_default_target})
+    cross_target_tests(cross_debug_info_locations "${CMAKE_SOURCE_DIR}/test/backend/native/debug_info_locations.cmake"
+        ARCHS mips x86_64 aarch64
+        LABELS check.compile backend.native feature.debug endian.little opt.Og opt.O2
+        MIPS_LABELS endian.big
+        ARGS -DCC=$<TARGET_FILE:cross_cc>
+             -DSOURCE=${CMAKE_SOURCE_DIR}/test/backend/native/debug_info_gdb_values.x)
     foreach(gdb_config
             "n64_big;mips64-unknown-elf;n64;qemu-system-mips64;MIPS64R2-generic;mips64;elf64btsmip;bare-n64.ld;start64;big"
             "n64_little;mips64el-unknown-elf;n64;qemu-system-mips64el;MIPS64R2-generic;mips64;elf64ltsmip;bare-n64.ld;start64;little"
@@ -16516,28 +16268,21 @@ if(BUILD_TESTING)
         set_tests_properties(cross_debug_info_gdb_${gdb_name} PROPERTIES
             LABELS "check.runtime;arch.mips;backend.native;feature.debug;feature.frame;endian.${gdb_endian};opt.O0;opt.Og;opt.O2")
     endforeach()
-    add_test(NAME cross_stack_usage
-        COMMAND "${CMAKE_COMMAND}"
-                -DCC=$<TARGET_FILE:cross_cc>
-                -DSOURCE=${CMAKE_SOURCE_DIR}/test/backend/native/stack_usage.x
-                -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/stack-usage
-                -P "${CMAKE_SOURCE_DIR}/test/backend/native/stack_usage.cmake")
-    set_tests_properties(cross_stack_usage PROPERTIES
-        LABELS "check.compile;arch.x86_64;arch.mips;backend.native;feature.stack_usage;feature.frame;feature.driver;endian.big;endian.little")
-    add_test(NAME cross_symbol_indirection
-        COMMAND "${CMAKE_COMMAND}"
-                -DCC=$<TARGET_FILE:cross_cc>
-                -DALIAS=${CMAKE_SOURCE_DIR}/test/backend/native/symbol_alias.x
-                -DWEAK_ALIAS=${CMAKE_SOURCE_DIR}/test/backend/native/symbol_weak_alias.x
-                -DWEAKREF=${CMAKE_SOURCE_DIR}/test/backend/native/symbol_weakref.x
-                -DWEAKREF_DECLS=${CMAKE_SOURCE_DIR}/test/backend/native/symbol_weakref_declarations.x
-                -DERRORS=${CMAKE_SOURCE_DIR}/test/backend/native/symbol_indirection_errors.x
-                -DHARNESS=${CMAKE_SOURCE_DIR}/test/backend/native/symbol_alias_harness.cpp
-                -DHOST_CXX=${CMAKE_CXX_COMPILER}
-                -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/symbol-indirection
-                -P "${CMAKE_SOURCE_DIR}/test/backend/native/symbol_indirection.cmake")
-    set_tests_properties(cross_symbol_indirection PROPERTIES
-        LABELS "check.compile;arch.x86_64;arch.aarch64;arch.mips;backend.native;feature.object;feature.calls")
+    cross_target_tests(cross_stack_usage "${CMAKE_SOURCE_DIR}/test/backend/native/stack_usage.cmake"
+        ARCHS x86_64 mips
+        LABELS check.compile backend.native feature.stack_usage feature.frame feature.driver endian.little
+        MIPS_LABELS endian.big
+        ARGS -DCC=$<TARGET_FILE:cross_cc> -DSOURCE=${CMAKE_SOURCE_DIR}/test/backend/native/stack_usage.x)
+    cross_target_tests(cross_symbol_indirection "${CMAKE_SOURCE_DIR}/test/backend/native/symbol_indirection.cmake"
+        ARCHS x86_64 aarch64 mips
+        LABELS check.compile backend.native feature.object feature.calls
+        ARGS -DCC=$<TARGET_FILE:cross_cc> -DALIAS=${CMAKE_SOURCE_DIR}/test/backend/native/symbol_alias.x
+             -DWEAK_ALIAS=${CMAKE_SOURCE_DIR}/test/backend/native/symbol_weak_alias.x
+             -DWEAKREF=${CMAKE_SOURCE_DIR}/test/backend/native/symbol_weakref.x
+             -DWEAKREF_DECLS=${CMAKE_SOURCE_DIR}/test/backend/native/symbol_weakref_declarations.x
+             -DERRORS=${CMAKE_SOURCE_DIR}/test/backend/native/symbol_indirection_errors.x
+             -DHARNESS=${CMAKE_SOURCE_DIR}/test/backend/native/symbol_alias_harness.cpp
+             -DHOST_CXX=${CMAKE_CXX_COMPILER})
     foreach(arch IN ITEMS
             "x86_64;x86_64-unknown-linux-gnu,x86_64-w64-windows-gnu,x86_64-apple-darwin"
             "mips;mips-unknown-elf,mips64el-unknown-elf")
@@ -16705,14 +16450,12 @@ if(BUILD_TESTING)
     # MIPS (o32 on R3000 and VR4300 and n64, each in both byte orders, with
     # and without a frame pointer) and AArch64, and a realigned frame on
     # x86-64.
-    add_test(NAME cross_overaligned_locals_codegen
-        COMMAND "${CMAKE_COMMAND}"
-                -DCC=$<TARGET_FILE:cross_cc>
-                -DSOURCE=${CMAKE_SOURCE_DIR}/test/backend/native/overaligned_locals.x
-                -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/overaligned-locals-codegen
-                -P "${CMAKE_SOURCE_DIR}/test/backend/native/overaligned_locals.cmake")
-    set_tests_properties(cross_overaligned_locals_codegen PROPERTIES
-        LABELS "check.compile;arch.mips;arch.aarch64;backend.native;feature.frame;feature.layout;profile.o32;profile.n64;isa.vr4300;isa.r3000;isa.mips64;opt.O0;opt.O2")
+    cross_target_tests(cross_overaligned_locals_codegen "${CMAKE_SOURCE_DIR}/test/backend/native/overaligned_locals.cmake"
+        ARCHS mips aarch64
+        LABELS check.compile backend.native feature.frame feature.layout opt.O0 opt.O2
+        MIPS_LABELS profile.o32 profile.n64 isa.vr4300 isa.r3000 isa.mips64
+        ARGS -DCC=$<TARGET_FILE:cross_cc>
+             -DSOURCE=${CMAKE_SOURCE_DIR}/test/backend/native/overaligned_locals.x)
     foreach(mode O0 O2 O2-frame-pointer Os)
         string(REGEX MATCH "^O[0-9s]" aligned_level "${mode}")
         set(aligned_flags "-${aligned_level};-fno-eval-calls")
@@ -16818,13 +16561,11 @@ if(BUILD_TESTING)
         set_tests_properties(cross_frame_holes_runtime_aarch64_${mode} PROPERTIES
             LABELS "check.runtime;arch.aarch64;backend.native;feature.frame;feature.layout;endian.little;opt.${hole_level}")
     endforeach()
-    add_test(NAME cross_frame_holes_offsets
-        COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/test/backend/native/frame_holes.py"
-            --cc $<TARGET_FILE:cross_cc>
-            --source ${CMAKE_SOURCE_DIR}/test/backend/native/frame_holes.x
-            --output ${CMAKE_CURRENT_BINARY_DIR}/frame-holes-offsets)
-    set_tests_properties(cross_frame_holes_offsets PROPERTIES
-        LABELS "check.compile;arch.mips;arch.aarch64;arch.x86_64;backend.native;feature.frame;opt.O0;opt.O2")
+    cross_target_tests(cross_frame_holes_offsets "${CMAKE_SOURCE_DIR}/test/backend/native/frame_holes.py"
+        ARCHS mips aarch64 x86_64
+        LABELS check.compile backend.native feature.frame opt.O0 opt.O2
+        ARGS --cc $<TARGET_FILE:cross_cc> --source ${CMAKE_SOURCE_DIR}/test/backend/native/frame_holes.x
+             --output out)
     # Under-aligned typedefs, compound literals, braced initializers,
     # initializer overrides, and address comparison: x86-64 natively and
     # through LLVM IR, o32 on R3000 and VR4300 and n64, each in both byte
@@ -17102,14 +16843,13 @@ if(BUILD_TESTING)
         endforeach()
     endforeach()
 
-    add_test(NAME cross_aggregate_copies_codegen
-        COMMAND "${CMAKE_COMMAND}"
-                -DCC=$<TARGET_FILE:cross_cc>
-                -DSOURCE=${CMAKE_SOURCE_DIR}/test/backend/native/aggregate_copies_codegen.x
-                -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/aggregate-copies-codegen
-                -P "${CMAKE_SOURCE_DIR}/test/backend/native/aggregate_copies_codegen.cmake")
-    set_tests_properties(cross_aggregate_copies_codegen PROPERTIES
-        LABELS "check.compile;arch.x86_64;arch.aarch64;arch.mips;middle;backend.native;feature.records;feature.initializer;feature.optimization;isa.vr4300;profile.o32;profile.n64;opt.O1;opt.O2")
+    cross_target_tests(cross_aggregate_copies_codegen "${CMAKE_SOURCE_DIR}/test/backend/native/aggregate_copies_codegen.cmake"
+        ARCHS x86_64 aarch64 mips
+        LABELS check.compile middle backend.native feature.records feature.initializer
+               feature.optimization opt.O1 opt.O2
+        MIPS_LABELS isa.vr4300 profile.o32 profile.n64
+        ARGS -DCC=$<TARGET_FILE:cross_cc>
+             -DSOURCE=${CMAKE_SOURCE_DIR}/test/backend/native/aggregate_copies_codegen.x)
     foreach(level O2 O3 Os Oz)
         set(test_name cross_x86_64_multiply_high_${level})
         add_test(NAME ${test_name} COMMAND "${CMAKE_COMMAND}"
@@ -17225,21 +16965,18 @@ if(BUILD_TESTING)
             LABELS "check.runtime;arch.mips;backend.native;middle;feature.records;feature.calls;feature.abi;opt.O2;profile.x64;endian.${endian}"
             SKIP_REGULAR_EXPRESSION "skipping MIPS")
     endforeach()
-    add_test(NAME cross_record_boundaries_codegen
-        COMMAND "${CMAKE_COMMAND}"
-                -DCC=$<TARGET_FILE:cross_cc>
-                -DSOURCE=${CMAKE_SOURCE_DIR}/test/backend/native/record_boundaries_codegen.x
-                -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/record-boundaries-codegen
-                -P "${CMAKE_SOURCE_DIR}/test/backend/native/record_boundaries_codegen.cmake")
-    set_tests_properties(cross_record_boundaries_codegen PROPERTIES
-        LABELS "check.compile;arch.x86_64;arch.mips;middle;backend.native;feature.records;feature.calls;feature.abi;isa.vr4300;profile.o32;profile.n64;profile.x64;opt.O2")
-    add_test(NAME cross_underaligned_typedef_codegen
-        COMMAND "${CMAKE_COMMAND}"
-                -DCC=$<TARGET_FILE:cross_cc>
-                -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/underaligned-typedef-codegen
-                -P "${CMAKE_SOURCE_DIR}/test/language/underaligned_typedef.cmake")
-    set_tests_properties(cross_underaligned_typedef_codegen PROPERTIES
-        LABELS "check.compile;diagnostics;arch.x86_64;arch.mips;backend.native;feature.layout;feature.pointer;feature.register_allocation;endian.big;endian.little")
+    cross_target_tests(cross_record_boundaries_codegen "${CMAKE_SOURCE_DIR}/test/backend/native/record_boundaries_codegen.cmake"
+        ARCHS x86_64 mips
+        LABELS check.compile middle backend.native feature.records feature.calls feature.abi opt.O2
+        MIPS_LABELS isa.vr4300 profile.o32 profile.n64 profile.x64
+        ARGS -DCC=$<TARGET_FILE:cross_cc>
+             -DSOURCE=${CMAKE_SOURCE_DIR}/test/backend/native/record_boundaries_codegen.x)
+    cross_target_tests(cross_underaligned_typedef_codegen "${CMAKE_SOURCE_DIR}/test/language/underaligned_typedef.cmake"
+        ARCHS x86_64 mips
+        LABELS check.compile diagnostics backend.native feature.layout feature.pointer
+               feature.register_allocation endian.little
+        MIPS_LABELS endian.big
+        ARGS -DCC=$<TARGET_FILE:cross_cc>)
     add_test(NAME cross_x86_64_dynamic_call_alignment
         COMMAND "${CMAKE_COMMAND}"
                 -DCC=$<TARGET_FILE:cross_cc>
@@ -17892,36 +17629,30 @@ if(BUILD_TESTING)
     add_native_matrix_runtime(qualified_array_members qualified-array-members frontend "frontend;feature.types")
     add_native_matrix_runtime(evaluated_string_addresses evaluated-string-addresses frontend "frontend;feature.initializer")
     add_native_matrix_runtime(string_address_integers string-address-integers frontend "frontend;feature.initializer")
-    add_test(NAME cross_shift_count_codegen
-        COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/test/middle/shift_count_codegen.py"
-                $<TARGET_FILE:cross_cc> "${CMAKE_SOURCE_DIR}/test/middle/shift_count.x")
-    set_tests_properties(cross_shift_count_codegen PROPERTIES
-        LABELS "check.codegen;middle;backend.native;arch.mips;arch.aarch64;arch.x86_64;feature.optimization;feature.loop")
-    add_test(NAME cross_zero_scan_codegen
-        COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/test/middle/zero_scan_codegen.py"
-                $<TARGET_FILE:cross_cc> "${CMAKE_SOURCE_DIR}/test/middle/zero_scan.x")
-    set_tests_properties(cross_zero_scan_codegen PROPERTIES
-        LABELS "check.codegen;middle;backend.native;arch.mips;arch.aarch64;arch.x86_64;feature.optimization;feature.loop")
-    add_test(NAME cross_inline_cycle_codegen
-        COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/test/middle/inline_cycle_codegen.py"
-                $<TARGET_FILE:cross_cc> "${CMAKE_SOURCE_DIR}/test/middle/inline_cycle.x")
-    set_tests_properties(cross_inline_cycle_codegen PROPERTIES
-        LABELS "check.codegen;middle;backend.native;arch.mips;arch.aarch64;arch.x86_64;feature.optimization")
-    add_test(NAME cross_loop_fill_codegen
-        COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/test/middle/loop_fill_codegen.py"
-                $<TARGET_FILE:cross_cc> "${CMAKE_SOURCE_DIR}/test/middle/loop_fill.x")
-    set_tests_properties(cross_loop_fill_codegen PROPERTIES
-        LABELS "check.codegen;middle;backend.native;arch.mips;arch.aarch64;arch.x86_64;feature.optimization")
-    add_test(NAME cross_loaded_loop_tests_codegen
-        COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/test/middle/loaded_loop_tests_codegen.py"
-                $<TARGET_FILE:cross_cc> "${CMAKE_SOURCE_DIR}/test/middle/loaded_loop_tests.x")
-    set_tests_properties(cross_loaded_loop_tests_codegen PROPERTIES
-        LABELS "check.codegen;middle;backend.native;arch.mips;arch.aarch64;arch.x86_64;feature.optimization")
-    add_test(NAME cross_priced_rotation_codegen
-        COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/test/middle/priced_rotation_codegen.py"
-                $<TARGET_FILE:cross_cc> "${CMAKE_SOURCE_DIR}/test/middle/priced_rotation.x")
-    set_tests_properties(cross_priced_rotation_codegen PROPERTIES
-        LABELS "check.codegen;middle;backend.native;arch.mips;arch.aarch64;arch.x86_64;feature.optimization")
+    cross_target_tests(cross_shift_count_codegen "${CMAKE_SOURCE_DIR}/test/middle/shift_count_codegen.py"
+        ARCHS mips aarch64 x86_64
+        LABELS check.codegen middle backend.native feature.optimization feature.loop
+        ARGS $<TARGET_FILE:cross_cc> "${CMAKE_SOURCE_DIR}/test/middle/shift_count.x")
+    cross_target_tests(cross_zero_scan_codegen "${CMAKE_SOURCE_DIR}/test/middle/zero_scan_codegen.py"
+        ARCHS mips aarch64 x86_64
+        LABELS check.codegen middle backend.native feature.optimization feature.loop
+        ARGS $<TARGET_FILE:cross_cc> "${CMAKE_SOURCE_DIR}/test/middle/zero_scan.x")
+    cross_target_tests(cross_inline_cycle_codegen "${CMAKE_SOURCE_DIR}/test/middle/inline_cycle_codegen.py"
+        ARCHS mips aarch64 x86_64
+        LABELS check.codegen middle backend.native feature.optimization
+        ARGS $<TARGET_FILE:cross_cc> "${CMAKE_SOURCE_DIR}/test/middle/inline_cycle.x")
+    cross_target_tests(cross_loop_fill_codegen "${CMAKE_SOURCE_DIR}/test/middle/loop_fill_codegen.py"
+        ARCHS mips aarch64 x86_64
+        LABELS check.codegen middle backend.native feature.optimization
+        ARGS $<TARGET_FILE:cross_cc> "${CMAKE_SOURCE_DIR}/test/middle/loop_fill.x")
+    cross_target_tests(cross_loaded_loop_tests_codegen "${CMAKE_SOURCE_DIR}/test/middle/loaded_loop_tests_codegen.py"
+        ARCHS mips aarch64 x86_64
+        LABELS check.codegen middle backend.native feature.optimization
+        ARGS $<TARGET_FILE:cross_cc> "${CMAKE_SOURCE_DIR}/test/middle/loaded_loop_tests.x")
+    cross_target_tests(cross_priced_rotation_codegen "${CMAKE_SOURCE_DIR}/test/middle/priced_rotation_codegen.py"
+        ARCHS mips aarch64 x86_64
+        LABELS check.codegen middle backend.native feature.optimization
+        ARGS $<TARGET_FILE:cross_cc> "${CMAKE_SOURCE_DIR}/test/middle/priced_rotation.x")
     add_test(NAME cross_loop_edge_codegen
         COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/test/middle/loop_edge_codegen.py"
                 $<TARGET_FILE:cross_cc> "${CMAKE_SOURCE_DIR}/test/middle/loop_edge_probes.x")
@@ -19230,14 +18961,10 @@ if(BUILD_TESTING)
                 -P "${CMAKE_SOURCE_DIR}/test/backend/native/vector/diagnostics.cmake")
     set_tests_properties(cross_vector_diagnostics PROPERTIES
         LABELS "check.compile;diagnostics;arch.x86_64;backend.native;feature.vector")
-    add_test(NAME cross_vector_constant_indices
-        COMMAND "${CMAKE_COMMAND}"
-                -DCC=$<TARGET_FILE:cross_cc>
-                -DSOURCE=${CMAKE_SOURCE_DIR}/test/frontend/vector_index_errors.x
-                -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/vector-index-errors
-                -P "${CMAKE_SOURCE_DIR}/test/frontend/vector_index_checks.cmake")
-    set_tests_properties(cross_vector_constant_indices PROPERTIES
-        LABELS "check.compile;arch.x86_64;arch.mips;frontend;feature.vector")
+    cross_target_tests(cross_vector_constant_indices "${CMAKE_SOURCE_DIR}/test/frontend/vector_index_checks.cmake"
+        ARCHS x86_64 mips
+        LABELS check.compile frontend feature.vector
+        ARGS -DCC=$<TARGET_FILE:cross_cc> -DSOURCE=${CMAKE_SOURCE_DIR}/test/frontend/vector_index_errors.x)
     foreach(helper_mode native custom mips mipsel mips64 mips64el)
         add_test(NAME cross_source_constant_helpers_${helper_mode}
             COMMAND "${CMAKE_COMMAND}"
@@ -19271,14 +18998,10 @@ if(BUILD_TESTING)
             set_property(TEST cross_evaluation_resources_${helper_mode} APPEND PROPERTY LABELS "endian.little;check.runtime")
         endif()
     endforeach()
-    add_test(NAME cross_array_bound_checks
-        COMMAND "${CMAKE_COMMAND}"
-                -DCC=$<TARGET_FILE:cross_cc>
-                -DSOURCE=${CMAKE_SOURCE_DIR}/test/frontend/array_bound_errors.x
-                -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/array-bound-errors
-                -P "${CMAKE_SOURCE_DIR}/test/frontend/array_bounds_checks.cmake")
-    set_tests_properties(cross_array_bound_checks PROPERTIES
-        LABELS "check.compile;arch.x86_64;arch.mips;frontend;feature.array")
+    cross_target_tests(cross_array_bound_checks "${CMAKE_SOURCE_DIR}/test/frontend/array_bounds_checks.cmake"
+        ARCHS x86_64 mips
+        LABELS check.compile frontend feature.array
+        ARGS -DCC=$<TARGET_FILE:cross_cc> -DSOURCE=${CMAKE_SOURCE_DIR}/test/frontend/array_bound_errors.x)
     add_test(NAME cross_numeric_conversions
         COMMAND $<TARGET_FILE:cross_cc> -S -O2
                 "${CMAKE_SOURCE_DIR}/test/backend/native/conversion/runtime.x"
@@ -19446,14 +19169,10 @@ if(BUILD_TESTING)
                 -P "${CMAKE_SOURCE_DIR}/test/backend/native/array/vla_nonempty_bounds.cmake")
     set_tests_properties(cross_runtime_vla_nonempty_bounds PROPERTIES
         LABELS "check.runtime;arch.x86_64;backend.native;feature.array")
-    add_test(NAME cross_array_diagnostics
-        COMMAND "${CMAKE_COMMAND}"
-                -DCC=$<TARGET_FILE:cross_cc>
-                -DSOURCE_DIR=${CMAKE_SOURCE_DIR}/test/backend/native/array
-                -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/array-errors
-                -P "${CMAKE_SOURCE_DIR}/test/backend/native/array/diagnostics.cmake")
-    set_tests_properties(cross_array_diagnostics PROPERTIES
-        LABELS "check.compile;diagnostics;arch.x86_64;arch.mips;backend.native;feature.array")
+    cross_target_tests(cross_array_diagnostics "${CMAKE_SOURCE_DIR}/test/backend/native/array/diagnostics.cmake"
+        ARCHS x86_64 mips
+        LABELS check.compile diagnostics backend.native feature.array
+        ARGS -DCC=$<TARGET_FILE:cross_cc> -DSOURCE_DIR=${CMAKE_SOURCE_DIR}/test/backend/native/array)
     add_test(NAME cross_aggregates
         COMMAND $<TARGET_FILE:cross_cc> -S -O2
                 "${CMAKE_SOURCE_DIR}/test/backend/native/aggregate/runtime.x"
@@ -19522,14 +19241,11 @@ if(BUILD_TESTING)
         set_tests_properties(cross_runtime_native_bitfields_${level} PROPERTIES
             LABELS "check.runtime;arch.x86_64;backend.native;feature.records;opt.${level}")
     endforeach()
-    add_test(NAME cross_bitfield_targets
-        COMMAND "${CMAKE_COMMAND}"
-                -DCC=$<TARGET_FILE:cross_cc>
-                -DSOURCE=${CMAKE_SOURCE_DIR}/test/backend/native/aggregate/bitfield_runtime.x
-                -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/bitfield-targets
-                -P "${CMAKE_SOURCE_DIR}/test/backend/native/aggregate/bitfield_targets.cmake")
-    set_tests_properties(cross_bitfield_targets PROPERTIES
-        LABELS "check.compile;arch.x86_64;arch.mips;backend.native;feature.records")
+    cross_target_tests(cross_bitfield_targets "${CMAKE_SOURCE_DIR}/test/backend/native/aggregate/bitfield_targets.cmake"
+        ARCHS x86_64 mips
+        LABELS check.compile backend.native feature.records
+        ARGS -DCC=$<TARGET_FILE:cross_cc>
+             -DSOURCE=${CMAKE_SOURCE_DIR}/test/backend/native/aggregate/bitfield_runtime.x)
     add_test(NAME cross_aggregate_diagnostics
         COMMAND "${CMAKE_COMMAND}"
                 -DCC=$<TARGET_FILE:cross_cc>
@@ -19822,14 +19538,12 @@ if(BUILD_TESTING)
         set_tests_properties(cross_runtime_variadic_record_state_${level} PROPERTIES
             LABELS "check.runtime;arch.x86_64;backend.native;feature.variadic;feature.model;opt.${level}")
     endforeach()
-    add_test(NAME cross_init_tables_objects
-        COMMAND "${CMAKE_COMMAND}"
-                -DCC=$<TARGET_FILE:cross_cc>
-                -DSOURCE=${CMAKE_SOURCE_DIR}/test/backend/native/init_tables/objects.x
-                -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/init-tables-objects
-                -P "${CMAKE_SOURCE_DIR}/test/backend/native/init_tables/objects.cmake")
-    set_tests_properties(cross_init_tables_objects PROPERTIES
-        LABELS "check.compile;arch.x86_64;arch.mips;backend.native;feature.init_tables;feature.object;feature.abi;endian.big;endian.little;profile.o32;profile.n64")
+    cross_target_tests(cross_init_tables_objects "${CMAKE_SOURCE_DIR}/test/backend/native/init_tables/objects.cmake"
+        ARCHS x86_64 mips
+        LABELS check.compile backend.native feature.init_tables feature.object feature.abi endian.little
+        MIPS_LABELS endian.big profile.o32 profile.n64
+        ARGS -DCC=$<TARGET_FILE:cross_cc>
+             -DSOURCE=${CMAKE_SOURCE_DIR}/test/backend/native/init_tables/objects.x)
     add_test(NAME cross_init_tables_diagnostics
         COMMAND "${CMAKE_COMMAND}"
                 -DCC=$<TARGET_FILE:cross_cc>
@@ -19924,14 +19638,10 @@ if(BUILD_TESTING)
                 -o "${CMAKE_CURRENT_BINARY_DIR}/expression-core-mips64-O0.s")
     set_tests_properties(cross_expression_core_mips64_O0 PROPERTIES
         LABELS "check.compile;arch.mips;backend.native;feature.semantics;opt.O0")
-    add_test(NAME cross_expression_core_errors
-        COMMAND "${CMAKE_COMMAND}"
-                -DCC=$<TARGET_FILE:cross_cc>
-                -DSOURCE_DIR=${CMAKE_SOURCE_DIR}/test/language
-                -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/expression-core-error
-                -P "${CMAKE_SOURCE_DIR}/test/language/expression_core_errors.cmake")
-    set_tests_properties(cross_expression_core_errors PROPERTIES
-        LABELS "check.compile;diagnostics;arch.x86_64;arch.mips;feature.semantics")
+    cross_target_tests(cross_expression_core_errors "${CMAKE_SOURCE_DIR}/test/language/expression_core_errors.cmake"
+        ARCHS x86_64 mips
+        LABELS check.compile diagnostics feature.semantics
+        ARGS -DCC=$<TARGET_FILE:cross_cc> -DSOURCE_DIR=${CMAKE_SOURCE_DIR}/test/language)
     foreach(level O0 O2)
         add_test(NAME cross_runtime_embedded_members_${level}
             COMMAND "${CMAKE_COMMAND}"
@@ -20120,35 +19830,23 @@ if(BUILD_TESTING)
                 -P "${CMAKE_SOURCE_DIR}/test/support/run_native.cmake")
     set_tests_properties(cross_runtime_native_function_pointer_adapter PROPERTIES
         LABELS "check.runtime;arch.x86_64;backend.native;feature.calls;opt.O2")
-    add_test(NAME cross_forms_errors
-        COMMAND "${CMAKE_COMMAND}"
-                -DCC=$<TARGET_FILE:cross_cc>
-                -DSOURCE_DIR=${CMAKE_SOURCE_DIR}/test/language
-                -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/forms-errors
-                -P "${CMAKE_SOURCE_DIR}/test/language/forms_errors.cmake")
-    set_tests_properties(cross_forms_errors PROPERTIES
-        LABELS "check.compile;diagnostics;arch.x86_64;arch.mips;frontend;feature.semantics;feature.attributes;feature.abi")
-    add_test(NAME cross_attribute_brackets
-        COMMAND "${CMAKE_COMMAND}"
-                -DCC=$<TARGET_FILE:cross_cc>
-                -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/attribute-brackets
-                -P "${CMAKE_SOURCE_DIR}/test/language/attribute_brackets.cmake")
-    set_tests_properties(cross_attribute_brackets PROPERTIES
-        LABELS "check.compile;diagnostics;arch.x86_64;arch.mips;frontend;feature.attributes;feature.syntax;feature.tokens")
-    add_test(NAME cross_pointer_casts
-        COMMAND "${CMAKE_COMMAND}"
-                -DCC=$<TARGET_FILE:cross_cc>
-                -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/pointer-casts
-                -P "${CMAKE_SOURCE_DIR}/test/language/pointer_casts.cmake")
-    set_tests_properties(cross_pointer_casts PROPERTIES
-        LABELS "check.compile;diagnostics;arch.x86_64;arch.mips;frontend;feature.pointer;feature.semantics;feature.evaluation")
-    add_test(NAME cross_pointer_integer_conversions
-        COMMAND "${CMAKE_COMMAND}"
-                -DCC=$<TARGET_FILE:cross_cc>
-                -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/pointer-integer-conversions
-                -P "${CMAKE_SOURCE_DIR}/test/language/pointer_integer_conversions.cmake")
-    set_tests_properties(cross_pointer_integer_conversions PROPERTIES
-        LABELS "check.compile;diagnostics;arch.x86_64;arch.mips;frontend;feature.pointer;feature.semantics;feature.evaluation;feature.initializer")
+    cross_target_tests(cross_forms_errors "${CMAKE_SOURCE_DIR}/test/language/forms_errors.cmake"
+        ARCHS x86_64 mips
+        LABELS check.compile diagnostics frontend feature.semantics feature.attributes feature.abi
+        ARGS -DCC=$<TARGET_FILE:cross_cc> -DSOURCE_DIR=${CMAKE_SOURCE_DIR}/test/language)
+    cross_target_tests(cross_attribute_brackets "${CMAKE_SOURCE_DIR}/test/language/attribute_brackets.cmake"
+        ARCHS x86_64 mips
+        LABELS check.compile diagnostics frontend feature.attributes feature.syntax feature.tokens
+        ARGS -DCC=$<TARGET_FILE:cross_cc>)
+    cross_target_tests(cross_pointer_casts "${CMAKE_SOURCE_DIR}/test/language/pointer_casts.cmake"
+        ARCHS x86_64 mips
+        LABELS check.compile diagnostics frontend feature.pointer feature.semantics feature.evaluation
+        ARGS -DCC=$<TARGET_FILE:cross_cc>)
+    cross_target_tests(cross_pointer_integer_conversions "${CMAKE_SOURCE_DIR}/test/language/pointer_integer_conversions.cmake"
+        ARCHS x86_64 mips
+        LABELS check.compile diagnostics frontend feature.pointer feature.semantics feature.evaluation
+               feature.initializer
+        ARGS -DCC=$<TARGET_FILE:cross_cc>)
     foreach(conversion_level O0 O2)
         add_test(NAME cross_runtime_native_pointer_integer_conversions_${conversion_level}
             COMMAND "${CMAKE_COMMAND}"
@@ -20181,41 +19879,29 @@ if(BUILD_TESTING)
         set_tests_properties(${name} PROPERTIES
             LABELS "check.runtime;arch.mips;backend.native;feature.pointer;feature.semantics;feature.initializer;profile.o32;isa.${conversion_cpu};endian.${conversion_order};opt.${conversion_level}")
     endforeach()
-    add_test(NAME cross_compound_literals
-        COMMAND "${CMAKE_COMMAND}"
-                -DCC=$<TARGET_FILE:cross_cc>
-                -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/compound-literals
-                -P "${CMAKE_SOURCE_DIR}/test/language/compound_literals.cmake")
-    set_tests_properties(cross_compound_literals PROPERTIES
-        LABELS "check.compile;diagnostics;arch.x86_64;arch.mips;frontend;feature.initializer;feature.syntax_tree;feature.semantics")
-    add_test(NAME cross_braced_initializers
-        COMMAND "${CMAKE_COMMAND}"
-                -DCC=$<TARGET_FILE:cross_cc>
-                -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/braced-initializers
-                -P "${CMAKE_SOURCE_DIR}/test/language/braced_initializers.cmake")
-    set_tests_properties(cross_braced_initializers PROPERTIES
-        LABELS "check.compile;diagnostics;arch.x86_64;arch.mips;frontend;backend.native;feature.initializer;feature.semantics;feature.raw;feature.calls")
-    add_test(NAME cross_initializer_overrides
-        COMMAND "${CMAKE_COMMAND}"
-                -DCC=$<TARGET_FILE:cross_cc>
-                -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/initializer-overrides
-                -P "${CMAKE_SOURCE_DIR}/test/language/initializer_overrides.cmake")
-    set_tests_properties(cross_initializer_overrides PROPERTIES
-        LABELS "check.compile;diagnostics;arch.x86_64;arch.mips;frontend;feature.initializer;feature.semantics")
-    add_test(NAME cross_constant_objects
-        COMMAND "${CMAKE_COMMAND}"
-                -DCC=$<TARGET_FILE:cross_cc>
-                -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/constant-objects
-                -P "${CMAKE_SOURCE_DIR}/test/frontend/constant_objects.cmake")
-    set_tests_properties(cross_constant_objects PROPERTIES
-        LABELS "check.compile;diagnostics;arch.x86_64;arch.mips;frontend;feature.evaluation;feature.initializer;feature.meta")
-    add_test(NAME cross_address_comparison
-        COMMAND "${CMAKE_COMMAND}"
-                -DCC=$<TARGET_FILE:cross_cc>
-                -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/address-comparison
-                -P "${CMAKE_SOURCE_DIR}/test/frontend/address_comparison.cmake")
-    set_tests_properties(cross_address_comparison PROPERTIES
-        LABELS "check.compile;diagnostics;arch.x86_64;arch.mips;frontend;feature.evaluation;feature.pointer;feature.address;feature.labels")
+    cross_target_tests(cross_compound_literals "${CMAKE_SOURCE_DIR}/test/language/compound_literals.cmake"
+        ARCHS x86_64 mips aarch64
+        LABELS check.compile diagnostics frontend feature.initializer feature.syntax_tree
+               feature.semantics
+        ARGS -DCC=$<TARGET_FILE:cross_cc>)
+    cross_target_tests(cross_braced_initializers "${CMAKE_SOURCE_DIR}/test/language/braced_initializers.cmake"
+        ARCHS x86_64 mips
+        LABELS check.compile diagnostics frontend backend.native feature.initializer feature.semantics
+               feature.raw feature.calls
+        ARGS -DCC=$<TARGET_FILE:cross_cc>)
+    cross_target_tests(cross_initializer_overrides "${CMAKE_SOURCE_DIR}/test/language/initializer_overrides.cmake"
+        ARCHS x86_64 mips aarch64
+        LABELS check.compile diagnostics frontend feature.initializer feature.semantics
+        ARGS -DCC=$<TARGET_FILE:cross_cc>)
+    cross_target_tests(cross_constant_objects "${CMAKE_SOURCE_DIR}/test/frontend/constant_objects.cmake"
+        ARCHS x86_64 mips
+        LABELS check.compile diagnostics frontend feature.evaluation feature.initializer feature.meta
+        ARGS -DCC=$<TARGET_FILE:cross_cc>)
+    cross_target_tests(cross_address_comparison "${CMAKE_SOURCE_DIR}/test/frontend/address_comparison.cmake"
+        ARCHS x86_64 mips
+        LABELS check.compile diagnostics frontend feature.evaluation feature.pointer feature.address
+               feature.labels
+        ARGS -DCC=$<TARGET_FILE:cross_cc>)
     foreach(forms_level O0 O2)
         add_test(NAME cross_runtime_native_forms_${forms_level}
             COMMAND "${CMAKE_COMMAND}"
@@ -20890,16 +20576,12 @@ if(BUILD_TESTING)
     set_tests_properties(cross_compilation_group PROPERTIES
         LABELS "check.compile;arch.x86_64;backend.native;feature.linkage;opt.O2")
     foreach(level O0 O2)
-        add_test(NAME cross_group_types_${level}
-            COMMAND "${CMAKE_COMMAND}"
-                    -DCC=$<TARGET_FILE:cross_cc>
-                    -DHOST_CXX=${CMAKE_CXX_COMPILER}
-                    -DSOURCE_DIR=${CMAKE_SOURCE_DIR}/test/language
-                    -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/group-types-${level}
-                    -DLEVEL=${level}
-                    -P "${CMAKE_SOURCE_DIR}/test/language/group_types.cmake")
-        set_tests_properties(cross_group_types_${level} PROPERTIES
-            LABELS "check.runtime;diagnostics;arch.x86_64;arch.mips;backend.native;feature.linkage;feature.types;feature.debug;opt.${level}")
+        cross_target_tests(cross_group_types_${level} "${CMAKE_SOURCE_DIR}/test/language/group_types.cmake"
+            ARCHS x86_64 mips
+            LABELS check.runtime diagnostics backend.native feature.linkage feature.types feature.debug
+                   opt.${level}
+            ARGS -DCC=$<TARGET_FILE:cross_cc> -DHOST_CXX=${CMAKE_CXX_COMPILER}
+                 -DSOURCE_DIR=${CMAKE_SOURCE_DIR}/test/language -DLEVEL=${level})
     endforeach()
     if(NOT WIN32 AND NOT APPLE AND CMAKE_HOST_SYSTEM_PROCESSOR MATCHES "x86_64|AMD64")
         foreach(mode llvm gimple rtl)
@@ -20923,16 +20605,13 @@ if(BUILD_TESTING)
         endforeach()
     endif()
     # Named compilation groups in one object and their .cross.groups table.
-    add_test(NAME cross_compilation_groups
-        COMMAND "${CMAKE_COMMAND}"
-                -DCC=$<TARGET_FILE:cross_cc>
-                -DHOST_CXX=${CMAKE_CXX_COMPILER}
-                -DPYTHON=${Python3_EXECUTABLE}
-                -DSOURCE_DIR=${CMAKE_SOURCE_DIR}/test/language/groups
-                -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/compilation-groups
-                -P "${CMAKE_SOURCE_DIR}/test/language/groups/groups.cmake")
-    set_tests_properties(cross_compilation_groups PROPERTIES
-        LABELS "check.runtime;diagnostics;arch.x86_64;arch.mips;arch.aarch64;backend.native;feature.linkage;feature.driver;feature.object;endian.big;endian.little")
+    cross_target_tests(cross_compilation_groups "${CMAKE_SOURCE_DIR}/test/language/groups/groups.cmake"
+        ARCHS x86_64 mips aarch64
+        LABELS check.runtime diagnostics backend.native feature.linkage feature.driver feature.object
+               endian.little
+        MIPS_LABELS endian.big
+        ARGS -DCC=$<TARGET_FILE:cross_cc> -DHOST_CXX=${CMAKE_CXX_COMPILER} -DPYTHON=${Python3_EXECUTABLE}
+             -DSOURCE_DIR=${CMAKE_SOURCE_DIR}/test/language/groups)
     foreach(arch IN ITEMS x86_64 aarch64 mips)
         add_test(NAME cross_parallel_codegen_${arch}
             COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/test/language/groups/parallel_codegen.py"
@@ -21001,33 +20680,26 @@ if(BUILD_TESTING)
                 -o "${CMAKE_CURRENT_BINARY_DIR}/labels.s")
     set_tests_properties(cross_labels PROPERTIES
         LABELS "check.compile;arch.x86_64;backend.native;feature.labels;opt.O2")
-    add_test(NAME cross_global_labels
-        COMMAND "${CMAKE_COMMAND}"
-                -DCC=$<TARGET_FILE:cross_cc>
-                -DSOURCE=${CMAKE_SOURCE_DIR}/test/language/global_labels.x
-                -DERROR_SOURCE=${CMAKE_SOURCE_DIR}/test/language/global_label_errors.x
-                -DNOP_SOURCE=${CMAKE_SOURCE_DIR}/test/language/global_label_nop.x
-                -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/global-labels
-                -P "${CMAKE_SOURCE_DIR}/test/language/global_labels.cmake")
-    set_tests_properties(cross_global_labels PROPERTIES
-        LABELS "check.compile;arch.x86_64;arch.mips;feature.labels")
-    add_test(NAME cross_musttail
-        COMMAND "${CMAKE_COMMAND}"
-                -DCC=$<TARGET_FILE:cross_cc>
-                -DSOURCE=${CMAKE_SOURCE_DIR}/test/language/musttail.x
-                -DPARSER_ERRORS=${CMAKE_SOURCE_DIR}/test/language/musttail_parser_errors.x
-                -DLOWERING_ERRORS=${CMAKE_SOURCE_DIR}/test/language/musttail_lowering_errors.x
-                -DSTACK_SOURCE=${CMAKE_SOURCE_DIR}/test/language/musttail_stack_error.x
-                -DHOME_ERROR=${CMAKE_SOURCE_DIR}/test/language/musttail_home_error.x
-                -DREUSE_HOME_SOURCE=${CMAKE_SOURCE_DIR}/test/language/musttail_reuse_home.x
-                -DCUSTOM_RESULT_ERROR=${CMAKE_SOURCE_DIR}/test/language/musttail_custom_result_error.x
-                -DCUSTOM_RESULT_SOURCE=${CMAKE_SOURCE_DIR}/test/language/musttail_custom_result.x
-                -DCUSTOM_MODEL=${CMAKE_SOURCE_DIR}/test/model/custom.y
-                -DCLOBBER_ERROR=${CMAKE_SOURCE_DIR}/test/language/musttail_clobber_error.x
-                -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/musttail
-                -P "${CMAKE_SOURCE_DIR}/test/language/musttail.cmake")
-    set_tests_properties(cross_musttail PROPERTIES
-        LABELS "check.compile;arch.x86_64;arch.mips;feature.musttail;profile.custom")
+    cross_target_tests(cross_global_labels "${CMAKE_SOURCE_DIR}/test/language/global_labels.cmake"
+        ARCHS x86_64 mips
+        LABELS check.compile feature.labels
+        ARGS -DCC=$<TARGET_FILE:cross_cc> -DSOURCE=${CMAKE_SOURCE_DIR}/test/language/global_labels.x
+             -DERROR_SOURCE=${CMAKE_SOURCE_DIR}/test/language/global_label_errors.x
+             -DNOP_SOURCE=${CMAKE_SOURCE_DIR}/test/language/global_label_nop.x)
+    cross_target_tests(cross_musttail "${CMAKE_SOURCE_DIR}/test/language/musttail.cmake"
+        ARCHS x86_64 mips
+        LABELS check.compile feature.musttail
+        X86_64_LABELS profile.custom
+        ARGS -DCC=$<TARGET_FILE:cross_cc> -DSOURCE=${CMAKE_SOURCE_DIR}/test/language/musttail.x
+             -DPARSER_ERRORS=${CMAKE_SOURCE_DIR}/test/language/musttail_parser_errors.x
+             -DLOWERING_ERRORS=${CMAKE_SOURCE_DIR}/test/language/musttail_lowering_errors.x
+             -DSTACK_SOURCE=${CMAKE_SOURCE_DIR}/test/language/musttail_stack_error.x
+             -DHOME_ERROR=${CMAKE_SOURCE_DIR}/test/language/musttail_home_error.x
+             -DREUSE_HOME_SOURCE=${CMAKE_SOURCE_DIR}/test/language/musttail_reuse_home.x
+             -DCUSTOM_RESULT_ERROR=${CMAKE_SOURCE_DIR}/test/language/musttail_custom_result_error.x
+             -DCUSTOM_RESULT_SOURCE=${CMAKE_SOURCE_DIR}/test/language/musttail_custom_result.x
+             -DCUSTOM_MODEL=${CMAKE_SOURCE_DIR}/test/model/custom.y
+             -DCLOBBER_ERROR=${CMAKE_SOURCE_DIR}/test/language/musttail_clobber_error.x)
     add_test(NAME cross_musttail_runtime
         COMMAND "${CMAKE_COMMAND}"
                 -DCC=$<TARGET_FILE:cross_cc>
@@ -21054,21 +20726,25 @@ if(BUILD_TESTING)
     add_test(NAME cross_preprocessor_expression COMMAND cross_preprocessor_expression_test)
     set_tests_properties(cross_preprocessor_expression PROPERTIES
         LABELS "check.unit;arch.independent;feature.preprocessor")
-    add_test(NAME cross_preprocessor_conditions
-        COMMAND "${CMAKE_COMMAND}"
-                -DCPP=$<TARGET_FILE:cross_cpp>
-                -DCC=$<TARGET_FILE:cross_cc>
-                -DSOURCE=${CMAKE_SOURCE_DIR}/test/frontend/preprocessor_conditions.x
-                -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/preprocessor-conditions
-                -P "${CMAKE_SOURCE_DIR}/test/frontend/preprocessor_conditions.cmake")
-    set_tests_properties(cross_preprocessor_conditions PROPERTIES
-        LABELS "check.compile;arch.x86_64;arch.mips;frontend;feature.preprocessor")
+    cross_target_tests(cross_preprocessor_conditions "${CMAKE_SOURCE_DIR}/test/frontend/preprocessor_conditions.cmake"
+        ARCHS x86_64 mips
+        LABELS check.compile frontend feature.preprocessor
+        ARGS -DCPP=$<TARGET_FILE:cross_cpp> -DCC=$<TARGET_FILE:cross_cc>
+             -DSOURCE=${CMAKE_SOURCE_DIR}/test/frontend/preprocessor_conditions.x)
     if(Python3_Interpreter_FOUND)
-        add_test(NAME cross_line_directive
+        set(line_inputs "${CMAKE_CURRENT_BINARY_DIR}/line-directive-inputs")
+        add_test(NAME cross_line_directive_preprocess
             COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/test/frontend/line_directive.py"
-                    $<TARGET_FILE:cross_cc> "${CMAKE_CURRENT_BINARY_DIR}/line-directive")
-        set_tests_properties(cross_line_directive PROPERTIES
-            LABELS "check.compile;arch.x86_64;arch.mips;arch.aarch64;frontend;feature.preprocessor;diagnostics")
+                    $<TARGET_FILE:cross_cc> "${line_inputs}" prepare)
+        set_tests_properties(cross_line_directive_preprocess PROPERTIES
+            FIXTURES_SETUP line_directive_inputs
+            LABELS "check.compile;arch.x86_64;frontend;feature.preprocessor;diagnostics")
+        cross_target_tests(cross_line_directive "${CMAKE_SOURCE_DIR}/test/frontend/line_directive.py"
+            ARCHS x86_64 mips aarch64
+            LABELS check.compile frontend feature.preprocessor diagnostics
+            ARGS $<TARGET_FILE:cross_cc> out "${line_inputs}")
+        set_tests_properties(cross_line_directive_x86_64 cross_line_directive_aarch64
+            cross_line_directive_mips PROPERTIES FIXTURES_REQUIRED line_directive_inputs)
     endif()
     add_test(NAME cross_preprocessor_dependencies
         COMMAND "${CMAKE_COMMAND}"
@@ -21111,14 +20787,10 @@ if(BUILD_TESTING)
                 -P "${CMAKE_SOURCE_DIR}/test/frontend/macro_lines.cmake")
     set_tests_properties(cross_macro_invocation_lines PROPERTIES
         LABELS "check.compile;arch.x86_64;frontend;feature.preprocessor;diagnostics")
-    add_test(NAME cross_keyword_negation
-        COMMAND "${CMAKE_COMMAND}"
-                -DCC=$<TARGET_FILE:cross_cc>
-                -DSOURCE=${CMAKE_SOURCE_DIR}/test/frontend/keyword_negation.x
-                -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/keyword-negation
-                -P "${CMAKE_SOURCE_DIR}/test/frontend/keyword_negation.cmake")
-    set_tests_properties(cross_keyword_negation PROPERTIES
-        LABELS "check.compile;arch.x86_64;arch.mips;frontend;feature.procedural")
+    cross_target_tests(cross_keyword_negation "${CMAKE_SOURCE_DIR}/test/frontend/keyword_negation.cmake"
+        ARCHS x86_64 mips
+        LABELS check.compile frontend feature.procedural
+        ARGS -DCC=$<TARGET_FILE:cross_cc> -DSOURCE=${CMAKE_SOURCE_DIR}/test/frontend/keyword_negation.x)
     add_test(NAME cross_generic_budgets
         COMMAND "${CMAKE_COMMAND}"
                 -DCC=$<TARGET_FILE:cross_cc>
@@ -21126,17 +20798,23 @@ if(BUILD_TESTING)
                 -P "${CMAKE_SOURCE_DIR}/test/frontend/generic_budgets.cmake")
     set_tests_properties(cross_generic_budgets PROPERTIES
         LABELS "check.compile;arch.x86_64;frontend;feature.generic;feature.resources;diagnostics")
-    add_test(NAME cross_embed_values
-        COMMAND "${CMAKE_COMMAND}"
-                -DCC=$<TARGET_FILE:cross_cc>
-                -DHOST_CXX=${CMAKE_CXX_COMPILER}
-                -DSOURCE=${CMAKE_SOURCE_DIR}/test/frontend/embed_values.x
-                -DDRIVER=${CMAKE_SOURCE_DIR}/test/frontend/embed_values_driver.cpp
+    set(embed_payload "${CMAKE_CURRENT_BINARY_DIR}/embed-payload")
+    add_test(NAME cross_embed_values_payload
+        COMMAND "${CMAKE_COMMAND}" -DHOST_CXX=${CMAKE_CXX_COMPILER}
                 -DGENERATOR=${CMAKE_SOURCE_DIR}/test/frontend/embed_values_generator.cpp
-                -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/embed-values
-                -P "${CMAKE_SOURCE_DIR}/test/frontend/embed_values.cmake")
-    set_tests_properties(cross_embed_values PROPERTIES
-        LABELS "check.compile;arch.x86_64;arch.mips;frontend;feature.preprocessor")
+                -DOUTPUT=${embed_payload}
+                -P "${CMAKE_SOURCE_DIR}/test/frontend/embed_payload.cmake")
+    set_tests_properties(cross_embed_values_payload PROPERTIES FIXTURES_SETUP embed_payload
+        LABELS "check.compile;arch.independent;frontend;feature.preprocessor")
+    cross_target_tests(cross_embed_values "${CMAKE_SOURCE_DIR}/test/frontend/embed_values.cmake"
+        ARCHS x86_64 mips
+        LABELS check.compile frontend feature.preprocessor
+        ARGS -DCC=$<TARGET_FILE:cross_cc> -DHOST_CXX=${CMAKE_CXX_COMPILER}
+             -DSOURCE=${CMAKE_SOURCE_DIR}/test/frontend/embed_values.x
+             -DDRIVER=${CMAKE_SOURCE_DIR}/test/frontend/embed_values_driver.cpp
+             -DPAYLOAD=${embed_payload}.bin)
+    set_tests_properties(cross_embed_values_x86_64 cross_embed_values_mips PROPERTIES
+        FIXTURES_REQUIRED embed_payload)
     foreach(level O0 O2)
         add_test(NAME cross_runtime_tsv_enum_${level}
                  COMMAND "${CMAKE_COMMAND}"
@@ -21152,13 +20830,10 @@ if(BUILD_TESTING)
         set_tests_properties(cross_runtime_tsv_enum_${level} PROPERTIES
             LABELS "check.runtime;arch.x86_64;frontend;feature.macro;feature.enum;feature.preprocessor;opt.${level}")
     endforeach()
-    add_test(NAME cross_meta_object_checks
-        COMMAND "${CMAKE_COMMAND}" -DCC=$<TARGET_FILE:cross_cc>
-            -DSOURCE=${CMAKE_SOURCE_DIR}/test/frontend/meta_objects.x
-            -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/meta-object-checks
-            -P "${CMAKE_SOURCE_DIR}/test/frontend/meta_objects.cmake")
-    set_tests_properties(cross_meta_object_checks PROPERTIES
-        LABELS "check.compile;arch.x86_64;arch.mips;frontend;feature.meta")
+    cross_target_tests(cross_meta_object_checks "${CMAKE_SOURCE_DIR}/test/frontend/meta_objects.cmake"
+        ARCHS x86_64 mips
+        LABELS check.compile frontend feature.meta
+        ARGS -DCC=$<TARGET_FILE:cross_cc> -DSOURCE=${CMAKE_SOURCE_DIR}/test/frontend/meta_objects.x)
     add_test(NAME cross_syntax_raw_checks
         COMMAND "${CMAKE_COMMAND}" -DCC=$<TARGET_FILE:cross_cc>
             -DSOURCE=${CMAKE_SOURCE_DIR}/test/frontend/syntax_raw.x
@@ -21322,12 +20997,10 @@ if(BUILD_TESTING)
         cross_syntax_test_labels(cross_syntax_retained_storage_${storage_mode}
             ${storage_arch} ${storage_mode} feature.meta feature.resources diagnostics)
     endforeach()
-    add_test(NAME cross_meta_helper_checks
-        COMMAND "${CMAKE_COMMAND}" -DCC=$<TARGET_FILE:cross_cc>
-            -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/meta-helper-checks
-            -P "${CMAKE_SOURCE_DIR}/test/frontend/meta_helpers.cmake")
-    set_tests_properties(cross_meta_helper_checks PROPERTIES
-        LABELS "check.compile;arch.x86_64;arch.mips;frontend;feature.meta")
+    cross_target_tests(cross_meta_helper_checks "${CMAKE_SOURCE_DIR}/test/frontend/meta_helpers.cmake"
+        ARCHS x86_64 mips
+        LABELS check.compile frontend feature.meta
+        ARGS -DCC=$<TARGET_FILE:cross_cc>)
     add_test(NAME cross_syntax_deferred_checks
         COMMAND "${CMAKE_COMMAND}" -DCC=$<TARGET_FILE:cross_cc>
             -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/syntax-deferred-checks
@@ -21958,16 +21631,12 @@ if(BUILD_TESTING)
             endforeach()
         endforeach()
     endforeach()
-    add_test(NAME cross_meta_token_sequences
-        COMMAND "${CMAKE_COMMAND}"
-                -DCC=$<TARGET_FILE:cross_cc>
-                -DHOST_CXX=${CMAKE_CXX_COMPILER}
-                -DSOURCE=${CMAKE_SOURCE_DIR}/test/frontend/meta_token_sequences.x
-                -DDRIVER=${CMAKE_SOURCE_DIR}/test/frontend/meta_token_sequences_driver.cpp
-                -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/meta-token-sequences
-                -P "${CMAKE_SOURCE_DIR}/test/frontend/meta_token_sequences.cmake")
-    set_tests_properties(cross_meta_token_sequences PROPERTIES
-        LABELS "check.compile;arch.x86_64;arch.mips;frontend;feature.meta")
+    cross_target_tests(cross_meta_token_sequences "${CMAKE_SOURCE_DIR}/test/frontend/meta_token_sequences.cmake"
+        ARCHS x86_64 mips
+        LABELS check.compile frontend feature.meta
+        ARGS -DCC=$<TARGET_FILE:cross_cc> -DHOST_CXX=${CMAKE_CXX_COMPILER}
+             -DSOURCE=${CMAKE_SOURCE_DIR}/test/frontend/meta_token_sequences.x
+             -DDRIVER=${CMAKE_SOURCE_DIR}/test/frontend/meta_token_sequences_driver.cpp)
     add_test(NAME cross_diagnostic
         COMMAND $<TARGET_FILE:cross_cc> -emit-llvm
                 "${CMAKE_SOURCE_DIR}/test/frontend/diagnostic.x"
@@ -22069,15 +21738,12 @@ if(BUILD_TESTING)
         -P "${CMAKE_SOURCE_DIR}/test/language/semantics/runtime.cmake")
     set_tests_properties(cross_generic_label_runtime PROPERTIES
         LABELS "check.runtime;arch.x86_64;backend.native;middle;feature.generic;feature.labels")
-    add_test(NAME cross_generic_label_errors COMMAND "${CMAKE_COMMAND}"
-        -DCC=$<TARGET_FILE:cross_cc>
-        -DLLVM_TEXT=${CROSS_ENABLE_LLVM_TEXT}
-        -DSOURCE=${CMAKE_SOURCE_DIR}/test/middle/generic_label_errors.x
-        -DPOSITIVE_SOURCE=${CMAKE_SOURCE_DIR}/test/middle/generic_label_value.x
-        -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/generic-label-errors.o
-        -P "${CMAKE_SOURCE_DIR}/test/middle/generic_label_errors.cmake")
-    set_tests_properties(cross_generic_label_errors PROPERTIES
-        LABELS "check.compile;diagnostics;arch.x86_64;arch.mips;middle;feature.generic;feature.labels")
+    cross_target_tests(cross_generic_label_errors "${CMAKE_SOURCE_DIR}/test/middle/generic_label_errors.cmake"
+        ARCHS x86_64 mips
+        LABELS check.compile diagnostics middle feature.generic feature.labels
+        ARGS -DCC=$<TARGET_FILE:cross_cc> -DLLVM_TEXT=${CROSS_ENABLE_LLVM_TEXT}
+             -DSOURCE=${CMAKE_SOURCE_DIR}/test/middle/generic_label_errors.x
+             -DPOSITIVE_SOURCE=${CMAKE_SOURCE_DIR}/test/middle/generic_label_value.x)
     add_test(NAME cross_generic_enum_runtime COMMAND "${CMAKE_COMMAND}"
         -DCC=$<TARGET_FILE:cross_cc> -DHOST_CXX=${CMAKE_CXX_COMPILER}
         -DSOURCE=${CMAKE_SOURCE_DIR}/test/middle/generic_enum_value.x
@@ -22094,26 +21760,21 @@ if(BUILD_TESTING)
         -P "${CMAKE_SOURCE_DIR}/test/language/semantics/runtime.cmake")
     set_tests_properties(cross_generic_pointer_runtime PROPERTIES
         LABELS "check.runtime;arch.x86_64;backend.native;middle;feature.generic")
-    add_test(NAME cross_generic_pointer_checks COMMAND "${CMAKE_COMMAND}"
-        -DCC=$<TARGET_FILE:cross_cc> -DHOST_CXX=${CMAKE_CXX_COMPILER}
-        -DSOURCE=${CMAKE_SOURCE_DIR}/test/middle/generic_pointer_value.x
-        -DDRIVER=${CMAKE_SOURCE_DIR}/test/middle/generic_pointer_driver.cpp
-        -DERRORS=${CMAKE_SOURCE_DIR}/test/middle/generic_pointer_errors.x
-        -DMODEL=${CMAKE_SOURCE_DIR}/test/middle/generic_pointer_models.y
-        -DCUSTOM_MODEL=${CMAKE_SOURCE_DIR}/test/model/custom.y
-        -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/generic-pointer-checks
-        -DLLVM_TEXT=${CROSS_ENABLE_LLVM_TEXT}
-        -P "${CMAKE_SOURCE_DIR}/test/middle/generic_pointer_checks.cmake")
-    set_tests_properties(cross_generic_pointer_checks PROPERTIES
-        LABELS "check.compile;arch.x86_64;arch.mips;middle;feature.generic;profile.custom")
-    add_test(NAME cross_generic_enum_errors COMMAND "${CMAKE_COMMAND}"
-        -DCC=$<TARGET_FILE:cross_cc>
-        -DSOURCE=${CMAKE_SOURCE_DIR}/test/middle/generic_enum_errors.x
-        -DPOSITIVE_SOURCE=${CMAKE_SOURCE_DIR}/test/middle/generic_enum_value.x
-        -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/generic-enum-errors.o
-        -P "${CMAKE_SOURCE_DIR}/test/middle/generic_enum_errors.cmake")
-    set_tests_properties(cross_generic_enum_errors PROPERTIES
-        LABELS "check.compile;diagnostics;arch.x86_64;arch.mips;middle;feature.generic")
+    cross_target_tests(cross_generic_pointer_checks "${CMAKE_SOURCE_DIR}/test/middle/generic_pointer_checks.cmake"
+        ARCHS x86_64 mips
+        LABELS check.compile middle feature.generic
+        X86_64_LABELS profile.custom
+        ARGS -DCC=$<TARGET_FILE:cross_cc> -DHOST_CXX=${CMAKE_CXX_COMPILER}
+             -DSOURCE=${CMAKE_SOURCE_DIR}/test/middle/generic_pointer_value.x
+             -DDRIVER=${CMAKE_SOURCE_DIR}/test/middle/generic_pointer_driver.cpp
+             -DERRORS=${CMAKE_SOURCE_DIR}/test/middle/generic_pointer_errors.x
+             -DMODEL=${CMAKE_SOURCE_DIR}/test/middle/generic_pointer_models.y
+             -DCUSTOM_MODEL=${CMAKE_SOURCE_DIR}/test/model/custom.y -DLLVM_TEXT=${CROSS_ENABLE_LLVM_TEXT})
+    cross_target_tests(cross_generic_enum_errors "${CMAKE_SOURCE_DIR}/test/middle/generic_enum_errors.cmake"
+        ARCHS x86_64 mips
+        LABELS check.compile diagnostics middle feature.generic
+        ARGS -DCC=$<TARGET_FILE:cross_cc> -DSOURCE=${CMAKE_SOURCE_DIR}/test/middle/generic_enum_errors.x
+             -DPOSITIVE_SOURCE=${CMAKE_SOURCE_DIR}/test/middle/generic_enum_value.x)
     add_test(NAME cross_floating_evaluation_mips COMMAND "${CMAKE_COMMAND}"
         -DCC=$<TARGET_FILE:cross_cc>
         -DSOURCE=${CMAKE_SOURCE_DIR}/test/middle/floating_evaluation_mips.x
@@ -22129,12 +21790,10 @@ if(BUILD_TESTING)
         -P "${CMAKE_SOURCE_DIR}/test/middle/required_constants.cmake")
     set_tests_properties(cross_required_constants PROPERTIES
         LABELS "check.compile;arch.x86_64;middle;feature.evaluation")
-    add_test(NAME cross_required_constants_errors COMMAND "${CMAKE_COMMAND}"
-        -DCC=$<TARGET_FILE:cross_cc>
-        -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/required-constants-errors
-        -P "${CMAKE_SOURCE_DIR}/test/middle/required_constants_errors.cmake")
-    set_tests_properties(cross_required_constants_errors PROPERTIES
-        LABELS "check.compile;diagnostics;arch.x86_64;arch.mips;middle;feature.evaluation")
+    cross_target_tests(cross_required_constants_errors "${CMAKE_SOURCE_DIR}/test/middle/required_constants_errors.cmake"
+        ARCHS x86_64 mips
+        LABELS check.compile diagnostics middle feature.evaluation
+        ARGS -DCC=$<TARGET_FILE:cross_cc>)
     set(predicates "${CMAKE_SOURCE_DIR}/test/middle/data_predicates.x")
     foreach(arch x86_64 aarch64 mips32r2 vr4300)
         set(labels "middle;backend.native;feature.optimization;feature.floating;opt.O2")
@@ -22602,17 +22261,14 @@ if(BUILD_TESTING)
     set_tests_properties(cross_patch_value_diagnostics PROPERTIES
         LABELS "check.compile;diagnostics;arch.x86_64;middle;feature.patch")
     set_tests_properties(cross_patch_value_diagnostics PROPERTIES TIMEOUT 10)
-    add_test(NAME cross_patch_structured_sinks
-        COMMAND "${CMAKE_COMMAND}"
-                -DCC=$<TARGET_FILE:cross_cc>
-                -DSOURCE=${CMAKE_SOURCE_DIR}/test/middle/patch_structured_sinks.x
-                -DERROR_SOURCE=${CMAKE_SOURCE_DIR}/test/middle/patch_structured_errors.x
-                -DINDEX_ERROR=${CMAKE_SOURCE_DIR}/test/middle/patch_structured_runtime_index_error.x
-                -DMIPS_SOURCE=${CMAKE_SOURCE_DIR}/test/middle/patch_sink_mips.x
-                -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/patch-structured-sinks
-                -P "${CMAKE_SOURCE_DIR}/test/middle/patch_structured_sinks.cmake")
-    set_tests_properties(cross_patch_structured_sinks PROPERTIES
-        LABELS "check.compile;arch.x86_64;arch.mips;middle;feature.patch")
+    cross_target_tests(cross_patch_structured_sinks "${CMAKE_SOURCE_DIR}/test/middle/patch_structured_sinks.cmake"
+        ARCHS x86_64 mips
+        LABELS check.compile middle feature.patch
+        ARGS -DCC=$<TARGET_FILE:cross_cc>
+             -DSOURCE=${CMAKE_SOURCE_DIR}/test/middle/patch_structured_sinks.x
+             -DERROR_SOURCE=${CMAKE_SOURCE_DIR}/test/middle/patch_structured_errors.x
+             -DINDEX_ERROR=${CMAKE_SOURCE_DIR}/test/middle/patch_structured_runtime_index_error.x
+             -DMIPS_SOURCE=${CMAKE_SOURCE_DIR}/test/middle/patch_sink_mips.x)
     foreach(level O0 O2)
         add_test(NAME cross_runtime_native_patch_structured_${level}
             COMMAND "${CMAKE_COMMAND}"

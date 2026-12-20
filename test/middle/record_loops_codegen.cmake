@@ -40,39 +40,40 @@ function(function_body output symbol result)
     set(${result} "${body}" PARENT_SCOPE)
 endfunction()
 
-compile(x86 x86_64-unknown-linux-gnu)
-compile(x86_no_iv x86_64-unknown-linux-gnu -fno-ivopts)
-compile(a64 aarch64-none-elf)
-compile(a64_no_iv aarch64-none-elf -fno-ivopts)
-
-function_body("${OUTPUT}.x86.s" integrate36 x86_records)
-function_body("${OUTPUT}.x86_no_iv.s" integrate36 x86_indexed)
-function_body("${OUTPUT}.x86.s" sum12 x86_lanes)
-set(x86_step "\taddq\t[$]36, %r")
-if(NOT x86_records MATCHES "${x86_step}" OR
-   NOT x86_records MATCHES "\t[a-z]+\t24[(]%r[a-z0-9]+[)]" OR
-   NOT x86_lanes MATCHES "\t[a-z]+\t20[(]%r[a-z0-9]+[)]" OR
-   x86_indexed MATCHES "${x86_step}")
-    message(FATAL_ERROR
-        "an x86-64 record loop did not step a pointer with its members at "
-        "displacements, or -fno-ivopts was ignored\n"
-        "O2:\n${x86_records}\n${x86_lanes}\nno IVOPTs:\n${x86_indexed}")
-endif()
-
-function_body("${OUTPUT}.a64.s" integrate36 a64_records)
-function_body("${OUTPUT}.a64_no_iv.s" integrate36 a64_indexed)
-function_body("${OUTPUT}.a64.s" sum12 a64_lanes)
-set(a64_step "\tadd x[0-9]+, x[0-9]+, #36\n")
-if(NOT a64_records MATCHES "${a64_step}" OR
-   NOT a64_records MATCHES "\\[x[0-9]+, #24\\]" OR
-   NOT (a64_lanes MATCHES "\\[x[0-9]+, #20\\]" OR
-        (a64_lanes MATCHES "\\[x[0-9]+\\], #24" AND
-         a64_lanes MATCHES "\\[x[0-9]+, #-4\\]") OR
-        (a64_lanes MATCHES "\\[x[0-9]+\\], #48" AND
-         a64_lanes MATCHES "\\[x[0-9]+, #-28\\]")) OR
-   a64_indexed MATCHES "${a64_step}")
-    message(FATAL_ERROR
-        "an AArch64 record loop did not step a pointer with its members at "
-        "displacements, or -fno-ivopts was ignored\n"
-        "O2:\n${a64_records}\n${a64_lanes}\nno IVOPTs:\n${a64_indexed}")
+if(TEST_ARCH STREQUAL "x86_64")
+    compile(x86 x86_64-unknown-linux-gnu)
+    compile(x86_no_iv x86_64-unknown-linux-gnu -fno-ivopts)
+    function_body("${OUTPUT}.x86.s" integrate36 x86_records)
+    function_body("${OUTPUT}.x86_no_iv.s" integrate36 x86_indexed)
+    function_body("${OUTPUT}.x86.s" sum12 x86_lanes)
+    set(x86_step "\taddq\t[$]36, %r")
+    if(NOT x86_records MATCHES "${x86_step}" OR
+       NOT x86_records MATCHES "\t[a-z]+\t24[(]%r[a-z0-9]+[)]" OR
+       NOT x86_lanes MATCHES "\t[a-z]+\t20[(]%r[a-z0-9]+[)]" OR
+       x86_indexed MATCHES "${x86_step}")
+        message(FATAL_ERROR
+            "an x86-64 record loop did not step a pointer with its members at "
+            "displacements, or -fno-ivopts was ignored\n"
+            "O2:\n${x86_records}\n${x86_lanes}\nno IVOPTs:\n${x86_indexed}")
+    endif()
+elseif(TEST_ARCH STREQUAL "aarch64")
+    compile(a64 aarch64-none-elf)
+    compile(a64_no_iv aarch64-none-elf -fno-ivopts)
+    function_body("${OUTPUT}.a64.s" integrate36 a64_records)
+    function_body("${OUTPUT}.a64_no_iv.s" integrate36 a64_indexed)
+    function_body("${OUTPUT}.a64.s" sum12 a64_lanes)
+    set(a64_step "\tadd x[0-9]+, x[0-9]+, #36\n")
+    if(NOT a64_records MATCHES "${a64_step}" OR
+       NOT a64_records MATCHES "\\[x[0-9]+, #24\\]" OR
+       NOT (a64_lanes MATCHES "\\[x[0-9]+, #20\\]" OR
+            (a64_lanes MATCHES "\\[x[0-9]+\\], #24" AND
+             a64_lanes MATCHES "\\[x[0-9]+, #-4\\]") OR
+            (a64_lanes MATCHES "\\[x[0-9]+\\], #48" AND
+             a64_lanes MATCHES "\\[x[0-9]+, #-28\\]")) OR
+       a64_indexed MATCHES "${a64_step}")
+        message(FATAL_ERROR
+            "an AArch64 record loop did not step a pointer with its members at "
+            "displacements, or -fno-ivopts was ignored\n"
+            "O2:\n${a64_records}\n${a64_lanes}\nno IVOPTs:\n${a64_indexed}")
+    endif()
 endif()

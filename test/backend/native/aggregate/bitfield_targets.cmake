@@ -35,23 +35,26 @@ function(check_target name bytes padding)
     endforeach()
 endfunction()
 
-check_target(x86-64
-    "11,0,0,0,61,1,0,0"
-    "163"
-    -target x86_64-unknown-linux-gnu)
-check_target(mips32-big
-    "208,0,0,0,236,128,0,0"
-    "197"
-    -target mips-unknown-elf -mabi=o32 -march=vr4300)
-check_target(mips32-little
-    "11,0,0,0,61,1,0,0"
-    "163"
-    -target mipsel-unknown-elf -mabi=o32 -march=vr4300)
-check_target(mips64-big
-    "208,0,0,0,236,128,0,0"
-    "197"
-    -mprofile=mips64-n64)
-check_target(mips64-little
-    "11,0,0,0,61,1,0,0"
-    "163"
-    -mprofile=mips64el-n64)
+if(TEST_ARCH STREQUAL "x86_64")
+    check_target(x86-64
+        "11,0,0,0,61,1,0,0"
+        "163"
+        -target x86_64-unknown-linux-gnu)
+elseif(TEST_ARCH STREQUAL "mips")
+    check_target(mips32-big
+        "208,0,0,0,236,128,0,0"
+        "197"
+        -target mips-unknown-elf -mabi=o32 -march=vr4300)
+    check_target(mips32-little
+        "11,0,0,0,61,1,0,0"
+        "163"
+        -target mipsel-unknown-elf -mabi=o32 -march=vr4300)
+    check_target(mips64-big
+        "208,0,0,0,236,128,0,0"
+        "197"
+        -mprofile=mips64-n64)
+    check_target(mips64-little
+        "11,0,0,0,61,1,0,0"
+        "163"
+        -mprofile=mips64el-n64)
+endif()

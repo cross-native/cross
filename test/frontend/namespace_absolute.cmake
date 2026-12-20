@@ -96,19 +96,24 @@ $::static_assert(cluster::macro_source_line() == 8, "source line after a wrapped
 $::static_assert($::language::version > 0, "builtin root");
 global i32 entry(void) { return cluster::rooted(2); }
 ]=])
-foreach(tool CC CPP)
-    execute_process(COMMAND "${${tool}}" -E "${SOURCE}" -o "${directory}/${tool}.x"
-        RESULT_VARIABLE status ERROR_VARIABLE err)
-    if(NOT status EQUAL 0)
-        message(FATAL_ERROR "${tool}: ${err}")
+if(TEST_ARCH STREQUAL "x86_64")
+    foreach(tool CC CPP)
+        execute_process(COMMAND "${${tool}}" -E "${SOURCE}" -o "${directory}/${tool}.x"
+            RESULT_VARIABLE status ERROR_VARIABLE err)
+        if(NOT status EQUAL 0)
+            message(FATAL_ERROR "${tool}: ${err}")
+        endif()
+    endforeach()
+    file(READ "${directory}/CC.x" cc)
+    file(READ "${directory}/CPP.x" cpp)
+    if(NOT cc STREQUAL cpp)
+        message(FATAL_ERROR "standalone and integrated preprocessing disagree")
     endif()
-endforeach()
-file(READ "${directory}/CC.x" cc)
-file(READ "${directory}/CPP.x" cpp)
-if(NOT cc STREQUAL cpp)
-    message(FATAL_ERROR "standalone and integrated preprocessing disagree")
 endif()
-foreach(target -target=x86_64-unknown-linux-gnu -target=aarch64-unknown-linux-gnu -mprofile=vr4300-o32)
+set(targets_x86_64 -target=x86_64-unknown-linux-gnu)
+set(targets_aarch64 -target=aarch64-unknown-linux-gnu)
+set(targets_mips -mprofile=vr4300-o32)
+foreach(target IN LISTS targets_${TEST_ARCH})
     string(MAKE_C_IDENTIFIER "${target}" name)
     execute_process(COMMAND "${CC}" "${target}" -S "${SOURCE}" -o "${directory}/${name}.s"
         RESULT_VARIABLE status ERROR_VARIABLE err)
@@ -116,6 +121,10 @@ foreach(target -target=x86_64-unknown-linux-gnu -target=aarch64-unknown-linux-gn
         message(FATAL_ERROR "${target}: ${err}")
     endif()
 endforeach()
+if(NOT TEST_ARCH STREQUAL "x86_64")
+    return()
+endif()
+
 function(reject name message source)
     file(WRITE "${directory}/${name}.x" "${source}")
     execute_process(COMMAND "${CC}" -S "${directory}/${name}.x" -o "${directory}/${name}.s"

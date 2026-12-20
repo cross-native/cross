@@ -20,6 +20,14 @@ function(run_cc label)
     endif()
 endfunction()
 
+if(TEST_ARCH STREQUAL "mips")
+    run_cc(mips-structured-big -c -target mips-unknown-elf
+           "${MIPS_SOURCE}" -o "${OUTPUT}-mips.o")
+    run_cc(mips-structured-little -c -target mipsel-unknown-elf
+           "${MIPS_SOURCE}" -o "${OUTPUT}-mipsel.o")
+    return()
+endif()
+
 run_cc(elf-assembly -S -O2 -target x86_64-unknown-linux-gnu
        "${SOURCE}" -o "${OUTPUT}.s")
 run_cc(elf-object -c -O2 -target x86_64-unknown-linux-gnu
@@ -78,11 +86,6 @@ if(LLVM_AS)
             "${verify_stdout}\n${verify_stderr}")
     endif()
 endif()
-
-run_cc(mips-structured-big -c -target mips-unknown-elf
-       "${MIPS_SOURCE}" -o "${OUTPUT}-mips.o")
-run_cc(mips-structured-little -c -target mipsel-unknown-elf
-       "${MIPS_SOURCE}" -o "${OUTPUT}-mipsel.o")
 
 foreach(case RANGE 1 4)
     if(case EQUAL 1)

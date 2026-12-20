@@ -3,7 +3,10 @@
 
 cmake_minimum_required(VERSION 3.20)
 file(MAKE_DIRECTORY "${OUTPUT}")
-foreach(target x86_64-unknown-linux-gnu aarch64-none-elf mips-unknown-elf)
+set(targets_x86_64 x86_64-unknown-linux-gnu)
+set(targets_aarch64 aarch64-none-elf)
+set(targets_mips mips-unknown-elf)
+foreach(target IN LISTS targets_${TEST_ARCH})
     foreach(mode valid INACTIVE INACTIVE_RECORD INACTIVE_COPY INACTIVE_COPYOUT)
         foreach(flag -fstrict-aliasing -fno-strict-aliasing)
             execute_process(COMMAND "${CC}" -target "${target}" -O2 "${flag}"

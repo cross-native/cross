@@ -13,9 +13,10 @@ foreach(required CC SOURCE OUTPUT)
     endif()
 endforeach()
 
-foreach(config "x86_64|call|-target;x86_64-unknown-linux-gnu"
-               "mips|jal|-mprofile=vr4300-o32"
-               "aarch64|bl|-target;aarch64-unknown-linux-gnu")
+set(configs_x86_64 "x86_64|call|-target\;x86_64-unknown-linux-gnu")
+set(configs_mips "mips|jal|-mprofile=vr4300-o32")
+set(configs_aarch64 "aarch64|bl|-target\;aarch64-unknown-linux-gnu")
+foreach(config IN LISTS configs_${TEST_ARCH})
     string(REPLACE "|" ";" fields "${config}")
     list(GET fields 0 name)
     list(GET fields 1 call)

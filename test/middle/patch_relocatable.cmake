@@ -9,6 +9,17 @@ foreach(required CC SOURCE BAD_SOURCE TLS_SOURCE OUTPUT)
     endif()
 endforeach()
 
+if(TEST_ARCH STREQUAL "mips")
+    execute_process(
+        COMMAND "${CC}" -target mips-unknown-elf -march=r3000 -mabi=o32
+                -S "${SOURCE}" -o "${OUTPUT}-mips.s"
+        RESULT_VARIABLE status OUTPUT_VARIABLE out ERROR_VARIABLE err)
+    if(status EQUAL 0 OR NOT err MATCHES "cannot encode a symbol relocation")
+        message(FATAL_ERROR "MIPS accepted unsupported patch relocation\n${out}\n${err}")
+    endif()
+    return()
+endif()
+
 find_program(LLVM_READOBJ NAMES llvm-readobj)
 if(LLVM_READOBJ)
     execute_process(
@@ -73,14 +84,6 @@ foreach(target IN ITEMS linux windows macos)
         message(FATAL_ERROR "${target} output lacks relocatable patch immediates")
     endif()
 endforeach()
-
-execute_process(
-    COMMAND "${CC}" -target mips-unknown-elf -march=r3000 -mabi=o32
-            -S "${SOURCE}" -o "${OUTPUT}-mips.s"
-    RESULT_VARIABLE status OUTPUT_VARIABLE out ERROR_VARIABLE err)
-if(status EQUAL 0 OR NOT err MATCHES "cannot encode a symbol relocation")
-    message(FATAL_ERROR "MIPS accepted unsupported patch relocation\n${out}\n${err}")
-endif()
 
 if(LLVM_TEXT)
     execute_process(

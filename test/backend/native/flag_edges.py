@@ -44,6 +44,6 @@ def check(target, enabled):
         expect("wrapped", r"\b(?:testl|cmpl)\s", 0)
 
 
-for cpu in ("x86_64-unknown-linux-gnu", "aarch64-none-elf"):
-    for combine in (False, True):
-        check(cpu, combine)
+targets = {"x86_64": "x86_64-unknown-linux-gnu", "aarch64": "aarch64-none-elf"}
+for combine in (False, True):
+    check(targets[sys.argv[3]], combine)
