@@ -2224,7 +2224,7 @@ if(BUILD_TESTING)
     cross_component(cross_threaded_lifetimes_test)
     add_test(NAME cross_threaded_lifetimes COMMAND $<TARGET_FILE:cross_threaded_lifetimes_test>)
     set_tests_properties(cross_threaded_lifetimes PROPERTIES
-        LABELS "check.unit;middle;feature.frame;feature.optimization")
+        LABELS "check.unit;middle;feature.frame;feature.optimization;arch.x86_64")
 
     add_executable(cross_forwarding_blocks_test test/middle/forwarding_blocks_test.cpp)
     target_link_libraries(cross_forwarding_blocks_test PRIVATE cross_middle)
@@ -2892,7 +2892,7 @@ if(BUILD_TESTING)
         COMMAND "${CMAKE_COMMAND}" -DCC=$<TARGET_FILE:cross_cc>
             -DSOURCE=${CMAKE_SOURCE_DIR}/test/target/mips/direct_call_delay_slot.x
             -DSTARTUP=${CMAKE_SOURCE_DIR}/test/support/mips_entry_start.s
-            -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/mips-direct-call-delay-slot
+            -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/mips-direct-call-delay-slot-runtime
             -DMIPS_CPUS=vr4300 -DMIPS_ENDIANS=b -DMIPS_SINGLE_CASE=ON
             -DEXPECTED=P -DCC_FLAGS=-fno-eval-calls
             -P "${CMAKE_SOURCE_DIR}/test/language/semantics/mips.cmake")
@@ -3360,7 +3360,7 @@ if(BUILD_TESTING)
                 -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/mips-gnu-as/output
                 -P "${CMAKE_SOURCE_DIR}/test/target/mips/gnu_as.cmake")
     set_tests_properties(cross_mips_gnu_as PROPERTIES
-        LABELS "check.compile;arch.mips;backend.native;endian.big;endian.little")
+        LABELS "check.compile;arch.mips;backend.native;endian.big;endian.little;feature.assembler;feature.interop")
     add_test(NAME cross_mips_gnu_as_small_data
         COMMAND "${CMAKE_COMMAND}"
                 -DCC=$<TARGET_FILE:cross_cc>
@@ -5600,7 +5600,7 @@ if(BUILD_TESTING)
                 -DCC=$<TARGET_FILE:cross_cc>
                 -DSOURCE=${hot_cold_dir}/hot_cold.x
                 -DSTARTUP=${CMAKE_SOURCE_DIR}/test/support/mips_entry_start.s
-                -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/mips-hot-cold${hot_cold_name}
+                -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/mips-hot-cold${hot_cold_name}-runtime
                 -DEXPECTED=P "-DCC_FLAGS=${hot_cold_flags};${hot_cold_extra}"
                 -P "${CMAKE_SOURCE_DIR}/test/language/semantics/mips.cmake")
         set_tests_properties(cross_mips_hot_cold${hot_cold_name}_runtime PROPERTIES
@@ -5716,7 +5716,7 @@ if(BUILD_TESTING)
             -DSOURCE=${hot_cold_dir}/hot_cold_pairs.x
             -DSTARTUP=${CMAKE_SOURCE_DIR}/test/support/mips_entry_start.s
             -DMIPS_LINKER=${hot_cold_dir}/hot_cold_pairs.ld
-            -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/mips-hot-cold-pairs
+            -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/mips-hot-cold-pairs-runtime
             -DEXPECTED=P "-DCC_FLAGS=${hot_cold_pairs_flags}"
             -P "${CMAKE_SOURCE_DIR}/test/language/semantics/mips.cmake")
     set_tests_properties(cross_mips_hot_cold_pairs_runtime PROPERTIES
@@ -8746,6 +8746,8 @@ if(BUILD_TESTING)
                 -DSOURCE=${aarch64_codegen}/memory_streams.x
                 -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/aarch64-codegen/memory-stream-forms
                 -P "${aarch64_codegen}/memory_streams.cmake")
+    set_tests_properties(cross_aarch64_memory_stream_forms PROPERTIES
+        LABELS "check.compile;arch.aarch64;backend.native;feature.memory;feature.vector;feature.optimization;feature.codegen;opt.O2")
     add_test(NAME cross_aarch64_arithmetic_and_frame_forms
         COMMAND "${CMAKE_COMMAND}" -DCC=$<TARGET_FILE:cross_cc>
                 -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/aarch64-codegen/arithmetic-and-frame-forms
@@ -9542,7 +9544,7 @@ if(BUILD_TESTING)
     foreach(family IN ITEMS elf_directives rcpc rcpc2 rcpc3 mte pauth sve sve2 sve2p1
                             sme sme2 sve_crypto sve_math sme_math movprfx)
         add_test(NAME cross_aarch64_assembler_ext_${family}
-            COMMAND "${Python3_EXECUTABLE}" "${aarch64_assembler}/extensions.py"
+            COMMAND "${Python3_EXECUTABLE}" -B "${aarch64_assembler}/extensions.py"
                     "${family}" $<TARGET_FILE:cross_as> "${CROSS_LLVM_MC}"
                     "${CMAKE_CURRENT_BINARY_DIR}/aarch64-assembler/extensions/${family}")
         set_tests_properties(cross_aarch64_assembler_ext_${family} PROPERTIES
@@ -9799,7 +9801,7 @@ if(BUILD_TESTING)
                         -P "${CMAKE_SOURCE_DIR}/test/backend/gcc/gimple_bridge.cmake")
             set_tests_properties(cross_gcc_gimple_bridge PROPERTIES
                 SKIP_REGULAR_EXPRESSION "skipping GIMPLE test:"
-                LABELS "check.compile;arch.x86_64;backend.gcc")
+                LABELS "check.compile;arch.x86_64;backend.gcc;feature.ir;feature.interop")
             add_test(NAME cross_gcc_gimple_may_alias
                 COMMAND "${CMAKE_COMMAND}"
                         -DCC=$<TARGET_FILE:cross_cc>
@@ -10720,7 +10722,7 @@ if(BUILD_TESTING)
                 -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/inline-once-growth
                 -P "${CMAKE_SOURCE_DIR}/test/middle/inline_once_growth.cmake")
     set_tests_properties(cross_inline_once_growth PROPERTIES
-        LABELS "check.compile;middle;feature.optimization;feature.calls;opt.O2")
+        LABELS "check.compile;middle;feature.optimization;feature.calls;opt.O2;arch.x86_64;backend.llvm;feature.inline")
     # Calls outside every loop are inlined only within
     # -finline-growth-outside-loops, calls in loops within -finline-limit,
     # on x86-64, MIPS, and AArch64.
@@ -10731,7 +10733,7 @@ if(BUILD_TESTING)
                 -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/inline-loops
                 -P "${CMAKE_SOURCE_DIR}/test/middle/inline_loops.cmake")
     set_tests_properties(cross_inline_loops_codegen PROPERTIES
-        LABELS "check.compile;middle;feature.optimization;feature.calls;opt.O2;opt.O3;opt.Os")
+        LABELS "check.compile;middle;feature.optimization;feature.calls;opt.O2;opt.O3;opt.Os;arch.x86_64;backend.llvm;feature.inline")
     foreach(mode O2 O3 O2-growth O2-unit O3-unit O3-bytes)
         string(REGEX MATCH "^O[0-9]" loops_level "${mode}")
         set(loops_flags "-${loops_level}")
@@ -14044,7 +14046,7 @@ if(BUILD_TESTING)
                 -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/mips-selection-diagnostics.s
                 -P "${CMAKE_SOURCE_DIR}/test/target/mips/selection_diagnostics.cmake")
     set_tests_properties(cross_mips_multiple_word_conversions PROPERTIES
-        LABELS "check.compile;arch.mips;backend.native;isa.r3000;opt.O0;opt.O3")
+        LABELS "check.compile;arch.mips;backend.native;isa.r3000;opt.O0;opt.O3;feature.floating;feature.scalar_conversions")
     add_test(NAME cross_aarch64_vector_limits
         COMMAND "${CMAKE_COMMAND}"
             -DCC=$<TARGET_FILE:cross_cc> -DAS=$<TARGET_FILE:cross_as>
@@ -15723,16 +15725,16 @@ if(BUILD_TESTING)
         LABELS "check.compile;arch.x86_64;backend.native;feature.floating;feature.register_allocation")
     if(Python3_Interpreter_FOUND)
         add_test(NAME cross_x86_64_benchmark_driver
-            COMMAND "${Python3_EXECUTABLE}" -m pytest -q -p no:cacheprovider
+            COMMAND "${Python3_EXECUTABLE}" -B -m pytest -q -p no:cacheprovider
                     "${CMAKE_SOURCE_DIR}/benchmark/x86_64/test_run.py")
         add_test(NAME cross_mips32_benchmark_driver
-            COMMAND "${Python3_EXECUTABLE}" -m pytest -q -p no:cacheprovider
+            COMMAND "${Python3_EXECUTABLE}" -B -m pytest -q -p no:cacheprovider
                     "${CMAKE_SOURCE_DIR}/benchmark/mips32/test_run.py")
         add_test(NAME cross_aarch64_benchmark_driver
-            COMMAND "${Python3_EXECUTABLE}" -m pytest -q -p no:cacheprovider
+            COMMAND "${Python3_EXECUTABLE}" -B -m pytest -q -p no:cacheprovider
                     "${CMAKE_SOURCE_DIR}/benchmark/aarch64/test_run.py")
         add_test(NAME cross_bare_metal_benchmark_driver
-            COMMAND "${Python3_EXECUTABLE}" -m pytest -q -p no:cacheprovider
+            COMMAND "${Python3_EXECUTABLE}" -B -m pytest -q -p no:cacheprovider
                     "${CMAKE_SOURCE_DIR}/benchmark/bare_metal/test_driver.py")
         set_tests_properties(cross_x86_64_benchmark_driver PROPERTIES
             LABELS "check.unit;arch.x86_64;feature.benchmark")
@@ -16135,7 +16137,7 @@ if(BUILD_TESTING)
             LABELS "check.runtime;arch.${arch};feature.linker;feature.object")
     endforeach()
     foreach(arch x86_64 aarch64 mips32 mips64)
-        string(REGEX REPLACE "(32|64)$" "" tombstone_arch ${arch})
+        string(REGEX REPLACE "^mips(32|64)$" "mips" tombstone_arch ${arch})
         add_test(NAME cross_${arch}_linker_tombstones
             COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/test/linker/tombstones.py"
                     ${arch} $<TARGET_FILE:cross_cc> $<TARGET_FILE:cross_as> $<TARGET_FILE:cross_ld>
@@ -16250,7 +16252,7 @@ if(BUILD_TESTING)
     target_link_libraries(cross_mips_debug_load_delays_test PRIVATE cross_native_backend)
     cross_component(cross_mips_debug_load_delays_test)
     add_test(NAME cross_debug_invariance_mips_load_delays
-        COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/test/backend/native/debug_load_delays.py"
+        COMMAND "${Python3_EXECUTABLE}" -B "${CMAKE_SOURCE_DIR}/test/backend/native/debug_load_delays.py"
                 $<TARGET_FILE:cross_cc> $<TARGET_FILE:cross_mips_debug_load_delays_test>
                 "${CMAKE_CURRENT_BINARY_DIR}/debug-invariance-load-delays")
     set_tests_properties(cross_debug_invariance_mips_load_delays PROPERTIES SKIP_RETURN_CODE 77
@@ -17997,7 +17999,7 @@ if(BUILD_TESTING)
                             -DCC=$<TARGET_FILE:cross_cc>
                             -DSOURCE=${CMAKE_SOURCE_DIR}/test/backend/native/dead_phi_edges.x
                             -DSTARTUP=${CMAKE_SOURCE_DIR}/test/support/mips_entry_start.s
-                            -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/dead-phi-edges-${level}
+                            -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/dead-phi-edges-${level}-${cpu}-${endian_label}
                             -DMIPS_CPUS=${cpu} -DMIPS_ENDIANS=${endian} -DMIPS_SINGLE_CASE=ON
                             -DQEMU_CPU=${dead_phi_qemu} -DCC_FLAGS=-${level} -DEXPECTED=P
                             -P "${CMAKE_SOURCE_DIR}/test/language/semantics/mips.cmake")
@@ -18435,7 +18437,7 @@ if(BUILD_TESTING)
                 -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/native-backend
                 -P "${CMAKE_SOURCE_DIR}/test/backend/native/native_backend.cmake")
     set_tests_properties(cross_native_backend PROPERTIES
-        LABELS "check.compile;arch.x86_64;backend.native")
+        LABELS "check.compile;arch.x86_64;backend.native;feature.codegen;feature.abi")
     add_test(NAME cross_macho_object
         COMMAND "${CMAKE_COMMAND}"
                 -DCC=$<TARGET_FILE:cross_cc>
@@ -18699,7 +18701,7 @@ if(BUILD_TESTING)
                             $<TARGET_FILE:cross_cc> "${CMAKE_CXX_COMPILER}" ${indexed_abi} ${indexed_arch}
                             "${CMAKE_CURRENT_BINARY_DIR}/${indexed_test}")
                 set_tests_properties(${indexed_test} PROPERTIES SKIP_RETURN_CODE 77
-                    LABELS "check.runtime;check.codegen;arch.x86_64;backend.native")
+                    LABELS "check.runtime;check.codegen;arch.x86_64;backend.native;feature.addressing;feature.codegen;feature.vector")
             endforeach()
         endforeach()
         foreach(pair_abi sysv win64 cross)
@@ -19543,7 +19545,7 @@ if(BUILD_TESTING)
                 -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/aggregate-initializer-targets
                 -P "${CMAKE_SOURCE_DIR}/test/backend/native/aggregate/initializer_targets.cmake")
     set_tests_properties(cross_aggregate_initializer_targets PROPERTIES
-        LABELS "check.compile;arch.x86_64;arch.mips;backend.native;feature.records")
+        LABELS "check.compile;arch.mips;backend.native;feature.records")
     add_test(NAME cross_atomics
         COMMAND $<TARGET_FILE:cross_cc> -S -O2
                 "${CMAKE_SOURCE_DIR}/test/backend/native/atomic/runtime.x"
@@ -20940,7 +20942,7 @@ if(BUILD_TESTING)
     endforeach()
     add_test(NAME cross_incremental_function_cache_mips
         COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/test/language/groups/incremental_cache.py"
-                $<TARGET_FILE:cross_cc> "${CMAKE_CURRENT_BINARY_DIR}/incremental-function-cache")
+                $<TARGET_FILE:cross_cc> "${CMAKE_CURRENT_BINARY_DIR}/incremental-function-cache/mips")
     set_tests_properties(cross_incremental_function_cache_mips PROPERTIES
         LABELS "check.codegen;arch.mips;backend.native;feature.groups;feature.driver;feature.object"
         SKIP_RETURN_CODE 77)
