@@ -78,6 +78,19 @@ static volatile u32 visits;
     }
 }
 
+// Only low bits set in the first mask, but the checked index can
+// reach 63. A 32-bit shift would alias the two halves of this set.
+[[noinline]] global i32 halves(in u8 x, in i32 y) {
+    switch (x) {
+    case 0: case 2: case 4: case 6: case 8: case 10: case 12: case 14:
+    case 16: case 18: case 20: case 22: case 24: case 26: case 28: case 30:
+        return y + 1;
+    case 33: case 37: case 41: case 45: case 49: case 53: case 57: case 63:
+        return y - 1;
+    default: return y;
+    }
+}
+
 [[noinline]] global u64 high(in u64 x) {
     switch (x) {
     case 0x8000000000000000u64: return 0x0102030405060708u64;
@@ -115,6 +128,9 @@ global i32 test_entry() {
         if (shared(i, 19) != (first ? 19 + i : second ? 19 - i : 38)) return 6;
         const bool in_set = (k >= 2 && k <= 4) || (i >= 54 && i <= 59);
         if (distinct((i64)i, 7) != (in_set ? 8 : 6)) return 7;
+        const bool low = i >= 0 && i <= 30 && (i & 1) == 0;
+        const bool upper = (i >= 33 && i <= 57 && (i & 3) == 1) || i == 63;
+        if (halves((u8)i, 7) != (low ? 8 : upper ? 6 : 7)) return 11;
     }
     if (distinct(0x100000002i64, 3) != 2 || effects(0x100000001u64, 77) != 77) return 8;
     if (visits != expected + 1) return 9;

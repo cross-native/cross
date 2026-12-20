@@ -142,7 +142,7 @@ private:
             }
             if (ladder.tests.size() < 3 || !range(ladder)) continue;
             Plan plan;
-            if (!options_.tree_switch_conversion || !values(ladder, plan)) {
+            if (!options_.tree_switch_conversion || !values(ladder, plan, *uses)) {
                 plan = {};
                 if (!options_.bit_tests || !bits(ladder, plan)) continue;
             }
@@ -190,8 +190,8 @@ private:
         return std::min(chain, table);
     }
 
-    double bitmap_cost(std::uint64_t bitmap) const {
-        const unsigned bits = bitmap > UINT32_MAX ? 64 : 32;
+    double bitmap_cost(unsigned span, std::uint64_t bitmap) const {
+        const unsigned bits = span > 32 ? 64 : 32;
         const auto moves = target_.integer_constant_materialization_cost({bits, bitmap, 0, false});
         return price(costs_.bit_test) + (size_ ? moves * costs_.rebase.bytes : moves);
     }
@@ -209,7 +209,8 @@ private:
 
     // A return is a one-column exit. Otherwise read the input of every
     // phi along this edge, either directly or through a constants-only arm.
-    bool row(BlockId from, BlockId arm, Plan& plan, unsigned index, unsigned span = 0) const {
+    bool row(const UseLists& uses, BlockId from, BlockId arm, Plan& plan,
+             unsigned index, unsigned span = 0) const {
         follow(from, arm);
         const auto& b = block(arm);
         const auto& t = b.terminator;
@@ -217,7 +218,15 @@ private:
         const bool direct = std::ranges::any_of(b.values, [&](ValueId id) {
             return get(id).kind == Kind::Phi;
         });
-        if (!direct && !std::ranges::all_of(b.values, literal)) return false;
+        // Bypassing an arm must not strand a definition used beyond
+        // its return or outgoing phi edge. Phi uses name the predecessor.
+        if (!direct) {
+            for (auto id : b.values) {
+                if (!literal(id)) return false;
+                for (const auto& use : uses.uses(id))
+                    if (use.block != arm) return false;
+            }
+        }
         if (!direct && t.kind == Term::Return && t.value && literal(*t.value)) {
             if (plan.join) return false;
             if (span) plan.columns.push_back({f_.result_type, {}, std::vector<std::uint64_t>(span)});
@@ -240,20 +249,20 @@ private:
         return true;
     }
 
-    bool values(const Ladder& l, Plan& plan) const {
+    bool values(const Ladder& l, Plan& plan, const UseLists& uses) const {
         const auto& last = l.tests.back();
         std::unordered_set<std::uint32_t> arms;
         std::vector<bool> present(l.span);
         for (const auto& t : l.tests) {
             const auto i = l.index(t);
-            if (!row(t.block, t.hit, plan, i, plan.columns.empty() ? l.span : 0)) return false;
+            if (!row(uses, t.block, t.hit, plan, i, plan.columns.empty() ? l.span : 0)) return false;
             present[i] = true;
             arms.insert(t.hit.value);
         }
         double cost = guard(l);
         if (l.span > l.tests.size()) {
             const auto hole = static_cast<unsigned>(std::ranges::find(present, false) - present.begin());
-            if (row(last.block, last.miss, plan, hole)) {
+            if (row(uses, last.block, last.miss, plan, hole)) {
                 for (auto& column : plan.columns)
                     for (unsigned i = 0; i < l.span; ++i)
                         if (!present[i]) column.entries[i] = column.entries[hole];
@@ -262,7 +271,7 @@ private:
                 // original fallback, just as out-of-range indices do.
                 if (!options_.bit_tests || l.span > word_) return false;
                 for (const auto& t : l.tests) plan.valid |= UINT64_C(1) << l.index(t);
-                cost += bitmap_cost(plan.valid) + price(costs_.landing);
+                cost += bitmap_cost(l.span, plan.valid) + price(costs_.landing);
             }
         }
         const auto unit = size_ ? costs_.rebase.bytes : 1U;
@@ -299,7 +308,7 @@ private:
                 c.kind = Column::Bitmap;
                 c.offset = 0;
                 for (unsigned i = 0; i < l.span; ++i) c.offset |= entries[i] << i;
-                column = bitmap_cost(c.offset);
+                column = bitmap_cost(l.span, c.offset);
             }
             if (c.kind == Column::Table || (c.kind == Column::Linear && column > table)) {
                 if (!target_.memory_access_instructions(options_, {bytes, bytes, false})) return false;
@@ -349,7 +358,7 @@ private:
             const auto count = static_cast<unsigned>(std::popcount(group.bitmap));
             if (left == count && l.span == l.tests.size()) break;
             const auto weight = size_ ? 1 : static_cast<double>(left) / static_cast<double>(l.tests.size());
-            cost += weight * (bitmap_cost(group.bitmap) + price(costs_.landing));
+            cost += weight * (bitmap_cost(l.span, group.bitmap) + price(costs_.landing));
             left -= count;
         }
         return cost <= dispatch(l);
@@ -369,8 +378,10 @@ private:
     }
 
     ValueId bit(detail::LoopBuilder& builder, BlockId b, ValueId index, std::uint64_t bitmap,
-                bool predicate) const {
-        const auto type = unsigned_type(bitmap > UINT32_MAX ? 64 : 32);
+                unsigned span, bool predicate) const {
+        // Every index allowed by the guard must be a valid shift,
+        // including indices above the highest set bit of this mask.
+        const auto type = unsigned_type(span > 32 ? 64 : 32);
         const auto count = convert(builder, b, index, type);
         const auto word = builder.constant(b, type, bitmap);
         const auto shifted = builder.binary(b, type, Bin::ShiftRightLogical, word, count);
@@ -437,7 +448,7 @@ private:
             return convert(builder, b, value, c.type);
         }
         if (c.kind == Column::Bitmap) {
-            const auto value = bit(builder, b, index, c.offset, false);
+            const auto value = bit(builder, b, index, c.offset, static_cast<unsigned>(c.entries.size()), false);
             return convert(builder, b, value, c.type);
         }
         if (!c.multiplier) return builder.constant(b, c.type, c.offset);
@@ -478,8 +489,8 @@ private:
                     std::erase_if(f_.values[id.value].incoming,
                                   [&](auto edge) { return edge.predecessor == root; });
         }
-        auto index = first.selector;
-        const auto type = get(index).type;
+        const auto type = unsigned_type(l.bits);
+        auto index = convert(builder, root, first.selector, type);
         if (l.base) {
             const auto base = builder.constant(root, type, l.base);
             index = builder.binary(root, type, Bin::Subtract, index, base);
@@ -497,7 +508,7 @@ private:
                     builder.branch(b, {group.block}, block(b).effect);
                     break;
                 }
-                const auto hit = bit(builder, b, index, group.bitmap, true);
+                const auto hit = bit(builder, b, index, group.bitmap, l.span, true);
                 const auto miss = &group == &plan.groups.back() ? last.miss : builder.block();
                 builder.branch(b, {group.block, miss}, block(b).effect, hit);
                 if (miss == last.miss) add_inputs(b, fallback);
@@ -506,7 +517,7 @@ private:
             return;
         }
         if (plan.valid) {
-            const auto hit = bit(builder, b, index, plan.valid, true);
+            const auto hit = bit(builder, b, index, plan.valid, l.span, true);
             const auto body = builder.block();
             builder.branch(b, {body, last.miss}, block(b).effect, hit);
             add_inputs(b, fallback);
