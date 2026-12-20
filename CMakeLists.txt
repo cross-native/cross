@@ -22133,6 +22133,62 @@ if(BUILD_TESTING)
         -P "${CMAKE_SOURCE_DIR}/test/middle/required_constants_errors.cmake")
     set_tests_properties(cross_required_constants_errors PROPERTIES
         LABELS "check.compile;diagnostics;arch.x86_64;arch.mips;middle;feature.evaluation")
+    set(predicates "${CMAKE_SOURCE_DIR}/test/middle/data_predicates.x")
+    foreach(arch x86_64 aarch64 mips32r2 vr4300)
+        set(labels "middle;backend.native;feature.optimization;feature.floating;opt.O2")
+        if(arch MATCHES "mips32r2|vr4300")
+            list(APPEND labels arch.mips profile.o32 isa.${arch} endian.big)
+        else()
+            list(APPEND labels arch.${arch})
+        endif()
+        set(name cross_data_predicates_${arch})
+        add_test(NAME ${name} COMMAND "${CMAKE_COMMAND}"
+            -DCC=$<TARGET_FILE:cross_cc> -DSOURCE=${predicates} -DARCH=${arch}
+            -DPROFILE=${CMAKE_SOURCE_DIR}/test/middle/data_predicates.prof
+            -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/${name}
+            -P "${CMAKE_SOURCE_DIR}/test/middle/data_predicates.cmake")
+        set_tests_properties(${name} PROPERTIES LABELS "check.compile;${labels}")
+        foreach(mode default ordinary memory off)
+            if(arch STREQUAL vr4300 AND NOT mode STREQUAL default)
+                continue()
+            endif()
+            set(flags -fno-eval-calls)
+            if(mode STREQUAL ordinary)
+                list(APPEND flags -fif-conversion-limit=7 -fif-conversion-memory-limit=0)
+            elseif(mode STREQUAL memory)
+                list(APPEND flags -fif-conversion-limit=0 -fif-conversion-memory-limit=7)
+            elseif(mode STREQUAL off)
+                list(APPEND flags -fno-if-conversion)
+            endif()
+            set(run ${name}_${mode})
+            set(args -DCC=$<TARGET_FILE:cross_cc> -DSOURCE=${predicates}
+                -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/${run})
+            if(arch STREQUAL x86_64)
+                add_test(NAME ${run} COMMAND "${CMAKE_COMMAND}" ${args}
+                    -DHOST_CXX=${CMAKE_CXX_COMPILER} -DRUNNER=${CMAKE_SOURCE_DIR}/test/support/native_entry.cpp
+                    -DENTRY=test_entry -DEXPECTED=0 "-DCC_FLAGS=-target;x86_64-unknown-linux-gnu;-O2;${flags}"
+                    -P "${CMAKE_SOURCE_DIR}/test/support/run_native.cmake")
+            elseif(arch STREQUAL aarch64)
+                string(JOIN " " options ${flags})
+                add_test(NAME ${run} COMMAND "${CMAKE_COMMAND}" ${args}
+                    -DAS=$<TARGET_FILE:cross_as> -DLD=$<TARGET_FILE:cross_ld>
+                    -DOPT_LEVEL=-O2 "-DFLAGS=${options}"
+                    -P "${CMAKE_SOURCE_DIR}/test/target/aarch64/codegen/runtime.cmake")
+            else()
+                set(cpu R4000)
+                if(arch STREQUAL mips32r2)
+                    set(cpu MIPS64R2-generic)
+                endif()
+                add_test(NAME ${run} COMMAND "${CMAKE_COMMAND}" ${args}
+                    -DSTARTUP=${CMAKE_SOURCE_DIR}/test/support/mips_entry_start.s
+                    -DEXPECTED=P "-DCC_FLAGS=-O2;-mfp32;${flags}"
+                    -DMIPS_CPUS=${arch} -DMIPS_ENDIANS=b -DMIPS_SINGLE_CASE=ON -DQEMU_CPU=${cpu}
+                    -P "${CMAKE_SOURCE_DIR}/test/language/semantics/mips.cmake")
+            endif()
+            set_tests_properties(${run} PROPERTIES LABELS "check.runtime;${labels}"
+                SKIP_REGULAR_EXPRESSION "skipping:|skipping MIPS")
+        endforeach()
+    endforeach()
     foreach(level Os Oz)
         set(source "${CMAKE_SOURCE_DIR}/test/backend/machine/size_selection.x")
         set(prefix "${CMAKE_CURRENT_BINARY_DIR}/size-selection-${level}")
