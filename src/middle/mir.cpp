@@ -37708,7 +37708,11 @@ bool inline_enables_pack(const ManagedFunction& caller, BlockId block, std::size
     const bool map = options.tree_loop_vectorize && (possible_map_cycle(caller, block) ||
         std::ranges::any_of(callee.blocks, [&](const ManagedBlock& bb) {
             return std::ranges::any_of(bb.values, [&](ValueId id) {
-                return callee.values[id.value].kind == ValueKind::PointerStore;
+                // Byte maps and records write bytes, other maps write words.
+                const auto& v = callee.values[id.value];
+                if (v.kind != ValueKind::PointerStore) return false;
+                const auto bits = type_bits(module, callee.values[v.operands[1].value].type);
+                return bits == 8 || bits == 32;
             }) && possible_map_cycle(callee, bb.id);
         }));
     if (!map && (!options.tree_slp_vectorize || !possible_inline_slp(caller, block, callee, module)))
