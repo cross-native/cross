@@ -442,6 +442,30 @@ bool verify_instruction(const Instruction& instruction, const Function& function
 
 } // namespace
 
+std::vector<std::uint32_t> reverse_postorder(const Function& function) {
+    std::vector<std::uint32_t> order;
+    std::vector<bool> seen(function.blocks.size());
+    std::vector<std::pair<std::uint32_t, std::size_t>> stack{
+        {function.entry.value, 0}};
+    seen[function.entry.value] = true;
+    while (!stack.empty()) {
+        auto& [block, next] = stack.back();
+        const auto& successors = function.blocks[block].successors;
+        if (next < successors.size()) {
+            const auto successor = successors[next++].value;
+            if (successor < seen.size() && !seen[successor]) {
+                seen[successor] = true;
+                stack.push_back({successor, 0});
+            }
+            continue;
+        }
+        order.push_back(block);
+        stack.pop_back();
+    }
+    std::reverse(order.begin(), order.end());
+    return order;
+}
+
 CallArgumentOperands call_argument_operands(const Instruction& call,
                                             std::size_t index) {
     if (call.call_argument_pieces.empty()) return {index + 1, 1};

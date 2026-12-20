@@ -14,6 +14,7 @@
 #include "backend/native/unwind_records.hpp"
 #include "backend/native/jump_tables.hpp"
 #include "backend/native/literal_pool.hpp"
+#include "backend/native/flag_reuse.hpp"
 #include "backend/native/machine_liveness.hpp"
 #include "backend/native/machine_pass.hpp"
 #include "backend/native/machine_transform.hpp"
@@ -25873,6 +25874,7 @@ public:
                 fold_byte_reversing_accesses(function);
             select_vector_literals(function);
             if (options_.peephole2) reuse_edge_register_copies(function);
+            if (options_.machine_combine) reuse_integer_flags(function);
         }
     }
 
@@ -27378,48 +27380,115 @@ private:
         }
     }
 
-    // At this point the destructive operation, its width, and intervening
-    // LEAs are known. Every consumer of a removed TEST must take ZF or SF.
-    static void fold_result_tests(std::vector<machine::Instruction>& code) {
+    static native::FlagEffect flag_effect(const machine::Instruction& op) {
+        using Effect = native::FlagEffect;
+        using Kind = machine::InstructionKind;
         const auto flags = machine::Register::physical_register(flags_storage, machine::i64);
-        for (std::size_t i = 1; i < code.size(); ++i) {
-            const auto& test = code[i];
-            if ((test.opcode != Opcode::SimdTestl && test.opcode != Opcode::SimdTestq) ||
-                test.operands.size() != 2 || test.operands[0] != test.operands[1] ||
-                test.defs.size() != 1 || test.defs.front() != flags || test.uses.empty()) continue;
-            const auto tested = test.uses.front();
-            auto p = i;
-            while (p && (integer_move_form(code[p - 1].opcode) || lea_form(code[p - 1].opcode)) &&
-                   !std::ranges::any_of(code[p - 1].defs, [&](auto reg) {
-                       return reg.kind == tested.kind && reg.id == tested.id;
-                   })) --p;
-            if (!p) continue;
-            const auto& producer = code[p - 1];
-            if (!integer_result_flags(producer.opcode) || producer.defs.empty() ||
-                producer.defs.front() != tested) continue;
-
-            auto end = i + 1;
-            for (; end < code.size(); ++end) {
-                const auto& op = code[end];
-                if (integer_move_form(op.opcode) || lea_form(op.opcode) ||
-                    op.opcode == Opcode::ScalarIndexedStore || op.opcode == Opcode::ScalarPointerStore ||
-                    op.opcode == Opcode::IntrinsicNoop) continue;
-                if (op.opcode != Opcode::ScalarCmovl && op.opcode != Opcode::ScalarCmovq &&
-                    op.opcode != Opcode::ScalarSetcc) break;
-                const auto pred = op.condition_predicate;
-                if (pred != Opcode::FlagsSlt && pred != Opcode::FlagsSge &&
-                    pred != Opcode::FlagsEq && pred != Opcode::FlagsNe) break;
-            }
-            if (end == code.size() || (!integer_result_flags(code[end].opcode) &&
-                code[end].kind != machine::InstructionKind::Return)) continue;
-            for (auto j = i + 1; j < end; ++j) {
-                // TEST cleared OF; the wrapped result's sign depends on SF alone.
-                auto& pred = code[j].condition_predicate;
-                if (pred == Opcode::FlagsSlt) pred = Opcode::FlagsSign;
-                else if (pred == Opcode::FlagsSge) pred = Opcode::FlagsNotSign;
-            }
-            code.erase(code.begin() + static_cast<std::ptrdiff_t>(i--));
+        if (!op.clobbers.empty()) return Effect::Barrier;
+        if (op.kind == Kind::Branch || (op.kind == Kind::ConditionalBranch &&
+            !flags_condition(op.condition_predicate).empty()))
+            return op.defs.empty() ? Effect::Transfer : Effect::Barrier;
+        if (op.kind == Kind::Return) return Effect::Preserve;
+        if (op.kind != Kind::Target) return Effect::Barrier;
+        const auto form = op.opcode;
+        if (integer_move_form(form) || lea_form(form) || form == Opcode::IntrinsicNoop ||
+            form == Opcode::ScalarCmovl || form == Opcode::ScalarCmovq || form == Opcode::ScalarSetcc ||
+            form == Opcode::ScalarIndexedLoad || form == Opcode::ScalarPointerLoad ||
+            form == Opcode::ScalarIndexedStore || form == Opcode::ScalarPointerStore ||
+            form == Opcode::SpillSave || form == Opcode::SpillRestore)
+            return Effect::Preserve;
+        if (op.has_side_effects || op.may_store || op.defs.empty()) return Effect::Barrier;
+        if (integer_result_flags(form) && op.defs.size() >= 2 && op.defs[1] == flags &&
+            op.defs.front().kind == machine::RegisterKind::Physical) return Effect::Result;
+        if (op.defs.size() != 1 || op.defs.front() != flags || op.may_load || op.may_trap ||
+            op.operands.size() != 2 || !std::ranges::all_of(op.operands, [](const auto& operand) {
+                const auto* reg = std::get_if<machine::RegisterOperand>(&operand);
+                return reg ? reg->value.kind == machine::RegisterKind::Physical
+                           : std::holds_alternative<machine::ImmediateOperand>(operand);
+            })) return Effect::Barrier;
+        // A self-TEST and CMP with zero agree on all condition codes.
+        if (!op.uses.empty()) {
+            const auto* imm = std::get_if<machine::ImmediateOperand>(&op.operands[0]);
+            if ((form == Opcode::SimdCmpl || form == Opcode::SimdCmpq) &&
+                imm && imm->value == 0 && imm->high == 0) return Effect::Zero;
+            if ((form == Opcode::SimdTestl || form == Opcode::SimdTestq) &&
+                op.operands[0] == op.operands[1]) return Effect::Zero;
         }
+        switch (decode_opcode(form)) {
+        case Opcode::SimdCmpb: case Opcode::SimdCmpw:
+        case Opcode::SimdCmpl: case Opcode::SimdCmpq: return Effect::Compare;
+        case Opcode::SimdTestb: case Opcode::SimdTestw:
+        case Opcode::SimdTestl: case Opcode::SimdTestq: return Effect::Test;
+        default: return Effect::Barrier;
+        }
+    }
+
+    static bool rewrite_flag_reader(machine::Instruction& reader, native::FlagRelation relation) {
+        auto& pred = reader.condition_predicate;
+        if (pred == Opcode::FlagsEq || pred == Opcode::FlagsNe) return true;
+        if (relation == native::FlagRelation::Result) {
+            // TEST clears OF. For a wrapped arithmetic result use SF alone.
+            if (pred == Opcode::FlagsSlt) pred = Opcode::FlagsSign;
+            else if (pred == Opcode::FlagsSge) pred = Opcode::FlagsNotSign;
+            else return false;
+            return true;
+        }
+        switch (decode_opcode(pred)) {
+        case Opcode::FlagsSlt: pred = Opcode::FlagsSgt; break;
+        case Opcode::FlagsSle: pred = Opcode::FlagsSge; break;
+        case Opcode::FlagsSgt: pred = Opcode::FlagsSlt; break;
+        case Opcode::FlagsSge: pred = Opcode::FlagsSle; break;
+        case Opcode::FlagsUlt: pred = Opcode::FlagsUgt; break;
+        case Opcode::FlagsUle: pred = Opcode::FlagsUge; break;
+        case Opcode::FlagsUgt: pred = Opcode::FlagsUlt; break;
+        case Opcode::FlagsUge: pred = Opcode::FlagsUle; break;
+        default: return false;
+        }
+        return true;
+    }
+
+    bool preserve_flags(machine::Instruction& op, const machine::Instruction& compare) const {
+        if (options_.optimize_for != OptimizationGoal::Speed || op.operands.size() != 2 ||
+            op.uses.empty() || op.uses.back() != op.defs.front() || op.may_load || op.may_trap) return false;
+        const bool sub = op.opcode == Opcode::SimdSubl || op.opcode == Opcode::SimdSubq;
+        if (!sub && op.opcode != Opcode::SimdAddl && op.opcode != Opcode::SimdAddq) return false;
+        auto base = op.defs.front();
+        const bool wide = base.mode.bits == 64;
+        const auto lea = wide ? Instruction::Leaq : Instruction::Leal;
+        const auto alu = sub ? (wide ? Instruction::Subq : Instruction::Subl)
+                             : (wide ? Instruction::Addq : Instruction::Addl);
+        if (compare.opcode != Opcode::SimdCmpl && compare.opcode != Opcode::SimdCmpq) return false;
+        const auto cmp = compare.opcode == Opcode::SimdCmpq ? Instruction::Cmpq : Instruction::Cmpl;
+        const auto cost = [&](Instruction insn) { return subtarget_.instruction_cost(insn); };
+        if (!subtarget_.has_instruction(lea) || cost(lea).latency > cost(alu).latency + cost(cmp).latency ||
+            cost(lea).issue >= cost(alu).issue + cost(cmp).issue) return false;
+        base.mode = machine::i64;
+        if (const auto* imm = std::get_if<machine::ImmediateOperand>(&op.operands[0])) {
+            const auto amount = wide ? static_cast<std::int64_t>(imm->value) : static_cast<std::int32_t>(imm->value);
+            if (!std::in_range<std::int32_t>(amount) || (sub && !std::in_range<std::int32_t>(-amount)))
+                return false;
+            op.opcode = wide ? Opcode::FrameLea : Opcode::ScalarLeal;
+            op.operands[0] = machine::FrameAddressOperand{base, static_cast<std::int32_t>(sub ? -amount : amount)};
+            op.uses = {base};
+        } else {
+            if (sub || op.uses.size() != 2 || op.operands[0] != register_operand(op.uses[0])) return false;
+            auto index = op.uses[0];
+            index.mode = machine::i64;
+            if (index == fixed_gpr("rsp", machine::i64)) return false;
+            op.opcode = wide ? Opcode::ScalarLeaqIndexed : Opcode::ScalarLealIndexed;
+            op.operands = {register_operand(base), register_operand(index), immediate_operand(1, 0, machine::i64),
+                           immediate_operand(0, 0, machine::i64, true), register_operand(op.defs.front())};
+            op.uses = {base, index};
+        }
+        op.defs.erase(op.defs.begin() + 1);
+        op.ties.clear();
+        return true;
+    }
+
+    void reuse_integer_flags(machine::Function& function) const {
+        const auto flags = machine::Register::physical_register(flags_storage, machine::i64);
+        native::reuse_flags(function, {flags, Opcode::IntrinsicNoop, flag_effect, rewrite_flag_reader,
+            [&](auto& op, const auto& cmp) { return preserve_flags(op, cmp); }});
     }
 
     static void fold_spill_updates(const machine::Function& function, std::vector<machine::Instruction>& code) {
@@ -27644,7 +27713,6 @@ private:
                             zero_upper.insert(def.id);
                 }
             }
-            if (options_.machine_combine) fold_result_tests(code);
             if (options_.fold_memory_operands && options_.optimize_for == OptimizationGoal::Speed)
                 fold_spill_updates(function, code);
             if (options_.peephole2 && options_.optimize_for == OptimizationGoal::Speed)
@@ -27814,7 +27882,7 @@ private:
         for (auto& block : function.blocks) {
             auto& code = block.instructions;
             if (block.id == function.entry || block.predecessors.size() != 1 ||
-                code.size() < 5 || code.size() > 7 || !block.edge_programs.empty() ||
+                code.size() < 6 || code.size() > 7 || !block.edge_programs.empty() ||
                 code.back().kind != machine::InstructionKind::Branch ||
                 code[0].opcode != Opcode::FrameLea ||
                 (code[1].opcode != Opcode::SimdAddq && code[1].opcode != Opcode::FrameLea) ||
@@ -27881,18 +27949,11 @@ private:
             const auto& out = live->blocks[live->index(block.id)].out;
             if (out.contains(flags.id) ||
                 (swap && live->blocks[live->index(pred.id)].out.contains(flags.id))) continue;
-            const bool load = code.size() > 5;
-            if (!load && code[1].opcode == Opcode::SimdAddq &&
-                subtarget_.latency(Instruction::Leaq) > subtarget_.latency(Instruction::Addq) +
-                    subtarget_.latency(Instruction::Cmpq)) continue;
             auto& result = code[code.size() - 2];
-            std::optional<std::size_t> loaded;
-            if (load) {
-                if (!use_index || result.opcode != Opcode::ScalarPointerLoad || result.uses.size() != 1 ||
-                    result.operands.size() != 1 || result.defs.size() != 1 ||
-                    register_unit(function, result.uses.front()) != select.defs.front().id) continue;
-                loaded = register_unit(function, result.defs.front());
-            }
+            if (!use_index || result.opcode != Opcode::ScalarPointerLoad || result.uses.size() != 1 ||
+                result.operands.size() != 1 || result.defs.size() != 1 ||
+                register_unit(function, result.uses.front()) != select.defs.front().id) continue;
+            const auto loaded = register_unit(function, result.defs.front());
             // Even byte and word loads write a full dword. If the load
             // reuses an address register, it is the loaded value that
             // leaves the block. The indexed read retains that definition.
@@ -27900,24 +27961,11 @@ private:
                 return out.contains(reg.id) && loaded != reg.id;
             };
             if (address_live(source) || (copied && address_live(tied)) ||
-                (load && address_live(select.defs.front()))) continue;
+                address_live(select.defs.front())) continue;
 
             if (swap) {
                 std::swap(cmp.operands[0], cmp.operands[1]);
                 std::swap(cmp.uses[0], cmp.uses[1]);
-            }
-            // For an address result the LEAs can run in parallel with
-            // the comparison. An extra LEA after SBB would serialize them.
-            if (!load) {
-                auto& upper = code[1];
-                if (upper.opcode == Opcode::SimdAddq) {
-                    upper.opcode = Opcode::FrameLea;
-                    upper.operands[0] = machine::FrameAddressOperand{base, static_cast<std::int32_t>(high)};
-                    std::erase(upper.defs, flags);
-                    upper.ties.clear();
-                }
-                code.erase(code.begin() + 2);
-                continue;
             }
             auto& mask = code[0];
             mask.opcode = Opcode::SimdSbbq;

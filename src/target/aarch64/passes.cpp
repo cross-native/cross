@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "target/aarch64/passes.hpp"
 
+#include "backend/native/flag_reuse.hpp"
 #include "backend/native/machine_liveness.hpp"
 #include "backend/native/machine_pass.hpp"
 #include "backend/native/machine_transform.hpp"
@@ -3230,69 +3231,38 @@ static void improve_fallthroughs(machine::Function& function, bool speed) {
     function.layout.assign(order.begin(), order.end());
 }
 
-// NZCV can outlive a branch. Track the physical inputs as well as the
-// flags: a W write also kills an available comparison of its X register.
-void elide_redundant_comparisons(machine::Function& fn) {
-    using Kind = machine::InstructionKind;
-    const auto scan = [](machine::Block& block, const Instruction* known, auto redundant) {
-        bool transfer = false;
-        for (auto& i : block.instructions) {
-            const auto op = decode_opcode(i.opcode);
-            if (i.kind == Kind::Branch || i.kind == Kind::ConditionalBranch ||
-                op == Opcode::BCond || op == Opcode::Cbz || op == Opcode::Cbnz ||
-                op == Opcode::Tbz || op == Opcode::Tbnz || op == Opcode::B) {
-                if (i.patch || !i.defs.empty() || !i.clobbers.empty() || i.kind == Kind::Call)
-                    return static_cast<const Instruction*>(nullptr);
-                transfer = true;
-                continue;
+void reuse_integer_flags(machine::Function& fn) {
+    using Effect = native::FlagEffect;
+    const auto effect = [](const Instruction& i) {
+        const auto op = decode_opcode(i.opcode);
+        if (i.kind == machine::InstructionKind::Return) return Effect::Preserve;
+        if (i.kind == machine::InstructionKind::Branch ||
+            i.kind == machine::InstructionKind::ConditionalBranch ||
+            op == Opcode::BCond || op == Opcode::Cbz || op == Opcode::Cbnz ||
+            op == Opcode::Tbz || op == Opcode::Tbnz || op == Opcode::B)
+            return i.defs.empty() && i.clobbers.empty() && i.kind != machine::InstructionKind::Call
+                ? Effect::Transfer : Effect::Barrier;
+        if (i.kind != machine::InstructionKind::Target || op == Opcode::LocalLabel) return Effect::Barrier;
+        if (flag_comparison(i)) {
+            switch (op) {
+            case Opcode::Cmp: case Opcode::CmpImmediate: return Effect::Compare;
+            case Opcode::Cmn: case Opcode::CmnImmediate:
+            case Opcode::Tst: case Opcode::TstImmediate: return Effect::Test;
+            default: return Effect::Barrier;
             }
-            if (transfer) return static_cast<const Instruction*>(nullptr);
-            if (i.patch || op == Opcode::LocalLabel || i.kind != Kind::Target) {
-                known = nullptr;
-                continue;
-            }
-            if (flag_comparison(i) && op != Opcode::Fcmp && op != Opcode::FcmpZero &&
-                op != Opcode::Fcmpe && op != Opcode::FcmpeZero) {
-                if (known && i.opcode == known->opcode && i.operands == known->operands) redundant(i);
-                known = &i;
-                continue;
-            }
-            if (!known) continue;
-            const auto kills = [&](Register written) {
-                return written.id == flags || std::ranges::any_of(known->uses, [&](Register r) {
-                    return r.id == written.id;
-                });
-            };
-            if (std::ranges::any_of(i.defs, kills) || std::ranges::any_of(i.clobbers, kills)) known = nullptr;
         }
-        return known;
+        return writes_flags(i) ? Effect::Barrier : Effect::Preserve;
     };
-    std::unordered_map<unsigned, const Instruction*> outgoing;
-    for (auto& block : fn.blocks)
-        if (block.edge_programs.empty()) outgoing[block.id.value] = scan(block, nullptr, [](Instruction&) {});
-
-    std::vector<Instruction*> remove;
-    for (auto& block : fn.blocks) {
-        const Instruction* incoming = nullptr;
-        if (block.id != fn.entry && fn.labels.empty()) {
-            for (auto pred : block.predecessors) {
-                const auto it = outgoing.find(pred.value);
-                if (it == outgoing.end() || !it->second || (incoming &&
-                    (it->second->opcode != incoming->opcode || it->second->operands != incoming->operands))) {
-                    incoming = nullptr;
-                    break;
-                }
-                incoming = it->second;
-            }
-        }
-        scan(block, incoming, [&](Instruction& i) { remove.push_back(&i); });
-    }
-    for (auto* i : remove) {
-        i->opcode = machine_opcode(Opcode::DebugAnchor);
-        i->operands.clear();
-        i->defs.clear();
-        i->uses.clear();
-    }
+    const auto rewrite = [](Instruction& i, native::FlagRelation) {
+        const auto index = i.opcode == Opcode::BCond ? std::optional<std::size_t>{0} : condition_operand(i);
+        if (!index) return false;
+        const auto c = condition_at(i, *index);
+        if (c == Condition::Mi || c == Condition::Pl || c == Condition::Vs || c == Condition::Vc)
+            return false;
+        set_condition(i, *index, swapped(c));
+        return true;
+    };
+    native::reuse_flags(fn, {flags_register(), Opcode::DebugAnchor, effect, rewrite});
 }
 
 // Track equality of the low words until a fixed call can prove a

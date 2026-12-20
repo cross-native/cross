@@ -788,6 +788,9 @@ void for_each_instruction(const Function& function, Visitor&& visitor) {
     }
 }
 
+// Reachable blocks in reverse postorder for a densely numbered function.
+[[nodiscard]] std::vector<std::uint32_t> reverse_postorder(const Function& function);
+
 // Whether the uses of a virtual register without a color form it again, from
 // an immediate or its definition, instead of reading a home.
 [[nodiscard]] bool rematerialized(const Function& function, std::uint32_t id);

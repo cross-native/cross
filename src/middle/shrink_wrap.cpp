@@ -353,35 +353,6 @@ std::vector<unsigned> component_live_out(const Function& function,
     return out;
 }
 
-namespace {
-
-// Reachable blocks in reverse postorder.
-std::vector<std::uint32_t> reverse_postorder(const Function& function) {
-    std::vector<std::uint32_t> order;
-    std::vector<bool> seen(function.blocks.size());
-    std::vector<std::pair<std::uint32_t, std::size_t>> stack{
-        {function.entry.value, 0}};
-    seen[function.entry.value] = true;
-    while (!stack.empty()) {
-        auto& [block, next] = stack.back();
-        const auto& successors = function.blocks[block].successors;
-        if (next < successors.size()) {
-            const auto successor = successors[next++].value;
-            if (successor < seen.size() && !seen[successor]) {
-                seen[successor] = true;
-                stack.push_back({successor, 0});
-            }
-            continue;
-        }
-        order.push_back(block);
-        stack.pop_back();
-    }
-    std::reverse(order.begin(), order.end());
-    return order;
-}
-
-} // namespace
-
 std::vector<std::vector<std::size_t>> component_entry_states(
     const Function& function) {
     std::vector<std::vector<std::size_t>> result(block_capacity(function));

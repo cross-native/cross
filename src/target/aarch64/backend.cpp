@@ -1171,7 +1171,7 @@ private:
             }
             select_final_words(function, options.debug_info.has_value(), diagnostics, options.code_model);
             if (diagnostics.errors()) return false;
-            if (options.machine_combine) elide_redundant_comparisons(function);
+            if (options.machine_combine) reuse_integer_flags(function);
             duplicate_dispatch(function, subtarget, options);
             if (options.schedule_insns2 && options.optimize_for == OptimizationGoal::Speed &&
                 !entity.naked)

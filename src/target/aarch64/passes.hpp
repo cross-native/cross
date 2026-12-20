@@ -53,7 +53,7 @@ void optimize_allocated(machine::Function& function, const CompilerOptions& opti
                         const Subtarget& subtarget);
 
 // After final word selection, reuse intact integer comparisons across edges.
-void elide_redundant_comparisons(machine::Function& function);
+void reuse_integer_flags(machine::Function& function);
 
 // After physicalization, omit full-width copies of an identical GPR value.
 void elide_redundant_copies(machine::Function& function);

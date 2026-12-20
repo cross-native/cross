@@ -295,6 +295,7 @@ add_library(cross_native_backend
     src/backend/native/machine_pipeline.cpp
     src/backend/native/machine_print.cpp
     src/backend/native/machine_transform.cpp
+    src/backend/native/flag_reuse.cpp
     src/backend/native/machine_liveness.cpp
     src/backend/native/partition.cpp
     src/backend/native/register_allocation.cpp
@@ -14211,6 +14212,35 @@ if(BUILD_TESTING)
             -P "${CMAKE_SOURCE_DIR}/test/target/mips/literal_homes.cmake")
     set_tests_properties(cross_mips_literal_homes_codegen PROPERTIES
         LABELS "check.codegen;arch.mips;backend.native;feature.register_allocation;isa.vr4300;profile.o32;endian.big;opt.O2")
+    set(flag_edges_source "${CMAKE_SOURCE_DIR}/test/backend/native/flag_edges.x")
+    foreach(control machine-combine no-machine-combine)
+        set(name cross_runtime_flag_edges_x86_64_${control})
+        add_test(NAME ${name}
+            COMMAND "${CMAKE_COMMAND}"
+                -DCC=$<TARGET_FILE:cross_cc> -DHOST_CXX=${CMAKE_CXX_COMPILER}
+                -DSOURCE=${flag_edges_source} -DRUNNER=${CMAKE_SOURCE_DIR}/test/support/native_entry.cpp
+                -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/${name}
+                -DENTRY=test_entry -DEXPECTED=0 "-DCC_FLAGS=-O2;-fno-eval-calls;-fcheck-machine-writes;-f${control}"
+                -P "${CMAKE_SOURCE_DIR}/test/support/run_native.cmake")
+        set_tests_properties(${name} PROPERTIES
+            LABELS "check.runtime;arch.x86_64;backend.native;feature.machine_ir;feature.optimization;opt.O2")
+        set(name cross_runtime_flag_edges_aarch64_${control})
+        add_test(NAME ${name}
+            COMMAND "${CMAKE_COMMAND}"
+                -DCC=$<TARGET_FILE:cross_cc> -DAS=$<TARGET_FILE:cross_as> -DLD=$<TARGET_FILE:cross_ld>
+                -DSOURCE=${flag_edges_source} -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/${name}
+                -DOPT_LEVEL=-O2 "-DFLAGS=-fno-eval-calls -fcheck-machine-writes -f${control}"
+                -P "${CMAKE_SOURCE_DIR}/test/target/aarch64/codegen/runtime.cmake")
+        set_tests_properties(${name} PROPERTIES
+            LABELS "check.runtime;arch.aarch64;backend.native;feature.machine_ir;feature.optimization;opt.O2"
+            SKIP_REGULAR_EXPRESSION "skipping: qemu-system-aarch64")
+    endforeach()
+    add_test(NAME cross_flag_edges_codegen
+        COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/test/backend/native/flag_edges.py"
+            $<TARGET_FILE:cross_cc> "${flag_edges_source}")
+    set_tests_properties(cross_flag_edges_codegen PROPERTIES
+        LABELS "check.compile;arch.x86_64;arch.aarch64;backend.native;feature.machine_ir;feature.optimization;opt.O2")
+
     # Bounded index additions that join address displacements.
     foreach(bounded_level O0 O2 O3 Os)
         add_test(NAME cross_runtime_bounded_indices_${bounded_level}
