@@ -38249,7 +38249,7 @@ std::optional<EarlyExitLoopPattern> find_early_exit_loop(
     const ManagedFunction& function, const hir::Module& hir_module,
     const CanonicalLoop& loop,
     const std::vector<std::optional<BlockId>>& definitions,
-    const UseLists& uses) {
+    const UseLists& uses, bool fixed_scan = false) {
     if (loop.blocks.size() != 3 ||
         std::any_of(function.labels.begin(), function.labels.end(),
                     [&](const ManagedLabel& label) {
@@ -38265,13 +38265,16 @@ std::optional<EarlyExitLoopPattern> find_early_exit_loop(
         return std::nullopt;
     }
     const auto& range = function.values[header.terminator.value->value];
+    const bool down = fixed_scan && (range.binary == BinaryOperation::SignedGreater ||
+                                     range.binary == BinaryOperation::UnsignedGreater);
     if (range.kind != ValueKind::Binary ||
-        range.binary != BinaryOperation::UnsignedLess ||
+        (!down && range.binary != BinaryOperation::UnsignedLess &&
+         !(fixed_scan && range.binary == BinaryOperation::SignedLess)) ||
         range.operands.size() != 2) {
         return std::nullopt;
     }
     const auto bound_definition = definitions[range.operands[1].value];
-    if (bound_definition &&
+    if (!fixed_scan && bound_definition &&
         loop.blocks.contains(bound_definition->value)) {
         return std::nullopt;
     }
@@ -38298,7 +38301,7 @@ std::optional<EarlyExitLoopPattern> find_early_exit_loop(
         return std::nullopt;
     }
     const auto& initial = function.values[initial_index->value];
-    if (initial.kind != ValueKind::ConstantInteger || initial.integer != 0 ||
+    if (initial.kind != ValueKind::ConstantInteger || (!fixed_scan && initial.integer != 0) ||
         initial.integer_high != 0) {
         return std::nullopt;
     }
@@ -38313,12 +38316,15 @@ std::optional<EarlyExitLoopPattern> find_early_exit_loop(
     }
     const auto& test = function.blocks[test_id.value];
     const auto& latch = function.blocks[latch_id.value];
+    const bool flipped = fixed_scan && test.terminator.successors.size() == 2 &&
+                         test.terminator.successors.back() == latch_id;
     if (test.predecessors.size() != 1 ||
         test.predecessors.front() != loop.header ||
         test.terminator.kind != TerminatorKind::ConditionalBranch ||
         !test.terminator.value || test.terminator.successors.size() != 2 ||
-        test.terminator.successors.front() != latch_id ||
-        test.terminator.successors.back() != exit_id ||
+        test.terminator.successors[flipped] != latch_id ||
+        (fixed_scan ? loop.blocks.contains(test.terminator.successors[!flipped].value)
+                    : test.terminator.successors.back() != exit_id) ||
         latch.predecessors.size() != 1 ||
         latch.predecessors.front() != test_id ||
         latch.terminator.kind != TerminatorKind::Branch ||
@@ -38329,16 +38335,16 @@ std::optional<EarlyExitLoopPattern> find_early_exit_loop(
     const auto index_next = backedge->value;
     const auto& next = function.values[index_next.value];
     if (next.kind != ValueKind::Binary ||
-        next.binary != BinaryOperation::Add || next.operands.size() != 2) {
+        next.binary != (down ? BinaryOperation::Subtract : BinaryOperation::Add) || next.operands.size() != 2) {
         return std::nullopt;
     }
     std::optional<ValueId> step;
     if (next.operands[0] == index_id) step = next.operands[1];
-    else if (next.operands[1] == index_id) step = next.operands[0];
+    else if (!down && next.operands[1] == index_id) step = next.operands[0];
     if (!step) return std::nullopt;
     const auto& step_value = function.values[step->value];
     if (step_value.kind != ValueKind::ConstantInteger ||
-        step_value.integer != 1 || step_value.integer_high != 0) {
+        step_value.integer != 1 || (fixed_scan && step_value.patch_sink) || step_value.integer_high != 0) {
         return std::nullopt;
     }
 
@@ -38356,6 +38362,13 @@ std::optional<EarlyExitLoopPattern> find_early_exit_loop(
         auto candidate = condition.operands[operand];
         const auto compared = candidate;
         const auto* candidate_value = &function.values[candidate.value];
+        // Both integer extensions preserve a test against zero.
+        if (fixed_scan && candidate_value->kind == ValueKind::Cast &&
+            (candidate_value->cast == CastOperation::SignExtend ||
+             candidate_value->cast == CastOperation::ZeroExtend)) {
+            candidate = candidate_value->operands.front();
+            candidate_value = &function.values[candidate.value];
+        }
         while (candidate_value->kind == ValueKind::Cast &&
                candidate_value->cast == CastOperation::Reinterpret &&
                candidate_value->operands.size() == 1 &&
@@ -38390,7 +38403,7 @@ std::optional<EarlyExitLoopPattern> find_early_exit_loop(
     const auto element_bits = type_bits(hir_module, compared_type);
     if (!integer_type(hir_module, load.type) ||
         !integer_type(hir_module, compared_type) ||
-        type_bits(hir_module, load.type) != element_bits ||
+        (!fixed_scan && type_bits(hir_module, load.type) != element_bits) ||
         element_bits < 8 ||
         element_bits > 64 || !std::has_single_bit(element_bits) ||
         load.is_volatile_access || !load.effect_input ||
@@ -38399,7 +38412,7 @@ std::optional<EarlyExitLoopPattern> find_early_exit_loop(
         return std::nullopt;
     }
     const auto invariant_definition = definitions[invariant.value];
-    if (invariant_definition &&
+    if (!fixed_scan && invariant_definition &&
         loop.blocks.contains(invariant_definition->value)) {
         return std::nullopt;
     }
@@ -38407,7 +38420,7 @@ std::optional<EarlyExitLoopPattern> find_early_exit_loop(
     std::optional<ValueId> base;
     ValueId address_index{};
     if (load.kind == ValueKind::IndexedLoad && load.operands.size() == 2 &&
-        is_vector_address_index(function, load.operands[1], index_id)) {
+        is_vector_address_index(function, load.operands[1], index_id, fixed_scan)) {
         base = load.operands[0];
         address_index = load.operands[1];
     } else if (load.kind == ValueKind::PointerLoad &&
@@ -38417,7 +38430,7 @@ std::optional<EarlyExitLoopPattern> find_early_exit_loop(
         if (address.kind == ValueKind::IndexedAddress &&
             address.operands.size() == 2 &&
             is_vector_address_index(function, address.operands[1],
-                                    index_id)) {
+                                    index_id, fixed_scan)) {
             base = address.operands[0];
             address_index = address.operands[1];
         }
@@ -38456,7 +38469,117 @@ std::optional<EarlyExitLoopPattern> find_early_exit_loop(
         loop, test_id, latch_id, exit_id, index_id, *initial_index,
         range.operands[1], index_next, *base, address_index, *load_id,
         *compared_load_id, invariant,
-        condition.binary, load_on_left};
+        flipped ? *negated_integer_comparison(condition.binary) : condition.binary, load_on_left};
+}
+
+// Skip whole groups of zeros. The original loop decides both exits, including
+// which element stopped a group. All speculative reads must be in bounds.
+bool widen_zero_scan(ManagedFunction& function, hir::Module& module, const Subtarget& subtarget,
+                     const CompilerOptions& options, const EarlyExitLoopPattern& p) {
+    using B = BinaryOperation;
+    const auto pre = p.loop.preheader;
+    const auto head = p.loop.header;
+    const auto& first = function.values[p.initial_index.value];
+    const auto& bound = function.values[p.bound.value];
+    const auto& zero = function.values[p.invariant.value];
+    const auto& load = function.values[p.load.value];
+    for (const auto block : p.loop.blocks)
+        for (const auto id : function.blocks[block].values)
+            if (function.values[id.value].patch_sink) return false;
+    if (p.continuation != B::Equal || zero.kind != ValueKind::ConstantInteger || zero.integer ||
+        zero.integer_high || zero.patch_sink || first.patch_sink || bound.patch_sink ||
+        bound.kind != ValueKind::ConstantInteger || bound.integer_high ||
+        load.bit_field_region || load.patch_sink || load.partial_update_read) return false;
+    const auto index_type = first.type;
+    const auto bits = detail::integer_bits(module, index_type);
+    const auto base_type = function.values[p.base.value].type;
+    const auto& pointer = module.type(base_type);
+    const auto element = detail::integer_bits(module, load.type) / 8U;
+    const auto bytes = std::min(subtarget.integer_register_bits(), subtarget.selected_integer_bits()) / 8U;
+    if (bits < 8 || bits > module.address_bits || !element || bytes <= element ||
+        !pointer.pointee || pointer.address_space || !std::has_single_bit(element) ||
+        detail::integer_bits(module, *pointer.pointee) != element * 8) return false;
+    const auto alignment = static_cast<unsigned>(std::min<std::uint64_t>(
+        element, assumed_alignment(function, module, subtarget.target(), load)));
+    if (subtarget.memory_access_instructions(options, {bytes, alignment, false, false}) != 1)
+        return false;
+
+    // A pair of words shares one test. Keep all subscripts in the positive
+    // signed range so either extension to address width agrees.
+    const auto group = 2 * bytes / element;
+    const bool down = function.values[p.index_next.value].binary == B::Subtract;
+    const auto high = down ? first.integer : bound.integer;
+    const auto low = down ? bound.integer : first.integer;
+    if (high <= low || high - low < 2 * group || high > (UINT64_MAX >> (65 - bits)) ||
+        high >= (UINT64_MAX >> (65 - module.address_bits)) / element) return false;
+    const AccessAnalysis accesses(function, module, subtarget.target());
+    MemoryAccess range;
+    range.address = accesses.decompose(p.base);
+    range.size = (high + down) * element;
+    if (!faultless_access(function, module, subtarget.target(), range, alignment)) return false;
+    if (range.address.base == MemoryAddress::Base::Slot) {
+        const auto& slot = function.slots[range.address.id];
+        if (slot.physical_location || slot.result || slot.is_volatile) return false;
+    } else if (module.object(hir::ObjectId{range.address.id}).provides_storage) return false;
+
+    const auto count = (high - low) / group * group;
+    const auto end = down ? first.integer - count : first.integer + count;
+    const auto word = memory_unit_type(module, {0, bytes, false});
+    const auto word_pointer = module.pointer_to(word);
+    const auto address_type = *module.builtin(BuiltinType::Uptr);
+    const auto boolean = *module.builtin(BuiltinType::Bool);
+    detail::LoopBuilder b{function, module, load.location};
+    const auto test = b.block();
+    const auto body = b.block();
+    const auto resume = b.block();
+    const auto stop = b.constant(pre, index_type, end);
+    const auto step = b.constant(pre, index_type, group);
+    const auto current = b.phi(test, index_type, {{pre, p.initial_index}, {body, {}}});
+    const auto more = b.binary(test, boolean, B::NotEqual, current, stop);
+    auto effect = function.blocks[body.value].effect;
+    auto index = current;
+    if (down) {
+        const auto delta = b.constant(pre, index_type, group - 1);
+        index = b.binary(body, index_type, B::Subtract, index, delta);
+    }
+    if (index_type != address_type)
+        index = b.cast(body, address_type, bits < module.address_bits ? CastOperation::ZeroExtend
+                                                                    : CastOperation::Reinterpret, index);
+    ManagedValue address;
+    address.kind = ValueKind::IndexedAddress;
+    address.type = base_type;
+    address.operands = {p.base, index};
+    const auto at = b.append(body, std::move(address));
+    const auto ptr = b.cast(body, word_pointer, CastOperation::Reinterpret, at);
+    const auto read = [&](unsigned offset) {
+        ManagedValue value;
+        value.kind = ValueKind::IndexedLoad;
+        value.type = word;
+        value.memory_alignment = alignment;
+        const auto displacement = b.constant(pre, address_type, offset);
+        value.operands = {ptr, displacement};
+        return b.operation(body, std::move(value), effect);
+    };
+    const auto a = read(0);
+    const auto c = read(1);
+    const auto both = b.binary(body, word, B::BitOr, a, c);
+    const auto literal = b.constant(pre, word, 0);
+    const auto empty = b.binary(body, boolean, B::Equal, both, literal);
+    const auto next = b.binary(body, index_type, down ? B::Subtract : B::Add, current, step);
+    function.values[current.value].incoming.back().value = next;
+
+    auto& header = function.blocks[head.value];
+    std::erase(header.predecessors, pre);
+    std::erase_if(function.effects[header.effect.value].incoming,
+                  [&](const auto& edge) { return edge.predecessor == pre; });
+    for (auto& edge : function.values[p.index.value].incoming)
+        if (edge.predecessor == pre) edge = {resume, current};
+    b.branch(pre, {test}, function.blocks[pre.value].terminator.effect);
+    b.branch(test, {body, resume}, function.blocks[test.value].effect, more);
+    b.branch(body, {test, resume}, effect, empty);
+    b.branch(resume, {head}, function.blocks[resume.value].effect);
+    kill_packed_debug_bindings(function, p.loop, body);
+    return true;
 }
 
 bool vectorize_early_exit_loop(ManagedFunction& function,
@@ -41121,6 +41244,22 @@ void optimize_after_inlining(ManagedModule& module, hir::Module& hir_context,
         });
     }
     if (options.tree_loop_distribute_patterns) {
+        pipeline.add_serial(
+            PassId::ZeroScan,
+            [&](ManagedFunction& function, FunctionAnalysisManager& analyses) {
+                if (size_goal || hir_module.function(function.source).temperature == hir::FunctionTemperature::Cold)
+                    return PassResult::unchanged();
+                const auto& loops = analyses.loops().canonical_loops();
+                if (loops.empty()) return PassResult::unchanged();
+                const auto& uses = analyses.uses();
+                const auto definitions = value_definition_blocks(function);
+                bool changed = false;
+                for (const auto& loop : loops) {
+                    const auto scan = find_early_exit_loop(function, hir_module, loop, definitions, uses, true);
+                    if (scan) changed |= widen_zero_scan(function, hir_context, subtarget, options, *scan);
+                }
+                return changed ? PassResult::changed_cfg() : PassResult::unchanged();
+            });
         pipeline.add_serial(
             PassId::LoopFill,
             [&](ManagedFunction& function, FunctionAnalysisManager& analyses) {

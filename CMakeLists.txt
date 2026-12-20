@@ -17754,6 +17754,8 @@ if(BUILD_TESTING)
 
     add_native_matrix_runtime(shift_count shift-count middle "middle;feature.optimization;feature.loop")
     add_native_matrix_runtime(shift_count shift-count middle "middle;feature.optimization;feature.loop" -fno-tree-loop-distribute-patterns)
+    add_native_matrix_runtime(zero_scan zero-scan middle "middle;feature.optimization;feature.loop")
+    add_native_matrix_runtime(zero_scan zero-scan middle "middle;feature.optimization;feature.loop" -fno-tree-loop-distribute-patterns)
     add_native_matrix_runtime(inline_cycle inline-cycle middle "middle;feature.optimization")
     add_native_matrix_runtime(inline_cycle inline-cycle middle "middle;feature.optimization" -finline-limit=0)
     add_native_matrix_runtime(loop_fill loop-fill middle "middle;feature.optimization")
@@ -17776,6 +17778,11 @@ if(BUILD_TESTING)
         COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/test/middle/shift_count_codegen.py"
                 $<TARGET_FILE:cross_cc> "${CMAKE_SOURCE_DIR}/test/middle/shift_count.x")
     set_tests_properties(cross_shift_count_codegen PROPERTIES
+        LABELS "check.codegen;middle;backend.native;arch.mips;arch.aarch64;arch.x86_64;feature.optimization;feature.loop")
+    add_test(NAME cross_zero_scan_codegen
+        COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/test/middle/zero_scan_codegen.py"
+                $<TARGET_FILE:cross_cc> "${CMAKE_SOURCE_DIR}/test/middle/zero_scan.x")
+    set_tests_properties(cross_zero_scan_codegen PROPERTIES
         LABELS "check.codegen;middle;backend.native;arch.mips;arch.aarch64;arch.x86_64;feature.optimization;feature.loop")
     add_test(NAME cross_inline_cycle_codegen
         COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/test/middle/inline_cycle_codegen.py"
