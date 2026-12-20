@@ -25,6 +25,19 @@ global u32 scramble_once(in u32 value, in u32 salt) {
     return scramble(value, salt) + doubled(value);
 }
 
+[[always_inline]]
+static u32 guarded(in u32 value, in u32 index) {
+    if ((index & 31u32) == 0u32) return scramble(value, index);
+    return value;
+}
+
+// This call of scramble is exposed by inlining and skips most iterations.
+global u32 scramble_guarded(in u32 value, in u32 count) {
+    for (u32 index = 0u32; index < count; index += 1u32)
+        value = guarded(value, index);
+    return value;
+}
+
 // Equal loop depths and growth. With a unit budget for just one
 // splice, the two calls into the later loop break the tie.
 global u32 scramble_rare(in u32 value, in u32 count) {
@@ -47,6 +60,7 @@ global u32 test_entry() {
     if (scramble_loop($::runtime(5u32), $::runtime(4u32)) != 377933336u32) return 3u32;
     if (scramble_loop($::runtime(99u32), $::runtime(9u32)) != 1947684414u32) return 4u32;
     if (scramble_rare($::runtime(5u32), $::runtime(4u32)) != 377933337u32) return 5u32;
+    if (scramble_guarded($::runtime(5u32), $::runtime(4u32)) != 387815529u32) return 6u32;
     return 0u32;
 }
 

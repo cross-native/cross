@@ -12540,6 +12540,7 @@ std::vector<std::optional<std::size_t>> inline_managed_calls(ManagedModule& modu
         std::vector<BlockId> layout;
         std::unordered_map<std::uint32_t, std::string> failures;
         std::vector<unsigned> loop_depth;
+        std::vector<std::uint64_t> visits;
         bool changed{};
 
         Caller(ManagedFunction& body, std::ptrdiff_t size) : body(body), size(size) {}
@@ -12793,8 +12794,16 @@ std::vector<std::optional<std::size_t>> inline_managed_calls(ManagedModule& modu
             // A splice in a shared caller can save a call on each path
             // into it. Use direct calls as an entry estimate only for
             // an unsampled site competing for unit growth.
-            if (relative && !sampled && sites)
+            if (relative && !sampled && sites) {
+                // A splice can expose conditional work in a loop. Limit
+                // its loop weight to the visits that reach the call.
+                if (call.inline_site && count > 1 && !module.sample_profile) {
+                    if (state.visits.empty())
+                        state.visits = block_frequencies(module, caller, hir_module, 1);
+                    count = std::min(count, state.visits[block_index]);
+                }
                 count *= std::max(1U, sites->calls[caller.source.value]);
+            }
             candidate.benefit = std::min(count, std::numeric_limits<std::uint64_t>::max() / own) *
                                 own;
         };
@@ -12867,6 +12876,7 @@ std::vector<std::optional<std::size_t>> inline_managed_calls(ManagedModule& modu
                       added.begin(), added.end());
         state.changed = true;
         state.loop_depth.clear();
+        state.visits.clear();
         state.size += static_cast<std::ptrdiff_t>(cost) - static_cast<std::ptrdiff_t>(own);
         if (sites && update_sites) {
             --sites->calls[callee->source.value];
