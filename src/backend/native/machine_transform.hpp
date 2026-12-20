@@ -262,6 +262,9 @@ struct LoopConstantPolicy {
     std::vector<unsigned> capacity;
     std::vector<unsigned> colors;
     std::vector<std::uint64_t> frequencies;
+    // Estimate frequencies for loops with calls and require at least
+    // one formation per estimated back edge before paying for a split.
+    bool price_backedges{};
     // Give headroom first to definitions in a single latch's linear tail.
     bool prioritize_latch{};
     // Volatile colors available throughout a loop with narrowed calls.

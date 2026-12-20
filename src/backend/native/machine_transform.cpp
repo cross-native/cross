@@ -1903,6 +1903,8 @@ bool hoist_loop_constants(machine::Function& function,
     }
     bool changed = false;
     std::vector<bool> visited(count);
+    std::vector<std::uint64_t> estimates;
+    std::span<const std::uint64_t> frequencies = policy.frequencies;
     for (const auto& loop : loops) {
         std::optional<std::uint32_t> preheader;
         bool unique = true;
@@ -1977,12 +1979,15 @@ bool hoist_loop_constants(machine::Function& function,
         // of them, a store and a reload, or forms it again where it is read.
         // That pays when its formations in the loop run more often than the
         // preheader and twice the loop's calls together.
+        if (calls && policy.price_backedges && frequencies.empty()) {
+            estimates = estimated_block_frequencies(function, 65536);
+            frequencies = estimates;
+        }
         const auto frequency = [&](std::uint32_t block) {
-            return block < policy.frequencies.size() ? policy.frequencies[block]
-                                                     : std::uint64_t{0};
+            return block < frequencies.size() ? frequencies[block] : std::uint64_t{0};
         };
         std::uint64_t call_weight = 0;
-        if (calls && !policy.frequencies.empty()) {
+        if (calls && !frequencies.empty()) {
             for (const auto block : members) {
                 for (const auto& instruction : function.blocks[block].instructions) {
                     if (instruction.kind == machine::InstructionKind::Call) {
@@ -1992,7 +1997,7 @@ bool hoist_loop_constants(machine::Function& function,
             }
         }
         const auto formed_often = [&](const machine::Instruction& value) {
-            if (policy.frequencies.empty() || policy.profitable_split) return false;
+            if (frequencies.empty() || policy.profitable_split) return false;
             std::uint64_t formed = 0;
             for (const auto block : members) {
                 for (const auto& instruction : function.blocks[block].instructions) {
@@ -2004,7 +2009,12 @@ bool hoist_loop_constants(machine::Function& function,
                     }
                 }
             }
-            return formed > frequency(*preheader) + 2 * call_weight;
+            const auto before = frequency(*preheader);
+            // A cold arm can beat the call price yet add work on most
+            // trips. Header visits less entries estimate the back edges.
+            if (policy.price_backedges && formed + before < frequency(loop.header))
+                return false;
+            return formed > before + 2 * call_weight;
         };
 
         // The loop's points, and the preheader's end and terminator, before

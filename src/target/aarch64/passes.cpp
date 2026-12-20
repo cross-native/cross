@@ -1579,6 +1579,7 @@ bool hoist_constants(machine::Function& function, const CompilerOptions& options
                                       instruction.defs.front().mode.bits > 32 ? 64U : 32U) > 1;
         };
     }
+    policy.price_backedges = options.optimize_for == OptimizationGoal::Speed;
     if (options.optimize_for == OptimizationGoal::Speed && !function.jump_tables.empty()) {
         // Compare the multi-instruction table base with a save and
         // reload. The tiny model already uses a single ADR.
