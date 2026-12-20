@@ -19949,14 +19949,83 @@ void absorb_linear_successor(
     disconnect_block(function, merge);
 }
 
+// Only charge the part of the recurrence that changes. The index and
+// the address of the containing record are common to all three paths.
+bool prefer_loaded_fields(const ManagedFunction& function, const hir::Module& module,
+                          const Subtarget& subtarget, const CompilerOptions& options,
+                          const ManagedBlock& latch, ValueId condition, ValueId x, ValueId y,
+                          const ManagedValue& load, ValueId carried, bool keep_pointer) {
+    const auto& target = subtarget.target();
+    const auto& order = function.values[condition.value];
+    if (order.kind != ValueKind::Binary || !comparison(order.binary) ||
+        latch.predecessors.size() != 1 || latch.effect != latch.terminator.effect) return false;
+    const auto& guard = function.blocks[latch.predecessors.front().value];
+    const auto a = constant_address_offset(function, module, target, x);
+    const auto b = constant_address_offset(function, module, target, y);
+    if (!a || !b || a->first != b->first || a->second.high || b->second.high) return false;
+    const auto& base = function.values[a->first.value];
+    const auto record = module.type(base.type).pointee;
+    if (base.kind != ValueKind::IndexedAddress || !record || !module.type(*record).record ||
+        module.record(*module.type(*record).record).is_union) return false;
+    auto index = base.operands[1];
+    while (function.values[index.value].kind == ValueKind::Cast)
+        index = function.values[index.value].operands.front();
+    const auto& input = function.values[index.value];
+    if (index != carried && (keep_pointer || input.kind != ValueKind::Phi ||
+        std::ranges::none_of(input.incoming, [&](const PhiIncoming& edge) {
+            return edge.value == carried;
+        }))) return false;
+
+    // Both complete reads must fit in the record actually dereferenced
+    // by the test. Its load also witnesses alignment on either outcome.
+    const auto size = storage_size(module, *record, target);
+    const auto width = storage_size(module, load.type, target);
+    const auto align = assumed_alignment(function, module, target, load);
+    if (!width || width > size || std::max(a->second.low, b->second.low) > size - width ||
+        a->second.low % align != b->second.low % align) return false;
+    const auto bits = type_bits(module, load.type);
+    const auto read = subtarget.integer_operation_cost(CostedIntegerOperation::Load,
+                                                        {bits, false, {}, true});
+    const auto select = subtarget.select_cost({bits});
+    const auto address = subtarget.select_cost({type_bits(module, function.values[x.value].type)});
+    if (!read || !select || !address || *select > options.if_conversion_limit) return false;
+    for (const auto operand : order.operands) {
+        const auto& key = function.values[operand.value];
+        if (key.kind != ValueKind::PointerLoad || key.is_volatile_access ||
+            key.effect_output != guard.terminator.effect || !integer_type(module, key.type)) continue;
+        const auto field = constant_address_offset(function, module, target, key.operands.front());
+        const auto bytes = storage_size(module, key.type, target);
+        if (!field || field->first != base.id || field->second.high || bytes > size ||
+            field->second.low > size - bytes || field->second.low % align != a->second.low % align ||
+            assumed_alignment(function, module, target, key) % align) continue;
+        const auto key_bits = type_bits(module, key.type);
+        const auto key_load = subtarget.integer_operation_cost(CostedIntegerOperation::Load,
+                                                               {key_bits, false, {}, true});
+        const auto compare = subtarget.integer_operation_cost(CostedIntegerOperation::CompareLess,
+                                                              {key_bits, false, {}, true});
+        if (!key_load || !compare) continue;
+        const auto decision = *key_load + *compare;
+        const auto transfer = target.cost_model.conditional_branch;
+        const auto branch = transfer && subtarget.has_instruction(*transfer)
+            ? subtarget.latency(*transfer) : 1U;
+        const auto serial = decision + std::min(branch, *address) + *read;
+        // Credit overlap only when the issue group can start all three
+        // reads. A live pointer and the value can select in parallel.
+        const auto ready = subtarget.issue_width() >= 3 ? *read : decision + *read;
+        const auto choice = keep_pointer ? std::max(*select, *address) : *select;
+        return std::max(decision, ready) + choice < serial;
+    }
+    return false;
+}
+
 // A load on each arm of a diamond needs no speculation when the target
 // can index the two offsets with the outcome of an earlier comparison.
-bool select_load_address(ManagedFunction& function, const hir::Module& module,
+bool select_field_loads(ManagedFunction& function, const hir::Module& module,
                          const Subtarget& subtarget, const CompilerOptions& options,
                          ManagedBlock& owner, ManagedBlock& left, ManagedBlock& right,
                          std::unordered_map<std::uint32_t, EffectId>& forwarded) {
     const auto indexed = subtarget.target().cost_model.indexed_displacement;
-    if (!indexed || !options.compare_select_fusion || !options.machine_combine ||
+    if (!options.compare_select_fusion || !options.machine_combine ||
         !options.combine_addresses || !options.if_conversion_limit ||
         owner.predecessors.size() != 1 || !function.labels.empty()) return false;
     const auto condition = *owner.terminator.value;
@@ -19990,19 +20059,19 @@ bool select_load_address(ManagedFunction& function, const hir::Module& module,
     const auto low = constant_address_offset(function, module, target, x);
     const auto high = constant_address_offset(function, module, target, y);
     if (!low || !high || low->first != high->first || low->second.high || high->second.high ||
-        high->second.low <= low->second.low || !std::in_range<std::int32_t>(high->second.low) ||
-        !indexed(high->second.low - low->second.low, static_cast<std::int64_t>(high->second.low)))
+        high->second.low <= low->second.low)
         return false;
     const auto& base = module.type(function.values[low->first.value].type);
     const auto width = storage_size(module, a.type, target);
-    if (!base.pointee || !width || high->second.low + width > storage_size(module, *base.pointee, target) ||
+    if (!base.pointee || !width || !std::in_range<std::int32_t>(high->second.low) ||
+        high->second.low + width > storage_size(module, *base.pointee, target) ||
         width * 8 > subtarget.selected_integer_bits()) return false;
     const auto cost = subtarget.select_cost({type_bits(module, pointer), false, false});
     if (!cost || *cost > options.if_conversion_limit) return false;
 
     auto& join = function.blocks[left.terminator.successors.front().value];
     if (join.id == owner.id || join.id == left.id || join.id == right.id) return false;
-    bool merged = false;
+    std::optional<ValueId> merged;
     for (const auto id : join.values) {
         const auto& phi = function.values[id.value];
         if (phi.kind != ValueKind::Phi) continue;
@@ -20010,26 +20079,43 @@ bool select_load_address(ManagedFunction& function, const hir::Module& module,
             if (edge.predecessor == left.id && edge.value != a.id) return false;
             if (edge.predecessor == right.id && edge.value != b.id) return false;
         }
-        merged = true;
+        merged = id;
     }
     if (!merged) return false;
 
+    const bool values = prefer_loaded_fields(function, module, subtarget, options, owner,
+                                              condition, x, y, a, *merged, false);
+    if (!values && (!indexed ||
+        !indexed(high->second.low - low->second.low, static_cast<std::int64_t>(high->second.low))))
+        return false;
     ManagedValue choice;
     choice.id = {static_cast<std::uint32_t>(function.values.size())};
     choice.location = owner.terminator.location;
     choice.inline_site = owner.terminator.inline_site;
     choice.kind = ValueKind::Select;
-    choice.type = pointer;
-    choice.operands = {condition, x, y};
-    auto& load = function.values[a.id.value];
-    load.operands[0] = choice.id;
-    load.access_record.reset();
-    load.access_offset.reset();
-    load.type_classes = 0;
     owner.values.insert(owner.values.end(), left.values.begin(), left.values.end() - 1);
     owner.values.insert(owner.values.end(), right.values.begin(), right.values.end() - 1);
-    owner.values.push_back(choice.id);
-    owner.values.push_back(load.id);
+    if (values) {
+        choice.type = a.type;
+        choice.operands = {condition, a.id, b.id};
+        owner.values.insert(owner.values.end(), {a.id, b.id, choice.id});
+        forwarded[right.effect.value] = left.terminator.effect;
+        left.terminator.effect = right.terminator.effect;
+        for (auto& edge : function.effects[join.effect.value].incoming)
+            if (edge.predecessor == left.id) edge.effect = left.terminator.effect;
+        for (const auto id : join.values)
+            for (auto& edge : function.values[id.value].incoming)
+                if (edge.predecessor == left.id) edge.value = choice.id;
+    } else {
+        choice.type = pointer;
+        choice.operands = {condition, x, y};
+        auto& load = function.values[a.id.value];
+        load.operands[0] = choice.id;
+        load.access_record.reset();
+        load.access_offset.reset();
+        load.type_classes = 0;
+        owner.values.insert(owner.values.end(), {choice.id, load.id});
+    }
     function.values.push_back(std::move(choice));
     left.values.clear();
     right.values.clear();
@@ -20199,7 +20285,7 @@ bool if_convert_one_diamond(ManagedFunction& function,
         }
         if (arms.empty()) return false;
     }
-    if (joins && price_shared_join && select_load_address(function, hir_module, subtarget,
+    if (joins && price_shared_join && select_field_loads(function, hir_module, subtarget,
             options, owner, truth, falsity, forwarded)) return true;
     if (std::any_of(arms.begin(), arms.end(), [&](const auto* arm) { return !pure_arm(*arm); }) ||
         (options.jump_tables && dense_equality_tail())) return false;
@@ -25978,6 +26064,45 @@ bool distribute_floating_operations(ManagedFunction& function, const ManagedModu
     return changed;
 }
 
+// A pointer phi may still feed a store on exit. Keep that phi, but
+// translate its first load onto the entry and back edges independently.
+bool carry_selected_load(ManagedFunction& function, const hir::Module& module,
+                         const Subtarget& subtarget, const CompilerOptions& options,
+                         const ManagedValue& address, const ManagedValue& load,
+                         const std::vector<std::optional<BlockId>>& definitions,
+                         ManagedValue& result) {
+    if (!options.if_conversion || !options.compare_select_fusion || !options.machine_combine ||
+        !options.combine_addresses || address.incoming.size() != 2) return false;
+    for (unsigned side : {0U, 1U}) {
+        const auto back = address.incoming[side], entry = address.incoming[1 - side];
+        const auto& pick = function.values[back.value.value];
+        auto& latch = function.blocks[back.predecessor.value];
+        if (pick.kind != ValueKind::Select || definitions[pick.id.value] != latch.id ||
+            latch.terminator.kind != TerminatorKind::Branch ||
+            function.blocks[entry.predecessor.value].terminator.kind != TerminatorKind::Branch ||
+            !prefer_loaded_fields(function, module, subtarget, options, latch, pick.operands[0],
+                                  pick.operands[1], pick.operands[2], load, load.id, true)) continue;
+        auto read = load;
+        auto choice = pick;
+        read.operands.front() = entry.value;
+        const auto initial = append_effectful_value(function, entry.predecessor, read);
+        read.access_record.reset();
+        read.access_offset.reset();
+        read.type_classes = 0;
+        for (auto arm : {1U, 2U}) {
+            read.operands.front() = choice.operands[arm];
+            choice.operands[arm] = append_effectful_value(function, latch.id, read);
+        }
+        choice.type = read.type;
+        choice.id = {static_cast<std::uint32_t>(function.values.size())};
+        result.incoming = {{entry.predecessor, initial}, {latch.id, choice.id}};
+        latch.values.push_back(choice.id);
+        function.values.push_back(std::move(choice));
+        return true;
+    }
+    return false;
+}
+
 // Translate the index of a join's first load through its phi. A comparison
 // may have read both elements before choosing the index. Keep the read on
 // an uncovered edge there, after the guard that reaches it.
@@ -26006,6 +26131,29 @@ bool forward_indexed_phi_loads(ManagedFunction& function, const hir::Module& mod
             !integer_type(module, load.type) || load.effect_input != join.effect ||
             type_bits(module, load.type) > subtarget.selected_integer_bits()) continue;
         const auto& address = function.values[load.operands.front().value];
+        ManagedValue result;
+        result.kind = ValueKind::Phi;
+        result.location = load.location;
+        result.inline_site = load.inline_site;
+        result.type = load.type;
+        const auto id = join.id;
+        const auto old = load.id;
+        const auto replace = [&] {
+            result.id = {static_cast<std::uint32_t>(function.values.size())};
+            replacements.add(old, result.id);
+            removed.insert(old.value);
+            auto& values = function.blocks[id.value].values;
+            const auto end = std::ranges::find_if(values, [&](ValueId value) {
+                return function.values[value.value].kind != ValueKind::Phi;
+            });
+            values.insert(end, result.id);
+            function.values.push_back(std::move(result));
+        };
+        if (address.kind == ValueKind::Phi && definitions[address.id.value] == join.id) {
+            if (carry_selected_load(function, module, subtarget, options, address, load,
+                                    definitions, result)) replace();
+            continue;
+        }
         if (address.kind != ValueKind::IndexedAddress ||
             definitions[address.operands[0].value] == join.id) continue;
         const auto& index = function.values[address.operands[1].value];
@@ -26037,11 +26185,6 @@ bool forward_indexed_phi_loads(ManagedFunction& function, const hir::Module& mod
             }
             return {};
         };
-        ManagedValue result;
-        result.kind = ValueKind::Phi;
-        result.location = load.location;
-        result.inline_site = load.inline_site;
-        result.type = load.type;
         std::optional<PhiIncoming> missing;
         for (const auto edge : phi.incoming) {
             if (const auto value = available(edge))
@@ -26056,8 +26199,6 @@ bool forward_indexed_phi_loads(ManagedFunction& function, const hir::Module& mod
             for (const auto& edge : result.incoming)
                 owners.insert(edge.predecessor.value);
         }
-        const auto id = join.id;
-        const auto old = load.id;
         if (missing) {
             const auto& term = function.blocks[missing->predecessor.value].terminator;
             if (term.kind != TerminatorKind::ConditionalBranch ||
@@ -26078,15 +26219,7 @@ bool forward_indexed_phi_loads(ManagedFunction& function, const hir::Module& mod
             const auto read = append_effectful_value(function, edge, std::move(reload));
             result.incoming.push_back({edge, read});
         }
-        result.id = {static_cast<std::uint32_t>(function.values.size())};
-        replacements.add(old, result.id);
-        removed.insert(old.value);
-        auto& values = function.blocks[id.value].values;
-        const auto end = std::ranges::find_if(values, [&](ValueId value) {
-            return function.values[value.value].kind != ValueKind::Phi;
-        });
-        values.insert(end, result.id);
-        function.values.push_back(std::move(result));
+        replace();
     }
     if (removed.empty()) return false;
     replacements.apply(function);
