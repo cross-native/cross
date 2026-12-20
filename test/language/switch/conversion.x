@@ -121,10 +121,31 @@ static volatile u32 visits;
     }
 }
 
+// Normalize a tag then select a nonconstant operation.
+static i32 normalize(in i32 x) {
+    i32 r = 0;
+    switch (x) {
+    case 0: break;
+    case 1: r = 1; break;
+    case 2: r = 2; break;
+    }
+    return r;
+}
+
+[[noinline]] global i32 cascade(in i32 x, in i32 a, in i32 b) {
+    switch (normalize(x)) {
+    case 0: return a+b;
+    case 1: return a-b;
+    case 2: return a+b;
+    default: return b;
+    }
+}
+
 global i32 test_entry() {
     visits = 0;
     u32 expected = 0;
     for (i32 i = -128; i <= 127; ++i) {
+        if (cascade(i, 20, 3) != (i == 1 ? 17 : 23)) return 13;
         if (squares((i8)i) != (i >= -4 && i <= 4 && i != 2 ? i * i : 19)) return 1;
         const u32 j = (u32)i;
         const u32 y = j + 138;

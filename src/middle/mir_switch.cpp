@@ -260,6 +260,16 @@ private:
             present[i] = true;
             arms.insert(t.hit.value);
         }
+        // A following dispatch on the result can thread each incoming
+        // constant directly to its destination. Materializing a value
+        // here would force the second dispatch to run as well.
+        if (plan.join && plan.columns.size() == 1) {
+            const auto next = test(block(*plan.join));
+            if (next && next->selector == plan.columns.front().phi) {
+                const auto second = test(block(next->miss));
+                if (second && second->selector == next->selector) return false;
+            }
+        }
         double cost = guard(l);
         if (l.span > l.tests.size()) {
             const auto hole = static_cast<unsigned>(std::ranges::find(present, false) - present.begin());

@@ -14,6 +14,7 @@ target = {"x86_64": ["-target", "x86_64-unknown-linux-gnu"],
 test = {"x86_64": "btq", "aarch64": "lsrv", "mips": "dsrlv"}[arch]
 source = Path(__file__).with_suffix(".x")
 for level in ("-O2", "-Oz"):
+    cascades = {}
     for values in (True, False):
         for bits in (True, False):
             options = [level, "-fno-jump-tables"]
@@ -27,3 +28,7 @@ for level in ("-O2", "-Oz"):
             body = asm.split("\ndistinct:\n")[1].split("\n.size")[0]
             pattern = "btq|shrq" if arch == "x86_64" and level == "-Oz" else test
             assert bool(re.search(r"\s(?:" + pattern + r")\s", body)) == bits, body
+            # Threading the first switch should still be possible.
+            cascades[values, bits] = asm.split("\ncascade:\n")[1].split("\n.size")[0]
+    for bits in (True, False):
+        assert cascades[True, bits] == cascades[False, bits]
