@@ -38,6 +38,11 @@ void unique(std::vector<std::uint32_t>& items) {
     items.erase(std::unique(items.begin(), items.end()), items.end());
 }
 
+bool multiway_dispatch(const machine::Block& block) {
+    return block.successors.size() > 1 && !block.instructions.empty() &&
+        block.instructions.back().kind == InstructionKind::IndirectBranch;
+}
+
 struct LoopInfo {
     std::vector<std::uint64_t> weights;
     Dominance tree;
@@ -119,6 +124,8 @@ AllocationProblem build_allocation_problem(const machine::Function& function,
     const auto loop = loops(function, result.live);
     const auto required_homes = required_allocation_homes(function);
     const bool stack_homes = policy.stack_home_interference;
+    const bool price_phi_edges = policy.dispatch_load_cost &&
+        std::ranges::any_of(function.blocks, multiway_dispatch);
     std::vector<bool> uses_register(count);
     result.values.resize(count);
     result.copies_of.resize(count);
@@ -212,8 +219,7 @@ AllocationProblem build_allocation_problem(const machine::Function& function,
         // Density divides its one use by live points in all the arms.
         // Prefer it to shorter ranges if the load feeds the branch and
         // the base itself is carried unchanged around multiple backedges.
-        if (weighted && policy.prioritize_dispatch_base && block.successors.size() > 1 &&
-            !block.instructions.empty() && block.instructions.back().kind == InstructionKind::IndirectBranch) {
+        if (weighted && policy.prioritize_dispatch_base && multiway_dispatch(block)) {
             const auto& jump = block.instructions.back();
             const auto backedges = std::ranges::count_if(block.predecessors, [&](auto pred) {
                 return loop.dominates(b, result.live.index(pred));
@@ -269,21 +275,23 @@ AllocationProblem build_allocation_problem(const machine::Function& function,
                 const bool copy = instruction.kind == InstructionKind::Copy;
                 const auto source = copy && instruction.uses.size() == 1
                     ? std::optional<Register>(instruction.uses.front()) : std::nullopt;
-                for (const auto* operands : {&instruction.defs, &instruction.uses}) {
-                    for (auto reg : *operands) if (virtual_reg(reg)) {
-                        auto& value = result.values[reg.id];
-                        value.active = true;
-                        if (weighted) value.weight += loop.weights[b];
-                        if (policy.prioritize_spill_cost) value.spill_cost += loop.weights[b];
-                        if (operands == &instruction.uses) {
-                            ++value.uses;
-                            if (weighted) {
-                                value.use_weight += loop.weights[b];
-                                value.hottest_use = std::max(value.hottest_use, loop.weights[b]);
-                            }
+                const auto charge = [&](Register reg, bool use, std::uint64_t weight) {
+                    if (!virtual_reg(reg)) return;
+                    auto& value = result.values[reg.id];
+                    value.active = true;
+                    if (weighted) value.weight += weight;
+                    if (policy.prioritize_spill_cost) value.spill_cost += weight;
+                    if (use) {
+                        ++value.uses;
+                        if (weighted) {
+                            value.use_weight += weight;
+                            value.hottest_use = std::max(value.hottest_use, weight);
                         }
                     }
-                }
+                };
+                for (auto reg : instruction.defs) charge(reg, false, loop.weights[b]);
+                if (!phi || !price_phi_edges)
+                    for (auto reg : instruction.uses) charge(reg, true, loop.weights[b]);
                 if (weighted || policy.prioritize_spill_cost)
                     before.each([&](std::size_t id) { ++result.values[id].length; });
                 if (!phi) for (std::size_t i = 0; i < instruction.uses.size(); ++i) {
@@ -420,6 +428,9 @@ AllocationProblem build_allocation_problem(const machine::Function& function,
                         const auto predecessor = std::get<machine::BlockOperand>(instruction.operands[i]).target;
                         const auto incoming = std::get<machine::RegisterOperand>(instruction.operands[i + 1]).value;
                         const auto from = result.live.index(predecessor);
+                        // A PHI reads its initial input only on entry. Paying the
+                        // inner loop rate can justify splits throughout the dispatch.
+                        if (price_phi_edges) charge(incoming, true, std::min(loop.weights[b], loop.weights[from]));
                         affinity(target, incoming, loop.dominates(b, from));
                         if (policy.parallel_exchange_cost && target != incoming && seen.insert(from).second)
                             copies[from].push_back({copy_endpoint(incoming), copy_endpoint(target),
@@ -1398,8 +1409,7 @@ static LiveSet dispatch_values(const machine::Function& function, const Allocati
     LiveSet dispatch;
     for (std::size_t b = 0; b < function.blocks.size(); ++b) {
         const auto& block = function.blocks[b];
-        if (block.successors.size() < 2 || block.instructions.empty() ||
-            block.instructions.back().kind != InstructionKind::IndirectBranch) continue;
+        if (!multiway_dispatch(block)) continue;
         dispatch.unite(problem.live.blocks[b].out);
     }
     return dispatch;
