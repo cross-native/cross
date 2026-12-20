@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 #include "middle/mir_loop_builder.hpp"
+#include "middle/mir_lookup.hpp"
 #include "target/dispatch.hpp"
 #include "target/subtarget.hpp"
 
@@ -402,37 +403,11 @@ private:
     ValueId lookup(detail::LoopBuilder& builder, BlockId b, ValueId index, EffectId& effect,
                    const Column& c) {
         const auto element = unsigned_type(c.bits);
-        const auto array = hir_.array_of(element, static_cast<unsigned>(c.entries.size()));
-        const auto bytes = c.bits / 8;
         const auto& owner = hir_.function(f_.source);
-        const hir::ObjectId object{static_cast<std::uint32_t>(hir_.objects.size())};
-        hir::Object entity{};
-        entity.id = object;
-        entity.location = builder.location;
-        entity.source_unit = owner.source_unit;
-        entity.unit_index = owner.unit_index;
-        entity.link_symbol = ".Lcross.switch." + owner.link_symbol + "." + std::to_string(object.value);
-        entity.linkage = Linkage::Static;
-        entity.type = array;
-        entity.minimum_alignment = bytes;
-        entity.literal = true;
-        hir_.objects.push_back(std::move(entity));
-        data::Object image{};
-        image.source = object;
-        image.location = builder.location;
-        image.type = array;
-        image.initializer = data::InitializerKind::Aggregate;
-        image.alignment = bytes;
-        image.size = static_cast<unsigned>(c.entries.size()) * bytes;
-        image.read_only = image.invariant = true;
-        for (auto entry : c.entries)
-            for (unsigned j = 0; j < bytes; ++j) {
-                const auto shift = data_.byte_order == ByteOrder::Little ? j : bytes - 1U - j;
-                image.bytes.push_back(static_cast<unsigned char>(entry >> (8 * shift)));
-            }
-        data_.object_indices.emplace(object.value, data_.objects.size());
-        data_.objects.push_back(std::move(image));
-
+        const auto object = detail::integer_table(hir_, data_, owner, builder.location,
+            ".Lcross.switch." + owner.link_symbol + "." + std::to_string(tables_++),
+            c.bits, c.entries);
+        const auto array = hir_.objects[object.value].type;
         ManagedValue address;
         address.type = hir_.pointer_to(array);
         address.kind = Kind::GlobalAddress;
@@ -443,7 +418,7 @@ private:
         ManagedValue load;
         load.type = element;
         load.kind = Kind::IndexedLoad;
-        load.memory_alignment = bytes;
+        load.memory_alignment = c.bits / 8;
         load.operands = {base, offset};
         return builder.operation(b, std::move(load), effect);
     }
@@ -554,6 +529,7 @@ private:
     const native::JumpTableCosts& costs_;
     bool size_;
     unsigned word_;
+    unsigned tables_{};
 };
 
 } // namespace

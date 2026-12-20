@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 #include "middle/mir_transform.hpp"
+#include "middle/mir_lookup.hpp"
 
 #include "target/subtarget.hpp"
 
@@ -208,43 +209,14 @@ private:
         const auto key = std::tuple(width, index_bits, basis);
         const auto entries = 1U << index_bits;
         if (const auto found = tables_.find(key); found != tables_.end()) return found->second;
-        const auto id = hir::ObjectId{static_cast<std::uint32_t>(hir_.objects.size())};
-        const auto element = *hir_.builtin(width == 8 ? BuiltinType::U8 :
-                                           width == 16 ? BuiltinType::U16 :
-                                           width == 32 ? BuiltinType::U32 : BuiltinType::U64);
-        const auto type = hir_.array_of(element, entries);
-        const auto bytes = width / 8;
-        const auto& owner = hir_.function(function.source);
-        hir::Object entity{};
-        entity.id = id;
-        entity.location = value.location;
-        entity.source_unit = owner.source_unit;
-        entity.unit_index = owner.unit_index;
-        entity.link_symbol = ".Lcross.linear." + owner.link_symbol + "." + std::to_string(value.id.value);
-        entity.linkage = Linkage::Static;
-        entity.type = type;
-        entity.minimum_alignment = bytes;
-        entity.literal = true;
-        data::Object image{};
-        image.source = id;
-        image.location = value.location;
-        image.type = type;
-        image.initializer = data::InitializerKind::Aggregate;
-        image.alignment = bytes;
-        image.size = entries * bytes;
-        image.read_only = image.invariant = true;
-        for (unsigned i = 0; i < entries; ++i) {
-            std::uint64_t entry{};
+        std::vector<std::uint64_t> contents(entries);
+        for (unsigned i = 0; i < entries; ++i)
             for (unsigned b = 0; b < index_bits; ++b)
-                if (i & (1U << b)) entry ^= basis[b];
-            for (unsigned j = 0; j < bytes; ++j) {
-                const auto shift = data_.byte_order == ByteOrder::Little ? j : bytes - 1U - j;
-                image.bytes.push_back(static_cast<unsigned char>(entry >> (8 * shift)));
-            }
-        }
-        hir_.objects.push_back(std::move(entity));
-        data_.object_indices.emplace(id.value, data_.objects.size());
-        data_.objects.push_back(std::move(image));
+                if (i & (1U << b)) contents[i] ^= basis[b];
+        const auto& owner = hir_.function(function.source);
+        const auto id = detail::integer_table(hir_, data_, owner, value.location,
+            ".Lcross.linear." + owner.link_symbol + "." + std::to_string(value.id.value),
+            width, contents);
         tables_.emplace(key, id);
         return id;
     }
