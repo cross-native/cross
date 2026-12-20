@@ -29,7 +29,9 @@ if(TRIPLE MATCHES "^mips")
     set(c_constants "global f64 c_scale(in f64 v) { return v * 0.57721566490153; }\n")
     set(clones OFF)
 else()
-    set(flags -target ${TRIPLE} -O3)
+    # Check placement of address tables even for constant-result cases.
+    # The separate runtime run below uses the unmodified presets.
+    set(flags -target ${TRIPLE} -O3 -fno-tree-switch-conversion)
     set(naked_body "$::_ret();")
     set(a_scale "global f64 a_scale(in f64 v) { return v * 3.25; }\n")
     set(a_scale_added "global f64 a_scale(in f64 v) { return v * 3.25 + 9.75; }\n")
