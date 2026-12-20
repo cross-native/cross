@@ -215,6 +215,11 @@ struct DynamicAbiKey {
 
 class Backend final : public TargetBackend {
 public:
+    native::JumpTableCosts dispatch_costs(const Subtarget& subtarget,
+                                         const CompilerOptions& options, unsigned) const override {
+        return jump_table_costs(subtarget, options);
+    }
+
     std::string_view architecture() const override { return "x86-64"; }
 
     native::MachineNames machine_names() const override {

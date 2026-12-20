@@ -48,6 +48,8 @@ optimization "O0" {
     f.compare-branch-fusion = false;
     f.compare-select-fusion = false;
     f.jump-tables = false;
+    f.tree-switch-conversion = false;
+    f.bit-tests = false;
     f.combine-addresses = false;
     f.fold-memory-operands = false;
     f.schedule-insns = false;
@@ -138,6 +140,8 @@ optimization "O1" {
 
 optimization "O2" {
     inherits = "O1";
+    f.tree-switch-conversion = true;
+    f.bit-tests = true;
     f.strict-aliasing = true;
     f.ccp-rounds = 2;
     f.if-conversion-memory-limit = 12;

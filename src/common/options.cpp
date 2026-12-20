@@ -716,6 +716,12 @@ std::span<const OptionDefinition> common_option_definitions() {
          0, 0, OptionCategory::Optimization, true,
          OptionImplementation::Partial,
          "fuse selected comparisons with data selections"},
+        {"f.tree-switch-conversion", {}, OptionValueKind::Boolean, false, {}, 0, 0,
+         OptionCategory::Optimization, true, OptionImplementation::Partial,
+         "replace constant-result dispatches with value tables or arithmetic"},
+        {"f.bit-tests", {}, OptionValueKind::Boolean, false, {}, 0, 0,
+         OptionCategory::Optimization, true, OptionImplementation::Partial,
+         "test membership in word-sized sets of cases"},
         {"f.jump-tables", {}, OptionValueKind::Boolean, false, {}, 0, 0,
          OptionCategory::Optimization, true, OptionImplementation::Partial,
          "permit profitable dense machine jump tables"},
@@ -1354,6 +1360,8 @@ bool resolve_registered_options(
         resolved_bool(options, "f.compare-branch-fusion");
     options.compare_select_fusion =
         resolved_bool(options, "f.compare-select-fusion");
+    options.tree_switch_conversion = resolved_bool(options, "f.tree-switch-conversion");
+    options.bit_tests = resolved_bool(options, "f.bit-tests");
     options.jump_tables = resolved_bool(options, "f.jump-tables");
     options.combine_addresses =
         resolved_bool(options, "f.combine-addresses");

@@ -6,6 +6,7 @@
 #include "middle/machine_ir.hpp"
 #include "middle/mir.hpp"
 #include "middle/raw_mir.hpp"
+#include "target/dispatch.hpp"
 
 #include <optional>
 #include <string>
@@ -51,6 +52,10 @@ public:
     [[nodiscard]] virtual mir::RawModule lower_raw(
         const hir::Module& hir_module, const Subtarget& subtarget,
         Diagnostics& diagnostics) const = 0;
+
+    // Prices shared by MIR switch conversion and machine table formation.
+    [[nodiscard]] virtual native::JumpTableCosts dispatch_costs(
+        const Subtarget&, const CompilerOptions&, unsigned address_bits) const = 0;
 
     // The target's classified boundary channels for MIR pressure queries.
     [[nodiscard]] virtual mir::InterfaceRegisters interface_registers() const {

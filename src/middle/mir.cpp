@@ -40788,7 +40788,8 @@ void inline_calls(ManagedModule& module, hir::Module& hir_context,
 
 void optimize_after_inlining(ManagedModule& module, hir::Module& hir_context,
                              const Subtarget& subtarget, const CompilerOptions& options,
-                             Diagnostics& diagnostics, const data::Module* data_module) {
+                             Diagnostics& diagnostics, const data::Module* data_module,
+                             const SwitchConversion* switches) {
     const bool size_goal = options.optimize_for == OptimizationGoal::Size ||
                            options.optimize_for == OptimizationGoal::MinimumSize;
 
@@ -40965,7 +40966,7 @@ void optimize_after_inlining(ManagedModule& module, hir::Module& hir_context,
 
     // What the calls of the group's functions may write and which pointers
     // they keep, for the memory passes of the pipeline.
-    const auto group_effects_table = [&] {
+    auto group_effects_table = [&] {
         if (!options.ipa_modref) return GroupEffects{};
         auto observation = module.fit_cache
             ? FitCache::Observation(*module.fit_cache, data_module ? "effects" : "cleanup-effects",
@@ -41129,7 +41130,7 @@ void optimize_after_inlining(ManagedModule& module, hir::Module& hir_context,
                     : PassResult::unchanged();
             });
     }
-    if (options.ipa_vrp) {
+    if (options.ipa_vrp || switches) {
         // Expose the normalized call operands and return selects before
         // solving the group. Keep the seeds through the later range queries.
         std::optional<FitCache::Passes> prefix;
@@ -41137,6 +41138,14 @@ void optimize_after_inlining(ManagedModule& module, hir::Module& hir_context,
             prefix.emplace(*module.fit_cache, hir_module, group_effects, "scalar-prefix", !data_module);
         (void)pipeline.run(module, {}, options.jobs, prefix ? &*prefix : nullptr);
         pipeline = {};
+    }
+    // A thread through the join may bypass its constant default input.
+    // Build the tables serially while every incoming edge is still visible.
+    if (switches) {
+        convert_switches(module, hir_context, switches->data, subtarget, options, switches->costs);
+        if (group_effects) group_effects_table.named_objects.resize(hir_context.objects.size());
+    }
+    if (options.ipa_vrp) {
         seed_private_call_ranges(module, hir_module);
         pipeline.add(PassId::IntegerSimplification,
             [&](ManagedFunction& function, FunctionAnalysisManager& analyses) {
@@ -42014,10 +42023,11 @@ void optimize_after_inlining(ManagedModule& module, hir::Module& hir_context,
 void optimize(ManagedModule& module, hir::Module& hir_context,
               const Subtarget& subtarget, const CompilerOptions& options,
               Diagnostics& diagnostics, const data::Module* data_module,
-              const CallTransport& call_transport, InlineBudgetUsage* usage) {
+              const CallTransport& call_transport, InlineBudgetUsage* usage,
+              const SwitchConversion* switches) {
     inline_calls(module, hir_context, subtarget, options, diagnostics, data_module,
                  call_transport, usage);
-    optimize_after_inlining(module, hir_context, subtarget, options, diagnostics, data_module);
+    optimize_after_inlining(module, hir_context, subtarget, options, diagnostics, data_module, switches);
 }
 
 void share_immutable_aggregates(ManagedModule& module, hir::Module& hir_module,

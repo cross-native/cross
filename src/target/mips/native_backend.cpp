@@ -62,6 +62,58 @@
 #include <vector>
 
 namespace cross::mips {
+
+// What a jump table costs against the ladder it replaces. A ladder
+// test is the constant and BNE, whose delay slot takes the next test's
+// constant. The dispatch is SLTIU and BEQ, whose delay slot takes the
+// table's high part; SLL, ADDU, the entry's load, and JR and its delay
+// slot; under PIC the GOT page load and the add of $gp,
+// and under the large code model the whole address and a doubleword
+// entry. Without load interlocks the load delays JR by one instruction.
+native::JumpTableCosts jump_table_costs(
+    const Subtarget& subtarget, const CompilerOptions& options, unsigned address_bits) {
+    using mips::Instruction;
+    const bool wide = address_bits > 32;
+    const bool gp_relative = pic_model(subtarget, options) == PicModel::Pic;
+    const bool large = wide && options.code_model == CodeModel::Large;
+    const auto cost = [&](std::initializer_list<Instruction> instructions) {
+        native::SequenceCost result;
+        for (const auto instruction : instructions) {
+            result.cycles += subtarget.latency(instruction);
+            result.bytes += 4;
+        }
+        return result;
+    };
+    const auto add = wide ? Instruction::Daddu : Instruction::Addu;
+    const auto shift = wide ? Instruction::Dsll : Instruction::Sll;
+    native::JumpTableCosts costs;
+    costs.step = cost({Instruction::Addiu, Instruction::Bne});
+    costs.range_check = cost({Instruction::Sltiu, Instruction::Beq});
+    native::SequenceCost address;
+    if (gp_relative) {
+        address = cost({wide ? Instruction::Ld : Instruction::Lw,
+                        Instruction::Lw, add});
+    } else if (large) {
+        address = cost({Instruction::Lui, Instruction::Daddiu, Instruction::Dsll,
+                        Instruction::Daddiu, Instruction::Dsll, Instruction::Daddiu,
+                        Instruction::Ld});
+    } else {
+        address = cost({Instruction::Lui, Instruction::Lw});
+    }
+    const auto rest = cost({shift, add, Instruction::Jr, Instruction::Sll});
+    const auto delay = subtarget.has_feature(Feature::LoadInterlocks)
+        ? native::SequenceCost{} : cost({Instruction::Sll});
+    costs.dispatch = {costs.range_check.cycles + address.cycles + rest.cycles + delay.cycles,
+                      costs.range_check.bytes + address.bytes + rest.bytes + delay.bytes};
+    costs.rebase = cost({Instruction::Addiu});
+    costs.landing = cost({Instruction::B, Instruction::Sll});
+    costs.entry_bytes = large && !gp_relative ? 8U : 4U;
+    costs.lookup = {address.cycles + subtarget.latency(add) + subtarget.latency(shift),
+                    address.bytes + 8};
+    costs.bit_test = cost({Instruction::Srlv, Instruction::Andi});
+    return costs;
+}
+
 namespace detail {
 
 bool has_native_float_sign(const Subtarget& subtarget, const CompilerOptions& options) {
@@ -24836,53 +24888,6 @@ private:
         return changed;
     }
 
-    // What a jump table costs against the ladder it replaces. A ladder
-    // test is the constant and BNE, whose delay slot takes the next test's
-    // constant. The dispatch is SLTIU and BEQ, whose delay slot takes the
-    // table's high part; SLL, ADDU, the entry's load, and JR and its delay
-    // slot; under PIC the GOT page load and the add of $gp,
-    // and under the large code model the whole address and a doubleword
-    // entry. Without load interlocks the load delays JR by one instruction.
-    native::JumpTableCosts jump_table_costs() const {
-        using mips::Instruction;
-        const bool wide = hir_.address_bits > 32;
-        const bool gp_relative = pic_ == PicModel::Pic;
-        const bool large = wide && options_.code_model == CodeModel::Large;
-        const auto cost = [&](std::initializer_list<Instruction> instructions) {
-            native::SequenceCost result;
-            for (const auto instruction : instructions) {
-                result.cycles += subtarget_.latency(instruction);
-                result.bytes += 4;
-            }
-            return result;
-        };
-        const auto add = wide ? Instruction::Daddu : Instruction::Addu;
-        const auto shift = wide ? Instruction::Dsll : Instruction::Sll;
-        native::JumpTableCosts costs;
-        costs.step = cost({Instruction::Addiu, Instruction::Bne});
-        costs.range_check = cost({Instruction::Sltiu, Instruction::Beq});
-        native::SequenceCost address;
-        if (gp_relative) {
-            address = cost({wide ? Instruction::Ld : Instruction::Lw,
-                            Instruction::Lw, add});
-        } else if (large) {
-            address = cost({Instruction::Lui, Instruction::Daddiu, Instruction::Dsll,
-                            Instruction::Daddiu, Instruction::Dsll, Instruction::Daddiu,
-                            Instruction::Ld});
-        } else {
-            address = cost({Instruction::Lui, Instruction::Lw});
-        }
-        const auto rest = cost({shift, add, Instruction::Jr, Instruction::Sll});
-        const auto delay = subtarget_.has_feature(Feature::LoadInterlocks)
-            ? native::SequenceCost{} : cost({Instruction::Sll});
-        costs.dispatch = {costs.range_check.cycles + address.cycles + rest.cycles + delay.cycles,
-                          costs.range_check.bytes + address.bytes + rest.bytes + delay.bytes};
-        costs.rebase = cost({Instruction::Addiu});
-        costs.landing = cost({Instruction::B, Instruction::Sll});
-        costs.entry_bytes = large && !gp_relative ? 8U : 4U;
-        return costs;
-    }
-
     // Ladders of equality branches on one register become jump tables
     // where that pays (native::form_jump_tables), and each table dispatch
     // then becomes explicit instructions (expand_jump_table).
@@ -25059,7 +25064,7 @@ private:
             }
         };
         policy.goal = options_.optimize_for;
-        policy.costs = jump_table_costs();
+        policy.costs = jump_table_costs(subtarget_, options_, hir_.address_bits);
         if (!native::form_jump_tables(function, policy)) return false;
         for (std::size_t index = 0; index < function.blocks.size(); ++index) {
             if (function.blocks[index].instructions.empty()) continue;

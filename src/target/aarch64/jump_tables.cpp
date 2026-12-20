@@ -58,11 +58,15 @@ Register new_register(machine::Function& function, unsigned bits) {
     return Register::virtual_register(id, mode);
 }
 
+} // namespace
+
 // What a table costs against the tests it replaces. A test is cmp and
 // b.eq. The dispatch uses cmp and b.hi, adrp and add for the table,
 // ldrsw for the entry, add for the destination, and br. The load
 // zero-extends a 32-bit index in its addressing mode.
-native::JumpTableCosts jump_table_costs(const Subtarget& subtarget, CodeModel model, bool compact) {
+native::JumpTableCosts jump_table_costs(const Subtarget& subtarget, const CompilerOptions& options) {
+    const auto model = options.code_model;
+    const bool compact = use_compact_tables(subtarget, options);
     const auto cost = [&](std::initializer_list<Instruction> instructions) {
         native::SequenceCost result;
         for (const auto instruction : instructions) {
@@ -99,8 +103,16 @@ native::JumpTableCosts jump_table_costs(const Subtarget& subtarget, CodeModel mo
         costs.entry_bytes = form.bytes;
         costs.duplicated_copy_bytes = cost({Instruction::Mov}).bytes;
     }
+    costs.lookup = cost({Instruction::Adrp, Instruction::Add, Instruction::Ldr});
+    if (model == CodeModel::Tiny) costs.lookup = cost({Instruction::Adr, Instruction::Ldr});
+    if (model == CodeModel::Large)
+        costs.lookup = cost({Instruction::Movz, Instruction::Movk, Instruction::Movk,
+                             Instruction::Movk, Instruction::Ldr});
+    costs.bit_test = cost({Instruction::Lsrv, Instruction::And});
     return costs;
 }
+
+namespace {
 
 // What the search needs of a definition: its opcode, its immediates, and
 // the width of its first register operand.
@@ -516,7 +528,7 @@ bool form_jump_tables(machine::Function& function, const hir::Module& module,
     };
     policy.goal = options.optimize_for;
     policy.break_speed_ties_by_size = true;
-    policy.costs = jump_table_costs(subtarget, options.code_model, compact);
+    policy.costs = jump_table_costs(subtarget, options);
     const auto forwarding = compact && options.optimize_for == OptimizationGoal::MinimumSize
         ? repeated_phi_inputs(function) : std::unordered_map<std::uint32_t, unsigned>{};
     if (!forwarding.empty()) {

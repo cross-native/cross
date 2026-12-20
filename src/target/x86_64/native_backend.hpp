@@ -2,6 +2,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
 
+#include "target/dispatch.hpp"
+
 #include "common/diagnostic.hpp"
 #include "common/options.hpp"
 #include "middle/hir.hpp"
@@ -21,6 +23,9 @@ class DebugInfo;
 }
 
 namespace cross::x86_64 {
+
+[[nodiscard]] native::JumpTableCosts jump_table_costs(
+    const Subtarget& subtarget, const CompilerOptions& options);
 
 // Resolve record parameter storage with the same ABI plan as selection.
 // The instructions that a call spends passing the arguments and result of

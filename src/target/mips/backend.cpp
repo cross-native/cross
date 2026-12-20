@@ -280,6 +280,11 @@ bool unsupported_interface_type(const hir::Module& module, hir::TypeId id) {
 
 class Backend final : public TargetBackend {
 public:
+    native::JumpTableCosts dispatch_costs(const Subtarget& subtarget,
+                                         const CompilerOptions& options, unsigned address_bits) const override {
+        return jump_table_costs(subtarget, options, address_bits);
+    }
+
     std::string_view architecture() const override { return "mips"; }
 
     native::MachineNames machine_names() const override {

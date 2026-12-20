@@ -246,6 +246,7 @@ add_library(cross_middle
     src/middle/mir_call_liveness.cpp
     src/middle/mir_aggregate.cpp
     src/middle/mir_immutable.cpp
+    src/middle/mir_switch.cpp
     src/middle/mir_assignment.cpp
     src/middle/mir_bits.cpp
     src/middle/mir_linear.cpp
@@ -1743,6 +1744,57 @@ if(BUILD_TESTING)
         set_tests_properties(cross_switch_nested_mips_${level} PROPERTIES
             LABELS "check.runtime;arch.mips;backend.native;feature.control;opt.${level}"
             SKIP_REGULAR_EXPRESSION "skipping MIPS")
+    endforeach()
+    set(conversion_source ${CMAKE_SOURCE_DIR}/test/language/switch/conversion.x)
+    set(conversion_arm ${CMAKE_SOURCE_DIR}/test/target/aarch64/codegen)
+    foreach(mode both values bits neither no_tables size)
+        set(level O2)
+        set(controls)
+        if(mode STREQUAL values OR mode STREQUAL neither)
+            list(APPEND controls -fno-bit-tests)
+        endif()
+        if(mode STREQUAL bits OR mode STREQUAL neither)
+            list(APPEND controls -fno-tree-switch-conversion)
+        endif()
+        if(mode STREQUAL no_tables)
+            list(APPEND controls -fno-jump-tables -ftree-switch-conversion -fbit-tests)
+        endif()
+        if(mode STREQUAL size)
+            set(level Oz)
+        endif()
+        set(name cross_switch_conversion_${mode})
+        set(labels "check.runtime;backend.native;feature.control;feature.optimization;opt.${level}")
+        add_test(NAME ${name}_x86_64 COMMAND "${CMAKE_COMMAND}"
+            -DCC=$<TARGET_FILE:cross_cc> -DHOST_CXX=${CMAKE_CXX_COMPILER}
+            -DSOURCE=${conversion_source} -DRUNNER=${CMAKE_SOURCE_DIR}/test/support/native_entry.cpp
+            -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/${name}-x86_64
+            -DENTRY=test_entry -DEXPECTED=0 "-DCC_FLAGS=-${level};-fpie;${controls}"
+            -P "${CMAKE_SOURCE_DIR}/test/support/run_native.cmake")
+        set_tests_properties(${name}_x86_64 PROPERTIES LABELS "${labels};arch.x86_64")
+        string(JOIN " " arm_flags ${controls})
+        add_test(NAME ${name}_aarch64 COMMAND "${CMAKE_COMMAND}"
+            -DCC=$<TARGET_FILE:cross_cc> -DAS=$<TARGET_FILE:cross_as> -DLD=$<TARGET_FILE:cross_ld>
+            "-DSOURCE=${conversion_source};${conversion_arm}/entry.x"
+            -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/${name}-aarch64
+            -DOPT_LEVEL=-${level} "-DFLAGS=${arm_flags}" -P "${conversion_arm}/runtime.cmake")
+        set_tests_properties(${name}_aarch64 PROPERTIES LABELS "${labels};arch.aarch64"
+            SKIP_REGULAR_EXPRESSION "skipping: qemu-system-aarch64")
+        add_test(NAME ${name}_mips COMMAND "${CMAKE_COMMAND}"
+            -DCC=$<TARGET_FILE:cross_cc> -DSOURCE=${conversion_source}
+            -DSTARTUP=${CMAKE_SOURCE_DIR}/test/support/mips_entry_start.s
+            -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/${name}-mips
+            -DEXPECTED=P "-DCC_FLAGS=-${level};${controls}"
+            -P "${CMAKE_SOURCE_DIR}/test/language/semantics/mips.cmake")
+        set_tests_properties(${name}_mips PROPERTIES
+            LABELS "${labels};arch.mips;isa.vr4300;isa.r3000;endian.big;endian.little"
+            SKIP_REGULAR_EXPRESSION "skipping MIPS")
+    endforeach()
+    foreach(arch x86_64 aarch64 mips)
+        add_test(NAME cross_switch_conversion_codegen_${arch}
+            COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/test/language/switch/conversion.py"
+                $<TARGET_FILE:cross_cc> ${arch})
+        set_tests_properties(cross_switch_conversion_codegen_${arch} PROPERTIES
+            LABELS "check.compile;arch.${arch};backend.native;feature.control;feature.optimization;opt.O2;opt.Oz")
     endforeach()
     # Dense switches that targets dispatch through jump tables: on x86-64,
     # and under QEMU on the o32 VR4300 and R3000 in both byte orders, MIPS32

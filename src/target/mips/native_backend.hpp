@@ -2,6 +2,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
 
+#include "target/dispatch.hpp"
+
 #include "backend/native/machine_print.hpp"
 #include "common/diagnostic.hpp"
 #include "common/options.hpp"
@@ -21,6 +23,9 @@ class DebugInfo;
 }
 
 namespace cross::mips {
+
+[[nodiscard]] native::JumpTableCosts jump_table_costs(
+    const Subtarget& subtarget, const CompilerOptions& options, unsigned address_bits);
 
 // The ELF ABI tag an ABI model requests through `elf_abi_tag`, which model
 // loading checks against the target's tags. Default keeps the tag the object

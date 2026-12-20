@@ -21,6 +21,7 @@
 
 namespace cross {
 class Subtarget;
+namespace native { struct JumpTableCosts; }
 namespace sample {
 struct Profile;
 } // namespace sample
@@ -607,9 +608,15 @@ void inline_calls(ManagedModule& module, hir::Module& hir_module,
                   const Subtarget& subtarget, const CompilerOptions& options,
                   Diagnostics& diagnostics, const data::Module* data_module,
                   const CallTransport& call_transport, InlineBudgetUsage* usage);
+// Native switch conversion adds private objects to the current data image.
+struct SwitchConversion {
+    data::Module& data;
+    const native::JumpTableCosts& costs;
+};
 void optimize_after_inlining(ManagedModule& module, hir::Module& hir_module,
                              const Subtarget& subtarget, const CompilerOptions& options,
-                             Diagnostics& diagnostics, const data::Module* data_module);
+                             Diagnostics& diagnostics, const data::Module* data_module,
+                             const SwitchConversion* switches = nullptr);
 
 // `data_module` supplies const initializers and the complete data-reference
 // graph for called-once inlining. Without it, cleanup keeps the function set.
@@ -619,8 +626,12 @@ void optimize(ManagedModule& module, hir::Module& hir_module,
               const Subtarget& subtarget, const CompilerOptions& options,
               Diagnostics& diagnostics,
               const data::Module* data_module = nullptr,
-              const CallTransport& call_transport = {}, InlineBudgetUsage* usage = nullptr);
+              const CallTransport& call_transport = {}, InlineBudgetUsage* usage = nullptr,
+              const SwitchConversion* switches = nullptr);
 
+void convert_switches(ManagedModule& module, hir::Module& hir, data::Module& data,
+                      const Subtarget& subtarget, const CompilerOptions& options,
+                      const native::JumpTableCosts& costs);
 void lower_linear_recurrences(ManagedModule& module, hir::Module& hir, data::Module& data,
                               const Subtarget& subtarget, const CompilerOptions& options);
 void share_immutable_aggregates(ManagedModule& module, hir::Module& hir_module,

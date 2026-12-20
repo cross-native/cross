@@ -2257,13 +2257,17 @@ int run_cc(int argc, char** argv, Diagnostics& diagnostics, CompilerOptions& opt
             function.interface_registers = backend->interface_registers();
         if (group_options.call_interfaces)
             group_options.call_interfaces->record_addresses(managed_mir, data_module, hir_module);
+        const bool native_output = group_options.emit == EmitKind::Assembly ||
+            group_options.emit == EmitKind::Object || group_options.emit == EmitKind::Link;
+        const auto costs = backend->dispatch_costs(*subtarget, group_options, hir_module.address_bits);
+        const mir::SwitchConversion switches{data_module, costs};
         mir::optimize(
             managed_mir, hir_module, *subtarget, group_options, messages,
             &data_module, [&](const hir::Function& callee) {
                 return backend->call_transport(hir_module, *subtarget, group_options, callee);
-            }, usage);
-        if (group_options.emit == EmitKind::Assembly || group_options.emit == EmitKind::Object ||
-            group_options.emit == EmitKind::Link)
+            }, usage, native_output && (group_options.tree_switch_conversion || group_options.bit_tests)
+                ? &switches : nullptr);
+        if (native_output)
             mir::lower_linear_recurrences(managed_mir, hir_module, data_module, *subtarget, group_options);
         mir::share_immutable_aggregates(managed_mir, hir_module, data_module,
                                         *subtarget, group_options);

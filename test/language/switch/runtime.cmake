@@ -16,7 +16,8 @@ foreach(mode normal speed disabled)
     if(mode STREQUAL disabled)
         list(APPEND flags -fno-jump-tables)
     endif()
-    execute_process(COMMAND "${CC}" ${flags} -S "${SOURCE}" -o "${OUTPUT}-${mode}.s"
+    # This check specifically exercises block-address tables.
+    execute_process(COMMAND "${CC}" ${flags} -fno-tree-switch-conversion -S "${SOURCE}" -o "${OUTPUT}-${mode}.s"
         RESULT_VARIABLE status OUTPUT_VARIABLE out ERROR_VARIABLE err)
     if(NOT status EQUAL 0)
         message(FATAL_ERROR "switch assembly failed\n${out}\n${err}")

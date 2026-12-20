@@ -230,6 +230,8 @@ bool absolute_jump_tables(const Subtarget& subtarget, const CompilerOptions& opt
         absolute_indexed_address(subtarget, options);
 }
 
+} // namespace
+
 native::JumpTableCosts jump_table_costs(const Subtarget& subtarget, const CompilerOptions& options) {
     const auto latency = [&](std::string_view name) {
         const auto id = find_instruction_cost(subtarget.target(), name);
@@ -253,8 +255,14 @@ native::JumpTableCosts jump_table_costs(const Subtarget& subtarget, const Compil
         costs.entry_bytes = 8;
     }
     costs.duplicated_copy_bytes = 3;
+    costs.lookup = absolute_indexed_address(subtarget, options)
+        ? native::SequenceCost{cache_hit_latency, 8}
+        : native::SequenceCost{cache_hit_latency + subtarget.latency(Instruction::Leaq), 11};
+    costs.bit_test = {subtarget.latency(Instruction::Shrl) + latency("andl"), 5};
     return costs;
 }
+
+namespace {
 
 bool same_fused_select_condition(const machine::Instruction& left,
                                  const machine::Instruction& right) {

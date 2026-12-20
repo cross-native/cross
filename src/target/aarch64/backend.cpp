@@ -263,6 +263,11 @@ bool plan_dynamic_interfaces(const mir::ManagedModule& managed, hir::Module& mod
 
 class Backend final : public TargetBackend {
 public:
+    native::JumpTableCosts dispatch_costs(const Subtarget& subtarget,
+                                         const CompilerOptions& options, unsigned) const override {
+        return jump_table_costs(subtarget, options);
+    }
+
     std::string_view architecture() const override { return "aarch64"; }
 
     native::MachineNames machine_names() const override {

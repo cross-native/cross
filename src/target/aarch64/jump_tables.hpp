@@ -2,6 +2,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
 
+#include "target/dispatch.hpp"
+
 #include "target/aarch64/machine.hpp"
 
 #include <cstddef>
@@ -13,6 +15,9 @@ class Subtarget;
 } // namespace cross
 
 namespace cross::aarch64 {
+
+[[nodiscard]] native::JumpTableCosts jump_table_costs(
+    const Subtarget& subtarget, const CompilerOptions& options);
 
 // Forms the jump tables that pay in `function` (native::form_jump_tables)
 // and expands each dispatch into instructions, before register allocation.
