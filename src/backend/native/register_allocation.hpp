@@ -99,10 +99,10 @@ struct AllocationValue {
     std::vector<std::uint32_t> destructive;
     std::vector<std::size_t> calls;
     DenseSet forbidden;
-    // With Weight priority, `weight` sums the block frequencies of the
-    // value's definitions and uses, `use_weight` of its uses, and
-    // `call_weight` of the calls it crosses; `hottest_use` is the highest
-    // frequency of a use.
+    // Weight priority ranks definitions and uses at block frequencies.
+    // The split test compares the sum and maximum use frequencies with
+    // the frequency of crossed calls. A dispatch PHI input can have a
+    // lower incoming-edge frequency for this test.
     std::uint64_t weight{}, use_weight{}, call_weight{}, hottest_use{};
     // What splitting the value around the calls it crosses costs, in the
     // target's weighted frame accesses; zero when the target does not say.

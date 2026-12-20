@@ -690,18 +690,22 @@ bool phi_entry_cost_test() {
     if (!expect(initial.use_weight == 1 && initial.hottest_use == 1 &&
                 initial.call_weight == 2 && problem.values[2].use_weight == 32,
                 "charge only the back edge at loop depth")) return false;
+    if (!expect(initial.weight == 17 && problem.values[2].weight == 48,
+                "keep block weights for register priority")) return false;
     (void)native::color_registers(function, file, {{0, 0}}, policy, problem);
     if (!expect(!function.virtual_register_assignments[0] &&
                 entry.instructions[1].live_across_call.empty() && entry.instructions[2].live_across_call.empty(),
                 "avoid two splits for a single incoming use")) return false;
+    policy.dispatch_load_cost = 0;
+    problem = native::build_allocation_problem(function, file, policy);
+    if (!expect(problem.values[0].use_weight == 16 && problem.values[0].hottest_use == 16,
+                "leave non-dispatch split pricing unchanged")) return false;
+    policy.dispatch_load_cost = 1;
     policy.priority = native::AllocationPriority::Degree;
     policy.prioritize_spill_cost = true;
     problem = native::build_allocation_problem(function, file, policy);
-    if (!expect(problem.values[0].spill_cost == 2 && problem.values[2].spill_cost == 48,
-                "price the entry and back edge separately in spill priority")) return false;
-    policy.dispatch_load_cost = 0;
-    problem = native::build_allocation_problem(function, file, policy);
-    return expect(problem.values[0].spill_cost == 17, "leave non-dispatch pricing unchanged");
+    return expect(problem.values[0].spill_cost == 17 && problem.values[2].spill_cost == 48,
+                  "keep block weights for spill priority");
 }
 
 bool dispatch_split_test() {
