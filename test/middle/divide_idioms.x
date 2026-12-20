@@ -14,13 +14,17 @@
     X(u64, 0xffffffffffffffffu64, 0u64, 24) X(u64, 24u64, 0u64, 25) \
     X(i64, -3i64, 0i64, 26) X(i64, 10i64, -9i64, 27) X(i64, -10i64, 9i64, 28) \
     X(i64, 0x7fffffffffffffffi64, 0i64, 29) X(i64, (i64)0x8000000000000000u64, 0i64, 30) \
-    X(u32, 0xc0000000u32, 0u32, 31) X(i32, 3, (i32)0x80000000u32, 32)
+    X(u32, 0xc0000000u32, 0u32, 31) X(i32, 3, (i32)0x80000000u32, 32) \
+    X(i32, 1, 0, 33) X(u64, 0xc000000000000000u64, 0xbfffffffffffffffu64, 34) \
+    X(i64, -7i64, -6i64, 35) X(i32, -2147483647, 2147483646, 36)
 
 #define DEFINE(T, D, C, N) \
     [[noinline]] global bool equal_##N(in T x) { return x % D == C; } \
     [[noinline]] global bool unequal_##N(in T x) { return C != x % D; } \
     global volatile T divisor_##N = D;
 CASES(DEFINE)
+
+[[noinline]] global bool minus_one(in i32 x) { return x % -1 == 0; }
 
 [[noinline]] global u32 shared(in u32 x) {
     u32 r = x % 7u32;
@@ -51,6 +55,10 @@ CASES(DEFINE)
     return a / (u128)b ^ (a % (u128)b);
 }
 [[noinline]] global u128 full(in u128 a, in u128 b) { return a / b; }
+[[noinline]] global u128 masked(in u128 a, in u128 b) {
+    return a % (b & 0xffffffffffffffffu128);
+}
+[[noinline]] global i128 signed_digit(in i128 a, in u64 b) { return a / (i128)b; }
 #endif
 
 global const u64 values[] = {
@@ -82,6 +90,8 @@ global u32 test_entry() {
     u128 high = 1u128 << 64;
     if (digit(high * 9u128 + 5u128, 3u64) != high * 3u128 + 1u128 ||
         both(high * 9u128 + 5u128, 3u64) != high * 3u128 + 3u128 ||
+        masked(high * 9u128 + 5u128, high + 3u128) != 2u128 ||
+        signed_digit(-((i128)high * 9i128 + 5i128), 3u64) != -((i128)high * 3i128 + 1i128) ||
         full(high * 9u128 + 5u128, high + 1u128) != 8u128) return 43;
 #endif
     u64 state = 3u64;
@@ -90,6 +100,7 @@ global u32 test_entry() {
         u64 sample = i < 26u32 ? values[i] : state;
         CASES(CHECK)
         u32 x = (u32)sample;
+        if (x != 0x80000000u32 && !minus_one((i32)x)) return 37;
         u32 d = (u32)divisor_4;
         if (shared(x) != (x % d == 3u32 ? x / d : x % d)) return 44;
     }

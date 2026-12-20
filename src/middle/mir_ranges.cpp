@@ -3799,7 +3799,7 @@ bool simplify_relational_ranges(ManagedFunction& function, const hir::Module& mo
             const auto maximum = context.small_quotient(l, r, sign);
             const auto& divisor = function.values[r.value];
             if (divisor.kind == ValueKind::ConstantInteger && std::has_single_bit(divisor.integer) &&
-                maximum != 0) {
+                (!maximum || *maximum != 0)) {
                 if (sign && quotient && options.div_by_constant && bits >= 32 &&
                     divisor.integer > 1 && divisor.integer <= static_cast<std::uint64_t>(signed_max(bits)) &&
                     context.nonnegative(l, options.wrapv) && !context.infeasible())

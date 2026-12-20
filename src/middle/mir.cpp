@@ -15372,6 +15372,12 @@ bool fold_literal_cast(ManagedValue& value, const hir::Module& module,
 
 void fold_range_tests(ManagedFunction& function, const hir::Module& hir_module,
                       const TargetCostModel& costs);
+bool fold_divisibility(ManagedFunction& function, const hir::Module& module,
+                       const Subtarget& subtarget, const CompilerOptions& options,
+                       const UseLists& uses, const ManagedValue& compare,
+                       ValueId remainder, std::uint64_t divisor, unsigned bits,
+                       std::uint64_t expected, std::vector<ValueId>& inserted);
+
 void fold_quotient_comparisons(ManagedFunction& function,
                                const hir::Module& hir_module, bool size_goal,
                                const Subtarget& subtarget, const CompilerOptions& options);
@@ -16808,12 +16814,6 @@ std::optional<IntegerRange> quotient_preimage(IntegerRange range,
 // constant for equality, tests the dividend's low bits and, for a nonzero
 // constant, its sign. Lineage: LLVM InstCombine foldICmpDivConstant and
 // foldICmpSRemConstant; GCC match.pd range tests of X / C1 op C2.
-bool fold_divisibility(ManagedFunction& function, const hir::Module& module,
-                       const Subtarget& subtarget, const CompilerOptions& options,
-                       const UseLists& uses, const ManagedValue& compare,
-                       ValueId remainder, std::uint64_t divisor, unsigned bits,
-                       std::uint64_t expected, std::vector<ValueId>& inserted);
-
 void fold_quotient_comparisons(ManagedFunction& function,
                                const hir::Module& hir_module, bool size_goal,
                                const Subtarget& subtarget, const CompilerOptions& options) {
@@ -17557,6 +17557,7 @@ struct MultiplyExpansion {
     };
     std::vector<Digit> digits;
     bool negated{};
+    unsigned operations{};
 };
 
 // The operations a preset spends on one expanded multiplication: the
@@ -17662,6 +17663,7 @@ std::optional<MultiplyExpansion> plan_constant_multiplication(
             if (multiply && cost >= *multiply) return std::nullopt;
         }
     }
+    expansion.operations = cost;
     return expansion;
 }
 
@@ -18348,7 +18350,7 @@ bool fold_divisibility(ManagedFunction& function, const hir::Module& module,
                        ValueId remainder, std::uint64_t divisor, unsigned bits,
                        std::uint64_t expected, std::vector<ValueId>& inserted) {
     using B = BinaryOperation;
-    const auto source = function.values[remainder.value];
+    auto source = function.values[remainder.value];
     const bool sign = source.binary == B::SignedRemainder;
     const auto top = std::uint64_t{1} << (bits - 1);
     const auto mask = top + (top - 1);
@@ -18405,8 +18407,27 @@ bool fold_divisibility(ManagedFunction& function, const hir::Module& module,
     DivisionSequence estimate(nullptr, nullptr, source, bits, compare.type, subtarget, sign);
     const auto result = sign ? signed_remainder(estimate, division)
                              : unsigned_remainder(estimate, division, division.divisor);
-    if (result && price >= (estimate.multiplies * high.value_or(0) + estimate.operations) * 100U +
-                            estimate.constant_cost * weight) return false;
+    if (result) {
+        unsigned cost = estimate.operations;
+        if (estimate.multiplies) {
+            // Only the last product (q * d) is a low multiply. It may
+            // turn into shifts and adds, losing its constant load too.
+            const auto factor = division.precision < bits ? d : divisor;
+            const auto expansion = options.tree_slsr
+                ? plan_constant_multiplication(subtarget, options, bits, sign, factor, false)
+                : std::nullopt;
+            if (expansion) {
+                cost += expansion->operations;
+                estimate.constant_cost -= subtarget.integer_constant_materialization_cost(
+                    {bits, factor, 0, sign});
+            } else {
+                cost += subtarget.integer_operation_cost(
+                    O::Multiply, {bits, sign, factor, true}).value_or(*mul);
+            }
+            cost += (estimate.multiplies - 1) * high.value_or(0);
+        }
+        if (price >= cost * 100U + estimate.constant_cost * weight) return false;
+    }
 
     auto input = x;
     if (function.values[x.value].type != *type) {
@@ -18418,9 +18439,8 @@ bool fold_divisibility(ManagedFunction& function, const hir::Module& module,
         inserted.push_back(input);
         function.values.push_back(std::move(cast));
     }
-    auto arithmetic = source;
-    arithmetic.type = *type;
-    DivisionSequence sequence(&function, &inserted, arithmetic, bits, compare.type, subtarget, false);
+    source.type = *type;
+    DivisionSequence sequence(&function, &inserted, source, bits, compare.type, subtarget, false);
     auto index = sequence.binary(B::Multiply, input, sequence.constant(inverse));
     if (bias) index = sequence.binary(B::Add, index, sequence.constant(bias));
     index = sequence.shift(B::RotateRight, index, shift);

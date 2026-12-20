@@ -13238,6 +13238,13 @@ if(BUILD_TESTING)
                 -P "${CMAKE_SOURCE_DIR}/test/middle/loop_peeling_codegen.cmake")
     set_tests_properties(cross_loop_peeling_codegen PROPERTIES
         LABELS "check.compile;arch.x86_64;arch.mips;arch.aarch64;middle;backend.native;feature.optimization;isa.vr4300;opt.O1;opt.O2;opt.O3;opt.Os")
+    add_test(NAME cross_divide_idioms_codegen
+        COMMAND "${CMAKE_COMMAND}"
+                -DCC=$<TARGET_FILE:cross_cc>
+                -DSOURCE=${CMAKE_SOURCE_DIR}/test/middle/divide_idioms.x
+                -P "${CMAKE_SOURCE_DIR}/test/middle/divide_idioms_codegen.cmake")
+    set_tests_properties(cross_divide_idioms_codegen PROPERTIES
+        LABELS "check.compile;arch.x86_64;arch.mips;arch.aarch64;middle;backend.native;feature.division;feature.optimization;feature.integer128;isa.vr4300;opt.O2")
     add_test(NAME cross_quotient_comparisons_codegen
         COMMAND "${CMAKE_COMMAND}"
                 -DCC=$<TARGET_FILE:cross_cc>
