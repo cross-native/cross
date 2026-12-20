@@ -32,7 +32,7 @@ CASES(DEFINE)
 }
 
 [[noinline]] global i64 half(in i64 hi, in i64 lo) {
-    if (lo < hi) return (hi - lo) / 2i64;
+    if (lo < hi) return (hi - lo) / 2;
     return -1i64;
 }
 

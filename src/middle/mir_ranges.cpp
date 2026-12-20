@@ -3798,15 +3798,21 @@ bool simplify_relational_ranges(ManagedFunction& function, const hir::Module& mo
             const bool quotient = v.binary == B::SignedDivide || v.binary == B::UnsignedDivide;
             const auto maximum = context.small_quotient(l, r, sign);
             const auto& divisor = function.values[r.value];
-            if (divisor.kind == ValueKind::ConstantInteger && std::has_single_bit(divisor.integer) &&
-                (!maximum || *maximum != 0)) {
-                if (sign && quotient && options.div_by_constant && bits >= 32 &&
-                    divisor.integer > 1 && divisor.integer <= static_cast<std::uint64_t>(signed_max(bits)) &&
-                    context.nonnegative(l, options.wrapv) && !context.infeasible())
+            if (sign && quotient && options.div_by_constant && bits >= 32 &&
+                (!maximum || *maximum != 0) &&
+                (divisor.kind == ValueKind::ConstantInteger || divisor.kind == ValueKind::Cast)) {
+                // Before word splitting a literal may still be extended
+                // from a narrower type. Check its value after conversion.
+                const auto d = context.bounds(r);
+                if (d && d->smin > 1 && d->smin == d->smax && std::has_single_bit(d->umin) &&
+                    context.nonnegative(l, options.wrapv) && !context.infeasible()) {
                     nonnegative_divisions.push_back(id);
-                continue;
+                    continue;
+                }
             }
             if (!maximum || context.infeasible()) continue;
+            if (*maximum && divisor.kind == ValueKind::ConstantInteger &&
+                std::has_single_bit(divisor.integer)) continue;
             if (profitable_small_quotient(subtarget, options, bits, sign, quotient, *maximum))
                 divisions.push_back({block.id, id, *maximum});
         }
