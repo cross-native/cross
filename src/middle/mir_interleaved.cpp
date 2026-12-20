@@ -141,8 +141,8 @@ struct Rows {
     unsigned last;
 };
 
-std::optional<Rows> column_map(const ManagedFunction& f, const hir::Module& module,
-                               const TargetInfo& target, const MapLoop& plan,
+std::optional<Rows> column_map(const ManagedFunction& f, hir::Module& module,
+                               const TargetInfo& target, hir::TypeId element, const MapLoop& plan,
                                const CanonicalLoop& loop, const UseLists& uses) {
     if (plan.relative || plan.counters.size() != 1 || module.address_bits != 64 ||
         integer_bits(module, f.values[plan.index.value].type) != 32) return {};
@@ -162,10 +162,13 @@ std::optional<Rows> column_map(const ManagedFunction& f, const hir::Module& modu
         if (addr.kind != K::IndexedAddress || inside(addr.operands[0]) ||
             (base && *base != addr.operands[0])) return {};
         base = addr.operands[0];
-        const auto& type = module.type(f.values[base->value].type);
-        if (type.address_space || !type.pointee || module.type(*type.pointee).is_atomic ||
-            *type.pointee != *module.builtin(BuiltinType::F32) ||
-            hir::layout_size(module, *type.pointee, target) != 4) return {};
+        // All supported elements occupy one word. Even the last byte at
+        // INT32_MAX has offset 4 * (INT32_MAX + 1) - 1, within signed 64 bits.
+        const auto& type = module.type(addr.type);
+        if (addr.type != f.values[base->value].type || type.address_space || !type.pointee ||
+            module.type(*type.pointee).is_atomic || module.unqualified(*type.pointee) != element ||
+            hir::layout_size(module, element, target) != 4) return {};
+        if (access.kind == K::PointerLoad && module.unqualified(access.type) != element) return {};
         const auto& ext = f.values[addr.operands[1].value];
         if (ext.kind != K::Cast || (ext.cast != CastOperation::SignExtend &&
                                    ext.cast != CastOperation::ZeroExtend)) return {};
@@ -469,7 +472,7 @@ struct MapGroup {
         return result;
     }
 
-    bool emit(bool rows) {
+    bool emit(bool rows, const auto& compute) {
         // In-place maps read the entire group before writing any row.
         if (rows) {
             setup += 4;
@@ -479,7 +482,7 @@ struct MapGroup {
                 if (!address) return false;
                 const auto alignment = read.memory_alignment ? read.memory_alignment : 4;
                 const auto cost = memory(lanes * 4, alignment, false, true);
-                if (!cost || module.unqualified(read.type) != *module.builtin(BuiltinType::F32)) return false;
+                if (!cost) return false;
                 work += cost;
                 scalar += memory(4, alignment, false, false);
                 read.type = packed;
@@ -500,7 +503,7 @@ struct MapGroup {
                 const auto dest = fields(store.operands.front());
                 if (!dest || dest->stride != 1) return false;
             }
-            const auto data = vector(store.operands[1]);
+            const auto data = compute(store.operands[1]);
             const auto address = copy(store.operands[0], 0);
             if (!data || !address) return false;
             const auto alignment = store.memory_alignment ? store.memory_alignment : 4;
@@ -1004,21 +1007,23 @@ bool vectorize_records(ManagedFunction& f, hir::Module& module, const Subtarget&
 bool build_map(ManagedFunction& trial, const ManagedFunction& f, hir::Module& module,
                const Subtarget& target, const CompilerOptions& options,
                const CanonicalLoop& loop, const UseLists& uses, const MapLoop& plan, unsigned lanes,
-               std::optional<Rows> rows) {
+               std::optional<Rows> rows, bool floating) {
     const auto pre = loop.preheader;
     LoopBuilder b{trial, module, f.blocks[plan.body.value].location};
     const auto head = b.block();
     const auto body = b.block();
-    const auto packed = module.vector_of(*module.builtin(BuiltinType::F32), lanes);
-    MapGroup g{b, f, module, target, options, uses, loop, plan, lanes, body,
-               trial.blocks[body.value].effect, packed};
+    const auto element = *module.builtin(floating ? BuiltinType::F32 : BuiltinType::I32);
+    const auto packed = module.vector_of(element, lanes);
+    WordGroup g{{b, f, module, target, options, uses, loop, plan, lanes, body,
+                 trial.blocks[body.value].effect, packed}};
     for (auto id : plan.counters) {
         const auto& phi = f.values[id.value];
         const auto initial = *incoming_from(phi, pre);
         const auto group = b.phi(head, phi.type, {{pre, initial}, {body, {}}});
         g.copies[0].emplace(id.value, group);
     }
-    if (!g.emit(rows.has_value())) return false;
+    const auto compute = [&](ValueId id) { return floating ? g.vector(id) : g.words(id); };
+    if (!g.emit(rows.has_value(), compute)) return false;
     const auto& index = f.values[plan.index.value];
     const auto count = b.constant(pre, index.type, plan.trips - plan.trips % lanes);
     auto limit = plan.relative
@@ -1063,49 +1068,6 @@ bool build_map(ManagedFunction& trial, const ManagedFunction& f, hir::Module& mo
 
 } // namespace
 
-bool inline_map_candidate(
-    const ManagedFunction& caller, const ManagedValue& call, const ManagedFunction& callee,
-    const hir::Module& module, const Subtarget& target, const CompilerOptions& options) {
-    const auto* limit = find_resolved_option(options, "f.inline-limit");
-    if (!limit || limit->origin != OptionOrigin::Preset || !options.vector_combine ||
-        !options.machine_combine || !options.machine_dce || !options.register_allocation ||
-        callee.blocks.size() != 1 || call.call_arguments.size() < 2 ||
-        preferred_vector_bits(target, options, true, 32) < 64 ||
-        exception_behavior(caller, module, options.floating_environment) != floating::ExceptionBehavior::Ignore)
-        return false;
-    std::optional<ValueId> base;
-    for (const auto& arg : call.call_arguments) {
-        if (!arg.value) return false;
-        const auto& addr = caller.values[arg.value->value];
-        if (addr.kind != K::IndexedAddress || (base && *base != addr.operands[0])) return false;
-        const auto& type = module.type(addr.type);
-        if (!type.pointee || *type.pointee != *module.builtin(BuiltinType::F32))
-            return false;
-        base = addr.operands[0];
-    }
-    bool load = false, store = false, arithmetic = false;
-    for (auto id : callee.blocks.front().values) {
-        const auto& v = callee.values[id.value];
-        if (v.is_volatile_access) return false;
-        switch (v.kind) {
-        case K::Parameter: case K::LifetimeStart: case K::LifetimeEnd:
-        case K::ConstantFloating: case K::Load: case K::Store: break;
-        case K::PointerLoad:
-            if (store) return false;
-            load = true;
-            break;
-        case K::PointerStore: store = true; break;
-        case K::Binary:
-            if (v.binary != B::Add && v.binary != B::Subtract && v.binary != B::Multiply)
-                return false;
-            arithmetic = true;
-            break;
-        default: return false;
-        }
-    }
-    return load && store && arithmetic;
-}
-
 bool vectorize_interleaved_loops(ManagedFunction& function, hir::Module& module,
                                  const Subtarget& target, const CompilerOptions& options,
                                  std::span<const CanonicalLoop> loops, const UseLists& uses) {
@@ -1119,21 +1081,29 @@ bool vectorize_interleaved_loops(ManagedFunction& function, hir::Module& module,
     for (const auto& loop : loops) {
         if (integer >= 64 && vectorize_records(function, module, target, options, loop, uses, integer))
             return true;
-        if (bits < 64) continue;
         const auto plan = map_loop(function, module, loop, uses);
-        if (!plan || std::ranges::any_of(plan->stores, [&](auto id) {
+        if (!plan) continue;
+        const auto stored = [&](ValueId id) {
             const auto data = function.values[id.value].operands[1];
-            return module.unqualified(function.values[data.value].type) != *module.builtin(BuiltinType::F32);
-        })) continue;
-        const auto rows = column_map(function, module, target.target(), *plan, loop, uses);
-        if (!rows && !independent(function, module, *plan, AccessAnalysis(function, module, target.target())))
+            return module.unqualified(function.values[data.value].type);
+        };
+        const auto element = stored(plan->stores.front());
+        const bool floating = element == *module.builtin(BuiltinType::F32);
+        if (!floating && element != *module.builtin(BuiltinType::I32) &&
+            element != *module.builtin(BuiltinType::U32)) continue;
+        const auto width = floating ? bits : integer;
+        if (width < 64 || std::ranges::any_of(plan->stores, [&](auto id) { return stored(id) != element; }))
+            continue;
+        const auto rows = column_map(function, module, target.target(), element, *plan, loop, uses);
+        if (!rows && (!floating ||
+            !independent(function, module, *plan, AccessAnalysis(function, module, target.target()))))
             continue;
         for (const auto lanes : {16U, 8U, 4U, 2U}) {
             if (!rows && lanes > 4) continue;
             if (lanes == 2 && !options.tree_slp_vectorize) continue;
-            if (lanes * 32 > bits || plan->trips < lanes || (plan->relative && plan->trips % lanes)) continue;
+            if (lanes * 32 > width || plan->trips < lanes || (plan->relative && plan->trips % lanes)) continue;
             auto trial = function;
-            if (!build_map(trial, function, module, target, options, loop, uses, *plan, lanes, rows)) continue;
+            if (!build_map(trial, function, module, target, options, loop, uses, *plan, lanes, rows, floating)) continue;
             function = std::move(trial);
             return true;
         }

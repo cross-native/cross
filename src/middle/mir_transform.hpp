@@ -246,12 +246,7 @@ bool expand_wide_integers(ManagedFunction& function, hir::Module& hir_module,
                                              const CompilerOptions& options,
                                              bool floating, unsigned element_bits);
 
-// Can exposing an indexed helper in a loop enable packed arithmetic?
-[[nodiscard]] bool inline_map_candidate(
-    const ManagedFunction& caller, const ManagedValue& call, const ManagedFunction& callee,
-    const hir::Module& module, const Subtarget& target, const CompilerOptions& options);
-
-// Pack independent floating stores across adjacent iterations.
+// Pack independent stores across adjacent iterations.
 [[nodiscard]] bool vectorize_interleaved_loops(
     ManagedFunction& function, hir::Module& module, const Subtarget& target,
     const CompilerOptions& options, std::span<const CanonicalLoop> loops, const UseLists& uses);

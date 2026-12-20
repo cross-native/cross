@@ -12471,6 +12471,9 @@ std::vector<std::optional<std::size_t>> inline_managed_calls(ManagedModule& modu
                           std::span<const std::optional<InlineSiteId>> revisit = {}) {
     const auto ordinary_limit =
         static_cast<std::size_t>(options.inline_unit_limit);
+    const auto* inline_limit = find_resolved_option(options, "f.inline-limit");
+    const bool credit_retirement = options.optimize_for == OptimizationGoal::Speed &&
+        inline_limit && inline_limit->origin == OptionOrigin::Preset;
     const auto outside_limit =
         static_cast<std::size_t>(options.inline_growth_outside_loops);
     const auto callee_limit = static_cast<std::size_t>(options.inline_callee_growth);
@@ -12788,15 +12791,13 @@ std::vector<std::optional<std::size_t>> inline_managed_calls(ManagedModule& modu
             if (leaves_recursive_requirement(*call.callee, call_id))
                 return reject("recursive-requirement", &candidate);
             if (cold && growth > 0 && (cold_ws || overall > 0)) return reject("cold", &candidate);
-            const auto limit = (hot ? std::max(hot_limit, ordinary_limit) : ordinary_limit) * hint;
-            // For an indexed map in a loop, also consider the total growth
-            // after retiring the helper. Keep the full expansion charge.
-            if (weighted(cost) > limit &&
-                !(sites && !sites->kept[call.callee->value] && options.tree_loop_vectorize &&
-                  options.optimize_for == OptimizationGoal::Speed && weighted(cost) <= 2 * limit &&
-                  (overall <= 0 || weighted(static_cast<std::size_t>(overall)) <= limit) &&
-                  loop_depth(state, block_index) &&
-                  inline_map_candidate(caller, call, *callee, hir_module, subtarget, options)))
+            // A private body can disappear when all remaining calls expand.
+            // Credit that saving against the ordinary size limit only.
+            const auto limit = ordinary_limit * hint;
+            if (weighted(cost) > (hot ? std::max(hot_limit * hint, limit) : limit) &&
+                !(credit_retirement && sites && !sites->kept[call.callee->value] &&
+                  weighted(cost) <= 2 * limit &&
+                  (overall <= 0 || weighted(static_cast<std::size_t>(overall)) <= limit)))
                 return reject("limit", &candidate);
             if (!hot && state.expanded_units + cost > expansion_limit)
                 return reject("expansion", &candidate);
