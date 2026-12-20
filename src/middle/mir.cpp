@@ -22959,7 +22959,9 @@ bool sink_partially_dead_stores(ManagedFunction& function, const hir::Module& hi
                 take_from_block(function, stores[position], join.predecessors[position]);
                 removed.insert(stores[position].value);
             }
+            // The phi and the formed address neither load nor store.
             defined.resize(function.values.size());
+            accesses.resize(function.values.size());
             changed = true;
         }
     }
@@ -23006,6 +23008,7 @@ bool sink_partially_dead_stores(ManagedFunction& function, const hir::Module& hi
                         values.insert(at, again.id);
                         function.values[id.value].operands.back() = again.id;
                         function.values.push_back(std::move(again));
+                        accesses.resize(function.values.size());
                     }
                 }
                 changed = true;
