@@ -19949,24 +19949,27 @@ void absorb_linear_successor(
     disconnect_block(function, merge);
 }
 
+enum class FieldLoadShape { Branch, Address, Values };
+
 // Only charge the part of the recurrence that changes. The index and
 // the address of the containing record are common to all three paths.
-bool prefer_loaded_fields(const ManagedFunction& function, const hir::Module& module,
-                          const Subtarget& subtarget, const CompilerOptions& options,
-                          const ManagedBlock& latch, ValueId condition, ValueId x, ValueId y,
-                          const ManagedValue& load, ValueId carried, bool keep_pointer) {
+std::optional<FieldLoadShape> carried_field_shape(
+    const ManagedFunction& function, const hir::Module& module,
+    const Subtarget& subtarget, const CompilerOptions& options,
+    const ManagedBlock& latch, ValueId condition, ValueId x, ValueId y,
+    const ManagedValue& load, ValueId carried, bool keep_pointer) {
     const auto& target = subtarget.target();
     const auto& order = function.values[condition.value];
     if (order.kind != ValueKind::Binary || !comparison(order.binary) ||
-        latch.predecessors.size() != 1 || latch.effect != latch.terminator.effect) return false;
+        latch.predecessors.size() != 1 || latch.effect != latch.terminator.effect) return {};
     const auto& guard = function.blocks[latch.predecessors.front().value];
     const auto a = constant_address_offset(function, module, target, x);
     const auto b = constant_address_offset(function, module, target, y);
-    if (!a || !b || a->first != b->first || a->second.high || b->second.high) return false;
+    if (!a || !b || a->first != b->first || a->second.high || b->second.high) return {};
     const auto& base = function.values[a->first.value];
     const auto record = module.type(base.type).pointee;
     if (base.kind != ValueKind::IndexedAddress || !record || !module.type(*record).record ||
-        module.record(*module.type(*record).record).is_union) return false;
+        module.record(*module.type(*record).record).is_union) return {};
     auto index = base.operands[1];
     while (function.values[index.value].kind == ValueKind::Cast)
         index = function.values[index.value].operands.front();
@@ -19974,7 +19977,7 @@ bool prefer_loaded_fields(const ManagedFunction& function, const hir::Module& mo
     if (index != carried && (keep_pointer || input.kind != ValueKind::Phi ||
         std::ranges::none_of(input.incoming, [&](const PhiIncoming& edge) {
             return edge.value == carried;
-        }))) return false;
+        }))) return {};
 
     // Both complete reads must fit in the record actually dereferenced
     // by the test. Its load also witnesses alignment on either outcome.
@@ -19982,13 +19985,19 @@ bool prefer_loaded_fields(const ManagedFunction& function, const hir::Module& mo
     const auto width = storage_size(module, load.type, target);
     const auto align = assumed_alignment(function, module, target, load);
     if (!width || width > size || std::max(a->second.low, b->second.low) > size - width ||
-        a->second.low % align != b->second.low % align) return false;
+        a->second.low % align != b->second.low % align) return {};
     const auto bits = type_bits(module, load.type);
-    const auto read = subtarget.integer_operation_cost(CostedIntegerOperation::Load,
-                                                        {bits, false, {}, true});
+    const auto load_cost = [&](unsigned size_bits) -> const InstructionCost* {
+        const auto price = target.cost_model.integer_operation;
+        if (!price) return nullptr;
+        const auto path = price(subtarget, CostedIntegerOperation::Load, {size_bits, false, {}, true});
+        if (path.size() != 1 || !subtarget.has_instruction(path.front())) return nullptr;
+        return &subtarget.instruction_cost(path.front());
+    };
+    const auto* read = load_cost(bits);
     const auto select = subtarget.select_cost({bits});
     const auto address = subtarget.select_cost({type_bits(module, function.values[x.value].type)});
-    if (!read || !select || !address || *select > options.if_conversion_limit) return false;
+    if (!read || !select || !address) return {};
     for (const auto operand : order.operands) {
         const auto& key = function.values[operand.value];
         if (key.kind != ValueKind::PointerLoad || key.is_volatile_access ||
@@ -19999,23 +20008,25 @@ bool prefer_loaded_fields(const ManagedFunction& function, const hir::Module& mo
             field->second.low > size - bytes || field->second.low % align != a->second.low % align ||
             assumed_alignment(function, module, target, key) % align) continue;
         const auto key_bits = type_bits(module, key.type);
-        const auto key_load = subtarget.integer_operation_cost(CostedIntegerOperation::Load,
-                                                               {key_bits, false, {}, true});
+        const auto* key_load = load_cost(key_bits);
         const auto compare = subtarget.integer_operation_cost(CostedIntegerOperation::CompareLess,
                                                               {key_bits, false, {}, true});
         if (!key_load || !compare) continue;
-        const auto decision = *key_load + *compare;
+        const auto decision = key_load->latency + *compare;
         const auto transfer = target.cost_model.conditional_branch;
         const auto branch = transfer && subtarget.has_instruction(*transfer)
             ? subtarget.latency(*transfer) : 1U;
-        const auto serial = decision + std::min(branch, *address) + *read;
-        // Credit overlap only when the issue group can start all three
-        // reads. A live pointer and the value can select in parallel.
-        const auto ready = subtarget.issue_width() >= 3 ? *read : decision + *read;
+        const auto serial = decision + std::min(branch, *address) + read->latency;
+        // Budget one pipelined load unit. Issue the key and each field
+        // in turn. Only overlap with the test on wide machines. A live
+        // pointer can select in parallel with the value.
+        const auto ready = key_load->issue + read->issue + read->latency;
         const auto choice = keep_pointer ? std::max(*select, *address) : *select;
-        return std::max(decision, ready) + choice < serial;
+        if (subtarget.issue_width() >= 3 && choice <= options.if_conversion_limit &&
+            std::max(decision, ready) + choice < serial) return FieldLoadShape::Values;
+        return *address <= branch ? FieldLoadShape::Address : FieldLoadShape::Branch;
     }
-    return false;
+    return {};
 }
 
 // A load on each arm of a diamond needs no speculation when the target
@@ -20067,7 +20078,7 @@ bool select_field_loads(ManagedFunction& function, const hir::Module& module,
         high->second.low + width > storage_size(module, *base.pointee, target) ||
         width * 8 > subtarget.selected_integer_bits()) return false;
     const auto cost = subtarget.select_cost({type_bits(module, pointer), false, false});
-    if (!cost || *cost > options.if_conversion_limit) return false;
+    if (!cost) return false;
 
     auto& join = function.blocks[left.terminator.successors.front().value];
     if (join.id == owner.id || join.id == left.id || join.id == right.id) return false;
@@ -20083,9 +20094,11 @@ bool select_field_loads(ManagedFunction& function, const hir::Module& module,
     }
     if (!merged) return false;
 
-    const bool values = prefer_loaded_fields(function, module, subtarget, options, owner,
-                                              condition, x, y, a, *merged, false);
-    if (!values && (!indexed ||
+    const auto shape = carried_field_shape(function, module, subtarget, options, owner,
+                                           condition, x, y, a, *merged, false);
+    if (shape == FieldLoadShape::Branch) return false;
+    const bool values = shape == FieldLoadShape::Values;
+    if (!values && (!indexed || *cost > options.if_conversion_limit ||
         !indexed(high->second.low - low->second.low, static_cast<std::int64_t>(high->second.low))))
         return false;
     ManagedValue choice;
@@ -26080,8 +26093,9 @@ bool carry_selected_load(ManagedFunction& function, const hir::Module& module,
         if (pick.kind != ValueKind::Select || definitions[pick.id.value] != latch.id ||
             latch.terminator.kind != TerminatorKind::Branch ||
             function.blocks[entry.predecessor.value].terminator.kind != TerminatorKind::Branch ||
-            !prefer_loaded_fields(function, module, subtarget, options, latch, pick.operands[0],
-                                  pick.operands[1], pick.operands[2], load, load.id, true)) continue;
+            carried_field_shape(function, module, subtarget, options, latch, pick.operands[0],
+                                pick.operands[1], pick.operands[2], load, load.id, true) !=
+                FieldLoadShape::Values) continue;
         auto read = load;
         auto choice = pick;
         read.operands.front() = entry.value;

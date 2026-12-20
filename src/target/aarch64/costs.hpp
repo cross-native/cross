@@ -24,7 +24,10 @@ inline std::vector<InstructionCostId> integer_operation_instructions(
     using I = Instruction;
     switch (operation) {
     case CostedIntegerOperation::Load:
-        return {query.bits == 8 ? I::Ldrb : query.bits == 16 ? I::Ldrh : I::Ldr};
+        if (query.bits == 8) return {I::Ldrb};
+        if (query.bits == 16) return {I::Ldrh};
+        // Scalar, floating and vector LDR share the mnemonic price.
+        return {find_instruction_cost(subtarget.target(), "ldr").value_or(I::Ldr)};
     case CostedIntegerOperation::SignExtend:
         if (query.bits != 32) return {};
         if (query.index_scale) {
