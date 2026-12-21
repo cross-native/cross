@@ -300,6 +300,14 @@ DebugLocation constant_location(const machine::ImmediateOperand& immediate) {
 
 } // namespace
 
+void discard_debug_values(machine::Function& function, const std::vector<bool>& changed) {
+    for (auto& state : function.debug_states)
+        for (auto& binding : state)
+            if (binding.value && binding.value->kind == machine::RegisterKind::Virtual &&
+                binding.value->id < changed.size() && changed[binding.value->id])
+                binding.value.reset();
+}
+
 std::vector<std::uint32_t> held_states(const machine::Function& function,
                                        const machine::Block& block) {
     const auto count = block.instructions.size();

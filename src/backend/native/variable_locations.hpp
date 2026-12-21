@@ -70,6 +70,10 @@ private:
 const ValuePiece* debug_entry_piece(const CallLayout* layout, unsigned parameter,
                                    std::uint64_t bytes);
 
+// A rewrite kept a virtual register but changed the value it computes.
+// Liveness alone can no longer validate bindings to that register.
+void discard_debug_values(machine::Function& function, const std::vector<bool>& changed);
+
 // Where the variables of a function are before each instruction, from its
 // final Machine IR. A variable is where its value is while that place holds
 // it: the value's register while the value lives and the instruction does

@@ -27485,9 +27485,6 @@ private:
                     for (auto use : op.uses)
                         if (use.kind == machine::RegisterKind::Virtual) ++reads[use.id];
                 });
-                for (const auto& state : function.debug_states)
-                    for (const auto& var : state)
-                        if (var.value && var.value->kind == machine::RegisterKind::Virtual) ++reads[var.value->id];
             }
             return reads[source.id] == 1;
         };

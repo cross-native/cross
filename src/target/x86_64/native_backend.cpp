@@ -14736,9 +14736,6 @@ private:
             if (!subtarget_.has_instruction(bt) ||
                 subtarget_.latency(bt) > subtarget_.latency(right) + subtarget_.latency(Instruction::Testb))
                 continue;
-            if (std::ranges::any_of(current_.debug_states, [&](const auto& state) {
-                return std::ranges::any_of(state, [&](const auto& binding) { return binding.value == value; });
-            })) continue;
             branch.condition_predicate = branch.condition_predicate == Opcode::TestEqImm
                 ? Opcode::BitClear : Opcode::BitSet;
             branch.uses = shift.uses;
@@ -15886,10 +15883,7 @@ private:
                 }
             }
         }
-        for (auto& state : current_.debug_states)
-            for (auto& binding : state)
-                if (binding.value && binding.value->kind == machine::RegisterKind::Virtual &&
-                    inverted[binding.value->id]) binding.value.reset();
+        native::discard_debug_values(current_, inverted);
     }
 
     void fuse_vector_selects() {
@@ -16256,17 +16250,12 @@ private:
     // index with a shift of its own, so the address is base plus the
     // shifted index, which accesses at a displacement from it can read.
     void split_indexed_address_scales(const std::vector<unsigned>& uses) {
-        native::DenseSet visible(uses.size());
-        for (const auto& state : current_.debug_states)
-            for (const auto& binding : state)
-                if (binding.value && binding.value->kind == machine::RegisterKind::Virtual)
-                    visible.insert(binding.value->id);
+        std::vector<bool> rescaled(uses.size());
         for (auto& block : current_.blocks) {
             std::unordered_map<std::uint32_t, std::size_t> definitions;
             const auto single = [&](machine::Register reg, machine::TargetOpcodeId opcode)
                 -> machine::Instruction* {
-                if (reg.kind != machine::RegisterKind::Virtual || uses[reg.id] != 1 ||
-                    visible.contains(reg.id)) return nullptr;
+                if (reg.kind != machine::RegisterKind::Virtual || uses[reg.id] != 1) return nullptr;
                 const auto it = definitions.find(reg.id);
                 if (it == definitions.end()) return nullptr;
                 auto& op = block.instructions[it->second];
@@ -16309,6 +16298,7 @@ private:
                         field.value <= (std::numeric_limits<std::uint32_t>::max() >> bits)) {
                         count.value -= bits;
                         field.value <<= bits;
+                        for (const auto* part : {right, mask, extend}) rescaled[part->defs.front().id] = true;
                         address.operands[2] = immediate_operand(8, 0, machine::i64);
                         continue;
                     }
@@ -16350,6 +16340,7 @@ private:
                 ++index;
             }
         }
+        native::discard_debug_values(current_, rescaled);
     }
 
     void fold_indexed_memory_addresses() {
@@ -17335,21 +17326,18 @@ private:
             }
         }
         // An incoming value used only for the truth of a PHI need
-        // not have a canonical representation. Keep debug values exact.
-        native::LiveSet truth_inputs;
-        native::LiveSet observed;
-        for (const auto& state : current_.debug_states)
-            for (const auto& binding : state)
-                if (binding.value && binding.value->kind == machine::RegisterKind::Virtual)
-                    observed.insert(binding.value->id);
+        // not have a canonical representation. Its PHI loses that
+        // guarantee too if any incoming path supplies a mask.
+        std::unordered_map<std::uint32_t, std::uint32_t> truth_inputs;
+        std::vector<bool> noncanonical(uses.size());
         for (const auto& [id, test] : zero_tests) {
             const auto found = definitions.find(id);
-            if (uses[id] != 1 || observed.contains(id) || found == definitions.end()) continue;
+            if (uses[id] != 1 || found == definitions.end()) continue;
             const auto& phi = *found->second;
             if (phi.opcode != Opcode::Phi || phi.patch) continue;
             for (auto input : phi.uses)
-                if (input.kind == machine::RegisterKind::Virtual && uses[input.id] == 1 &&
-                    !observed.contains(input.id)) truth_inputs.insert(input.id);
+                if (input.kind == machine::RegisterKind::Virtual && uses[input.id] == 1)
+                    truth_inputs.emplace(input.id, id);
         }
         const bool load_float_bits = optimizing_for_size(options_) && options_.fold_memory_operands;
         for (auto& block : current_.blocks) {
@@ -17367,10 +17355,12 @@ private:
                 // AND produces the same zero flag as TEST without a
                 // SETcc and a widening move on the incoming path.
                 const auto result = extension.defs.front();
-                if (extension.opcode == Opcode::Zext && result.kind == machine::RegisterKind::Virtual &&
-                    truth_inputs.contains(result.id) && uses[source.id] == 1 && !observed.contains(source.id) &&
+                if (const auto input = truth_inputs.find(result.id);
+                    extension.opcode == Opcode::Zext && result.kind == machine::RegisterKind::Virtual &&
+                    input != truth_inputs.end() && uses[source.id] == 1 &&
                     load.opcode == Opcode::TestNeImm && !load.has_side_effects &&
                     load.uses.size() == 1 && load.uses.front().mode == result.mode) {
+                    noncanonical[result.id] = noncanonical[input->second] = true;
                     load.opcode = Opcode::AndImm;
                     load.defs = extension.defs;
                     merged.insert(&extension);
@@ -17442,6 +17432,7 @@ private:
                 return merged.contains(&value);
             });
         }
+        native::discard_debug_values(current_, noncanonical);
     }
 
     void fold_scalar_memory_operands() {
@@ -22974,12 +22965,7 @@ private:
             : decltype(find_contractions(current_, Opcode::Vadd, Opcode::Vmul, packed_float)){};
         std::vector<bool> fused(current_.virtual_registers.size());
         for (const auto& [sum, product] : contractions) fused[product->defs.front().id] = true;
-        if (!contractions.empty()) {
-            for (auto& state : current_.debug_states)
-                for (auto& binding : state)
-                    if (binding.value && binding.value->kind == machine::RegisterKind::Virtual &&
-                        fused[binding.value->id]) binding.value.reset();
-        }
+        if (!contractions.empty()) native::discard_debug_values(current_, fused);
 
         unsigned next_local_label = 0;
         std::optional<machine::StackSlotId> control_word, underflow_operand;
@@ -23296,10 +23282,7 @@ private:
                 fused_products.insert(match.second);
                 elided[match.second->defs.front().id] = true;
             }
-            for (auto& state : current_.debug_states)
-                for (auto& binding : state)
-                    if (binding.value && binding.value->kind == machine::RegisterKind::Virtual &&
-                        elided[binding.value->id]) binding.value.reset();
+            native::discard_debug_values(current_, elided);
         }
         // Allocation may have erased an identity copy to a physical ABI
         // endpoint. Its consumer still needs the literal in that register.
@@ -23307,13 +23290,6 @@ private:
             options_.optimize_for == OptimizationGoal::Speed;
         const bool narrow_stores = immediate_stores && options_.peephole2 &&
             subtarget_.has_instruction(Instruction::Movl) && subtarget_.latency(Instruction::Movl) != 0;
-        native::LiveSet debug_values;
-        if (narrow_stores) {
-            for (const auto& state : current_.debug_states)
-                for (const auto& binding : state)
-                    if (binding.value && binding.value->kind == machine::RegisterKind::Virtual)
-                        debug_values.insert(binding.value->id);
-        }
         const auto live = immediate_stores
             ? native::unit_liveness(current_, flags_storage.value + 1, phi_instruction, true)
             : native::MachineLiveness{};
@@ -24138,7 +24114,7 @@ private:
                     // when address preparation separates it from the store.
                     if (narrow_stores && color && dead_store_source[store_index] && !operation.patch &&
                         target.kind == machine::RegisterKind::Virtual && target.mode == machine::i32 &&
-                        reads[target.id] == 1 && !debug_values.contains(target.id) &&
+                        reads[target.id] == 1 &&
                         !code.empty() && code.back().opcode == Opcode::Trunc) {
                         const auto& cast = code.back();
                         if (!cast.patch && cast.defs.size() == 1 && cast.defs.front() == target &&
@@ -26218,7 +26194,7 @@ public:
                     })) continue;
             }
             if ((load->opcode != Opcode::ScalarPointerLoad && load->opcode != Opcode::ScalarIndexedLoad) ||
-                load->patch || load->has_side_effects || load->debug_definition || load->may_trap ||
+                load->patch || load->has_side_effects || load->may_trap ||
                 load->defs.size() != 1 || load->defs.front().mode != machine::i64 ||
                 register_unit(function, load->defs.front()) != target) continue;
             if (!live) live = native::unit_liveness(function, flags_storage.value + 1, phi_instruction, true);
@@ -27461,11 +27437,7 @@ private:
             }
             block.instructions = std::move(code);
         }
-        for (auto& state : function.debug_states)
-            for (auto& binding : state)
-                if (binding.value && binding.value->kind == machine::RegisterKind::Virtual &&
-                    elided[binding.value->id])
-                    binding.value.reset();
+        native::discard_debug_values(function, elided);
         fused_integer_adds_.clear();
         fused_integer_add_outputs_.clear();
     }
@@ -27896,7 +27868,7 @@ private:
                 !block.edge_programs.empty()) continue;
             auto& cmp = code[code.size() - 2];
             const auto& load = code[code.size() - 3];
-            if (load.opcode != Opcode::ScalarPointerLoad || load.patch || load.has_side_effects || load.debug_definition ||
+            if (load.opcode != Opcode::ScalarPointerLoad || load.patch || load.has_side_effects ||
                 load.uses.size() != 1 || load.defs.size() != 1 || load.operands.size() > 2 ||
                 cmp.operands.size() != 2 || cmp.uses.size() != 1 || cmp.patch ||
                 !std::holds_alternative<machine::ImmediateOperand>(cmp.operands.front())) continue;

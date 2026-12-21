@@ -1,6 +1,7 @@
 // Copyright (C) 2026 Cross contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+#include "backend/native/variable_locations.hpp"
 #include "target/aarch64/machine.hpp"
 #include "target/aarch64/passes.hpp"
 
@@ -57,8 +58,11 @@ bool check(Case which, unsigned bits, bool nonzero) {
     case Case::Flags: copy = compare; break;
     case Case::Clobber: copy.clobbers = {flags}; break;
     case Case::Debug: {
+        fn.virtual_registers = {alias.mode};
+        fn.virtual_register_assignments.emplace_back(m::PhysicalRegisterId{alias.id});
         m::DebugValue value;
-        value.value = alias;
+        value.value = m::Register::virtual_register({0}, alias.mode);
+        set.defs = {*value.value};
         fn.debug_states = {{value}};
         branch.debug_state = 1;
         break;
@@ -85,7 +89,10 @@ bool check(Case which, unsigned bits, bool nonzero) {
     }
     fold_condition_branches(fn);
     const auto& result = code.back();
-    if (which != Case::Fold)
+    if (which == Case::Debug) {
+        cross::native::settle_resolved_locations(fn);
+        if (result.debug_state && !fn.debug_states[result.debug_state - 1].empty()) return false;
+    } else if (which != Case::Fold)
         return code.size() == 4 && code[1].opcode == Opcode::Cset &&
                result.condition_predicate == Opcode::BranchZero && result.uses.front() == pred;
     return code.size() == 3 && code[1].kind == Kind::Copy && result.condition_predicate.empty() &&

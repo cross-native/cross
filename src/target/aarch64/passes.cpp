@@ -7,6 +7,7 @@
 #include "backend/native/machine_pass.hpp"
 #include "backend/native/machine_transform.hpp"
 #include "backend/native/register_allocation.hpp"
+#include "backend/native/variable_locations.hpp"
 #include "common/control_flow.hpp"
 #include "common/options.hpp"
 #include "target/subtarget.hpp"
@@ -1186,9 +1187,7 @@ bool fold_low_masks(machine::Function& fn, const Subtarget& subtarget, bool spee
         const auto id = i.defs[0].id;
         if (definitions[id] == 1 && reads[id] == 1) sources[id] = &i;
     }
-    for (const auto& state : fn.debug_states)
-        for (const auto& value : state)
-            if (value.value && virtual_register(*value.value)) sources[value.value->id] = nullptr;
+    std::vector<bool> inverted(reads.size());
     bool changed = false;
     for (auto& block : fn.blocks) for (auto& i : block.instructions) {
         if (i.uses.size() != 2 || i.operands.size() != 2 || i.patch || i.defs.size() != 1) continue;
@@ -1214,12 +1213,14 @@ bool fold_low_masks(machine::Function& fn, const Subtarget& subtarget, bool spee
             else if (op == Opcode::Eor && profitable("eon", "eor")) i.opcode = machine_opcode(Opcode::Eon);
             else continue;
             imm.value = mode.bits == 32 ? 0xffffffffU : ~std::uint64_t{0};
+            inverted[base->defs[0].id] = inverted[shift->defs[0].id] = inverted[sub->defs[0].id] = true;
             i.uses = {i.uses[1 - side], shift->defs[0]};
             i.operands = {machine::RegisterOperand{i.uses[0]}, machine::RegisterOperand{i.uses[1]}};
             changed = true;
             break;
         }
     }
+    if (changed) native::discard_debug_values(fn, inverted);
     return changed;
 }
 
@@ -1320,6 +1321,7 @@ bool mask_sign_choice(Instruction& set, Register input, Condition sign) {
 // The signed condition handles overflow even at the signed minimum.
 bool share_range_flags(machine::Function& fn, RangeSelect strategy) {
     std::vector<unsigned> reads;
+    std::vector<bool> restricted;
     const auto private_result = [&](Register r) {
         if (!virtual_register(r)) return false;
         if (reads.empty()) {
@@ -1328,8 +1330,7 @@ bool share_range_flags(machine::Function& fn, RangeSelect strategy) {
                 for (auto use : op.uses) if (virtual_register(use)) ++reads[use.id];
                 for (auto use : op.live_across_call) if (virtual_register(use)) ++reads[use.id];
             }
-            for (const auto& state : fn.debug_states) for (const auto& value : state)
-                if (value.value && virtual_register(*value.value)) ++reads[value.value->id];
+            restricted.resize(reads.size());
         }
         return reads[r.id] == 1;
     };
@@ -1376,6 +1377,8 @@ bool share_range_flags(machine::Function& fn, RangeSelect strategy) {
                         std::swap(prior, mask);
                 }
             } else {
+                // The new predicate agrees only on the out-of-range arm.
+                restricted[pred.id] = true;
                 set_condition(set, sign_index, sign == Condition::Ge ? Condition::Gt : Condition::Le);
                 zero = std::move(range);
             }
@@ -1383,6 +1386,7 @@ bool share_range_flags(machine::Function& fn, RangeSelect strategy) {
             changed = true;
         }
     }
+    if (changed) native::discard_debug_values(fn, restricted);
     return changed;
 }
 
@@ -2258,20 +2262,17 @@ bool bias_field_cursors(machine::Function& fn) {
     struct Value {
         Site definition, access;
         unsigned defs{}, uses{};
-        bool observed{};
+        bool call_input{};
     };
     std::vector<Value> values(fn.virtual_registers.size());
-    for (const auto& state : fn.debug_states) for (const auto& d : state)
-        for (const auto r : {d.value, d.entry_register})
-            if (r && virtual_register(*r)) values[r->id].observed = true;
+    std::vector<bool> biased(values.size());
     for (auto& block : fn.blocks) for (auto& i : block.instructions) {
         for (auto r : i.defs) if (virtual_register(r)) {
             ++values[r.id].defs;
             values[r.id].definition = {&block, &i};
         }
         for (auto r : i.uses) if (virtual_register(r)) ++values[r.id].uses;
-        for (auto r : i.live_across_call) if (virtual_register(r)) values[r.id].observed = true;
-        if (i.debug_definition) values[i.debug_definition->value].observed = true;
+        for (auto r : i.live_across_call) if (virtual_register(r)) values[r.id].call_input = true;
         const auto form = access_form(decode_opcode(i.opcode));
         if (!form || form->pair || i.operands.size() != form->first + 2) continue;
         const auto* base = std::get_if<machine::RegisterOperand>(&i.operands[form->first]);
@@ -2279,7 +2280,7 @@ bool bias_field_cursors(machine::Function& fn) {
     }
     const auto private_word = [&](Register r, unsigned uses) {
         return virtual_register(r) && r.id < values.size() && r.mode.bits == 64 &&
-               !values[r.id].observed && values[r.id].defs == 1 && values[r.id].uses == uses;
+               !values[r.id].call_input && values[r.id].defs == 1 && values[r.id].uses == uses;
     };
     const auto amount = [](const Instruction& i) -> std::optional<std::int64_t> {
         if ((i.opcode != Opcode::AddImmediate && i.opcode != Opcode::SubImmediate) || i.uses.size() != 1 ||
@@ -2365,12 +2366,14 @@ bool bias_field_cursors(machine::Function& fn) {
             set_amount(bias, field);
             setup.emplace_back(&*entry, std::move(bias));
             set_amount(*limit, *extent + field);
+            biased[bound.id] = biased[cursor.id] = biased[next.id] = true;
             phi->uses[first] = start;
             phi->operands[2 * first + 1] = machine::RegisterOperand{start};
             offset->value = 0;
             break;
         }
     }
+    if (!setup.empty()) native::discard_debug_values(fn, biased);
     for (auto& [block, i] : setup) block->instructions.insert(block->instructions.end() - 1, std::move(i));
     return !setup.empty();
 }
@@ -3607,7 +3610,6 @@ static void fold_zero_branches(machine::Function& function, const Subtarget& sub
 void fold_condition_branches(machine::Function& function) {
     const Units units(function, true);
     std::optional<native::MachineLiveness> live;
-    native::LiveSet observed;
     for (auto& block : function.blocks) {
         auto& code = block.instructions;
         if (code.size() < 3 || !block.edge_programs.empty()) continue;
@@ -3633,15 +3635,11 @@ void fold_condition_branches(machine::Function& function) {
         if (!live) {
             live = native::compute_liveness(function, zero_register + 1, units,
                 [](const Instruction& i) { return i.opcode == Opcode::Phi; }, /*include_call_inputs=*/true);
-            // The incoming value and its PHI can have different names.
-            for (const auto& state : function.debug_states) for (const auto& binding : state) {
-                if (!binding.value) continue;
-                if (const auto unit = units(*binding.value)) observed.insert(*unit);
-            }
         }
-        if (observed.contains(*reg) || live->blocks[live->index(block.id)].out.contains(*reg) ||
+        if (live->blocks[live->index(block.id)].out.contains(*reg) ||
             !branch_on_flags(branch, condition_at(*set, 0))) continue;
         // Drop the coalesced copies of the dead value with its definition.
+        // settle_resolved_locations checks the remaining definitions after layout.
         const auto end = code.end() - 1;
         code.erase(std::remove_if(set, end, [&](const Instruction& i) {
             return units(i.defs.front()) == reg;
