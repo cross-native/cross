@@ -396,10 +396,13 @@ void schedule_counter(machine::Function& function, machine::Block& tail, Costs c
 
 } // namespace
 
-bool can_chain_selects(const Subtarget& subtarget) {
-    // Without an intervening compare the second select reads the first
-    // on the next cycle. Both are simple ALU operations in the model.
-    return subtarget.issue_width() >= 2 && !subtarget.schedule().empty() && subtarget.schedule()[Alu] == 1;
+RangeSelect range_select(const Subtarget& subtarget) {
+    const auto costs = subtarget.schedule();
+    if (subtarget.issue_width() < 2 || costs.empty() || costs[Alu] != 1) return RangeSelect::Separate;
+    // Allow the mask to issue alongside the comparison when its
+    // latency fits within the original compare-to-select chain.
+    if (costs[PairAlu] && costs[Shift] <= 2 * costs[Alu]) return RangeSelect::Mask;
+    return RangeSelect::Chained;
 }
 
 void schedule_words(machine::Function& function, const Subtarget& subtarget, bool rename) {

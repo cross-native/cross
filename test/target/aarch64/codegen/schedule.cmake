@@ -8,6 +8,8 @@ file(WRITE "${root}/tune.xm" [=[
 cpu "plain" { architecture = "aarch64"; inherits = "cortex-a53"; schedule = []; }
 cpu "inherited" { architecture = "aarch64"; inherits = "cortex-a53"; }
 cpu "dual" { architecture = "aarch64"; inherits = "generic"; issue_width = 2; }
+]=])
+set(slow_model [=[
 cpu "slow" {
     architecture = "aarch64";
     inherits = "generic";
@@ -17,10 +19,18 @@ cpu "slow" {
                 "pair.branch=1", "pair.compare=1", "pair.multiply=1"];
 }
 ]=])
+string(REPLACE "alu=2" "alu=1" fast_model "${slow_model}")
+string(REPLACE "slow" "late" late_model "${fast_model}")
+string(REPLACE "shift=2" "shift=3" late_model "${late_model}")
+string(REPLACE "slow" "single" single_model "${fast_model}")
+string(REPLACE "pair.alu=1" "pair.alu=0" single_model "${single_model}")
+file(APPEND "${root}/tune.xm" "${slow_model}${late_model}${single_model}")
 set(QEMU_CPU cortex-a53)
 set(OPT_LEVEL -O2)
 set(preoff -fno-schedule-insns)
 set(slow -mtune=slow)
+set(late -mtune=late)
+set(single -mtune=single)
 set(off -fno-schedule-insns2)
 set(generic -fschedule-insns2 -frename-registers)
 set(dual -mtune=dual)
@@ -31,7 +41,7 @@ set(plain -mtune=plain -fschedule-insns2)
 set(fixed -mtune=cortex-a53 -fschedule-insns2 -fno-rename-registers)
 set(inherited -mtune=inherited)
 set(on -mtune=cortex-a53 -fschedule-insns2 -frename-registers)
-foreach(mode preoff off slow a57off a57 a53off plain fixed inherited on dual generic)
+foreach(mode preoff off slow late single a57off a57 a53off plain fixed inherited on dual generic)
     set(OUTPUT "${root}/${mode}")
     set(options "--model=${root}/tune.xm" -fcheck-machine-writes ${${mode}})
     list(JOIN options " " FLAGS)
@@ -39,13 +49,13 @@ foreach(mode preoff off slow a57off a57 a53off plain fixed inherited on dual gen
     run_checked(assembly "${CC}" -target aarch64-none-elf -O2 ${options}
                 -S "${SOURCE}" -o "${OUTPUT}/code.s")
     file(READ "${OUTPUT}/code.s" asm_${mode})
-    foreach(name independent fields update choose dot skip scaled outside outside_wide shared inside)
+    foreach(name independent fields update choose dot skip scaled outside outside_wide shared inside masked masked_wide dependent)
         string(REGEX MATCH "\n${name}:[^;]*[.]size ${name}," ${name}_${mode} "${asm_${mode}}")
         if(NOT ${name}_${mode})
             message(FATAL_ERROR "missing ${name} in ${mode}")
         endif()
     endforeach()
-    if(mode MATCHES "^(generic|dual|on|fixed|inherited)$")
+    if(mode MATCHES "^(generic|dual|on|fixed|inherited|late|single)$")
         if(NOT outside_${mode} MATCHES "\tcmp w[0-9]+, #91\n\tcsel [^\n]+, le\n\tcsel [^\n]+, hi" OR
            NOT outside_wide_${mode} MATCHES "\tcmp x[0-9]+, #307\n\tcsel [^\n]+, gt\n\tcsel [^\n]+, ls")
             message(FATAL_ERROR "missing shared comparison in ${mode}")
@@ -58,8 +68,17 @@ foreach(mode preoff off slow a57off a57 a53off plain fixed inherited on dual gen
        NOT inside_${mode} MATCHES "\tcmp w[0-9]+, #0\n")
         message(FATAL_ERROR "lost an independent sign test in ${mode}")
     endif()
+    if(mode MATCHES "^(generic|dual|on|fixed|inherited)$")
+        if(NOT masked_${mode} MATCHES "\tbic [^\n]+, asr #31\n\tcmp [^\n]+, #91\n\tbic [^\n]+, asr #31\n\tcsel " OR
+           NOT masked_wide_${mode} MATCHES "\tand [^\n]+, asr #63\n\tcmp [^\n]+, #307\n\tcsel [^\n]+, ls" OR
+           NOT dependent_${mode} MATCHES "\tcsel [^\n]+, lt\n\tbic [^\n]+, asr #31")
+            message(FATAL_ERROR "unexpected sign mask or ordering in ${mode}")
+        endif()
+    elseif(masked_${mode} MATCHES "\tbic " OR masked_wide_${mode} MATCHES "\tand ")
+        message(FATAL_ERROR "unexpected sign mask in ${mode}")
+    endif()
     # All memory, call, stack and transfer sites keep their order.
-    string(REGEX MATCHALL "\t((ld[a-z]* [^,]+,|st[a-z]* [^,]+,|b[a-z.]*|ret|[a-z]+ sp)[^\n]*)" effects "${asm_${mode}}")
+    string(REGEX MATCHALL "\t((ld[a-z]* [^,]+,|st[a-z]* [^,]+,|b([.][a-z]+|r|l|lr)? |ret|[a-z]+ sp)[^\n]*)" effects "${asm_${mode}}")
     string(REGEX REPLACE "ldr [wx][0-9]+," "ldr reg," effects "${effects}")
     if(mode MATCHES "off$")
         set(original "${effects}")

@@ -8,7 +8,8 @@ namespace machine { struct Function; }
 
 namespace aarch64 {
 
-bool can_chain_selects(const Subtarget& subtarget);
+enum class RangeSelect { Separate, Chained, Mask };
+RangeSelect range_select(const Subtarget& subtarget);
 void schedule_words(machine::Function& function, const Subtarget& subtarget, bool rename);
 
 } // namespace aarch64

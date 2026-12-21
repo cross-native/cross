@@ -1291,10 +1291,31 @@ bool fold_negations(machine::Function& fn, const Subtarget& subtarget, Optimizat
     return changed;
 }
 
+// A choice between zero and a register can use the sign bit directly.
+// This leaves the comparison and the mask independent until the final
+// select, even when the comparison has to wait for an earlier flag use.
+bool mask_sign_choice(Instruction& set, Register input, Condition sign) {
+    if (!virtual_register(input) || set.defs.front().mode.bits != input.mode.bits) return false;
+    for (unsigned arm : {0U, 1U}) {
+        const auto zero = std::get<machine::RegisterOperand>(set.operands[arm]).value;
+        if (zero.kind != machine::RegisterKind::Physical || zero.id != zero_register) continue;
+        const auto value = std::get<machine::RegisterOperand>(set.operands[1 - arm]).value;
+        if (!virtual_register(value) || value.mode.bits != input.mode.bits) return false;
+        const bool clear_negative = (arm == 0) == (sign == Condition::Lt);
+        set.opcode = machine_opcode(clear_negative ? Opcode::Bic : Opcode::And);
+        set.uses = {value, input};
+        set.operands = {machine::RegisterOperand{value}, machine::RegisterOperand{input},
+                        machine::ImmediateOperand{2, 0, machine::i64, false},
+                        machine::ImmediateOperand{input.mode.bits - 1U, 0, machine::i64, false}};
+        return true;
+    }
+    return false;
+}
+
 // When a sign predicate is used only outside [0, bound], the signed
 // and unsigned conditions of the range comparison supply both tests.
 // The signed condition handles overflow even at the signed minimum.
-bool share_range_flags(machine::Function& fn, bool chain_selects) {
+bool share_range_flags(machine::Function& fn, RangeSelect strategy) {
     std::vector<unsigned> reads;
     const auto private_result = [&](Register r) {
         if (!virtual_register(r)) return false;
@@ -1322,7 +1343,7 @@ bool share_range_flags(machine::Function& fn, bool chain_selects) {
             if (zero.opcode != Opcode::CmpImmediate || range.opcode != Opcode::CmpImmediate ||
                 zero.patch || range.patch || set.patch || select.patch ||
                 (set.opcode != Opcode::Cset && set.opcode != Opcode::Csetm &&
-                 !(chain_selects && set.opcode == Opcode::Csel)) ||
+                 !(strategy != RangeSelect::Separate && set.opcode == Opcode::Csel)) ||
                 zero.uses.size() != 1 || zero.uses != range.uses ||
                 std::get<machine::ImmediateOperand>(zero.operands[1]).value != 0) continue;
             const auto bits = zero.uses[0].mode.bits;
@@ -1336,8 +1357,25 @@ bool share_range_flags(machine::Function& fn, bool chain_selects) {
             const auto arm = outer == Condition::Hi ? 0U : 1U;
             const auto pred = std::get<machine::RegisterOperand>(select.operands[arm]).value;
             if (pred != set.defs.front() || !private_result(pred)) continue;
-            set_condition(set, sign_index, sign == Condition::Ge ? Condition::Gt : Condition::Le);
-            zero = std::move(range);
+            if (strategy == RangeSelect::Mask && set.opcode == Opcode::Csel &&
+                mask_sign_choice(set, zero.uses.front(), sign)) {
+                auto& mask = zero;
+                mask = std::move(set);
+                set = std::move(range);
+                // Overlap the mask with a preceding independent select
+                // before allocation can give it a dying input's register.
+                // Its sole reader is the outer select below.
+                if (i >= 4 && code[i - 4].opcode == Opcode::Csel && !code[i - 4].patch) {
+                    auto& prior = code[i - 4];
+                    const auto result = prior.defs.front();
+                    if (virtual_register(result) && result.id != pred.id &&
+                        result.id != mask.uses[0].id && result.id != mask.uses[1].id)
+                        std::swap(prior, mask);
+                }
+            } else {
+                set_condition(set, sign_index, sign == Condition::Ge ? Condition::Gt : Condition::Le);
+                zero = std::move(range);
+            }
             code.erase(code.begin() + static_cast<std::ptrdiff_t>(i - 1));
             changed = true;
         }
@@ -2960,9 +2998,9 @@ unsigned optimize_selected(machine::Function& function, const hir::Module& modul
                                options.optimize_for == OptimizationGoal::MinimumSize;
         const bool negations = options.machine_combine && fold_negations(target, subtarget, options.optimize_for);
         const bool dead = eliminate_dead_definitions(target);
-        const bool chain_selects = options.optimize_for == OptimizationGoal::Speed &&
-            options.schedule_insns && options.schedule_insns2 && can_chain_selects(subtarget);
-        const bool shared = options.machine_combine && share_range_flags(target, chain_selects);
+        const auto strategy = options.optimize_for == OptimizationGoal::Speed &&
+            options.schedule_insns && options.schedule_insns2 ? range_select(subtarget) : RangeSelect::Separate;
+        const bool shared = options.machine_combine && share_range_flags(target, strategy);
         const bool flags_folded = options.machine_combine && fold_arithmetic_flags(target);
         const auto strict = resolved_bool(options, "m.strict-align");
         const bool packed = options.tree_slp_vectorize && options.machine_combine &&

@@ -133,6 +133,28 @@ global i32 inside(in i32 x, in i32 below, in i32 above) {
     return (u32)x <= 91u32 ? other : x;
 }
 
+[[noinline, runtime_only]]
+global i32 masked(in i32 x, in i32 y, in i32 cap) {
+    i32 low = x < 0 ? 0 : cap;
+    i32 first = (u32)x > 91u32 ? low : x;
+    i32 high = y < 0 ? 0 : cap;
+    i32 second = (u32)y > 91u32 ? high : y;
+    return first ^ second;
+}
+
+[[noinline, runtime_only]]
+global i64 masked_wide(in i64 x, in i64 below) {
+    i64 other = x >= 0 ? 0 : below;
+    return (u64)x <= 307u64 ? x : other;
+}
+
+[[noinline, runtime_only]]
+global i32 dependent(in i32 x, in i32 y, in i32 a, in i32 b) {
+    i32 cap = x < 50 ? a : b;
+    i32 other = y < 0 ? 0 : cap;
+    return (u32)y > 91u32 ? other : y;
+}
+
 global u32 test_main() {
     u64 a[16] = {7, 8, 0x100000003u64, 12};
     u64 b[16] = {9, 10, 11, 13};
@@ -165,5 +187,12 @@ global u32 test_main() {
         outside_wide(0x7fffffffffffffffi64, -9, 12) != 12) return 17;
     if (shared(5, 8, 12) != 9 || shared(-1, 8, 12) != 0) return 18;
     if (inside(5, 8, 12) != 12 || inside(-1, 8, 12) != -1) return 19;
+    if (masked(-1, 91, 35) != 91 || masked(0, 92, 35) != 35 ||
+        masked(92, (i32)0x80000000u32, 17) != 17 || masked(2, 4, 35) != 6) return 20;
+    if (masked_wide((i64)0x8000000000000000u64, -9) != -9 ||
+        masked_wide(-1, 12) != 12 || masked_wide(307, 19) != 307 ||
+        masked_wide(308, 19) != 0 || masked_wide(0x7fffffffffffffffi64, 19) != 0) return 21;
+    if (dependent(49, 92, 7, 8) != 7 || dependent(50, 92, 7, 8) != 8 ||
+        dependent(11, -1, 7, 8) != 0) return 22;
     return 0;
 }
