@@ -17,7 +17,10 @@ foreach(level O2 O3 Os Oz)
     endif()
     set(entry_guard "movz[ \t]+x[0-9]+, #0\n\tcbz[ \t]+x[0-9]+, ")
     set(flags_entry_guard "movz[ \t]+x[0-9]+, #0\n\tcmp[ \t]+x[0-9]+, x[0-9]+\n\tb[.]eq[ \t]")
-    set(cleanup_guard "add[ \t]+x[0-9]+, x[0-9]+, #4\n[^\n]*:\n\tcmp[^\n]+\n\tb[.]ne[^\n]+\n[^\n]*:\n\tcmp[^\n]+\n\tb[.]cs[ \t]")
+    # The scheduler can fill a load delay with the increment. Allow the
+    # remaining straight-line work before the latch, but no transfer.
+    set(group_tail "(\t(ldr|and|eor|add)[ \t]+[^\n]+\n)*")
+    set(cleanup_guard "add[ \t]+x[0-9]+, x[0-9]+, #4\n${group_tail}[^\n]*:\n\tcmp[^\n]+\n\tb[.]ne[^\n]+\n[^\n]*:\n\tcmp[^\n]+\n\tb[.]cs[ \t]")
     if(level MATCHES "^O[23]$")
         if(NOT body MATCHES "${entry_guard}" OR NOT body MATCHES "${cleanup_guard}")
             message(FATAL_ERROR "${level}: group entry and cleanup should fall through\n${body}")
