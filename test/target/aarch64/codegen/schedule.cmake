@@ -42,6 +42,7 @@ set(plain57off -mtune=plain57 -fno-schedule-insns2)
 set(plain57 -mtune=plain57)
 set(paired -mtune=cortex-a57.cortex-a53)
 set(a57preoff -mtune=cortex-a57 -fno-schedule-insns)
+set(a57bothoff -mtune=cortex-a57 -fno-schedule-insns -fno-schedule-insns2)
 set(a53preoff -mtune=cortex-a53 -fno-schedule-insns)
 set(a57fixed -mtune=cortex-a57 -fno-rename-registers)
 set(a57off -mtune=cortex-a57 -fno-schedule-insns2)
@@ -52,7 +53,7 @@ set(plain -mtune=plain -fschedule-insns2)
 set(fixed -mtune=cortex-a53 -fschedule-insns2 -fno-rename-registers)
 set(inherited -mtune=inherited)
 set(on -mtune=cortex-a53 -fschedule-insns2 -frename-registers)
-foreach(mode preoff off slow late single noextra a57preoff a57off plain57off plain57 a57fixed a57
+foreach(mode preoff off slow late single noextra a57bothoff a57preoff a57off plain57off plain57 a57fixed a57
              paired a53preoff a53off plainoff plain fixed inherited on dual generic)
     set(OUTPUT "${root}/${mode}")
     set(options "--model=${root}/tune.xm" -fcheck-machine-writes ${${mode}})
@@ -127,8 +128,11 @@ endif()
 if(NOT fields_fixed STREQUAL fields_a53off OR NOT fields_on MATCHES "ubfx [^\n]+\n\tubfx ")
     message(FATAL_ERROR "expected both field extracts before their shifts\n${fields_on}")
 endif()
-if(NOT independent_a57off MATCHES "ldr [^\n]+\n\tadd [^\n]+, #3\n" OR
-   NOT independent_a57 MATCHES "\teor [^\n]+\n\tadd [^\n]+, #3\n" OR
+# Either scheduler can cover the four-cycle load on its own.
+if(NOT independent_a57bothoff MATCHES "ldr [^\n]+\n\tadd [^\n]+, #3\n" OR
+   NOT independent_a57preoff MATCHES "\teor [^\n]+\n\tadd [^\n]+, #3\n" OR
+   NOT independent_a57off MATCHES "\teor [^\n]+\n\tadd [^\n]+, #3\n" OR
+   NOT independent_a57 STREQUAL independent_a57off OR
    NOT independent_a57 STREQUAL independent_a57fixed OR
    NOT fields_a57fixed STREQUAL fields_a57off OR NOT fields_a57 STREQUAL fields_on)
     message(FATAL_ERROR "unexpected A57 load or field scheduling")
