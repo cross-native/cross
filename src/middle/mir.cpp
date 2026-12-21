@@ -12505,11 +12505,12 @@ std::vector<std::optional<std::size_t>> inline_managed_calls(ManagedModule& modu
                           const CallTransport& call_transport,
                           InlineWalkBudget& spend,
                           InlineBudgetUsage* usage,
-                          std::span<const std::optional<InlineSiteId>> revisit = {}) {
+                          std::span<const std::optional<InlineSiteId>> revisit = {},
+                          const std::unordered_map<std::uint32_t, ManagedFunction>* headers = nullptr) {
     const auto ordinary_limit =
         static_cast<std::size_t>(options.inline_unit_limit);
     const auto* inline_limit = find_resolved_option(options, "f.inline-limit");
-    const bool credit_retirement = options.optimize_for == OptimizationGoal::Speed &&
+    const bool credit_retirement = !headers && options.optimize_for == OptimizationGoal::Speed &&
         inline_limit && inline_limit->origin == OptionOrigin::Preset &&
         (options.tree_loop_vectorize || options.tree_slp_vectorize) &&
         !subtarget.target().native_vector_widths.empty();
@@ -12660,6 +12661,10 @@ std::vector<std::optional<std::size_t>> inline_managed_calls(ManagedModule& modu
     for (std::size_t i = 0; i < module.functions.size(); ++i)
         body_index[module.functions[i].source.value] = i;
     const auto find_body = [&](hir::FunctionId id) -> const ManagedFunction* {
+        if (headers) {
+            const auto found = headers->find(id.value);
+            if (found != headers->end()) return &found->second;
+        }
         const auto index = body_index[id.value];
         return index == no_body ? nullptr : &module.functions[index];
     };
@@ -12688,7 +12693,11 @@ std::vector<std::optional<std::size_t>> inline_managed_calls(ManagedModule& modu
         const auto call_id = caller.blocks[block_index].values[position];
         const auto& call = caller.values[call_id.value];
         if (call.kind != ValueKind::Call || !call.callee) return std::nullopt;
-        if (!revisit.empty() &&
+        if (headers) {
+            if (required_only || !headers->contains(call.callee->value) ||
+                !loop_depth(state, block_index))
+                return std::nullopt;
+        } else if (!revisit.empty() &&
             (!call.inline_site || call.inline_site->value < revisit[caller.source.value]->value))
             return std::nullopt;
         const auto& caller_entity = hir_module.function(caller.source);
@@ -12772,7 +12781,13 @@ std::vector<std::optional<std::size_t>> inline_managed_calls(ManagedModule& modu
                 if (fresh) entry->second = estimate();
                 return entry->second;
             }();
-            return SiteCost{revision, cost, inline_growth(caller, *callee, call, cost, own, hir_module)};
+            // The fallback keeps the original interface. Replace the
+            // generic call estimate with at least its actual transport.
+            const auto extra = headers && own > 1 + call.call_arguments.size()
+                ? own - 1 - call.call_arguments.size() : 0;
+            const auto charged = cost + extra;
+            return SiteCost{revision, charged,
+                            inline_growth(caller, *callee, call, charged, own, hir_module)};
         };
         const auto [revision, cost, growth, packs] = [&] {
             if (!budget) return price(0);
@@ -12790,7 +12805,7 @@ std::vector<std::optional<std::size_t>> inline_managed_calls(ManagedModule& modu
         if (sites) {
             overall = growth * static_cast<std::ptrdiff_t>(
                                    std::max(1U, sites->calls[call.callee->value])) -
-                      (sites->kept[call.callee->value] ? 0
+                      (headers || sites->kept[call.callee->value] ? 0
                                                        : static_cast<std::ptrdiff_t>(cost));
         }
         const std::size_t hint =
@@ -12810,7 +12825,7 @@ std::vector<std::optional<std::size_t>> inline_managed_calls(ManagedModule& modu
         const auto measure = [&] {
             auto group_growth = growth;
             // A last direct call can replace its out-of-line body.
-            if (sites && sites->calls[call.callee->value] == 1 && !sites->kept[call.callee->value])
+            if (!headers && sites && sites->calls[call.callee->value] == 1 && !sites->kept[call.callee->value])
                 candidate.credit = body_cost(*callee);
             group_growth -= static_cast<std::ptrdiff_t>(candidate.credit);
             // A percentage uses the same instruction estimate as the unit.
@@ -41138,33 +41153,233 @@ std::uint64_t estimated_body_bytes(const ManagedFunction& function, const hir::M
            subtarget.target().cost_model.inline_instruction_bytes;
 }
 
+namespace {
+
+// A conditional call rejoins a read-only test. Keep a small returning
+// arm of that test in the caller. Either miss goes to the original
+// function with its original arguments. Neither miss has executed the
+// call or committed any updates, even when two arguments alias.
+std::optional<ManagedFunction> guarded_return(
+    const ManagedFunction& original, const hir::Module& hir,
+    const Subtarget& subtarget, const CompilerOptions& options,
+    std::size_t transport, unsigned branch) {
+    const auto& entry = original.blocks[original.entry.value];
+    if (entry.terminator.kind != TerminatorKind::ConditionalBranch ||
+        !entry.predecessors.empty()) return {};
+    auto slow = entry.terminator.successors[0];
+    auto test = entry.terminator.successors[1];
+    const auto calls = [&](BlockId id) {
+        const auto& block = original.blocks[id.value];
+        return block.terminator.kind == TerminatorKind::Branch &&
+               std::ranges::any_of(block.values, [&](ValueId value) {
+                   return original.values[value.value].kind == ValueKind::Call;
+               });
+    };
+    if (!calls(slow)) std::swap(slow, test);
+    if (!calls(slow)) return {};
+    auto bypass = entry.id;
+    const auto& skip = original.blocks[test.value];
+    if (skip.terminator.kind == TerminatorKind::Branch &&
+        skip.predecessors.size() == 1 && skip.values.empty()) {
+        bypass = test;
+        test = skip.terminator.successors.front();
+    }
+    const auto& taken = original.blocks[slow.value];
+    const auto& join = original.blocks[test.value];
+    if (taken.terminator.successors.front() != test || taken.predecessors.size() != 1 ||
+        join.predecessors.size() != 2 || join.terminator.kind != TerminatorKind::ConditionalBranch)
+        return {};
+    // Each arm must be entered only through the test. Otherwise
+    // redirecting just its edge could leave a second path into the
+    // discarded arm and stale inputs to its phis.
+    const auto& arms = join.terminator.successors;
+    if (arms[0] == arms[1] || original.blocks[arms[0].value].predecessors.size() != 1 ||
+        original.blocks[arms[1].value].predecessors.size() != 1) return {};
+    // A retry can repeat both branches. Require the saved interface
+    // transfers and return to cover at least their issue cost.
+    if (transport + 1 < 2 * branch) return {};
+    auto body = original;
+    promote_scalar_slots(body, hir);
+    if (!body.slots.empty()) return {};
+    propagate_trivial_copies(body, hir);
+    eliminate_dead_values(body, hir, options.floating_environment);
+    for (auto block : {body.entry, test}) {
+        for (auto id : body.blocks[block.value].values) {
+            const auto& value = body.values[id.value];
+            if (value.kind == ValueKind::Parameter) continue;
+            if ((value.kind == ValueKind::PointerLoad || value.kind == ValueKind::IndexedLoad ||
+                 value.kind == ValueKind::GlobalLoad) && !value.is_volatile_access &&
+                if_conversion_scalar_type(hir, value.type)) continue;
+            if (!safely_speculatable_for_if_conversion(value, body, hir)) return {};
+        }
+    }
+    // Only split disjoint regions. In particular, a back edge must
+    // never end up retrying after the first mutation of the state.
+    std::vector<std::optional<std::size_t>> costs(body.blocks.size());
+    const auto size = estimated_instructions(body, hir, subtarget, options, {}, {}, costs);
+    if (size <= options.inline_unit_limit) return {};
+    const DominatorTree dom(body);
+    if (!reducible_control_flow(body, dom)) return {};
+    std::size_t cost[2]{};
+    bool returns[2]{};
+    for (const auto& block : body.blocks) {
+        if (block.id == body.entry || block.id == bypass || block.id == slow || block.id == test) continue;
+        const bool left = dom.dominates(arms[0], block.id);
+        const bool right = dom.dominates(arms[1], block.id);
+        if (left == right) return {};
+        const auto arm = right ? 1 : 0;
+        cost[arm] += costs[block.id.value].value_or(0);
+        returns[arm] |= block.terminator.kind == TerminatorKind::Return;
+    }
+    const auto hot = cost[0] < cost[1] ? 0U : 1U;
+    const auto prefix = costs[body.entry.value].value_or(0) + costs[test.value].value_or(0);
+    const auto copy = prefix + cost[hot] + transport;
+    if (!returns[hot] || copy > cost[1 - hot] || copy > options.inline_unit_limit) return {};
+    const UseLists uses(body);
+    for (const auto& block : body.blocks) {
+        if (!dom.dominates(arms[hot], block.id)) continue;
+        for (auto pred : block.predecessors)
+            if (dom.dominates(block.id, pred)) return {};
+        for (auto id : block.values) {
+            auto& value = body.values[id.value];
+            if (value.kind == ValueKind::Call) return {};
+            // The fallback keeps the parameter live. Lifting a single
+            // constant offset of it would need another preserved register
+            // for the entire loop, even on paths that skip both tests.
+            if (value.kind != ValueKind::IndexedAddress || uses.uses(id).size() != 1 ||
+                body.values[value.operands[1].value].kind != ValueKind::ConstantInteger)
+                continue;
+            auto base = value.operands.front();
+            while (body.values[base.value].kind == ValueKind::Cast &&
+                   body.values[base.value].cast == CastOperation::Reinterpret)
+                base = body.values[base.value].operands.front();
+            if (body.values[base.value].kind == ValueKind::Parameter)
+                value.keep_in_loop = true;
+        }
+    }
+
+    auto& stub = body.blocks[slow.value];
+    auto& check = body.blocks[test.value];
+    check.predecessors = {bypass};
+    std::erase_if(body.effects[check.effect.value].incoming,
+                  [&](const EffectIncoming& edge) { return edge.predecessor == slow; });
+    check.terminator.successors[1 - hot] = slow;
+    stub.predecessors.push_back(test);
+    body.effects[stub.effect.value].incoming.push_back({test, check.terminator.effect});
+    stub.values.clear();
+    stub.probes.clear();
+    stub.terminator = {TerminatorKind::Return, stub.location, {}, {}, stub.effect};
+    ManagedValue call;
+    call.kind = ValueKind::Call;
+    call.type = body.result_type;
+    call.location = stub.location;
+    call.callee = body.source;
+    for (const auto arg : body.parameters) {
+        call.operands.push_back(arg);
+        call.call_arguments.push_back({arg, {}, body.values[arg.value].type});
+    }
+    const auto result = append_effectful_value(body, slow, std::move(call));
+    if (!void_type(hir, body.result_type)) stub.terminator.value = result;
+    prune_unreachable_blocks(body);
+    refresh_debug_bindings(body);
+    return body;
+}
+
+// Full inlining goes first. Revisit only callers of eligible private
+// helpers, spending the remainder of the caller and group allowances.
+void inline_guarded_returns(ManagedModule& module, hir::Module& hir, const Subtarget& subtarget,
+                            const CompilerOptions& options, Diagnostics& diagnostics,
+                            const data::Module& data, const CallTransport& transport,
+                            InlineWalkBudget& spend, InlineBudgetUsage* usage) {
+    if (spend.group && !*spend.group) return;
+    const auto branch = *subtarget.target().cost_model.conditional_branch;
+    std::unordered_map<std::uint32_t, ManagedFunction> headers;
+    std::optional<CallSites> sites;
+    for (const auto& body : module.functions) {
+        const auto id = body.source.value;
+        const auto& entity = hir.function(body.source);
+        if (body.blocks.size() < 5 || body.blocks[body.entry.value].terminator.kind !=
+                TerminatorKind::ConditionalBranch ||
+            entity.abi_contract != hir::AbiContract::Dynamic || entity.abi_explicit ||
+            entity.address_taken || entity.section || entity.mergeable || entity.noreturn() ||
+            !body.labels.empty() || !entity.clobbers.empty() || entity.result_location ||
+            has_function_attribute(entity, "noinline") ||
+            has_function_attribute(entity, "always_inline") ||
+            (!scalar_type(hir, body.result_type) && !void_type(hir, body.result_type)) ||
+            std::ranges::any_of(entity.parameters, [&](const auto& arg) {
+                return arg.mode != ParameterMode::In || !scalar_type(hir, arg.type);
+            })) continue;
+        const auto call = 1 + (transport ? transport(entity) : std::nullopt)
+                                  .value_or(body.parameters.size());
+        auto header = guarded_return(body, hir, subtarget, options, call,
+                                     std::max(1U, subtarget.instruction_cost(branch).issue));
+        if (!header) continue;
+        if (!sites) sites = count_call_sites(module, hir, data);
+        if (!sites->calls[id] || sites->kept[id] ||
+            inline_blocker(body, entity, entity, hir, options.floating_environment, false, false) ||
+            allocates_dynamic_stack(body) ||
+            std::ranges::any_of(body.values, [](const auto& value) {
+                return value.kind == ValueKind::ReturnAddress || value.kind == ValueKind::StackAddress;
+            })) continue;
+        std::vector<bool> seen(sites->edges.size());
+        std::vector<hir::FunctionId> pending{body.source};
+        while (!pending.empty() && !seen[id]) {
+            const auto current = pending.back();
+            pending.pop_back();
+            for (const auto next : sites->edges[current.value])
+                if (!seen[next.value]) {
+                    seen[next.value] = true;
+                    pending.push_back(next);
+                }
+        }
+        if (!seen[id]) headers.emplace(id, std::move(*header));
+    }
+    if (headers.empty()) return;
+    std::vector<std::optional<InlineSiteId>> visit(hir.functions.size());
+    for (const auto& body : module.functions) {
+        const auto id = body.source.value;
+        if (!headers.contains(id) && std::ranges::any_of(sites->edges[id], [&](auto target) {
+                return headers.contains(target.value);
+            })) visit[id] = InlineSiteId{};
+    }
+    inline_managed_calls(module, hir, subtarget, options, diagnostics,
+                         &data, transport, spend, usage, visit, &headers);
+}
+
+} // namespace
+
 void inline_calls(ManagedModule& module, hir::Module& hir_context,
                   const Subtarget& subtarget, const CompilerOptions& options,
                   Diagnostics& diagnostics, const data::Module* data_module,
                   const CallTransport& call_transport, InlineBudgetUsage* usage) {
     InlineWalkBudget spend{data_module ? options.inline_group_growth : std::nullopt, {}};
+    const bool partial = data_module && options.inline_functions && options.tree_copy_prop &&
+        options.inline_unit_limit && subtarget.target().cost_model.conditional_branch &&
+        !module.sample_profile && resolved_bool(options, "f.partial-inlining");
     std::vector<std::optional<InlineSiteId>> revisit;
-    if (data_module && options.inline_functions && options.inline_functions_called_once) {
+    if (data_module && options.inline_functions && (options.inline_functions_called_once || partial)) {
         spend.expanded_units.resize(hir_context.functions.size());
         revisit.resize(hir_context.functions.size());
     }
     const auto prices = inline_managed_calls(module, hir_context, subtarget, options, diagnostics,
                                              data_module, call_transport, spend, usage);
-    if (!data_module || (!options.print_inlining && !options.inline_functions_called_once)) return;
+    if (!data_module || (!options.print_inlining && !options.inline_functions_called_once && !partial)) return;
     // The listing and called-once growth limits both price the bodies that
     // ordinary and required inlining left.
     std::vector<InlineSize> original;
     if (options.inline_functions_called_once) original.resize(hir_context.functions.size());
-    run_jobs(module.functions.size(), options.jobs, [&](std::size_t index) {
-        auto& function = module.functions[index];
-        const auto id = function.source.value;
-        const auto operations = !prices.empty() && prices[id] ? *prices[id]
-            : estimated_instructions(function, hir_context, subtarget, options);
-        if (options.print_inlining)
-            function.estimated_inline_bytes = operations * subtarget.target().cost_model.inline_instruction_bytes;
-        if (options.inline_functions_called_once)
-            original[id] = inline_size(function, hir_context, subtarget, operations);
-    });
+    if (options.inline_functions_called_once || options.print_inlining) {
+        run_jobs(module.functions.size(), options.jobs, [&](std::size_t index) {
+            auto& function = module.functions[index];
+            const auto id = function.source.value;
+            const auto operations = !prices.empty() && prices[id] ? *prices[id]
+                : estimated_instructions(function, hir_context, subtarget, options);
+            if (options.print_inlining)
+                function.estimated_inline_bytes = operations * subtarget.target().cost_model.inline_instruction_bytes;
+            if (options.inline_functions_called_once)
+                original[id] = inline_size(function, hir_context, subtarget, operations);
+        });
+    }
     // Specialization cleanup has no complete data-reference graph and must
     // leave the function set intact until its ABI plans have been rebuilt.
     if (options.inline_functions_called_once)
@@ -41176,6 +41391,9 @@ void inline_calls(ManagedModule& module, hir::Module& hir_context,
     if (std::ranges::any_of(revisit, [](const auto& site) { return site.has_value(); }))
         inline_managed_calls(module, hir_context, subtarget, options, diagnostics,
                              data_module, call_transport, spend, usage, revisit);
+    if (partial)
+        inline_guarded_returns(module, hir_context, subtarget, options, diagnostics, *data_module,
+                               call_transport, spend, usage);
 }
 
 void optimize_after_inlining(ManagedModule& module, hir::Module& hir_context,

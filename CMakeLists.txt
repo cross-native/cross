@@ -10764,6 +10764,28 @@ if(BUILD_TESTING)
             -P "${CMAKE_SOURCE_DIR}/test/target/aarch64/codegen/runtime.cmake")
     set_tests_properties(cross_clone_cost_runtime_aarch64_O3 PROPERTIES
         LABELS "check.runtime;arch.aarch64;middle;backend.native;feature.optimization;feature.calls;endian.little;opt.O3")
+    add_test(NAME cross_partial_inline_codegen_aarch64
+        COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/test/middle/partial_inline.py"
+            $<TARGET_FILE:cross_cc> "${CMAKE_CURRENT_BINARY_DIR}/partial-inline-aarch64.s")
+    set_tests_properties(cross_partial_inline_codegen_aarch64 PROPERTIES
+        LABELS "check.compile;arch.aarch64;middle;backend.native;feature.optimization;feature.calls")
+    foreach(mode O2 O3 Os Oz O2-off O3-off)
+        string(REGEX REPLACE "-off$" "" level "${mode}")
+        set(flags "-fno-eval-calls")
+        if(mode MATCHES "-off$")
+            string(APPEND flags " -fno-partial-inlining")
+        endif()
+        add_test(NAME cross_partial_inline_runtime_aarch64_${mode}
+            COMMAND "${CMAKE_COMMAND}" -DCC=$<TARGET_FILE:cross_cc>
+                -DAS=$<TARGET_FILE:cross_as> -DLD=$<TARGET_FILE:cross_ld>
+                -DSOURCE=${CMAKE_SOURCE_DIR}/test/middle/partial_inline.x
+                -DOPT_LEVEL=-${level} "-DFLAGS=${flags}"
+                -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/partial-inline-aarch64-${mode}
+                -P "${CMAKE_SOURCE_DIR}/test/target/aarch64/codegen/runtime.cmake")
+        set_tests_properties(cross_partial_inline_runtime_aarch64_${mode} PROPERTIES
+            SKIP_REGULAR_EXPRESSION "skipping: qemu-system-aarch64"
+            LABELS "check.runtime;arch.aarch64;middle;backend.native;feature.optimization;feature.calls;endian.little;opt.${level}")
+    endforeach()
     set(context_source "${CMAKE_SOURCE_DIR}/test/middle/inline_context.x")
     foreach(arch x86_64 aarch64 mips)
         if(arch STREQUAL "x86_64")

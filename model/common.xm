@@ -152,6 +152,7 @@ optimization "O2" {
     f.thread-jumps-limit = 6;
     f.vector-interleave = 4;
     f.inline-limit = 36;
+    f.partial-inlining = true;
     f.inline-growth-outside-loops = 8;
     f.inline-callee-growth = 14;
     f.inline-hot-limit = 72;
@@ -217,6 +218,7 @@ optimization "Os" {
     f.thread-jumps-limit = 0;
     f.size-loop-growth = 2;
     f.if-conversion-limit = 2;
+    f.partial-inlining = false;
     f.inline-limit = 10;
     f.inline-growth-outside-loops = 10;
     f.inline-hot-limit = 0;
