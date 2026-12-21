@@ -960,6 +960,57 @@ bool capture_context_checks() {
     return ok;
 }
 
+bool narrow_debug_values() {
+    using namespace cross;
+    using namespace cross::mir;
+    auto module = transform_hir();
+    hir::Type byte;
+    byte.kind = hir::Type::Kind::Builtin;
+    byte.builtin = BuiltinType::U8;
+    module.types.push_back(byte);
+    const auto bytes = module.vector_of(*module.builtin(BuiltinType::U8), 16);
+    const auto words = module.vector_of(*module.builtin(BuiltinType::U32), 16);
+
+    // Name the promoted sum as well as its truncated result.
+    ManagedFunction fn;
+    auto& block = fn.blocks.emplace_back();
+    for (auto type : {bytes, words, words, bytes}) {
+        const ValueId id{static_cast<std::uint32_t>(fn.values.size())};
+        auto& value = fn.values.emplace_back();
+        value.id = id;
+        value.type = type;
+        block.values.push_back(id);
+    }
+    fn.values[0].kind = ValueKind::Parameter;
+    fn.values[1].kind = ValueKind::Cast;
+    fn.values[1].cast = CastOperation::ZeroExtend;
+    fn.values[1].operands = {{0}};
+    fn.values[2].kind = ValueKind::Binary;
+    fn.values[2].binary = BinaryOperation::Add;
+    fn.values[2].operands = {{1}, {1}};
+    fn.values[3].kind = ValueKind::Cast;
+    fn.values[3].cast = CastOperation::Truncate;
+    fn.values[3].operands = {{2}};
+    block.terminator = {TerminatorKind::Return, {}, ValueId{3}, {}, {0}};
+    fn.debug_variables = {{"sum", words, {}, {}, {}, {}}, {"result", bytes, {}, {}, {}, {}}};
+    fn.debug_bindings = {{{0}, ValueId{2}, {}, {{2}}, {}}, {{1}, ValueId{3}, {}, {{3}}, {}}};
+    const auto narrowed = narrow_vector_expressions(fn, module, 128);
+    bool ok = expect(narrowed && narrowed->values[2].type == bytes &&
+                     !narrowed->debug_bindings[0].value && narrowed->debug_bindings[1].value == ValueId{3},
+                     "narrowing must end only the promoted sum's binding");
+
+    // Other packed rewrites remove the promotion and the intermediate
+    // altogether. Only the byte result should follow its new value id.
+    fn.values[3].kind = ValueKind::Binary;
+    fn.values[3].binary = BinaryOperation::Add;
+    fn.values[3].operands = {{0}, {0}};
+    block.values = {{0}, {3}};
+    compact_managed_values(fn);
+    ok &= expect(!fn.debug_bindings[0].value && fn.debug_bindings[1].value == ValueId{1},
+                 "compaction must not bind the removed sum to the packed result");
+    return ok;
+}
+
 int main() {
     using namespace cross::mir;
     bool ok = local_pointer_analysis_checks();
@@ -967,6 +1018,7 @@ int main() {
     ok &= type_class_checks();
     ok &= placement_checks();
     ok &= capture_context_checks();
+    ok &= narrow_debug_values();
     auto function = loop_function();
 
     UseLists uses(function);

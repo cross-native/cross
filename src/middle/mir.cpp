@@ -15802,7 +15802,6 @@ const ManagedValue& scalar_or_splat_lane(const ManagedFunction& function,
 bool keep_packed_byte_division(ManagedFunction& function, const hir::Module& module,
                                const Subtarget& subtarget) {
     std::optional<UseLists> uses;
-    std::unordered_set<std::uint32_t> debug_observers;
     std::unordered_set<std::uint32_t> removed;
     for (auto& block : function.blocks) {
         std::vector<ValueId> rewritten;
@@ -15827,16 +15826,11 @@ bool keep_packed_byte_division(ManagedFunction& function, const hir::Module& mod
             if (!std::ranges::all_of(std::array{Operation::ShiftLeft, Operation::ShiftRightLogical,
                                               Operation::Compare, Operation::BitAnd,
                                               Operation::Add, Operation::Subtract}, packed)) continue;
-            if (!uses) {
-                uses.emplace(function);
-                for (const auto& binding : function.debug_bindings)
-                    if (binding.value) debug_observers.insert(binding.value->value);
-            }
+            if (!uses) uses.emplace(function);
             const auto only_used_by = [&](ValueId value, ValueId user) {
-                return !debug_observers.contains(value.value) &&
-                    std::ranges::all_of(uses->uses(value), [&](const ValueUse& use) {
-                        return use.user == user;
-                    });
+                return std::ranges::all_of(uses->uses(value), [&](const ValueUse& use) {
+                    return use.user == user;
+                });
             };
             if (!only_used_by(division.id, id)) continue;
             const auto byte = *shape.element;
@@ -33858,7 +33852,6 @@ bool peel_loops_completely(ManagedFunction& function, const ManagedModule& manag
                          function.blocks[id.value].predecessors.size() == 1);
                 });
             if (!batch && linear && &loop == &loops.front() && loops.size() > 1 &&
-                function.debug_bindings.empty() &&
                 std::all_of(function.blocks.begin(), function.blocks.end(),
                             [&](const auto& block) { return dominators.reachable(block.id); })) {
                 batch.emplace(function.blocks.size());
@@ -40030,9 +40023,6 @@ std::optional<ManagedFunction> narrow_vector_expressions(
     const ManagedFunction& source, const hir::Module& module, unsigned minimum_vector_bits) {
     std::optional<ManagedFunction> rewritten;
     std::optional<UseLists> uses;
-    std::unordered_set<std::uint32_t> debug_values;
-    for (const auto& binding : source.debug_bindings)
-        if (binding.value) debug_values.insert(binding.value->value);
 
     for (const auto& root : source.values) {
         if (root.kind != ValueKind::Cast || root.cast != CastOperation::Truncate ||
@@ -40058,8 +40048,7 @@ std::optional<ManagedFunction> narrow_vector_expressions(
             pending.pop_back();
             if (!members.insert(id.value).second) continue;
             const auto& value = source.values[id.value];
-            if (debug_values.contains(id.value) || !vector_integer_type(module, value.type) ||
-                module.type(value.type).lanes != type.lanes) {
+            if (!vector_integer_type(module, value.type) || module.type(value.type).lanes != type.lanes) {
                 valid = false;
                 break;
             }
@@ -40139,6 +40128,13 @@ std::optional<ManagedFunction> narrow_vector_expressions(
             rewritten->values.push_back(std::move(lane));
         }
         rewritten->values[root.id.value].cast = CastOperation::Reinterpret;
+    }
+    if (rewritten) {
+        for (auto& binding : rewritten->debug_bindings) {
+            if (!binding.value) continue;
+            const auto id = binding.value->value;
+            if (rewritten->values[id].type != source.values[id].type) binding.value.reset();
+        }
     }
     return rewritten;
 }
