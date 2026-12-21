@@ -8406,7 +8406,7 @@ if(BUILD_TESTING)
                 -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/aarch64-codegen/schedule
                 -P "${aarch64_codegen}/schedule.cmake")
     set_tests_properties(cross_aarch64_codegen_schedule PROPERTIES
-        LABELS "check.runtime;arch.aarch64;backend.native;feature.codegen;feature.scheduling;feature.atomic;endian.little;opt.O2")
+        LABELS "check.runtime;check.codegen;arch.aarch64;backend.native;feature.codegen;feature.scheduling;feature.model;feature.debug;feature.atomic;endian.little;opt.O2;opt.O3;opt.Os")
     add_test(NAME cross_aarch64_codegen_relaxation
         COMMAND "${CMAKE_COMMAND}"
                 -DCC=$<TARGET_FILE:cross_cc>
