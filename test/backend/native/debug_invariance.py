@@ -5,8 +5,11 @@ import argparse
 import difflib
 from pathlib import Path
 import re
+import shutil
 import subprocess
 import tempfile
+
+MIPS32R2 = ["-target", "mips-unknown-elf", "-march=mips32r2", "-mabi=o32"]
 
 
 def code_lines(assembly):
@@ -38,6 +41,49 @@ def code_lines(assembly):
     return lines
 
 
+def check_locations(cc, arch, flags, tests, directory):
+    dump = shutil.which("llvm-dwarfdump")
+    if not dump:
+        return
+
+    def variables(name, options):
+        obj = Path(directory) / "locations.o"
+        subprocess.run([cc, "-c", "-g", *options, "-ffp-contract=off", tests / name, "-o", obj], check=True)
+        subprocess.run([dump, "--verify", obj], check=True)
+        info = subprocess.check_output([dump, "--debug-info", obj], text=True)
+        result = {}
+        for entry in info.split("\n\n"):
+            if "DW_TAG_variable" in entry or "DW_TAG_formal_parameter" in entry:
+                match = re.search(r'DW_AT_name\s+\("(.*?)"\)', entry)
+                if match:
+                    result[match[1]] = entry
+        return result
+
+    source = "backend/native/debug_invariance.x"
+    if arch == "mips":
+        # Two adjacent loops can be peeled in one batch. Keep the
+        # assignments in the second loop's copies.
+        values = variables(source, [*flags, "-O3", "-fpeel-loops", "-fpeel-limit=300"])
+        for step in range(3):
+            assert f"DW_OP_constu 0x{step}, DW_OP_stack_value" in values["j"], values["j"]
+        tied = variables(source, [*MIPS32R2, "-O2"])
+        # The incoming argument is still in a0 before INS. Its replacement
+        # travels across the call in a saved register, never via the staging copy.
+        registers = [int(reg) for reg in re.findall(r"DW_OP_reg(\d+)", tied["inserted"])]
+        assert len(registers) == 2 and registers[0] == 4 and 16 <= registers[1] <= 23, tied["inserted"]
+        return
+
+    values = variables(source, [*flags, "-O2"])
+    # These intermediates no longer exist or have a different value.
+    missing = {
+        "aarch64": ("bit", "mask", "sign", "end", "cursor"),
+        "x86_64": ("shifted", "low", "upper", "index", "truth", "number", "target"),
+    }[arch]
+    for name in missing:
+        assert "DW_AT_location" not in values[name] and "DW_AT_const_value" not in values[name], values[name]
+    assert "DW_OP_reg0 " in values["product"], values["product"]
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("cc")
@@ -52,15 +98,21 @@ def main():
     tests = Path(__file__).resolve().parents[2]
     cases = ["middle/load_pre.x", "middle/load_pre_edges.x", "middle/load_pre_room.x",
              "middle/span_limit.x", "middle/guarded_read.x", "middle/unroll_pressure.x",
-             "backend/native/debug_info_inline_values.x"]
+             "backend/native/debug_info_inline_values.x", "backend/native/debug_invariance.x"]
+    if args.arch != "mips":
+        cases.extend(("middle/packed_bytes.x", "target/aarch64/codegen/vector_narrow.x"))
     cases.extend({
         "mips": ["backend/native/shrink_wrap/mips.x"],
         "aarch64": ["target/aarch64/codegen/tail_frames.x",
-                    "target/aarch64/codegen/preschedule.x", "middle/call_restores.x"],
+                    "target/aarch64/codegen/preschedule.x", "middle/call_restores.x",
+                    "middle/loaded_loop_bounds.x", "middle/floating_identities.x"],
         "x86_64": ["middle/wide_division_policy.x", "backend/native/debug_info.x",
                    "backend/native/debug_info_copies.x", "backend/machine/loop_constants.x"],
     }[args.arch])
     variants = [(name, flags) for name in cases]
+    variants.append(("backend/native/debug_invariance.x", [*flags, "-fpeel-loops", "-fpeel-limit=300"]))
+    if args.arch == "mips":
+        variants.append(("backend/native/debug_invariance.x", MIPS32R2))
     if args.arch == "x86_64":
         variants.append(("target/x86_64/indexed_arithmetic.x", [*flags, "-march=x86-64-v3"]))
     args.directory.mkdir(exist_ok=True, parents=True)
@@ -83,6 +135,7 @@ def main():
                         delta = difflib.diff_bytes(difflib.unified_diff, left, right, b"plain", b"debug")
                         raise SystemExit(f"{args.arch} -{opt} {name}: {kind}\n" +
                                          b"".join(delta).decode(errors="replace"))
+        check_locations(args.cc, args.arch, flags, tests, directory)
 
 
 if __name__ == "__main__":
