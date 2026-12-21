@@ -46,20 +46,20 @@ public:
     }
 
     // A suffix can contribute to height without being movable. Among
-    // equally early, equally critical instructions prefer source order.
-    template<class Earliest, class Issue, class Fits>
-    bool schedule(unsigned count, Earliest earliest, Issue issue, Fits fits) const {
+    // equally ranked, equally critical instructions prefer source order.
+    template<class Priority, class Issue, class Fits>
+    bool schedule(unsigned count, Priority priority, Issue issue, Fits fits) const {
         std::uint64_t done = 0;
         for (unsigned step = 0; step < count; ++step) {
             unsigned best = count;
-            unsigned time = 0;
+            decltype(priority(0U)) rank{};
             for (unsigned i = 0; i < count; ++i) {
                 if ((done & (std::uint64_t{1} << i)) || (predecessors_[i] & ~done)) continue;
                 if (!fits(i)) continue;
-                const unsigned start = earliest(i);
-                if (best == count || start < time || (start == time && height_[i] > height_[best])) {
+                const auto candidate = priority(i);
+                if (best == count || candidate < rank || (candidate == rank && height_[i] > height_[best])) {
                     best = i;
-                    time = start;
+                    rank = candidate;
                 }
             }
             if (best == count) return false;

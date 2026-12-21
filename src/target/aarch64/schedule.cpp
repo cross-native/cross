@@ -15,6 +15,7 @@
 #include <cstdint>
 #include <iterator>
 #include <span>
+#include <utility>
 #include <vector>
 
 namespace cross::aarch64 {
@@ -178,6 +179,7 @@ Plan plan(Costs costs, std::span<const Op> ops, unsigned count, bool reorder,
     std::array<Result, 64> writers{};
     Plan result;
     auto& score = result.score;
+    unsigned multiply_run = 0;
     unsigned length = 0;
     unsigned cycle = 0;
     const Op* first = nullptr;
@@ -200,7 +202,10 @@ Plan plan(Costs costs, std::span<const Op> ops, unsigned count, bool reorder,
         if (next.cycle > score.cycles + 1)
             (next.address ? score.address_wait : score.data_wait) += next.cycle - score.cycles - 1;
         const auto& op = ops[i];
-        if (pressure && i < count) pressure->issue(op.reads, op.writes);
+        if (pressure && i < count) {
+            pressure->issue(op.reads, op.writes);
+            multiply_run = op.kind == Kind::Multiply ? multiply_run + costs[MultiplyIssue] : 0;
+        }
         first = next.cycle == cycle ? nullptr : &op;
         cycle = next.cycle;
         score.cycles = std::max(score.cycles, cycle + (op.kind == Kind::Multiply ? costs[MultiplyIssue] - 1 : 0));
@@ -212,8 +217,15 @@ Plan plan(Costs costs, std::span<const Op> ops, unsigned count, bool reorder,
         const auto fits = [&](unsigned i) {
             return !pressure || pressure->fits(ops[i].reads, ops[i].writes);
         };
-        if (!dependences(costs, ops).schedule(count, [&](unsigned i) { return start(i).cycle; }, issue, fits))
-            return {};
+        // Once consecutive products cover the result latency, a use
+        // of the first product can be ready. Before allocation, break
+        // ties in favor of work off the busy multiply pipe.
+        const auto priority = [&](unsigned i) {
+            const bool defer = multiply_run >= costs[Multiply] && costs[MultiplyIssue] > 1 &&
+                               ops[i].kind == Kind::Multiply;
+            return std::pair{start(i).cycle, defer};
+        };
+        if (!dependences(costs, ops).schedule(count, priority, issue, fits)) return {};
     } else
         for (unsigned i = 0; i < count; ++i) issue(i);
     if (count < ops.size()) issue(count);

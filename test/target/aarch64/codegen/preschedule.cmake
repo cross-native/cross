@@ -13,10 +13,19 @@ cpu "quick" {
                 "load.store=1", "address.extra=1", "pair.alu=1", "pair.memory=1",
                 "pair.branch=1", "pair.compare=1", "pair.multiply=1"];
 }
+cpu "pipelined" {
+    architecture = "aarch64";
+    inherits = "generic";
+    schedule = ["alu=1", "shift=2", "rotate=2", "variable=1", "multiply=4",
+                "multiply.issue=1", "fadd=4", "load=2", "load.address=3",
+                "load.store=1", "address.extra=1", "pair.alu=1", "pair.memory=1",
+                "pair.branch=1", "pair.compare=1", "pair.multiply=1"];
+}
 ]=])
 set(on -fschedule-insns)
 set(off -fno-schedule-insns)
 set(quick -mtune=quick)
+set(pipelined -mtune=pipelined)
 set(plain -mtune=cortex-a72)
 set(debug -g)
 # Leave four volatile integer registers or three SIMD registers.
@@ -26,12 +35,12 @@ endforeach()
 foreach(i RANGE 3 31)
     list(APPEND simd -ffixed-v${i})
 endforeach()
-foreach(mode on off quick plain debug integer simd)
+foreach(mode on off quick pipelined plain debug integer simd)
     execute_process(COMMAND "${CC}" -target aarch64-none-elf -O2 -fno-schedule-insns2
         -fcheck-machine-writes "--model=${root}/tune.xm" ${${mode}}
         -S "${SOURCE}" -o "${root}/${mode}.s" COMMAND_ERROR_IS_FATAL ANY)
     file(READ "${root}/${mode}.s" asm)
-    foreach(name place floats pressure ordered products late_pressure)
+    foreach(name place floats pressure ordered products pipeline late_pressure)
         string(REGEX MATCH "\n${name}:[^;]*[.]size ${name}," body "${asm}")
         string(REGEX MATCHALL "\n\t[^.\n][^\n]*" words "${body}")
         if(NOT words)
@@ -48,7 +57,11 @@ if(NOT place_on MATCHES "\tldr x[^\n]+\n\tldr w" OR
    NOT products_off MATCHES "\tmul [^\n]+\n\teor ")
     message(FATAL_ERROR "missing latency separation before allocation")
 endif()
-foreach(name place floats products)
+if(NOT pipeline_on MATCHES "\tmul [^\n]+\n\tmul [^\n]+\n\tlsr [^\n]+\n\tmul " OR
+   NOT pipeline_pipelined MATCHES "\tmul [^\n]+\n\tmul [^\n]+\n\tmul [^\n]+\n\tmul ")
+    message(FATAL_ERROR "unexpected multiply issue interval before allocation")
+endif()
+foreach(name place floats products pipeline)
     foreach(mode quick plain debug)
         if(NOT ${name}_${mode} STREQUAL ${name}_off)
             message(FATAL_ERROR "unexpected motion in ${mode} for ${name}")

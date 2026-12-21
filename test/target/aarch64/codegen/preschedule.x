@@ -38,6 +38,15 @@ global u64 products(u64 a, u64 b, u64 c, u64 d) {
 }
 
 [[noinline, runtime_only]]
+global u64 pipeline(u64 a, u64 b, u64 c, u64 d) {
+    u64 first = (a * b) >> 2;
+    u64 second = (b * c) >> 3;
+    u64 third = (c * d) >> 4;
+    u64 fourth = (d * a) >> 5;
+    return (first + second) ^ (third + fourth);
+}
+
+[[noinline, runtime_only]]
 global u64 late_pressure(const u64 *p, const u32 *q, volatile u64 *sink) {
     u64 left = (*p + 16) ^ 7u64;
     u64 right = (u64)(*q + 3u32) ^ 1u64;
@@ -63,5 +72,6 @@ global u32 test_main() {
     if (products(3, 5, 7, 9) != 50) return 5;
     u64 sink[5] = {0, 1, 2, 3, 4};
     if (late_pressure(a, &c, sink) != 41 || sink[0] != 31) return 6;
+    if (pipeline(8, 7, 9, 6) != 17) return 7;
     return 0;
 }
