@@ -112,8 +112,10 @@ struct MachineLiveness {
 
 // PHI operands are (predecessor, register) pairs. Their reads occur only on
 // that predecessor edge, and PHI definitions occur together at block entry.
+// Late rewrites can also count the allocator's call-split inputs as reads.
 [[nodiscard]] MachineLiveness compute_liveness(const machine::Function& function,
-    std::size_t identities, const LivenessIdentity& identity, const InstructionPredicate& is_phi);
+    std::size_t identities, const LivenessIdentity& identity, const InstructionPredicate& is_phi,
+    bool include_call_inputs = false);
 [[nodiscard]] MachineLiveness virtual_liveness(const machine::Function& function,
     const InstructionPredicate& is_phi);
 [[nodiscard]] MachineLiveness unit_liveness(const machine::Function& function,

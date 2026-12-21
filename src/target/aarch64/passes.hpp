@@ -52,6 +52,9 @@ void prefer_call_recurrences(machine::Function& function,
 void optimize_allocated(machine::Function& function, const CompilerOptions& options,
                         const Subtarget& subtarget);
 
+// Reuse the flags of a condition the branch alone reads after PHI copies.
+void fold_condition_branches(machine::Function& function);
+
 // After final word selection, reuse intact integer comparisons across edges.
 void reuse_integer_flags(machine::Function& function);
 

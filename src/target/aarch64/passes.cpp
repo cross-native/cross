@@ -1073,6 +1073,19 @@ void set_condition(Instruction& instruction, std::size_t index, Condition condit
     std::get<machine::ImmediateOperand>(instruction.operands[index]).value = static_cast<std::uint64_t>(condition);
 }
 
+bool branch_on_flags(Instruction& branch, Condition holds) {
+    const bool zero = branch.condition_predicate == Opcode::BranchZero;
+    const bool bit = branch.condition_predicate == Opcode::BranchBit &&
+                     std::get<machine::ImmediateOperand>(branch.operands[1]).value == 0;
+    if ((!zero && !bit) || branch.patch) return false;
+    const bool nonzero = std::get<machine::ImmediateOperand>(branch.operands[zero ? 1 : 2]).value != 0;
+    branch.operands.erase(branch.operands.begin(), branch.operands.end() - 3);
+    set_condition(branch, 0, nonzero ? holds : invert(holds));
+    branch.condition_predicate = {};
+    branch.uses = {flags_register()};
+    return true;
+}
+
 // A value that cset or csetm sets is tested again where the flags it read
 // still hold, as a bool that two selects or a select and a branch read: a
 // tst or a comparison with zero that only equality conditions read, or a
@@ -1096,18 +1109,7 @@ bool reuse_comparison_flags(machine::Function& function) {
             if (instruction.kind == machine::InstructionKind::ConditionalBranch &&
                 instruction.uses.size() == 1) {
                 const auto holds = set_condition_of(instruction.uses.front());
-                const bool zero = instruction.condition_predicate == Opcode::BranchZero;
-                const bool bit = instruction.condition_predicate == Opcode::BranchBit &&
-                                 std::get<machine::ImmediateOperand>(instruction.operands[1]).value == 0;
-                if (holds && (zero || bit)) {
-                    const bool nonzero = std::get<machine::ImmediateOperand>(instruction.operands[zero ? 1 : 2]).value != 0;
-                    std::vector<machine::Operand> operands{
-                        machine::ImmediateOperand{static_cast<std::uint64_t>(nonzero ? *holds : invert(*holds)), 0,
-                                                  machine::i64, false}};
-                    operands.insert(operands.end(), instruction.operands.end() - 2, instruction.operands.end());
-                    instruction.operands = std::move(operands);
-                    instruction.condition_predicate = {};
-                    instruction.uses = {Register::physical_register({flags}, machine::i64)};
+                if (holds && branch_on_flags(instruction, *holds)) {
                     changed = true;
                     continue;
                 }
@@ -3581,6 +3583,54 @@ static void fold_zero_branches(machine::Function& function, const Subtarget& sub
     }
 }
 
+// Copying a join's test into a predecessor can put the branch next to
+// the CSET that supplied its PHI. Only cross plain copies, including
+// width changes that coalesced into the very same register.
+void fold_condition_branches(machine::Function& function) {
+    const Units units(function, true);
+    std::optional<native::MachineLiveness> live;
+    native::LiveSet observed;
+    for (auto& block : function.blocks) {
+        auto& code = block.instructions;
+        if (code.size() < 3 || !block.edge_programs.empty()) continue;
+        auto& branch = code.back();
+        if (branch.kind != machine::InstructionKind::ConditionalBranch ||
+            branch.condition_predicate.empty() || branch.uses.size() != 1 ||
+            !branch.live_across_call.empty()) continue;
+        const auto reg = units(branch.uses.front());
+        if (!reg || *reg >= stack_pointer) continue;
+        const auto transparent = [&](const Instruction& i) {
+            if (!plain_copy(i) || i.patch || i.frame_effect || i.local_program || !i.clobbers.empty() ||
+                !i.live_across_call.empty() || writes_flags(i)) return false;
+            const bool reads = units(i.uses.front()) == reg;
+            const bool writes = units(i.defs.front()) == reg;
+            return reads == writes;
+        };
+        auto set = code.end() - 2;
+        while (set != code.begin() && transparent(*set)) --set;
+        if (set == code.begin() || set->opcode != Opcode::Cset || set->patch ||
+            set->defs.size() != 1 || units(set->defs.front()) != reg ||
+            !set->clobbers.empty() || !set->live_across_call.empty() || set->has_side_effects ||
+            !flag_comparison(*std::prev(set)) || std::prev(set)->patch) continue;
+        if (!live) {
+            live = native::compute_liveness(function, zero_register + 1, units,
+                [](const Instruction& i) { return i.opcode == Opcode::Phi; }, /*include_call_inputs=*/true);
+            // The incoming value and its PHI can have different names.
+            for (const auto& state : function.debug_states) for (const auto& binding : state) {
+                if (!binding.value) continue;
+                if (const auto unit = units(*binding.value)) observed.insert(*unit);
+            }
+        }
+        if (observed.contains(*reg) || live->blocks[live->index(block.id)].out.contains(*reg) ||
+            !branch_on_flags(branch, condition_at(*set, 0))) continue;
+        // Drop the coalesced copies of the dead value with its definition.
+        const auto end = code.end() - 1;
+        code.erase(std::remove_if(set, end, [&](const Instruction& i) {
+            return units(i.defs.front()) == reg;
+        }), end);
+    }
+}
+
 void optimize_allocated(machine::Function& function, const CompilerOptions& options,
                         const Subtarget& subtarget) {
     if (options.peephole2 && options.register_allocation) {
@@ -3604,7 +3654,10 @@ void optimize_allocated(machine::Function& function, const CompilerOptions& opti
     improve_fallthroughs(function, options.optimize_for == OptimizationGoal::Speed);
     if (options.optimize_for == OptimizationGoal::Speed) {
         (void)duplicate_tests(function, TestPlacement::NestedEntry);
-        if (options.compare_branch_fusion) fold_zero_branches(function, subtarget);
+        if (options.compare_branch_fusion) {
+            fold_zero_branches(function, subtarget);
+            if (options.machine_combine) fold_condition_branches(function);
+        }
     }
 }
 

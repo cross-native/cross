@@ -8397,6 +8397,22 @@ if(BUILD_TESTING)
         test/target/aarch64/codegen/relaxation_test.cpp)
     target_link_libraries(cross_aarch64_relaxation_test PRIVATE cross_native_backend)
     cross_component(cross_aarch64_relaxation_test)
+    add_executable(cross_aarch64_branch_flags_test
+        test/target/aarch64/codegen/branch_flags_test.cpp)
+    target_link_libraries(cross_aarch64_branch_flags_test PRIVATE cross_native_backend)
+    cross_component(cross_aarch64_branch_flags_test)
+    add_test(NAME cross_aarch64_branch_flags COMMAND $<TARGET_FILE:cross_aarch64_branch_flags_test>)
+    set_tests_properties(cross_aarch64_branch_flags PROPERTIES
+        LABELS "check.runtime;arch.aarch64;backend.native;feature.optimization;feature.debug;feature.control")
+    add_test(NAME cross_aarch64_codegen_branch_flags
+        COMMAND "${CMAKE_COMMAND}" -DCC=$<TARGET_FILE:cross_cc>
+                -DAS=$<TARGET_FILE:cross_as> -DLD=$<TARGET_FILE:cross_ld>
+                -DSOURCE=${aarch64_codegen}/branch_flags.x
+                -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/aarch64-codegen/branch-flags
+                -P "${aarch64_codegen}/branch_flags.cmake")
+    set_tests_properties(cross_aarch64_codegen_branch_flags PROPERTIES
+        LABELS "check.compile;check.runtime;arch.aarch64;backend.native;feature.optimization;feature.control;feature.scheduling;opt.O2;opt.O3;opt.Os"
+        SKIP_REGULAR_EXPRESSION "skipping: qemu")
     add_test(NAME cross_aarch64_codegen_schedule
         COMMAND "${CMAKE_COMMAND}"
                 -DCC=$<TARGET_FILE:cross_cc>

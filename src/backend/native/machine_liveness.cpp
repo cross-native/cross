@@ -26,7 +26,7 @@ std::size_t DenseSet::count() const {
 }
 
 MachineLiveness compute_liveness(const machine::Function& function, std::size_t identities,
-    const LivenessIdentity& identity, const InstructionPredicate& is_phi) {
+    const LivenessIdentity& identity, const InstructionPredicate& is_phi, bool include_call_inputs) {
     MachineLiveness result;
     result.size = identities;
     result.blocks.reserve(function.blocks.size());
@@ -36,11 +36,11 @@ MachineLiveness compute_liveness(const machine::Function& function, std::size_t 
         result.blocks.emplace_back();
         auto& live = result.blocks.back();
         for (const auto& instruction : function.blocks[b].instructions) {
-            if (!is_phi(instruction)) {
-                for (auto use : instruction.uses) {
-                    if (auto id = identity(use); id && !live.defs.contains(*id)) live.uses.insert(*id);
-                }
-            }
+            const auto read = [&](machine::Register use) {
+                if (auto id = identity(use); id && !live.defs.contains(*id)) live.uses.insert(*id);
+            };
+            if (!is_phi(instruction)) for (auto use : instruction.uses) read(use);
+            if (include_call_inputs) for (auto use : instruction.live_across_call) read(use);
             for (const auto* writes : {&instruction.defs, &instruction.clobbers}) {
                 for (auto def : *writes) {
                     if (auto id = identity(def)) live.defs.insert(*id);

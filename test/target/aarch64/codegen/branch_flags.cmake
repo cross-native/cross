@@ -1,0 +1,36 @@
+# Copyright (C) 2026 Cross contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
+cmake_minimum_required(VERSION 3.20)
+
+set(directory "${OUTPUT}")
+foreach(mode O2 O3 Os disabled unscheduled)
+    # Keep the two PHIs until the backend lays out their copies.
+    set(FLAGS "-fcheck-machine-writes -fno-thread-jumps -fno-if-conversion")
+    set(OPT_LEVEL -${mode})
+    if(mode STREQUAL "disabled")
+        set(OPT_LEVEL -O2)
+        string(APPEND FLAGS " -fno-machine-combine")
+    elseif(mode STREQUAL "unscheduled")
+        set(OPT_LEVEL -O2)
+        string(APPEND FLAGS " -fno-schedule-insns2")
+    endif()
+    separate_arguments(args NATIVE_COMMAND "${FLAGS}")
+    set(OUTPUT "${directory}/${mode}")
+    file(MAKE_DIRECTORY "${OUTPUT}")
+    execute_process(COMMAND "${CC}" -target aarch64-none-elf ${OPT_LEVEL} ${args}
+        -S "${SOURCE}" -o "${OUTPUT}/flags.s" COMMAND_ERROR_IS_FATAL ANY)
+    file(READ "${OUTPUT}/flags.s" assembly)
+    string(REGEX MATCH "\nclassify:[^;]*[.]size classify," small "${assembly}")
+    string(REGEX MATCH "\nsmaller:[^;]*[.]size smaller," wide "${assembly}")
+    if(mode MATCHES "^O[23]$")
+        if(NOT small MATCHES "\tldrb w[0-9]+, [^\n]+\n\tmov x[0-9]+, x0\n\ttst w[0-9]+, #0xf\n\tb.ne " OR
+           small MATCHES "\tcset " OR NOT wide MATCHES "\tcmp x0, x1\n\tb.le ")
+            message(FATAL_ERROR "${mode} expected branches on flags\n${small}\n${wide}")
+        endif()
+    elseif(mode STREQUAL "disabled" AND NOT small MATCHES "\tcset w[0-9]+, ne\n(\tuxtb [^\n]+\n)?\tcbnz w[0-9]+,")
+        message(FATAL_ERROR "expected a materialized condition\n${small}")
+    elseif(mode STREQUAL "unscheduled" AND NOT small MATCHES "\ttst w[0-9]+, #0xf\n\tmov x[0-9]+, x0\n\tb.ne ")
+        message(FATAL_ERROR "expected the original copy position\n${small}")
+    endif()
+    include("${CMAKE_CURRENT_LIST_DIR}/runtime.cmake")
+endforeach()
