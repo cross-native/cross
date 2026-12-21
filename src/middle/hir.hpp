@@ -11,6 +11,7 @@
 
 #include <algorithm>
 #include <cstdint>
+#include <deque>
 #include <functional>
 #include <memory>
 #include <mutex>
@@ -520,7 +521,8 @@ public:
     AbiId default_abi;
     // Source spelling is resolved only at the AST-to-HIR interning boundary.
     std::unordered_map<std::string, AbiId> abi_names;
-    std::vector<Type> types;
+    // A deque, so references to types stay valid while new ones are interned.
+    std::deque<Type> types;
     // Interned type IDs by a hash of kind, links and extent. Filled lazily, so
     // types appended to `types` directly are found as well.
     mutable std::unordered_map<std::size_t, std::vector<std::uint32_t>> type_index;
