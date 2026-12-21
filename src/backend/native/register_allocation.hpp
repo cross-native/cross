@@ -61,6 +61,8 @@ struct AllocationPolicy {
     // Track fixed operands of selected, block-local transport sequences.
     bool track_fixed_operands{};
     InstructionPredicate is_rematerializable;
+    // Prefer a recipe at its reads even if a call-preserved color fits.
+    std::function<bool(const machine::Instruction&, const CallSplitCosts&)> rematerialize_across_calls;
     // The uses whose register an instruction's result preferably shares,
     // as an operation that copies one of them into its result first.
     std::function<std::vector<std::size_t>(const machine::Instruction&)> preferred_uses;

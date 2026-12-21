@@ -757,16 +757,32 @@ private:
                     const auto found = endpoints.find(id);
                     return found != endpoints.end() ? found->second : std::vector<native::RankedEndpoint>{};
                 };
-            if (options.rematerialize) policy.is_rematerializable = [](const machine::Instruction& instruction) {
-                return instruction.opcode == Opcode::MovImmediate || instruction.opcode == Opcode::Adrp ||
-                       instruction.opcode == Opcode::AdrpGot || instruction.opcode == Opcode::Adr ||
-                       instruction.opcode == Opcode::FmovImmediate;
-            };
-            // A save and a restore at each call against a reload at each
-            // use, which a tie favors: by the frequencies of their blocks
-            // when optimizing for speed, by their instructions for size.
             const bool size = options.optimize_for == OptimizationGoal::Size ||
                               options.optimize_for == OptimizationGoal::MinimumSize;
+            bool frame_recipes = false;
+            if (options.rematerialize) {
+                const auto load = subtarget.instruction_cost(
+                    find_instruction_cost(subtarget.target(), "ldr").value_or(Instruction::Ldr));
+                const auto form = subtarget.instruction_cost(body.frame.dynamic_stack ? Instruction::Sub : Instruction::Add);
+                frame_recipes = options.register_allocation && !entity.naked && form.available && load.available &&
+                    (size || std::max(form.issue, form.latency) <= std::max(load.issue, load.latency));
+                policy.is_rematerializable = [&](const machine::Instruction& instruction) {
+                    if (instruction.opcode == Opcode::StackAddress) {
+                        const auto& at = std::get<machine::StackSlotOperand>(instruction.operands.front());
+                        return frame_recipes && !at.offset && body.stack_slots[at.slot.value].kind == machine::StackSlotKind::Local;
+                    }
+                    return instruction.opcode == Opcode::MovImmediate || instruction.opcode == Opcode::Adrp ||
+                           instruction.opcode == Opcode::AdrpGot || instruction.opcode == Opcode::Adr ||
+                           instruction.opcode == Opcode::FmovImmediate;
+                };
+                // Keep frequent reads eligible for a preserved register.
+                // For size, move only a single formation without cloning it.
+                if (frame_recipes) policy.rematerialize_across_calls = [size](
+                    const machine::Instruction& recipe, const native::CallSplitCosts& costs) {
+                    return recipe.opcode == Opcode::StackAddress &&
+                           (size ? costs.uses == 1 : costs.use_weight <= costs.call_weight);
+                };
+            }
             policy.keep_region_reloads = options.optimize_for == OptimizationGoal::Speed;
             policy.prioritize_dispatch_base = options.register_allocation && !entity.naked &&
                                               options.optimize_for == OptimizationGoal::Speed;
@@ -775,6 +791,7 @@ private:
                     find_instruction_cost(subtarget.target(), "ldr").value_or(Instruction::Ldr));
                 if (load.available) policy.dispatch_load_cost = load.latency / std::max(1U, load.issue);
             }
+            // Compare saves and restores at calls with reloads at reads.
             policy.call_split = [size](const native::CallSplitCosts& costs) {
                 return size ? costs.uses + 1 >= 2 * costs.calls
                             : costs.use_weight + costs.hottest_use >= 2 * costs.call_weight;
@@ -810,10 +827,10 @@ private:
             policy.save_cost = [](const native::DenseSet& saved, std::uint16_t unit) {
                 return (unit > 0 && saved.contains(unit - 1U)) || saved.contains(unit + 1U) ? 0U : 1U;
             };
-            // Lay out the actual spills and saves before excluding IP0.
-            // Only unencodable body accesses need the second allocation.
+            // Check the actual spills and saves before excluding IP0 or
+            // withdrawing frame recipes. Each decision can change once.
             std::optional<SelectedFunction> original;
-            if (!file.reserved.contains(frame_scratch)) original = function;
+            if (frame_recipes || !file.reserved.contains(frame_scratch)) original = function;
             if (hir::fully_custom(hir_module, entity) &&
                 std::ranges::none_of(entity.clobbers, [](std::string_view name) {
                     return physical_register(name) == flags;
@@ -831,16 +848,21 @@ private:
                 native::place_implicit_defs(function.function, policy.is_phi);
                 return native::allocate_registers(function.function, file, own, policy, local).valid;
             };
-            if (!allocate()) return;
-            local_printer.print(native::MachinePoint::Allocation, function.function);
-            bool needs_scratch = false;
-            if (!finalize_frame(function, entity, *abi, own, options, local, needs_scratch)) return;
-            if (needs_scratch && !file.reserved.contains(frame_scratch)) {
-                function = std::move(*original);
-                file.reserved.insert(frame_scratch);
+            for (;;) {
                 if (!allocate()) return;
                 local_printer.print(native::MachinePoint::Allocation, function.function);
+                bool needs_scratch = false;
                 if (!finalize_frame(function, entity, *abi, own, options, local, needs_scratch)) return;
+                // Price a local address as one instruction only while the
+                // finished frame guarantees that for every local.
+                const bool expensive = frame_recipes && (body.frame.local_size > 4095 ||
+                    (body.frame.dynamic_stack && body.frame.program->body_alignment > 16));
+                const bool reserve = needs_scratch && !file.reserved.contains(frame_scratch);
+                if (!expensive && !reserve) break;
+                if (expensive) frame_recipes = false;
+                if (reserve) file.reserved.insert(frame_scratch);
+                if (frame_recipes || !file.reserved.contains(frame_scratch)) function = *original;
+                else function = std::move(*original);
             }
             if (options.combine_addresses && options.fold_frame_offsets)
                 native::fold_frame_offsets(function.function, Opcode::StackAddress,

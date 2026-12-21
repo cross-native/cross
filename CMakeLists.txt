@@ -9412,6 +9412,15 @@ if(BUILD_TESTING)
             LABELS "check.compile;check.runtime;arch.aarch64;backend.native;feature.optimization;opt.O2;opt.Os;opt.Oz"
             SKIP_REGULAR_EXPRESSION "skipping: qemu")
     endforeach()
+    add_test(NAME cross_aarch64_codegen_frame_addresses
+        COMMAND "${CMAKE_COMMAND}" -DCC=$<TARGET_FILE:cross_cc>
+                -DAS=$<TARGET_FILE:cross_as> -DLD=$<TARGET_FILE:cross_ld>
+                -DSOURCE=${aarch64_codegen}/frame_addresses.x
+                -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/aarch64-codegen/frame-addresses
+                -P "${aarch64_codegen}/frame_addresses.cmake")
+    set_tests_properties(cross_aarch64_codegen_frame_addresses PROPERTIES
+        LABELS "check.compile;check.runtime;arch.aarch64;backend.native;feature.register_allocation;feature.frame;feature.abi;feature.model;opt.O2;opt.O3;opt.Os;opt.Oz"
+        SKIP_REGULAR_EXPRESSION "skipping: qemu")
     add_test(NAME cross_aarch64_codegen_integer_conditions_forms
         COMMAND "${CMAKE_COMMAND}" -DCC=$<TARGET_FILE:cross_cc>
                 -DSOURCE=${aarch64_codegen}/integer_conditions.x

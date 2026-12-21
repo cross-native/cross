@@ -2517,6 +2517,21 @@ AllocationResult Allocator::run() {
     }
     for (std::size_t round = 0; round <= initial + 1; ++round) {
         const auto problem = build_allocation_problem(function_, file_, policy_, spilled_, unspillable_);
+        // Split cheap ranges before committing any neighbors to memory.
+        // Rebuild interference with the short ranges at the reads.
+        if (!round && policy_.enabled && policy_.rematerialize_across_calls) {
+            bool changed = false;
+            for (const auto& [id, recipe] : recipes_) {
+                const auto& value = problem.values[id];
+                if (value.calls.empty() || !policy_.rematerialize_across_calls(recipe,
+                    {value.uses, value.calls.size(), value.use_weight, value.hottest_use, value.call_weight})) continue;
+                spilled_[id] = changed = true;
+            }
+            if (changed) {
+                rewrite_spills(spilled_);
+                continue;
+            }
+        }
         const auto uncolored = color_registers(function_, file_, own_, policy_, problem);
         if (!uncolored) {
             if (!call_spills_.empty()) {
