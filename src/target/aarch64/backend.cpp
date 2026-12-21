@@ -1180,7 +1180,7 @@ private:
             duplicate_dispatch(function, subtarget, options);
             if (options.schedule_insns2 && options.optimize_for == OptimizationGoal::Speed &&
                 !entity.naked)
-                schedule_words(function, subtarget, options.rename_registers);
+                schedule_words(function, subtarget, options);
             relax_branches(function);
         }
         return diagnostics.errors() == 0;

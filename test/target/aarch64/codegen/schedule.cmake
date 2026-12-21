@@ -178,3 +178,28 @@ foreach(level O3 Os)
         endif()
     endforeach()
 endforeach()
+
+# Retain indexed accesses. Advancing the index pushes the flag user
+# from word 12 to 13, across a three-wide group but within a group of five.
+file(APPEND "${root}/tune.xm" [=[
+cpu "wide" { architecture = "aarch64"; inherits = "generic"; issue_width = 5; }
+]=])
+set(wide -mtune=wide)
+set(SOURCE "${CMAKE_CURRENT_LIST_DIR}/schedule_indexed.x")
+set(OUTPUT "${root}/indexed")
+set(OPT_LEVEL -O2)
+set(FLAGS "-fno-ivopts -fcheck-machine-writes")
+include("${CMAKE_CURRENT_LIST_DIR}/runtime.cmake")
+foreach(mode generic dual wide noextra preoff)
+    run_checked(indexed "${CC}" -target aarch64-none-elf -O2 -fno-ivopts "--model=${root}/tune.xm"
+                ${${mode}} -S "${SOURCE}" -o "${OUTPUT}/${mode}.s")
+    file(READ "${OUTPUT}/${mode}.s" code)
+    string(REGEX MATCH "\nlimits:[^;]*[.]size limits," body "${code}")
+    if(mode STREQUAL "generic")
+        if(NOT body MATCHES "\tcmp [^\n]+\n\tcsel [^\n]+\n\tstrb [^\n]+\\[x[0-9]+\\]\n\tcmp [^\n]+\n\tstrb ")
+            message(FATAL_ERROR "expected independent store after flag user\n${body}")
+        endif()
+    elseif(NOT body MATCHES "\tcmp [^\n]+\n\tstrb [^\n]+\\[x[0-9]+\\]\n\tcsel ")
+        message(FATAL_ERROR "unexpected store motion in ${mode}\n${body}")
+    endif()
+endforeach()

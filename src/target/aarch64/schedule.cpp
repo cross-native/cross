@@ -5,6 +5,7 @@
 #include "backend/native/list_schedule.hpp"
 #include "backend/native/machine_liveness.hpp"
 #include "backend/native/variable_locations.hpp"
+#include "common/options.hpp"
 #include "target/aarch64/machine.hpp"
 #include "target/aarch64/passes.hpp"
 #include "target/subtarget.hpp"
@@ -155,6 +156,8 @@ struct Score {
     unsigned cycles{};
     unsigned data_wait{};
     unsigned address_wait{};
+
+    bool operator==(const Score&) const = default;
 
     bool no_worse(const Score& other) const {
         return cycles <= other.cycles && data_wait <= other.data_wait && address_wait <= other.address_wait;
@@ -363,7 +366,7 @@ Bundle take_word(Bundle& code) {
 // The local plan ends at the back edge. A counter used in an address
 // also feeds the next iteration, even when only the comparison is left
 // to read it in this one. Try updating it just after its last old use.
-void schedule_counter(machine::Function& function, machine::Block& tail, Costs costs,
+void schedule_counter(machine::Function& function, machine::Block& tail, Costs costs, unsigned width,
                       std::span<Bundle> words, std::span<Op> ops) {
     if (tail.successors.size() != 2 || tail.instructions.empty() ||
         tail.instructions.back().opcode != Opcode::BCond) return;
@@ -416,6 +419,23 @@ void schedule_counter(machine::Function& function, machine::Block& tail, Costs c
     if (!next.no_worse(old)) return;
 
     if (!function.debug_states.empty()) restrict_locations(function, words.subspan(after, update + 1 - after));
+    // Advancing the counter can push a flag user into the next
+    // issue-width group, counting from the loop head. Keep the chain
+    // together on a tie if an independent store can pair either way.
+    // The ops already include the move. The bundles still precede it.
+    if (width >= 3) {
+        for (unsigned i = after + 2; i < update; ++i) {
+            if ((i + 1) % width || ops[i - 1].kind != Kind::Compare ||
+                ops[i].kind != Kind::Store || ops[i + 1].kind != Kind::Simple ||
+                !(ops[i - 1].writes & ops[i + 1].reads) || ops[i + 2].kind == Kind::Store ||
+                !pair(costs, ops[i - 1], ops[i]) || !pair(costs, ops[i + 1], ops[i])) continue;
+            std::swap(ops[i], ops[i + 1]);
+            if (plan(costs, ops.first(count), count, false).score == next)
+                std::rotate(words[i - 1].data(), words[i].data(), words[i].data() + words[i].size());
+            else
+                std::swap(ops[i], ops[i + 1]);
+        }
+    }
     const auto step = words[update];
     auto* to = words[after].data();
     if (!split) {
@@ -584,7 +604,7 @@ bool schedule_values(machine::Function& function, const Subtarget& subtarget,
     return changed;
 }
 
-void schedule_words(machine::Function& function, const Subtarget& subtarget, bool rename) {
+void schedule_words(machine::Function& function, const Subtarget& subtarget, const CompilerOptions& options) {
     if (subtarget.schedule().empty() || subtarget.issue_width() < 2) return;
     std::array<Op, Graph::capacity> window;
     std::array<Bundle, Graph::capacity> words;
@@ -599,7 +619,7 @@ void schedule_words(machine::Function& function, const Subtarget& subtarget, boo
         const auto flush = [&](bool branch) {
             if (count >= 2)
                 schedule_run(function, std::span(words).first(count), std::span(window).first(count + branch),
-                             subtarget.schedule(), rename, scratch);
+                             subtarget.schedule(), options.rename_registers, scratch);
             count = 0;
         };
         while (!code.empty()) {
@@ -618,9 +638,11 @@ void schedule_words(machine::Function& function, const Subtarget& subtarget, boo
     }
     // The next iteration's address use lies outside the window even on
     // dual-issue cores. Break ties early when that use costs extra.
-    if (subtarget.schedule()[AddressExtra])
+    if (subtarget.schedule()[AddressExtra]) {
+        const auto width = options.schedule_insns && options.register_allocation ? subtarget.issue_width() : 0;
         for (auto& block : function.blocks)
-            schedule_counter(function, block, subtarget.schedule(), words, window);
+            schedule_counter(function, block, subtarget.schedule(), width, words, window);
+    }
 }
 
 } // namespace cross::aarch64
