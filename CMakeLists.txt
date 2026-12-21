@@ -10012,6 +10012,16 @@ if(BUILD_TESTING)
                 -P "${CMAKE_SOURCE_DIR}/test/support/run_native.cmake")
     set_tests_properties(cross_runtime_x86_64_zero_test PROPERTIES
         LABELS "check.runtime;arch.x86_64;backend.native;feature.optimization;opt.O2")
+    add_test(NAME cross_x86_64_clamped_stores
+        COMMAND "${CMAKE_COMMAND}"
+                -DCC=$<TARGET_FILE:cross_cc> -DHOST_CXX=${CMAKE_CXX_COMPILER}
+                -DSOURCE=${CMAKE_SOURCE_DIR}/test/backend/native/x86_clamped_stores.x
+                -DRUNNER=${CMAKE_SOURCE_DIR}/test/support/native_entry.cpp
+                -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/x86-clamped-stores
+                -DENTRY=test_entry -DEXPECTED=0
+                -P "${CMAKE_SOURCE_DIR}/test/backend/native/x86_clamped_stores.cmake")
+    set_tests_properties(cross_x86_64_clamped_stores PROPERTIES
+        LABELS "check.codegen;check.runtime;arch.x86_64;backend.native;feature.vector;feature.memory;feature.optimization;opt.O2;opt.O3;opt.Os;opt.Oz")
     add_test(NAME cross_x86_64_sustained_pressure
         COMMAND "${CMAKE_COMMAND}"
                 -DCC=$<TARGET_FILE:cross_cc> -DHOST_CXX=${CMAKE_CXX_COMPILER}

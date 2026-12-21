@@ -1772,11 +1772,20 @@ public:
                 form(Op::SimdShufps, {mask, r(right)}, r(dest), true);
             }
             store_vector(target, dest);
-        } else if (value_.opcode == Op::VpackSignedToFloat) {
+        } else if (value_.opcode == Op::VpackSignedToFloat ||
+                   value_.opcode == Op::PackClampedBytes) {
             const auto target = value_.defs.front();
-            const auto dest = resident(target, 128).value_or(xmm(0));
+            const bool bytes = value_.opcode == Op::PackClampedBytes;
+            const auto dest = bytes ? xmm(0) : resident(target, 128).value_or(xmm(0));
             const auto dword = [&](unsigned lane, Reg out) {
-                const auto input = value_.uses[lane];
+                const auto& operand = value_.operands[lane];
+                if (const auto* literal = std::get_if<machine::ImmediateOperand>(&operand)) {
+                    const auto scratch = gpr("rax", 32);
+                    form(Op::SimdMovl, {*literal}, r(scratch));
+                    form(Op::SimdMovd, {r(scratch)}, r(out));
+                    return;
+                }
+                const auto input = std::get<machine::RegisterOperand>(operand).value;
                 auto from = color(input);
                 if (!from) {
                     from = gpr("rax", 32);
@@ -1791,8 +1800,17 @@ public:
             dword(3, xmm(2));
             form(Op::SimdPunpckldq, {r(xmm(2))}, r(xmm(1)), true);
             form(Op::SimdPunpcklqdq, {r(xmm(1))}, r(dest), true);
-            form(Op::SimdCvtdq2ps, {r(dest)}, r(dest)).may_trap = value_.may_trap;
-            store_vector(target, dest);
+            if (bytes) {
+                // Signed word saturation preserves the entire unsigned byte range.
+                form(Op::SimdPackssdw, {r(dest)}, r(dest), true);
+                form(Op::SimdPackuswb, {r(dest)}, r(dest), true);
+                const auto result = color(target).value_or(gpr("rax", 32));
+                form(Op::SimdMovd, {r(dest)}, r(result));
+                store_integer(target, result);
+            } else {
+                form(Op::SimdCvtdq2ps, {r(dest)}, r(dest)).may_trap = value_.may_trap;
+                store_vector(target, dest);
+            }
         } else if (value_.opcode == Op::VwordHalf) {
             const auto source = load_vector(value_.uses.front(), 0);
             const auto target = value_.defs.front();
@@ -15364,6 +15382,7 @@ private:
             std::uint64_t limit;
         };
         std::unordered_map<const Op*, Clamp> clamps;
+        std::unordered_map<std::uint32_t, Reg> byte_clamps;
         for (auto& block : current_.blocks) {
             for (auto& trunc : block.instructions) {
                 if (trunc.opcode != Opcode::Trunc || trunc.uses.size() != 1 || trunc.defs.size() != 1)
@@ -15424,18 +15443,33 @@ private:
 
                 const auto result = integer_temporary(x.mode, outer->location);
                 clamps.emplace(outer, Clamp{result, limit});
+                const auto byte = trunc.defs.front();
+                if (bits == 32 && k == 8 && byte.kind == machine::RegisterKind::Virtual &&
+                    uses[byte.id] == 1 && speculatable_guard_instruction(trunc))
+                    byte_clamps.emplace(byte.id, x);
                 trunc.uses[0] = result;
                 trunc.operands[0] = register_operand(result);
             }
         }
         if (clamps.empty()) return;
+        std::unordered_map<const Op*, std::optional<Op>> stores;
+        if (options_.vector_combine && options_.combine_addresses && byte_clamps.size() >= 3)
+            pack_clamped_bytes(byte_clamps, definitions, stores);
         // Keep the replacement at the select. The truncation may be
         // across a call, a store or even a loop boundary.
         for (auto& block : current_.blocks) {
-            if (std::ranges::none_of(block.instructions, [&](const Op& op) { return clamps.contains(&op); }))
-                continue;
+            if (std::ranges::none_of(block.instructions, [&](const Op& op) {
+                    return clamps.contains(&op) || stores.contains(&op);
+                })) continue;
             std::vector<Op> code;
             for (auto& op : block.instructions) {
+                if (const auto store = stores.find(&op); store != stores.end()) {
+                    if (store->second) {
+                        code.push_back(std::move(*store->second));
+                        code.push_back(std::move(op));
+                    }
+                    continue;
+                }
                 const auto found = clamps.find(&op);
                 if (found == clamps.end()) {
                     code.push_back(std::move(op));
@@ -15465,6 +15499,93 @@ private:
                 code.push_back(std::move(op));
             }
             block.instructions = std::move(code);
+        }
+    }
+
+    // Replace four consecutive byte writes by one unaligned dword write.
+    // Three or more clamps pay for assembling the SSE2 input and narrowing it.
+    void pack_clamped_bytes(
+        const std::unordered_map<std::uint32_t, machine::Register>& inputs,
+        std::span<const machine::Instruction* const> definitions,
+        std::unordered_map<const machine::Instruction*, std::optional<machine::Instruction>>& stores) {
+        using Reg = machine::Register;
+        using Op = machine::Instruction;
+        // Machine stores retain the effect but not the volatile qualifier.
+        if (std::ranges::any_of(source_->values, [](const auto& value) {
+                return value.kind == mir::ValueKind::PointerStore && value.is_volatile_access;
+            })) return;
+        const auto* abi = abi_model(current_.abi);
+        for (const auto name : {"rax", "xmm0", "xmm1", "xmm2"}) {
+            if (!current_function_may_clobber(*find_register_view(name)) ||
+                (abi && register_reserved(subtarget_.target(), options_, *abi, name))) return;
+        }
+        const auto definition = [&](Reg value) -> const Op* {
+            return value.kind == machine::RegisterKind::Virtual && value.id < definitions.size()
+                ? definitions[value.id] : nullptr;
+        };
+        const auto literal = [&](Reg value) -> const machine::ImmediateOperand* {
+            const auto* op = definition(value);
+            if (!op || op->opcode != Opcode::Constant || op->patch || op->operands.size() != 1)
+                return nullptr;
+            return std::get_if<machine::ImmediateOperand>(&op->operands.front());
+        };
+        const auto address = [&](Reg pointer) -> std::pair<Reg, std::uint64_t> {
+            const auto* op = definition(pointer);
+            if (op && op->opcode == Opcode::IndexedAddress && !op->patch &&
+                op->uses.size() == 2 && op->operands.size() == 3 &&
+                op->uses[0].mode == machine::i64 && op->uses[1].mode == machine::i64) {
+                const auto* scale = std::get_if<machine::ImmediateOperand>(&op->operands[2]);
+                const auto* index = literal(op->uses[1]);
+                if (scale && scale->value == 1 && index) return {op->uses[0], index->value};
+            }
+            return {pointer, 0};
+        };
+        for (auto& block : current_.blocks) {
+            std::array<Op*, 4> group{};
+            unsigned count = 0;
+            for (auto& op : block.instructions) {
+                if (speculatable_guard_instruction(op)) continue;
+                if (op.opcode != Opcode::PointerStore || op.patch || op.may_trap ||
+                    op.uses.size() != 2 || op.operands.size() != 2 ||
+                    op.uses[0].mode != machine::i64 || op.uses[1].mode != machine::i8 ||
+                    op.uses[1].kind != machine::RegisterKind::Virtual ||
+                    (!inputs.contains(op.uses[1].id) && !literal(op.uses[1]))) {
+                    count = 0;
+                    continue;
+                }
+                if (count) {
+                    const auto [base, offset] = address(group[0]->uses[0]);
+                    const auto [next, index] = address(op.uses[0]);
+                    if (base != next || index != offset + count) count = 0;
+                }
+                group[count++] = &op;
+                if (count != group.size()) continue;
+                count = 0;
+                auto pack = target_instruction(Opcode::PackClampedBytes, op.location);
+                for (const auto* store : group) {
+                    const auto byte = store->uses[1];
+                    if (const auto found = inputs.find(byte.id); found != inputs.end()) {
+                        pack.uses.push_back(found->second);
+                        pack.operands.push_back(register_operand(found->second));
+                    } else {
+                        const auto n = literal(byte)->value & 255U;
+                        pack.operands.push_back(immediate_operand(n, 0, machine::i32));
+                    }
+                }
+                if (pack.uses.size() < 3) continue;
+                const auto result = integer_temporary(machine::i32, op.location);
+                pack.inline_site = op.inline_site;
+                pack.debug_state = op.debug_state;
+                pack.defs = {result};
+                append_fixed_clobber(pack, "rax", machine::i64);
+                for (const auto name : {"xmm0", "xmm1", "xmm2"})
+                    append_fixed_clobber(pack, name, machine::i128);
+                for (unsigned i = 0; i < 3; ++i) stores.emplace(group[i], std::nullopt);
+                stores.emplace(&op, std::move(pack));
+                op.uses = {group[0]->uses[0], result};
+                op.operands = {register_operand(op.uses[0]), register_operand(result)};
+                op.memory.reset();
+            }
         }
     }
 
