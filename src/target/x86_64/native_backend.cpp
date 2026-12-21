@@ -17960,14 +17960,11 @@ private:
             if (const auto bank = scheduling_bank(reg)) ++pressure[*bank];
         });
         // Equal peaks can hide very different spill costs. Bound the
-        // total excess over the banks' budgets at internal boundaries too.
+        // sustained excess only where even adding RAX, RCX and RBP to
+        // the ordinary colors cannot cover all live integer values.
         const auto excess = [&] {
-            std::uint64_t total{};
-            for (std::size_t bank = 0; bank < pressure.size(); ++bank) {
-                if (pressure[bank] > ordinary_bank_colors[bank])
-                    total += pressure[bank] - ordinary_bank_colors[bank];
-            }
-            return total;
+            constexpr unsigned capacity = ordinary_bank_colors[0] + 3;
+            return pressure[0] > capacity ? pressure[0] - capacity : 0U;
         };
         std::uint64_t excess_budget{};
         auto limit = ordinary_bank_colors;
