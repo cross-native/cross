@@ -396,6 +396,12 @@ void schedule_counter(machine::Function& function, machine::Block& tail, Costs c
 
 } // namespace
 
+bool can_chain_selects(const Subtarget& subtarget) {
+    // Without an intervening compare the second select reads the first
+    // on the next cycle. Both are simple ALU operations in the model.
+    return subtarget.issue_width() >= 2 && !subtarget.schedule().empty() && subtarget.schedule()[Alu] == 1;
+}
+
 void schedule_words(machine::Function& function, const Subtarget& subtarget, bool rename) {
     if (subtarget.schedule().empty() || subtarget.issue_width() < 2) return;
     std::array<Op, Graph::capacity> window;

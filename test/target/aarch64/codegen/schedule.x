@@ -108,6 +108,31 @@ global u32 scaled(u32 a, u32 b, u32 c, u32 d, u32 e) {
     return (shifted ^ e) ^ (factor + 42u32);
 }
 
+[[noinline, runtime_only]]
+global i32 outside(in i32 x, in i32 below, in i32 above) {
+    i32 other = x < 0 ? below : above;
+    return (u32)x > 91u32 ? other : x;
+}
+
+[[noinline, runtime_only]]
+global i64 outside_wide(in i64 x, in i64 below, in i64 above) {
+    i64 other = x >= 0 ? above : below;
+    return (u64)x <= 307u64 ? x : other;
+}
+
+[[noinline, runtime_only]]
+global i32 shared(in i32 x, in i32 below, in i32 above) {
+    i32 other = x < 0 ? below : above;
+    i32 value = (u32)x > 91u32 ? other : x;
+    return value ^ other;
+}
+
+[[noinline, runtime_only]]
+global i32 inside(in i32 x, in i32 below, in i32 above) {
+    i32 other = x < 0 ? below : above;
+    return (u32)x <= 91u32 ? other : x;
+}
+
 global u32 test_main() {
     u64 a[16] = {7, 8, 0x100000003u64, 12};
     u64 b[16] = {9, 10, 11, 13};
@@ -131,5 +156,14 @@ global u32 test_main() {
     if (dot(left, right, 7, 4) != 432 || dot(left, right, 0, 4) != 0) return 13;
     if (scaled(48, 2, 3, 5, 9) != 60) return 14;
     if (skip(left, right, 3) != 42) return 15;
+    if (outside((i32)0x80000000u32, 17, 35) != 17 || outside(-1, 17, 35) != 17 ||
+        outside(0, 17, 35) != 0 || outside(91, 17, 35) != 91 ||
+        outside(92, 17, 35) != 35 || outside(0x7fffffff, 17, 35) != 35) return 16;
+    if (outside_wide((i64)0x8000000000000000u64, -9, 12) != -9 ||
+        outside_wide(-1, -9, 12) != -9 || outside_wide(0, -9, 12) != 0 ||
+        outside_wide(307, -9, 12) != 307 || outside_wide(308, -9, 12) != 12 ||
+        outside_wide(0x7fffffffffffffffi64, -9, 12) != 12) return 17;
+    if (shared(5, 8, 12) != 9 || shared(-1, 8, 12) != 0) return 18;
+    if (inside(5, 8, 12) != 12 || inside(-1, 8, 12) != -1) return 19;
     return 0;
 }

@@ -13,6 +13,7 @@
 #include "target/aarch64/final_words.hpp"
 #include "target/aarch64/jump_tables.hpp"
 #include "target/aarch64/machine.hpp"
+#include "target/aarch64/schedule.hpp"
 
 #include <algorithm>
 #include <array>
@@ -1293,7 +1294,7 @@ bool fold_negations(machine::Function& fn, const Subtarget& subtarget, Optimizat
 // When a sign predicate is used only outside [0, bound], the signed
 // and unsigned conditions of the range comparison supply both tests.
 // The signed condition handles overflow even at the signed minimum.
-bool share_range_flags(machine::Function& fn) {
+bool share_range_flags(machine::Function& fn, bool chain_selects) {
     std::vector<unsigned> reads;
     const auto private_result = [&](Register r) {
         if (!virtual_register(r)) return false;
@@ -1320,20 +1321,22 @@ bool share_range_flags(machine::Function& fn) {
             auto& range = code[i - 1];
             if (zero.opcode != Opcode::CmpImmediate || range.opcode != Opcode::CmpImmediate ||
                 zero.patch || range.patch || set.patch || select.patch ||
-                (set.opcode != Opcode::Cset && set.opcode != Opcode::Csetm) ||
+                (set.opcode != Opcode::Cset && set.opcode != Opcode::Csetm &&
+                 !(chain_selects && set.opcode == Opcode::Csel)) ||
                 zero.uses.size() != 1 || zero.uses != range.uses ||
                 std::get<machine::ImmediateOperand>(zero.operands[1]).value != 0) continue;
             const auto bits = zero.uses[0].mode.bits;
             const auto bound = std::get<machine::ImmediateOperand>(range.operands[1]).value;
             if ((bits != 32 && bits != 64) || bound >> (bits - 1)) continue;
             const auto outer = condition_at(select, 2);
-            const auto sign = condition_at(set, 0);
+            const auto sign_index = set.opcode == Opcode::Csel ? 2U : 0U;
+            const auto sign = condition_at(set, sign_index);
             if ((outer != Condition::Ls && outer != Condition::Hi) ||
                 (sign != Condition::Ge && sign != Condition::Lt)) continue;
-            const auto arm = outer == Condition::Hi ? 0 : 1;
+            const auto arm = outer == Condition::Hi ? 0U : 1U;
             const auto pred = std::get<machine::RegisterOperand>(select.operands[arm]).value;
             if (pred != set.defs.front() || !private_result(pred)) continue;
-            set_condition(set, 0, sign == Condition::Ge ? Condition::Gt : Condition::Le);
+            set_condition(set, sign_index, sign == Condition::Ge ? Condition::Gt : Condition::Le);
             zero = std::move(range);
             code.erase(code.begin() + static_cast<std::ptrdiff_t>(i - 1));
             changed = true;
@@ -2957,7 +2960,9 @@ unsigned optimize_selected(machine::Function& function, const hir::Module& modul
                                options.optimize_for == OptimizationGoal::MinimumSize;
         const bool negations = options.machine_combine && fold_negations(target, subtarget, options.optimize_for);
         const bool dead = eliminate_dead_definitions(target);
-        const bool shared = options.machine_combine && share_range_flags(target);
+        const bool chain_selects = options.optimize_for == OptimizationGoal::Speed &&
+            options.schedule_insns && options.schedule_insns2 && can_chain_selects(subtarget);
+        const bool shared = options.machine_combine && share_range_flags(target, chain_selects);
         const bool flags_folded = options.machine_combine && fold_arithmetic_flags(target);
         const auto strict = resolved_bool(options, "m.strict-align");
         const bool packed = options.tree_slp_vectorize && options.machine_combine &&
