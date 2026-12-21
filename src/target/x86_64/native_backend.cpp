@@ -17959,6 +17959,17 @@ private:
                 {static_cast<std::uint32_t>(id)}, current_.virtual_registers[id]);
             if (const auto bank = scheduling_bank(reg)) ++pressure[*bank];
         });
+        // Equal peaks can hide very different spill costs. Bound the
+        // total excess over the banks' budgets at internal boundaries too.
+        const auto excess = [&] {
+            std::uint64_t total{};
+            for (std::size_t bank = 0; bank < pressure.size(); ++bank) {
+                if (pressure[bank] > ordinary_bank_colors[bank])
+                    total += pressure[bank] - ordinary_bank_colors[bank];
+            }
+            return total;
+        };
+        std::uint64_t excess_budget{};
         auto limit = ordinary_bank_colors;
         const auto record_peak = [&] {
             for (std::size_t bank = 0; bank < limit.size(); ++bank)
@@ -17980,6 +17991,7 @@ private:
                 }
             }
             record_peak();
+            if (i - 1 != begin) excess_budget += excess();
         }
         const auto projected_pressure = [&](const machine::Instruction& candidate) {
             auto next = pressure;
@@ -18116,6 +18128,12 @@ private:
             // expensive. Keep the original order in that case.
             if (!best) return;
             pressure = best_pressure;
+            if (options_.optimize_for == OptimizationGoal::Speed &&
+                order.size() + 1 < count) {
+                const auto cost = excess();
+                if (cost > excess_budget) return;
+                excess_budget -= cost;
+            }
             emitted[*best] = true;
             order.push_back(*best);
             for (const auto& use : instructions[begin + *best].uses) {
