@@ -21,6 +21,8 @@ struct CallPreservation;
 
 namespace cross::aarch64 {
 
+bool clustered_load(const machine::Function& function, const machine::Block& block, std::size_t index);
+
 struct LanePacking {
     const Subtarget& subtarget;
     unsigned colors;

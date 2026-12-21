@@ -5,11 +5,14 @@
 namespace cross {
 class Subtarget;
 namespace machine { struct Function; }
+namespace native { struct RegisterFile; struct CallPreservation; }
 
 namespace aarch64 {
 
 enum class RangeSelect { Separate, Chained, Mask };
 RangeSelect range_select(const Subtarget& subtarget);
+bool schedule_values(machine::Function& function, const Subtarget& subtarget,
+                     const native::RegisterFile& file, const native::CallPreservation& own);
 void schedule_words(machine::Function& function, const Subtarget& subtarget, bool rename);
 
 } // namespace aarch64

@@ -1,0 +1,73 @@
+# Copyright (C) 2026 Cross contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
+cmake_minimum_required(VERSION 3.20)
+
+set(root "${OUTPUT}")
+file(MAKE_DIRECTORY "${root}")
+file(WRITE "${root}/tune.xm" [=[
+cpu "quick" {
+    architecture = "aarch64";
+    inherits = "generic";
+    schedule = ["alu=1", "shift=2", "rotate=2", "variable=1", "multiply=1",
+                "multiply.issue=1", "fadd=1", "load=1", "load.address=3",
+                "load.store=1", "address.extra=1", "pair.alu=1", "pair.memory=1",
+                "pair.branch=1", "pair.compare=1", "pair.multiply=1"];
+}
+]=])
+set(on -fschedule-insns)
+set(off -fno-schedule-insns)
+set(quick -mtune=quick)
+set(plain -mtune=cortex-a72)
+set(debug -g)
+# Leave four volatile integer registers or three SIMD registers.
+foreach(i RANGE 4 18)
+    list(APPEND integer -ffixed-x${i})
+endforeach()
+foreach(i RANGE 3 31)
+    list(APPEND simd -ffixed-v${i})
+endforeach()
+foreach(mode on off quick plain debug integer simd)
+    execute_process(COMMAND "${CC}" -target aarch64-none-elf -O2 -fno-schedule-insns2
+        -fcheck-machine-writes "--model=${root}/tune.xm" ${${mode}}
+        -S "${SOURCE}" -o "${root}/${mode}.s" COMMAND_ERROR_IS_FATAL ANY)
+    file(READ "${root}/${mode}.s" asm)
+    foreach(name place floats pressure ordered products)
+        string(REGEX MATCH "\n${name}:[^;]*[.]size ${name}," body "${asm}")
+        string(REGEX MATCHALL "\n\t[^.\n][^\n]*" words "${body}")
+        if(NOT words)
+            message(FATAL_ERROR "missing ${name} in ${mode}")
+        endif()
+        list(JOIN words "" ${name}_${mode})
+    endforeach()
+endforeach()
+if(NOT place_on MATCHES "\tldr x[^\n]+\n\tldr w" OR
+   NOT place_off MATCHES "\tldr x[^\n]+\n\tadd [^\n]+, #16" OR
+   NOT floats_on MATCHES "\tldr d[^\n]+\n\tldr d" OR
+   NOT floats_off MATCHES "\tldr d[^\n]+\n\tfadd " OR
+   NOT products_on MATCHES "\tmul [^\n]+\n\tmovz [^\n]+\n\tmul " OR
+   NOT products_off MATCHES "\tmul [^\n]+\n\teor ")
+    message(FATAL_ERROR "missing latency separation before allocation")
+endif()
+foreach(name place floats products)
+    foreach(mode quick plain debug)
+        if(NOT ${name}_${mode} STREQUAL ${name}_off)
+            message(FATAL_ERROR "unexpected motion in ${mode} for ${name}")
+        endif()
+    endforeach()
+endforeach()
+if(NOT pressure_on MATCHES "\tldr x[^\n]+\n\tldr x" OR
+   NOT pressure_integer MATCHES "\tldr x[^\n]+\n\tadd [^\n]+, #16" OR
+   NOT floats_simd MATCHES "\tldr d[^\n]+\n\tfadd " OR
+   NOT pressure_simd STREQUAL pressure_on OR NOT floats_integer STREQUAL floats_on)
+    message(FATAL_ERROR "unexpected register pressure in the integer or SIMD bank")
+endif()
+if(NOT ordered_on STREQUAL ordered_off OR NOT ordered_on MATCHES "\tstr x[^\n]+\n\tldr x")
+    message(FATAL_ERROR "moved a volatile access across a store")
+endif()
+set(QEMU_CPU cortex-a53)
+foreach(level O2 O3 Os)
+    set(OUTPUT "${root}/${level}")
+    set(OPT_LEVEL "-${level}")
+    set(FLAGS "-fcheck-machine-writes -fno-schedule-insns2")
+    include("${CMAKE_CURRENT_LIST_DIR}/runtime.cmake")
+endforeach()

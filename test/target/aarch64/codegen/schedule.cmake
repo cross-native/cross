@@ -38,6 +38,7 @@ set(off -fno-schedule-insns2)
 set(generic -fschedule-insns2 -frename-registers)
 set(dual -mtune=dual)
 set(noextra -mtune=noextra)
+set(plain57off -mtune=plain57 -fno-schedule-insns2)
 set(plain57 -mtune=plain57)
 set(paired -mtune=cortex-a57.cortex-a53)
 set(a57preoff -mtune=cortex-a57 -fno-schedule-insns)
@@ -46,12 +47,13 @@ set(a57fixed -mtune=cortex-a57 -fno-rename-registers)
 set(a57off -mtune=cortex-a57 -fno-schedule-insns2)
 set(a57 -mtune=cortex-a57 -fschedule-insns2)
 set(a53off -mtune=cortex-a53 -fno-schedule-insns2)
+set(plainoff -mtune=plain -fno-schedule-insns2)
 set(plain -mtune=plain -fschedule-insns2)
 set(fixed -mtune=cortex-a53 -fschedule-insns2 -fno-rename-registers)
 set(inherited -mtune=inherited)
 set(on -mtune=cortex-a53 -fschedule-insns2 -frename-registers)
-foreach(mode preoff off slow late single noextra a57preoff a57off plain57 a57fixed a57
-             paired a53preoff a53off plain fixed inherited on dual generic)
+foreach(mode preoff off slow late single noextra a57preoff a57off plain57off plain57 a57fixed a57
+             paired a53preoff a53off plainoff plain fixed inherited on dual generic)
     set(OUTPUT "${root}/${mode}")
     set(options "--model=${root}/tune.xm" -fcheck-machine-writes ${${mode}})
     list(JOIN options " " FLAGS)
@@ -90,14 +92,16 @@ foreach(mode preoff off slow late single noextra a57preoff a57off plain57 a57fix
     # All memory, call, stack and transfer sites keep their order.
     string(REGEX MATCHALL "\t((ld[a-z]* [^,]+,|st[a-z]* [^,]+,|b([.][a-z]+|r|l|lr)? |ret|[a-z]+ sp)[^\n]*)" effects "${asm_${mode}}")
     string(REGEX REPLACE "ldr [wx][0-9]+," "ldr reg," effects "${effects}")
+    # Scheduling before allocation can also change the index register.
+    string(REGEX REPLACE ", [wx][0-9]+, (uxtw|lsl) #3]" ", index, \\1 #3]" effects "${effects}")
     if(mode MATCHES "off$")
         set(original "${effects}")
     elseif(NOT effects STREQUAL original)
         message(FATAL_ERROR "changed effect order in ${mode}")
     endif()
 endforeach()
-if(NOT asm_plain57 STREQUAL asm_a57off OR NOT asm_paired STREQUAL asm_a57 OR
-   NOT asm_plain STREQUAL asm_a53off OR
+if(NOT asm_plain57 STREQUAL asm_plain57off OR NOT asm_paired STREQUAL asm_a57 OR
+   NOT asm_plain STREQUAL asm_plainoff OR
    NOT asm_inherited STREQUAL asm_on OR NOT asm_dual STREQUAL asm_on)
     message(FATAL_ERROR "unexpected explicit or inherited schedule")
 endif()
@@ -134,15 +138,16 @@ if(NOT update_on STREQUAL update_a53off OR NOT choose_on MATCHES "\tbr x" OR
     message(FATAL_ERROR "missing indirect branch or changed ordered accesses")
 endif()
 # Debug anchors on expanded constants and elided copies must follow
-# their source word without changing any instruction in the schedule.
-run_checked(debug "${CC}" -target aarch64-none-elf -O2 ${options} -g
+# their source word during post-allocation scheduling. Isolate that
+# pass since debug states stop scheduling before allocation.
+run_checked(debug "${CC}" -target aarch64-none-elf -O2 ${options} ${preoff} -g
             -S "${SOURCE}" -o "${OUTPUT}/debug.s")
 file(READ "${OUTPUT}/debug.s" described)
 string(FIND "${described}" "\n.section .debug_" cut)
 if(NOT cut EQUAL -1)
     string(SUBSTRING "${described}" 0 ${cut} described)
 endif()
-string(REGEX MATCHALL "\n\t[^.\n][^\n]*" before "${asm_generic}")
+string(REGEX MATCHALL "\n\t[^.\n][^\n]*" before "${asm_preoff}")
 string(REGEX MATCHALL "\n\t[^.\n][^\n]*" after "${described}")
 if(NOT before STREQUAL after)
     message(FATAL_ERROR "debug records changed the schedule")

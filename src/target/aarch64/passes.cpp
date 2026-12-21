@@ -46,6 +46,7 @@ enum class Pass : std::uint16_t {
     ClusterAccesses,
     FoldExtendedRegisters,
     ShortenCallArguments,
+    ScheduleValues,
 };
 
 bool virtual_register(const Register& value) {
@@ -2777,6 +2778,7 @@ constexpr native::MachinePassInfo pass_infos[] = {
     {Pass::ClusterAccesses, Stage::Scheduling, "cluster-accesses"},
     {Pass::FoldExtendedRegisters, Stage::InstructionCombining, "fold-extended-registers"},
     {Pass::ShortenCallArguments, Stage::Scheduling, "shorten-call-arguments"},
+    {Pass::ScheduleValues, Stage::Scheduling, "schedule-values"},
 };
 
 // Move one independent register operation to the entry's call setup if
@@ -2880,6 +2882,18 @@ bool shorten_call_arguments(machine::Function& function) {
 }
 
 } // namespace
+
+bool clustered_load(const machine::Function& function, const machine::Block& block, std::size_t index) {
+    const Units units(function, false);
+    const auto& code = block.instructions;
+    const auto load = pair_candidate(units, code[index]);
+    if (!load) return false;
+    const auto joined = [&](std::size_t other) {
+        const auto neighbor = pair_candidate(units, code[other]);
+        return neighbor && pairable(*load, *neighbor);
+    };
+    return (index && joined(index - 1)) || (index + 1 < code.size() && joined(index + 1));
+}
 
 std::span<const native::MachinePassInfo> selected_passes() { return pass_infos; }
 
@@ -3054,6 +3068,10 @@ unsigned optimize_selected(machine::Function& function, const hir::Module& modul
         return options.optimize_for == OptimizationGoal::Speed && options.schedule_insns &&
                options.register_allocation && options.cprop_registers &&
                shorten_call_arguments(target);
+    });
+    passes.add(pass_infos[13], [&](machine::Function& target) {
+        return options.optimize_for == OptimizationGoal::Speed && options.schedule_insns &&
+               options.register_allocation && schedule_values(target, subtarget, file, own);
     });
     (void)passes.run(function, observer);
     return result_width;
