@@ -6,6 +6,7 @@ set(root "${OUTPUT}")
 file(MAKE_DIRECTORY "${root}")
 file(WRITE "${root}/tune.xm" [=[
 cpu "plain" { architecture = "aarch64"; inherits = "cortex-a53"; schedule = []; }
+cpu "plain57" { architecture = "aarch64"; inherits = "cortex-a57"; schedule = []; }
 cpu "inherited" { architecture = "aarch64"; inherits = "cortex-a53"; }
 cpu "dual" { architecture = "aarch64"; inherits = "generic"; issue_width = 2; }
 ]=])
@@ -24,7 +25,9 @@ string(REPLACE "slow" "late" late_model "${fast_model}")
 string(REPLACE "shift=2" "shift=3" late_model "${late_model}")
 string(REPLACE "slow" "single" single_model "${fast_model}")
 string(REPLACE "pair.alu=1" "pair.alu=0" single_model "${single_model}")
-file(APPEND "${root}/tune.xm" "${slow_model}${late_model}${single_model}")
+string(REPLACE "slow" "noextra" noextra_model "${fast_model}")
+string(REPLACE "address.extra=1" "address.extra=0" noextra_model "${noextra_model}")
+file(APPEND "${root}/tune.xm" "${slow_model}${late_model}${single_model}${noextra_model}")
 set(QEMU_CPU cortex-a53)
 set(OPT_LEVEL -O2)
 set(preoff -fno-schedule-insns)
@@ -34,6 +37,12 @@ set(single -mtune=single)
 set(off -fno-schedule-insns2)
 set(generic -fschedule-insns2 -frename-registers)
 set(dual -mtune=dual)
+set(noextra -mtune=noextra)
+set(plain57 -mtune=plain57)
+set(paired -mtune=cortex-a57.cortex-a53)
+set(a57preoff -mtune=cortex-a57 -fno-schedule-insns)
+set(a53preoff -mtune=cortex-a53 -fno-schedule-insns)
+set(a57fixed -mtune=cortex-a57 -fno-rename-registers)
 set(a57off -mtune=cortex-a57 -fno-schedule-insns2)
 set(a57 -mtune=cortex-a57 -fschedule-insns2)
 set(a53off -mtune=cortex-a53 -fno-schedule-insns2)
@@ -41,7 +50,8 @@ set(plain -mtune=plain -fschedule-insns2)
 set(fixed -mtune=cortex-a53 -fschedule-insns2 -fno-rename-registers)
 set(inherited -mtune=inherited)
 set(on -mtune=cortex-a53 -fschedule-insns2 -frename-registers)
-foreach(mode preoff off slow late single a57off a57 a53off plain fixed inherited on dual generic)
+foreach(mode preoff off slow late single noextra a57preoff a57off plain57 a57fixed a57
+             paired a53preoff a53off plain fixed inherited on dual generic)
     set(OUTPUT "${root}/${mode}")
     set(options "--model=${root}/tune.xm" -fcheck-machine-writes ${${mode}})
     list(JOIN options " " FLAGS)
@@ -55,7 +65,7 @@ foreach(mode preoff off slow late single a57off a57 a53off plain fixed inherited
             message(FATAL_ERROR "missing ${name} in ${mode}")
         endif()
     endforeach()
-    if(mode MATCHES "^(generic|dual|on|fixed|inherited|late|single)$")
+    if(mode MATCHES "^(generic|dual|on|fixed|inherited|noextra|a57|paired|a57fixed|late|single)$")
         if(NOT outside_${mode} MATCHES "\tcmp w[0-9]+, #91\n\tcsel [^\n]+, le\n\tcsel [^\n]+, hi" OR
            NOT outside_wide_${mode} MATCHES "\tcmp x[0-9]+, #307\n\tcsel [^\n]+, gt\n\tcsel [^\n]+, ls")
             message(FATAL_ERROR "missing shared comparison in ${mode}")
@@ -68,7 +78,7 @@ foreach(mode preoff off slow late single a57off a57 a53off plain fixed inherited
        NOT inside_${mode} MATCHES "\tcmp w[0-9]+, #0\n")
         message(FATAL_ERROR "lost an independent sign test in ${mode}")
     endif()
-    if(mode MATCHES "^(generic|dual|on|fixed|inherited)$")
+    if(mode MATCHES "^(generic|dual|on|fixed|inherited|noextra|a57|paired|a57fixed)$")
         if(NOT masked_${mode} MATCHES "\tbic [^\n]+, asr #31\n\tcmp [^\n]+, #91\n\tbic [^\n]+, asr #31\n\tcsel " OR
            NOT masked_wide_${mode} MATCHES "\tand [^\n]+, asr #63\n\tcmp [^\n]+, #307\n\tcsel [^\n]+, ls" OR
            NOT dependent_${mode} MATCHES "\tcsel [^\n]+, lt\n\tbic [^\n]+, asr #31")
@@ -86,7 +96,8 @@ foreach(mode preoff off slow late single a57off a57 a53off plain fixed inherited
         message(FATAL_ERROR "changed effect order in ${mode}")
     endif()
 endforeach()
-if(NOT asm_a57 STREQUAL asm_a57off OR NOT asm_plain STREQUAL asm_a53off OR
+if(NOT asm_plain57 STREQUAL asm_a57off OR NOT asm_paired STREQUAL asm_a57 OR
+   NOT asm_plain STREQUAL asm_a53off OR
    NOT asm_inherited STREQUAL asm_on OR NOT asm_dual STREQUAL asm_on)
     message(FATAL_ERROR "unexpected explicit or inherited schedule")
 endif()
@@ -98,7 +109,9 @@ endif()
 if(NOT dot_generic MATCHES "\tldp " OR
    NOT dot_generic MATCHES "\tldr [^\n]+uxtw #2[^\n]+\n\tldr [^\n]+uxtw #2[^\n]+\n\tadd [^\n]+, #1\n" OR
    NOT skip_generic MATCHES "\tadd [^\n]+, #1\n\tcmp " OR
-   NOT dot_on MATCHES "\tadd [^\n]+, #1\n\tcmp " OR
+   NOT dot_on STREQUAL dot_generic OR NOT dot_dual STREQUAL dot_generic OR
+   NOT dot_noextra MATCHES "\tadd [^\n]+, #1\n\tcmp " OR
+   NOT dot_a57 MATCHES "\tadd [^\n]+, #1\n\tcmp " OR
    NOT dot_off MATCHES "\tadd [^\n]+, #1\n\tcmp ")
     message(FATAL_ERROR "unexpected loop address update\n${dot_generic}")
 endif()
@@ -109,6 +122,12 @@ if(NOT independent_a53off MATCHES "ldr [^\n]+\n\tadd [^\n]+, #3\n" OR
 endif()
 if(NOT fields_fixed STREQUAL fields_a53off OR NOT fields_on MATCHES "ubfx [^\n]+\n\tubfx ")
     message(FATAL_ERROR "expected both field extracts before their shifts\n${fields_on}")
+endif()
+if(NOT independent_a57off MATCHES "ldr [^\n]+\n\tadd [^\n]+, #3\n" OR
+   NOT independent_a57 MATCHES "\teor [^\n]+\n\tadd [^\n]+, #3\n" OR
+   NOT independent_a57 STREQUAL independent_a57fixed OR
+   NOT fields_a57fixed STREQUAL fields_a57off OR NOT fields_a57 STREQUAL fields_on)
+    message(FATAL_ERROR "unexpected A57 load or field scheduling")
 endif()
 if(NOT update_on STREQUAL update_a53off OR NOT choose_on MATCHES "\tbr x" OR
    NOT update_on MATCHES "\tstlr " OR NOT update_on MATCHES "\tldar ")
@@ -130,9 +149,23 @@ if(NOT before STREQUAL after)
 endif()
 
 foreach(level O3 Os)
-    set(OUTPUT "${root}/${level}")
     set(OPT_LEVEL "-${level}")
-    set(FLAGS -fcheck-machine-writes)
-    set(QEMU_CPU cortex-a57)
-    include("${CMAKE_CURRENT_LIST_DIR}/runtime.cmake")
+    foreach(cpu generic cortex-a53 cortex-a57)
+        set(OUTPUT "${root}/${level}-${cpu}")
+        set(FLAGS "-fcheck-machine-writes -mtune=${cpu}")
+        set(QEMU_CPU cortex-a57)
+        include("${CMAKE_CURRENT_LIST_DIR}/runtime.cmake")
+        if(level STREQUAL "Os")
+            set(on_flags -fschedule-insns2)
+            set(off_flags -fno-schedule-insns2)
+            foreach(mode on off)
+                run_checked(size "${CC}" -target aarch64-none-elf -Os "-mtune=${cpu}"
+                            ${${mode}_flags} -S "${SOURCE}" -o "${OUTPUT}/${mode}.s")
+                file(READ "${OUTPUT}/${mode}.s" size_${mode})
+            endforeach()
+            if(NOT size_on STREQUAL size_off)
+                message(FATAL_ERROR "unexpected scheduling for size with ${cpu}")
+            endif()
+        endif()
+    endforeach()
 endforeach()

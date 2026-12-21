@@ -1269,6 +1269,18 @@ cpu "cost-cross-a53" {
                 "pair.compare=1", "pair.multiply=1"];
 }
 
+# Cross's Cortex-A57 scheduling measurements. Use the longer delay for
+# classes covering shifted operands, X products and indexed loads.
+# Store data gets the ordinary load delay.
+cpu "cost-cross-a57" {
+    architecture = "aarch64";
+    schedule = ["alu=1", "shift=2", "rotate=1", "variable=1",
+                "multiply=5", "multiply.issue=3", "fadd=5",
+                "load=4", "load.address=5", "load.store=4", "address.extra=0",
+                "pair.alu=1", "pair.memory=1", "pair.branch=1",
+                "pair.compare=1", "pair.multiply=1"];
+}
+
 # Arm Cortex-A little cores.
 cpu "ext-cortex-a53" { architecture = "aarch64"; features = ["crc"]; }
 cpu "cortex-a53" {
@@ -1323,7 +1335,8 @@ cpu "ext-cortex-a57" { architecture = "aarch64"; features = ["crc"]; }
 cpu "cortex-a57" {
     architecture = "aarch64";
     per_site_indirect_prediction = true;
-    inherits = ["armv8-a", "ext-cortex-a57", "pipeline-cortex-a57", "cost-gcc-cortexa57"];
+    inherits = ["armv8-a", "ext-cortex-a57", "pipeline-cortex-a57", "cost-gcc-cortexa57",
+                "cost-cross-a57"];
     # Arm UAN0015, table 4-5.
     instruction "sdiv/w" { latency = 20; issue = 20; minimum_latency = 4; minimum_issue = 4; }
     instruction "sdiv/x" { latency = 36; issue = 36; minimum_latency = 4; minimum_issue = 4; }

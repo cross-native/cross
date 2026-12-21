@@ -437,9 +437,9 @@ void schedule_words(machine::Function& function, const Subtarget& subtarget, boo
         }
         flush(false);
     }
-    // Wider tunes can exploit more overlap than the pair model sees.
-    // Break its ties in favor of an earlier loop-carried address.
-    if (subtarget.issue_width() > 2 && subtarget.schedule()[AddressExtra])
+    // The next iteration's address use lies outside the window even on
+    // dual-issue cores. Break ties early when that use costs extra.
+    if (subtarget.schedule()[AddressExtra])
         for (auto& block : function.blocks)
             schedule_counter(function, block, subtarget.schedule(), words, window);
 }
