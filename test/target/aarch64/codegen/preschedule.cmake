@@ -35,12 +35,13 @@ endforeach()
 foreach(i RANGE 3 31)
     list(APPEND simd -ffixed-v${i})
 endforeach()
+set(functions place floats pressure ordered products pipeline late_pressure)
 foreach(mode on off quick pipelined plain debug integer simd)
     execute_process(COMMAND "${CC}" -target aarch64-none-elf -O2 -fno-schedule-insns2
         -fcheck-machine-writes "--model=${root}/tune.xm" ${${mode}}
         -S "${SOURCE}" -o "${root}/${mode}.s" COMMAND_ERROR_IS_FATAL ANY)
     file(READ "${root}/${mode}.s" asm)
-    foreach(name place floats pressure ordered products pipeline late_pressure)
+    foreach(name IN LISTS functions)
         string(REGEX MATCH "\n${name}:[^;]*[.]size ${name}," body "${asm}")
         string(REGEX MATCHALL "\n\t[^.\n][^\n]*" words "${body}")
         if(NOT words)
@@ -62,12 +63,34 @@ if(NOT pipeline_on MATCHES "\tmul [^\n]+\n\tmul [^\n]+\n\tlsr [^\n]+\n\tmul " OR
     message(FATAL_ERROR "unexpected multiply issue interval before allocation")
 endif()
 foreach(name place floats products pipeline)
-    foreach(mode quick plain debug)
+    foreach(mode quick plain)
         if(NOT ${name}_${mode} STREQUAL ${name}_off)
             message(FATAL_ERROR "unexpected motion in ${mode} for ${name}")
         endif()
     endforeach()
 endforeach()
+foreach(name IN LISTS functions)
+    if(NOT ${name}_debug STREQUAL ${name}_on)
+        message(FATAL_ERROR "debug records changed the schedule for ${name}")
+    endif()
+endforeach()
+# The second load moved above the arithmetic for left. At its use
+# (the fifth instruction of place), loaded must name the load register.
+string(REGEX MATCH "\tldr w([0-9]+)," load "${place_debug}")
+set(reg "${CMAKE_MATCH_1}")
+if(NOT load OR NOT place_debug MATCHES "^\n\tldr [^\n]+\n\tldr [^\n]+\n\tadd [^\n]+\n\teor [^\n]+\n\tadd w[0-9]+, w${reg}, #3")
+    message(FATAL_ERROR "unexpected location of the use of loaded")
+endif()
+find_program(LLVM_DWARFDUMP NAMES llvm-dwarfdump REQUIRED)
+execute_process(COMMAND "${CC}" -target aarch64-none-elf -O2 -fno-schedule-insns2
+    -fcheck-machine-writes "--model=${root}/tune.xm" -g -c "${SOURCE}" -o "${root}/debug.o"
+    COMMAND_ERROR_IS_FATAL ANY)
+execute_process(COMMAND "${LLVM_DWARFDUMP}" --verify "${root}/debug.o" COMMAND_ERROR_IS_FATAL ANY)
+execute_process(COMMAND "${LLVM_DWARFDUMP}" --name=loaded "${root}/debug.o"
+    OUTPUT_VARIABLE location COMMAND_ERROR_IS_FATAL ANY)
+if(NOT location MATCHES "[[]0x0*(8|c|10), 0x0*(14|18|1c|20)[)]: DW_OP_reg${reg}[^0-9]")
+    message(FATAL_ERROR "wrong location of loaded at its use in place: ${location}")
+endif()
 if(NOT pressure_on MATCHES "\tldr x[^\n]+\n\tldr x" OR
    NOT pressure_integer MATCHES "\tldr x[^\n]+\n\tadd [^\n]+, #16" OR
    NOT floats_simd MATCHES "\tldr d[^\n]+\n\tfadd " OR

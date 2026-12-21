@@ -4,7 +4,8 @@
 [[noinline, runtime_only]]
 global u64 place(const u64 *p, const u32 *q, u64 x, u64 y) {
     u64 left = (*p + 16) ^ x;
-    u64 right = (u64)(*q + 3u32) ^ y;
+    u32 loaded = *q;
+    u64 right = (u64)(loaded + 3u32) ^ y;
     return left + right;
 }
 

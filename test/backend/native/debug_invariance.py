@@ -55,7 +55,8 @@ def main():
              "backend/native/debug_info_inline_values.x"]
     cases.extend({
         "mips": ["backend/native/shrink_wrap/mips.x"],
-        "aarch64": ["target/aarch64/codegen/tail_frames.x"],
+        "aarch64": ["target/aarch64/codegen/tail_frames.x",
+                    "target/aarch64/codegen/preschedule.x", "middle/call_restores.x"],
         "x86_64": ["middle/wide_division_policy.x", "backend/native/debug_info.x",
                    "backend/native/debug_info_copies.x", "backend/machine/loop_constants.x"],
     }[args.arch])

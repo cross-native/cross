@@ -245,8 +245,7 @@ Kind selected_kind(const Word& word) {
         !word.frame_unwind.empty() || word.patch || word.local_program || !word.clobbers.empty() ||
         !word.ties.empty() || !word.constraints.empty() || !word.live_across_call.empty() ||
         !word.allocation_operands.empty() || !word.register_reservations.empty() ||
-        !word.home_register_effects.empty() || !word.required_homes.empty() || word.spill_value ||
-        word.debug_definition || word.debug_continuation || word.debug_state || word.debug_call) return Kind::Stop;
+        !word.home_register_effects.empty() || !word.required_homes.empty() || word.spill_value) return Kind::Stop;
     switch (decode_opcode(word.opcode)) {
     case Opcode::Load128: return Kind::Load;
     case Opcode::VectorSxtl: case Opcode::VectorUxtl: return Kind::Shift;
@@ -592,6 +591,10 @@ bool schedule_values(machine::Function& function, const Subtarget& subtarget,
             });
         if (crowded) continue;
         flush(0);
+        // Selection attaches bindings to instructions. Move them together
+        // so VariableLocations resolves them against the new live ranges
+        // after allocation. Separate debug anchors appear only later,
+        // during final word selection.
         for (const auto& [code, next] : pending) {
             buffer.clear();
             buffer.reserve(code.size());

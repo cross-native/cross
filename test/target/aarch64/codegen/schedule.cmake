@@ -143,7 +143,7 @@ if(NOT update_on STREQUAL update_a53off OR NOT choose_on MATCHES "\tbr x" OR
 endif()
 # Debug anchors on expanded constants and elided copies must follow
 # their source word during post-allocation scheduling. Isolate that
-# pass since debug states stop scheduling before allocation.
+# pass here. preschedule.cmake checks the virtual scheduler separately.
 run_checked(debug "${CC}" -target aarch64-none-elf -O2 ${options} ${preoff} -g
             -S "${SOURCE}" -o "${OUTPUT}/debug.s")
 file(READ "${OUTPUT}/debug.s" described)
