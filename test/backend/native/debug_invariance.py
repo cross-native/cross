@@ -121,6 +121,7 @@ def main():
         "mips": ["backend/native/shrink_wrap/mips.x"],
         "aarch64": ["target/aarch64/codegen/tail_frames.x",
                     "target/aarch64/codegen/preschedule.x", "middle/call_restores.x",
+                    "target/aarch64/codegen/frame_addresses.x",
                     "middle/loaded_loop_bounds.x", "middle/floating_identities.x", BRANCH_LOOP],
         "x86_64": ["middle/wide_division_policy.x", "backend/native/debug_info.x",
                    "backend/native/debug_info_copies.x", "backend/machine/loop_constants.x"],
