@@ -31,7 +31,7 @@ foreach(mode on off quick plain debug integer simd)
         -fcheck-machine-writes "--model=${root}/tune.xm" ${${mode}}
         -S "${SOURCE}" -o "${root}/${mode}.s" COMMAND_ERROR_IS_FATAL ANY)
     file(READ "${root}/${mode}.s" asm)
-    foreach(name place floats pressure ordered products)
+    foreach(name place floats pressure ordered products late_pressure)
         string(REGEX MATCH "\n${name}:[^;]*[.]size ${name}," body "${asm}")
         string(REGEX MATCHALL "\n\t[^.\n][^\n]*" words "${body}")
         if(NOT words)
@@ -60,6 +60,12 @@ if(NOT pressure_on MATCHES "\tldr x[^\n]+\n\tldr x" OR
    NOT floats_simd MATCHES "\tldr d[^\n]+\n\tfadd " OR
    NOT pressure_simd STREQUAL pressure_on OR NOT floats_integer STREQUAL floats_on)
     message(FATAL_ERROR "unexpected register pressure in the integer or SIMD bank")
+endif()
+# The independent pair itself fits four registers. A later sequence
+# of volatile reads in this block needs five results simultaneously.
+if(NOT late_pressure_on MATCHES "\tldr x[^\n]+\n\tldr w" OR
+   NOT late_pressure_integer MATCHES "\tldr x[^\n]+\n\tadd [^\n]+, #16")
+    message(FATAL_ERROR "missed register pressure outside the scheduling window")
 endif()
 if(NOT ordered_on STREQUAL ordered_off OR NOT ordered_on MATCHES "\tstr x[^\n]+\n\tldr x")
     message(FATAL_ERROR "moved a volatile access across a store")

@@ -96,17 +96,15 @@ public:
     // A use beyond the region keeps a result live past the last local
     // reader. Work backwards to get the incoming set and original peaks.
     template<class Op>
-    bool prepare(std::span<const Op> ops, Mask out, Counts available, Counts scratch) {
-        // Values live throughout the region interfere with all its
-        // results in either order. Above capacity, constrain the active
-        // set to the file and do not increase the total peak.
-        auto through = out;
-        for (const auto& op : ops) through &= ~(op.reads | op.writes);
+    bool prepare(std::span<const Op> ops, Mask out, Counts scratch) {
+        // Live-through inputs also occupy colors. If this region already
+        // needs preserved registers, leave its order to the allocator and
+        // physical scheduler.
         live_ = out;
         const auto account = [&] {
             for (unsigned b = 0; b < Banks; ++b) {
                 const auto n = static_cast<unsigned>(std::popcount(live_ & banks_[b]));
-                if (static_cast<unsigned>(std::popcount(live_ & banks_[b] & ~through)) > available[b]) return false;
+                if (n > scratch[b]) return false;
                 limits_[b] = std::max(limits_[b], n);
             }
             return true;

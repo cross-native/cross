@@ -433,14 +433,10 @@ bool schedule_values(machine::Function& function, const Subtarget& subtarget,
                      const native::RegisterFile& file, const native::CallPreservation& own) {
     const auto costs = subtarget.schedule();
     if (costs.empty() || subtarget.issue_width() < 2) return false;
-    Pressure::Counts available{}, scratch{};
-    for (unsigned b = 0; b < available.size(); ++b) {
-        for (auto reg : file.classes[b].order) {
-            if (!file.available(reg)) continue;
-            ++available[b];
-            if (!own.preserved_bits[reg.first]) ++scratch[b];
-        }
-    }
+    Pressure::Counts scratch{};
+    for (unsigned b = 0; b < scratch.size(); ++b)
+        for (auto reg : file.classes[b].order)
+            if (file.available(reg) && !own.preserved_bits[reg.first]) ++scratch[b];
     const auto bank = [&](std::size_t id) {
         return function.virtual_register_classes[id] == machine::VirtualRegisterClass::Floating ? 1U : 0U;
     };
@@ -459,6 +455,8 @@ bool schedule_values(machine::Function& function, const Subtarget& subtarget,
     bool changed = false;
     constexpr unsigned window = 16;
     std::array<Op, window + 1> ops;
+    struct Change { Bundle code; Plan plan; };
+    std::vector<Change> pending;
     const auto schedule = [&](Bundle code, const native::LiveSet& out, const Word* end) {
         const auto count = static_cast<unsigned>(code.size());
         auto run = std::span(ops).subspan(window - count, count);
@@ -505,23 +503,30 @@ bool schedule_values(machine::Function& function, const Subtarget& subtarget,
             if (!bit) fits = false;
             exit |= bit;
         });
-        if (!fits || !pressure.prepare(std::span<const Op>(run), exit, available, scratch)) return;
+        if (!fits || !pressure.prepare(std::span<const Op>(run), exit, scratch)) return;
         const auto next = plan(costs, scored, count, true, &pressure);
         // Leave a single cycle to the physical scheduler. Moving a value
         // here can cost a copy or break an instruction fold.
         if (!next.score.cycles || next.score.cycles + 1 >= original.cycles || !next.score.improves(original) ||
             (next.score.data_wait == original.data_wait && next.score.address_wait == original.address_wait)) return;
-        buffer.clear();
-        buffer.reserve(count);
-        for (unsigned i = 0; i < count; ++i) buffer.push_back(std::move(code[next.order[i]]));
-        std::move(buffer.begin(), buffer.end(), code.begin());
-        changed = true;
+        pending.push_back({code, next});
+    };
+    // Windows share live ranges and allocations. An early hoist can
+    // delay work feeding a later, saturated window. Commit permutations
+    // only if the entire block fits the call-clobbered registers.
+    const auto fits = [&](const native::LiveSet& values) {
+        Pressure::Counts used{};
+        values.each([&](std::size_t id) { ++used[bank(id)]; });
+        return used[0] <= scratch[0] && used[1] <= scratch[1];
     };
     for (auto& block : function.blocks) {
+        const auto& edges = live.blocks[live.index(block.id)];
+        if (!fits(edges.out)) continue;
+        pending.clear();
+        bool crowded = false;
         unsigned count = 0;
         bool producer = false;
         native::LiveSet out;
-        // The walk has already consumed a region before we reorder it.
         const auto flush = [&](std::size_t begin) {
             if (count >= 3 && producer) {
                 const auto code = Bundle(block.instructions);
@@ -531,9 +536,13 @@ bool schedule_values(machine::Function& function, const Subtarget& subtarget,
             count = 0;
             producer = false;
         };
-        const auto& edges = live.blocks[live.index(block.id)];
         native::walk_liveness(block, edges, identity, phi,
-            [&](std::size_t i, const auto&, const auto& after) {
+            [&](std::size_t i, const auto& before, const auto& after) {
+                if (crowded) return;
+                if (!fits(before)) {
+                    crowded = true;
+                    return;
+                }
                 const auto& word = block.instructions[i];
                 const auto kind = selected_kind(word);
                 // Keep outgoing increments in place so an induction
@@ -549,7 +558,16 @@ bool schedule_values(machine::Function& function, const Subtarget& subtarget,
                 ops[window - ++count] = Op{kind};
                 if (count == window) flush(i);
             });
+        if (crowded) continue;
         flush(0);
+        for (const auto& [code, next] : pending) {
+            buffer.clear();
+            buffer.reserve(code.size());
+            for (unsigned i = 0; i < code.size(); ++i)
+                buffer.push_back(std::move(code[next.order[i]]));
+            std::move(buffer.begin(), buffer.end(), code.begin());
+            changed = true;
+        }
     }
     return changed;
 }
