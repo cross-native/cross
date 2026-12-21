@@ -11752,6 +11752,34 @@ std::ptrdiff_t inline_growth(const ManagedFunction& caller, const ManagedFunctio
     return growth;
 }
 
+// Before scalar promotion, a wrapper can save one call's result in a
+// local, make a second call, then return the saved value. A caller that
+// ignores it can end that live range before the second call.
+bool returns_across_call(const ManagedFunction& function, const hir::Module& module) {
+    for (const auto& block : function.blocks) {
+        const auto& term = block.terminator;
+        if (term.kind != TerminatorKind::Return || !term.value || term.in_memory) continue;
+        const auto& result = function.values[term.value->value];
+        if (result.kind != ValueKind::Load ||
+            !promotable_scalar_slot(function.slots[result.slot->value], module)) continue;
+        bool saved = false, crossed = false;
+        for (const auto id : block.values) {
+            if (id == result.id) {
+                if (crossed) return true;
+                break;
+            }
+            const auto& value = function.values[id.value];
+            if (value.kind == ValueKind::Store && value.slot == result.slot) {
+                saved = function.values[value.operands.back().value].kind == ValueKind::Call;
+                crossed = false;
+            } else if (saved && value.kind == ValueKind::Call) {
+                crossed = true;
+            }
+        }
+    }
+    return false;
+}
+
 bool allocates_dynamic_stack(const ManagedFunction& function) {
     return std::any_of(function.values.begin(), function.values.end(),
                        [](const ManagedValue& value) {
@@ -12485,6 +12513,14 @@ std::vector<std::optional<std::size_t>> inline_managed_calls(ManagedModule& modu
         inline_limit && inline_limit->origin == OptionOrigin::Preset &&
         (options.tree_loop_vectorize || options.tree_slp_vectorize) &&
         !subtarget.target().native_vector_widths.empty();
+    const auto preset = [&](std::string_view key) {
+        const auto* option = find_resolved_option(options, key);
+        return option && option->origin == OptionOrigin::Preset;
+    };
+    const bool credit_discard = options.optimize_for == OptimizationGoal::Speed &&
+        !module.sample_profile && options.tree_copy_prop && inline_limit &&
+        inline_limit->origin == OptionOrigin::Preset && preset("f.inline-growth-outside-loops") &&
+        preset("f.inline-callee-growth");
     const auto outside_limit =
         static_cast<std::size_t>(options.inline_growth_outside_loops);
     const auto callee_limit = static_cast<std::size_t>(options.inline_callee_growth);
@@ -12844,7 +12880,10 @@ std::vector<std::optional<std::size_t>> inline_managed_calls(ManagedModule& modu
             if (!hot && growth > 0 &&
                 weighted(static_cast<std::size_t>(growth)) > outside_limit * hint && overall > 0 &&
                 weighted(static_cast<std::size_t>(overall)) > callee_limit * hint &&
-                !loop_depth(state, block_index)) return reject("outside-loop", &candidate);
+                !loop_depth(state, block_index) &&
+                !(credit_discard && hint > 1 && returns_across_call(*callee, hir_module) &&
+                  UseLists(caller).uses(call_id).empty()))
+                return reject("outside-loop", &candidate);
             if (budget && !explain) measure();
         }
         return candidate;
