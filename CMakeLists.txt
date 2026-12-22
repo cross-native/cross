@@ -20966,6 +20966,11 @@ if(BUILD_TESTING)
     set_tests_properties(cross_incremental_cache_eviction PROPERTIES
         LABELS "check.codegen;arch.mips;backend.native;feature.groups;feature.driver"
         SKIP_RETURN_CODE 77)
+    add_test(NAME cross_group_options
+        COMMAND "${Python3_EXECUTABLE}" -B "${CMAKE_SOURCE_DIR}/test/language/groups/group_options.py"
+                $<TARGET_FILE:cross_cc> "${CMAKE_CURRENT_BINARY_DIR}/group-options")
+    set_tests_properties(cross_group_options PROPERTIES
+        LABELS "check.codegen;diagnostics;arch.mips;backend.native;feature.groups;feature.driver;feature.preprocessor")
     foreach(arch IN ITEMS x86_64 aarch64 mips)
         add_test(NAME cross_group_local_names_${arch}
             COMMAND "${Python3_EXECUTABLE}" -B "${CMAKE_SOURCE_DIR}/test/language/groups/local_names.py"

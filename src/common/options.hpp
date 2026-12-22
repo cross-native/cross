@@ -158,6 +158,14 @@ struct CompilerOptions {
     // that -o NAME=FILE declares for $::io::write.
     std::vector<std::string> input_groups;
     std::vector<std::filesystem::path> response_files;
+    // cc: the arguments that GROUP=-OPTION gives a group, by group, and the
+    // options that result; the other groups use these.
+    std::vector<std::pair<std::string, std::vector<std::string>>> group_arguments;
+    std::unordered_map<std::string, std::shared_ptr<const CompilerOptions>> group_options;
+    [[nodiscard]] const CompilerOptions& for_group(const std::string& name) const {
+        const auto found = group_options.find(name);
+        return found == group_options.end() ? *this : *found->second;
+    }
     std::vector<std::pair<std::string, std::filesystem::path>> named_outputs;
     // The group being compiled when a command compiles several groups into
     // one object: its name, empty for the default group, and its sections.
@@ -400,6 +408,11 @@ struct CompilerOptions {
     bool optimization_explicit{};
 };
 
+// Applies `arguments`, the options of compilation group `group`, to a copy of
+// the command's options before the models resolve them. An option that shapes
+// more than the group's own code and data is an error.
+bool parse_group_options(const std::string& group, const std::vector<std::string>& arguments,
+                         CompilerOptions& options, Diagnostics& diagnostics);
 bool parse_cc_options(int argc, char** argv, CompilerOptions& options,
                       Diagnostics& diagnostics);
 bool parse_cpp_options(int argc, char** argv, CompilerOptions& options,

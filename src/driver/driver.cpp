@@ -1021,8 +1021,9 @@ bool preprocess_inputs(const CompilerOptions& options, SourceManager& sources,
     };
     std::unordered_map<std::string, unsigned> unit_counts;
     EmbedSnapshots snapshots;
-    const auto preprocess = [&](const auto& input, const std::string& unit,
+    const auto preprocess = [&](std::size_t index, const std::string& unit,
                                 SourceManager& files, Diagnostics& messages) {
+        const auto& input = options.inputs[index];
         Input result;
         std::vector<SourceLocation> line_origins;
         std::vector<SourceUnitRange> line_units;
@@ -1043,7 +1044,8 @@ bool preprocess_inputs(const CompilerOptions& options, SourceManager& sources,
                 result.dependencies.push_back(input);
             }
         } else {
-            Preprocessor preprocessor(files, messages, options);
+            Preprocessor preprocessor(files, messages, options.input_groups.empty()
+                ? options : options.for_group(options.input_groups[index]));
             auto source = preprocessor.process(input);
             result.dependencies = preprocessor.dependencies();
             auto& lines = preprocessor.output_line_locations();
@@ -1087,7 +1089,7 @@ bool preprocess_inputs(const CompilerOptions& options, SourceManager& sources,
             const auto& input = options.inputs[index];
             // Unit identity uses the mapped spelling of the primary input.
             const auto unit = mapped_source_path(options, input);
-            publish(preprocess(input, input.extension() == ".i"
+            publish(preprocess(index, input.extension() == ".i"
                 ? unit : unit_occurrence(unit, unit_counts), sources, diagnostics), unit);
         }
     };
@@ -1123,7 +1125,7 @@ bool preprocess_inputs(const CompilerOptions& options, SourceManager& sources,
             Diagnostics messages(diagnostics, entry.messages);
             messages.defer_warning_errors(!emit_preprocessed &&
                                           options.dependency_mode != DependencyMode::Only);
-            entry.result = preprocess(options.inputs[index], entry.occurrence, *manager, messages);
+            entry.result = preprocess(index, entry.occurrence, *manager, messages);
         }
     });
     for (auto& manager : files) sources.retain_files(*manager);
@@ -1713,6 +1715,15 @@ int run_cc(int argc, char** argv, Diagnostics& diagnostics, CompilerOptions& opt
     if (!parse_cc_options(argc, argv, options, diagnostics)) return 1;
     if (options.show_help) { print_cc_help(); return 0; }
     if (options.show_version) { print_version(); return 0; }
+    for (const auto& [name, arguments] : options.group_arguments) {
+        if (std::ranges::find(options.input_groups, name) == options.input_groups.end()) {
+            diagnostics.command_error("group '" + name + "' has options but no input");
+            return 1;
+        }
+        auto own = std::make_shared<CompilerOptions>(options);
+        if (!parse_group_options(name, arguments, *own, diagnostics) || !configure_models(*own, diagnostics)) return 1;
+        options.group_options.emplace(name, std::move(own));
+    }
     if (!configure_models(options, diagnostics)) return 1;
     const auto policy = warning_policy(options);
     diagnostics.set_warning_policy(policy);
@@ -1843,7 +1854,7 @@ int run_cc(int argc, char** argv, Diagnostics& diagnostics, CompilerOptions& opt
     }
     std::uint32_t named_groups = 0;
     for (auto& group : groups) {
-        group->options = options;
+        group->options = options.for_group(group->name);
         group->options.group = group->name;
         if (options.print_call_interfaces)
             group->options.call_interfaces = std::make_shared<native::CallInterfaces>();

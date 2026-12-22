@@ -108,6 +108,17 @@ so a file compiled into two groups gives each its own copies, and calls
 between groups use the `global` entities' link names, without inlining. A
 `global` entity defined in two groups is an error.
 
+`GROUP=-OPTION` gives an option to one group, after the options of the whole
+command and before those of the group's later arguments:
+
+```sh
+cc -c -O2 app=main.x debug=monitor.x debug=-O0 debug=-DTRACE=1 -o program.o
+```
+
+A group takes `-D`, `-U`, `-O`, `-mdata-bases`, and the `-f` options that an
+optimization preset can set (`presettable: yes` in `cc --print-options`). The
+others describe the target or the output, which the groups share.
+
 One object holds every group. The sections of a group keep their usual names
 but are distinct from the same-named sections of the other groups (in
 assembly, GNU `as`'s `.section NAME,FLAGS,TYPE,unique,N`), and a
@@ -138,7 +149,8 @@ by whitespace, single or double quotes group characters, a backslash escapes
 the next character (within double quotes only `"`, `\`, `$`, `` ` ``, and a
 newline), and a response file may name others. Paths are relative to the
 working directory, not to the response file. `GROUP=@FILE` reads input paths
-into the group `GROUP`. `-M` and `-MD` list the response files with the
+and options of the group `GROUP`; a path that begins with `-` needs a
+directory, such as `./-x.x`. `-M` and `-MD` list the response files with the
 inputs.
 
 ### Whole-program compilation

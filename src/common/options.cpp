@@ -424,7 +424,7 @@ std::vector<std::string> response_arguments(std::string_view text) {
 }
 
 // One command-line argument after response files are expanded. An entry of
-// a NAME=@FILE response file is an input of group NAME whatever its spelling.
+// a NAME=@FILE response file is an input or an option of group NAME.
 struct ExpandedArgument {
     std::string text;
     std::optional<std::string> group;
@@ -1716,6 +1716,39 @@ std::string option_type_text(const OptionDefinition& definition) {
     return "unknown";
 }
 
+bool parse_group_options(const std::string& group, const std::vector<std::string>& arguments,
+                         CompilerOptions& options, Diagnostics& diagnostics) {
+    for (auto argument : arguments) {
+        CompilerOptions own;
+        std::string command{"cc"};
+        char* text[]{command.data(), argument.data(), nullptr};
+        if (!parse_cc_options(2, text, own, diagnostics)) return false;
+        // Presets set only what shapes the code that a pass produces.
+        const auto shapes_group = [&] {
+            if (argument.starts_with("-D") || argument.starts_with("-U") || own.optimization_explicit) return true;
+            if (own.command_options.size() != 1) return false;
+            const auto& name = own.command_options.front().name;
+            const auto definitions = common_option_definitions();
+            const auto found = std::ranges::find_if(definitions, [&](const OptionDefinition& definition) {
+                return definition.name == name || std::ranges::find(definition.aliases, name) != definition.aliases.end();
+            });
+            return name == "m.data-bases" || (found == definitions.end() ? name.starts_with("f.") : found->presettable);
+        };
+        if (!shapes_group()) {
+            diagnostics.command_error("option '" + argument + "' applies to the whole command, not to group '" +
+                                      group + "'");
+            return false;
+        }
+        if (own.optimization_explicit) {
+            options.optimization = own.optimization;
+            options.optimization_explicit = true;
+        }
+        std::ranges::move(own.macro_options, std::back_inserter(options.macro_options));
+        std::ranges::move(own.command_options, std::back_inserter(options.command_options));
+    }
+    return true;
+}
+
 bool parse_cc_options(int argc, char** argv, CompilerOptions& options,
                       Diagnostics& diagnostics) {
     std::vector<ExpandedArgument> expanded;
@@ -1737,10 +1770,28 @@ bool parse_cc_options(int argc, char** argv, CompilerOptions& options,
         options.inputs.emplace_back(path);
         options.input_groups.emplace_back(group);
     };
+    // GROUP=ARGUMENT and the entries of GROUP=@FILE: an input or an option.
+    const auto add_group_argument = [&](std::string_view argument, std::string_view group) {
+        if (!argument.starts_with('-') || argument == "-") {
+            add_input(argument, group);
+            return;
+        }
+        auto found = std::ranges::find(options.group_arguments, group,
+                                       [](const auto& entry) -> std::string_view { return entry.first; });
+        if (found == options.group_arguments.end())
+            found = options.group_arguments.insert(found, {std::string(group), {}});
+        found->second.emplace_back(argument);
+    };
     for (int index = 1; index < argc; ++index) {
         const std::string_view argument = argv[index];
         if (const auto& group = expanded[static_cast<std::size_t>(index - 1)].group) {
-            add_input(argument, *group);
+            // -D and -U can take their value from the next entry.
+            if ((argument == "-D" || argument == "-U") && index + 1 < argc &&
+                expanded[static_cast<std::size_t>(index)].group == group) {
+                add_group_argument(std::string(argument) + argv[++index], *group);
+            } else {
+                add_group_argument(argument, *group);
+            }
             continue;
         }
         if (argument.starts_with("-j")) {
@@ -1883,7 +1934,7 @@ bool parse_cc_options(int argc, char** argv, CompilerOptions& options,
                                       std::string(argument) + "'");
             continue;
         }
-        if (const auto named = named_argument(argument)) add_input(named->second, named->first);
+        if (const auto named = named_argument(argument)) add_group_argument(named->second, named->first);
         else add_input(argument, {});
     }
     // An output file without -S, -c, or -E is an object; with none of them,
@@ -2070,7 +2121,9 @@ void print_cc_help() {
     std::cout << R"(Usage: cc [options] [GROUP=]input.x ... [GROUP=]@FILE ...
   (without -E, -S, -c, or -o FILE, cc runs the inputs' $::eval items only)
   GROUP=PATH            compile PATH in compilation group GROUP
-  @FILE                 read arguments from FILE (GROUP=@FILE: inputs of GROUP)
+  GROUP=-OPTION         apply a -D, -U, -O, -f or -mdata-bases option to GROUP
+  @FILE                 read arguments from FILE (GROUP=@FILE: inputs and options
+                        of GROUP)
   -E                    preprocess only
   -S                    emit target assembly
   -c                    emit object code
