@@ -8936,6 +8936,14 @@ if(BUILD_TESTING)
                 -P "${CMAKE_SOURCE_DIR}/test/middle/byte_map.cmake")
         set_tests_properties(cross_byte_map_${output_arch} PROPERTIES
             LABELS "check.runtime;${output_label};backend.native;middle;feature.codegen;feature.vector;feature.optimization")
+        add_test(NAME cross_vector_maps_${output_arch}
+            COMMAND "${CMAKE_COMMAND}" -DCC=$<TARGET_FILE:cross_cc> -DAS=$<TARGET_FILE:cross_as>
+                -DLD=$<TARGET_FILE:cross_ld> -DHOST_CXX=${CMAKE_CXX_COMPILER}
+                -DSOURCE=${CMAKE_SOURCE_DIR}/test/middle/vector_maps.x -DARCH=${output_arch}
+                -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/vector_maps-${output_arch}
+                -P "${CMAKE_SOURCE_DIR}/test/middle/vector_maps.cmake")
+        set_tests_properties(cross_vector_maps_${output_arch} PROPERTIES
+            LABELS "check.runtime;${output_label};backend.native;middle;feature.codegen;feature.vector;feature.optimization")
         foreach(output_abi IN LISTS output_abis)
             set(output_name ${output_arch})
             if(output_abi STREQUAL "x" OR output_abi STREQUAL "ms_abi")
