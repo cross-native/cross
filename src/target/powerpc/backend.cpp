@@ -74,9 +74,30 @@ protected:
         policy.enabled = options.register_allocation || entity.naked;
         policy.track_fixed_operands = entity.naked;
         policy.coalesce_colored_copies = options.register_allocation;
+        const bool speed = options.optimize_for == OptimizationGoal::Speed;
+        policy.price_loop_phi_copies = options.register_allocation && options.cprop_registers && speed && !entity.naked;
+        policy.preferred_uses = [](const auto& i) -> std::vector<std::size_t> {
+            if (i.opcode == Opcode::Rlwimi) return {1};
+            return {};
+        };
         policy.is_phi = [](const auto& i) { return i.opcode == Opcode::Phi; };
         policy.constraints = [&](const auto& i) { return allocation_constraints(function, i); };
-        policy.is_rematerializable = [](const auto& i) { return i.opcode == Opcode::MovImmediate; };
+        if (options.rematerialize) {
+            policy.is_rematerializable = [&](const auto& i) {
+                if (i.opcode != Opcode::StackAddress) return i.opcode == Opcode::MovImmediate || i.opcode == Opcode::Lis;
+                const auto& at = std::get<machine::StackSlotOperand>(i.operands.front());
+                return !at.offset && function.stack_slots[at.slot.value].kind == machine::StackSlotKind::Local;
+            };
+            policy.rematerialize_across_calls = [](const auto&, const native::CallSplitCosts& costs) {
+                return costs.uses == 1;
+            };
+        }
+        policy.keep_region_reloads = speed;
+        // Compare a save and restore at each call with a home reloaded at each use.
+        policy.call_split = [speed](const native::CallSplitCosts& costs) {
+            return speed ? costs.use_weight + costs.hottest_use >= 2 * costs.call_weight
+                         : costs.uses + 1 >= 2 * costs.calls;
+        };
         native::place_implicit_defs(function, policy.is_phi);
         auto original = selected;
         for (;;) {
@@ -214,8 +235,9 @@ private:
             optimize_allocated(function, options);
             native::settle_resolved_locations(function);
             native::physicalize_registers(function);
+            if (options.cprop_registers && options.register_allocation) elide_copies(function);
             if (options.crossjumping && options.register_allocation && !entity.naked)
-                share_exits(function, options.optimize_for);
+                share_tails(function);
             select_final_words(function, options.debug_info.has_value(), diagnostics, abi->back_chain.has_value());
             if (diagnostics.errors()) return false;
             if (options.machine_combine) reuse_integer_flags(function);

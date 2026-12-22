@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "target/powerpc/passes.hpp"
 
+#include "backend/native/control_flow.hpp"
 #include "backend/native/flag_reuse.hpp"
 #include "backend/native/jump_tables.hpp"
 #include "backend/native/known_bits.hpp"
@@ -273,7 +274,7 @@ void expand_table(machine::Function& f, const hir::Module& module, std::size_t a
 
 enum class Pass {
     PropagateCopies, EliminateRedundantExpressions, EliminateRedundantLoads, EliminateDeadDefinitions, FormJumpTables,
-    FoldFields, EliminateRedundantExtensions
+    FoldFields, EliminateRedundantExtensions, HoistConstants, RotatePhis
 };
 using Stage = native::MachineStage;
 constexpr native::MachinePassInfo pass_infos[] = {
@@ -284,6 +285,8 @@ constexpr native::MachinePassInfo pass_infos[] = {
     {Pass::FormJumpTables, Stage::ControlFlow, "form-jump-tables"},
     {Pass::FoldFields, Stage::Canonicalization, "fold-fields"},
     {Pass::EliminateRedundantExtensions, Stage::Canonicalization, "eliminate-redundant-extensions"},
+    {Pass::HoistConstants, Stage::ControlFlow, "hoist-loop-constants"},
+    {Pass::RotatePhis, Stage::ControlFlow, "copy-rotating-phis"},
 };
 
 } // namespace
@@ -344,6 +347,34 @@ void optimize_selected(native::FunctionLowering& lowering) {
         }
         return true;
     });
+    const auto constant = [](const machine::Instruction& i) {
+        return i.opcode == Opcode::MovImmediate || i.opcode == Opcode::Lis;
+    };
+    const auto phi = [](const machine::Instruction& i) { return i.opcode == Opcode::Phi; };
+    passes.add(pass_infos[7], [&](machine::Function& f) {
+        if (!options.move_loop_invariants || !options.register_allocation) return false;
+        native::LoopConstantPolicy policy;
+        policy.is_constant = constant;
+        policy.is_phi = phi;
+        policy.bank = [&](machine::Register r) -> std::optional<unsigned> {
+            if (r.kind != machine::RegisterKind::Virtual) return {};
+            return f.virtual_register_classes[r.id] == machine::VirtualRegisterClass::Floating ? 1U : 0U;
+        };
+        for (const auto& bank : lowering.file.classes) {
+            unsigned colors = 0;
+            for (const auto color : bank.order) if (lowering.file.available(color)) ++colors;
+            policy.colors.push_back(colors);
+            policy.capacity.push_back(colors > 3 ? colors - 3 : 0);
+        }
+        policy.prioritize_latch = options.optimize_for == OptimizationGoal::Speed;
+        if (!native::hoist_loop_constants(f, policy)) return false;
+        if (options.machine_cse) (void)native::eliminate_redundant_expressions(f, constant);
+        return true;
+    });
+    passes.add(pass_infos[8], [&](machine::Function& f) {
+        return options.schedule_insns && options.register_allocation &&
+               native::copy_rotating_phis(f, phi, native::clone_register);
+    });
     (void)passes.run(function, lowering.printer);
 
     // A zero RA field substitutes zero for r0. Constrain only that input.
@@ -359,20 +390,34 @@ void optimize_selected(native::FunctionLowering& lowering) {
 
 void optimize_allocated(machine::Function& function, const CompilerOptions& options) {
     if (!options.register_allocation) return;
-    if (options.reorder_blocks) (void)native::schedule_block_layout(function, options.optimize_for);
+    if (!options.reorder_blocks) return;
+    (void)native::thread_jumps(function);
+    (void)native::schedule_block_layout(function, options.optimize_for);
+    const bool speed = options.optimize_for == OptimizationGoal::Speed;
+    constexpr native::BranchTests tests{[](const machine::Instruction& i) {
+        return i.opcode == Opcode::Cmpwi || i.opcode == Opcode::Cmplwi ||
+               i.opcode == Opcode::Cmpw || i.opcode == Opcode::Cmplw;
+    }, [](machine::Instruction& i) { std::get<machine::ImmediateOperand>(i.operands[0]).value ^= 4; }};
+    native::improve_fallthroughs(function, speed, tests);
 }
 
-void share_exits(machine::Function& function, OptimizationGoal goal) {
-    const auto teardown = function.frame.program->epilogue.size();
-    if (goal == OptimizationGoal::Speed && teardown < 3) return;
+void elide_copies(machine::Function& f) {
+    const auto full_copy = [](const machine::Instruction& i) {
+        return native::plain_copy(i) && i.clobbers.empty() && i.defs[0].id < 64 && i.uses[0].id < 64;
+    };
+    const auto barrier = [](const machine::Instruction& i) {
+        return i.kind == InstructionKind::Call || i.opcode == Opcode::Builtin || i.opcode == Opcode::LocalLabel;
+    };
+    native::elide_redundant_physical_copies(f, 64, full_copy, barrier);
+}
+
+void share_tails(machine::Function& function) {
     native::CrossjumpPolicy policy;
     policy.is_phi = [](const auto& i) { return i.opcode == Opcode::Phi; };
     policy.eligible = [](const auto& i) {
         return i.kind != InstructionKind::Scratch && i.opcode != Opcode::Builtin;
     };
-    policy.shares = [&](machine::BlockId id) {
-        return function.blocks[id.value].instructions.back().kind == InstructionKind::Return;
-    };
+    policy.condition_is_pure = [](const auto&) { return true; };
     // At size goals prefer a single exit even if a jump costs as much
     // as the return. A predecessor may still fall through to it.
     policy.instruction_cost = [](const auto& i) { return i.kind == InstructionKind::Return ? 2U : 1U; };
