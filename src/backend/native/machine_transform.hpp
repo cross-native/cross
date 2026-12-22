@@ -164,6 +164,11 @@ struct CrossjumpPolicy {
     MachineBlockPredicate shares;
     std::function<unsigned(const machine::Instruction&)> instruction_cost;
     unsigned jump_cost{1};
+    // Estimated executions by block. With them, the block that runs more
+    // often keeps its code in place, and `pays` decides whether removing
+    // code of the given cost is worth a jump on every run of the other.
+    std::vector<std::uint64_t> frequencies;
+    std::function<bool(unsigned cost, std::uint64_t runs)> pays;
     // A fused condition may be discarded when both edges now agree only
     // if evaluating it has no observable effect (including traps).
     MachineInstructionPredicate condition_is_pure;

@@ -1137,8 +1137,9 @@ private:
     }
 
     // Blocks that end alike share one tail, and with it the instructions
-    // that tear the frame down, where that saves more than a jump.
-    static void share_tails(machine::Function& function) {
+    // that tear the frame down, where that saves more than a jump. A speed
+    // goal shares only what rarely runs.
+    static void share_tails(machine::Function& function, bool speed) {
         const auto framed = machine::framed_blocks(function);
         const auto teardown = function.frame.program ? function.frame.program->epilogue.size() : 0U;
         native::CrossjumpPolicy policy;
@@ -1154,6 +1155,12 @@ private:
             return value.kind == machine::InstructionKind::Branch || value.tail_transfer || value.must_tail ? 0U : 1U;
         };
         policy.condition_is_pure = [](const machine::Instruction&) { return true; };
+        if (speed) {
+            // An instruction less is worth a jump in one of 32 calls.
+            policy.frequencies = native::estimated_block_frequencies(function, 65536);
+            const auto entries = policy.frequencies[function.entry.value];
+            policy.pays = [entries](unsigned cost, std::uint64_t runs) { return runs * 32 <= entries * cost; };
+        }
         (void)native::crossjump_allocated_tails(function, policy);
     }
 
@@ -1228,10 +1235,8 @@ private:
             shrink_wrap_frame(function, hir_module.function(function.source),
                               hir_module, own, options);
             if (options.cprop_registers && options.register_allocation) elide_redundant_copies(function);
-            if (options.crossjumping && options.register_allocation && !entity.naked &&
-                (options.optimize_for == OptimizationGoal::Size ||
-                 options.optimize_for == OptimizationGoal::MinimumSize))
-                share_tails(function);
+            if (options.crossjumping && options.register_allocation && !entity.naked)
+                share_tails(function, options.optimize_for == OptimizationGoal::Speed);
             // -freorder-blocks-and-partition: B reaches the other part, so a
             // conditional branch goes there through one.
             if (options.reorder_blocks_and_partition &&

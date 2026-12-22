@@ -1063,6 +1063,7 @@ bool crossjump_allocated_tails(machine::Function& function,
         }
     };
     bool changed = false;
+    auto frequencies = policy.frequencies;
     std::vector<ReplacementMap> renamings;
     while (!pending.empty()) {
         const auto a = *pending.begin();
@@ -1109,16 +1110,26 @@ bool crossjump_allocated_tails(machine::Function& function,
             const bool whole_left = length == left.instructions.size() && !pinned(left.id);
             const bool whole_right = length == right.instructions.size() && !pinned(right.id);
             if (!whole_left && !whole_right && cost <= policy.jump_cost) continue;
-            // Prefer an existing whole block; otherwise split the first
-            // tail after its prefix, which then falls into the shared code.
-            const auto host = whole_left ? left.id : whole_right ? right.id
-                : machine::BlockId{static_cast<std::uint32_t>(function.blocks.size())};
-            const auto other = whole_right && !whole_left ? left.id : right.id;
-            const auto host_index = host == right.id ? b : a;
+            // Prefer an existing whole block, or else the one that runs more
+            // often. A block with a prefix is split after it and falls into
+            // the shared code.
+            const bool keep_right = frequencies.empty() ? whole_right && !whole_left
+                                                        : frequencies[b] > frequencies[a];
+            const auto keep = keep_right ? right.id : left.id;
+            const auto other = keep_right ? left.id : right.id;
+            const bool split = keep_right ? !whole_right : !whole_left;
+            const auto host = split ? machine::BlockId{static_cast<std::uint32_t>(function.blocks.size())} : keep;
+            const auto host_index = keep.value;
             const auto other_index = other.value;
             const bool redirect = length == function.blocks[other_index].instructions.size() &&
                 !pinned(other);
             if (!redirect && cost <= policy.jump_cost) continue;
+            if (!frequencies.empty()) {
+                if (policy.pays && !policy.pays(cost, frequencies[other_index])) continue;
+                const auto runs = frequencies[a] + frequencies[b];
+                if (split) frequencies.push_back(runs);
+                else frequencies[host_index] = runs;
+            }
             if (!changed) {
                 positions.resize(function.blocks.size());
                 for (auto id : function.layout) positions[id.value] = layout.insert(layout.end(), id);
@@ -1148,24 +1159,24 @@ bool crossjump_allocated_tails(machine::Function& function,
             }
             const auto successors = left.successors;
             const auto left_id = left.id, right_id = right.id;
-            if (!whole_left && !whole_right) {
+            if (split) {
                 machine::Block tail;
                 tail.id = host;
                 tail.reachable = true;
-                tail.location = left.location;
+                tail.location = function.blocks[host_index].location;
                 tail.predecessors = {left_id, right_id};
                 tail.successors = successors;
-                tail.prediction = left.prediction;
+                tail.prediction = function.blocks[host_index].prediction;
                 tail.origins = left.origins;
                 tail.origins.insert(tail.origins.end(), right.origins.begin(), right.origins.end());
-                auto& head = function.blocks[a].instructions;
+                auto& head = function.blocks[host_index].instructions;
                 tail.instructions.assign(head.end() - static_cast<std::ptrdiff_t>(length), head.end());
                 head.resize(head.size() - length);
                 head.push_back(branch_to(host));
-                function.blocks[a].successors = {host};
-                function.blocks[a].prediction.reset();
+                function.blocks[host_index].successors = {host};
+                function.blocks[host_index].prediction.reset();
                 function.blocks.push_back(std::move(tail));
-                positions.push_back(layout.insert(std::next(positions[a]), host));
+                positions.push_back(layout.insert(std::next(positions[host_index]), host));
             }
             auto& duplicate = function.blocks[other_index];
             auto& prediction = function.blocks[host.value].prediction;

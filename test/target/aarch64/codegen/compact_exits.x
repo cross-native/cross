@@ -47,6 +47,15 @@ i32 count = 0;
     return a;
 }
 
+// Neither failure is expected, so they share their exit for speed too.
+[[noinline, runtime_only]] global i32 checked(i32 a, i32 b) {
+    i32 x = note(a, 1);
+    if ($::expect(a < 0, 0)) return note(b, 2) + x;
+    i32 y = note(b, x);
+    if ($::expect(y < 0, 0)) return note(a, 2) + x;
+    return note(y, 3) - x;
+}
+
 global u32 test_main() {
     if (exits(10, 2) != 14) return 1;
     count = 0;
@@ -67,5 +76,9 @@ global u32 test_main() {
     count = 0;
     if (unless(4) != 4 || count != 2 || noted[1] != 13) return 8;
     if (unless(4) != 4 || count != 3) return 9;
+    count = 0;
+    if (checked(-1, 2) != 6 || checked(1, 2) != 4 || count != 5) return 12;
+    count = -20;
+    if (checked(1, 2) != -33 || count != -17) return 13;
     return 0;
 }
