@@ -46,14 +46,14 @@ private:
         return writes;
     }
 
-    std::string operand(const machine::Operand& value, bool high = false) {
+    std::string operand(const machine::Operand& value, bool high = false, bool small = false) {
         if (const auto* reg = std::get_if<machine::RegisterOperand>(&value)) return register_name(reg->value.id);
         if (const auto* imm = std::get_if<machine::ImmediateOperand>(&value))
             return std::to_string(static_cast<std::int64_t>(imm->value));
         const auto* sym = std::get_if<machine::SymbolOperand>(&value);
         const auto name = std::holds_alternative<machine::LiteralPoolOperand>(value) ? literal(value)
                           : sym ? symbol(*sym) : branch_target(value);
-        return name + (high ? "@ha" : "@l");
+        return name + (small ? "@sda21" : high ? "@ha" : "@l");
     }
     void builtin(const Instruction& i) {
         const auto& form = instruction_form(subtarget_.target(), {static_cast<unsigned>(immediate_at(i, 0))});
@@ -121,7 +121,7 @@ private:
             if (i.defs.size() + index == 2) text += 'u';
             const auto data = index ? operand(i.operands[0]) : register_name(i.defs[0].id);
             const auto base = operand(i.operands[index]);
-            const auto offset = operand(i.operands[index + 1]);
+            const auto offset = operand(i.operands[index + 1], false, data_register(i.uses[index]));
             if (std::holds_alternative<machine::RegisterOperand>(i.operands[index + 1]))
                 line(text + "x " + data + "," + base + "," + offset);
             else line(text + " " + data + "," + offset + "(" + base + ")");
@@ -133,7 +133,8 @@ private:
         bool first = !explicit_output;
         for (const auto& arg : i.operands) {
             text += first ? " " : ",";
-            text += operand(arg, op == Opcode::Lis || op == Opcode::Addis);
+            text += operand(arg, op == Opcode::Lis || op == Opcode::Addis,
+                            op == Opcode::Addi && data_register(i.uses.front()));
             first = false;
         }
         line(text);

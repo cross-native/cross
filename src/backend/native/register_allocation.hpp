@@ -65,6 +65,7 @@ struct AllocationPolicy {
     bool stack_home_interference{};
     // Track fixed operands of selected, block-local transport sequences.
     bool track_fixed_operands{};
+    // Recipes may only read physical registers whose values are invariant.
     InstructionPredicate is_rematerializable;
     // Prefer a recipe at its reads even if a call-preserved color fits.
     std::function<bool(const machine::Instruction&, const CallSplitCosts&)> rematerialize_across_calls;

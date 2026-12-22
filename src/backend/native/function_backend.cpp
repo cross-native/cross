@@ -360,6 +360,8 @@ bool FunctionBackend::plan_dynamic_interfaces(const mir::ManagedModule& managed,
 
 bool FunctionBackend::prepare_managed(mir::ManagedModule& managed, hir::Module& module, const Subtarget& subtarget,
                                       const CompilerOptions& options, Diagnostics& diagnostics) const {
+    check_data_base_calls(managed, module, subtarget, options, diagnostics);
+    if (diagnostics.errors()) return false;
     if (options.emit == EmitKind::LlvmTextDebug || options.emit == EmitKind::GimpleTextDebug ||
         options.emit == EmitKind::GimpleRtlTextDebug) return diagnostics.errors() == 0;
     // A dynamic function to which every call passes the same constant

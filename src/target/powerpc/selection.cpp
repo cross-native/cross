@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "target/powerpc/selection.hpp"
 
+#include "backend/native/literal_pool.hpp"
 #include "middle/mir_analysis.hpp"
 #include "middle/mir_transform.hpp"
 #include "target/powerpc/machine.hpp"
@@ -58,7 +59,14 @@ private:
             (native::interfaces::is_general_scalar(hir_, type) && type_bits(hir_, type) <= 64)) return {};
         return "this scalar or vector type";
     }
-    void prepare(const hir::Function&) override {
+    bool binds_data_base_{};
+
+    void prepare(const hir::Function& entity) override {
+        binds_data_base_ = entity.naked && std::ranges::any_of(source_->slots, [&](const auto& slot) {
+            return slot.physical_location && std::ranges::any_of(options_.data_bases, [&](const auto& base) {
+                return physical_register(*slot.physical_location) == physical_register(base.base);
+            });
+        });
         count_uses();
         find_fused_comparisons();
         // A boolean used only for control flow need never enter a GPR.
@@ -122,7 +130,8 @@ private:
     void floating_constant(Register to, std::uint64_t bits) override {
         if (to.mode.bits == 32) bits &= 0xffffffff;
         const machine::LiteralPoolOperand pool{{bits, 0, to.mode, false}, {}, 0, machine::LiteralPoolKind::Floating};
-        const auto base = high(pool);
+        const auto* area = native::literal_data_base(options_, to.mode.bits / 8);
+        const auto base = area && !binds_data_base_ ? hard(*physical_register(area->base)) : high(pool);
         auto& load = define(to.mode.bits == 32 ? Opcode::Lfs : Opcode::Lfd, to, {base});
         load.operands.push_back(pool);
         load.may_load = true;
@@ -227,15 +236,25 @@ private:
         emit(std::move(insn));
         return base;
     }
-    void absolute(Register to, const machine::Operand& symbol) {
-        const auto base = high(symbol);
-        define(Opcode::Addi, to, {base}).operands.push_back(symbol);
+    Register symbol_base(const machine::SymbolOperand& symbol) {
+        if (symbol.object && !binds_data_base_) {
+            if (const auto index = hir_.object(*symbol.object).data_base)
+                return hard(*physical_register(options_.data_bases[*index].base));
+        }
+        return high(symbol);
     }
     void symbol_address(Register to, machine::SymbolOperand symbol, std::optional<std::uint64_t> fixed) override {
         if (fixed) constant(to, *fixed + static_cast<std::uint64_t>(symbol.addend));
-        else absolute(to, symbol);
+        else {
+            const auto base = symbol_base(symbol);
+            define(Opcode::Addi, to, {base}).operands.push_back(symbol);
+        }
     }
-    void block_address(Register to, std::uint32_t block) override { absolute(to, block_operand(block)); }
+    void block_address(Register to, std::uint32_t block) override {
+        const auto label = block_operand(block);
+        const auto base = high(label);
+        define(Opcode::Addi, to, {base}).operands.push_back(label);
+    }
     bool calls_through_register(const hir::Function& callee) const override {
         return callee.fixed_address || options_.code_model == CodeModel::Large;
     }
@@ -246,10 +265,15 @@ private:
         if (object.fixed_address)
             return Address::at(constant(32, *object.fixed_address + static_cast<std::uint64_t>(offset)));
         machine::SymbolOperand symbol{object.link_symbol, offset, false, id};
-        return Address::low(high(symbol), symbol);
+        return Address::low(symbol_base(symbol), symbol);
     }
     Address advanced(const Address& address, std::int64_t delta, unsigned) override {
         if (!delta) return address;
+        if (address.kind == Address::Kind::Symbol && data_register(address.base)) {
+            auto result = address;
+            result.symbol.addend += delta;
+            return result;
+        }
         if (address.kind == Address::Kind::Slot) return Address::in_slot(address.slot, address.offset + delta);
         auto base = address.base;
         if (address.kind == Address::Kind::Base) delta += address.offset;

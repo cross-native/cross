@@ -454,13 +454,13 @@ std::string FunctionEmitter::literal(const machine::Operand& operand) {
 void FunctionEmitter::emit_tables(const machine::Function& function) {
     if (function.jump_tables.empty() && literals_.empty()) return;
     const auto& entity = hir_.function(function.source);
-    LiteralPoolSections sections(out_, format_, options_, diagnostics_, function, entity,
-                                         !entity.section && own_section(entity, options_));
+    const auto split = !entity.section && own_section(entity, options_);
+    LiteralPoolSections sections(out_, format_, options_, diagnostics_, function, entity, split);
     for (const unsigned bytes : {16U, 8U, 4U}) {
         for (std::size_t index = 0; index < literals_.size(); ++index) {
             const auto& entry = literals_[index];
             if (entry.bytes != bytes) continue;
-            if (!sections.select(bytes, bytes)) return;
+            if (!sections.select(bytes, bytes, literal_data_base(options_, bytes))) return;
             const auto directive = facts_.data_directives[bytes == 4 ? 2 : 3];
             out_ << ".p2align " << std::countr_zero(bytes) << '\n' << own_label("literal." + std::to_string(index))
                  << ":\n\t" << directive << ' ' << hex(entry.words[0]) << '\n';

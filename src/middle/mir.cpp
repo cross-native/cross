@@ -11334,6 +11334,8 @@ std::size_t estimated_instructions(const ManagedFunction& function, const hir::M
                        ? beyond : 0;
         }
         case ValueKind::GlobalAddress:
+            if (hir_module.object(*value.object).data_base && address_only(id)) return 0;
+            [[fallthrough]];
         case ValueKind::FunctionAddress:
         case ValueKind::LabelAddress: {
             const auto symbol = value.object ? value.object->value
@@ -19778,8 +19780,10 @@ unsigned if_conversion_cost(const ManagedValue& value,
         // A CISC target commonly absorbs the literal into its consumer;
         // load/store RISCs more often need an explicit materialization.
         return blended(1U, 0U);
-    case ValueKind::SlotAddress:
     case ValueKind::GlobalAddress:
+        if (hir_module.object(*value.object).data_base) return cost_scale;
+        [[fallthrough]];
+    case ValueKind::SlotAddress:
         return blended(2U, 1U);
     case ValueKind::Cast:
         return value.cast == CastOperation::Reinterpret ? 0U : cost_scale;

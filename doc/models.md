@@ -2489,7 +2489,8 @@ base's reach fails. With `-fdata-sections` a placed object's section is
 the entry's section followed by `.` and its link name, such as
 `.sdata.counter`; the first section is writable unless the entry admits only
 `readonly` and `literal` objects. A target accepts as `base` only the
-registers it can address data from (on MIPS `gp`); a target without
+registers it can address data from (on MIPS `gp`, on PowerPC `r13` and `r2`);
+a target without
 base-relative data addressing, such as x86-64 or AArch64, rejects every
 entry, and two selected entries cannot name the same section. No ABI that the compilation
 uses may carry arguments or results in the base register, and no manual
@@ -2499,7 +2500,8 @@ that function reaches every object at its full address. A profile's
 set `m.data-bases`. The program sets
 the base register before such code runs, and the linker keeps the sections
 within the base's reach; on MIPS, `$gp` holds the address the linker gives
-`_gp` and reaches 32 KiB on either side of it.
+`_gp` and reaches 32 KiB on either side of it. On PowerPC `ppc-sda` and
+`ppc-sda2` have the same reach from `_SDA_BASE_` and `_SDA2_BASE_`.
 
 ## Initializer-table entries
 

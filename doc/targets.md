@@ -2018,6 +2018,17 @@ cc -target powerpc-unknown-linux-gnu -mabi=sysv_ppc -O2 -g -c scale.x -o scale.o
 cc -target powerpc-none-eabi -mabi=eabi_ppc -O2 -S scale.x -o scale.s
 ```
 
+`-mdata-bases=ppc-sda,ppc-sda2` selects small data. `ppc-sda` puts writable
+objects of up to eight bytes in `.sdata` or `.sbss`, reached from `r13`;
+`ppc-sda2` puts constants and literals of up to eight bytes in `.sdata2`
+or `.sbss2`, reached from `r2`. This includes declarations of objects
+defined in another compilation group: use the same selection throughout.
+An explicit section overrides automatic placement. A load, store or
+address calculation can then use one instruction with `@sda21`. Before
+calling such code set `r13` to `_SDA_BASE_` and `r2` to `_SDA2_BASE_`;
+keep each area within 32 KiB on either side of its base. A naked function
+that binds either selected register uses full addresses throughout.
+
 `-march=CPU` selects the processor: `generic`, `601`, `603`, `603e`, `604`,
 `604e`, `740`, `750`, `g3`, `750cl`, `gekko` (Nintendo GameCube), `broadway`
 (Wii), or `espresso` (Wii U). Its features are `hard-float`, `fp-graphics`

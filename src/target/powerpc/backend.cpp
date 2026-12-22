@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "target/powerpc/backend.hpp"
 
+#include "backend/native/call_interfaces.hpp"
 #include "backend/native/function_backend.hpp"
 #include "backend/native/machine_transform.hpp"
 #include "backend/native/preservation.hpp"
@@ -44,6 +45,7 @@ public:
         }
         if (options.position_independent)
             diagnostics.command_error("PowerPC does not support position-independent code");
+        native::check_data_base_registers(hir_module, subtarget, options, diagnostics);
         validate_interfaces(hir_module, subtarget, diagnostics);
         return diagnostics.errors() == 0;
     }
@@ -84,6 +86,7 @@ protected:
         policy.constraints = [&](const auto& i) { return allocation_constraints(function, i); };
         if (options.rematerialize) {
             policy.is_rematerializable = [&](const auto& i) {
+                if (i.opcode == Opcode::Addi) return data_register(i.uses.front());
                 if (i.opcode != Opcode::StackAddress) return i.opcode == Opcode::MovImmediate || i.opcode == Opcode::Lis;
                 const auto& at = std::get<machine::StackSlotOperand>(i.operands.front());
                 return !at.offset && function.stack_slots[at.slot.value].kind == machine::StackSlotKind::Local;

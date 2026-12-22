@@ -8,6 +8,13 @@
 #include <ostream>
 
 namespace cross::native {
+
+const DataBaseOptions* literal_data_base(const CompilerOptions& options, unsigned bytes) {
+    for (const auto& base : options.data_bases)
+        if (base.literal && bytes <= base.max_size) return &base;
+    return nullptr;
+}
+
 namespace {
 
 using Kind = machine::LiteralPoolKind;
@@ -50,12 +57,14 @@ void emit_literal(std::ostream& out, const machine::LiteralPoolOperand& literal)
 LiteralPoolSections::LiteralPoolSections(std::ostream& out, ObjectFormat format,
                                          const CompilerOptions& options, Diagnostics& diagnostics,
                                          const machine::Function& function, const hir::Function& entity,
-                                         bool split_section, const DataBaseOptions* data_base)
+                                         bool split_section)
     : out_(out), format_(format), options_(options), diagnostics_(diagnostics), function_(function),
       group_(entity.mergeable ? assembly_symbol(format, function.symbol) : std::string{}),
-      split_section_(split_section), data_base_(data_base) {}
+      split_section_(split_section) {}
 
-bool LiteralPoolSections::select(unsigned size, unsigned alignment) {
+bool LiteralPoolSections::select(unsigned size, unsigned alignment, const DataBaseOptions* base) {
+    if (base != data_base_) current_.reset();
+    data_base_ = base;
     const bool merge = options_.merge_constants && format_ == ObjectFormat::Elf && !data_base_ &&
                        alignment <= size && (size == 4 || size == 8 || size == 16 || size == 32);
     const auto entry_size = merge ? size : 0;

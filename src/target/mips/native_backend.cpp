@@ -11,6 +11,7 @@
 #include "backend/native/call_interfaces.hpp"
 #include "backend/native/debug_info.hpp"
 #include "backend/native/jump_tables.hpp"
+#include "backend/native/literal_pool.hpp"
 #include "backend/native/machine_liveness.hpp"
 #include "backend/native/machine_pass.hpp"
 #include "backend/native/machine_transform.hpp"
@@ -436,10 +437,8 @@ bool single_instruction_constant(std::uint64_t low, std::uint64_t high, unsigned
 }
 
 const DataBaseOptions* literal_data_base(const CompilerOptions& options) {
-    for (const auto& base : options.data_bases) {
-        if (base.literal && base.max_size >= 8) return &base;
-    }
-    return nullptr;
+    // The integer and floating pools share one section for both widths.
+    return native::literal_data_base(options, 8);
 }
 
 unsigned immediate_instructions(std::uint64_t value) {

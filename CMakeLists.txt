@@ -9803,6 +9803,11 @@ if(BUILD_TESTING)
     set_tests_properties(cross_aarch64_instruction_entries PROPERTIES
         LABELS "feature.model;feature.assembler;arch.aarch64;diagnostics")
     set(powerpc_tests ${CMAKE_SOURCE_DIR}/test/target/powerpc)
+    add_test(NAME cross_powerpc_small
+        COMMAND "${Python3_EXECUTABLE}" -B "${powerpc_tests}/small.py" $<TARGET_FILE:cross_cc>
+                "${CMAKE_CURRENT_BINARY_DIR}/powerpc/small")
+    set_tests_properties(cross_powerpc_small PROPERTIES
+        LABELS "arch.powerpc;check.compile;endian.big;backend.native;feature.codegen")
     foreach(abi x sysv_ppc)
         add_test(NAME cross_powerpc_codegen_${abi}
             COMMAND "${Python3_EXECUTABLE}" -B "${powerpc_tests}/codegen/run.py"

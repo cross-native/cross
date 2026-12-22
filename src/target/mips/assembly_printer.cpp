@@ -49,17 +49,18 @@ void FunctionPlanner::emit_literal_pools(const machine::Function& function, std:
     if (plan_.float_literals.empty() && plan_.integer_literals.empty()) return;
     const auto& entity = hir_.function(function.source);
     native::LiteralPoolSections sections(out, format_, options_, diagnostics_, function, entity,
-                                         !entity.section && native::own_section(entity, options_), literal_data_base(options_));
+                                         !entity.section && native::own_section(entity, options_));
+    const auto* base = literal_data_base(options_);
     for (const auto& literal : plan_.float_literals) {
         const auto size = literal.width / 8U;
-        if (!sections.select(size, size)) return;
+        if (!sections.select(size, size, base)) return;
         out << ".p2align " << (literal.width == 32 ? 2 : 3) << '\n'
                 << literal.label << ":\n\t"
                 << (literal.width == 32 ? ".word " : ".quad ")
                 << literal.bits << '\n';
     }
     for (const auto& literal : plan_.integer_literals) {
-        if (!sections.select(8, 8)) return;
+        if (!sections.select(8, 8, base)) return;
         out << ".p2align 3\n"
                 << literal.label << ":\n\t.quad "
                 << literal.bits << '\n';

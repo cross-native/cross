@@ -2680,7 +2680,8 @@ AllocationResult Allocator::run() {
         if (is_phi(instruction)) for (auto use : instruction.uses) if (virtual_reg(use)) phi_inputs.insert(use.id);
     }
     if (policy_.is_rematerializable) machine::for_each_instruction(function_, [&](const Instruction& instruction) {
-        if (instruction.defs.size() == 1 && virtual_reg(instruction.defs[0]) && instruction.uses.empty() &&
+        if (instruction.defs.size() == 1 && virtual_reg(instruction.defs[0]) &&
+            std::ranges::none_of(instruction.uses, virtual_reg) &&
             instruction.clobbers.empty() && !instruction.patch && !instruction.may_load && !instruction.may_store && !instruction.has_side_effects &&
             !phi_inputs.contains(instruction.defs[0].id) && policy_.is_rematerializable(instruction)) {
             recipes_.emplace(instruction.defs[0].id, instruction);

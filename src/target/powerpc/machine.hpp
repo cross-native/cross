@@ -47,6 +47,9 @@ inline machine::Register hard(unsigned unit, unsigned bits = 32) {
     return machine::Register::physical_register({unit}, {static_cast<std::uint16_t>(bits)});
 }
 inline machine::Register cr() { return hard(flags, 4); }
+inline bool data_register(machine::Register r) {
+    return r.kind == machine::RegisterKind::Physical && (r.id == 2 || r.id == 13);
+}
 inline bool memory(Opcode opcode) { return opcode >= Opcode::Lbz && opcode <= Opcode::Stfd; }
 Opcode access(bool load, bool fp, unsigned bytes);
 

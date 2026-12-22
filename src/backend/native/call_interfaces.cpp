@@ -4,8 +4,102 @@
 #include "middle/mir_fit_cache.hpp"
 
 #include "middle/data_ir.hpp"
+#include "common/options.hpp"
+#include "target/subtarget.hpp"
+
+#include <algorithm>
 
 namespace cross::native {
+namespace {
+
+// Whether a manual location (`reg`, `*reg`, or `A=>B`) names the register
+// `name` names or one sharing its storage.
+bool names_register(const TargetInfo& target, std::string_view location,
+                    std::string_view name) {
+    const auto* reserved = find_register(target, name);
+    for (std::size_t begin = 0; begin <= location.size();) {
+        const auto end = std::min(location.find("=>", begin), location.size());
+        auto part = location.substr(begin, end - begin);
+        begin = end + 2;
+        if (part.starts_with('*')) part.remove_prefix(1);
+        const auto* entry = find_register(target, part);
+        if (part == name ||
+            (entry && reserved && entry->storage == reserved->storage)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+void check_abi(const TargetInfo& target, const DataBaseOptions& base, SourceLocation location, AbiId id,
+               Diagnostics& diagnostics) {
+    const auto* abi = find_abi(target, id);
+    if (abi && abi_carries_register(target, *abi, base.base))
+        diagnostics.error(location, "ABI '" + abi->canonical_name + "' carries arguments or results in '" +
+                          base.base + "', the base register of data_base '" + base.name + "'");
+}
+
+} // namespace
+
+// A selected data base reserves its register: an ABI that carries
+// arguments or results in it and a manual location that names it are
+// errors. A naked startup function can still initialize the register.
+void check_data_base_registers(const hir::Module& module,
+                               const Subtarget& subtarget,
+                               const CompilerOptions& options,
+                               Diagnostics& diagnostics) {
+    const auto& target = subtarget.target();
+    for (const auto& base : options.data_bases) {
+        const auto reserved = [&](SourceLocation location,
+                                  std::string_view what) {
+            diagnostics.error(location,
+                              std::string(what) + " names '" + base.base +
+                                  "', the base register of data_base '" +
+                                  base.name + "'");
+        };
+        for (const auto& function : module.functions) {
+            check_abi(target, base, function.location, function.abi, diagnostics);
+            if (function.result_location &&
+                names_register(target, *function.result_location, base.base)) {
+                reserved(function.location, "the result location");
+            }
+            for (const auto& parameter : function.parameters) {
+                if (parameter.physical_location &&
+                    names_register(target, *parameter.physical_location,
+                                   base.base)) {
+                    reserved(parameter.location, "the parameter location");
+                }
+            }
+        }
+    }
+}
+
+void check_data_base_calls(const mir::ManagedModule& managed, const hir::Module& module, const Subtarget& subtarget,
+                           const CompilerOptions& options, Diagnostics& diagnostics) {
+    if (options.data_bases.empty()) return;
+    const auto& target = subtarget.target();
+    for (const auto& function : managed.functions) {
+        for (const auto& value : function.values) {
+            if (value.kind != mir::ValueKind::Call || value.callee || !value.call_signature) continue;
+            const auto& signature = module.type(*value.call_signature).function;
+            if (!signature) continue;
+            for (const auto& base : options.data_bases) {
+                check_abi(target, base, value.location, signature->abi, diagnostics);
+                if (!hir::manual_interface(*signature)) continue;
+                const auto uses_base = [&](const auto& name) {
+                    return name && names_register(target, *name, base.base);
+                };
+                if (uses_base(signature->result_location) ||
+                    std::ranges::any_of(signature->parameters, [&](const auto& p) {
+                        return uses_base(p.physical_location);
+                    }))
+                    diagnostics.error(value.location, "manual function-pointer endpoint names the "
+                                      "base register of data_base '" + base.name + "'");
+            }
+        }
+    }
+}
+
 namespace {
 
 // Propagation replaces uses in place and appends literals with no operands.

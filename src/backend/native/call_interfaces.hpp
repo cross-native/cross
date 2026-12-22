@@ -10,6 +10,11 @@
 
 namespace cross::native {
 
+void check_data_base_registers(const hir::Module& module, const Subtarget& subtarget,
+                               const CompilerOptions& options, Diagnostics& diagnostics);
+void check_data_base_calls(const mir::ManagedModule& managed, const hir::Module& module, const Subtarget& subtarget,
+                           const CompilerOptions& options, Diagnostics& diagnostics);
+
 // Observations for one compilation group, indexed by the emitted body's ID.
 struct CallInterface {
     bool private_layout{};

@@ -126,6 +126,7 @@ bool reorder(std::span<Word> code, const Subtarget& cpu, const Word* end,
         op = describe(code[n], costs);
         const auto collect = [&](const auto& regs, Mask& mask) {
             for (auto r : regs) {
+                if (f && data_register(r)) continue;
                 if (f && r.kind != machine::RegisterKind::Virtual) return false;
                 const auto bit = value(r.id);
                 if (!bit) return false;
@@ -202,7 +203,8 @@ bool schedule_values(native::FunctionLowering& lowering) {
             // Leave the cursor update and its access together.
             const auto physical = [](auto r) { return r.kind == machine::RegisterKind::Physical; };
             if (describe(i, cpu.schedule()).unit == Stop || !i.clobbers.empty() ||
-                std::ranges::any_of(i.defs, physical) || std::ranges::any_of(i.uses, physical) ||
+                std::ranges::any_of(i.defs, physical) ||
+                std::ranges::any_of(i.uses, [&](auto r) { return physical(r) && !data_register(r); }) ||
                 (i.opcode == Opcode::Addi && edges.out.contains(i.defs.front().id)) ||
                 (memory(decode_opcode(i.opcode)) && n && code[n - 1].opcode == Opcode::Addi &&
                  edges.out.contains(code[n - 1].defs.front().id))) {
