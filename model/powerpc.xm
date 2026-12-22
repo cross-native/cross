@@ -395,6 +395,13 @@ cpu "750" {
     inherits = "generic";
     features = ["fp-graphics"];
     issue_width = 2;
+    # Gekko manual, chapter 6. Only IU1 multiplies and divides; the
+    # double multiply occupies two FPU issue slots.
+    schedule = ["integer-units=2", "alu=1", "load=2", "store=2",
+                "multiply=5", "multiply-high-unsigned=6", "multiply-immediate=3", "divide=19",
+                "float=3", "double-multiply=4", "double-interval=2",
+                "float-divide=17", "double-divide=31", "special=1", "to-counter=2",
+                "branch-lookahead=5"];
     cache "l1i" { level = 1; kind = "instruction"; size = 32768; line = 32; ways = 8; replacement = "pseudo-lru"; }
     cache "l1d" { level = 1; kind = "data"; size = 32768; line = 32; ways = 8; replacement = "pseudo-lru"; }
 }

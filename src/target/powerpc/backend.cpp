@@ -242,6 +242,8 @@ private:
             if (diagnostics.errors()) return false;
             if (options.peephole2 && options.register_allocation) fold_updates(function);
             if (options.machine_combine) reuse_integer_flags(function);
+            if (options.schedule_insns2 && options.optimize_for == OptimizationGoal::Speed && !entity.naked)
+                schedule_words(function, subtarget);
         }
         if (options.crossjumping && options.register_allocation)
             share_epilogues(module, hir_module, options);

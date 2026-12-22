@@ -543,7 +543,8 @@ bool rebase_updates(machine::Function& f) {
 
 enum class Pass {
     PropagateCopies, EliminateRedundantExpressions, EliminateRedundantLoads, EliminateDeadDefinitions, FormJumpTables,
-    FoldFields, EliminateRedundantExtensions, HoistConstants, RotatePhis, CountLoops, FoldOffsets, RebaseUpdates
+    FoldFields, EliminateRedundantExtensions, HoistConstants, RotatePhis, CountLoops, FoldOffsets, RebaseUpdates,
+    ScheduleValues
 };
 using Stage = native::MachineStage;
 constexpr native::MachinePassInfo pass_infos[] = {
@@ -559,6 +560,7 @@ constexpr native::MachinePassInfo pass_infos[] = {
     {Pass::CountLoops, Stage::ControlFlow, "count-loops"},
     {Pass::FoldOffsets, Stage::Canonicalization, "fold-offsets"},
     {Pass::RebaseUpdates, Stage::InstructionCombining, "rebase-updates"},
+    {Pass::ScheduleValues, Stage::Scheduling, "schedule-values"},
 };
 
 } // namespace
@@ -657,6 +659,10 @@ void optimize_selected(native::FunctionLowering& lowering) {
     passes.add(pass_infos[11], [&](machine::Function& f) {
         return options.peephole2 && options.register_allocation && options.optimize_for == OptimizationGoal::Speed &&
                rebase_updates(f);
+    });
+    passes.add(pass_infos[12], [&](machine::Function&) {
+        return options.schedule_insns && options.register_allocation && !lowering.entity.naked &&
+               options.optimize_for == OptimizationGoal::Speed && schedule_values(lowering);
     });
     (void)passes.run(function, lowering.printer);
 

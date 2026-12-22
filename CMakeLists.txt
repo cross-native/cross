@@ -344,6 +344,7 @@ add_library(cross_native_backend
     src/target/powerpc/machine.cpp
     src/target/powerpc/passes.cpp
     src/target/powerpc/relaxation.cpp
+    src/target/powerpc/schedule.cpp
     src/target/powerpc/selection.cpp
     src/target/backend.cpp
     src/target/mips/assembly_printer.cpp

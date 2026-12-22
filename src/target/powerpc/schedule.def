@@ -1,0 +1,18 @@
+// Copyright (C) 2026 Cross contributors
+// SPDX-License-Identifier: GPL-3.0-or-later
+X(IntegerUnits, "integer-units")
+X(Alu, "alu")
+X(Load, "load")
+X(Store, "store")
+X(Multiply, "multiply")
+X(MultiplyHighUnsigned, "multiply-high-unsigned")
+X(MultiplyImmediate, "multiply-immediate")
+X(Divide, "divide")
+X(Float, "float")
+X(DoubleMultiply, "double-multiply")
+X(DoubleInterval, "double-interval")
+X(FloatDivide, "float-divide")
+X(DoubleDivide, "double-divide")
+X(Special, "special")
+X(ToCounter, "to-counter")
+X(BranchLookahead, "branch-lookahead")

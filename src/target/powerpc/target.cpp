@@ -70,6 +70,11 @@ const SubtargetTable subtargets{
 #include "target/powerpc/features.def"
 #undef X
     },
+    {
+#define X(id, name) {name, 1, 64},
+#include "target/powerpc/schedule.def"
+#undef X
+    },
 };
 #undef LIST
 

@@ -8,3 +8,23 @@ _start:
         bl test
         li %r0,1
         sc
+
+# Integer-only setjmp for the scheduling test. Save the caller's stack,
+# link and nonvolatile GPRs so the second return takes the same path.
+        .globl save_context
+save_context:
+        mflr %r0
+        stw %r0,0(%r3)
+        stw %r1,4(%r3)
+        stmw %r14,8(%r3)
+        li %r3,0
+        blr
+
+        .globl resume_context
+resume_context:
+        lwz %r0,0(%r3)
+        mtlr %r0
+        lwz %r1,4(%r3)
+        lmw %r14,8(%r3)
+        li %r3,1
+        blr
