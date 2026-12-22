@@ -10972,6 +10972,11 @@ if(BUILD_TESTING)
                 "${CMAKE_CURRENT_BINARY_DIR}/inline-context-${arch}.s")
         set_tests_properties(cross_inline_context_codegen_${arch} PROPERTIES
             LABELS "check.compile;arch.${arch};middle;backend.native;feature.optimization;feature.calls")
+        add_test(NAME cross_profile_files_${arch}
+            COMMAND "${Python3_EXECUTABLE}" -B "${CMAKE_SOURCE_DIR}/test/middle/profile_files.py"
+                $<TARGET_FILE:cross_cc> "${context_target}" "${CMAKE_CURRENT_BINARY_DIR}/profile-files-${arch}")
+        set_tests_properties(cross_profile_files_${arch} PROPERTIES
+            LABELS "check.compile;arch.${arch};middle;backend.native;feature.optimization;feature.profile")
     endforeach()
     foreach(mode O1 O2 O3 Os Oz O2-limit O2-growth O2-disabled O2-profile O2-zero
                  O2-no-sra O2-no-fre O2-memory)

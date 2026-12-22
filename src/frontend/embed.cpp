@@ -51,6 +51,8 @@ SourceLocation logical_location(const Token& token,
 
 struct SelectedFile {
     std::filesystem::path path;
+    // As the search formed it, for dependency output.
+    std::filesystem::path spelling;
     bool regular{};
 };
 
@@ -73,7 +75,7 @@ SelectedFile select_file(std::string_view written, SourceLocation logical,
         const bool regular = std::filesystem::is_regular_file(candidate, error) && !error;
         auto selected = std::filesystem::canonical(candidate, error);
         if (error) selected = candidate.lexically_normal();
-        return {std::move(selected), regular};
+        return {std::move(selected), candidate, regular};
     }
     return {};
 }
@@ -194,7 +196,7 @@ EmbedDiscovery discover_embeds(SourceManager& sources, const SourceFile& source,
             }
             if (!selected.path.empty() &&
                 seen_paths.insert(selected.path.generic_string()).second)
-                result.dependencies.push_back(selected.path);
+                result.dependencies.push_back(selected.spelling);
     });
     if (!token_origins.empty()) {
         std::sort(token_origins.begin(), token_origins.end(),

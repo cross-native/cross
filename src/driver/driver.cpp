@@ -1077,7 +1077,7 @@ bool preprocess_inputs(const CompilerOptions& options, SourceManager& sources,
                 for (const auto& path : result.dependencies)
                     seen.insert(sources.identity(path));
                 for (const auto& path : embedded.dependencies)
-                    if (seen.insert(path.generic_string()).second)
+                    if (seen.insert(sources.identity(path)).second)
                         result.dependencies.push_back(path);
             }
         }

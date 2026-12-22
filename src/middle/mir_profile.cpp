@@ -245,6 +245,15 @@ void validate_sample_probes(const ManagedModule& module, Diagnostics& diagnostic
     }
 }
 
+namespace {
+
+// A file that several units include is loaded for each of them.
+bool same_file(SourceLocation left, SourceLocation right) {
+    return left.file == right.file || (left.file && right.file && left.file->filename() == right.file->filename());
+}
+
+} // namespace
+
 void prepare_sample_lines(ManagedModule& module, hir::Module& hir_module,
                           const CompilerOptions& options, Diagnostics& diagnostics) {
     const auto* profile = module.sample_profile.get();
@@ -271,13 +280,13 @@ void prepare_sample_lines(ManagedModule& module, hir::Module& hir_module,
         const auto first = written_location(entity.location);
         const auto last = written_location(entity.definition->body->scope_end);
         if (!first.valid() || !last.valid() || !first.line || last.line < first.line ||
-            first.file->filename() != last.file->filename()) continue;
+            !same_file(first, last)) continue;
         auto& body = bodies[entity.link_symbol];
         if (!entity.line_identity.empty()) by_id[entity.line_identity].push_back(&body);
         body.end = last.line - first.line;
         const auto add = [&](SourceLocation location, std::optional<hir::FunctionId> callee = {}) {
             const auto place = written_location(location);
-            if (!place.valid() || place.line < first.line) return;
+            if (!place.valid() || place.line < first.line || !same_file(place, first)) return;
             const auto offset = place.line - first.line;
             if (offset) body.code.insert(offset);
             if (callee) {
@@ -420,21 +429,22 @@ namespace {
 
 // A line relative to the declaration of the function it is written in.
 // Code written before that line, which a profile gives offset zero with
-// the declaration's own code, reads no count.
-std::optional<sample::Key> profile_key(SourceLocation location, unsigned declaration) {
+// the declaration's own code, reads no count, nor does code of another file.
+std::optional<sample::Key> profile_key(SourceLocation location, SourceLocation declaration) {
     const auto written = written_location(location);
-    if (!written.valid() || written.line == 0 || written.line < declaration) return std::nullopt;
-    return sample::Key{written.line - declaration, location.discriminator};
+    if (!written.valid() || written.line == 0 || written.line < declaration.line ||
+        !same_file(written, declaration)) return std::nullopt;
+    return sample::Key{written.line - declaration.line, location.discriminator};
 }
 
 // The record that counts the code of the function or of one of its
-// inlined calls, the declaration line of its function, and the share of
+// inlined calls, where its function is declared, and the share of
 // the record's counts that belongs to this code: all of them, or, for the
 // callee's own record read for a call that the profiled program did not
 // inline, the call's count over the callee's entries.
 struct Scope {
     const sample::Record* record{};
-    unsigned declaration{};
+    SourceLocation declaration{};
     std::uint64_t calls{1};
     std::uint64_t entries{1};
 
@@ -486,8 +496,8 @@ public:
     }
 
 private:
-    [[nodiscard]] unsigned declared(hir::FunctionId id) const {
-        return written_location(hir_module_.function(id).location).line;
+    [[nodiscard]] SourceLocation declared(hir::FunctionId id) const {
+        return written_location(hir_module_.function(id).location);
     }
 
     // Only recover an adjacent record whose callee and discriminator agree
@@ -530,11 +540,11 @@ private:
             if (!call.call_probe || call.callee.value >= module_.probe_functions.size()) return std::nullopt;
             const auto& callee = module_.probe_functions[call.callee.value];
             if (const auto* inlined = parent->record->inline_probe(call.call_probe, callee))
-                return Scope{inlined, 0, parent->calls, parent->entries};
+                return Scope{inlined, {}, parent->calls, parent->entries};
             const auto* own = module_.sample_profile->find_probe(callee);
             const auto calls = parent->record->probe_call(call.call_probe, callee);
             if (!own || own->head == 0 || !calls) return std::nullopt;
-            return Scope{own, 0, parent->scaled(*calls), own->head};
+            return Scope{own, {}, parent->scaled(*calls), own->head};
         }
         const auto at = profile_key(call.location, parent->declaration);
         if (!at) return std::nullopt;

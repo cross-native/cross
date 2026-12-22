@@ -521,6 +521,13 @@ if(NOT status EQUAL 0 OR NOT dep MATCHES "embed_header.h" OR
    NOT dep MATCHES "preprocessor-dependencies.system/system-local.bin")
     message(FATAL_ERROR "included logical source asset lookup failed\n${dep}\n${err}")
 endif()
+file(RELATIVE_PATH system_path "${asset_dir}" "${system_dir}")
+execute_process(COMMAND "${CPP}" -M included.x -isystem "${system_path}" WORKING_DIRECTORY "${asset_dir}"
+    RESULT_VARIABLE status OUTPUT_VARIABLE dep ERROR_VARIABLE err)
+string(FIND "${dep}" " ${system_path}/system-local.bin" relative_asset)
+if(NOT status EQUAL 0 OR relative_asset EQUAL -1)
+    message(FATAL_ERROR "an embedded file lost the spelling of its search path\n${dep}\n${err}")
+endif()
 execute_process(COMMAND "${CPP}" "${asset_dir}/included.x"
     -isystem "${system_dir}" -o "${OUTPUT}.included.i"
     RESULT_VARIABLE status OUTPUT_VARIABLE out ERROR_VARIABLE err)
