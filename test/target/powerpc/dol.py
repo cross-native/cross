@@ -48,3 +48,10 @@ for kind, flags, limit in [("code", "ax", 7), ("data", "aw", 11)]:
     packed = "".join(f"part{i} {{ *(.part{i}) }}; " for i in range(count))
     link(inputs, ".v = align(.v, 32); " + packed)
 link(".bss\n.space 4\n", "[[noload]] bss { *(.bss) };", "zero range overlaps code")
+
+# A constant that is zero stays near the others, however much data follows.
+link(".globl zero\n lwz %r3,zero@sda21(0)\n lwz %r4,one@sda21(0)\n"
+     '.section .sdata2,"a"\none: .long 1\n.data\n.space 0x20000\n.section .sbss2,"a",@nobits\nzero: .space 4\n')
+layout.write_text("SECTIONS { .text : { *(.text) } }")
+result = subprocess.run([linker, "--oformat=dol", "-T", layout, unit, "-o", image], capture_output=True, text=True)
+assert result.returncode and "--oformat=dol requires an image with [[format(dol)]]" in result.stderr, result.stderr

@@ -19,6 +19,14 @@ global u32 second() { return pair.b; }
 global u32 *address() { return &pair.a; }
 global f64 multiply(f64 x) { return x * scale + 2.5; }
 """)
+# Code that never runs may name an address far outside a small object.
+outside = work / "outside.x"
+outside.write_text("""
+global u32 counter;
+global u32 after(u32 n) { if (n < 5u32) return counter; return (&counter)[30000]; }
+global u32 before() { return *(&counter - 1); }
+global u32 *end() { return &counter + 1; }
+""")
 flags = [cc, "-mprofile=powerpc-eabi", "-O2", "-fdata-sections", "-fcheck-machine-writes",
          "-mdata-bases=ppc-sda,ppc-sda2"]
 text = subprocess.check_output([*flags, "-S", source, "-o", "-"], text=True)
@@ -45,3 +53,6 @@ assert "obj@ha" in boot and "@sda21" not in boot, boot
 source.write_text('global u32 bad(u32 a "r13") { return a; }')
 bad = subprocess.run([*flags, "-S", source, "-o", "-"], capture_output=True, text=True)
 assert bad.returncode and "base register of data_base" in bad.stderr, bad
+text = subprocess.check_output([*flags, "-S", outside, "-o", "-"], text=True)
+assert re.search(r"addi %r3,%r13,counter\+4@sda21", text), text
+assert not re.search(r"counter(\+120000|-4)@sda21", text), text

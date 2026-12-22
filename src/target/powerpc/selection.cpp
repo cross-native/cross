@@ -236,12 +236,17 @@ private:
         emit(std::move(insn));
         return base;
     }
+    // The register that reaches an address in a small object. One outside
+    // the object may lie beyond the area.
+    std::optional<Register> small_base(const machine::SymbolOperand& symbol) const {
+        if (!symbol.object || binds_data_base_) return {};
+        const auto& object = hir_.object(*symbol.object);
+        if (!object.data_base || symbol.addend < 0 || symbol.addend * 8 > type_bits(hir_, object.type)) return {};
+        return hard(*physical_register(options_.data_bases[*object.data_base].base));
+    }
     Register symbol_base(const machine::SymbolOperand& symbol) {
-        if (symbol.object && !binds_data_base_) {
-            if (const auto index = hir_.object(*symbol.object).data_base)
-                return hard(*physical_register(options_.data_bases[*index].base));
-        }
-        return high(symbol);
+        const auto base = small_base(symbol);
+        return base ? *base : high(symbol);
     }
     void symbol_address(Register to, machine::SymbolOperand symbol, std::optional<std::uint64_t> fixed) override {
         if (fixed) constant(to, *fixed + static_cast<std::uint64_t>(symbol.addend));
@@ -272,7 +277,7 @@ private:
         if (address.kind == Address::Kind::Symbol && data_register(address.base)) {
             auto result = address;
             result.symbol.addend += delta;
-            return result;
+            if (small_base(result.symbol)) return result;
         }
         if (address.kind == Address::Kind::Slot) return Address::in_slot(address.slot, address.offset + delta);
         auto base = address.base;

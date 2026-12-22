@@ -2115,8 +2115,8 @@ global void run() { count = count + 1u32; }
 
 Save the following as `start.s`. It assumes a loader with floating point
 enabled, MEM1 mapped at `0x80000000` and room for the stack below
-`0x81800000`. HID2 bits 0 and 2 enable paired singles and quantized
-accesses. A zero quantization register selects unscaled floating point.
+`0x81800000`. HID2 bits 0 and 2 enable quantized accesses and paired
+singles. A zero quantization register selects unscaled floating point.
 
 ```text
         .text
