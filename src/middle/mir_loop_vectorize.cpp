@@ -62,7 +62,7 @@ struct Recipe {
 };
 
 std::uint64_t mask(unsigned bits) {
-    return UINT64_MAX >> (64 - bits);
+    return bits ? UINT64_MAX >> (64 - bits) : 0;
 }
 
 // Indices and recipe edges name the original SSA values. No MIR (including
@@ -80,7 +80,7 @@ struct Map {
     B test{};
     unsigned bits{}, index_bits{};
     std::optional<std::uint64_t> trips{};
-    std::uint64_t upper{UINT64_MAX};
+    std::uint64_t lower{}, upper{UINT64_MAX};
     bool pointer_end{}, countdown{}, fp{};
     std::uint64_t safe_trips{UINT64_MAX}, distance{UINT64_MAX};
     std::vector<Induction> inductions{};
@@ -107,6 +107,26 @@ struct Map {
     bool invariant(ValueId id) const {
         return !inside(id) || constant(id) || get(id).kind == K::ConstantFloating || get(id).kind == K::GlobalAddress ||
                get(id).kind == K::SlotAddress;
+    }
+
+    // A constant prefix plus a masked length often fits fewer than a
+    // full set of interleaved vectors. Also bound countdown starts.
+    std::pair<std::uint64_t, std::uint64_t> count_range(ValueId id) const {
+        const auto limit = [&](ValueId v) {
+            const auto width = integer_bits(m, get(v).type);
+            return mask(width - known_leading_zeros(f, m, v));
+        };
+        const auto& v = get(id);
+        if (v.kind == K::Binary && v.binary == B::Add) {
+            for (unsigned i = 0; i < 2; ++i) {
+                const auto addend = v.operands[i];
+                if (!constant(addend)) continue;
+                const auto extra = get(addend).integer;
+                const auto other = limit(v.operands[1 - i]);
+                if (extra <= mask(index_bits) - other) return {extra, other + extra};
+            }
+        }
+        return {0, limit(id)};
     }
 
     bool shape() {
@@ -186,21 +206,22 @@ struct Map {
             if (test == B::SignedLess || m.type(get(bound).type).kind != hir::Type::Kind::Pointer)
                 return false;
         } else if (countdown) {
+            std::tie(lower, upper) = count_range(initial);
             if (constant(initial)) trips = get(initial).integer;
         } else {
             if (!index_bits || integer_bits(m, get(bound).type) != index_bits) return false;
             const auto first = get(initial).integer;
             const auto maximum = mask(index_bits - (test == B::SignedLess));
             if (first >= maximum) return false;
-            const auto zeros = known_leading_zeros(f, m, bound);
-            if (zeros >= index_bits) return false;
-            const auto end = std::min(maximum, mask(index_bits - zeros));
+            const auto [minimum, limit] = count_range(bound);
+            const auto end = std::min(maximum, limit);
             if (end <= first) return false;
+            if (limit <= maximum && minimum > first) lower = minimum - first;
             upper = end - first;
             if (constant(bound)) {
-                const auto limit = get(bound).integer;
-                if (limit > maximum || limit <= first) return false;
-                trips = limit - first;
+                const auto n = get(bound).integer;
+                if (n > maximum || n <= first) return false;
+                trips = n - first;
             }
         }
 
@@ -541,7 +562,7 @@ struct Prices {
         if (added > growth || main.size > budget.growth) return;
         const auto p = guards ? double(success) / trials : 1.0;
         const auto net = step * scalar - main.work;
-        if (net <= 0) return;
+        if (net <= 0 || step * scalar_tail <= main.work) return;
         // The unrolled scalar alternative can use memory pairs. The
         // scalar continuation executes one iteration per branch. Price
         // each residue separately, including the cost of that difference.
@@ -552,24 +573,26 @@ struct Prices {
             return n * scalar - (vectors * cleanup.work + left * scalar_tail);
         };
         const auto entry = checks + fixed + double(added) / budget.fetch;
-        const auto payback = [&](double profit, unsigned group) {
-            double worst = 0;
-            for (unsigned n = 0; n < group; ++n) worst = std::min(worst, residue(n));
-            const auto groups = 1 + static_cast<unsigned>((entry / p + setup - worst) / profit);
-            return groups * group;
+        // Once a plan is chosen the bypass enters the rolled scalar
+        // continuation. Its residue costs the same on both paths. Use
+        // that alternative to decide which short entries to admit, and
+        // the unrolled scalar loop below to decide whether to transform.
+        const auto payback = [&](Shape s) {
+            const auto profit = s.step() * scalar_tail - s.work;
+            const auto groups = 1 + static_cast<unsigned>((entry / p + setup) / profit);
+            return groups * s.step();
         };
         auto minimum = step;
         if (!map.trips) {
-            minimum = payback(net, step);
+            minimum = payback(main);
             // Short entries may skip the main loop and use just the
             // cleanup when either path pays back the shared setup.
-            const auto extra = cleanup.vf * scalar - cleanup.work;
-            if (minimum == step && extra > 0)
-                minimum = std::min(minimum, payback(extra, cleanup.vf));
+            if (minimum == step && cleanup.vf)
+                minimum = std::min(minimum, payback(cleanup));
         }
         if (step > map.upper || minimum > map.upper) return;
         const auto saving = [&](std::uint64_t n) -> double {
-            if (n < minimum) return -1;
+            if (n < minimum) return static_cast<double>(n) * (scalar - scalar_tail) - 1;
             const auto tail = static_cast<unsigned>(n % step);
             return p * (static_cast<double>(n / step) * net + residue(tail) - setup) - entry;
         };
@@ -578,8 +601,10 @@ struct Prices {
             if (*map.trips < step) return;
             gain = saving(*map.trips);
         } else {
-            const auto limit = std::min<std::uint64_t>(map.upper, 2 * expected_trips - 1);
-            for (unsigned n = 1; n <= limit; ++n) gain += saving(n);
+            const auto first = std::max<std::uint64_t>(1, map.lower);
+            if (first > map.upper) return;
+            for (unsigned i = 0; i < 2 * expected_trips - 1 && i <= map.upper - first; ++i)
+                gain += saving(first + i);
         }
         if (gain <= 0) return;
         if (!best || gain > best->saving || (gain == best->saving &&
@@ -598,8 +623,10 @@ struct Prices {
                           r.kind == RecipeKind::Compare;
             uniforms += r.kind == RecipeKind::Uniform;
         }
-        // The scalar unroller starts at the largest power of two in its budget.
-        const auto copies = options.unroll_loops
+        // find_unrollable_loop requires an unsigned ascending integer
+        // test. Other shapes have only the rolled scalar alternative.
+        const auto copies = options.unroll_loops && map.test == B::UnsignedLess &&
+                            !map.pointer_end
             ? std::bit_floor(std::max(1U, options.unroll_factor)) : 1U;
         const auto scalar_mem = memory(map.bits / 8, copies, false);
         if (!scalar_mem) return {};
@@ -699,8 +726,10 @@ struct Emit {
             require(b.binary(pre, truth, B::BitAnd, valid, enough));
         } else if (!map.trips && map.countdown) {
             trips = convert(pre, map.initial, word);
-            const auto threshold = b.constant(pre, word, plan.minimum);
-            require(b.binary(pre, truth, B::UnsignedGreaterEqual, trips, threshold));
+            if (map.lower < plan.minimum) {
+                const auto threshold = b.constant(pre, word, plan.minimum);
+                require(b.binary(pre, truth, B::UnsignedGreaterEqual, trips, threshold));
+            }
         } else if (!map.trips) {
             const auto limit = invariant(map.bound);
             trips = convert(pre, limit, word);
@@ -711,9 +740,11 @@ struct Emit {
             }
             // An unsigned threshold in the original domain rejects an
             // unreachable != end. Signed comparisons also reject negatives.
-            const auto threshold = b.constant(pre, map.get(limit).type, first + plan.minimum);
-            const auto op = map.test == B::SignedLess ? B::SignedGreaterEqual : B::UnsignedGreaterEqual;
-            require(b.binary(pre, truth, op, limit, threshold));
+            if (map.lower < plan.minimum) {
+                const auto threshold = b.constant(pre, map.get(limit).type, first + plan.minimum);
+                const auto op = map.test == B::SignedLess ? B::SignedGreaterEqual : B::UnsignedGreaterEqual;
+                require(b.binary(pre, truth, op, limit, threshold));
+            }
         }
         if (!map.trips && map.safe_trips != UINT64_MAX) {
             const auto limit = b.constant(pre, word, map.safe_trips);
@@ -742,7 +773,15 @@ struct Emit {
         require(*safe);
     }
 
-    void stage(Shape s, bool optional) {
+    void stage(Shape s, bool cleanup) {
+        // A known single group needs neither an induction nor a latch.
+        const auto step_limit = plan.main.step();
+        auto count = map.trips.value_or(map.upper);
+        if (cleanup) count = map.trips ? count % step_limit : step_limit - 1;
+        if (count < s.step()) return;
+        const bool once = count / s.step() == 1;
+        const bool optional = !map.trips && (cleanup ||
+            std::max<std::uint64_t>(map.lower, plan.minimum) < step_limit);
         const auto packed = m.vector_of(lane, s.vf);
         const auto ptr = m.pointer_to(packed);
         const auto body = b.block();
@@ -764,19 +803,19 @@ struct Emit {
         } else {
             b.branch(entry, {body}, before);
         }
-        const auto pos = b.phi(body, word, {{entry, consumed}, {body, {}}});
+        const auto pos = once ? consumed : b.phi(body, word, {{entry, consumed}, {body, {}}});
         auto effect = f.blocks[body.value].effect;
         std::vector<std::unordered_map<std::uint32_t, ValueId>> groups(s.ic);
         // When a scaled index costs an extra instruction, advance the
         // pointers instead. Keep adjacent accesses on the same base so
         // the target can form pairs with writeback.
         const auto indexed_cost = map.target.target().cost_model.indexed_address;
-        const bool advance = indexed_cost && (s.ic > 1 ||
+        const bool advance = !once && indexed_cost && (s.ic > 1 ||
             indexed_cost(map.target, map.bits / 8, s.vf * map.bits / 8));
         std::vector<ValueId> pointers;
         for (auto base : bases) {
             if (advance) {
-                if (optional) base = indexed(entry, base, consumed);
+                if (cleanup) base = indexed(entry, base, consumed);
                 const auto start = b.cast(entry, ptr, C::Reinterpret, base);
                 pointers.push_back(b.phi(body, ptr, {{entry, start}, {body, {}}}));
             } else {
@@ -851,10 +890,14 @@ struct Emit {
                 f.values[pointer.value].incoming.back().value = inc;
             }
         }
-        const auto next = b.binary(body, word, B::Add, pos, step);
-        f.values[pos.value].incoming.back().value = next;
-        const auto again = b.binary(body, truth, B::UnsignedLess, next, end);
-        b.branch(body, {body, done}, effect, again);
+        if (once) {
+            b.branch(body, {done}, effect);
+        } else {
+            const auto next = b.binary(body, word, B::Add, pos, step);
+            f.values[pos.value].incoming.back().value = next;
+            const auto again = b.binary(body, truth, B::UnsignedLess, next, end);
+            b.branch(body, {body, done}, effect, again);
+        }
         f.blocks[body.value].copies_priced = true;
         kill_packed_debug_bindings(f, map.loop, body);
         consumed = end;
@@ -866,13 +909,15 @@ struct Emit {
         std::erase(old.predecessors, pre);
         std::erase_if(f.effects[old.effect.value].incoming,
                       [&](auto e) { return e.predecessor == pre; });
-        old.copies_priced = true;
+        // A statically short residue with no scalar fallback can still
+        // be peeled by the normal fixed-trip cleanup.
+        old.copies_priced = !map.trips || !map.checks.empty() || map.countdown;
         for (auto iv : map.inductions)
             std::erase_if(f.values[iv.phi.value].incoming,
                           [&](auto e) { return e.predecessor == pre; });
         guard();
         consumed = b.constant(pre, word, 0);
-        stage(plan.main, !map.trips && plan.minimum < plan.main.step());
+        stage(plan.main, false);
         if (plan.cleanup.vf) stage(plan.cleanup, true);
         for (auto iv : map.inductions) {
             ValueId next;

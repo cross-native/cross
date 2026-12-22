@@ -32,6 +32,28 @@ static u8 left[128], right[128], output[128];
     for (u32 i = 0; i < (n & 7u32); ++i) d[i] = (u8)(a[i] ^ 61);
 }
 
+[[noinline]] global void short_countdown(u8 *d, const u8 *a, u32 n) {
+    u32 left = 4u32 + (n & 3u32);
+    while (left != 0) {
+        *d = (u8)(*a ^ 61);
+        ++a;
+        ++d;
+        --left;
+    }
+}
+
+[[noinline]] global void one_group(u8 *restrict d, const u8 *a) {
+    for (u32 i = 0; i < 16; ++i) d[i] = (u8)(a[i] ^ 45);
+}
+
+[[noinline]] global void bounded(u8 *restrict d, const u8 *a, u32 n) {
+    for (u32 i = 0; i < 16u32 + (n & 15u32); ++i) d[i] = (u8)(a[i] ^ 45);
+}
+
+[[noinline]] global void may_wrap(u8 *restrict d, const u8 *a, u32 n) {
+    for (u32 i = 0; i < n + 32u32; ++i) d[i] = (u8)(a[i] ^ 61);
+}
+
 [[noinline]] global void distinct(u32 *restrict d, const u32 *a, const u32 *b) {
     for (uptr i = 0; i < 128; ++i) d[i] = a[i] ^ b[i];
 }
@@ -170,6 +192,19 @@ global i32 test_main() {
     replace_negative(dst, src, 128);
     for (i32 i = 0; i < 128; ++i)
         if (dst[i] != (i >= 70 ? i - 70 : 7)) return 19;
+    one_group(actual, left);
+    short_countdown(actual, left, 11);
+    for (i32 i = 0; i < 16; ++i)
+        if (actual[i] != (u8)(left[i] ^ (i < 7 ? 61 : 45))) return 21;
+    for (u32 n = 0; n < 16; ++n) {
+        for (u32 i = 0; i < 32; ++i) actual[i] = 0;
+        bounded(actual, left, n);
+        may_wrap(actual, left, 0xffffffe0u32 + n);
+        for (u32 i = 0; i < 32; ++i) {
+            u8 want = i < 16 + n ? (u8)(left[i] ^ (i < n ? 61 : 45)) : 0;
+            if (actual[i] != want) return 22;
+        }
+    }
     return 0;
 }
 
