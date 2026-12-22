@@ -472,12 +472,12 @@ profile "gamecube" {
     inherits = "powerpc-eabi";
     default_for = [];
     data_bases = ["ppc-sda", "ppc-sda2"];
+    known_registers = ["gqr0=0", "gqr2=0x00040004", "gqr3=0x00050005", "gqr4=0x00060006", "gqr5=0x00070007"];
+    fp_denormal_result = "flush";
     m.arch = "gekko";
 }
 
 profile "wii" {
-    inherits = "powerpc-eabi";
-    default_for = [];
-    data_bases = ["ppc-sda", "ppc-sda2"];
+    inherits = "gamecube";
     m.arch = "broadway";
 }

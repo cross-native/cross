@@ -228,7 +228,7 @@ An entry starts from its bases in list order and applies its own settings.
   union, including when it is empty. These lists are CPU `features`, ABI
   `features`, `call_clobbers`, `pic_call_clobbers`, `call_preserved_views`,
   and `reserved_registers`, and profile `default_for`, `reserved_registers`,
-  and `fp_traps`. Order is significant for properties such as ABI
+  `known_registers`, and `fp_traps`. Order is significant for properties such as ABI
   `stack_order` and `variadic_save_banks` and profile `data_bases`. Each
   such list comes intact from its nearest definition.
 - In an ABI, profile, or unwind entry, `remove property;` clears an inherited property
@@ -1347,6 +1347,7 @@ profile "x86_64-kernel" {
 | --- | --- | --- | --- |
 | `inherits` | text or list | none | no |
 | `default_for` | list | `[]` | no |
+| `known_registers` | list | `[]` | no |
 | `reserved_registers` | list | `[]` | no |
 | `target` | text | none | no |
 | `abi` | text | none | no |
@@ -1361,6 +1362,14 @@ profile "x86_64-kernel" {
 | `fp_traps` | list | `[]` | no |
 | `fp_denormal_operand` | text | `ieee` | no |
 | `fp_denormal_result` | text | `ieee` | no |
+
+`known_registers` states which registers the program keeps at fixed values
+while compiled code runs. For example, `known_registers = ["gqr0=0",
+"gqr2=0x00040004"];` describes two PowerPC quantization registers. Use a
+name from `--print-registers` once and an unsigned decimal or hexadecimal
+value of up to 64 bits that fits that view. This does not initialize or reserve a register.
+Reserve allocatable registers explicitly; the compiler rejects a fact about
+a register it can assign, including through another view.
 
 `reserved_registers`, in a profile or ABI entry, lists target register views.
 Every view of the same storage is reserved from automatic register assignment.

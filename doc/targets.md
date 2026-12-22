@@ -2116,7 +2116,9 @@ global void run() { count = count + 1u32; }
 Save the following as `start.s`. It assumes a loader with floating point
 enabled, MEM1 mapped at `0x80000000` and room for the stack below
 `0x81800000`. HID2 bits 0 and 2 enable quantized accesses and paired
-singles. A zero quantization register selects unscaled floating point.
+singles. The profiles assume FPSCR[NI] (flush denormal results) and
+fixed GQR0, GQR2, GQR3, GQR4 and GQR5 for unscaled `f32`, `u8`, `u16`,
+`i8` and `i16` respectively. Set them before calling compiled code:
 
 ```text
         .text
@@ -2134,13 +2136,20 @@ _start:
         isync
         li     %r0,0
         mtspr  912,%r0
-        mtspr  913,%r0
+        lis    %r0,4
+        ori    %r0,%r0,4
         mtspr  914,%r0
+        lis    %r0,5
+        ori    %r0,%r0,5
         mtspr  915,%r0
+        lis    %r0,6
+        ori    %r0,%r0,6
         mtspr  916,%r0
+        lis    %r0,7
+        ori    %r0,%r0,7
         mtspr  917,%r0
-        mtspr  918,%r0
-        mtspr  919,%r0
+        mtfsb1 29
+        li     %r0,0
         lis    %r3,__bss_start@ha
         addi   %r3,%r3,__bss_start@l
         lis    %r4,_end@ha

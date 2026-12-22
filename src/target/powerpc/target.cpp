@@ -47,6 +47,8 @@ std::vector<RegisterEntry> target_registers() {
         result.back().instruction_vector_values = true;
     }
     for (unsigned index = 0; index < 8; ++index) {
+        const auto gqr = name_of('g', index, "qr");
+        result.push_back({gqr, gqr, 32, "special", "paired", false, {}});
         const auto name = name_of('c', index, "r");
         result.push_back({name, name, 4, "condition", "powerpc", false, {}});
         for (const auto bit : {"lt", "gt", "eq", "so"}) {

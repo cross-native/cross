@@ -8,6 +8,7 @@
 #include "target/target.hpp"
 
 #include <algorithm>
+#include <bit>
 #include <unordered_map>
 #include <unordered_set>
 #include <utility>
@@ -162,6 +163,12 @@ std::optional<unsigned> Subtarget::path_latency(
 std::optional<unsigned> Subtarget::integer_reload_latency(unsigned bits) const {
     if (!target_ || !target_->cost_model.integer_reload_latency) return std::nullopt;
     return target_->cost_model.integer_reload_latency(*this, bits);
+}
+
+std::optional<std::uint64_t> Subtarget::known_register(std::string_view name) const {
+    for (const auto& [reg, value] : known_registers_)
+        if (reg == name) return value;
+    return std::nullopt;
 }
 
 unsigned Subtarget::integer_register_bits() const {
@@ -912,6 +919,24 @@ std::optional<Subtarget> resolve_subtarget(const TargetInfo& target,
     Subtarget result;
     result.target_ = &target;
     result.abi_ = abi;
+    if (const auto* profile = model_registry().find_profile(options.profile)) {
+        for (const auto& known : profile->known_registers) {
+            const auto* view = find_register(target, known.name);
+            if (!view || std::bit_width(known.value) > static_cast<int>(view->bits)) {
+                diagnostics.command_error("invalid known_registers entry for '" + known.name + "'");
+                return std::nullopt;
+            }
+            if (!register_reserved(target, options, *abi, known.name) &&
+                std::ranges::any_of(target.registers, [&](const RegisterEntry& other) {
+                    return other.storage == view->storage && !other.hard_scalar_modes.empty() &&
+                           !other.managed_read_only();
+                })) {
+                diagnostics.command_error("known_registers register '" + known.name + "' is allocatable");
+                return std::nullopt;
+            }
+            result.known_registers_.emplace_back(view->name, known.value);
+        }
+    }
     result.table_ = &table;
     result.object_format_ = format;
     result.cpu_ = cpu->canonical_name;

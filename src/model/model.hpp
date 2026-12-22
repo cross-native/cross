@@ -134,6 +134,11 @@ struct ProfileEntry {
     std::string source;  // "file:line" of the declaration
     std::vector<std::string> default_for;
     std::vector<std::string> reserved_registers;
+    struct KnownRegister {
+        std::string name;
+        std::uint64_t value;
+    };
+    std::vector<KnownRegister> known_registers;
     std::optional<std::string> target;
     std::optional<std::string> abi;
     std::optional<std::string> mangling;

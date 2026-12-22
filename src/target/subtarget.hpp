@@ -131,6 +131,7 @@ public:
     [[nodiscard]] std::optional<std::vector<InstructionCostId>>
     vector_operation(const VectorOperationCostQuery& query) const;
     [[nodiscard]] unsigned integer_register_bits() const;
+    [[nodiscard]] std::optional<std::uint64_t> known_register(std::string_view name) const;
     [[nodiscard]] unsigned selected_integer_bits() const;
     // The instructions of one load or store, zero when it has none; without
     // a target description, one for a naturally aligned integer that fits a
@@ -190,6 +191,7 @@ private:
     std::string cpu_;
     std::string tune_;
     std::vector<std::string> enabled_features_;
+    std::vector<std::pair<std::string_view, std::uint64_t>> known_registers_;
     std::vector<std::uint64_t> enabled_feature_words_;
     HazardStages hazard_stages_;
     std::vector<InstructionCost> instruction_costs_;

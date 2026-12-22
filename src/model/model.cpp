@@ -3310,6 +3310,30 @@ private:
         if (const auto value = list_property(properties, "reserved_registers")) {
             result.reserved_registers = *value;
         }
+        if (const auto entries = list_property(properties, "known_registers")) {
+            const auto line = properties.at("known_registers").line;
+            for (const auto& entry : *entries) {
+                const auto equal = entry.find('=');
+                auto digits = std::string_view(entry).substr(equal == std::string::npos ? entry.size() : equal + 1);
+                const bool hex = digits.starts_with("0x") || digits.starts_with("0X");
+                if (hex) digits.remove_prefix(2);
+                std::uint64_t value{};
+                const auto [end, error] =
+                    std::from_chars(digits.data(), digits.data() + digits.size(), value, hex ? 16 : 10);
+                if (equal == 0 || error != std::errc{} || end != digits.data() + digits.size()) {
+                    fail(line, "known_registers expects 'register=value' with an unsigned value of up to 64 bits, got '" +
+                                   entry + "'");
+                    return std::nullopt;
+                }
+                auto reg = entry.substr(0, equal);
+                if (std::ranges::find(result.known_registers, reg, &ProfileEntry::KnownRegister::name) !=
+                    result.known_registers.end()) {
+                    fail(line, "duplicate known_registers entry for '" + reg + "'");
+                    return std::nullopt;
+                }
+                result.known_registers.push_back({std::move(reg), value});
+            }
+        }
         result.target = text_property(properties, "target");
         result.abi = text_property(properties, "abi");
         result.mangling = text_property(properties, "mangling");
@@ -3321,7 +3345,7 @@ private:
         if (!floating_environment(properties, result.floating_environment) ||
             !collect_option_properties(
                 properties,
-                {"default_for", "reserved_registers", "target", "abi", "mangling", "optimization",
+                {"default_for", "reserved_registers", "known_registers", "target", "abi", "mangling", "optimization",
                  "debug", "unwind", "data_bases", "fp_traps", "fp_denormal_operand",
                  "fp_denormal_result", "constructors", "destructors"},
                 result.options)) {
@@ -5127,6 +5151,14 @@ bool check_entries(const ModelRegistry& registry, Diagnostics& diagnostics,
             if (!target) {
                 return fail("names unimplemented target '" +
                             *profile.target + "'");
+            }
+        }
+        if (target) {
+            for (const auto& known : profile.known_registers) {
+                const auto* view = find_register(*target, known.name);
+                if (!view) return fail("known_registers names unknown register '" + known.name + "'");
+                if (std::bit_width(known.value) > static_cast<int>(view->bits))
+                    return fail("known_registers value does not fit '" + known.name + "'");
             }
         }
         if (profile.abi &&

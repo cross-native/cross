@@ -27,6 +27,28 @@ def reject(body, *fragments):
 
 
 profile = out / "profile.xm"
+for setting, error in [
+    ("gqr8=0", "unknown register"), ("gqr0=0x100000000", "does not fit"),
+    ("gqr0", "register=value"), ("gqr0=23z", "register=value"),
+    ('gqr0=1", "gqr0=2', "duplicate"),
+]:
+    reject(f'profile "bad" {{ inherits = "gamecube"; known_registers = ["{setting}"]; }}',
+           "known_registers", error)
+profile.write_text('''profile "fixed" {
+    inherits = "gamecube"; reserved_registers = ["r17"];
+    known_registers = ["r17=4294967295", "gqr7=0"];
+}
+profile "child" { inherits = "fixed"; }
+profile "conflict" { inherits = "gamecube"; known_registers = ["ps2=0"]; }
+''')
+assert run(f"--model={profile}", "--print-profiles").count(b"known_registers: r17=4294967295") == 2
+probe = out / "known.x"
+probe.write_text("global i32 f() { return 1i32; }\n")
+args = [cc, f"--model={profile}", "-S", probe, "-o", out / "known.s"]
+run(*args[1:], "-mprofile=child")
+conflict = subprocess.run([*args, "-mprofile=conflict"], capture_output=True)
+assert conflict.returncode and b"allocatable" in conflict.stderr, conflict.stderr
+
 profile.write_text('profile "board" { inherits = "n64"; abi = "board-abi"; }\n')
 clobbers = ["at", "v0", "v1", *(f"a{i}" for i in range(4)),
             *(f"t{i}" for i in range(10)), "k0", "k1", "gp", "ra", "hi", "lo",

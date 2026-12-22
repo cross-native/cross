@@ -359,6 +359,8 @@ void print_profiles() {
             std::cout << "    " << option.name << " = "
                       << option_value_text(option.value) << '\n';
         }
+        for (const auto& known : profile.known_registers)
+            std::cout << "    known_registers: " << known.name << '=' << known.value << '\n';
         using floating::Exception;
         const auto& environment = profile.floating_environment;
         std::string traps;

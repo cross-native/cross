@@ -30,7 +30,7 @@ bool local_property(std::string_view name) {
 bool set_property(std::string_view name) {
     return name == "features" || name == "call_clobbers" || name == "pic_call_clobbers" ||
            name == "call_preserved_views" || name == "reserved_registers" ||
-           name == "default_for" || name == "fp_traps";
+           name == "default_for" || name == "fp_traps" || name == "known_registers";
 }
 
 using Bases = std::vector<std::shared_ptr<const ModelDeclaration>>;
