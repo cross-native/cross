@@ -33,6 +33,8 @@ constexpr std::array emulations{
     Format{"elf32ebmip", false, true, 0x1000, false},  Format{"elf32elmip", false, false, 0x1000, false},
     Format{"elf64btsmip", true, true, 0x10000, true},  Format{"elf64ltsmip", true, false, 0x10000, true},
     Format{"aarch64linux", true, false, 0x10000, false, 183}, Format{"aarch64elf", true, false, 0x10000, false, 183},
+    Format{"elf32ppclinux", false, true, 0x10000, false, 20}, Format{"elf32ppc", false, true, 0x10000, false, 20},
+    Format{"elf32ppcsim", false, true, 0x10000, false, 20},   Format{"elf32ppceabi", false, true, 0x10000, false, 20},
 };
 
 void print_help() {

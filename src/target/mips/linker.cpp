@@ -661,7 +661,7 @@ public:
         return {};
     }
 
-    [[nodiscard]] std::vector<std::pair<std::string, InputSection*>> created_symbols() const override {
+    [[nodiscard]] std::vector<CreatedSymbol> created_symbols() const override {
         if (!got_.section) return {};
         return {{"_GLOBAL_OFFSET_TABLE_", got_.section}};
     }
@@ -1651,7 +1651,7 @@ void MipsLinker::relocate(const linker::RelocationContext& context,
             continue;
         }
         const auto needs_gp = [&]() -> std::optional<std::uint64_t> {
-            const auto gp = context.gp();
+            const auto gp = context.symbol_address("_gp");
             if (!gp) {
                 context.error(offset, relocation_name(type) + " against '" + name +
                                           "' needs _gp, which nothing defines");
@@ -1724,7 +1724,7 @@ void MipsLinker::relocate(const linker::RelocationContext& context,
         case r_micromips_gprel7_s2:
         case r_mips_literal:
         case r_mips_gprel32: {
-            const auto gp = context.gp();
+            const auto gp = context.symbol_address("_gp");
             if (!gp) {
                 context.error(offset, relocation_name(type) + " against '" + name +
                                           "' needs _gp, which nothing defines");

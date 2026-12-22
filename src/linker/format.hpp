@@ -28,6 +28,7 @@ inline constexpr std::array elf_formats{
     Format{"elf64-tradlittlemips", true, false, 0x10000, true},
     Format{"elf64-bigmips", true, true, 0x10000, false},
     Format{"elf64-littlemips", true, false, 0x10000, false},
+    Format{"elf32-powerpc", false, true, 0x10000, false, 20},
 };
 
 } // namespace cross::linker

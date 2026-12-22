@@ -1,0 +1,6 @@
+// name, command/model spelling, description, prerequisites
+X(HardFloat, "hard-float", "use the floating-point registers and instructions", ())
+X(FpGraphics, "fp-graphics",
+  "enable the optional graphics instructions fres, frsqrte, fsel, and stfiwx", ("hard-float"))
+X(Paired, "paired",
+  "enable the paired-single instructions of Gekko, Broadway, and the 750CL", ("hard-float"))

@@ -8,6 +8,7 @@
 #include "model/model.hpp"
 #include "target/aarch64/target.hpp"
 #include "target/mips/target.hpp"
+#include "target/powerpc/target.hpp"
 #include "target/x86_64/target.hpp"
 
 #include <algorithm>
@@ -36,6 +37,7 @@ const std::vector<const TargetInfo*>& all_targets() {
         // specific variant first.
         &mipsel_target(),
         &mips_target(),
+        &powerpc_target(),
         &x86_64_target(),
     };
     return targets;

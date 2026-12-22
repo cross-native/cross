@@ -1990,6 +1990,62 @@ the architecture levels and `generic` tune like LLVM's generic CPU, whose
 model is the Cortex-A510's. No AArch64 instruction has costs, so
 `cc --print-costs` lists none.
 
+## PowerPC
+
+| Triple | Format | Profile | Default ABI |
+| --- | --- | --- | --- |
+| `powerpc-unknown-linux-gnu` | ELF | `powerpc-linux` | `x` |
+| `powerpc-none-eabi` | ELF | `powerpc-eabi` | `x` |
+
+The PowerPC target describes 32-bit big-endian processors of the 6xx and 7xx
+families. `as` assembles their instructions into ELF32 objects
+([invoke.md](invoke.md#assembling)) with the instructions of
+`model/powerpc_instructions.xm`
+([models.md](models.md#powerpc-instructions)), and `ld` links them into
+static executables ([invoke.md](invoke.md#linking)). `cc` has no code
+generator for the target: it preprocesses, runs scripts, and answers
+`--print-*` queries, and reports an error for `-S` and `-c`.
+
+`-march=CPU` selects the processor: `generic`, `601`, `603`, `603e`, `604`,
+`604e`, `740`, `750`, `g3`, `750cl`, `gekko` (Nintendo GameCube), `broadway`
+(Wii), or `espresso` (Wii U). Its features are `hard-float`, `fp-graphics`
+(`fres`, `frsqrte`, `fsel`, and `stfiwx`), and `paired` (paired singles,
+quantized loads and stores, and `dcbz_l`), which `-mFEATURE` and
+`-mno-FEATURE` adjust. The profiles use `750`.
+
+ABIs:
+
+| ABI | Aliases | Use |
+| --- | --- | --- |
+| `x` | | The Cross ABI: default for global, unresolved, and indirect calls. |
+| `sysv_ppc` | `ppc-sysv` | The System V C ABI of 32-bit GNU/Linux. |
+| `eabi_ppc` | `ppc-eabi` | The embedded C ABI of bare-metal toolchains such as devkitPPC. |
+
+Under every ABI, calls preserve `r14`–`r31`, `f14`–`f31` without the second
+half of a paired single, and `cr2`–`cr4`; `r1` is the stack pointer, and `r2`
+and `r13` are reserved. `sysv_ppc` passes integers in `r3`–`r10`, 64-bit ones
+in a pair that starts at an odd-numbered register, floating values in
+`f1`–`f8`, and records by reference; it returns values in `r3`, `r4`, and
+`f1`, and records through a hidden pointer. The two words at the caller's
+stack pointer belong to the frame chain and to the callee's return address.
+`eabi_ppc` differs in the stack's alignment, 8 bytes instead of 16, and
+returns records of up to 8 bytes in `r3` and `r4`. `x` passes floating values
+in `f1`–`f13`, a record of up to four members of one floating type in a
+register for each, and other records of up to 16 bytes in general registers,
+and returns up to 16 bytes in `r3`–`r6` or `f1`–`f4`.
+
+Small data lies in `.sdata` and `.sbss`, which `r13` reaches, and in the
+constant sections `.sdata2` and `.sbss2`, which `r2` reaches. One instruction,
+such as `lwz %r3, name@sda21(0)`, loads an object of either area. The program
+sets both registers before such code runs:
+
+```text
+        lis     %r13, _SDA_BASE_@ha
+        addi    %r13, %r13, _SDA_BASE_@l
+        lis     %r2, _SDA2_BASE_@ha
+        addi    %r2, %r2, _SDA2_BASE_@l
+```
+
 ## Bit intrinsics
 
 `$::clz`, `$::ctz`, `$::popcount`, `$::rotl`, `$::rotr`, and `$::bswap`

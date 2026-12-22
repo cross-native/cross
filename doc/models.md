@@ -394,7 +394,7 @@ have `variadic_state` and `variadic_shadow` blocks and the properties
 described in [Variadic functions](#variadic-functions).
 
 - `architecture` is an architecture name that `cc --print-targets` prints:
-  `x86-64`, `mips`, or `aarch64`. Any other name is an error.
+  `x86-64`, `mips`, `aarch64`, or `powerpc`. Any other name is an error.
 - `address_bits` is the nonzero width of addresses: of pointers, of the
   addresses passed for `out` and `inout` parameters, and of the addresses
   that `indirect` rules pass. Without it, the entry takes the address width
@@ -561,8 +561,9 @@ A `bank` block names registers of one class:
 
 `class` is the register class that `cc --print-registers` shows:
 `"integer"`, `"simd"`, `"x87"`, or `"mask"` on x86-64, `"integer"`,
-`"floating"`, or `"special"` on MIPS, and `"integer"`, `"simd"`, or
-`"special"` on AArch64. Every register in `arguments` and
+`"floating"`, or `"special"` on MIPS, `"integer"`, `"simd"`, or
+`"special"` on AArch64, and `"integer"`, `"floating"`, `"condition"`, or
+`"special"` on PowerPC. Every register in `arguments` and
 `results` must have that class and at least `register_bits` bits, the width
 that the bank uses.
 
@@ -845,7 +846,8 @@ of the convention:
 - `variadic_count_cursor`, `variadic_count_register`, and
   `variadic_count_bits` go together. At each call to a variadic function,
   the number of positions of that cursor that all arguments use, named and
-  unnamed, is written to the register as a `variadic_count_bits`-bit value.
+  unnamed, is written to the register as a `variadic_count_bits`-bit value,
+  or the largest such value when there are more.
 - `variadic_save_banks` makes a variadic function store the argument
   registers of the listed banks, in list order, into one area aligned to
   `variadic_save_alignment`, a power of two, with one slot of the bank's
@@ -1533,8 +1535,9 @@ the machine instruction built-in (`$::_NAME`,
 [spec.md](spec.md#machine-instruction-built-ins)) that exposes it. The entries of
 an architecture form its instruction table, which the assembler, the
 built-ins, `cpu` entries, `cc --print-instructions`, and `cc --print-costs`
-share. The shipped MIPS, AArch64, and x86-64 tables are
-`model/mips_instructions.xm`, `model/aarch64_instructions.xm`, and
+share. The shipped MIPS, AArch64, PowerPC, and x86-64 tables are
+`model/mips_instructions.xm`, `model/aarch64_instructions.xm`,
+`model/powerpc_instructions.xm`, and
 `model/x86_64_instructions.xm` with `model/x86_64_encodings.xm`.
 
 ```text
@@ -2215,6 +2218,36 @@ instruction "cfinv" {
 }
 ```
 
+### PowerPC instructions
+
+PowerPC instructions are words of 32 bits. The operand types:
+
+| Type | Assembler operand | Field value | As a built-in operand |
+| --- | --- | --- | --- |
+| `gpr` | A general register: `%r0` to `%r31`, `r0` to `r31`, `sp` for `r1`, or a number. | Its number. | A general register of 32 bits. |
+| `base` | As `gpr`, where 0 stands for the number zero instead of `r0`. | Its number. | None. |
+| `fpr`, `ps` | A floating-point register: `%f0` to `%f31`, `f0` to `f31`, or a number. `ps` needs `paired`. | Its number. | None. |
+| `crf` | A condition register field: `%cr0` to `%cr7`, `cr0` to `cr7`, or a number. | Its number. | None. |
+| `crb` | A condition register bit from 0 to 31, or a sum such as `4*cr1+eq`, with `lt`, `gt`, `eq`, and `so` or `un` for the bits of a field. | Its number. | None. |
+| `uimmN`, `simmN`, `LOW..HIGH` | An integer, as for MIPS. | The value. | A constant. |
+| `simm16`, `uimm16` | A signed or an unsigned halfword. | The value. | A constant. |
+| `simm16_high` | An integer from −32768 to 65535 that the instruction shifts left by 16. | The value modulo 65536. | A constant from 0. |
+| `byte_count` | An integer from 1 to 32. | The value. | None. |
+| `mem16`, `mem12` | `OFFSET(BASE)` with a signed offset of 16 or 12 bits, where a `BASE` of 0 stands for the number zero. | Parts `.base` and `.offset`. | None. |
+| `mem16_update`, `mem12_update` | As `mem16` and `mem12`, with a base other than `r0`, which the instruction advances. | As `mem16`. | None. |
+| `branch26`, `branch16` | A label, or an offset from the instruction that is a multiple of 4. | The offset in words. | None. |
+| `absolute26`, `absolute16` | An address that is a multiple of 4. | The address in words. | None. |
+
+A relocation operator follows its symbol or expression, as in `name@ha` or
+`name+4@l`: `@l`, `@h`, and `@ha` for `simm16`, `simm16_high`, `uimm16`, and
+`mem16`, also of constants, and `@sda21` and `@sdarel` for small data. An
+immediate or offset of these types can also be a value that only layout
+settles.
+
+The conditional mnemonics are not entries: the assembler forms them from
+`bc`, `bclr`, and `bcctr`, and from `tw` and `twi`
+([invoke.md](invoke.md#assembling)).
+
 ## CPU entries
 
 A `cpu` entry describes a processor: the instruction-set features it
@@ -2325,7 +2358,7 @@ and `+noFEATURE` modifiers ([invoke.md](invoke.md#targets-abis-and-profiles)),
 which change the entry's features in order.
 
 The shipped CPUs are `cpu` entries in `model/mips.xm`, `model/x86_64.xm`,
-and `model/aarch64.xm`.
+`model/aarch64.xm`, and `model/powerpc.xm`.
 
 ### Caches and local memory
 

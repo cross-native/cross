@@ -1,8 +1,8 @@
 # Building Cross
 
 Building produces four executables: `cc`, the compiler, `cpp`, the
-standalone preprocessor, `as`, the assembler, and `ld`, the x86-64, MIPS, and
-AArch64 ELF linker.
+standalone preprocessor, `as`, the assembler, and `ld`, the x86-64, MIPS,
+AArch64, and PowerPC ELF linker.
 All are self-contained; the shipped compiler models are built into them.
 
 ## Requirements
@@ -91,6 +91,8 @@ run the output natively or under emulation. They use these external tools:
 | `clang` | Compiling `-emit-llvm` output in x86-64 runtime tests, with the MIPS targets the C side of the MIPS o32 interoperation tests, and the C programs of the AArch64 linker and interoperation tests; skipped when missing. |
 | `mips64-elf-as`, `mips64-elf-ld`, `mips64-elf-objdump`, `mips64-elf-gcc` | Cross-checking MIPS encodings, objects, and links with GNU binutils and GCC; skipped when missing. |
 | `aarch64-linux-gnu-as`, `aarch64-linux-gnu-ld` (or `aarch64-none-elf-`) | Cross-checking AArch64 encodings, objects, and links with GNU binutils, including version 2.42. Skipped when missing. |
+| `powerpc-linux-gnu-as`, `powerpc-linux-gnu-ld` (or `powerpc-eabi-as`) | Cross-checking PowerPC encodings and links with GNU binutils. Skipped when missing. |
+| `qemu-ppc` | Running linked PowerPC programs; skipped when missing. |
 | Python 3.11 or later with pytest | Benchmark-driver tests; omitted when Python is missing. |
 | PPSSPPHeadless | Allegrex runtime tests, with `CROSS_PPSSPP_HEADLESS`. |
 

@@ -205,7 +205,7 @@ public:
         }
     }
 
-    std::vector<std::pair<std::string, InputSection*>> created_symbols() const override {
+    std::vector<CreatedSymbol> created_symbols() const override {
         if (got_) return {{"_GLOBAL_OFFSET_TABLE_", got_}};
         return {};
     }

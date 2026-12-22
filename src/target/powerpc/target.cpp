@@ -1,0 +1,141 @@
+// Copyright (C) 2026 Cross contributors
+// SPDX-License-Identifier: GPL-3.0-or-later
+#include "target/powerpc/target.hpp"
+
+#include "common/options.hpp"
+#include "target/powerpc/assembler.hpp"
+#include "target/powerpc/elf.hpp"
+#include "target/powerpc/instructions.hpp"
+#include "target/powerpc/linker.hpp"
+#include "target/subtarget.hpp"
+#include "target/target.hpp"
+
+#include <charconv>
+#include <deque>
+#include <string>
+#include <string_view>
+#include <vector>
+
+namespace cross {
+namespace {
+
+// Register names live as long as the target.
+std::string_view name_of(char prefix, unsigned number, std::string_view rest = {}) {
+    static std::deque<std::string> names;
+    return names.emplace_back(prefix + std::string(rest) + std::to_string(number));
+}
+
+std::vector<RegisterEntry> target_registers() {
+    using Mode = RegisterEntry::ScalarMode;
+    std::vector<RegisterEntry> result;
+    for (unsigned index = 0; index < 32; ++index) {
+        const auto name = name_of('r', index);
+        // r1 is the stack pointer. r0 reads as zero in an address.
+        const bool managed = index != 1;
+        result.push_back({name, name, 32, "integer", "powerpc", index != 0,
+                          managed ? std::vector<Mode>{{8, false}, {16, false}, {32, false}} : std::vector<Mode>{},
+                          !managed, {{32, false}}});
+    }
+    // A floating-point register holds a double or a single, or with paired
+    // singles a second single beside the first.
+    for (unsigned index = 0; index < 32; ++index) {
+        const auto storage = name_of('p', index, "s");
+        result.push_back({name_of('f', index), storage, 64, "floating", "hard-float", false, {{32, true}, {64, true}},
+                          false, {{32, true}, {64, true}}});
+        result.push_back({storage, storage, 96, "floating", "paired", false, {}});
+        result.back().instruction_vector_values = true;
+    }
+    for (unsigned index = 0; index < 8; ++index) {
+        const auto name = name_of('c', index, "r");
+        result.push_back({name, name, 4, "condition", "powerpc", false, {}});
+        for (const auto bit : {"lt", "gt", "eq", "so"}) {
+            static std::deque<std::string> names;
+            result.push_back({names.emplace_back(std::string(name) + bit), name, 1, "condition", "powerpc", false, {}});
+        }
+    }
+    // The carry of XER is apart from its other bits, which only the
+    // overflow forms and the string instructions use.
+    for (const auto name : {"lr", "ctr", "xer", "ca"})
+        result.push_back({name, name, 32, "special", "powerpc", false, {}});
+    result.push_back({"fpscr", "fpscr", 32, "special", "hard-float", false, {}});
+    return result;
+}
+
+#define LIST(...) {__VA_ARGS__}
+const SubtargetTable subtargets{
+    "powerpc",
+    {
+#define X(name, spelling, description, prerequisites) {spelling, false, true, LIST prerequisites, {}},
+#include "target/powerpc/features.def"
+#undef X
+    },
+};
+#undef LIST
+
+std::vector<OptionDefinition> target_options() {
+    std::vector<OptionDefinition> result{
+        {"m.arch", {}, OptionValueKind::Text, std::string("generic"), {}, 0, 0, OptionCategory::Target, false,
+         OptionImplementation::Partial, "PowerPC CPU"},
+        {"m.tune", {}, OptionValueKind::Text, std::string("generic"), {}, 0, 0, OptionCategory::Target, true,
+         OptionImplementation::Partial, "PowerPC scheduling and cost CPU"},
+        {"m.risc-cisc-balance", {}, OptionValueKind::Unsigned, std::uint64_t{50}, {}, 0, 100,
+         OptionCategory::Target, true, OptionImplementation::Partial,
+         "continuous MIR cost position: 0 is RISC-like, 100 is CISC-like"},
+    };
+#define X(name, spelling, description, prerequisites)                                              \
+    result.push_back({"m." + std::string(spelling), {}, OptionValueKind::Boolean, false, {}, 0, 0, \
+                      OptionCategory::Target, false, OptionImplementation::Partial, description});
+#include "target/powerpc/features.def"
+#undef X
+    return result;
+}
+
+// The number in an instruction field of rN, fN, psN, and crN.
+std::optional<unsigned> register_number(std::string_view name) {
+    const auto digits = name.find_first_of("0123456789");
+    if (digits == std::string_view::npos) return std::nullopt;
+    const auto kind = name.substr(0, digits);
+    unsigned value{};
+    const auto* end = name.data() + name.size();
+    const auto parsed = std::from_chars(name.data() + digits, end, value);
+    if (parsed.ec != std::errc{} || parsed.ptr != end) return std::nullopt;
+    const bool numbered = kind == "r" || kind == "f" || kind == "ps";
+    return (numbered && value < 32) || (kind == "cr" && value < 8) ? std::optional{value} : std::nullopt;
+}
+
+const InstructionModel instruction_model{32, powerpc::operand_type, register_number, {}, {}, {}, {}};
+
+TargetInfo make_target() {
+    TargetInfo result;
+    result.architecture = "powerpc";
+    result.triple_prefixes = {{"powerpc-", 32}};
+    // A floating-point operation on NaNs returns its first NaN operand,
+    // quieted; the default NaN is positive.
+    using floating::NanPropagation;
+    result.data_layout = {
+        ByteOrder::Big, 8, 16, 8, BitFieldOrder::MostSignificantFirst, CodeAddressRepresentation::Flat,
+        floating::NanEncoding{.propagation = {NanPropagation::First, NanPropagation::First, NanPropagation::First,
+                                              NanPropagation::First}}};
+    result.registers = target_registers();
+    result.options = target_options();
+    result.subtargets = &subtargets;
+    result.address_spaces = {{0, 0, 0, 0, true, true, true, true, false, true, true}};
+    result.instruction_model = &instruction_model;
+    // r13 and r2 hold _SDA_BASE_ and _SDA2_BASE_.
+    result.data_base_registers = {"r13", "r2"};
+    result.selected_integer_bits = [](const Subtarget&) { return 32U; };
+    result.cost_model.integer_register_bits = [](const Subtarget&) { return 32U; };
+    result.integrated_assembler = &powerpc::assemble;
+    result.elf_machine = powerpc::em_ppc;
+    result.linker = &powerpc::make_linker_target;
+    return result;
+}
+
+// Not const: loading the models installs their instruction table.
+TargetInfo target = make_target();
+
+} // namespace
+
+const TargetInfo& powerpc_target() { return target; }
+
+} // namespace cross

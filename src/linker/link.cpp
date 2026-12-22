@@ -1608,13 +1608,13 @@ bool Link::run(std::span<const std::string> scope_definitions) {
         created->file->sections.push_back(std::move(created));
     }
     auto created_symbols = target_->created_symbols();
-    if (dynamic_) created_symbols.emplace_back("_DYNAMIC", dynamic_);
-    for (const auto& [name, section] : created_symbols) {
+    if (dynamic_) created_symbols.push_back({"_DYNAMIC", dynamic_});
+    for (const auto& [name, section, offset] : created_symbols) {
         auto& defined = symbol(name);
         if (defined.defined()) continue;
         defined.kind = Symbol::Kind::Defined;
         defined.section = section;
-        defined.value = 0;
+        defined.value = offset;
         defined.type = elf::stt_object;
         defined.other = elf::stv_hidden;
         defined.file = section->file;
@@ -1633,11 +1633,12 @@ bool Link::run(std::span<const std::string> scope_definitions) {
     for (auto& placement : placements_) {
         for (auto& item : placement->items) {
             std::erase_if(item.sections, [](const InputSection* section) { return !section->included(); });
+            std::ranges::stable_partition(item.sections, &InputSection::first);
             // GNU ld leaves out empty output sections before it edits
             // .eh_frame and .pdr, so editing does not remove a section.
             for (const auto* section : item.sections) {
                 // A dynamic section stays even when empty, for its tag.
-                if (section->size != 0 || section == dynamic_relocations_) placement->keep = true;
+                if (section->size != 0 || section->first || section == dynamic_relocations_) placement->keep = true;
             }
         }
     }

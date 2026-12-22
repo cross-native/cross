@@ -147,6 +147,8 @@ set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
              "${CMAKE_CURRENT_SOURCE_DIR}/model/x86_64_instructions.xm"
              "${CMAKE_CURRENT_SOURCE_DIR}/model/mips.xm"
              "${CMAKE_CURRENT_SOURCE_DIR}/model/mips_instructions.xm"
+             "${CMAKE_CURRENT_SOURCE_DIR}/model/powerpc.xm"
+             "${CMAKE_CURRENT_SOURCE_DIR}/model/powerpc_instructions.xm"
              "${CMAKE_CURRENT_SOURCE_DIR}/lib/format.x")
 # A shipped model's text as raw string literals of at most 16000 bytes, the
 # length every C++ compiler accepts.
@@ -173,6 +175,9 @@ cross_model_text(CROSS_X86_64_INSTRUCTIONS_MODEL
 cross_model_text(CROSS_MIPS_MODEL "${CMAKE_CURRENT_SOURCE_DIR}/model/mips.xm")
 cross_model_text(CROSS_MIPS_INSTRUCTIONS_MODEL
                  "${CMAKE_CURRENT_SOURCE_DIR}/model/mips_instructions.xm")
+cross_model_text(CROSS_POWERPC_MODEL "${CMAKE_CURRENT_SOURCE_DIR}/model/powerpc.xm")
+cross_model_text(CROSS_POWERPC_INSTRUCTIONS_MODEL
+                 "${CMAKE_CURRENT_SOURCE_DIR}/model/powerpc_instructions.xm")
 cross_model_text(CROSS_FORMAT_CHECKERS "${CMAKE_CURRENT_SOURCE_DIR}/lib/format.x")
 file(MAKE_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/generated")
 configure_file(
@@ -205,6 +210,10 @@ add_library(cross_targets
     src/target/mips/linker.cpp
     src/target/mips/target.cpp
     src/target/operand_encoders.cpp
+    src/target/powerpc/assembler.cpp
+    src/target/powerpc/instructions.cpp
+    src/target/powerpc/linker.cpp
+    src/target/powerpc/target.cpp
     src/target/x86_64/assembler.cpp
     src/target/x86_64/linker.cpp
     src/target/x86_64/manual_endpoint.cpp
@@ -9774,6 +9783,30 @@ if(BUILD_TESTING)
                 -P "${CMAKE_SOURCE_DIR}/test/target/aarch64/instruction_entries.cmake")
     set_tests_properties(cross_aarch64_instruction_entries PROPERTIES
         LABELS "feature.model;feature.assembler;arch.aarch64;diagnostics")
+    # The PowerPC assembler and linker: every form of the shipped table and
+    # every operand spelling against GNU as, a program linked with ld and with
+    # GNU ld and run under qemu-ppc, and what both tools reject.
+    set(powerpc_tests ${CMAKE_SOURCE_DIR}/test/target/powerpc)
+    set(table_compiler $<TARGET_FILE:cross_cc>)
+    foreach(case table operands)
+        add_test(NAME cross_powerpc_assembler_${case}
+            COMMAND "${Python3_EXECUTABLE}" -B "${powerpc_tests}/assembler.py" $<TARGET_FILE:cross_as>
+                    "${CMAKE_CURRENT_BINARY_DIR}/powerpc/${case}" "${powerpc_tests}/${case}.s" 750cl
+                    ${${case}_compiler})
+        set_tests_properties(cross_powerpc_assembler_${case} PROPERTIES
+            LABELS "feature.assembler;feature.model;feature.relocation;arch.powerpc;check.compile;endian.big")
+    endforeach()
+    add_test(NAME cross_powerpc_linker_runtime
+        COMMAND "${Python3_EXECUTABLE}" -B "${powerpc_tests}/link.py" $<TARGET_FILE:cross_as> $<TARGET_FILE:cross_ld>
+                "${CMAKE_CURRENT_BINARY_DIR}/powerpc/link" "${powerpc_tests}/program.s")
+    set_tests_properties(cross_powerpc_linker_runtime PROPERTIES
+        LABELS "feature.linker;feature.assembler;feature.relocation;arch.powerpc;check.runtime;endian.big"
+        SKIP_REGULAR_EXPRESSION "skipping:")
+    add_test(NAME cross_powerpc_diagnostics
+        COMMAND "${Python3_EXECUTABLE}" -B "${powerpc_tests}/diagnostics.py" $<TARGET_FILE:cross_as> $<TARGET_FILE:cross_ld>
+                "${CMAKE_CURRENT_BINARY_DIR}/powerpc/diagnostics")
+    set_tests_properties(cross_powerpc_diagnostics PROPERTIES
+        LABELS "feature.assembler;feature.linker;feature.relocation;arch.powerpc;diagnostics;endian.big")
     # Loading checks of uniform_members, max_members, exhaust, implications,
     # and call_preserved_views.
     cross_target_tests(cross_model_homogeneous_validation "${CMAKE_SOURCE_DIR}/test/model/homogeneous_validation.cmake"

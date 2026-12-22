@@ -11,8 +11,8 @@ ld [options] file ...
 files, or runs it as a script ([Scripts](#scripts)). `cpp` only preprocesses,
 writing Cross to standard output or to `-o`.
 `as` assembles hand-written assembly into an object file
-([Assembling](#assembling)) -- GNU-syntax MIPS and AArch64, or AT&T-syntax
-x86-64. `ld` links x86-64, MIPS, and AArch64 ELF executables and x86-64 and AArch64
+([Assembling](#assembling)) -- GNU-syntax MIPS, AArch64, and PowerPC, or AT&T-syntax
+x86-64. `ld` links x86-64, MIPS, AArch64, and PowerPC ELF executables and x86-64 and AArch64
 shared libraries ([Linking](#linking)).
 `cc --help`, `cpp --help`, `as --help`, and
 `ld --help` list every option. Options of `cc`, `cpp`, and `as` taking a value
@@ -874,8 +874,10 @@ fail when a header is deleted.
 all its inputs (`-` reads standard input). The target selects the syntax and
 object format: GNU-syntax MIPS into ELF, AT&T or Intel x86-64 syntax into ELF,
 COFF/PE, or Mach-O as the triple names (`x86_64-unknown-linux-gnu`,
-`x86_64-w64-windows-gnu`, `x86_64-apple-darwin`), or GNU-syntax A64 into
-little-endian ELF64 (`aarch64-unknown-linux-gnu`, `aarch64-none-elf`).
+`x86_64-w64-windows-gnu`, `x86_64-apple-darwin`), GNU-syntax A64 into
+little-endian ELF64 (`aarch64-unknown-linux-gnu`, `aarch64-none-elf`), or
+GNU-syntax PowerPC into big-endian ELF32 (`powerpc-unknown-linux-gnu`,
+`powerpc-none-eabi`).
 
 | Option | Selects |
 | --- | --- |
@@ -1277,6 +1279,22 @@ unsigned `:abs_g` operators of constants, and `movz` immediates that only
 layout settles; `prfm` with an unscaled offset becomes `prfum` as in GNU as.
 AArch64 assembler output uses little-endian ELF64 with LP64.
 
+For a PowerPC target `as` reads GNU as's syntax with `-mregnames`: `#`
+comments; registers as numbers or by name, with or without a percent sign;
+and the operators `@l`, `@h`, `@ha`, `@sda21`, and `@sdarel` after a symbol
+or expression ([models.md](models.md#powerpc-instructions)). A symbol named
+like a register needs quotes. Conditional branches are spelled by condition,
+`blt`, `bgt`, `beq`, `bso`, `bun`, `bge`, `bnl`, `ble`, `bng`, `bne`, `bns`,
+or `bnu` with an optional condition field before the target, by condition bit,
+`bt` and `bf`, or by the count register, `bdnz`, `bdz`, `bdnzt`, `bdnzf`,
+`bdzt`, and `bdzf`. A suffix makes the target the link register (`beqlr`) or
+the count register (`beqctr`), sets the link register (`beql`, `beqlrl`), or
+gives an absolute address (`beqa`, `beqla`). `+` or `-` right after the
+mnemonic states that the branch is likely or unlikely. Traps are spelled by
+condition, as in `twlt` and `twlgei`. `.machine` has no effect: `-march`
+selects the processor. Without a section type, `.sbss` and `.sbss2` hold
+zeros.
+
 ## Linking
 
 `ld` links ELF and AMD64 COFF objects, indexed archives, raw binary files,
@@ -1286,7 +1304,8 @@ define the output file format. On x86-64 and AArch64, `ld` also produces
 ELF shared libraries and links ELF executables against explicitly supplied
 shared libraries. It links MIPS objects of either class and byte order
 (o32, n64, and EABI32, from `cc -c`, `as`, GNU as, GCC, and Clang) and
-little-endian ELF64 x86-64 and AArch64 objects. AArch64 and x86-64 also support
+little-endian ELF64 x86-64 and AArch64 objects, and big-endian ELF32 PowerPC
+objects. AArch64 and x86-64 also support
 static position-independent executables. x86-64 supports static address, PC-relative,
 PLT, and GOT relocations. Eligible GOTPCRELX references to definitions in
 the executable relax to direct instructions. Static TLS uses the aligned end of
@@ -1490,10 +1509,10 @@ symbol with non-default visibility.
 | `--eh-frame-hdr`, `--no-eh-frame-hdr` | Write, or do not write (the default), an `.eh_frame_hdr` search table and its `PT_GNU_EH_FRAME` header. |
 | `-Map FILE`, `-M`, `-Map NAME=FILE` | Write a link map to FILE, to standard output, or to FILE for link scope NAME. It lists input patterns and script assignment expressions with the final symbol values. |
 | `--print-export-list=FILE` | Write the whole-program export list to FILE. |
-| `-m EMULATION`, `--oformat=FORMAT`, `-EB`, `-EL` | Select the output explicitly. Windows uses `i386pep`. ELF uses the emulations `elf32btsmip`, `elf32ltsmip`, `elf32ebmip`, `elf32elmip`, `elf64btsmip`, `elf64ltsmip`, `aarch64linux`, `aarch64elf`, and `elf_x86_64`, or the formats `elf32-bigmips`, `elf32-littlemips`, `elf32-tradbigmips`, `elf32-tradlittlemips`, their `elf64-` counterparts, `elf64-littleaarch64`, and `elf64-x86-64`. |
+| `-m EMULATION`, `--oformat=FORMAT`, `-EB`, `-EL` | Select the output explicitly. Windows uses `i386pep`. ELF uses the emulations `elf32btsmip`, `elf32ltsmip`, `elf32ebmip`, `elf32elmip`, `elf64btsmip`, `elf64ltsmip`, `aarch64linux`, `aarch64elf`, `elf32ppclinux`, `elf32ppc`, `elf32ppcsim`, `elf32ppceabi`, and `elf_x86_64`, or the formats `elf32-bigmips`, `elf32-littlemips`, `elf32-tradbigmips`, `elf32-tradlittlemips`, their `elf64-` counterparts, `elf64-littleaarch64`, `elf32-powerpc`, and `elf64-x86-64`. |
 | `--oformat=binary`, `--oformat binary` | Write the final link as a raw image to the ordinary output file. The first byte is at the lowest load address of a nonempty, allocated section with loadable contents. Gaps read as zero. `NOLOAD`, `NOBITS`, and nonallocated sections contribute no bytes. |
 | `-z relro`, `-z norelro` | Emit or disable the GNU RELRO segment for protected data. Dynamic links enable it by default. The last option wins. |
-| `-z max-page-size=SIZE` | The alignment of loadable segments in the file: by default 4 KiB on x86-64, 64 KiB on AArch64, and on MIPS 64 KiB for ELF64, the `ts` emulations and `trad` formats, otherwise 4 KiB. |
+| `-z max-page-size=SIZE` | The alignment of loadable segments in the file: by default 4 KiB on x86-64, 64 KiB on AArch64 and PowerPC, and on MIPS 64 KiB for ELF64, the `ts` emulations and `trad` formats, otherwise 4 KiB. |
 | `-z dead-reloc-in-nonalloc=GLOB=VALUE` | Store the low-order bytes of VALUE, a non-negative integer, in place of each address of removed code in the nonallocated input sections whose names match the wildcard GLOB; see **Debugging data of removed code**. When several of these options match a section, the last one wins. |
 | `-s`, `--strip-all` | Omit the symbol table. |
 | `--fatal-warnings` | Treat warnings as errors. |
@@ -2576,7 +2595,10 @@ relocation tables, `.init`, `.text`, `.fini`, `.rodata`, `.eh_frame_hdr`,
 sections, the initializer tables, `.data.rel.ro`, `.dynamic`, `.got`,
 `.data`, and `.bss`, with `__executable_start`, `_etext`, `__tdata_start`,
 `_edata`, `__bss_start`, `__end__`, and `_end`, and the debugging sections at
-address 0. On x86-64 the `elf_x86_64` layout starts at 0x400000 (0 for
+address 0. For PowerPC it follows GNU ld's `elf32ppclinux`: the headers at
+0x10000000, code, read-only data with `.sdata2` and `.sbss2`, then the
+initializer tables, `.data`, `.sdata`, `.sbss`, and `.bss`. On x86-64 the
+`elf_x86_64` layout starts at 0x400000 (0 for
 `-pie`). The headers, executable code, and read-only data start on separate
 pages. Writable sections include the TLS template, priority-sorted
 initializer and finalizer arrays, the GOT, data, and zero-filled storage.
@@ -2783,6 +2805,16 @@ IRIX-compatible formats (all but the `ts` emulations and `trad` formats)
 `.debug_frame`, the no-strip flag. In the IRIX-compatible formats
 `.reginfo` has an entry size of 1, and in their ELF32 forms the symbol
 table's `sh_info` counts only the section symbols.
+
+**PowerPC.** `ld` applies `R_PPC_ADDR32`, `ADDR16` with its `_LO`, `_HI`, and
+`_HA` forms, `ADDR24`, `ADDR14`, `REL24`, `REL14`, `REL32`, the unaligned
+`UADDR32` and `UADDR16`, the hinted `_BRTAKEN` and `_BRNTAKEN` branches, and
+the small data relocations `SDAREL16`, `EMB_SDA2REL`, and `EMB_SDA21`. The last
+one chooses the base register by the section of its symbol: `r13` for `.sdata`
+and `.sbss`, `r2` for `.sdata2` and `.sbss2`. `_SDA_BASE_` and `_SDA2_BASE_`
+lie 32 KiB past the start of `.sdata` and `.sdata2`; `ld` defines each when an
+object uses its area, unless an input or the script does. A branch that does
+not reach its target is an error.
 
 **AArch64.** `ld` applies `R_AARCH64_ABS64`, `ABS32`, `ABS16`, `PREL64`,
 `PREL32`, `PREL16`, `ADR_PREL_LO21`, `ADR_PREL_PG_HI21` and its `_NC` form,

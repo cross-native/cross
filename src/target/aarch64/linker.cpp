@@ -260,7 +260,7 @@ public:
         return {};
     }
 
-    [[nodiscard]] std::vector<std::pair<std::string, InputSection*>> created_symbols() const override {
+    [[nodiscard]] std::vector<CreatedSymbol> created_symbols() const override {
         if (!got_) return {};
         return {{"_GLOBAL_OFFSET_TABLE_", got_}};
     }

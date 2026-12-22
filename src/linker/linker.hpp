@@ -66,6 +66,9 @@ struct InputSection {
     // Local references to the selected copy of a COFF COMDAT.
     InputSection* replacement{};
     bool keep{};
+    // Precedes the other sections that its script statement collects, and
+    // keeps their output section even when all are empty.
+    bool first{};
     std::optional<std::uint32_t> group;
     // A merged SHF_MERGE section: the group's first section, which holds
     // the merged contents, and each piece's input offset and offset there.
@@ -242,8 +245,8 @@ public:
     // The address of an offset within the section being relocated.
     [[nodiscard]] virtual std::uint64_t place(std::uint64_t offset) const = 0;
     [[nodiscard]] virtual std::optional<std::uint64_t> image_base() const = 0;
-    // _gp, or nullopt when nothing defines it.
-    [[nodiscard]] virtual std::optional<std::uint64_t> gp() const = 0;
+    // The address of a defined global symbol, such as MIPS _gp.
+    [[nodiscard]] virtual std::optional<std::uint64_t> symbol_address(std::string_view name) const = 0;
     // The start of the TLS segment, or nullopt without one, and its
     // alignment.
     [[nodiscard]] virtual std::optional<std::uint64_t> tls_base() const = 0;
@@ -344,12 +347,14 @@ public:
     // Resolver relocations and the GOT slots they initialize at startup.
     virtual InputSection* iplt_relocations() const { return nullptr; }
     virtual InputSection* iplt_got() const { return nullptr; }
-    // Symbols at the start of created sections, such as MIPS
-    // _GLOBAL_OFFSET_TABLE_, which the link defines hidden unless an input
-    // defines them.
-    [[nodiscard]] virtual std::vector<std::pair<std::string, InputSection*>> created_symbols() const {
-        return {};
-    }
+    // Symbols in created sections, such as MIPS _GLOBAL_OFFSET_TABLE_,
+    // which the link defines hidden unless an input defines them.
+    struct CreatedSymbol {
+        std::string name;
+        InputSection* section{};
+        std::uint64_t offset{};
+    };
+    [[nodiscard]] virtual std::vector<CreatedSymbol> created_symbols() const { return {}; }
     // Rewrites static TLS sequences and consumes their resolver references
     // before the link checks for undefined symbols.
     virtual void relax_tls(InputSection&, Diagnostics&) const {}

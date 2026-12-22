@@ -1298,12 +1298,12 @@ SignatureClassificationResult classify_signature_values(
 
         if (!abi.variadic_count_cursor.empty() &&
             !abi.variadic_count_register.empty()) {
-            const auto count = abi_cursor_count(
+            const std::uint64_t count = abi_cursor_count(
                 layout.call.cursors, abi.variadic_count_cursor);
+            // A narrow register says at least how many.
+            const auto limit = ~std::uint64_t{} >> (64 - std::clamp(abi.variadic_count_bits, 1U, 64U));
             layout.call.implicit_register_values.push_back(
-                {abi.variadic_count_register,
-                 static_cast<std::uint64_t>(count),
-                 abi.variadic_count_bits});
+                {abi.variadic_count_register, std::min(count, limit), abi.variadic_count_bits});
         }
     }
     return {std::move(layout), ClassificationError::None, 0, false};

@@ -9,7 +9,8 @@ import sys
 cc, root, directory = sys.argv[1:]
 root, out = Path(root), Path(directory)
 out.mkdir(exist_ok=True, parents=True)
-triples = dict(mips="mips-unknown-elf", x86_64="x86_64-unknown-linux-gnu", aarch64="aarch64-none-elf")
+triples = dict(mips="mips-unknown-elf", x86_64="x86_64-unknown-linux-gnu", aarch64="aarch64-none-elf",
+               powerpc="powerpc-none-eabi")
 
 
 def run(*args):
@@ -40,6 +41,8 @@ for triple in [*triples.values(), "mips64-unknown-elf"]:
     flags = ["-target", triple]
     for query in ["--print-abis", "--print-cpus"]:
         assert run(*flags, query) == run(*flags, overlay, query), (triple, query)
+    if triple == triples["powerpc"]:
+        continue  # cc generates no code for it.
     for unit in ["address_offsets", "bitwise_conditions", "branch_combining"]:
         source = root / "test/middle" / (unit + ".x")
         for level in ["-O0", "-O2"]:

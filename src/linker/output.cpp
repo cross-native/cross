@@ -33,7 +33,9 @@ public:
     [[nodiscard]] std::optional<std::uint64_t> image_base() const override {
         return link_.symbol_address("__ImageBase");
     }
-    [[nodiscard]] std::optional<std::uint64_t> gp() const override { return link_.gp(); }
+    [[nodiscard]] std::optional<std::uint64_t> symbol_address(std::string_view name) const override {
+        return link_.symbol_address(std::string(name));
+    }
     [[nodiscard]] std::optional<std::uint64_t> tls_base() const override { return link_.tls_base(); }
     [[nodiscard]] std::uint64_t tls_alignment() const override { return link_.tls_alignment(); }
     [[nodiscard]] std::uint64_t tls_end() const override { return link_.tls_end(); }
