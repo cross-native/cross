@@ -147,7 +147,8 @@ def main():
                     "middle/loaded_loop_bounds.x", "middle/floating_identities.x", BRANCH_LOOP],
         "x86_64": ["middle/wide_division_policy.x", "backend/native/debug_info.x",
                    "backend/native/debug_info_copies.x", "backend/machine/loop_constants.x",
-                   "target/x86_64/integer_forms.x"],
+                   "target/x86_64/integer_forms.x",
+                   "target/x86_64/float_extrema.x"],
     }[args.arch])
     variants = [(name, flags) for name in cases]
     variants.append(("backend/native/shrink_wrap/cold_calls.x", [*flags, "-fno-ipa-ra", "-fno-eval-calls"]))

@@ -821,6 +821,8 @@ struct SelectSizeQuery {
     // The test orders an arithmetic result against zero. The two arms
     // choose that result or add a constant to it.
     std::optional<std::uint64_t> sign_adjustment;
+    // An ordered < or > selects between its two floating operands.
+    bool ordered_extremum{};
 };
 
 // Contiguous loads or stores of `bytes` bytes each, scalar or vector,

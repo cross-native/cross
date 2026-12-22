@@ -20651,6 +20651,15 @@ bool if_convert_one_diamond(ManagedFunction& function,
                 arms.size() == 2,
                 selects_decrement(first, type) || selects_decrement(second, type),
                 sign_adjustment(first, second, type),
+                floating && condition_value.kind == ValueKind::Binary &&
+                    (condition_value.binary == BinaryOperation::SignedLess ||
+                     condition_value.binary == BinaryOperation::SignedGreater) &&
+                    condition_value.operands.size() == 2 &&
+                    ((condition_value.operands[0] == first && condition_value.operands[1] == second) ||
+                     (condition_value.operands[0] == second && condition_value.operands[1] == first)) &&
+                    local_condition() &&
+                    exception_behavior(function, hir_module, options.floating_environment) ==
+                        floating::ExceptionBehavior::Ignore,
             };
             const auto delta = subtarget.target().cost_model.select_size_delta(
                 subtarget, options, query);

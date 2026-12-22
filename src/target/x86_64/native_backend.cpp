@@ -757,6 +757,8 @@ std::string_view scalar_float_arithmetic(machine::TargetOpcodeId opcode) {
     if (opcode == Opcode::Fsub) return "sub";
     if (opcode == Opcode::Fmul) return "mul";
     if (opcode == Opcode::Fdiv) return "div";
+    if (opcode == Opcode::FselectMin) return "min";
+    if (opcode == Opcode::FselectMax) return "max";
     return {};
 }
 
@@ -2628,11 +2630,15 @@ private:
         const auto base = base_opcode(value_.opcode);
         const bool single = bits == 32;
         const auto opcode = avx() ?
-            (base == Op::Fadd ? (single ? Op::ScalarVaddss : Op::ScalarVaddsd) :
+            (base == Op::FselectMin ? (single ? Op::ScalarVminss : Op::ScalarVminsd) :
+             base == Op::FselectMax ? (single ? Op::ScalarVmaxss : Op::ScalarVmaxsd) :
+             base == Op::Fadd ? (single ? Op::ScalarVaddss : Op::ScalarVaddsd) :
              base == Op::Fsub ? (single ? Op::ScalarVsubss : Op::ScalarVsubsd) :
              base == Op::Fmul ? (single ? Op::ScalarVmulss : Op::ScalarVmulsd) :
                                (single ? Op::ScalarVdivss : Op::ScalarVdivsd)) :
-            (base == Op::Fadd ? (single ? Op::SimdAddss : Op::SimdAddsd) :
+            (base == Op::FselectMin ? (single ? Op::ScalarMinss : Op::ScalarMinsd) :
+             base == Op::FselectMax ? (single ? Op::ScalarMaxss : Op::ScalarMaxsd) :
+             base == Op::Fadd ? (single ? Op::SimdAddss : Op::SimdAddsd) :
              base == Op::Fsub ? (single ? Op::SimdSubss : Op::SimdSubsd) :
              base == Op::Fmul ? (single ? Op::SimdMulss : Op::SimdMulsd) :
                                (single ? Op::SimdDivss : Op::SimdDivsd));
@@ -5083,7 +5089,14 @@ private:
         const auto left = load_vector(value_.uses[0], 0, 0, width);
         const auto right = load_vector(value_.uses[1], 1, 0, width);
         const auto result = resident(target, width).value_or(xmm(2, width));
-        if (avx() || result != right) {
+        if (shape.floating) {
+            const bool single = shape.element_bits == 32;
+            const auto sse = kind ? (single ? Op::SimdMaxps : Op::SimdMaxpd)
+                                  : (single ? Op::SimdMinps : Op::SimdMinpd);
+            const auto vex_op = kind ? (single ? Op::SimdVmaxps : Op::SimdVmaxpd)
+                                     : (single ? Op::SimdVminps : Op::SimdVminpd);
+            packed_operation(sse, vex_op, left, right, result, avx());
+        } else if (avx() || result != right) {
             packed_operation(legacy[kind][lane], vex[kind][lane], left, right, result, avx());
         } else {
             packed_operation(legacy[kind][lane], vex[kind][lane], right, left, result, false);
@@ -15738,6 +15751,21 @@ private:
         }
     }
 
+    // MIN/MAX returns its second input for both ties and unordered
+    // comparisons. The false arm must occupy that position even when
+    // the comparison reads the inputs in the opposite order. This is
+    // different from the language's fmin and fmax intrinsics.
+    static std::optional<bool> select_minimum(const machine::Instruction& compare,
+                                              const machine::Instruction& select) {
+        if (compare.may_trap || compare.has_side_effects || compare.patch || select.patch) return {};
+        const auto op = compare.opcode;
+        const bool less = op == Opcode::FcmpLt || op == Opcode::VcmpSlt;
+        if (!less && op != Opcode::FcmpGt && op != Opcode::VcmpSgt) return {};
+        if (select.uses[1] == compare.uses[0] && select.uses[2] == compare.uses[1]) return less;
+        if (select.uses[1] == compare.uses[1] && select.uses[2] == compare.uses[0]) return !less;
+        return {};
+    }
+
     void fuse_compare_float_selects() {
         if (!options_.compare_select_fusion) return;
         std::vector<unsigned> uses(current_.virtual_registers.size());
@@ -15802,9 +15830,18 @@ private:
                      comparison.has_side_effects)) {
                     continue;
                 }
-                selection.condition_predicate = opcode;
                 const auto truth = selection.uses[1];
                 const auto falsity = selection.uses[2];
+                if (const auto minimum = select_minimum(comparison, selection);
+                    minimum && (truth.mode.bits == 32 || truth.mode.bits == 64)) {
+                    selection.opcode = *minimum ? Opcode::FselectMin : Opcode::FselectMax;
+                    selection.uses = {truth, falsity};
+                    selection.operands = {register_operand(truth), register_operand(falsity)};
+                    selection.clobbers.clear();
+                    if (--uses[condition.id] == 0) erased[found->second] = true;
+                    continue;
+                }
+                selection.condition_predicate = opcode;
                 selection.uses = comparison.uses;
                 selection.uses.push_back(truth);
                 selection.uses.push_back(falsity);
@@ -15983,7 +16020,25 @@ private:
                         break;
                     }
                 }
-                if (!shape || (shape->high & (1ULL << 32U)) != 0) continue;
+                if (!shape) continue;
+                if (vector_shape(select).floating) {
+                    const auto minimum = select_minimum(*compare, select);
+                    const auto width = select.defs.front().mode.bits;
+                    const auto lanes = vector_shape(*compare);
+                    if (!minimum || !lanes.floating || lanes.element_bits != shape->value ||
+                        (shape->value != 32 && shape->value != 64) ||
+                        !(width == 128 || (width == 256 && subtarget_.has_feature(Feature::Avx)) ||
+                          (width == 512 && subtarget_.has_feature(Feature::Avx512f)))) continue;
+                    const auto metadata = *shape;
+                    const auto truth = select.uses[1], falsity = select.uses[2];
+                    select.opcode = Opcode::Vextremum;
+                    select.uses = {truth, falsity};
+                    select.operands = {register_operand(truth), register_operand(falsity),
+                        immediate_operand(*minimum ? 0 : 1, 0, machine::i8), metadata};
+                    select.clobbers.clear();
+                    removed_definitions.insert(condition.id);
+                    continue;
+                }
                 const auto bits = shape->value;
                 const auto truth = select.uses[1];
                 const auto falsity = select.uses[2];
@@ -20327,7 +20382,9 @@ private:
             const bool legacy_shift = !selects_bmi2_shifts(subtarget_) &&
                 (base == Opcode::Shl || base == Opcode::ShrS || base == Opcode::ShrU);
             const bool legacy_float = !subtarget_.has_feature(Feature::Avx) &&
-                (op == Opcode::Fsub || op == Opcode::Fdiv);
+                (op == Opcode::Fsub || op == Opcode::Fdiv ||
+                 op == Opcode::FselectMin || op == Opcode::FselectMax ||
+                 (op == Opcode::Vextremum && vector_shape(instruction).floating));
             if ((base == Opcode::Sub || legacy_shift || legacy_float) &&
                 count >= 2 && same_class(instruction.uses[1]))
                 late(1);
@@ -20343,6 +20400,8 @@ private:
                    op == Opcode::Zext || op == Opcode::Trunc || op == Opcode::Reinterpret ||
                    op == Opcode::Fneg || op == Opcode::Fadd || op == Opcode::Fsub ||
                    op == Opcode::Fmul || op == Opcode::Fdiv || op == Opcode::Vinsert ||
+                   op == Opcode::FselectMin || op == Opcode::FselectMax ||
+                   (op == Opcode::Vextremum && vector_shape(instruction).floating) ||
                    op == Opcode::FrecordPack || op == Opcode::FrecordLane) {
             prefer(0);
             if (commute && count >= 2) prefer(1);
@@ -20929,8 +20988,7 @@ private:
                      opcode == Opcode::FindexedStore ||
                      opcode == Opcode::FglobalLoad ||
                      opcode == Opcode::FglobalStore ||
-                     base == Opcode::Fadd || base == Opcode::Fsub ||
-                     base == Opcode::Fmul || base == Opcode::Fdiv) &&
+                     !scalar_float_arithmetic(base).empty()) &&
                     scalar_simd()) {
                     // Ordinary f32/f64 paths use SIMD and, when needed,
                     // RAX/RCX. A global access declares its address scratch.
@@ -21101,8 +21159,7 @@ private:
                     !flags_condition(instruction.opcode).empty() ||
                     instruction.opcode == Opcode::Fphi ||
                     instruction.opcode == Opcode::FindexedLoad ||
-                    base == Opcode::Fadd || base == Opcode::Fsub ||
-                    base == Opcode::Fmul || base == Opcode::Fdiv ||
+                    !scalar_float_arithmetic(base).empty() ||
                     instruction.opcode == Opcode::Expect ||
                     instruction.opcode == Opcode::Select ||
                     instruction.opcode == Opcode::IntrinsicNoop ||
@@ -21663,10 +21720,7 @@ private:
                                              OpcodeProperty::Vector)) {
                                 return false;
                             }
-                            if (instruction.opcode != Opcode::Fadd &&
-                                instruction.opcode != Opcode::Fsub &&
-                                instruction.opcode != Opcode::Fmul &&
-                                instruction.opcode != Opcode::Fdiv) {
+                            if (scalar_float_arithmetic(instruction.opcode).empty()) {
                                 return true;
                             }
                             if (instruction.uses.size() != 2) return false;
@@ -21756,10 +21810,7 @@ private:
                                    instruction.opcode == Opcode::FindexedLoad ||
                                    instruction.opcode == Opcode::FrameLoad ||
                                    instruction.opcode == Opcode::FrameStore ||
-                                   base == Opcode::Fadd ||
-                                   base == Opcode::Fsub ||
-                                   base == Opcode::Fmul ||
-                                   base == Opcode::Fdiv ||
+                                   !scalar_float_arithmetic(base).empty() ||
                                    instruction.opcode == Opcode::Vphi ||
                                    instruction.opcode == Opcode::VsignMask ||
                                    instruction.opcode == Opcode::Vsplat ||
@@ -21838,8 +21889,7 @@ private:
                     const auto base = binary_base_opcode(instruction.opcode);
                     const bool left_in_place =
                         !emitter_may_form_fma && instruction.kind == machine::InstructionKind::Target &&
-                        (base == Opcode::Fadd || base == Opcode::Fsub ||
-                         base == Opcode::Fmul || base == Opcode::Fdiv) &&
+                        !scalar_float_arithmetic(base).empty() &&
                         !instruction.uses.empty() && instruction.uses.front().mode.bits <= 64;
                     std::optional<machine::VirtualRegisterId> exempt;
                     if (left_in_place && instruction.uses.front().kind == machine::RegisterKind::Virtual) {
@@ -23573,7 +23623,8 @@ private:
                     const auto target_color = assigned(target);
                     const bool legacy_overlap = !subtarget_.has_feature(Feature::Avx) &&
                         target_color && assigned(rhs) == target_color && assigned(lhs) != target_color &&
-                        (operation.opcode == Opcode::Fsub || operation.opcode == Opcode::Fdiv);
+                        (operation.opcode == Opcode::Fsub || operation.opcode == Opcode::Fdiv ||
+                         operation.opcode == Opcode::FselectMin || operation.opcode == Opcode::FselectMax);
                     if (!target_color || !assigned(lhs) || !assigned(rhs) || legacy_overlap) {
                         const auto fp = [&](std::string_view name) {
                             return xmm(name, target.mode);

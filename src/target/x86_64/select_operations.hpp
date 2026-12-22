@@ -17,6 +17,11 @@ inline std::optional<int> select_size_delta(const Subtarget& subtarget,
                                             const CompilerOptions& options,
                                             const SelectSizeQuery& query) {
     const auto bits = query.value.bits;
+    if (query.ordered_extremum && options.compare_select_fusion && (bits == 32 || bits == 64)) {
+        // MIN/MAX takes the place of COMIS and the branch. Both forms
+        // may also need to copy one input to the result register.
+        return 4 - (bits == 32 ? 3 : 4) - 2;
+    }
     if (query.value.floating || (bits != 32 && bits != 64) ||
         !query.has_second_transfer ||
         !options.machine_combine || !options.compare_select_fusion)

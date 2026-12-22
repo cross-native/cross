@@ -2254,6 +2254,11 @@ if(BUILD_TESTING)
     add_test(NAME cross_x86_register_extension_facts COMMAND $<TARGET_FILE:cross_x86_register_extensions_test>)
     set_tests_properties(cross_x86_register_extension_facts PROPERTIES LABELS "arch.x86_64;check.unit;feature.optimization")
     if(Python3_Interpreter_FOUND AND CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_SYSTEM_PROCESSOR MATCHES "x86_64|AMD64")
+        add_test(NAME cross_x86_float_extrema
+            COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/test/target/x86_64/float_extrema.py"
+                    $<TARGET_FILE:cross_cc> "${CMAKE_CXX_COMPILER}" "${CMAKE_CURRENT_BINARY_DIR}/x86-float-extrema")
+        set_tests_properties(cross_x86_float_extrema PROPERTIES
+            LABELS "arch.x86_64;check.codegen;check.runtime;feature.optimization;feature.floating;feature.vector;feature.vectorization")
         add_test(NAME cross_x86_integer_forms
             COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/test/target/x86_64/integer_forms.py"
                     $<TARGET_FILE:cross_cc> "${CMAKE_CXX_COMPILER}" "${CMAKE_CURRENT_BINARY_DIR}/x86-integer-forms")
