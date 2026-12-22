@@ -95,6 +95,9 @@ subprocess.run([cc, "-c", "-g", "-O2", "-fno-eval-calls", "-fno-ipa-ra",
 subprocess.run([dump, "--verify", obj], check=True)
 info = subprocess.check_output([dump, "--debug-info", obj], text=True)
 lines = subprocess.check_output([dump, "--debug-line", obj], text=True)
+# GNU tools start reading a line program in file 1.
+names = re.findall(r'file_names\[\s*\d+\]:\s+name: "([^"]*)"', lines)
+assert len(names) == 2 and names[0].endswith(names[1]), names
 line = next(i for i, text in enumerate(source.read_text().splitlines(), 1) if "trace = 11u32" in text)
 pc = int(re.search(r"^(0x[\da-f]+)\s+" + str(line) + r"\s+", lines, re.M)[1], 16)
 saved = info.split('("saved")', 1)[1].split("\n0x", 1)[0]

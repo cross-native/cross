@@ -1083,6 +1083,9 @@ std::string DebugFiles::directives() const {
             header += ".macro " + keys_[i] + " op line column flag arg value\n"
                       "\\op " + index + " \\line \\column \\flag \\arg \\value\n.endm\n";
     }
+    // A line program starts in file 1. Like GCC, name the only file there too:
+    // GNU tools report a table without it as mangled.
+    if (paths_.size() == 1) header += ".file 1 " + assembly_string(paths_.front()) + '\n';
     return header;
 }
 
@@ -1333,8 +1336,10 @@ void DebugInfo::write_line_program(std::ostream& out, const std::string& label,
         << "\t.byte 1,1,1,-5,14,13\n\t.byte 0,1,1,1,1,0,0,0,1,0,0,1\n"
         // One directory and a file table, both with inline DW_LNCT_path strings.
         << "\t.byte 1,1,8,1\n\t.asciz \".\"\n\t.byte 1,1,8\n"
-        << "\t.uleb128 " << files_.paths().size() << '\n';
+        << "\t.uleb128 " << std::max<std::size_t>(files_.paths().size(), 2) << '\n';
     for (const auto& path : files_.paths()) out << "\t.asciz " << assembly_string(path) << '\n';
+    // The file a line program starts in, as in DebugFiles::directives.
+    if (files_.paths().size() == 1) out << "\t.asciz " << assembly_string(files_.paths().front()) << '\n';
     out << label << ".program:\n";
     for (const auto& sequence : line_sequences_) {
         Position state{1, 1, 0, 0};
