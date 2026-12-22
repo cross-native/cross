@@ -2300,8 +2300,9 @@ entry starts from; the entry replaces individual properties and
 replace its bases' union.
 `features` lists target extensions and CPU facts by their names in
 `cc --print-features`, without the `$::feature::` prefix. Extensions enable
-their prerequisites as their `-m` options do. CPU facts such as `mips32r6`
-and `load-interlocks` are properties of the architecture CPU. They have no
+their prerequisites as their `-m` options do. CPU facts such as MIPS `mips32r6`
+and `load-interlocks` and PowerPC `dcbst-before-stwcx` are properties of
+the architecture CPU. They have no
 `-m` switch. Both kinds can be queried with `$::has_feature`. Two features
 that conflict, directly or through what they enable, are an error. `issue_width`, from 1 to 65535, is the number of instructions the
 processor starts per cycle. `per_site_indirect_prediction` says whether

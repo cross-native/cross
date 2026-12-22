@@ -246,7 +246,8 @@ private:
             if (options.cprop_registers && options.register_allocation) elide_copies(function);
             if (options.crossjumping && options.register_allocation && !entity.naked)
                 share_tails(function);
-            select_final_words(function, options.debug_info.has_value(), diagnostics, abi->back_chain.has_value());
+            select_final_words(function, subtarget, options.debug_info.has_value(), diagnostics,
+                               abi->back_chain.has_value());
             if (diagnostics.errors()) return false;
             if (options.peephole2 && options.register_allocation) fold_updates(function);
             if (options.machine_combine) reuse_integer_flags(function);

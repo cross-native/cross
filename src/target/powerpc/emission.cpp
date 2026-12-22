@@ -28,7 +28,8 @@ private:
         else if (op == "creqv" || op == "crxor") writes.insert(65);
         else if (op == "mtctr" || op == "bdnz" || op == "bdz") writes.insert(ctr);
         else if (op == "stwux") writes.insert(stack_pointer);
-        else if (!op.starts_with("st") && !op.starts_with('b') && !op.starts_with("tw") && sep != text.npos) {
+        else if (op != "dcbst" && !op.starts_with("st") && !op.starts_with('b') &&
+                 !op.starts_with("tw") && sep != text.npos) {
             const auto name = text.substr(sep + 2, text.find(',') - sep - 2);
             if (const auto unit = physical_register(name)) {
                 writes.insert(*unit);

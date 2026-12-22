@@ -21,6 +21,18 @@ def run(*args):
 
 
 run(assembler, *target, root / "start.s", "-o", work / "start.o")
+for cpu, tune in (("espresso", "750"), ("broadway", "espresso")):
+    for level in ("O0", "O2"):
+        text = subprocess.check_output([cc, *target, f"-mabi={abi}", f"-march={cpu}", f"-mtune={tune}",
+                                        f"-{level}", "-fcheck-machine-writes", "-S", root / "atomics.x",
+                                        "-o", "-"], text=True)
+        words = [line.strip() for line in text.splitlines()]
+        stores = [n for n, word in enumerate(words) if word.startswith("stwcx.")]
+        assert stores and text.count("dcbst ") == (len(stores) if cpu == "espresso" else 0)
+        if cpu == "espresso":
+            for n in stores:
+                assert words[n - 1] == "dcbst " + words[n].split(",", 1)[1], words[n - 1:n + 1]
+
 for source in sorted(root.glob("*.x")):
     if source.name == "frames.x":
         # One instruction per call, more than a conditional branch can span.

@@ -5,6 +5,7 @@
 #include "backend/native/word_selection.hpp"
 #include "backend/native/symbols.hpp"
 #include "target/powerpc/frame.hpp"
+#include "target/subtarget.hpp"
 
 #include <bit>
 #include <map>
@@ -17,11 +18,13 @@ machine::Operand imm(std::int64_t n) { return native::immediate_operand(static_c
 
 class Words final : public native::WordSelector {
 public:
-    Words(machine::Function& function, bool debug, Diagnostics& diagnostics, bool chain)
-        : WordSelector(function, target_facts(), debug, diagnostics), chain_(chain) {}
+    Words(machine::Function& function, const Subtarget& subtarget, bool debug, Diagnostics& diagnostics, bool chain)
+        : WordSelector(function, target_facts(), debug, diagnostics), chain_(chain),
+          flush_reservation_(subtarget.has_feature("dcbst-before-stwcx")) {}
 
 private:
     bool chain_;
+    bool flush_reservation_;
     unsigned next_label_{};
     void materialize(Register to, std::int32_t value) {
         if (fits(value)) {
@@ -148,6 +151,11 @@ private:
     void select_target(Instruction& i) override {
         const auto op = decode_opcode(i.opcode);
         switch (op) {
+        case Opcode::Stwcx:
+            // Insert after allocation so no spill can separate these words.
+            if (flush_reservation_)
+                word(Opcode::Dcbst, {}, {i.uses[1]}, {i.operands[1], i.operands[2]}).has_side_effects = true;
+            return;
         case Opcode::CmpPair: {
             // An unequal high word already gives the final ordering.
             const auto label = imm(next_label_++);
@@ -241,8 +249,9 @@ void epilogue_prefixes(std::vector<machine::Instruction>& instructions) {
 
 } // namespace
 
-void select_final_words(machine::Function& function, bool debug, Diagnostics& diagnostics, bool chain) {
-    Words(function, debug, diagnostics, chain).run();
+void select_final_words(machine::Function& function, const Subtarget& subtarget, bool debug,
+                        Diagnostics& diagnostics, bool chain) {
+    Words(function, subtarget, debug, diagnostics, chain).run();
     for (auto& block : function.blocks) epilogue_prefixes(block.instructions);
 }
 

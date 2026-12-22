@@ -413,7 +413,11 @@ cpu "g3" { architecture = "powerpc"; inherits = "750"; }
 cpu "750cl" { architecture = "powerpc"; inherits = "750"; features = ["fp-graphics", "paired"]; }
 cpu "gekko" { architecture = "powerpc"; inherits = "750cl"; }
 cpu "broadway" { architecture = "powerpc"; inherits = "750cl"; }
-cpu "espresso" { architecture = "powerpc"; inherits = "750cl"; }
+cpu "espresso" {
+    architecture = "powerpc";
+    inherits = "750cl";
+    features = ["fp-graphics", "paired", "dcbst-before-stwcx"];
+}
 
 # Small data. The program sets r13 to _SDA_BASE_ and r2 to _SDA2_BASE_.
 data_base "ppc-sda" {

@@ -2072,7 +2072,10 @@ general registers, high word first. Integer conversions to and from the
 floating registers use a stack slot. Naturally aligned 8-, 16- and 32-bit
 atomics are lock-free; a read-modify-write reserves a word with `lwarx`
 and retries `stwcx.` on failure. A byte or halfword update preserves the
-other bytes of that word.
+other bytes of that word. On `espresso` (Wii U), the CPU fact
+`dcbst-before-stwcx` makes the compiler issue `dcbst` on the reserved
+line immediately before each `stwcx.` so other cores see the store.
+Select it with `-march=espresso`; `-mtune` alone affects scheduling and costs.
 
 `740`, `750`, and the CPUs after them in the list above supply
 [`schedule` costs](models.md#cpu-entries), which `-fschedule-insns` and

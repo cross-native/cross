@@ -7,7 +7,8 @@
 
 namespace cross::powerpc {
 
-void select_final_words(machine::Function& function, bool debug, Diagnostics& diagnostics, bool chain);
+void select_final_words(machine::Function& function, const Subtarget& subtarget, bool debug,
+                        Diagnostics& diagnostics, bool chain);
 void share_epilogues(machine::Module& module, const hir::Module& hir_module, const CompilerOptions& options);
 
 } // namespace cross::powerpc

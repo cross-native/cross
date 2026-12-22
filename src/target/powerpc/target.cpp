@@ -69,6 +69,7 @@ const SubtargetTable subtargets{
 #define X(name, spelling, description, prerequisites) {spelling, false, true, LIST prerequisites, {}},
 #include "target/powerpc/features.def"
 #undef X
+        {"dcbst-before-stwcx", false, false, {}, {}},
     },
     {
 #define X(id, name, minimum, maximum) {name, minimum, maximum},
