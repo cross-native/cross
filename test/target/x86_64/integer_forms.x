@@ -154,4 +154,6 @@ global i32 alias_compare(Fields *p, Fields *q) {
 global void volatile_output(Fields *p) {
     ((volatile Fields *)p)->count = p->count + 11;
 }
+global void wide_left(Fields *p) { p->tag = (u8)((u64)p->tag << 32); }
+global void wide_right(Fields *p) { p->code = (u16)((u64)p->code >> 33); }
 global void wide_literal(Fields *p) { p->count = 0x100000003u64; }

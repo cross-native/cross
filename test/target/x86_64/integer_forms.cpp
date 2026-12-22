@@ -64,6 +64,8 @@ void alias_right(Fields*, Fields*);
 void alias_signed(Fields*, Fields*);
 int alias_compare(Fields*, Fields*);
 void volatile_output(Fields*);
+void wide_left(Fields*);
+void wide_right(Fields*);
 void wide_literal(Fields*);
 }
 
@@ -141,6 +143,9 @@ int main() {
     assert(p.count == 36 && p.step == -10);
     volatile_output(&p);
     assert(p.count == 47);
+    wide_left(&p);
+    wide_right(&p);
+    assert(p.tag == 0 && p.code == 0);
     wide_literal(&p);
     assert(p.count == 0x100000003ULL);
     uint8_t bytes[7]{};

@@ -28047,8 +28047,15 @@ private:
                                          O::Shl, O::ShrS, O::ShrU}) {
                 if (alu.opcode != SimdSelection::alu_form(operation, width)) continue;
                 if (operation == O::ShrS && width != bits) return false;
-                if ((operation == O::Shl || operation == O::ShrU || operation == O::ShrS) &&
-                    !optimizing_for_size(options_)) return false;
+                if (operation == O::Shl || operation == O::ShrU || operation == O::ShrS) {
+                    if (!optimizing_for_size(options_)) return false;
+                    // A qword shift masks the count to six bits. Every
+                    // narrower form ignores bit five, including shifts by 32.
+                    if (width == 64 && bits != width) {
+                        const auto* count = std::get_if<machine::ImmediateOperand>(&alu.operands.front());
+                        if (!count || (count->value & 32)) return false;
+                    }
+                }
                 form = SimdSelection::alu_form(operation, bits);
             }
             if (alu.opcode == SimdSelection::step_form(width, true))
