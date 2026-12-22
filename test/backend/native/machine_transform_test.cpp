@@ -177,7 +177,23 @@ bool physical_copy_test() {
     function.blocks[2].instructions = {copy(b, a)};
     native::elide_redundant_physical_copies(function, 3,
         [](const auto& i) { return i.kind == Kind::Copy; }, [](const auto&) { return false; });
-    return expect(code[2].uses.front() == b && code[4].uses.front() == a,
+    auto regional = partition_fixture({{1}, {2}, {}}, {{}, {}, {}});
+    regional.blocks[0].instructions = {copy(b, a), copy(c, a)};
+    regional.blocks[1].instructions = {copy(b, a), copy(c, a)};
+    regional.blocks[2].instructions = {copy(b, a), copy(c, a)};
+    regional.frame.program.emplace();
+    regional.frame.program->prologue = {target(1, {c}, {})};
+    regional.frame.program->epilogue = {target(1, {b}, {})};
+    regional.frame.prologue_block = machine::BlockId{1};
+    regional.frame.early_epilogues = {{1}};
+    native::elide_redundant_physical_copies(regional, 3,
+        [](const auto& i) { return i.kind == Kind::Copy; }, [](const auto&) { return false; });
+    return expect(regional.blocks[1].instructions[0].uses.front() == b &&
+                  regional.blocks[1].instructions[1].uses.front() == a &&
+                  regional.blocks[2].instructions[0].uses.front() == a &&
+                  regional.blocks[2].instructions[1].uses.front() == c,
+                  "a frame boundary must invalidate exactly the registers it writes") &&
+           expect(code[2].uses.front() == b && code[4].uses.front() == a,
                   "repeat and transitive copies should become self copies") &&
            expect(code[6].uses.front() == b && code[8].uses.front() == b,
                   "partial definitions and implicit writes must break equality") &&

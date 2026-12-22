@@ -32,9 +32,8 @@ void elide_redundant_physical_copies(machine::Function& function, unsigned unit_
     std::unordered_multimap<unsigned, machine::Block*> children;
     std::vector<std::pair<machine::Block*, std::vector<unsigned>>> pending;
     for (auto& block : function.blocks) {
-        if (block.id != function.entry && !function.frame.begins_at(block.id) &&
-            block.predecessors.size() == 1 && !function.frame.ends_at(block.predecessors.front()) &&
-            function.labels.empty())
+        if (block.id != function.entry && block.predecessors.size() == 1 && function.labels.empty() &&
+            (!function.frame.begins_at(block.id) || function.frame.regional()))
             children.emplace(block.predecessors.front().value, &block);
         else
             pending.emplace_back(&block, std::vector<unsigned>{});
@@ -44,6 +43,16 @@ void elide_redundant_physical_copies(machine::Function& function, unsigned unit_
     while (!pending.empty()) {
         auto [block, values] = std::move(pending.back());
         pending.pop_back();
+        const auto invalidate = [&](const machine::Instruction& instruction) {
+            if (values.empty()) return;
+            for (const auto* writes : {&instruction.defs, &instruction.clobbers})
+                for (const auto reg : *writes)
+                    if (reg.id < unit_count) values[reg.id] = next++;
+        };
+        // A fixed frame transfer does not affect unrelated copies.
+        // Forget just its writes, as if the words were already here.
+        if (function.frame.regional() && function.frame.begins_at(block->id))
+            for (const auto& setup : function.frame.program->prologue) invalidate(setup);
         for (auto& instruction : block->instructions) {
             if (instruction.patch || instruction.frame_effect || instruction.local_program ||
                 instruction.delay_slot || barrier(instruction)) {
@@ -61,12 +70,12 @@ void elide_redundant_physical_copies(machine::Function& function, unsigned unit_
                 // Keep the instruction as a location anchor for debug info.
                 if (values[to.id] == values[from.id]) instruction.uses.front() = to;
                 values[to.id] = values[from.id];
-            } else if (!values.empty()) {
-                for (const auto* writes : {&instruction.defs, &instruction.clobbers})
-                    for (const auto reg : *writes)
-                        if (reg.id < unit_count) values[reg.id] = next++;
+            } else {
+                invalidate(instruction);
             }
         }
+        if (function.frame.ends_at(block->id))
+            for (const auto& restore : function.frame.program->epilogue) invalidate(restore);
         if (!block->edge_programs.empty()) values.clear();
         const auto [first, last] = children.equal_range(block->id.value);
         for (auto it = first; it != last; ++it) pending.emplace_back(it->second, values);
