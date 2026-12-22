@@ -90,6 +90,19 @@ global volatile i32 visits;
     }
 }
 
+// The two predecessors of a shared MIPS call prepare different
+// arguments on the stack. Both need the frame before the stores.
+[[noinline]] global i32 many(i32 a, i32 b, i32 c, i32 d, i32 e, i32 f) {
+    return a * b + c * d + e * f;
+}
+
+[[noinline]] global i32 share(i32 x, i32 y) {
+    if ($::expect(x == 1, 0)) return many(2, 3, 4, 5, 6, x) + 1;
+    if ($::expect(x == 2, 0)) return many(2, 3, 4, 5, 6, y) + 1;
+    if ($::expect(x == 3, 0)) return many(2, 3, 4, 5, 6, x) + 1;
+    return x + y;
+}
+
 global i32 test_entry() {
     i32 data[3] = {9, 0, 0};
     if (guarded(data, 4, 21, 2) != 32 || data[1] != 21 || data[2] != 2) return 1;
@@ -115,6 +128,7 @@ global i32 test_entry() {
     data[1] = -1;
     data[2] = 0;
     if (retry(data, 7, 4, 6) != 31 || data[0] != 14) return 14;
+    if (share(1, 7) != 33 || share(2, 7) != 69 || share(3, 7) != 45 || share(4, 7) != 11) return 15;
     return 0;
 }
 

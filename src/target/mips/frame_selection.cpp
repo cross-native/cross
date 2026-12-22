@@ -50,6 +50,23 @@ bool FunctionPlanner::pinned_frame(const machine::Function& function) const {
          !std::in_range<std::int16_t>(function.frame.program->stack_size));
 }
 
+// Argument transfers get their physical base in select_boundary_locations,
+// after placement. Tail sharing may put a stack argument in a predecessor
+// of its call, so the call alone cannot pin the outgoing area.
+static std::vector<bool> frame_uses(const machine::Function& function) {
+    auto needs = machine::frame_blocks(function, phi_instruction);
+    for (const auto& block : function.blocks) {
+        for (const auto& value : block.instructions) {
+            if (value.opcode == Opcode::OutgoingStore || value.opcode == Opcode::OutgoingLoad ||
+                value.opcode == Opcode::IncomingLoad || value.opcode == Opcode::IncomingStore ||
+                value.opcode == Opcode::IncomingAddress) {
+                needs[block.id.value] = true;
+            }
+        }
+    }
+    return needs;
+}
+
 void FunctionPlanner::prepare_frame(machine::Function& function) {
     if (explicit_unwind()) return;
     // Only fixed frames participate in shrink-wrapping and frame motion.
@@ -71,7 +88,7 @@ void FunctionPlanner::prepare_frame(machine::Function& function) {
     select_frame_program(function);
     if (can_shrink_wrap(function)) {
         function.frame.prologue_block = machine::place_prologue(
-            function, machine::frame_blocks(function, phi_instruction));
+            function, frame_uses(function));
         if (options_.shrink_wrap_separate) wrap_components(function);
     }
 }
@@ -952,9 +969,11 @@ void FunctionPlanner::wrap_components(machine::Function& function) {
     };
     rules.is_phi = phi_instruction;
     (void)native::wrap_components_separately(function, size, rules);
-    if (!options_.unwind_tables && !options_.asynchronous_unwind_tables &&
-        options_.unwind_model == UnwindModel::None && pic_ == PicModel::None)
-        (void)native::wrap_frame_regions(function, machine::frame_blocks(function, phi_instruction), size, rules);
+    // Moving an adjustment out of a return delay slot can cost a word
+    // even when there is still only one copy of the epilogue.
+    if (size && !release6(subtarget_)) return;
+    if (pic_ == PicModel::None)
+        (void)native::wrap_frame_regions(function, frame_uses(function), size, rules);
 }
 
 // Shrink-wrapping moves only the fixed frame program. Entry work that
