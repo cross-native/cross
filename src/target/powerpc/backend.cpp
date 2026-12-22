@@ -215,6 +215,7 @@ private:
             native::physicalize_registers(function);
             select_final_words(function, options.debug_info.has_value(), diagnostics, abi->back_chain.has_value());
             if (diagnostics.errors()) return false;
+            if (options.machine_combine) reuse_integer_flags(function);
             relax_branches(function);
         }
         return diagnostics.errors() == 0;

@@ -33,7 +33,7 @@ private:
             if (const auto unit = physical_register(name)) writes.insert(*unit);
         }
         if (op.ends_with('.')) writes.insert(flags);
-        if (op == "sraw" || op == "srawi" || op == "subfic" || op == "subfc" || op == "subfe" ||
+        if (op.starts_with("sraw") || op == "subfic" || op == "subfc" || op == "subfe" ||
             op == "subfze" || op == "addc" || op == "adde" || op == "addic" || op == "addze" || op == "addme")
             writes.insert(ca);
         return writes;

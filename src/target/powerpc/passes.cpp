@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "target/powerpc/passes.hpp"
 
+#include "backend/native/flag_reuse.hpp"
 #include "backend/native/jump_tables.hpp"
 #include "backend/native/known_bits.hpp"
 #include "backend/native/machine_transform.hpp"
@@ -9,6 +10,7 @@
 
 #include <algorithm>
 #include <bit>
+#include <ranges>
 
 namespace cross::powerpc {
 
@@ -358,6 +360,79 @@ void optimize_selected(native::FunctionLowering& lowering) {
 void optimize_allocated(machine::Function& function, const CompilerOptions& options) {
     if (!options.register_allocation) return;
     if (options.reorder_blocks) (void)native::schedule_block_layout(function, options.optimize_for);
+}
+
+void reuse_integer_flags(machine::Function& function) {
+    using Effect = native::FlagEffect;
+    const auto effect = [](const machine::Instruction& i) {
+        const auto op = decode_opcode(i.opcode);
+        if (op == Opcode::B || op == Opcode::Bc || op == Opcode::Blr) return Effect::Transfer;
+        if (i.kind != InstructionKind::Target || op == Opcode::LocalLabel || op == Opcode::Builtin ||
+            op == Opcode::Bl || op == Opcode::Bctrl) return Effect::Barrier;
+        if (op == Opcode::Cmpwi && !imm(i, 1)) return Effect::Zero;
+        if (op == Opcode::Cmpw || op == Opcode::Cmplw || op == Opcode::Cmpwi || op == Opcode::Cmplwi)
+            return Effect::Compare;
+        if ((op >= Opcode::MrRecord && op <= Opcode::CntlzwRecord) || op == Opcode::Andi || op == Opcode::Andis)
+            return Effect::Result;
+        if (std::ranges::find(i.defs, cr()) != i.defs.end() ||
+            std::ranges::find(i.clobbers, cr()) != i.clobbers.end()) return Effect::Barrier;
+        return Effect::Preserve;
+    };
+    const auto record = [](Opcode op) {
+        switch (op) {
+        case Opcode::Mr: return Opcode::MrRecord;
+        case Opcode::Add: return Opcode::AddRecord;
+        case Opcode::Sub: return Opcode::SubRecord;
+        case Opcode::Neg: return Opcode::NegRecord;
+        case Opcode::Mullw: return Opcode::MullwRecord;
+        case Opcode::And: return Opcode::AndRecord;
+        case Opcode::Or: return Opcode::OrRecord;
+        case Opcode::Xor: return Opcode::XorRecord;
+        case Opcode::Not: return Opcode::NotRecord;
+        case Opcode::Slw: return Opcode::SlwRecord;
+        case Opcode::Srw: return Opcode::SrwRecord;
+        case Opcode::Sraw: return Opcode::SrawRecord;
+        case Opcode::Srawi: return Opcode::SrawiRecord;
+        case Opcode::Rlwinm: return Opcode::RlwinmRecord;
+        case Opcode::Rlwimi: return Opcode::RlwimiRecord;
+        case Opcode::Rlwnm: return Opcode::RlwnmRecord;
+        case Opcode::Extsb: return Opcode::ExtsbRecord;
+        case Opcode::Extsh: return Opcode::ExtshRecord;
+        case Opcode::Cntlzw: return Opcode::CntlzwRecord;
+        default: return Opcode::None;
+        }
+    };
+    // Record only in the interval where the compare kills CR0 before
+    // anyone reads it. A flag-setting add immediate would also kill CA.
+    for (auto& block : function.blocks) {
+        machine::Instruction* zero = nullptr;
+        for (auto& i : block.instructions | std::views::reverse) {
+            const auto kind = effect(i);
+            if (kind == Effect::Zero) zero = &i;
+            else if (kind != Effect::Preserve || i.frame_effect || i.patch || i.local_program ||
+                     std::ranges::find(i.uses, cr()) != i.uses.end()) zero = nullptr;
+            else if (zero) {
+                const auto input = zero->uses.front();
+                const auto aliases = [&](auto r) { return r.id == input.id; };
+                if (std::ranges::any_of(i.clobbers, aliases)) zero = nullptr;
+                else if (std::ranges::any_of(i.defs, aliases)) {
+                    const auto form = record(decode_opcode(i.opcode));
+                    if (form != Opcode::None && i.defs.front() == input) {
+                        i.opcode = form;
+                        i.defs.push_back(cr());
+                    }
+                    zero = nullptr;
+                }
+            }
+        }
+    }
+    const auto rewrite = [](machine::Instruction& reader, native::FlagRelation relation) {
+        if (reader.opcode != Opcode::Bc) return false;
+        auto& test = std::get<machine::ImmediateOperand>(reader.operands[0]).value;
+        if (relation == native::FlagRelation::Swapped && !(test & 2)) test ^= 1;
+        return true;
+    };
+    native::reuse_flags(function, {cr(), Opcode::DebugAnchor, effect, rewrite});
 }
 
 } // namespace cross::powerpc
