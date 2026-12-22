@@ -1178,9 +1178,12 @@ std::string Preprocessor::expand_macros(std::vector<PreprocessingLine> lines) {
                 continue;
             }
             const auto& identity = sources_.identity(included);
-            if (pragma_once_files_.contains(identity) && already_included_.contains(identity))
+            if (already_included_.contains(identity) &&
+                (include_limit_reached_ || pragma_once_files_.contains(identity)))
                 continue;
             if (included_ends.size() >= max_include_depth) {
+                // A cycle with two includes would reach the limit again without end.
+                include_limit_reached_ = true;
                 diagnostics_.error(location, "#include nested more than " +
                                                  std::to_string(max_include_depth) +
                                                  " files deep: " + operand);

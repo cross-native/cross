@@ -123,6 +123,7 @@ private:
     MacroTable macros_;
     std::unordered_set<std::string> pragma_once_files_;
     std::unordered_set<std::string> already_included_;
+    bool include_limit_reached_ = false;
     std::vector<SourceLocation> unterminated_comments_;
     std::vector<SourceLocation> output_line_locations_;
     std::vector<ColumnOrigin> output_column_origins_;
