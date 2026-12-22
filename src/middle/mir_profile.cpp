@@ -773,6 +773,9 @@ std::vector<sample::BlockCount> sample_block_counts(const ManagedModule& module,
         };
         for (const auto id : value.values) {
             const auto& op = function.values[id.value];
+            // A phi stands where a variable is declared or was assigned,
+            // which says nothing about its own block.
+            if (op.kind == ValueKind::Phi) continue;
             observe(op.location, op.inline_site, op.kind == ValueKind::Call ? &op : nullptr);
         }
         observe(value.terminator.location, value.terminator.inline_site);
