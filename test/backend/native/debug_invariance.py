@@ -10,6 +10,7 @@ import subprocess
 import tempfile
 
 MIPS32R2 = ["-target", "mips-unknown-elf", "-march=mips32r2", "-mabi=o32"]
+BRANCH_LOOP = "target/aarch64/codegen/branch_loop.x"
 
 
 def code_lines(assembly):
@@ -46,8 +47,9 @@ def check_locations(cc, arch, flags, tests, directory):
     if not dump:
         return
 
+    obj = Path(directory) / "locations.o"
+
     def variables(name, options):
-        obj = Path(directory) / "locations.o"
         subprocess.run([cc, "-c", "-g", *options, "-ffp-contract=off", tests / name, "-o", obj], check=True)
         subprocess.run([dump, "--verify", obj], check=True)
         info = subprocess.check_output([dump, "--debug-info", obj], text=True)
@@ -82,6 +84,20 @@ def check_locations(cc, arch, flags, tests, directory):
     for name in missing:
         assert "DW_AT_location" not in values[name] and "DW_AT_const_value" not in values[name], values[name]
     assert "DW_OP_reg0 " in values["product"], values["product"]
+    if arch == "aarch64" and (disassemble := shutil.which("llvm-objdump")):
+        # The PHI test still reads the condition. The direct backedge
+        # bypasses that test and does not put a boolean in its register.
+        again = variables(BRANCH_LOOP, [*flags, "-O1"])["again"]
+        code = subprocess.check_output([disassemble, "-d", "--no-show-raw-insn", obj], text=True)
+        test = re.search(r"([0-9a-f]+):\s+tbz\s+w(\d+),", code)
+        edge = re.search(r"([0-9a-f]+):\s+b\.hi\s+0x([0-9a-f]+)", code)
+        assert test and edge, code
+        ranges = re.findall(r"\[0x([0-9a-f]+), 0x([0-9a-f]+)\): DW_OP_reg(\d+)\b", again)
+
+        def holds(pc):
+            return any(reg == test[2] and int(lo, 16) <= int(pc, 16) < int(hi, 16) for lo, hi, reg in ranges)
+
+        assert holds(test[1]) and not holds(edge[1]) and not holds(edge[2]), again
 
 
 def main():
@@ -105,7 +121,7 @@ def main():
         "mips": ["backend/native/shrink_wrap/mips.x"],
         "aarch64": ["target/aarch64/codegen/tail_frames.x",
                     "target/aarch64/codegen/preschedule.x", "middle/call_restores.x",
-                    "middle/loaded_loop_bounds.x", "middle/floating_identities.x"],
+                    "middle/loaded_loop_bounds.x", "middle/floating_identities.x", BRANCH_LOOP],
         "x86_64": ["middle/wide_division_policy.x", "backend/native/debug_info.x",
                    "backend/native/debug_info_copies.x", "backend/machine/loop_constants.x"],
     }[args.arch])

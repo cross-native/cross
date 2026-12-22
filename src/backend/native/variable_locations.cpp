@@ -844,6 +844,48 @@ void VariableLocations::resolve(machine::Function& function) const {
     function.debug_origins.clear();
 }
 
+void end_register_locations(machine::Function& function, const MachineLiveness& cfg,
+                            machine::BlockId block, std::size_t index, std::uint32_t unit) {
+    if (function.debug_states.empty()) return;
+    const auto matches = [&](machine::Register reg) {
+        if (reg.kind == machine::RegisterKind::Physical) return reg.id == unit;
+        return machine::storage_register(function, reg.id) == machine::PhysicalRegisterId{unit};
+    };
+    // A coalesced PHI may still be live under a different name. At a join,
+    // one path missing the definition is enough to lose the location.
+    DenseSet visited(function.blocks.size());
+    std::vector<std::pair<machine::BlockId, std::size_t>> pending{{block, index}};
+    while (!pending.empty()) {
+        auto [id, start] = pending.back();
+        pending.pop_back();
+        const auto b = cfg.index(id);
+        if (visited.contains(b)) continue;
+        // A backedge may reach the prefix of the initial block as well.
+        if (start == 0) visited.insert(b);
+        auto& current = function.blocks[b];
+        const auto held = held_states(function, current);
+        for (; start < current.instructions.size(); ++start) {
+            auto& inst = current.instructions[start];
+            if (const auto state = held[start]) {
+                const auto& values = function.debug_states[state - 1];
+                const auto lost = [&](const machine::DebugValue& value) {
+                    return value.value && matches(*value.value);
+                };
+                if (std::ranges::any_of(values, lost)) {
+                    auto kept = values;
+                    for (auto& value : kept) if (lost(value)) value.value.reset();
+                    function.debug_states.push_back(std::move(kept));
+                    inst.debug_state = static_cast<std::uint32_t>(function.debug_states.size());
+                }
+            }
+            // Locations describe the point before the instruction writes.
+            if (std::ranges::any_of(inst.defs, matches) || std::ranges::any_of(inst.clobbers, matches)) break;
+        }
+        if (start == current.instructions.size())
+            for (const auto next : current.successors) pending.emplace_back(next, 0);
+    }
+}
+
 void settle_resolved_locations(machine::Function& function) {
     if (function.debug_states.empty()) return;
     const auto physical = [&](const machine::Register& reg) -> std::optional<std::uint32_t> {

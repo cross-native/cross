@@ -3639,11 +3639,12 @@ void fold_condition_branches(machine::Function& function) {
         if (live->blocks[live->index(block.id)].out.contains(*reg) ||
             !branch_on_flags(branch, condition_at(*set, 0))) continue;
         // Drop the coalesced copies of the dead value with its definition.
-        // settle_resolved_locations checks the remaining definitions after layout.
+        const auto index = static_cast<std::size_t>(set - code.begin());
         const auto end = code.end() - 1;
         code.erase(std::remove_if(set, end, [&](const Instruction& i) {
             return units(i.defs.front()) == reg;
         }), end);
+        native::end_register_locations(function, *live, block.id, index, *reg);
     }
 }
 
