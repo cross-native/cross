@@ -616,7 +616,7 @@ bool wrap_frame_regions(Function& function, std::vector<bool> needs,
     for (std::uint32_t i = 0; i < count; ++i) if (!tree.reachable(i)) needs[i] = false;
 
     constexpr std::uint64_t run = 1024;
-    const auto frequency = estimated_block_frequencies(function, run);
+    const auto frequency = frame_frequencies(function, run).runs;
     const auto weight = size ? 0U : run / 16;
     ComponentPlacer placer(function, tree, framed, head, saved, rules, frequency, weight);
     const auto regions = placer.place(std::move(needs));

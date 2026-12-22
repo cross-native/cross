@@ -1428,6 +1428,105 @@ static std::size_t color_weighted(machine::Function& function, const RegisterFil
     std::span<const std::uint64_t> traffic, std::span<const std::uint64_t> benefit,
     std::span<const std::uint64_t> frequency, const LiveSet& dispatch, std::vector<std::uint32_t>& order);
 
+// A group of values can keep an entire frame on a call-free dispatch
+// path even when each individual preserved color looks nearly free.
+// Try volatile colors for the group without displacing any neighbors.
+// Keep the original allocation if any value fails its split screen.
+static void split_dispatch_path(machine::Function& function, const RegisterFile& file,
+    const CallPreservation& own, const AllocationProblem& problem,
+    const AllocationPolicy& policy, std::span<const std::uint64_t> frequency) {
+    const auto count = function.blocks.size();
+    std::vector<bool> clear(count, true);
+    for (const auto& call : problem.calls) clear[call.block] = false;
+    const ReturnPaths returns(function.blocks, [&](const auto& block) {
+        return clear[block.id.value] && !block.instructions.empty() &&
+               block.instructions.back().kind == InstructionKind::Return;
+    }, [&](const auto& block) {
+        return clear[block.id.value] ? std::span(block.successors) : std::span<const machine::BlockId>{};
+    });
+    if (!returns.contains(function.entry)) return;
+    // A single unit must identify a color and every neighbor exactly.
+    for (const auto& value : problem.values)
+        if (std::ranges::any_of(value.candidates, [](auto color) { return color.count != 1; })) return;
+
+    // The loop-depth screen overcharges the retry too. Price reads
+    // and clobbering calls with the same corrected frequencies.
+    std::vector<CallSplitCosts> usage(problem.values.size());
+    for (const auto& block : function.blocks) {
+        for (const auto& op : block.instructions) for (auto reg : op.uses) {
+            if (!virtual_reg(reg)) continue;
+            auto& use = usage[reg.id];
+            ++use.uses;
+            use.use_weight += frequency[block.id.value];
+            use.hottest_use = std::max(use.hottest_use, frequency[block.id.value]);
+        }
+    }
+    auto trial = function.virtual_register_assignments;
+    DenseSet saved(file.units.size());
+    std::uint64_t cost = 0, benefit = 0;
+    std::vector<std::optional<std::uint32_t>> pending(problem.calls.size());
+    const auto change = [&](Register reg) {
+        if (!virtual_reg(reg) || !trial[reg.id]) return true;
+        const auto old = static_cast<std::uint16_t>(trial[reg.id]->value);
+        if (!own.preserved_bits[old]) return true;
+        const auto& value = problem.values[reg.id];
+        const auto price = policy.call_save_prices(saved, old);
+        std::optional<RegisterCandidate> best;
+        std::uint64_t least = UINT64_MAX;
+        const auto paired = [&](std::size_t index) {
+            const auto other = pending[index];
+            return other && function.virtual_registers[*other] == reg.mode &&
+                   function.virtual_register_classes[*other] == function.virtual_register_classes[reg.id];
+        };
+        for (auto color : value.candidates) {
+            if (own.preserved_bits[color.first] || !file.available(color) ||
+                file.intersects(value.forbidden, color) ||
+                std::ranges::any_of(value.neighbors, [&](auto id) {
+                    return trial[id] && trial[id]->value == color.first;
+                })) continue;
+            auto use = usage[reg.id];
+            std::uint64_t extra = 0;
+            for (auto index : value.calls) {
+                const auto& call = problem.calls[index];
+                if (call.preservation.preserves(color, reg.mode.bits)) continue;
+                ++use.calls;
+                use.call_weight += frequency[call.block];
+                extra += frequency[call.block] * (paired(index) ? price.paired_split : price.split);
+            }
+            if (extra >= least || (use.calls && policy.call_split && !policy.call_split(use))) continue;
+            least = extra;
+            best = color;
+        }
+        if (!best) return false;
+        for (auto index : value.calls) {
+            if (problem.calls[index].preservation.preserves(*best, reg.mode.bits)) continue;
+            if (paired(index)) pending[index].reset();
+            else pending[index] = reg.id;
+        }
+        trial[reg.id] = machine::PhysicalRegisterId{best->first};
+        cost += least;
+        if (!benefit) benefit = price.link;
+        if (!saved.contains(old)) benefit += price.save;
+        saved.insert(old);
+        return true;
+    };
+
+    std::vector<machine::BlockId> work{function.entry};
+    while (!work.empty()) {
+        const auto id = work.back();
+        work.pop_back();
+        if (!clear[id.value] || !returns.contains(id)) continue;
+        clear[id.value] = false;
+        const auto& block = function.blocks[id.value];
+        for (const auto& op : block.instructions)
+            for (const auto* regs : {&op.defs, &op.uses})
+                if (!std::ranges::all_of(*regs, change)) return;
+        work.insert(work.end(), block.successors.begin(), block.successors.end());
+    }
+    if (cost < benefit * frequency[function.entry.value])
+        function.virtual_register_assignments = std::move(trial);
+}
+
 std::size_t color_registers(machine::Function& function, const RegisterFile& file,
     const CallPreservation& own, const AllocationPolicy& policy, const AllocationProblem& problem) {
     const bool by_weight = policy.priority == AllocationPriority::Weight;
@@ -1439,12 +1538,18 @@ std::size_t color_registers(machine::Function& function, const RegisterFile& fil
     const auto initial = assignments;
     std::vector<std::uint32_t> order_ids;
     std::vector<std::uint64_t> weights;
-    if (by_weight && policy.call_save_prices && !problem.calls.empty() && indexed_blocks(function))
-        weights = estimated_block_frequencies(function, 65536);
+    bool retry_path = false;
+    if (by_weight && policy.call_save_prices && !problem.calls.empty() && indexed_blocks(function)) {
+        auto estimate = frame_frequencies(function, 65536);
+        weights = std::move(estimate.runs);
+        retry_path = estimate.retry;
+    }
     const auto uncolored = by_weight
         ? color_weighted(function, file, own, policy, problem, {}, {}, weights, dispatch, order_ids)
         : color_degree(function, file, own, policy, problem);
     const auto finish = [&](std::size_t remaining) {
+        if (!remaining && retry_path)
+            split_dispatch_path(function, file, own, problem, policy, weights);
         if (by_weight) (void)mark_call_splits(function, problem, order_ids);
         return remaining;
     };

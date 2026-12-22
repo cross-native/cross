@@ -811,7 +811,8 @@ private:
                                 ++count;
                         });
                         return native::CallSavePrices{count % 2 ? save : 4 * save, 4 * split,
-                                                      options.peephole2 ? split : 4 * split};
+                                                      options.peephole2 ? split : 4 * split,
+                                                      link ? 4 * save : 0U};
                     };
                 }
             }

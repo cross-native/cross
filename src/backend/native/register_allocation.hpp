@@ -29,6 +29,7 @@ struct RankedEndpoint {
 
 struct CallSavePrices {
     unsigned save, split, paired_split;
+    unsigned link{}; // Link save avoided when the whole path becomes frameless.
 };
 
 struct AllocationPolicy {

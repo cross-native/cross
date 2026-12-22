@@ -75,6 +75,21 @@ global volatile i32 visits;
     return visits;
 }
 
+// Dispatch to two handlers and a call-free arm. Only the fallback
+// calls and retries the dispatch.
+[[noinline]] global i32 retry(i32 *p, i32 x, i32 y, i32 z) {
+    for (;;) {
+        if (*p == 1) return adjust(p, x) - y;
+        if (*p == 2) return adjust(p, y) + x;
+        if (*p == 3) {
+            if ($::expect(p[1] < 0, 0)) adjust(p, y);
+            if (p[2] == 0) adjust(p, x);
+            return *p + x + y + z;
+        }
+        adjust(p, 1);
+    }
+}
+
 global i32 test_entry() {
     i32 data[3] = {9, 0, 0};
     if (guarded(data, 4, 21, 2) != 32 || data[1] != 21 || data[2] != 2) return 1;
@@ -93,6 +108,13 @@ global i32 test_entry() {
     if (revisit() != 6 || trips != 0) return 10;
     trips = 5;
     if (revisit() != 8 || trips != 0) return 11;
+    data[0] = 0;
+    if (retry(data, 7, 4, 6) != 7 || data[0] != 8) return 12;
+    data[0] = 3;
+    if (retry(data, 7, 4, 6) != 20) return 13;
+    data[1] = -1;
+    data[2] = 0;
+    if (retry(data, 7, 4, 6) != 31 || data[0] != 14) return 14;
     return 0;
 }
 

@@ -203,6 +203,15 @@ inline std::uint64_t edge_probability(const EdgeCounts& odds, std::uint32_t from
 [[nodiscard]] std::vector<std::uint64_t> estimated_block_frequencies(
     const machine::Function& function, std::uint64_t entry);
 
+// Frame pricing treats a dispatch ending in a retry call separately
+// from a normal loop. Report that case for joint call split decisions.
+struct FrameFrequencies {
+    std::vector<std::uint64_t> runs;
+    bool retry{};
+};
+[[nodiscard]] FrameFrequencies frame_frequencies(
+    const machine::Function& function, std::uint64_t entry);
+
 // Merges a block into its only predecessor when that predecessor ends with
 // an unconditional branch to it: the block's instructions replace the
 // branch, and its successors, whose PHIs then name the predecessor, become

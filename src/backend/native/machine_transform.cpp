@@ -1465,14 +1465,49 @@ EdgeCounts estimated_edge_probabilities(const machine::Function& function) {
     return result;
 }
 
-std::vector<std::uint64_t> estimated_block_frequencies(
-    const machine::Function& function, std::uint64_t entry) {
+// In a sequence of dispatch tests with a call on the only path
+// back to the header, price that fallback as the uncommon exit
+// from dispatch. Do not let the generic trip count make the retry
+// hotter than all successful arms combined. Keep explicit hints.
+static bool retry_dispatch(const machine::Function& function, const NaturalLoop& loop, EdgeCounts& odds) {
+    if (loop.size < 3) return false;
+    const auto call = [](const auto& op) { return op.kind == machine::InstructionKind::Call; };
+    auto id = loop.header;
+    for (std::size_t i = 1; i < loop.size; ++i) {
+        const auto& block = function.blocks[id];
+        if (block.successors.size() != 2 || odds[id].size() != 2 ||
+            std::ranges::any_of(block.instructions, call)) return false;
+        const auto first = block.successors.front().value;
+        const auto last = block.successors.back().value;
+        if (loop.members[first] == loop.members[last]) return false;
+        const auto next = loop.members[first] ? first : last;
+        if (next == loop.header || function.blocks[next].predecessors.size() != 1) return false;
+        if (i + 1 == loop.size) {
+            const auto& latch = function.blocks[next];
+            if (latch.successors.size() != 1 || latch.successors.front().value != loop.header ||
+                std::ranges::none_of(latch.instructions, call) ||
+                edge_probability(odds, id, next) != branch_certain - branch_certain / static_loop_iterations)
+                return false;
+            std::swap(odds[id].front().second, odds[id].back().second);
+        }
+        id = next;
+    }
+    return true;
+}
+
+static std::vector<std::uint64_t> estimate_frequencies(
+    const machine::Function& function, std::uint64_t entry, bool* retry) {
     const auto count = function.blocks.size();
     if (function.entry.value >= count) return std::vector<std::uint64_t>(count, 1);
     if (auto profiled = profile_frequencies(function, entry)) return std::move(*profiled);
     const auto dominance = block_dominance(function);
-    const auto loops = natural_loops(function, dominance);
-    const auto odds = estimated_edge_probabilities(function);
+    auto loops = natural_loops(function, dominance);
+    auto odds = estimated_edge_probabilities(function);
+    if (retry) {
+        *retry = std::erase_if(loops, [&](const NaturalLoop& loop) {
+            return retry_dispatch(function, loop, odds);
+        }) != 0;
+    }
     auto result = static_block_frequencies(
         count, function.entry.value,
         [&](auto block) -> const auto& { return function.blocks[block].successors; },
@@ -1480,6 +1515,17 @@ std::vector<std::uint64_t> estimated_block_frequencies(
         dominance, loops, [&](auto from, auto to) { return edge_probability(odds, from, to); });
     for (auto& frequency : result)
         frequency = std::max<std::uint64_t>(1, apply_branch_probability(entry, frequency));
+    return result;
+}
+
+std::vector<std::uint64_t> estimated_block_frequencies(
+    const machine::Function& function, std::uint64_t entry) {
+    return estimate_frequencies(function, entry, nullptr);
+}
+
+FrameFrequencies frame_frequencies(const machine::Function& function, std::uint64_t entry) {
+    FrameFrequencies result;
+    result.runs = estimate_frequencies(function, entry, &result.retry);
     return result;
 }
 
