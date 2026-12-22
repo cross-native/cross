@@ -76,8 +76,10 @@ void discard_debug_values(machine::Function& function, const std::vector<bool>& 
 
 // After PHI lowering, a removed definition invalidates every name of its
 // register from the deletion point up to the next write on each path.
-void end_register_locations(machine::Function& function, const MachineLiveness& cfg,
-                            machine::BlockId block, std::size_t index, std::uint32_t unit);
+// Supply a CFG index when block numbers are not dense.
+void end_register_locations(machine::Function& function, machine::BlockId block,
+                            std::size_t index, std::uint32_t unit,
+                            const MachineLiveness* cfg = nullptr);
 
 // Where the variables of a function are before each instruction, from its
 // final Machine IR. A variable is where its value is while that place holds

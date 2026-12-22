@@ -671,6 +671,28 @@ bool FunctionPlanner::lower_function_plan(machine::Function& function, const Bou
     fold_likely_slot_constants(function, layout);
     select_local_labels(function, layout);
     select_data_words(function, layout);
+    if (debug_ && !function.debug_states.empty()) {
+        // An ordinary slot filled from the fallthrough path runs on
+        // the taken edge too. That edge has no original definition to
+        // invalidate locations that still name the overwritten register.
+        for (const auto id : layout.emitted_blocks) {
+            const auto& plan = layout.block(id);
+            if (!plan.slot_source || !plan.taken_edge ||
+                plan.slot_source->block == id || plan.branch_slot != BranchSlot::Ordinary ||
+                (plan.primary && plan.primary->likely)) continue;
+            const auto& donor = layout.block(plan.slot_source->block).moved;
+            const auto source = donor.find(plan.slot_source->index);
+            if (source == donor.end() || source->second) continue;
+            const auto& slot = function.blocks[id.value].instructions.back().delay_slot;
+            if (!slot) continue;
+            for (const auto& def : slot->defs) {
+                const auto reg = def.kind == machine::RegisterKind::Physical
+                    ? std::optional{machine::PhysicalRegisterId{def.id}}
+                    : machine::storage_register(function, def.id);
+                if (reg) native::end_register_locations(function, *plan.taken_edge, 0, reg->value);
+            }
+        }
+    }
     const bool fill_loads = options_.schedule_insns2 && options_.register_allocation &&
         options_.optimize_for == OptimizationGoal::Speed && !hir_.function(function.source).naked &&
         !subtarget_.has_feature(Feature::LoadInterlocks);

@@ -4,6 +4,7 @@
 
 #include "backend/native/shrink_wrap.hpp"
 #include "backend/native/unwind_records.hpp"
+#include "backend/native/variable_locations.hpp"
 
 #include "target/aarch64/final_words.hpp"
 
@@ -644,7 +645,19 @@ void shrink_wrap_frame(machine::Function& function, const hir::Function& entity,
     };
     const bool size = options.optimize_for == OptimizationGoal::Size ||
                       options.optimize_for == OptimizationGoal::MinimumSize;
-    (void)native::wrap_components_separately(function, size, std::move(rules));
+    if (!native::wrap_components_separately(function, size, std::move(rules)) ||
+        function.debug_states.empty()) return;
+
+    // Locations have already been resolved. A separate restore can bring
+    // the caller's register back well before the ordinary frame exit.
+    for (const auto& block : function.blocks) {
+        for (std::size_t i = 0; i < block.instructions.size(); ++i) {
+            const auto& effect = block.instructions[i].frame_effect;
+            if (!effect || effect->operation != FrameOperation::Restore) continue;
+            for (const auto& piece : effect->transfers)
+                native::end_register_locations(function, block.id, i + 1, piece.reg.id);
+        }
+    }
 }
 
 bool finalize_frame(SelectedFunction& selected, const hir::Function& entity, const AbiEntry& abi, const native::CallPreservation& own,

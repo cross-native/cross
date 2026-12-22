@@ -1192,6 +1192,11 @@ private:
             diagnostics_.error(instruction.location, "internal error: invalid AArch64 frame opcode");
             return;
         }
+        // Consecutive component restores have no rows of their own.
+        // End the locations they write before the next instruction.
+        if (locations_ && effect.region == machine::FrameRegion::Component &&
+            effect.operation == machine::FrameOperation::Restore)
+            debug_->variable_locations(out_, locations_->writing(emitting_block_, emitting_index_));
         if (cfi_) {
             auto after = cfi_frame_.after(cfi_state_, effect);
             if (opcode == Opcode::FrameProbeEnd && cfi_state_.cfa_register == frame_scratch) {

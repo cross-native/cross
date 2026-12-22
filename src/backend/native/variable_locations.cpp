@@ -854,8 +854,9 @@ void VariableLocations::resolve(machine::Function& function) const {
     function.debug_origins.clear();
 }
 
-void end_register_locations(machine::Function& function, const MachineLiveness& cfg,
-                            machine::BlockId block, std::size_t index, std::uint32_t unit) {
+void end_register_locations(machine::Function& function, machine::BlockId block,
+                            std::size_t index, std::uint32_t unit,
+                            const MachineLiveness* cfg) {
     if (function.debug_states.empty()) return;
     const auto matches = [&](machine::Register reg) {
         if (reg.kind == machine::RegisterKind::Physical) return reg.id == unit;
@@ -868,7 +869,7 @@ void end_register_locations(machine::Function& function, const MachineLiveness& 
     while (!pending.empty()) {
         auto [id, start] = pending.back();
         pending.pop_back();
-        const auto b = cfg.index(id);
+        const auto b = cfg ? cfg->index(id) : id.value;
         if (visited.contains(b)) continue;
         // A backedge may reach the prefix of the initial block as well.
         if (start == 0) visited.insert(b);
@@ -885,6 +886,8 @@ void end_register_locations(machine::Function& function, const MachineLiveness& 
                     auto kept = values;
                     for (auto& value : kept) if (lost(value)) value.value.reset();
                     function.debug_states.push_back(std::move(kept));
+                    if (!function.debug_origins.empty())
+                        function.debug_origins.push_back(function.debug_origins[state - 1]);
                     inst.debug_state = static_cast<std::uint32_t>(function.debug_states.size());
                 }
             }

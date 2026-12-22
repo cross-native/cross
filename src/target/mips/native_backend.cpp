@@ -10763,6 +10763,9 @@ private:
                                  : (floating ? Opcode::Fstore : Opcode::Store);
         auto value = target_instruction(opcode, near.location);
         value.inline_site = near.inline_site;
+        // A reload can be scheduled before an earlier source assignment.
+        // Keep the state belonging to its own source position.
+        value.debug_state = near.debug_state;
         value.spill_value = owner;
         value.operands = {stack_operand(home, mode)};
         if (load) {
@@ -11099,6 +11102,7 @@ private:
                                         : (old.mode.bits > 32 ? Opcode::Dmfc1 : Opcode::Mfc1);
                 auto move = target_instruction(opcode, near.location);
                 move.inline_site = near.inline_site;
+                move.debug_state = near.debug_state;
                 move.defs = {dest};
                 move.uses = {src};
                 return move;

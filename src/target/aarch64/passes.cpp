@@ -3644,7 +3644,7 @@ void fold_condition_branches(machine::Function& function) {
         code.erase(std::remove_if(set, end, [&](const Instruction& i) {
             return units(i.defs.front()) == reg;
         }), end);
-        native::end_register_locations(function, *live, block.id, index, *reg);
+        native::end_register_locations(function, block.id, index, *reg, &*live);
     }
 }
 
