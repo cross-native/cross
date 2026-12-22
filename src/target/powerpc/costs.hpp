@@ -31,9 +31,11 @@ inline std::vector<InstructionCostId> integer_operation(const Subtarget& subtarg
 }
 
 inline std::vector<InstructionCostId> bit_operation(const Subtarget& subtarget, CostedBitOperation op, unsigned bits) {
-    if (bits != 32) return {};
     const auto cost = [&](std::string_view name) { return *find_instruction_cost(subtarget.target(), name); };
+    if (op == CostedBitOperation::ByteSwap && bits == 16) return {cost("rlwinm"), cost("rlwimi")};
+    if (bits != 32) return {};
     switch (op) {
+    case CostedBitOperation::ByteSwap: return {cost("rlwinm"), cost("rlwimi"), cost("rlwimi")};
     case CostedBitOperation::CountLeadingZeros: return {cost("cntlzw")};
     case CostedBitOperation::RotateLeft: return {cost("rlwnm")};
     case CostedBitOperation::RotateRight: return {cost("neg"), cost("rlwnm")};

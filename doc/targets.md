@@ -2181,13 +2181,13 @@ inline sequence. A `cpu` entry that marks an instruction `available = false`
 or raises its `latency` therefore selects the sequence
 ([models.md](models.md#cpu-entries)). No form calls a function.
 
-| Operation | x86-64 | MIPS | AArch64 |
-| --- | --- | --- | --- |
-| `$::clz` | `lzcnt` with LZCNT; otherwise `bsr`, `cmovne`, and `xor` | `clz` on MIPS32, MIPS64, and Allegrex, or `clo` for a complement `~x`; `dclz` or `dclo` for 64 bits on MIPS64 | `clz` |
-| `$::ctz` | `tzcnt` with BMI; otherwise `bsf` and `cmovne` | the width less the leading ones of `x \| -x` (`clo`) where `clz` exists | `rbit` and `clz` |
-| `$::popcount` | `popcnt` with POPCNT | none | none |
-| `$::bswap` | `bswap`, or `rolw $8` for 16 bits | `wsbh` and `rotr` on MIPS32 and MIPS64 Release 2, `wsbw` on Allegrex; `wsbh` and `andi` for 16 bits; `dsbh` and `dshd` for 64 bits on MIPS64 Release 2 | `rev`, or `rev16` for 16 bits |
-| `$::rotl`, `$::rotr` | `rol`, `ror` | `rotr` or `rotrv` with `-mrotate`, and for 64 bits `drotr`, `drotr32`, or `drotrv` on MIPS64 Release 2; otherwise two shifts and `or` | `ror` or `rorv`, after `neg` of a left rotation's count |
+| Operation | x86-64 | MIPS | AArch64 | PowerPC |
+| --- | --- | --- | --- | --- |
+| `$::clz` | `lzcnt` with LZCNT; otherwise `bsr`, `cmovne`, and `xor` | `clz` on MIPS32, MIPS64, and Allegrex, or `clo` for a complement `~x`; `dclz` or `dclo` for 64 bits on MIPS64 | `clz` | `cntlzw` |
+| `$::ctz` | `tzcnt` with BMI; otherwise `bsf` and `cmovne` | the width less the leading ones of `x \| -x` (`clo`) where `clz` exists | `rbit` and `clz` | the width less the leading zeros of the trailing-zero mask (`cntlzw`) |
+| `$::popcount` | `popcnt` with POPCNT | none | none | none |
+| `$::bswap` | `bswap`, or `rolw $8` for 16 bits | `wsbh` and `rotr` on MIPS32 and MIPS64 Release 2, `wsbw` on Allegrex; `wsbh` and `andi` for 16 bits; `dsbh` and `dshd` for 64 bits on MIPS64 Release 2 | `rev`, or `rev16` for 16 bits | `rlwinm` and two `rlwimi`, or one for 16 bits; for a value of up to 32 bits that only this operation reads from memory or that is only stored, `lwbrx`, `lhbrx`, `stwbrx`, or `sthbrx` |
+| `$::rotl`, `$::rotr` | `rol`, `ror` | `rotr` or `rotrv` with `-mrotate`, and for 64 bits `drotr`, `drotr32`, or `drotrv` on MIPS64 Release 2; otherwise two shifts and `or` | `ror` or `rorv`, after `neg` of a left rotation's count | `rlwinm` or `rlwnm`, after `neg` of a right rotation's count |
 
 The inline sequences use neither branches nor data tables:
 

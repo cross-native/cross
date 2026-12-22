@@ -70,7 +70,7 @@ KnownBits known_result(const machine::Instruction& i, const std::vector<KnownBit
     switch (decode_opcode(i.opcode)) {
     case Opcode::MovImmediate: return masked(imm(i, 0));
     case Opcode::Lbz: return width(8);
-    case Opcode::Lhz: return width(16);
+    case Opcode::Lhz: case Opcode::Lhbrx: return width(16);
     case Opcode::Extsb: return {32, 8};
     case Opcode::Extsh: case Opcode::Lha: return {32, 16};
     case Opcode::Cntlzw: return width(6);
@@ -104,6 +104,21 @@ bool eliminate_redundant_extensions(machine::Function& f) {
             break;
         default: continue;
         }
+        native::replace_with_copy(i);
+        changed = true;
+    }
+    // A load that only a sign extension reads extends its result itself.
+    std::vector<unsigned> uses(f.virtual_registers.size());
+    std::vector<machine::Instruction*> loads(uses.size());
+    for (auto& block : f.blocks) for (auto& i : block.instructions) {
+        for (auto r : i.uses) if (r.kind == machine::RegisterKind::Virtual) ++uses[r.id];
+        if (i.opcode == Opcode::Lhz && i.defs[0].kind == machine::RegisterKind::Virtual) loads[i.defs[0].id] = &i;
+    }
+    for (auto& block : f.blocks) for (auto& i : block.instructions) {
+        if (i.opcode != Opcode::Extsh || i.uses[0].kind != machine::RegisterKind::Virtual) continue;
+        const auto from = i.uses[0].id;
+        if (!loads[from] || uses[from] != 1) continue;
+        loads[from]->opcode = Opcode::Lha;
         native::replace_with_copy(i);
         changed = true;
     }
@@ -723,9 +738,10 @@ void optimize_selected(native::FunctionLowering& lowering) {
     // A zero RA field substitutes zero for r0. Constrain only that input.
     for (auto& block : function.blocks) for (auto& i : block.instructions) {
         const auto op = decode_opcode(i.opcode);
-        if (op != Opcode::Addi && op != Opcode::Addis && op != Opcode::PatchLoad && !memory(op)) continue;
+        if (op != Opcode::Addi && op != Opcode::Addis && op != Opcode::PatchLoad && !memory(op) &&
+            !reversed_memory(op)) continue;
         const std::uint16_t base = i.may_store ? 1 : 0;
-        if (base >= i.uses.size()) continue;
+        if (base >= i.uses.size() || (reversed_memory(op) && i.uses.size() == base + 1U)) continue;
         using C = machine::OperandConstraint;
         i.constraints.push_back({C::Role::Use, base, C::Kind::Subset, 1, {}});
     }

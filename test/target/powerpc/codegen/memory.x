@@ -1,0 +1,174 @@
+// Copyright (C) 2026 Cross contributors
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+struct Header { u8 tag; u8 length[4]; u16 kind; };
+union Word { f32 real; u32 bits; };
+
+global volatile u32 port = 0x01020304u32;
+global volatile u16 half_port = 0x0506u16;
+global u32 word = 0xa1b2c3d4u32;
+
+[[noinline]] global u32 load_word(in const u32 *p) { return $::bswap(*p); }
+[[noinline]] global i32 load_half(in const i16 *p) { return $::bswap(*p); }
+[[noinline]] global u32 load_at(in const u32 *p, i32 n) { return $::bswap(p[n]); }
+[[noinline]] global u32 half_at(in const u16 *p, u32 n) { return $::bswap(p[n]); }
+[[noinline]] global void store_word(u32 *p, u32 x) { *p = $::bswap(x); }
+[[noinline]] global void store_half(u16 *p, u32 x) { *p = $::bswap((u16)x); }
+[[noinline]] global void store_at(u32 *p, u32 n, u32 x) { p[n] = $::bswap(x); }
+[[noinline]] global u32 swap_word(u32 x) { return $::bswap(x) + 1u32; }
+[[noinline]] global u32 swap_half(u16 x) { return (u32)$::bswap(x) + 1u32; }
+[[noinline]] global u64 swap_double(u64 x) { return $::bswap(x); }
+[[noinline]] global u64 load_double(in const u64 *p) { return $::bswap(*p); }
+[[noinline]] global void store_double(u64 *p, u64 x) { *p = $::bswap(x); }
+
+[[noinline]] global u32 ports() {
+    port = $::bswap(port);
+    half_port = $::bswap(half_port);
+    return $::bswap(port) + $::bswap(half_port) + $::bswap(word);
+}
+
+// The loaded value has another reader, and memory changes before the swap.
+[[noinline]] global u32 both(u32 *p, u32 *q) {
+    const u32 x = *p;
+    *q = 5u32;
+    return x ^ $::bswap(x);
+}
+[[noinline]] global u32 before_store(in const u32 *p, u32 *q) {
+    const u32 x = *p;
+    *q = 0u32;
+    return $::bswap(x);
+}
+
+// Floating values keep their bytes apart from their registers.
+[[noinline]] global f32 swapped_real(in const u32 *p) {
+    union Word x;
+    x.bits = $::bswap(*p);
+    return x.real;
+}
+[[noinline]] global u32 bits_of_real(in const f32 *p) {
+    union Word x;
+    x.real = *p;
+    return $::bswap(x.bits);
+}
+[[noinline]] global void store_real(u32 *p, f32 value) {
+    union Word x;
+    x.real = value;
+    *p = $::bswap(x.bits);
+}
+
+// Little-endian fields read and written byte by byte.
+[[noinline]] global u32 length_of(in const struct Header *p) {
+    return (u32)p->length[0] | (u32)p->length[1] << 8 | (u32)p->length[2] << 16 | (u32)p->length[3] << 24;
+}
+[[noinline]] global void set_length(struct Header *p, u32 x) {
+    p->length[0] = (u8)x;
+    p->length[1] = (u8)(x >> 8);
+    p->length[2] = (u8)(x >> 16);
+    p->length[3] = (u8)(x >> 24);
+}
+
+[[noinline]] global i32 sum_halves(in const i16 *p, u32 n) {
+    i32 sum = 0;
+    for (u32 i = 0u32; i < n; ++i) sum += p[i];
+    return sum;
+}
+[[noinline]] global i32 dot_halves(in const i16 *a, in const i16 *b, u32 n) {
+    i32 sum = 0;
+    for (u32 i = 0u32; i < n; ++i) sum += (i32)a[i] * b[i];
+    return sum;
+}
+// Both the extended and the plain value.
+[[noinline]] global u32 extended(in const u16 *p) {
+    const u16 x = *p;
+    return (u32)(i32)(i16)x ^ x;
+}
+
+[[noinline]] global u32 swap_all(u32 *to, in const u32 *from, u32 n) {
+    u32 sum = 0u32;
+    for (u32 i = 0u32; i < n; ++i) {
+        to[i] = $::bswap(from[i]);
+        sum += from[i];
+    }
+    return sum;
+}
+
+// Pointers step ahead of the first access that every pass makes.
+[[noinline]] global void clamp(i32 *p, u32 n, i32 limit) {
+    for (u32 i = 0u32; i < n; ++i) if (p[i] > limit) p[i] = limit;
+}
+[[noinline]] global u32 merge(u32 *to, in const u32 *a, in const u32 *b, u32 n) {
+    u32 taken = 0u32;
+    for (u32 i = 0u32; i < n; ++i) {
+        if ((i & 1u32) != 0u32) {
+            to[i] = a[i];
+            ++taken;
+        } else if (b[i] != 0u32) to[i] = b[i];
+    }
+    return taken;
+}
+[[noinline]] global u32 pairs(in const u32 *p, u32 n) {
+    u32 sum = 0u32;
+    for (u32 i = 0u32; i < n; ++i) {
+        if (p[2u32 * i] == 0u32) continue;
+        sum = sum * 3u32 + p[2u32 * i + 1u32];
+        if (sum > 1000u32) break;
+    }
+    return sum;
+}
+
+global i32 test() {
+    u8 bytes[16];
+    for (u32 i = 0u32; i < 16u32; ++i) bytes[i] = (u8)(0xf1u32 + i);
+    for (u32 i = 0u32; i < 4u32; ++i) {
+        const u32 *p = (const u32 *)(bytes + i);
+        const u32 expected = 0xf4f3f2f1u32 + 0x01010101u32 * i;
+        if (load_word(p) != expected || load_at(p - 1, 1) != expected || before_store(p, &word) != expected) return 1;
+        word = 0xa1b2c3d4u32;
+        if (half_at((const u16 *)p - 3, 3u32) != (expected & 0xffffu32)) return 2;
+        if (load_half((const i16 *)p) != (i32)expected << 16 >> 16) return 3;
+        if (bits_of_real((const f32 *)p) != expected) return 4;
+        if (load_double((const u64 *)p) != 0xf8f7f6f5f4f3f2f1u64 + 0x0101010101010101u64 * i) return 5;
+    }
+    if (swap_word(0x01020304u32) != 0x04030202u32 || swap_half(0xff01u16) != 0x200u32) return 6;
+    if (swap_double(0x0102030405060708u64) != 0x0807060504030201u64) return 7;
+    if (ports() != 0x01020304u32 + 0x0506u32 + 0xd4c3b2a1u32 || port != 0x04030201u32 || half_port != 0x0605u16)
+        return 8;
+    u32 words[8];
+    for (u32 i = 0u32; i < 8u32; ++i) words[i] = i * 0x01020304u32;
+    if (both(words + 1, words + 1) != 0x05010105u32 || words[1] != 5u32) return 9;
+    words[1] = 0x01020304u32;
+    store_word(words, 0x11223344u32);
+    store_half((u16 *)(words + 2), 0x9988aabbu32);
+    store_at(words, 3u32, 0x55667788u32);
+    if (words[0] != 0x44332211u32 || words[2] != 0xbbaa0608u32 || words[3] != 0x88776655u32) return 10;
+    store_double((u64 *)(words + 4), 0x0102030405060708u64);
+    if (words[4] != 0x08070605u32 || words[5] != 0x04030201u32) return 11;
+    words[6] = 0x0000803fu32;
+    if (swapped_real(words + 6) != 1.0f32) return 12;
+    store_real(words + 7, -2.0f32);
+    if (words[7] != 0x000000c0u32) return 13;
+    struct Header header = {1u8, {0x78u8, 0x56u8, 0x34u8, 0x12u8}, 9u16};
+    if (length_of(&header) != 0x12345678u32) return 14;
+    set_length(&header, 0xcafe1234u32);
+    if (length_of(&header) != 0xcafe1234u32 || header.length[0] != 0x34u8 || header.tag != 1u8 || header.kind != 9u16)
+        return 15;
+    i16 halves[5] = {-1i16, 2i16, (i16)-32768, 32767i16, 7i16};
+    if (sum_halves(halves, 5u32) != 7 || dot_halves(halves, halves, 5u32) != 2147418167) return 16;
+    if (extended((const u16 *)halves) != 0xffff0000u32 || extended((const u16 *)halves + 1) != 0u32) return 17;
+    u32 swapped[8];
+    if (swap_all(swapped, words, 4u32) != words[0] + words[1] + words[2] + words[3]) return 18;
+    for (u32 i = 0u32; i < 4u32; ++i) if ($::bswap(swapped[i]) != words[i]) return 19;
+    if (swap_all(words, words, 4u32) == 0u32 || words[1] != swapped[1] || words[3] != swapped[3]) return 20;
+    i32 limits[6] = {4, 9, -3, 7, 8, 7};
+    clamp(limits, 6u32, 7);
+    if (limits[0] != 4 || limits[1] != 7 || limits[2] != -3 || limits[3] != 7 || limits[4] != 7 || limits[5] != 7)
+        return 21;
+    u32 left[6] = {1u32, 2u32, 3u32, 4u32, 5u32, 6u32}, right[6] = {10u32, 0u32, 0u32, 0u32, 50u32, 0u32};
+    u32 merged[6] = {0u32, 0u32, 77u32};
+    if (merge(merged, left, right, 6u32) != 3u32 || merged[0] != 10u32 || merged[1] != 2u32 || merged[2] != 77u32 ||
+        merged[3] != 4u32 || merged[4] != 50u32 || merged[5] != 6u32) return 22;
+    // The written row feeds later passes.
+    if (merge(left + 1, left, left, 5u32) != 2u32 || left[1] != 1u32 || left[2] != 1u32 || left[5] != 1u32) return 23;
+    if (pairs(right, 3u32) != 0u32 || pairs(left, 3u32) != 13u32) return 24;
+    return 0;
+}

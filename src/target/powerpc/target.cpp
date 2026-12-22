@@ -141,6 +141,10 @@ TargetInfo make_target() {
     result.cost_model.integer_register_bits = [](const Subtarget&) { return 32U; };
     result.cost_model.integer_operation = &powerpc::integer_operation;
     result.cost_model.bit_operation = &powerpc::bit_operation;
+    // The integer unit accesses words at any alignment.
+    result.cost_model.memory_access = [](const Subtarget&, const CompilerOptions&, const MemoryAccessCostQuery& query) {
+        return !query.vector && query.bytes <= 4 ? 1U : 0U;
+    };
     result.cost_model.base_displacement = [](std::uint64_t, std::int64_t n) { return n >= -32768 && n <= 32767; };
     result.cost_model.indexed_address = [](const Subtarget&, std::uint64_t scale, unsigned) {
         return scale == 1 ? 0U : 1U;

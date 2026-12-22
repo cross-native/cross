@@ -60,6 +60,49 @@ private:
         return "this scalar or vector type";
     }
     bool binds_data_base_{};
+    // Loads that only a byte swap reads, with their swaps, and the source of
+    // each swap that only a store reads.
+    std::unordered_set<std::uint32_t> reversed_;
+    std::unordered_map<std::uint32_t, mir::ValueId> swapped_stores_;
+
+    // Memory accesses swap bytes for free.
+    void find_byte_swaps() {
+        const auto swaps = [&](mir::ValueId id) {
+            const auto& item = value(id);
+            return item.kind == mir::ValueKind::Intrinsic && item.intrinsic == mir::IntrinsicOperation::Bswap &&
+                   bits_of(id) <= 32;
+        };
+        // The value behind views that have no other reader.
+        const auto viewed = [&](mir::ValueId id) {
+            while (uses_[id.value] == 1 && value(id).kind == mir::ValueKind::Cast &&
+                   value(id).cast == mir::CastOperation::Reinterpret && bits_of(value(id).operands[0]) == bits_of(id))
+                id = value(id).operands[0];
+            return id;
+        };
+        for (const auto& item : source_->values) {
+            if (!swaps(item.id)) continue;
+            const auto from = viewed(item.operands[0]);
+            const auto kind = value(from).kind;
+            if (uses_[from.value] == 1 && !lives_in_floating(value(from).type) &&
+                (kind == mir::ValueKind::PointerLoad || kind == mir::ValueKind::IndexedLoad ||
+                 kind == mir::ValueKind::GlobalLoad)) {
+                reversed_.insert(from.value);
+                reversed_.insert(item.id.value);
+            }
+        }
+        for (const auto& item : source_->values) {
+            const bool global = item.kind == mir::ValueKind::GlobalStore;
+            if (!global && item.kind != mir::ValueKind::PointerStore) continue;
+            const auto stored = item.operands[global ? 0 : 1];
+            const auto data = viewed(stored);
+            if (uses_[data.value] != 1 || !swaps(data) || reversed_.contains(data.value)) continue;
+            for (auto id = stored;; id = value(id).operands[0]) {
+                fused_.insert(id.value);
+                if (id == data) break;
+            }
+            swapped_stores_.emplace(item.id.value, value(data).operands[0]);
+        }
+    }
 
     void prepare(const hir::Function& entity) override {
         binds_data_base_ = entity.naked && std::ranges::any_of(source_->slots, [&](const auto& slot) {
@@ -69,6 +112,7 @@ private:
         });
         count_uses();
         find_fused_comparisons();
+        find_byte_swaps();
         // A boolean used only for control flow need never enter a GPR.
         // Follow inverted tests too, counting each MIR edge just once.
         auto remaining = uses_;
@@ -377,14 +421,57 @@ private:
         }
         if (!write) load_bytes(fp, slot, bytes, false, false);
     }
+    void reversed_access(Opcode op, Register data, const Address& a, bool vol) {
+        const bool indexed = a.kind == Address::Kind::Indexed;
+        const auto at = indexed ? a.index : address_register(a);
+        auto insn = target(op);
+        const bool write = op == Opcode::Sthbrx || op == Opcode::Stwbrx;
+        insn.may_load = !write;
+        insn.may_store = write;
+        insn.has_side_effects = vol;
+        if (write) {
+            insn.uses = {data};
+            insn.operands = {register_operand(data)};
+        } else insn.defs = {data};
+        if (indexed) insn.uses.push_back(a.base);
+        insn.uses.push_back(at);
+        insn.operands.push_back(indexed ? register_operand(a.base) : immediate_operand(0));
+        insn.operands.push_back(register_operand(at));
+        emit(std::move(insn));
+    }
+    Register insert_field(Register base, Register from, unsigned rotation, unsigned first, unsigned last) {
+        const auto to = new_register(32);
+        auto& insn = define(Opcode::Rlwimi, to, {from}, {rotation, first, last});
+        insn.uses.push_back(base);
+        insn.ties = {{0, 1}};
+        return to;
+    }
+    void swap_bytes(Register to, Register from, unsigned bits) {
+        const auto first = new_register(32);
+        if (bits == 16) {
+            rotate(first, from, 24, 24, 31);
+            copy(to, insert_field(first, from, 8, 16, 23));
+        } else {
+            rotate(first, from, 8, 0, 31);
+            const auto outer = insert_field(first, from, 24, 0, 7);
+            copy(to, insert_field(outer, from, 24, 16, 23));
+        }
+    }
     void load(const V& item, Register to, const Address& a, unsigned bytes) override {
-        if (floating_register(to) && access_alignment(item, item.type) < 4)
+        if (reversed_.contains(item.id.value))
+            reversed_access(bytes == 2 ? Opcode::Lhbrx : Opcode::Lwbrx, to, a, item.is_volatile_access);
+        else if (floating_register(to) && access_alignment(item, item.type) < 4)
             unaligned_float(to, a, bytes, false, item.is_volatile_access);
         else load_bytes(to, a, bytes, false, item.is_volatile_access);
     }
     void store_value(const V& item, mir::ValueId data, const Address& a) override {
-        const auto from = reg(data);
         const auto bytes = (bits_of(data) + 7) / 8;
+        if (const auto swap = swapped_stores_.find(item.id.value); swap != swapped_stores_.end()) {
+            const auto op = bytes == 2 ? Opcode::Sthbrx : Opcode::Stwbrx;
+            reversed_access(op, reg(swap->second), a, item.is_volatile_access);
+            return;
+        }
+        const auto from = reg(data);
         if (floating_register(from) && access_alignment(item, value(data).type) < 4)
             unaligned_float(from, a, bytes, true, item.is_volatile_access);
         else store(from, a, bytes, 1, item.is_volatile_access);
@@ -914,6 +1001,12 @@ private:
             case I::Assume: case I::Unreachable: return;
             case I::Expect: copy(reg(item.id), reg(item.operands[0])); return;
             case I::Clz: define(Opcode::Cntlzw, reg(item.id), {reg(item.operands[0])}); return;
+            case I::Bswap: {
+                const auto from = item.operands[0];
+                if (reversed_.contains(item.id.value)) copy(reg(item.id), reg(from));
+                else swap_bytes(reg(item.id), reg(from), bits_of(from));
+                return;
+            }
             case I::Fabs: define(Opcode::Fabs, reg(item.id), {reg(item.operands[0])}); return;
             case I::Copysign: copy_sign(reg(item.id), reg(item.operands[0]), reg(item.operands[1])); return;
             case I::Fmin: case I::Fmax:
