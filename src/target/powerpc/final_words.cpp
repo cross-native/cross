@@ -249,7 +249,8 @@ void select_final_words(machine::Function& function, bool debug, Diagnostics& di
 // Share a complete restore sequence only within the same ordinary text
 // section. Each jump arrives with exactly the host's frame and unwind state.
 void share_epilogues(machine::Module& module, const hir::Module& hir_module, const CompilerOptions& options) {
-    if (options.function_sections || options.code_model == CodeModel::Large) return;
+    if (options.function_sections || options.code_model == CodeModel::Large ||
+        options.optimize_for == OptimizationGoal::Speed) return;
     using Key = std::vector<std::int64_t>;
     std::map<Key, hir::FunctionId> exits;
     // Leave headroom for prefixes, alignment and branch relaxation.
@@ -277,7 +278,6 @@ void share_epilogues(machine::Module& module, const hir::Module& hir_module, con
         if (!link) continue;
         // For these small frames the only prefix word reloads LR into r0.
         const auto count = frame.epilogue.size() + 1;
-        if (options.optimize_for == OptimizationGoal::Speed && count < 4) continue;
         for (auto& block : f.blocks) {
             auto& code = block.instructions;
             if (code.empty() || code.back().opcode != Opcode::Blr ||
