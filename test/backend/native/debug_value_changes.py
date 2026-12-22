@@ -1,0 +1,134 @@
+# Copyright (C) 2026 Cross contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""Check variable locations at rewrites, joins and returns."""
+from pathlib import Path
+import re
+import shutil
+import subprocess
+import sys
+
+cc, arch = sys.argv[1:]
+dump = shutil.which("llvm-dwarfdump")
+disassemble = shutil.which("llvm-objdump")
+if not dump or not disassemble:
+    sys.exit(77)
+source = Path(__file__).with_suffix(".x")
+targets = {
+    "x86_64": ["-target", "x86_64-unknown-linux-gnu", "-mabi=sysv_abi"],
+    "aarch64": ["-target", "aarch64-none-elf"],
+    "mips": ["-target", "mips-unknown-elf", "-march=mips32r2", "-mabi=o32"],
+    "vr4300": ["-mprofile=vr4300-o32"],
+}
+
+
+def compile_case(target, level="-O2", source=source):
+    obj = Path(source.stem + "-" + target + level + ".o")
+    subprocess.run([cc, "-c", "-g", level, *targets[target], source, "-o", obj], check=True)
+    subprocess.run([dump, "--verify", obj], check=True)
+    text = subprocess.check_output([disassemble, "-d", "--no-show-raw-insn", obj], text=True)
+    info = subprocess.check_output([dump, "--debug-info", obj], text=True)
+    return text, info
+
+
+def variable(info, name):
+    for die in re.split("DW_TAG_(?:variable|formal_parameter)", info)[1:]:
+        attrs = die.split("\n\n")[0]
+        if re.search(r'DW_AT_name\s+\("' + name + r'"\)', attrs):
+            return attrs
+    raise AssertionError(name)
+
+
+def at(attrs, pc):
+    ranges = re.findall(r"\[(0x\w+), (0x\w+)\): (.*)", attrs)
+    return [expr.rstrip(")") for lo, hi, expr in ranges if int(lo, 16) <= pc < int(hi, 16)]
+
+
+def body_of(text, function):
+    return text.split("<" + function + ">:")[1].split("\n\n")[0]
+
+
+def instruction(text, function, pattern):
+    body = body_of(text, function)
+    match = re.search(r"(?m)^\s*([0-9a-f]+):\s+" + pattern, body)
+    assert match, body
+    return int(match[1], 16), match.groups()[1:]
+
+
+edges = source.with_name("debug_value_edges.x")
+text, info = compile_case(arch)
+for name in ("joined", "derived"):
+    assert "DW_AT_location" not in variable(info, name), variable(info, name)
+# Use a target with 64-bit registers for the wide expression.
+wide = compile_case("vr4300")[1] if arch == "mips" else info
+assert "DW_AT_location" not in variable(wide, "combined"), variable(wide, "combined")
+
+total = variable(info, "total")
+if arch == "mips":
+    pc, _ = instruction(text, "finish", r"jr\s+\$ra")
+    # The result is computed in the delay slot. Neither PC has it yet.
+    assert not at(total, pc) and not at(total, pc + 4), total
+else:
+    pc, _ = instruction(text, "finish", r"ret")
+    assert len(at(total, pc)) == 1 and at(total, pc)[0].startswith("DW_OP_reg0 "), total
+
+if arch == "aarch64":
+    pc, (flag,) = instruction(text, "test_again", r"tbnz\s+w(\d+),")
+    again = variable(info, "again")
+    assert all(expr.startswith(f"DW_OP_reg{flag} ") for expr in at(again, pc)), again
+
+if arch == "mips":
+    pc, (reg,) = instruction(text, "accumulate", r"subu\s+\$(\d+), \$\d+, \$\2\b")
+    amount = variable(info, "amount")
+    assert at(amount, pc), amount
+    for offset in (4, 8):
+        assert all(not expr.startswith(f"DW_OP_reg{reg} ") for expr in at(amount, pc + offset)), amount
+else:
+    assert "DW_AT_location" in variable(info, "part")
+    assert "DW_AT_location" not in variable(info, "whole")
+
+if arch == "x86_64":
+    text, info = compile_case(arch, "-Os")
+    pc, _ = instruction(text, "carried", r"xorq\s+%rdi,")
+    # The initial value in RDI survives for the XOR. The loop's result
+    # is the quotient, which is still in RAX.
+    running = variable(info, "running")
+    assert at(running, pc) == ["DW_OP_reg0 RAX"], running
+
+if arch == "aarch64":
+    text, info = compile_case(arch, "-O1", edges)
+    arg = variable(info, "arg")
+    body = body_of(text, "separated")
+    _, (reg,) = instruction(text, "separated", r"mov\s+w(\d+), w0\b")
+    restores = re.findall(r"(?m)^\s*([0-9a-f]+):\s+ldp\s+x" + reg + ", ", body)
+    assert len(restores) == 2, body
+    for address in restores:
+        pc = int(address, 16)
+        assert at(arg, pc) == [f"DW_OP_reg{reg} W{reg}"], arg
+        assert all(not expr.startswith(f"DW_OP_reg{reg} ") for expr in at(arg, pc + 4)), arg
+
+if arch == "mips":
+    text, info = compile_case(arch, "-Os")
+    pc, (reg, dest) = instruction(text, "test_again", r"beqz\s+\$(\d+), (0x\w+)")
+    slot, _ = instruction(text, "test_again", r"sll\s+\$" + reg + ", ")
+    assert slot == pc + 4, text
+    again = variable(info, "again")
+    assert at(again, pc), again
+    # The ordinary slot writes on both paths, even on the path which
+    # would not have executed the shift at its original position.
+    for addr in (pc + 8, int(dest, 16)):
+        assert all(not expr.startswith(f"DW_OP_reg{reg} ") for expr in at(again, addr)), again
+
+    text, info = compile_case(arch, "-O2", edges)
+    bits = variable(info, "bits")
+    # The loop complements this constant an even number of times.
+    assert "DW_OP_constu 0x30000f8" in bits and "DW_OP_constu 0xffffffff" in bits, bits
+    assert "DW_OP_constu 0x0," not in bits, bits
+
+    text, info = compile_case(arch, "-O3", edges)
+    current = variable(info, "current")
+    call, _ = instruction(text, "reload", r"jal\s")
+    load, _ = instruction(text, "reload", r"lw\s+\$\d+, (?:0x)?\w+\(\$sp\)\n\s*\w+:\s+xor\s")
+    assert load == call + 8, text
+    # At the reload of a return operand, current has not been updated
+    # yet. Its old value still applies at the XOR on the previous line.
+    assert not at(current, load) and at(current, load + 4), current

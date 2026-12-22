@@ -16338,6 +16338,14 @@ if(BUILD_TESTING)
              -DSOURCE=${CMAKE_SOURCE_DIR}/test/backend/native/debug_info_result.x
              -DRUNNER=${CMAKE_SOURCE_DIR}/test/support/native_entry.cpp
              -DHOST_TARGET=${cross_default_target})
+    cross_target_tests(cross_debug_value_changes "${CMAKE_SOURCE_DIR}/test/backend/native/debug_value_changes.py"
+        ARCHS mips x86_64 aarch64
+        LABELS check.compile backend.native feature.debug opt.O2
+        MIPS_LABELS endian.big opt.O3 opt.Os
+        AARCH64_LABELS endian.little opt.O1
+        X86_64_LABELS endian.little opt.Os
+        SKIP_RETURN_CODE 77
+        ARGS $<TARGET_FILE:cross_cc>)
     cross_target_tests(cross_debug_info_locations "${CMAKE_SOURCE_DIR}/test/backend/native/debug_info_locations.cmake"
         ARCHS mips x86_64 aarch64
         LABELS check.compile backend.native feature.debug endian.little opt.Og opt.O2
