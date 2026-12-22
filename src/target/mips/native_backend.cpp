@@ -13803,9 +13803,9 @@ private:
                 }
             }
         }
-        // A store can block the next copy's load from supplying its
+        // A store can block a later copy's load from supplying its
         // predecessor's load-to-store gap. Check every load in the chain
-        // against every store, including the stores of other copies.
+        // against the stores of the copies before it.
         struct Copy {
             const machine::Instruction* load;
             const machine::Instruction* store;
@@ -13836,23 +13836,31 @@ private:
         for (std::size_t i = 0; i < copies.size(); ++i) {
             const auto& chain = copies[i];
             if (chain.size() < 2) continue;
-            const bool may_overlap = std::ranges::any_of(chain, [&](const Copy& load_copy) {
+            const bool blocked = std::ranges::any_of(chain, [&](const Copy& load_copy) {
                 return std::ranges::any_of(chain, [&](const Copy& store_copy) {
-                    return overlaps(*load_copy.load, *store_copy.store);
+                    const auto& load = *load_copy.load;
+                    const auto& store = *store_copy.store;
+                    return &store < &load && (!load.memory || !store.memory ||
+                        mir::may_read_written(*store.memory, *load.memory));
                 });
             });
-            if (!may_overlap) continue;
+            if (!blocked) continue;
             // The scheduler orders stores. Once a store must follow the
             // load, it and all subsequent stores before the reader cover
-            // the gap even when none of the address adds survive.
+            // the gap even when none of the address adds survive. So do
+            // the other loads of a group that must precede the reader.
             ordered_copies[i] = !std::ranges::all_of(chain, [&](const Copy& copy) {
                 if (copy.load >= copy.store) return false;
                 const auto first = std::find_if(copy.load + 1, copy.store,
                     [&](const machine::Instruction& store) {
                         return register_store(store) && overlaps(*copy.load, store);
                     });
-                return std::count_if(first, copy.store, register_store) >=
-                    load_gap(subtarget_, *copy.load, &function);
+                const auto stores = std::count_if(first, copy.store, register_store);
+                const auto loads = std::count_if(copy.load + 1, copy.store,
+                    [&](const machine::Instruction& load) {
+                        return load.may_load && !load.may_store && overlaps(load, *copy.store);
+                    });
+                return stores + loads >= load_gap(subtarget_, *copy.load, &function);
             });
         }
 

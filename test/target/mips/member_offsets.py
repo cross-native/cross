@@ -40,7 +40,8 @@ for endian in ('big', 'little'):
             access('sum', 'lwc1', offset)
             access('escape', 'lwc1', offset)
             access('write_pair', '(?:sw|swc1)', offset)
-        for name in ('sum', 'flags', 'write_pair', 'packed_access'):
+        for name in ('sum', 'flags', 'write_pair', 'packed_access',
+                     'copy_member', 'copy_fields', 'copy_from_vector'):
             reject(name, r'\td?addiu\t')
         require('escape', rf'\td?addiu\t[^,\n]+,{base},4\n')
         # The return slot can still take the final store after folding.

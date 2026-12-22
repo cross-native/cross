@@ -126,6 +126,37 @@ struct LaneRecord {
     p->state |= 0x10000u32;
 }
 
+struct Vector {
+    f32 x;
+    f32 y;
+    f32 z;
+};
+
+struct Body {
+    u32 id;
+    struct Vector place;
+    struct Vector speed;
+};
+
+// Loads before stores, or stores that the records keep apart from the later
+// loads, leave no gap for an address to fill.
+[[noinline, runtime_only]] global void copy_member(
+        in struct Body *p, in const struct Body *q) {
+    p->place = q->place;
+}
+
+[[noinline, runtime_only]] global void copy_fields(
+        in struct Body *p, in const struct Body *q) {
+    p->place.x = q->place.x;
+    p->place.y = q->place.y;
+    p->place.z = q->place.z;
+}
+
+[[noinline, runtime_only]] global void copy_from_vector(
+        in struct Body *p, in const struct Vector *v) {
+    p->speed = *v;
+}
+
 struct SampleWords {
     u16 low;
     u16 high;
@@ -246,6 +277,18 @@ global u32 test_entry() {
         terminal_member(&sample, 0) != 780) return 14;
     sample.words.low = 65535u16;
     if (live_member(&sample, 0) != 65605u32 || sample.tag != 65605u32) return 17;
+
+    struct Body still = { .id = 5, .place = { 1.0f32, 2.0f32, 3.0f32 }, .speed = { 4.0f32, 5.0f32, 6.0f32 } };
+    struct Body moved = { .id = 7 };
+    copy_member(&moved, &still);
+    copy_from_vector(&moved, &moved.place);
+    if (moved.id != 7 || moved.place.y != 2.0f32 || moved.place.z != 3.0f32 ||
+        moved.speed.x != 1.0f32 || moved.speed.z != 3.0f32) return 18;
+    still.place.y = 9.0f32;
+    copy_fields(&moved, &still);
+    copy_fields(&moved, &moved);
+    if (moved.place.x != 1.0f32 || moved.place.y != 9.0f32 || moved.place.z != 3.0f32 ||
+        moved.speed.x != 1.0f32) return 19;
 
     struct TwoLaneSets sets;
     sets.state = 83u32;
