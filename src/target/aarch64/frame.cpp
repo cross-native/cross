@@ -37,6 +37,14 @@ bool makes_calls(const machine::Function& function, bool include_tails, const Re
     });
 }
 
+unsigned access_bytes(const machine::Instruction& instruction) {
+    if (instruction.kind == machine::InstructionKind::Copy && (instruction.may_load || instruction.may_store)) {
+        const auto reg = instruction.defs.empty() ? instruction.uses.front() : instruction.defs.front();
+        return scalar_access_bytes(reg);
+    }
+    return memory_access_bytes(decode_opcode(instruction.opcode));
+}
+
 class FrameLowering {
 public:
     FrameLowering(SelectedFunction& selected, const AbiEntry& abi, const native::CallPreservation& own,
@@ -185,17 +193,23 @@ public:
                 adjust(program.epilogue, save_area);
             }
         } else if (!saves.empty()) {
-            // With only spill homes below the saves, reverse the areas
-            // so one indexed transfer can allocate the entire small frame.
-            // Even a single post-indexed LDR must reach the old SP.
-            const bool combine = non_tail_calls && locals && size <= 255 && !ordered && !selected_.outgoing_arguments &&
-                options_.register_allocation && options_.optimize_for == OptimizationGoal::Speed &&
-                std::ranges::none_of(function_.stack_slots, [](const auto& slot) {
-                    return !slot.elided && slot.kind == machine::StackSlotKind::Local;
-                });
+            // Locals and spills can sit above the saves. Outgoing
+            // arguments must stay at SP and ordered records pin the saves.
+            // When LR is alone, a pair in the next bank can reach farther
+            // without changing the size or alignment of the save area.
+            const bool movable = locals && !ordered && !selected_.outgoing_arguments &&
+                options_.register_allocation && options_.optimize_for != OptimizationGoal::Debug;
+            const bool direct = movable && size <= 504 && (size <= 256 || direct_after_shift(save_area));
+            if (direct && size > 255 && saves.size() >= 3 &&
+                !pairable(saves[0], saves[1]) && pairable(saves[1], saves[2]) &&
+                std::ranges::all_of(saves, [](Register reg) { return reg.mode.bits == 64; }))
+                std::rotate(saves.begin(), saves.begin() + 1, saves.end());
+            const bool pair = saves.size() >= 2 && pairable(saves[0], saves[1]);
+            const bool combine = direct && size <= index_limit(saves.front(), pair);
             if (combine) {
                 for (auto& slot : function_.stack_slots)
-                    if (!slot.elided && slot.kind == machine::StackSlotKind::Spill)
+                    if (!slot.elided && (slot.kind == machine::StackSlotKind::Local ||
+                                         slot.kind == machine::StackSlotKind::Spill))
                         *slot.frame_offset += static_cast<std::int32_t>(save_area);
             }
             const auto below = combine ? 0U : locals;
@@ -209,7 +223,7 @@ public:
             }
             auto groups = pairs(pieces, below);
             const bool indexed = groups.front().front().offset == 0 &&
-                                 allocation <= (groups.front().size() == 2 ? 504U : 255U);
+                                 allocation <= index_limit(saves.front(), groups.front().size() == 2);
             if (indexed) {
                 program.prologue.push_back(transfer(FrameOperation::Save, -static_cast<std::int32_t>(allocation),
                                                     FrameUpdate::BeforeMemory, groups.front()));
@@ -309,9 +323,7 @@ private:
             return encodable_memory_offset(std::int64_t{*slot.frame_offset} + at.offset, bytes);
         };
         for (const auto& block : function_.blocks) for (const auto& inst : block.instructions) {
-            auto bytes = memory_access_bytes(decode_opcode(inst.opcode));
-            if (inst.kind == machine::InstructionKind::Copy && (inst.may_load || inst.may_store))
-                bytes = scalar_access_bytes(inst.defs.empty() ? inst.uses.front() : inst.defs.front());
+            const auto bytes = access_bytes(inst);
             if (!bytes) continue;
             for (const auto& operand : inst.operands) {
                 const auto* at = std::get_if<machine::StackSlotOperand>(&operand);
@@ -357,6 +369,33 @@ private:
         return function_.stack_slots.back().id;
     }
 
+    static bool pairable(Register a, Register b) {
+        return a.mode == b.mode && (a.id < first_vector) == (b.id < first_vector);
+    }
+
+    static unsigned index_limit(Register first, bool pair) {
+        return pair ? 63U * (first.mode.bits / 8U) : 255U;
+    }
+
+    // Preserve unscaled accesses to packed fields that would otherwise
+    // need a scratch register above the signed nine-bit range.
+    bool direct_after_shift(std::uint32_t shift) const {
+        for (const auto& block : function_.blocks) for (const auto& inst : block.instructions) {
+            const auto bytes = access_bytes(inst);
+            if (!bytes) continue;
+            for (const auto& operand : inst.operands) {
+                const auto* at = std::get_if<machine::StackSlotOperand>(&operand);
+                if (!at) continue;
+                const auto& slot = function_.stack_slots[at->slot.value];
+                if (slot.kind != machine::StackSlotKind::Local || !slot.frame_offset) continue;
+                const auto offset = std::int64_t{*slot.frame_offset} + at->offset;
+                if (encodable_memory_offset(offset, bytes) &&
+                    !encodable_memory_offset(offset + shift, bytes)) return false;
+            }
+        }
+        return true;
+    }
+
     // Save transfers in pairs of consecutive slots, offsets from the save
     // area's base.
     std::vector<std::vector<machine::FrameTransfer>> pairs(
@@ -368,8 +407,7 @@ private:
                     static_cast<std::int32_t>(base);
             };
             std::vector<machine::FrameTransfer> group{{pieces[index].first, offset(index), pieces[index].second}};
-            const bool pair = index + 1 < pieces.size() && pieces[index].first.mode == pieces[index + 1].first.mode &&
-                (pieces[index].first.id < first_vector) == (pieces[index + 1].first.id < first_vector) &&
+            const bool pair = index + 1 < pieces.size() && pairable(pieces[index].first, pieces[index + 1].first) &&
                 offset(index + 1) == offset(index) + (pieces[index].first.mode.bits + 7) / 8 &&
                 offset(index) % ((pieces[index].first.mode.bits + 7) / 8) == 0 &&
                 offset(index) / ((pieces[index].first.mode.bits + 7) / 8) <= 63;
@@ -570,11 +608,7 @@ bool mark_frame_accesses(machine::Function& function, const AbiEntry& abi,
             }
             instruction.clobbers.push_back(scratch);
         };
-        auto bytes = memory_access_bytes(decode_opcode(instruction.opcode));
-        if (instruction.kind == machine::InstructionKind::Copy && (instruction.may_load || instruction.may_store)) {
-            const auto reg = instruction.defs.empty() ? instruction.uses.front() : instruction.defs.front();
-            bytes = scalar_access_bytes(reg);
-        }
+        const auto bytes = access_bytes(instruction);
         if (bytes) for (const auto& operand : instruction.operands) {
             if (const auto* stack = std::get_if<machine::StackSlotOperand>(&operand)) check(*stack, bytes);
         }

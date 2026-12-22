@@ -9281,6 +9281,17 @@ if(BUILD_TESTING)
         set_tests_properties(cross_aarch64_codegen_machine_passes_${pass_variant} PROPERTIES
             LABELS "check.runtime;arch.aarch64;backend.native;feature.codegen;feature.optimization;endian.little;opt.${pass_level}")
     endforeach()
+    add_test(NAME cross_aarch64_small_frames
+        COMMAND "${CMAKE_COMMAND}"
+                -DCC=$<TARGET_FILE:cross_cc>
+                -DAS=$<TARGET_FILE:cross_as>
+                -DLD=$<TARGET_FILE:cross_ld>
+                -DSOURCE=${aarch64_codegen}/small_frames.x
+                -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/aarch64-codegen/small-frames
+                -P "${aarch64_codegen}/small_frames.cmake")
+    set_tests_properties(cross_aarch64_small_frames PROPERTIES
+        LABELS "check.runtime;arch.aarch64;backend.native;feature.frame;feature.register_allocation;opt.O2;opt.Os;opt.Oz;endian.little"
+        SKIP_REGULAR_EXPRESSION "skipping")
     # Adjacent loads and stores as ldp, ldpsw, and stp, base updates as
     # writeback (-fpeephole2), and record copies in units of up to 16 bytes:
     # the forms, and the results at each level, under -mstrict-align, and

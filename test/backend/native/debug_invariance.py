@@ -132,6 +132,7 @@ def main():
     variants = [(name, flags) for name in cases]
     if args.arch == "aarch64":
         variants.append(("backend/native/shrink_wrap/cold_calls.x", [*flags, "-fno-ipa-ra"]))
+        variants.append(("target/aarch64/codegen/small_frames.x", [*flags, "-fno-ipa-ra"]))
     variants.append(("backend/native/debug_invariance.x", [*flags, "-fpeel-loops", "-fpeel-limit=300"]))
     if args.arch == "mips":
         variants.append(("backend/native/debug_invariance.x", MIPS32R2))
