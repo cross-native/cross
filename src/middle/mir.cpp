@@ -27971,6 +27971,8 @@ bool reduce_affine_address_inductions(
             auto& next = function.values[induction->update.value];
             next.binary = BinaryOperation::Subtract;
             next.operands.front() = difference;
+            // The latch computes the next difference, not the next index.
+            discard_debug_values(function, [&](ValueId id) { return id == induction->update; });
             auto& comparison = function.values[test.value];
             comparison.binary = BinaryOperation::NotEqual;
             comparison.operands = {difference, stop};

@@ -1697,6 +1697,17 @@ bool rotate_one_guarded_loop(ManagedFunction& function,
     mutable_latch.values.insert(mutable_latch.values.end(),
                                 rotated_values.begin(),
                                 rotated_values.end());
+    // The next guard observes the carried state. In particular, the
+    // header can be the only remaining assignment after forwarding
+    // blocks have disappeared. Do not let the initial state leak out.
+    copy_debug_bindings(function, header_id, mutable_latch,
+                        mutable_latch.values.size() - rotated_values.size(),
+                        [&](ValueId id) -> std::optional<ValueId> {
+        if (uses.definition_block(id) == header_id &&
+            !state_index.contains(id.value) && !cloned_guard.contains(id.value))
+            return {};
+        return remap_guard_operand(id);
+    });
     mutable_latch.terminator = {
         TerminatorKind::ConditionalBranch,
         header_snapshot.terminator.location,

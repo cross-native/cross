@@ -187,7 +187,7 @@ void DebugBindingSelection::finish(
     const std::function<std::optional<machine::Register>(unsigned, std::uint64_t)>& entry) {
     if (!active_) return;
     // What holds each bound MIR value in the machine code.
-    std::unordered_map<std::uint32_t, std::optional<machine::DebugValue>> holders;
+    std::unordered_map<std::uint64_t, std::optional<machine::DebugValue>> holders;
     const auto literal = [&](hir::TypeId type_id, std::uint64_t bits)
         -> std::optional<machine::ImmediateOperand> {
         const auto& type = module.type(type_id);
@@ -255,11 +255,13 @@ void DebugBindingSelection::finish(
                 }
             }
             if (state[variable].kind != Held::Kind::Value) continue;
-            const auto key = state[variable].value.value;
+            // A narrow load can be shared by the old wide variable and
+            // its truncation. Only the latter still has a matching size.
+            const auto key = (std::uint64_t{declared.type.value} << 32) | state[variable].value.value;
             auto found = holders.find(key);
             if (found == holders.end())
                 found = holders.emplace(key, holder(variable, state[variable].value)).first;
-            const auto& source = source_.values[key];
+            const auto& source = source_.values[state[variable].value.value];
             auto value = found->second.value_or(machine::DebugValue{});
             value.variable = variable;
             if (source.kind == mir::ValueKind::Parameter && source.parameter_index < parameters.size() &&
