@@ -220,7 +220,7 @@ optimization "Os" {
     f.if-conversion-limit = 2;
     f.partial-inlining = false;
     f.inline-limit = 10;
-    f.inline-growth-outside-loops = 10;
+    f.inline-growth-outside-loops = 0;
     f.inline-hot-limit = 0;
     f.tree-pre = false;
     f.unroll-loops = false;
