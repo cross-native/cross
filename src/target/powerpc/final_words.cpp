@@ -159,6 +159,7 @@ private:
             i.uses = {hard(stack_pointer)};
             i.operands = {register_operand(i.uses.front())};
             return;
+        case Opcode::Rlwimi:
         case Opcode::Builtin:
             for (auto tie : i.ties) {
                 const auto to = i.defs[tie.definition];

@@ -130,7 +130,7 @@ private:
             instruction.uses.size() == 1 && !instruction.may_load && !instruction.may_store &&
             word(instruction.defs[0]) && word(instruction.uses[0])) result.same_bits = true;
         const auto opcode = decode_opcode(instruction.opcode);
-        if (opcode == Opcode::Builtin && !instruction.ties.empty()) {
+        if ((opcode == Opcode::Builtin || opcode == Opcode::Rlwimi) && !instruction.ties.empty()) {
             const auto& tie = instruction.ties.front();
             for (std::size_t index = 0; index < instruction.uses.size(); ++index) {
                 if (index != tie.use)

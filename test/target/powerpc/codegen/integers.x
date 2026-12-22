@@ -54,7 +54,17 @@ global volatile u64 pair = 0x89abcdef12345678u64;
     return 0;
 }
 
+[[noinline]] global u32 insert(u32 x, u32 y) {
+    return (x & 0xff0000ffu32) | (((y >> 3) & 0xffffu32) << 8);
+}
+
+[[noinline]] global u32 split_mask(u32 x, u32 y) {
+    return (x & 0x5a5a0000u32) | (y & 0xa55au32);
+}
+
 global i32 test() {
+    if (insert(0x89abcdefu32, 0x12345678u32) != 0x898acfefu32) return 8;
+    if (split_mask(0x12345678u32, 0x89abcdefu32) != 0x1210854au32) return 9;
     i32 edges[5] = {0, 32767, 32768, 65535, 65536};
     for (i32 i = 0; i < 5; i++) {
         for (i32 d = -1; d <= 1; d++) {

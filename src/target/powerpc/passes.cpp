@@ -7,6 +7,7 @@
 #include "target/powerpc/machine.hpp"
 
 #include <algorithm>
+#include <bit>
 
 namespace cross::powerpc {
 
@@ -20,6 +21,91 @@ using machine::InstructionKind;
 using native::block_operand;
 using native::immediate_operand;
 using native::register_operand;
+
+unsigned imm(const machine::Instruction& i, unsigned index) {
+    return static_cast<unsigned>(std::get<machine::ImmediateOperand>(i.operands[index]).value);
+}
+
+struct Field {
+    machine::Register source;
+    unsigned rotation;
+    std::uint32_t mask;
+
+    // A circular run has one leading edge unless it covers the whole word.
+    bool encodable() const {
+        return mask == ~0U || std::has_single_bit(mask & ~std::rotr(mask, 1));
+    }
+    void write(machine::Instruction& i, std::optional<machine::Register> base = {}) const {
+        const auto mb = mask == ~0U ? 0U : static_cast<unsigned>(std::countl_zero(mask & ~std::rotr(mask, 1)));
+        const auto me = mask == ~0U ? 31U : static_cast<unsigned>(std::countl_zero(mask & ~std::rotl(mask, 1)));
+        i.opcode = base ? Opcode::Rlwimi : Opcode::Rlwinm;
+        i.uses = {source};
+        i.operands = {register_operand(source), immediate_operand(rotation), immediate_operand(mb), immediate_operand(me)};
+        if (base) {
+            i.uses.push_back(*base);
+            i.ties = {{0, 1}};
+        }
+    }
+};
+
+std::uint32_t rotate_mask(const machine::Instruction& i) {
+    const auto mb = imm(i, 2), me = imm(i, 3);
+    return std::rotr(~0U << ((mb - me - 1) & 31), static_cast<int>(mb));
+}
+
+bool fold_fields(machine::Function& f) {
+    bool changed = false;
+    std::vector<std::optional<Field>> fields(f.virtual_register_classes.size());
+    std::vector<std::optional<std::uint32_t>> constants(fields.size());
+    const auto virt = [](auto r) { return r.kind == machine::RegisterKind::Virtual; };
+    for (auto& block : f.blocks) {
+        bool pending = false;
+        for (auto& i : block.instructions) {
+            const bool busy = pending;
+            if (std::ranges::find(i.uses, cr()) != i.uses.end()) pending = false;
+            if (std::ranges::find(i.defs, cr()) != i.defs.end()) pending = true;
+            if (i.defs.size() != 1 || !virt(i.defs[0]) || !std::ranges::all_of(i.uses, virt)) continue;
+            const auto id = i.defs[0].id;
+            const auto op = decode_opcode(i.opcode);
+            if (op == Opcode::MovImmediate) constants[id] = imm(i, 0);
+            if (op == Opcode::Or) {
+                auto a = fields[i.uses[0].id], b = fields[i.uses[1].id];
+                if (!a || !b || a->mask != ~b->mask) continue;
+                if (a->rotation) std::swap(a, b);
+                if (a->rotation || !b->encodable() || a->source.mode != i.defs[0].mode) continue;
+                b->write(i, a->source);
+                changed = true;
+                continue;
+            }
+            if (op != Opcode::Rlwinm && op != Opcode::And) continue;
+            Field field{i.uses[0], 0, 0};
+            if (op == Opcode::And) {
+                const auto side = constants[i.uses[1].id] ? 1U : 0U;
+                const auto mask = constants[i.uses[side].id];
+                if (!mask) continue;
+                field = {i.uses[1 - side], 0, *mask};
+            } else field = {i.uses[0], imm(i, 1), rotate_mask(i)};
+            if (auto inner = fields[field.source.id]) {
+                const auto mask = field.mask & std::rotl(inner->mask, static_cast<int>(field.rotation));
+                Field combined{inner->source, (inner->rotation + field.rotation) & 31, mask};
+                if (combined.encodable()) field = combined;
+            }
+            fields[id] = field;
+            if (field.encodable()) {
+                if (op == Opcode::Rlwinm && field.source == i.uses[0]) continue;
+                field.write(i);
+            } else if (!busy && op == Opcode::And && (field.mask <= 65535 || !(field.mask & 65535))) {
+                const bool high = field.mask > 65535;
+                i.opcode = high ? Opcode::Andis : Opcode::Andi;
+                i.uses = {field.source};
+                i.operands = {register_operand(field.source), immediate_operand(high ? field.mask >> 16 : field.mask)};
+                i.clobbers = {cr()};
+            } else continue;
+            changed = true;
+        }
+    }
+    return changed;
+}
 
 std::optional<native::EqualityBranch> equality_branch(const machine::Block& block) {
     const auto& code = block.instructions;
@@ -117,7 +203,8 @@ void expand_table(machine::Function& f, const hir::Module& module, std::size_t a
 }
 
 enum class Pass {
-    PropagateCopies, EliminateRedundantExpressions, EliminateRedundantLoads, EliminateDeadDefinitions, FormJumpTables
+    PropagateCopies, EliminateRedundantExpressions, EliminateRedundantLoads, EliminateDeadDefinitions, FormJumpTables,
+    FoldFields
 };
 using Stage = native::MachineStage;
 constexpr native::MachinePassInfo pass_infos[] = {
@@ -126,6 +213,7 @@ constexpr native::MachinePassInfo pass_infos[] = {
     {Pass::EliminateRedundantLoads, Stage::Canonicalization, "eliminate-redundant-loads"},
     {Pass::EliminateDeadDefinitions, Stage::Canonicalization, "eliminate-dead-machine-values"},
     {Pass::FormJumpTables, Stage::ControlFlow, "form-jump-tables"},
+    {Pass::FoldFields, Stage::Canonicalization, "fold-fields"},
 };
 
 } // namespace
@@ -138,6 +226,9 @@ void optimize_selected(native::FunctionLowering& lowering) {
     native::MachineFunctionPassManager passes;
     passes.add(pass_infos[0], [&](machine::Function& f) {
         return options.cprop_registers && native::propagate_word_copies(f, Opcode::Phi);
+    });
+    passes.add(pass_infos[5], [&](machine::Function& f) {
+        return options.machine_combine && fold_fields(f);
     });
     const auto pure = [](const machine::Instruction& i) {
         const auto virt = [](auto r) { return r.kind == machine::RegisterKind::Virtual; };
