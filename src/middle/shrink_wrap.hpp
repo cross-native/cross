@@ -48,9 +48,8 @@ using InstructionPredicate = std::function<bool(const Instruction&)>;
 [[nodiscard]] std::optional<BlockId> place_prologue(
     const Function& function, const std::vector<bool>& needs_frame);
 
-// Blocks, indexed by ID, that run with the frame established: every block
-// without shrink-wrapping, otherwise the blocks reachable from the prologue
-// block and those unreachable from the entry.
+// Blocks whose bodies execute with the frame established, including
+// heads, restore blocks and blocks unreachable from the entry.
 [[nodiscard]] std::vector<bool> framed_blocks(const Function& function);
 
 // Register effects and liveness for the physical value protected by a save slot.

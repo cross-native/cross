@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "backend/native/variable_locations.hpp"
 #include "middle/mir_analysis.hpp"
+#include "middle/shrink_wrap.hpp"
 
 #include <algorithm>
 #include <limits>
@@ -543,6 +544,17 @@ VariableLocations::VariableLocations(const machine::Function& function, Target g
     const auto held_states = [&](const machine::Block& source) {
         return native::held_states(function, source);
     };
+    // A location can outlive the last real use of its value. In
+    // particular a home valid at the end of a split call is gone
+    // once the enclosing frame has been released.
+    const auto framed = function.frame.regional() ? machine::framed_blocks(function) : std::vector<bool>{};
+    const auto remove_homes = [](State& state) {
+        std::erase_if(state, [](const auto& entry) {
+            const auto kind = entry.second.kind;
+            return kind == DebugLocation::Kind::Memory || kind == DebugLocation::Kind::LocalSlot ||
+                   kind == DebugLocation::Kind::Composite;
+        });
+    };
     if (target.resolved) {
         states_.resize(block_count);
         writing_.resize(block_count);
@@ -568,6 +580,7 @@ VariableLocations::VariableLocations(const machine::Function& function, Target g
                         if (location) state.emplace_back(value.variable, *location);
                     }
                 }
+                if (!framed.empty() && !framed[function.blocks[block].id.value]) remove_homes(state);
                 const auto written = this->written(function.blocks[block].instructions[index]);
                 auto reduced = state;
                 std::erase_if(reduced, [&](const auto& entry) {
@@ -687,6 +700,7 @@ VariableLocations::VariableLocations(const machine::Function& function, Target g
         auto occupants = available.entry(source.id);
         if (saves) contents = saves->entry(source);
         auto& states = states_[block];
+        bool outside = !framed.empty() && !framed[source.id.value];
         states.resize(count);
         for (std::size_t index = 0; index < count; ++index) {
             const auto& instruction = source.instructions[index];
@@ -706,6 +720,12 @@ VariableLocations::VariableLocations(const machine::Function& function, Target g
             auto after = occupants;
             available.advance(after, instruction);
             auto reduced = locate(values, live[index], occupants, after, writes);
+            if (instruction.frame_effect && function.frame.ends_at(source.id) &&
+                instruction.frame_effect->region == machine::FrameRegion::BodyRestore) outside = true;
+            if (outside) {
+                remove_homes(states[index]);
+                remove_homes(reduced);
+            }
             if (reduced != states[index]) writing_[block].emplace(index, std::move(reduced));
             // A call that splits values holds them in their homes while it
             // runs.

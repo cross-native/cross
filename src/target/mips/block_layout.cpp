@@ -271,7 +271,7 @@ void FunctionPlanner::lead_branch_targets(machine::Function& function) {
                 target->target.value >= function.blocks.size() ||
                 led[target->target.value] ||
                 function.blocks[target->target.value].id != target->target ||
-                function.frame.prologue_block == target->target) {
+                function.frame.begins_at(target->target)) {
                 continue;
             }
             led[target->target.value] = true;
@@ -470,7 +470,7 @@ std::optional<machine::BlockId> FunctionPlanner::branch_after(
     const machine::Function& function, const machine::Block& block,
     std::size_t first) const {
     if (block.instructions.empty() || block.id == function.entry ||
-        function.frame.prologue_block == block.id ||
+        function.frame.begins_at(block.id) ||
         labeled_block(function, block.id)) {
         return std::nullopt;
     }

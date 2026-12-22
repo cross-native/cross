@@ -692,8 +692,12 @@ void shrink_wrap_frame(machine::Function& function, const hir::Function& entity,
     };
     const bool size = options.optimize_for == OptimizationGoal::Size ||
                       options.optimize_for == OptimizationGoal::MinimumSize;
-    if (!native::wrap_components_separately(function, size, std::move(rules)) ||
-        function.debug_states.empty()) return;
+    const bool separate = native::wrap_components_separately(function, size, rules);
+    // The probe anchor moves with the whole frame. Its live ranges
+    // must now constrain the placement like any other saved register.
+    anchor.reset();
+    (void)native::wrap_frame_regions(function, machine::frame_blocks(function, is_phi, true), size, rules);
+    if (!separate || function.debug_states.empty()) return;
 
     // Locations have already been resolved. A separate restore can bring
     // the caller's register back well before the ordinary frame exit.

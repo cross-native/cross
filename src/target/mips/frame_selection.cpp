@@ -86,7 +86,8 @@ bool FunctionPlanner::lower_frame(machine::Function& function) {
             });
     partition_function(function);
     if (!function.frame.program) return false;
-    if (options_.delayed_branch && short_epilogue(function) && function.frame.components.empty()) {
+    if (!function.frame.regional() && options_.delayed_branch &&
+        short_epilogue(function) && function.frame.components.empty()) {
         const auto framed = machine::framed_blocks(function);
         const auto& epilogue = function.frame.program->epilogue;
         const auto jump_words = release6(subtarget_) ? 1U : 2U;
@@ -170,7 +171,7 @@ void FunctionPlanner::materialize_frame(machine::Function& function) {
     for (auto& block : function.blocks) {
         if (!block.reachable) continue;
         auto& code = block.instructions;
-        if (block.id == head) {
+        if (block.id == head || function.frame.begins_at(block.id)) {
             const auto first = std::find_if_not(code.begin(), code.end(), phi_instruction);
             auto placed = code.insert(first, program.prologue.begin(),
                                       program.prologue.end());
@@ -181,6 +182,12 @@ void FunctionPlanner::materialize_frame(machine::Function& function) {
                     effect.region = FrameRegion::PinnedPrologue;
                 else effect.region = FrameRegion::Entry;
             }
+        }
+        if (function.frame.ends_at(block.id)) {
+            auto placed = code.insert(code.end() - 1, program.epilogue.begin(), program.epilogue.end());
+            for (std::size_t i = 0; i < program.epilogue.size(); ++i)
+                placed++->frame_effect->region = FrameRegion::BodyRestore;
+            continue;
         }
         if (!framed[block.id.value] || code.empty() ||
             code.back().kind != InstructionKind::Return) continue;
@@ -944,7 +951,10 @@ void FunctionPlanner::wrap_components(machine::Function& function) {
             ? 0 : kept_register_bits(hir_, subtarget_, options_, function, reg);
     };
     rules.is_phi = phi_instruction;
-    (void)native::wrap_components_separately(function, size, std::move(rules));
+    (void)native::wrap_components_separately(function, size, rules);
+    if (!options_.unwind_tables && !options_.asynchronous_unwind_tables &&
+        options_.unwind_model == UnwindModel::None && pic_ == PicModel::None)
+        (void)native::wrap_frame_regions(function, machine::frame_blocks(function, phi_instruction), size, rules);
 }
 
 // Shrink-wrapping moves only the fixed frame program. Entry work that

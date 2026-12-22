@@ -63,4 +63,9 @@ bool wrap_components_separately(machine::Function& function,
 bool wrap_components_separately(machine::Function& function, bool size,
                                 ComponentRules rules);
 
+// Treat the complete frame as one component. Keep the existing
+// placement unless balanced regions around all frame uses cost less.
+bool wrap_frame_regions(machine::Function& function, std::vector<bool> needs,
+                        bool size, const ComponentRules& rules);
+
 } // namespace cross::native

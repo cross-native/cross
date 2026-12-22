@@ -209,12 +209,14 @@ void reuse_register_extensions(machine::Function& function) {
     propagate(function.entry, {});
     for (const auto& label : function.labels) propagate(label.block, {});
     if (function.frame.prologue_block) propagate(*function.frame.prologue_block, {});
+    for (auto head : function.frame.other_prologues) propagate(head, {});
     while (!pending.empty()) {
         const auto id = pending.back();
         pending.pop_back();
         auto& block = *entries[id.value].block;
         const auto out = walk(function, block, *entries[id.value].facts, false);
-        for (const auto dest : block.successors) propagate(dest, out);
+        for (const auto dest : block.successors)
+            propagate(dest, function.frame.ends_at(id) ? Facts{} : out);
     }
     for (auto& block : function.blocks)
         if (const auto& facts = entries[block.id.value].facts) walk(function, block, *facts, true);

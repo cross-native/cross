@@ -14,6 +14,7 @@
 #include "middle/mir.hpp"
 #include "middle/mir_analysis.hpp"
 
+#include <algorithm>
 #include <array>
 #include <cstdint>
 #include <limits>
@@ -621,9 +622,19 @@ struct FrameInfo {
     std::optional<PhysicalRegisterId> cfa_anchor_register;
     bool calls_clobber_cfa_anchor{};
     std::optional<FrameProgram> program;
-    // Shrink-wrapped frames run the prologue on entry to this block instead
-    // of at function entry; only exits reachable from it run the epilogue.
+    // A delayed prologue runs on entry to this block. A frame can
+    // also have disjoint regions which end before a branch. Returns
+    // restore implicitly when reached with an active frame.
     std::optional<BlockId> prologue_block;
+    std::vector<BlockId> other_prologues;
+    std::vector<BlockId> early_epilogues;
+    bool regional() const { return !early_epilogues.empty() || !other_prologues.empty(); }
+    bool begins_at(BlockId id) const {
+        return prologue_block == id || std::ranges::find(other_prologues, id) != other_prologues.end();
+    }
+    bool ends_at(BlockId id) const {
+        return std::ranges::find(early_epilogues, id) != early_epilogues.end();
+    }
     // Registers saved and restored inside blocks instead of by the program.
     std::vector<FrameComponent> components;
     bool has_frame_pointer{};

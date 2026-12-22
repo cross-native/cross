@@ -526,6 +526,8 @@ private:
         }
         if (frame.prologue_block) {
             out_ << " prologue-block " << block_name(*frame.prologue_block);
+            for (auto block : frame.other_prologues) out_ << " prologue-block " << block_name(block);
+            for (auto block : frame.early_epilogues) out_ << " epilogue-block " << block_name(block);
         }
         if (frame.has_frame_pointer) out_ << " frame-pointer";
         if (frame.elide_incoming_saves) out_ << " elide-incoming-saves";

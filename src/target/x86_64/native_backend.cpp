@@ -7,7 +7,7 @@
 #include "middle/mir_carry.hpp"
 #include "middle/mir_profile.hpp"
 #include "middle/mir_transform.hpp"
-#include "middle/shrink_wrap.hpp"
+#include "backend/native/shrink_wrap.hpp"
 #include "backend/native/function_jobs.hpp"
 #include "backend/native/block_profile.hpp"
 #include "backend/native/debug_info.hpp"
@@ -26011,8 +26011,21 @@ public:
                 !entity.variadic && !manual_plans_.find(function.source) &&
                 !has_hard_registers(function);
             if (shrink_wrap_candidate && can_shrink_wrap(function, entity)) {
-                function.frame.prologue_block =
-                    machine::place_prologue(function, frame_uses(function));
+                auto needs = frame_uses(function);
+                function.frame.prologue_block = machine::place_prologue(function, needs);
+                if (options_.shrink_wrap_separate) {
+                    native::ComponentRules rules;
+                    rules.is_phi = phi_instruction;
+                    rules.is_tail = [](const auto& value) { return value.tail_transfer; };
+                    rules.separable = [](machine::PhysicalRegisterId) { return true; };
+                    rules.covers = [](machine::PhysicalRegisterId id) {
+                        return std::vector{machine::FrameRegisterView{
+                            machine::Register::physical_register(id, {1})}};
+                    };
+                    const bool size = options_.optimize_for == OptimizationGoal::Size ||
+                                      options_.optimize_for == OptimizationGoal::MinimumSize;
+                    (void)native::wrap_frame_regions(function, std::move(needs), size, rules);
+                }
             }
             prepare_frame_body(function);
         }
@@ -27292,7 +27305,7 @@ private:
     // or, once its prologue has run, the body state.
     void cfi_enter_block(const machine::Function& function, machine::BlockId id) {
         if (!cfi_ && !records_) return;
-        const auto state = framed_[id.value] && function.frame.prologue_block != id
+        const auto state = framed_[id.value] && !function.frame.begins_at(id)
             ? cfi_body_ : frame_cfi().entry();
         if (cfi_) frame_cfi().transition(output_, cfi_state_, state);
         else cfi_state_ = state;
@@ -30722,6 +30735,7 @@ private:
             return;
         case machine::InstructionKind::Branch:
             copy_edge(owner.successors.front());
+            if (function.frame.ends_at(owner.id)) code.push_back(layout_step(transfer, Opcode::LayoutFrameExit));
             fallthrough_or_jump(owner.successors.front());
             return;
         case machine::InstructionKind::IndirectBranch: {
@@ -30920,6 +30934,7 @@ private:
         }
         for (const auto& instruction : function.frame.program->epilogue)
             emit_frame_instruction(function, instruction);
+        frame_active_ = false;
     }
 
     void emit_layout(const machine::Function& function, const machine::Instruction& value) {
@@ -31462,7 +31477,7 @@ private:
         }
         frame_active_ = framed_[value.id.value];
         cfi_enter_block(function, value.id);
-        if (function.frame.prologue_block == value.id) {
+        if (function.frame.begins_at(value.id)) {
             if (!value.instructions.empty()) {
                 pending_location_ = value.instructions.front().location;
                 pending_site_ = value.instructions.front().inline_site;
@@ -31492,7 +31507,9 @@ private:
             pending_site_ = instruction_value.inline_site;
             emitting_block_ = value.id.value;
             emitting_index_ = index;
-            if (locations_ && !is_edge_stub(value)) {
+            // A selected jump after LayoutFrameExit keeps the locations
+            // left by teardown. The body's homes no longer exist.
+            if (locations_ && !is_edge_stub(value) && (frame_active_ || !framed_[value.id.value])) {
                 debug_->variable_locations(output_, locations_->before(value.id, index),
                                            &locations_->writing(value.id, index));
             }

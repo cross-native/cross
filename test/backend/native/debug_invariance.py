@@ -61,6 +61,25 @@ def check_locations(cc, arch, flags, tests, directory):
                     result[match[1]] = entry
         return result
 
+    # A cold call rejoins a frameless path. A saved argument must
+    # not reappear in its old slot on the jump after stack teardown.
+    variables("backend/native/shrink_wrap/cold_calls.x", [*flags, "-O2", "-fno-ipa-ra", "-fno-eval-calls"])
+    info = subprocess.check_output([dump, "--debug-info", obj], text=True)
+    proc = next(p for p in info.split("DW_TAG_subprogram") if '("guarded")' in p)
+    low, high = (int(re.search(rf"DW_AT_{side}_pc\s+\(0x(\w+)\)", proc)[1], 16) for side in ("low", "high"))
+    frames = subprocess.check_output([dump, "--debug-frame", obj], text=True)
+    rows = {int(pc, 16): int(depth or 0)
+            for pc, depth in re.findall(r"  0x(\w+): CFA=\w+(?:\+(\d+))?", frames)
+            if low <= int(pc, 16) < high}
+    assert rows[low] == rows[max(rows)] < max(rows.values()), rows
+    homes = re.findall(r"\[0x(\w+), 0x(\w+)\): DW_OP_fbreg (-?\d+)", proc)
+    assert homes, proc
+    for start, end, offset in homes:
+        begin = int(start, 16)
+        for pc in [begin, *(pc for pc in rows if begin < pc < int(end, 16))]:
+            depth = rows[max(row for row in rows if row <= pc)]
+            assert depth > rows[low] and -depth <= int(offset) < 0, (hex(pc), offset, rows)
+
     source = "backend/native/debug_invariance.x"
     if arch == "mips":
         # Two adjacent loops can be peeled in one batch. Keep the
@@ -131,8 +150,8 @@ def main():
                    "target/x86_64/integer_forms.x"],
     }[args.arch])
     variants = [(name, flags) for name in cases]
+    variants.append(("backend/native/shrink_wrap/cold_calls.x", [*flags, "-fno-ipa-ra", "-fno-eval-calls"]))
     if args.arch == "aarch64":
-        variants.append(("backend/native/shrink_wrap/cold_calls.x", [*flags, "-fno-ipa-ra"]))
         variants.append(("target/aarch64/codegen/small_frames.x", [*flags, "-fno-ipa-ra"]))
     variants.append(("backend/native/debug_invariance.x", [*flags, "-fpeel-loops", "-fpeel-limit=300"]))
     if args.arch == "mips":

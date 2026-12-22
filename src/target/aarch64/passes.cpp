@@ -1759,6 +1759,8 @@ bool thread_jumps(machine::Function& function) {
     }
     function.entry = rename(function.entry);
     if (function.frame.prologue_block) function.frame.prologue_block = rename(*function.frame.prologue_block);
+    for (auto& id : function.frame.other_prologues) id = rename(id);
+    for (auto& id : function.frame.early_epilogues) id = rename(id);
     function.blocks = std::move(blocks);
     function.layout = std::move(layout);
     return true;

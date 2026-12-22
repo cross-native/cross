@@ -69,9 +69,9 @@ void reuse_flags(machine::Function& fn, const FlagReusePolicy& policy) {
         auto& block = fn.blocks[id];
         const auto preds = std::span(block.predecessors);
         Available known;
-        if (block.id != fn.entry && block.id != fn.frame.prologue_block &&
-            !preds.empty() && std::ranges::none_of(fn.labels,
-                [&](const auto& label) { return label.block == block.id; })) {
+        if (block.id != fn.entry && !fn.frame.begins_at(block.id) &&
+            !preds.empty() && std::ranges::none_of(preds, [&](auto pred) { return fn.frame.ends_at(pred); }) &&
+            std::ranges::none_of(fn.labels, [&](const auto& label) { return label.block == block.id; })) {
             // Unvisited predecessors (including back edges) and blocks
             // with edge programs export no fact.
             const auto first = outgoing[preds.front().value];

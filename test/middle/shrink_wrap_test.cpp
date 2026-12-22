@@ -562,5 +562,44 @@ int main() {
         ok = expect(invalid_components(valid).empty(),
                     "a valid hand placement was rejected") && ok;
     }
+    {
+        // One skipped arm of each diamond, the second in a loop.
+        auto function = graph({{1, 2}, {2}, {3, 4}, {4}, {2, 5}, {}});
+        call(function, 1);
+        call(function, 3);
+        terminate(function);
+        save_preserved(function);
+        function.blocks[0].prediction = cross::BranchPrediction{1, 2, cross::branch_certain / 100};
+        function.blocks[2].prediction = cross::BranchPrediction{3, 4, cross::branch_certain / 100};
+        function.blocks[4].prediction = cross::BranchPrediction{2, 5, 7 * cross::branch_certain / 8};
+        const auto needs = frame_blocks(function, is_phi);
+        ok = expect(!cross::native::wrap_frame_regions(function, needs, true, rules()),
+                    "a size goal duplicated the frame") && ok;
+        ok = expect(cross::native::wrap_frame_regions(function, needs, false, rules()) &&
+                    framed_blocks(function) == blocks(6, {1, 3}) &&
+                    invalid_components(function).empty(), "two disjoint frame regions") && ok;
+        auto missing = function;
+        missing.frame.early_epilogues.clear();
+        ok = expect(invalid_components(missing).find("paths disagree") != std::string::npos,
+                    "a join may not mix framed and frameless paths") && ok;
+        auto twice = function;
+        twice.frame.other_prologues.push_back({0});
+        ok = expect(invalid_components(twice).find("twice") != std::string::npos,
+                    "a path may not enter the frame twice") && ok;
+        auto outside = function;
+        outside.blocks[5].instructions.front().operands.emplace_back(StackSlotOperand{{0}, 0, i64});
+        ok = expect(invalid_components(outside).find("outside") != std::string::npos,
+                    "a slot was accessible after tearing down the frame") && ok;
+        auto edge = function;
+        Instruction move;
+        move.operands.emplace_back(StackSlotOperand{{0}, 0, i64});
+        edge.blocks[2].edge_programs.push_back({BlockId{4}, {move}});
+        ok = expect(invalid_components(edge).find("outside") != std::string::npos,
+                    "an unframed edge accessed the frame") && ok;
+        auto duplicate = function;
+        duplicate.frame.other_prologues.push_back(*function.frame.prologue_block);
+        ok = expect(invalid_components(duplicate).find("duplicate") != std::string::npos,
+                    "a block had two frame setups") && ok;
+    }
     return ok ? 0 : 1;
 }

@@ -222,7 +222,58 @@ std::optional<BlockId> place_prologue(const Function& function,
     return std::nullopt;
 }
 
+// Frame state on each incoming edge, before the prologue of the
+// destination. One visit per block suffices since every incoming edge
+// must deliver exactly the same state, including loop backedges.
+static std::string frame_states(const Function& function, std::vector<bool>& framed) {
+    const auto& frame = function.frame;
+    const auto count = function.blocks.size();
+    if (!frame.prologue_block || !frame.program || !placeable(function) ||
+        frame.elide_incoming_saves || frame.prologue_block->value >= count)
+        return "invalid shrink-wrapped frame region";
+    std::vector<bool> starts(count), ends(count);
+    starts[frame.prologue_block->value] = true;
+    for (auto id : frame.other_prologues) {
+        if (id.value >= count || starts[id.value]) return "invalid or duplicate frame setup";
+        starts[id.value] = true;
+    }
+    for (auto id : frame.early_epilogues) {
+        if (id.value >= count || ends[id.value]) return "invalid or duplicate frame restore";
+        ends[id.value] = true;
+    }
+    std::vector<std::int8_t> state(count, -1);
+    state[function.entry.value] = 0;
+    std::vector<std::uint32_t> pending{function.entry.value};
+    while (!pending.empty()) {
+        const auto id = pending.back();
+        pending.pop_back();
+        if (starts[id] && state[id]) return "frame established twice";
+        const bool active = starts[id] || state[id];
+        framed[id] = active;
+        const auto& block = function.blocks[id];
+        if (ends[id] && (!active || block.successors.empty()))
+            return "early epilogue without an active frame or continuation";
+        const bool leaves = active && !ends[id];
+        for (auto succ : block.successors) {
+            if (succ.value >= count) return "invalid frame region successor";
+            auto& next = state[succ.value];
+            if (next < 0) {
+                next = leaves;
+                pending.push_back(succ.value);
+            } else if (next != leaves) {
+                return "paths disagree whether the frame is active";
+            }
+        }
+    }
+    return {};
+}
+
 std::vector<bool> framed_blocks(const Function& function) {
+    if (function.frame.regional()) {
+        std::vector<bool> active(block_capacity(function), true);
+        (void)frame_states(function, active);
+        return active;
+    }
     std::vector<bool> result(block_capacity(function), true);
     if (!function.frame.prologue_block || !placeable(function) ||
         function.frame.prologue_block->value >= function.blocks.size()) {
@@ -386,6 +437,22 @@ std::vector<std::vector<std::size_t>> component_entry_states(
 }
 
 std::string invalid_components(const Function& function) {
+    if (function.frame.regional()) {
+        std::vector<bool> active(block_capacity(function), true);
+        if (auto error = frame_states(function, active); !error.empty()) return error;
+        const auto needs = frame_blocks(function, [](const Instruction&) { return false; }, true);
+        for (const auto& block : function.blocks) {
+            if (active[block.id.value]) continue;
+            if (needs[block.id.value]) return "frame reference outside the active frame";
+            for (const auto& edge : block.edge_programs) {
+                for (const auto& move : edge.instructions) {
+                    if (move.may_load || move.may_store || std::ranges::any_of(move.operands,
+                        [](const auto& op) { return std::holds_alternative<StackSlotOperand>(op); }))
+                        return "edge references a slot outside the active frame";
+                }
+            }
+        }
+    }
     const auto& components = function.frame.components;
     for (const auto& block : function.blocks) {
         for (const auto& instruction : block.instructions) {
@@ -482,6 +549,8 @@ std::string invalid_components(const Function& function) {
                            "register unrestored";
                 }
             }
+            if (saved && function.frame.ends_at(value.id))
+                return "frame ends with a separately wrapped register still saved";
             for (const auto successor : value.successors) {
                 if (successor.value >= count) continue;
                 auto& next = state[successor.value];

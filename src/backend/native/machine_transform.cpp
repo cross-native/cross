@@ -32,8 +32,9 @@ void elide_redundant_physical_copies(machine::Function& function, unsigned unit_
     std::unordered_multimap<unsigned, machine::Block*> children;
     std::vector<std::pair<machine::Block*, std::vector<unsigned>>> pending;
     for (auto& block : function.blocks) {
-        if (block.id != function.entry && block.id != function.frame.prologue_block &&
-            block.predecessors.size() == 1 && function.labels.empty())
+        if (block.id != function.entry && !function.frame.begins_at(block.id) &&
+            block.predecessors.size() == 1 && !function.frame.ends_at(block.predecessors.front()) &&
+            function.labels.empty())
             children.emplace(block.predecessors.front().value, &block);
         else
             pending.emplace_back(&block, std::vector<unsigned>{});
@@ -650,7 +651,7 @@ bool duplicate_branch_blocks(machine::Function& function,
     const auto tests_only = [&](std::uint32_t block) {
         const auto& value = function.blocks[block];
         if (block == function.entry.value || addressable(block) ||
-            function.frame.prologue_block == value.id ||
+            function.frame.begins_at(value.id) || function.frame.ends_at(value.id) ||
             value.instructions.empty() ||
             value.instructions.back().kind !=
                 machine::InstructionKind::ConditionalBranch) {
@@ -973,7 +974,7 @@ bool crossjump_allocated_tails(machine::Function& function,
         for (const auto entry : table.entries) address_taken.insert(entry.value);
     }
     const auto pinned = [&](machine::BlockId id) {
-        return id == function.entry || function.frame.prologue_block == id ||
+        return id == function.entry || function.frame.begins_at(id) || function.frame.ends_at(id) ||
             address_taken.contains(id.value) || (policy.is_addressable && policy.is_addressable(id));
     };
     const auto eligible = [&](const machine::Instruction& value) {
@@ -2656,7 +2657,7 @@ std::vector<DispatchCopy> dispatch_copies(
 
     const auto candidate = [&](const machine::Block& tail) {
         const auto& code = tail.instructions;
-        if (tail.cold || tail.id == function.entry || function.frame.prologue_block == tail.id ||
+        if (tail.cold || tail.id == function.entry || function.frame.begins_at(tail.id) || function.frame.ends_at(tail.id) ||
             !tail.probes.empty() || !tail.edge_programs.empty() || code.size() <= policy.trailing ||
             tail.predecessors.size() < 2 || tail.successors.size() < 2 ||
             code.back().kind != Kind::IndirectBranch || code.back().exhaustive_targets ||
@@ -3372,7 +3373,7 @@ bool duplicate_layout_returns(
 
         for (const auto target : head.successors) {
             auto& tail = function.blocks[target.value];
-            if (target == function.entry || target == function.frame.prologue_block ||
+            if (target == function.entry || function.frame.begins_at(target) || function.frame.ends_at(target) ||
                 tail.cold != head.cold || tail.predecessors.size() < 2 ||
                 tail.instructions.size() != 1 || tail.instructions.back().kind != Kind::Return ||
                 std::ranges::any_of(function.labels, [&](const auto& label) { return label.block == target; }))

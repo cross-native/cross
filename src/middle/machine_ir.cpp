@@ -716,7 +716,7 @@ bool verify(const Function& function, Diagnostics& diagnostics) {
         ok = fail(diagnostics, function.location,
                   "machine outgoing-argument alignment must be a power of two");
     }
-    if (function.frame.prologue_block &&
+    if (function.frame.prologue_block && !function.frame.regional() &&
         (function.frame.elide_incoming_saves ||
          !valid_prologue_block(function, *function.frame.prologue_block))) {
         ok = fail(diagnostics, function.location,

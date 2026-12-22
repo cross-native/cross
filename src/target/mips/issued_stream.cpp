@@ -1023,7 +1023,7 @@ void FunctionPlanner::cfi_enter_block(const machine::Function& function, machine
     if (!plan_.cfi || !function.frame.program) return;
     // Entry setup and the ordinary entry block share a CFA state.
     if (!function.frame.prologue_block && id == function.entry) return;
-    if (!plan_.framed[id.value] || function.frame.prologue_block == id) {
+    if (!plan_.framed[id.value] || function.frame.begins_at(id)) {
         frame_directives(false, [&](std::ostream& out) {
             frame_cfi().transition(out, plan_.cfi_state, frame_cfi().entry());
         });
@@ -2222,7 +2222,7 @@ void FunctionPlanner::build_issued_stream(const machine::Function& function,
         }
         plan_.frame_active = plan_.framed[found->id.value];
         cfi_enter_block(function, found->id);
-        if (function.frame.prologue_block == found->id) {
+        if (function.frame.begins_at(found->id)) {
             const auto first = std::find_if_not(found->instructions.begin(),
                 found->instructions.end(), [](const auto& value) {
                     return is_frame_entry(value) || prologue_save(value);

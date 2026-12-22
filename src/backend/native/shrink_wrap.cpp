@@ -64,9 +64,10 @@ public:
 
     // The regions that cover every block needing the component, or nullopt
     // when they cannot.
-    std::optional<std::vector<Region>> place() {
+    std::optional<std::vector<Region>> place(std::vector<bool> needs = {}) {
         const auto count = function_.blocks.size();
-        std::vector<bool> needs(count);
+        whole_frame_ = !needs.empty();
+        needs.resize(count);
         for (const auto& component : components_) {
             const auto out = component_live_out(function_, component);
             for (std::uint32_t block = 0; block < count; ++block) {
@@ -196,6 +197,10 @@ private:
         const auto& value = function_.blocks[block];
         if (value.instructions.empty()) return false;
         const auto& terminator = value.instructions.back();
+        // A stack adjustment can change flags. Edge programs and
+        // conditional branches must still see the original state.
+        if (whole_frame_ && (terminator.kind == InstructionKind::ConditionalBranch ||
+                             !value.edge_programs.empty())) return false;
         if (terminator.kind != InstructionKind::Return &&
             terminator.kind != InstructionKind::Branch &&
             terminator.kind != InstructionKind::ConditionalBranch) {
@@ -440,6 +445,7 @@ private:
     std::vector<BlockFacts> facts_;
     std::vector<BlockState> scratch_;
     std::size_t generation_{};
+    bool whole_frame_{};
     std::vector<std::uint64_t> minimum_save_, minimum_restore_;
     const Function& function_;
     const Dominance& tree_;
@@ -566,6 +572,83 @@ bool wrap_components_separately(Function& function, bool size, ComponentRules ru
     rules.size = size;
     rules.instruction_weight = size ? 0 : run / 4U;
     return wrap_components_separately(function, frequency, rules);
+}
+
+bool wrap_frame_regions(Function& function, std::vector<bool> needs,
+                        bool size, const ComponentRules& rules) {
+    auto& frame = function.frame;
+    if (!placeable(function) || !frame.program || frame.program->prologue.empty() ||
+        frame.program->epilogue.empty() || frame.dynamic_stack || frame.elide_incoming_saves ||
+        frame.program->entry_alignment < frame.program->body_alignment ||
+        needs[function.entry.value]) return false;
+
+    // A local address can escape its defining block. Unlike a call
+    // split, a spill without a register home can also outlive the region.
+    for (const auto& slot : function.stack_slots) {
+        if (slot.elided) continue;
+        if (slot.kind == StackSlotKind::Local ||
+            (slot.kind == StackSlotKind::Spill &&
+             (!slot.spill_for || !storage_register(function, slot.spill_for->value)))) return false;
+    }
+
+    const auto count = function.blocks.size();
+    const auto tree = dominance(function);
+    const auto framed = framed_blocks(function);
+    const auto head = frame.prologue_block.value_or(function.entry).value;
+    const auto& program = *frame.program;
+    // Include live-through blocks. Restoring in a gap between two
+    // uses would replace a local value with the caller's register.
+    std::vector<FrameComponent> saved;
+    for (const auto& save : program.prologue) {
+        if (!save.frame_effect) continue;
+        for (const auto& piece : save.frame_effect->transfers) {
+            const PhysicalRegisterId id{piece.reg.id};
+            if (!rules.separable(id)) continue;
+            const auto kept = rules.kept_bits ? rules.kept_bits(id) : 0;
+            saved.push_back({piece.reg, static_cast<std::uint16_t>(kept ? kept : piece.reg.mode.bits),
+                             rules.covers(id)});
+        }
+    }
+    if (!frame.components.empty()) {
+        const auto nested = component_entry_states(function);
+        for (std::size_t i = 0; i < count; ++i) if (!nested[i].empty()) needs[i] = true;
+    }
+    for (std::uint32_t i = 0; i < count; ++i) if (!tree.reachable(i)) needs[i] = false;
+
+    constexpr std::uint64_t run = 1024;
+    const auto frequency = estimated_block_frequencies(function, run);
+    const auto weight = size ? 0U : run / 16;
+    ComponentPlacer placer(function, tree, framed, head, saved, rules, frequency, weight);
+    const auto regions = placer.place(std::move(needs));
+    if (!regions) return false;
+
+    // At size goals assume one shared return epilogue. Do not trade
+    // it for multiple copies or add an extra setup.
+    std::uint64_t whole = frequency[head] + 2 * weight;
+    for (const auto& block : function.blocks) {
+        if (tree.reachable(block.id.value) && framed[block.id.value] && !block.instructions.empty() &&
+            block.instructions.back().kind == InstructionKind::Return)
+            whole += frequency[block.id.value];
+    }
+    std::uint64_t cost = 0;
+    std::vector<BlockId> starts, ends;
+    std::size_t exits = 0;
+    for (const auto& region : *regions) {
+        if (region.head == head) return false;
+        starts.push_back({region.head});
+        cost += region.cost;
+        exits += region.exits.size();
+        for (auto exit : region.exits) {
+            if (function.blocks[exit].instructions.back().kind != InstructionKind::Return)
+                ends.push_back({exit});
+        }
+    }
+    if (cost >= whole || (size && (exits > 1 || starts.size() > 1)) ||
+        (starts.size() == 1 && ends.empty())) return false;
+    frame.prologue_block = starts.front();
+    frame.other_prologues.assign(starts.begin() + 1, starts.end());
+    frame.early_epilogues = std::move(ends);
+    return true;
 }
 
 } // namespace cross::native

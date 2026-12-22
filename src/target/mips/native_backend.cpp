@@ -947,7 +947,7 @@ PhysicalSet edge_entry_reads(const Subtarget& subtarget, const machine::Function
                              std::optional<std::size_t> moved,
                              const std::function<bool(std::size_t)>& omitted,
                              std::size_t first, std::size_t* consumer) {
-    if (function.frame.prologue_block == target.id) return {};
+    if (function.frame.begins_at(target.id)) return {};
     PhysicalSet inputs;
     bool copies = false;
     for (std::size_t i = first; i < target.instructions.size(); ++i) {
@@ -18327,7 +18327,7 @@ private:
         using Kind = machine::InstructionKind;
         if (!options_.delayed_branch || !subtarget_.has_feature(Feature::BranchLikely) || naked_ ||
             arm.instructions.empty() || source.instructions.empty() || join.instructions.empty() ||
-            arm.instructions.back().kind != Kind::Branch || function.frame.prologue_block == arm.id)
+            arm.instructions.back().kind != Kind::Branch || function.frame.begins_at(arm.id))
             return;
         const auto& branch = source.instructions.back();
         if (branch.kind != Kind::ConditionalBranch || branch.condition_predicate == Opcode::Machine ||
@@ -18416,7 +18416,7 @@ private:
             for (unsigned hop = 0; hop < 2; ++hop) {
                 const auto& block = function.blocks[id.value];
                 if (id == source.id || id == function.entry || block.cold != source.cold ||
-                    function.frame.prologue_block == id) break;
+                    function.frame.begins_at(id)) break;
                 const auto first = std::ranges::find_if_not(block.instructions, [&](const auto& op) {
                     return (sampled && phi_instruction(op)) || frame_schedule_silent(function, op);
                 });

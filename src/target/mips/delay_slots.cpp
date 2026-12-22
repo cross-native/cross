@@ -124,7 +124,7 @@ const machine::Instruction* FunctionPlanner::inlined_return(
     const machine::Function& function, machine::BlockId predecessor,
     machine::BlockId successor, bool candidate) const {
     if (!options_.delayed_branch || !direct_return() ||
-        function.frame.prologue_block == successor) {
+        function.frame.begins_at(successor)) {
         return nullptr;
     }
     const auto* block = find_block(function, successor);
@@ -1238,7 +1238,7 @@ std::optional<DelayPlan> FunctionPlanner::scan_local_slot(
         // the lost issue cycle when comparing local candidates.
         const auto incoming_slot = [&](std::size_t slot) {
             if (!sequence[slot]->may_load || block.predecessors.size() != 1 ||
-                function.frame.prologue_block == block.id ||
+                function.frame.begins_at(block.id) ||
                 !std::ranges::all_of(std::span(sequence).first(slot),
                     [&](const auto* op) { return no_output_prefix(function, *op); })) return false;
             const auto& from = function.blocks[block.predecessors.front().value];
@@ -1260,7 +1260,7 @@ std::optional<DelayPlan> FunctionPlanner::scan_local_slot(
             const auto id = block.successors.front();
             const auto* target = find_block(function, id);
             if (target && target->cold == block.cold &&
-                function.frame.prologue_block != id &&
+                !function.frame.begins_at(id) &&
                 layout_successor(function, block.id) != id &&
                 !edge_has_phi_copies(function, block.id, id)) {
                 if (const auto bridge = forwarded_operation(function, SlotPlanning{}, id)) {
@@ -1492,7 +1492,7 @@ void FunctionPlanner::plan_cross_block_delays(const machine::Function& function,
         if (block.instructions.empty() || block.id == function.entry ||
             block.predecessors.size() != 1 ||
             plan_.unfilled_slots.contains(block.id.value) ||
-            function.frame.prologue_block == block.id ||
+            function.frame.begins_at(block.id) ||
             block.instructions.back().kind ==
                 machine::InstructionKind::Return ||
             scan_local_slot(function, block) ||
@@ -2046,7 +2046,7 @@ void FunctionPlanner::plan_fallthrough_delays(const machine::Function& function,
         const auto taken = *next == yes->target ? no->target
                                                 : yes->target;
         const auto* fallthrough = find_block(function, *next);
-        const bool prologue = function.frame.prologue_block == *next;
+        const bool prologue = function.frame.begins_at(*next);
         if (!fallthrough || fallthrough->predecessors.size() != 1 ||
             fallthrough->id == function.entry ||
             labeled_block(function, fallthrough->id) ||
@@ -2369,7 +2369,7 @@ bool FunctionPlanner::place_guarded_join_slots(machine::Function& function,
         const auto& test = function.blocks[id.value];
         if (!test.sampled_executions().value_or(0) || test.predecessors.size() != 1 ||
             test.successors.size() != 2 || test.instructions.empty() ||
-            id == function.entry || function.frame.prologue_block == id ||
+            id == function.entry || function.frame.begins_at(id) ||
             labeled_block(function, id) || plan_.unfilled_slots.contains(id.value) ||
             slots.preceding.contains(id.value) || slots.fallthrough.contains(id.value) ||
             scan_local_slot(function, test)) continue;
@@ -2390,7 +2390,7 @@ bool FunctionPlanner::place_guarded_join_slots(machine::Function& function,
             edge_has_phi_copies(function, id, arm_id)) continue;
         const auto arm = forwarded_operation(function, slots, arm_id);
         const auto& join = function.blocks[join_id.value];
-        if (!arm || arm->target != join_id || function.frame.prologue_block == join_id ||
+        if (!arm || arm->target != join_id || function.frame.begins_at(join_id) ||
             plan_.framed[id.value] != plan_.framed[join_id.value]) continue;
         const auto first = std::ranges::find_if_not(join.instructions,
             [&](const auto& op) { return no_output_prefix(function, op); });
@@ -2613,7 +2613,7 @@ void FunctionPlanner::plan_successor_delay_slots(const machine::Function& functi
             source.instructions.back().kind == machine::InstructionKind::Branch;
         // Only an unconditional jump can borrow a word in another
         // section. Its resume label remains in that section.
-        if (function.frame.prologue_block == target ||
+        if (function.frame.begins_at(target) ||
             (!cross_section_jump && find_block(function, target)->cold != source.cold) ||
             (!inline_copies &&
              layout_successor(function, source.id) == target) ||
@@ -2623,7 +2623,7 @@ void FunctionPlanner::plan_successor_delay_slots(const machine::Function& functi
         const auto edge_target = target;
         target = threaded_target(function, target);
         if ((inline_copies && target != edge_target) ||
-            function.frame.prologue_block == target) {
+            function.frame.begins_at(target)) {
             return;
         }
         const auto* successor = find_block(function, target);
@@ -2931,7 +2931,7 @@ FunctionPlanner::common_successor_loads(const machine::Function& function,
         return std::nullopt;
     const auto head = [&](machine::BlockId id) -> std::optional<InstructionPosition> {
         if (id == source.id || id == function.entry || labeled_block(function, id) ||
-            id == function.frame.prologue_block ||
+            function.frame.begins_at(id) ||
             edge_has_phi_copies(function, source.id, id) ||
             plan_.framed[id.value] != plan_.framed[source.id.value]) return std::nullopt;
         const auto& arm = function.blocks[id.value];
@@ -3077,8 +3077,8 @@ bool FunctionPlanner::fill_common_branch_slots(machine::Function& function,
             std::ranges::find(join.predecessors, id) == join.predecessors.end() ||
             std::ranges::find(join.predecessors, rare) == join.predecessors.end() ||
             common == function.entry || labeled_block(function, rare) ||
-            labeled_block(function, common) || function.frame.prologue_block == rare ||
-            function.frame.prologue_block == common || source.cold != arm.cold ||
+            labeled_block(function, common) || function.frame.begins_at(rare) ||
+            function.frame.begins_at(common) || source.cold != arm.cold ||
             source.cold != join.cold ||
             plan_.framed[id.value] != plan_.framed[rare.value] ||
             plan_.framed[id.value] != plan_.framed[common.value] ||
@@ -3617,7 +3617,7 @@ void FunctionPlanner::exchange_branch_slots(machine::Function& function, BlockTr
     };
     const auto plain_entry = [&](const machine::Block& block) {
         const auto& bound = layout.block(block.id);
-        return block.id != function.entry && function.frame.prologue_block != block.id &&
+        return block.id != function.entry && !function.frame.begins_at(block.id) &&
             !labeled_block(function, block.id) && !bound.resume && !bound.phi_forward;
     };
     for (std::size_t b = 0; b + 2 < layout.emitted_blocks.size(); ++b) {

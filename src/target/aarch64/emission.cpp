@@ -1376,7 +1376,7 @@ private:
             for (const auto& block : function.blocks) {
                 const auto id = block.id.value;
                 auto& state = block_cfi[id];
-                state = framed[id] && function.frame.prologue_block != block.id
+                state = framed[id] && !function.frame.begins_at(block.id)
                     ? cfi_body_ : cfi_frame_.entry();
                 for (const auto at : states[id]) {
                     state.saves.emplace_back(dwarf_register(function.frame.components[at].saved.id),

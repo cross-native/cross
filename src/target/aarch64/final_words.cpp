@@ -49,7 +49,7 @@ public:
                 ? std::optional(function_.layout[index + 1]) : std::nullopt;
             framed_ = framed[block.id.value];
             select_block(block, next);
-            if (function_.frame.prologue_block == block.id) {
+            if (function_.frame.begins_at(block.id)) {
                 const auto& prologue = function_.frame.program->prologue;
                 block.instructions.insert(block.instructions.begin(), prologue.begin(), prologue.end());
                 for (std::size_t at = 0; at < prologue.size(); ++at) {
@@ -81,6 +81,8 @@ private:
             auto& instruction = code[index];
             near_ = &instruction;
             keep_ = true;
+            if (index + 1 == code.size() && function_.frame.ends_at(block.id))
+                epilogue(instruction);
             select(instruction, block, next);
             if (!expanded && extra_.empty() && keep_) continue;
             if (!expanded && !keep_ && extra_.size() == 1) {
@@ -123,6 +125,8 @@ private:
         auto& anchor = extra_.back();
         anchor.debug_continuation = false;
         anchor.debug_state = near_->debug_state;
+        // A sibling transfer has no returning call clobbers.
+        if (opcode == Opcode::DebugExit && near_->tail_transfer) return;
         anchor.defs = near_->defs;
         anchor.clobbers = near_->clobbers;
     }

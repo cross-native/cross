@@ -46,6 +46,35 @@
     return *p + code;
 }
 
+// Each cold path must restore before the next test. Both can run.
+[[noinline]] global i32 disjoint(i32 *p, i32 a, i32 b) {
+    if ($::expect(a != 0, 0)) adjust(p, a);
+    p[1] = *p;
+    if ($::expect(b != 0, 0)) adjust(p, b);
+    return *p;
+}
+
+global volatile i32 trips;
+global volatile i32 visits;
+
+[[noinline]] global void tick() { visits += 1; }
+
+// No value needs a preserved register. Both transfers can leave the
+// frame before the next test, including on a loop backedge.
+[[noinline]] global i32 revisit() {
+    if ($::expect(trips < 0, 0)) {
+        tick();
+        if (visits == -1) stop();
+        if (visits == -2) $::trap();
+        trips = -trips;
+    }
+    while (trips > 0) {
+        trips -= 1;
+        if ($::expect((trips & 1) != 0, 0)) tick();
+    }
+    return visits;
+}
+
 global i32 test_entry() {
     i32 data[3] = {9, 0, 0};
     if (guarded(data, 4, 21, 2) != 32 || data[1] != 21 || data[2] != 2) return 1;
@@ -54,6 +83,16 @@ global i32 test_entry() {
     data[0] = 1;
     if (repeat(data, 8) != 68 || data[0] != 65) return 4;
     if (checked(data, 0) != 65 || checked(data, 5) != 75) return 5;
+    data[0] = 3;
+    if (disjoint(data, 0, 0) != 3 || data[1] != 3) return 6;
+    if (disjoint(data, 1, 0) != 4 || data[1] != 4) return 7;
+    if (disjoint(data, 0, 2) != 6 || data[1] != 4) return 8;
+    if (disjoint(data, 2, 3) != 11 || data[1] != 8) return 9;
+    visits = 0;
+    trips = -10;
+    if (revisit() != 6 || trips != 0) return 10;
+    trips = 5;
+    if (revisit() != 8 || trips != 0) return 11;
     return 0;
 }
 
