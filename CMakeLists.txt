@@ -17807,6 +17807,8 @@ if(BUILD_TESTING)
         endif()
         add_native_matrix_runtime(address_groups address-groups middle
             "middle;feature.optimization;feature.pointer" ${flags})
+        add_native_matrix_runtime(address_rows address-rows middle
+            "middle;feature.optimization;feature.pointer" ${flags})
         set(name cross_runtime_address_groups_mips64el_n64_${mode})
         add_test(NAME ${name}
             COMMAND "${CMAKE_COMMAND}"
@@ -17818,6 +17820,13 @@ if(BUILD_TESTING)
         set_tests_properties(${name} PROPERTIES
             LABELS "check.runtime;arch.mips;backend.native;middle;feature.optimization;feature.pointer;isa.mips64;profile.n64;endian.little;opt.O2"
             SKIP_REGULAR_EXPRESSION "skipping MIPS")
+    endforeach()
+    foreach(arch mips powerpc)
+        add_test(NAME cross_address_rows_codegen_${arch}
+            COMMAND "${Python3_EXECUTABLE}" -B "${CMAKE_SOURCE_DIR}/test/middle/address_rows.py"
+                    $<TARGET_FILE:cross_cc> "${CMAKE_SOURCE_DIR}/test/middle/address_rows.x" ${arch})
+        set_tests_properties(cross_address_rows_codegen_${arch} PROPERTIES
+            LABELS "check.compile;arch.${arch};backend.native;middle;feature.optimization;feature.pointer;opt.O2")
     endforeach()
     set(register_record_dir "${CMAKE_SOURCE_DIR}/test/backend/native")
     set(register_record_labels "backend.native;feature.records;feature.abi;opt.O2")
