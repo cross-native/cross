@@ -188,6 +188,7 @@ bool place_implicit_defs(machine::Function& function, const MachineInstructionPr
     const auto implicit = [&](Register r) {
         return r.kind == RegisterKind::Virtual && undefined.contains(r.id);
     };
+    std::unordered_set<std::uint32_t> placed;
     for (auto& block : function.blocks) {
         std::vector<Instruction> code;
         for (auto& op : block.instructions) {
@@ -201,9 +202,19 @@ bool place_implicit_defs(machine::Function& function, const MachineInstructionPr
                     op.operands.erase(at, at + 2);
                 }
             } else {
-                for (auto it = op.uses.begin(); it != op.uses.end(); ++it) {
-                    if (implicit(*it) && std::find(op.uses.begin(), it, *it) == it)
-                        code.push_back(implicit_def(*it, op.location));
+                const auto uses = op.uses;
+                for (auto it = uses.begin(); it != uses.end(); ++it) {
+                    if (!implicit(*it) || std::find(uses.begin(), it, *it) != it) continue;
+                    auto value = *it;
+                    // Every instruction after the first takes a register of its own.
+                    if (!placed.insert(value.id).second) {
+                        value = clone_register(function, *it);
+                        std::ranges::replace(op.uses, *it, value);
+                        for (auto& operand : op.operands)
+                            if (auto* reg = std::get_if<RegisterOperand>(&operand); reg && reg->value == *it)
+                                reg->value = value;
+                    }
+                    code.push_back(implicit_def(value, op.location));
                 }
             }
             code.push_back(std::move(op));

@@ -64,6 +64,12 @@ static volatile Unsigned stored;
     result = first ? *a + 1u128 : *b - 1u128;
 }
 
+// Compile only: the sum and its carry both read an undefined word.
+global u128 unknown_sum(u128 n) {
+    u128 x;
+    return x + n;
+}
+
 global u32 test_main() {
     const u128 word = 1u128 << 64;
     Unsigned a;
