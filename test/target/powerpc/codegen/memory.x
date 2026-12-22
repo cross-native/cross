@@ -116,6 +116,16 @@ global u32 word = 0xa1b2c3d4u32;
     return sum;
 }
 
+// A loop between the condition and the end of the pass.
+[[noinline]] global u32 odd_places(u8 *to, in const u32 *from, u32 n) {
+    u32 ones = 0u32;
+    for (u32 i = 0u32; i < n; ++i) {
+        if ((from[i] & 1u32) != 0u32) to[i] = (u8)(to[i] + 1u8);
+        for (u32 rest = from[i]; rest != 0u32; rest >>= 1) ones += rest & 1u32;
+    }
+    return ones;
+}
+
 global i32 test() {
     u8 bytes[16];
     for (u32 i = 0u32; i < 16u32; ++i) bytes[i] = (u8)(0xf1u32 + i);
@@ -170,5 +180,8 @@ global i32 test() {
     // The written row feeds later passes.
     if (merge(left + 1, left, left, 5u32) != 2u32 || left[1] != 1u32 || left[2] != 1u32 || left[5] != 1u32) return 23;
     if (pairs(right, 3u32) != 0u32 || pairs(left, 3u32) != 13u32) return 24;
+    u8 marks[6] = {};
+    if (odd_places(marks, merged, 6u32) != 13u32) return 25;
+    if (marks[0] != 0u8 || marks[1] != 0u8 || marks[2] != 1u8 || marks[3] != 0u8 || marks[4] != 0u8) return 26;
     return 0;
 }

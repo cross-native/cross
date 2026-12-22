@@ -8,6 +8,7 @@
 #include "backend/native/known_bits.hpp"
 #include "backend/native/machine_transform.hpp"
 #include "backend/native/variable_locations.hpp"
+#include "common/control_flow.hpp"
 #include "target/powerpc/machine.hpp"
 
 #include <algorithm>
@@ -406,6 +407,22 @@ bool count_loops(machine::Function& f, bool speed) {
         const auto eq = std::get<machine::BlockOperand>(branch.operands[test == 6 ? 2 : 1]).target;
         if (headers[eq.value] == h) continue;
         if (top ? headers[ne.value] != h : ne != header.id) continue;
+        // The comparison that lets the loop start only where START, zero if
+        // FROM_ZERO, differs from END.
+        const auto guard = [&](machine::Register start, machine::Register end, bool from_zero) -> I* {
+            auto& before = pre.instructions;
+            if (before.size() < 2 || before.back().kind != InstructionKind::ConditionalBranch) return nullptr;
+            auto& test = before[before.size() - 2];
+            const auto condition = imm(before.back(), 0);
+            if ((condition & 3) != 2 ||
+                std::get<machine::BlockOperand>(before.back().operands[condition == 6 ? 1 : 2]).target != header.id)
+                return nullptr;
+            const bool same = test.opcode == Opcode::Cmpw || test.opcode == Opcode::Cmplw
+                ? test.uses[0] == start && test.uses[1] == end
+                : (test.opcode == Opcode::Cmpwi || test.opcode == Opcode::Cmplwi) && from_zero &&
+                  test.uses[0] == end && imm(test, 1) == 0;
+            return same ? &test : nullptr;
+        };
         for (const auto& iv : inductions(header, latch)) {
             if (cmp.uses.front() != (top ? iv.current : iv.next) || !virt(iv.first)) continue;
             const bool dedicated = uses[iv.current.id] == 1U + top && uses[iv.next.id] == 1U + !top;
@@ -413,6 +430,8 @@ bool count_loops(machine::Function& f, bool speed) {
             const auto first = constant(iv.first);
             std::optional<unsigned> trips;
             auto source = iv.first;
+            std::optional<machine::Register> span;
+            I* entered = nullptr;
             unsigned shift = 0;
             if (cmp.uses.size() == 1) {
                 const auto end = imm(cmp, 1);
@@ -434,13 +453,24 @@ bool count_loops(machine::Function& f, bool speed) {
                     distance = imm(*limit, 1);
                 else if (first && constant(bound)) distance = *constant(bound) - *first;
                 if (distance && *distance && !(*distance % iv.step)) trips = *distance / iv.step;
-                else if (first == 0 && std::has_single_bit(iv.step) && limit->opcode == Opcode::Rlwinm &&
-                         !(rotate_mask(*limit) & (iv.step - 1)) && top) {
-                    source = bound;
-                    shift = static_cast<unsigned>(std::countr_zero(iv.step));
-                } else continue;
+                else {
+                    // The distance from zero, or between two addresses.
+                    const bool down = iv.step >> 31;
+                    const auto step = down ? 0U - iv.step : iv.step;
+                    const auto* far = down ? def[iv.first.id] : limit;
+                    const auto near = down ? bound : iv.first;
+                    if (first == 0 && !down) span = bound;
+                    if (far && far->opcode == Opcode::Add)
+                        for (const auto side : {0U, 1U}) if (far->uses[side] == near) span = far->uses[1 - side];
+                    if (!span || !virt(*span) || !std::has_single_bit(step)) continue;
+                    const auto* scaled = def[span->id];
+                    if (step > 1 && (!scaled || scaled->opcode != Opcode::Rlwinm || rotate_mask(*scaled) & (step - 1)))
+                        continue;
+                    if (!top && !(entered = guard(iv.first, bound, first == 0))) continue;
+                    shift = static_cast<unsigned>(std::countr_zero(step));
+                }
             }
-            if (!top && iv.step != ~0U && (!trips || !*trips)) continue;
+            if (!top && !span && iv.step != ~0U && (!trips || !*trips)) continue;
             auto& init = setup[entry.value];
             const auto make = [&](Opcode op, machine::Register dst, std::vector<machine::Register> inputs,
                                   std::vector<machine::Operand> operands) {
@@ -455,11 +485,21 @@ bool count_loops(machine::Function& f, bool speed) {
                 source = native::clone_register(f, iv.current);
                 make(Opcode::MovImmediate, source, {}, {immediate_operand(*trips + top)});
             } else {
+                if (span) source = *span;
                 if (shift) {
+                    const auto& scaled = *def[span->id];
                     const auto tmp = native::clone_register(f, iv.current);
-                    make(Opcode::Rlwinm, tmp, {source}, {register_operand(source), immediate_operand(32 - shift),
-                         immediate_operand(shift), immediate_operand(31)});
+                    const auto mask = rotate_mask(scaled) >> shift;
+                    source = scaled.uses[0];
+                    make(Opcode::Rlwinm, tmp, {source}, {register_operand(source),
+                         immediate_operand((imm(scaled, 1) + 32 - shift) & 31),
+                         immediate_operand(static_cast<unsigned>(std::countl_zero(mask))),
+                         immediate_operand(31U - static_cast<unsigned>(std::countr_zero(mask)))});
                     source = tmp;
+                }
+                if (entered) {
+                    *entered = {};
+                    make(Opcode::Cmpwi, cr(), {source}, {register_operand(source), immediate_operand(0)});
                 }
                 if (top) {
                     const auto tmp = native::clone_register(f, iv.current);
@@ -520,40 +560,72 @@ bool fold_offsets(machine::Function& f) {
 bool rebase_updates(machine::Function& f) {
     const auto headers = native::innermost_loop_headers(f);
     std::vector<unsigned> uses(f.virtual_registers.size());
-    for (const auto& b : f.blocks) for (const auto& i : b.instructions)
-        for (auto r : i.uses) if (r.kind == machine::RegisterKind::Virtual) ++uses[r.id];
+    std::vector<std::vector<std::uint32_t>> loops(f.blocks.size());
+    for (const auto& b : f.blocks) {
+        if (const auto loop = headers[b.id.value]) loops[*loop].push_back(b.id.value);
+        for (const auto& i : b.instructions)
+            for (auto r : i.uses) if (r.kind == machine::RegisterKind::Virtual) ++uses[r.id];
+    }
+    struct Access {
+        std::uint32_t block;
+        std::size_t at;
+        std::int32_t offset;
+    };
+    struct Move {
+        std::uint32_t block;
+        std::size_t at, from;
+        machine::Instruction step;
+    };
+    std::optional<Dominance> dominance;
     std::vector<bool> biased(uses.size());
     std::vector<std::pair<machine::BlockId, machine::Instruction>> setup;
     bool changed = false;
     for (auto& header : f.blocks) {
-        if (headers[header.id.value] != header.id.value || header.predecessors.size() != 2) continue;
+        const auto& loop = loops[header.id.value];
+        if (loop.empty() || header.predecessors.size() != 2) continue;
         auto entry = header.predecessors[0], back = header.predecessors[1];
         if (headers[entry.value] == header.id.value) std::swap(entry, back);
         auto& latch = f.blocks[back.value];
         if (headers[back.value] != header.id.value || headers[entry.value] == header.id.value) continue;
         const auto kind = f.blocks[entry.value].instructions.back().kind;
         if (kind != InstructionKind::Branch && kind != InstructionKind::ConditionalBranch) continue;
-        auto& code = latch.instructions;
-        std::vector<std::pair<std::size_t, std::size_t>> moves;
+        std::vector<Move> moves;
         for (const auto& iv : inductions(header, latch)) {
             if (!iv.step || iv.first.kind != machine::RegisterKind::Virtual) continue;
             const auto stride = static_cast<std::int32_t>(iv.step);
-            std::vector<std::pair<std::size_t, int>> accesses;
-            for (std::size_t n = 0; n < code.size(); ++n) {
-                const auto& i = code[n];
-                if (!memory(decode_opcode(i.opcode)) ||
-                    !std::holds_alternative<machine::ImmediateOperand>(i.operands.back())) continue;
-                const auto base = i.may_store ? 1U : 0U;
-                const auto r = i.uses[base];
-                if (r == iv.current || r == iv.next)
-                    accesses.emplace_back(n, static_cast<std::int32_t>(imm(i, base + 1)) + (r == iv.next ? stride : 0));
+            std::vector<Access> accesses;
+            for (const auto b : loop) {
+                const auto& code = f.blocks[b].instructions;
+                for (std::size_t n = 0; n < code.size(); ++n) {
+                    const auto& i = code[n];
+                    if (!memory(decode_opcode(i.opcode)) ||
+                        !std::holds_alternative<machine::ImmediateOperand>(i.operands.back())) continue;
+                    const auto base = i.may_store ? 1U : 0U;
+                    const auto r = i.uses[base];
+                    if (r != iv.current && r != iv.next) continue;
+                    const auto offset = static_cast<std::int32_t>(imm(i, base + 1));
+                    accesses.push_back({b, n, offset + (r == iv.next ? stride : 0)});
+                }
             }
             // Account for the backedge and the add. Any other use (also
             // storing the pointer itself) needs the unbiased address.
             if (accesses.empty() || accesses.size() + 2 != uses[iv.current.id] + uses[iv.next.id]) continue;
-            const auto [first, start] = accesses.front();
+            // The step goes to an access that every pass runs before the others.
+            if (!dominance) {
+                dominance.emplace(f.blocks.size(), f.entry.value,
+                    [&](unsigned b) -> const auto& { return f.blocks[b].successors; },
+                    [&](unsigned b) -> const auto& { return f.blocks[b].predecessors; });
+            }
+            const auto first = std::ranges::find_if(accesses, [&](const Access& a) {
+                return dominance->dominates(a.block, back.value) &&
+                       std::ranges::all_of(accesses, [&](const Access& other) {
+                           return a.block == other.block ? a.at <= other.at : dominance->dominates(a.block, other.block);
+                       });
+            });
+            if (first == accesses.end()) continue;
+            const auto start = first->offset;
             const auto bias = start - stride;
-            if (!fits(bias) || !std::ranges::all_of(accesses, [=](auto a) { return fits(a.second - start); }))
+            if (!fits(bias) || !std::ranges::all_of(accesses, [=](auto a) { return fits(a.offset - start); }))
                 continue;
             if (bias) {
                 const auto initial = native::clone_register(f, iv.current);
@@ -566,23 +638,28 @@ bool rebase_updates(machine::Function& f) {
                 iv.phi->operands[side * 2 + 1] = register_operand(initial);
                 biased[iv.current.id] = biased[iv.next.id] = true;
             }
-            for (const auto& [n, offset] : accesses) {
-                auto& i = code[n];
+            for (const auto& access : accesses) {
+                auto& i = f.blocks[access.block].instructions[access.at];
                 const auto base = i.may_store ? 1U : 0U;
                 i.uses[base] = iv.next;
                 i.operands[base] = register_operand(iv.next);
-                i.operands.back() = immediate_operand(static_cast<std::uint64_t>(offset - start), true);
+                i.operands.back() = immediate_operand(static_cast<std::uint64_t>(access.offset - start), true);
             }
-            moves.emplace_back(first, static_cast<std::size_t>(iv.add - code.data()));
+            const auto from = static_cast<std::size_t>(iv.add - latch.instructions.data());
+            moves.push_back({first->block, first->at, from, *iv.add});
         }
         if (moves.empty()) continue;
-        std::vector<machine::Instruction> result;
-        for (std::size_t n = 0; n < code.size(); ++n) {
-            for (auto [at, from] : moves) if (at == n) result.push_back(std::move(code[from]));
-            if (std::ranges::none_of(moves, [=](auto move) { return move.second == n; }))
-                result.push_back(std::move(code[n]));
+        for (const auto b : loop) {
+            if (b != back.value && std::ranges::none_of(moves, [&](const Move& m) { return m.block == b; })) continue;
+            auto& code = f.blocks[b].instructions;
+            std::vector<machine::Instruction> result;
+            for (std::size_t n = 0; n < code.size(); ++n) {
+                for (auto& move : moves) if (move.block == b && move.at == n) result.push_back(std::move(move.step));
+                if (b != back.value || std::ranges::none_of(moves, [=](const Move& m) { return m.from == n; }))
+                    result.push_back(std::move(code[n]));
+            }
+            code = std::move(result);
         }
-        code = std::move(result);
         changed = true;
     }
     for (auto& [entry, add] : setup) {
@@ -689,8 +766,11 @@ void optimize_selected(native::FunctionLowering& lowering) {
     };
     const auto phi = [](const machine::Instruction& i) { return i.opcode == Opcode::Phi; };
     passes.add(pass_infos[9], [&](machine::Function& f) {
-        return options.machine_combine && options.register_allocation && !lowering.entity.naked &&
-               count_loops(f, options.optimize_for == OptimizationGoal::Speed);
+        if (!options.machine_combine || !options.register_allocation || lowering.entity.naked ||
+            !count_loops(f, options.optimize_for == OptimizationGoal::Speed)) return false;
+        // The limit of a replaced comparison may have no other reader.
+        (void)native::eliminate_dead_definitions(f, {}, true);
+        return true;
     });
     passes.add(pass_infos[7], [&](machine::Function& f) {
         if (!options.move_loop_invariants || !options.register_allocation) return false;

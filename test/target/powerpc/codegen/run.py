@@ -38,10 +38,10 @@ text = subprocess.check_output([cc, *target, f"-mabi={abi}", "-O2", "-S", root /
 bodies = {name: body for name, body in re.findall(r"^(\w+):\n(.*?)^\.size \1\b", text, re.M | re.S)}
 for name, used in {"load_word": "lwbrx", "half_at": "lhbrx", "store_at": "stwbrx", "store_half": "sthbrx",
                    "length_of": "lwbrx", "set_length": "stwbrx", "store_real": "stwbrx", "ports": "lwbrx",
-                   "sum_halves": "lhau"}.items():
+                   "sum_halves": "lhau", "clamp": "lwzu", "pairs": "lwzu"}.items():
     assert re.search(rf"\t{used} ", bodies[name]), (name, used, bodies[name])
 # The bytes of a value with two readers are exchanged in registers.
-assert "brx" not in bodies["both"], bodies["both"]
+assert "brx" not in bodies["both"] and "cmplw" not in bodies["clamp"], (bodies["both"], bodies["clamp"])
 
 for source in sorted(root.glob("*.x")):
     if source.name == "frames.x":
