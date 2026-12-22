@@ -52,7 +52,7 @@ struct Induction {
     bool pointer;
 };
 
-enum class RecipeKind { Uniform, Read, View, Binary, Compare, Select };
+enum class RecipeKind { Uniform, Induction, Read, View, Unary, Binary, Compare, Select };
 struct Recipe {
     RecipeKind kind;
     ValueId source;
@@ -128,6 +128,8 @@ struct Map {
         }
         return {0, limit(id)};
     }
+
+    bool data_index() const { return seen.contains(index.value); }
 
     bool shape() {
         const auto& h = f.blocks[loop.header.value];
@@ -348,6 +350,10 @@ struct Map {
             recipes.push_back({RecipeKind::View, id});
             return true;
         }
+        if (id == index && !pointer_end && !countdown && width == bits) {
+            recipes.push_back({RecipeKind::Induction, id, O::Add});
+            return true;
+        }
         if (invariant(id)) {
             recipes.push_back({RecipeKind::Uniform, id});
             return true;
@@ -361,6 +367,12 @@ struct Map {
             if (!condition(v.operands[0]) || !value(v.operands[1]) || !value(v.operands[2]))
                 return false;
             recipes.push_back({RecipeKind::Select, id, O::Select});
+            return true;
+        }
+        if (v.kind == K::Unary && v.unary != UnaryOperation::IsZero) {
+            if (!value(v.operands[0])) return false;
+            const auto op = v.unary == UnaryOperation::Negate && !fp ? O::Subtract : O::BitXor;
+            recipes.push_back({RecipeKind::Unary, id, op});
             return true;
         }
         if (v.kind != K::Binary) return false;
@@ -423,8 +435,8 @@ struct Map {
                     if (block != body || written || !seen.contains(id.value) || !stream(id))
                         return false;
                 } else if (v.effect_input || v.effect_output ||
-                           !(invariant(id) || v.kind == K::Binary || v.kind == K::Cast ||
-                             v.kind == K::Select || v.kind == K::IndexedAddress)) return false;
+                           !(invariant(id) || v.kind == K::Unary || v.kind == K::Binary ||
+                             v.kind == K::Cast || v.kind == K::Select || v.kind == K::IndexedAddress)) return false;
                 if (std::ranges::any_of(uses.uses(id), [&](const ValueUse& use) {
                         return !loop.blocks.contains(use.block.value);
                     })) return false;
@@ -525,14 +537,16 @@ struct Prices {
 
     std::optional<Shape> price(unsigned width, unsigned ic) const {
         const auto mem = memory(width / 8, ic, true);
-        if (!mem || uniforms + ic * (map.streams.size() - 1) + 1 > registers) return {};
+        // Keep both the packed data index and its increment live.
+        const auto constants = uniforms + (map.data_index() ? 2 : 0);
+        if (!mem || constants + ic * (map.streams.size() - 1) + 1 > registers) return {};
         // Index update, comparison and branch. Address modes that need
         // explicit additions can instead advance one pointer per stream.
         unsigned control = 3;
         const auto indexed = target.target().cost_model.indexed_address;
         if (indexed && (ic > 1 || indexed(target, map.bits / 8, width / 8)))
             control += static_cast<unsigned>(map.streams.size());
-        Shape s{width / map.bits, ic, uniforms * 2, mem + control, mem + control};
+        Shape s{width / map.bits, ic, constants * 2, mem + control, mem + control};
         for (auto r : map.recipes) {
             if (r.kind == RecipeKind::Read || r.kind == RecipeKind::View ||
                 r.kind == RecipeKind::Uniform) continue;
@@ -557,7 +571,9 @@ struct Prices {
         const auto fixed = (map.trips ? 0U : 4U) + (map.pointer_end ? 3U : 0U) +
             (map.safe_trips != UINT64_MAX ? 2U : 0U) +
             static_cast<unsigned>(map.inductions.size() - 1);
-        const auto setup = main.setup + (cleanup.vf ? 3 + cleanup.setup : 0);
+        // An unknown cleanup start adds a broadcast and a packed add.
+        const auto resume = map.data_index() && !map.trips ? 3U : 0U;
+        const auto setup = main.setup + (cleanup.vf ? 3 + cleanup.setup + resume : 0);
         const auto added = checks + fixed + setup + main.size + cleanup.size;
         if (added > growth || main.size > budget.growth) return;
         const auto p = guards ? double(success) / trials : 1.0;
@@ -619,8 +635,8 @@ struct Prices {
         if (!growth) return {};
         exact = resolved_text(options, "f.vect-cost-model") == "very-cheap";
         for (auto r : map.recipes) {
-            arithmetic += r.kind == RecipeKind::Binary || r.kind == RecipeKind::Select ||
-                          r.kind == RecipeKind::Compare;
+            arithmetic += r.kind == RecipeKind::Binary || r.kind == RecipeKind::Unary ||
+                          r.kind == RecipeKind::Select || r.kind == RecipeKind::Compare;
             uniforms += r.kind == RecipeKind::Uniform;
         }
         // find_unrollable_loop requires an unsigned ascending integer
@@ -773,6 +789,39 @@ struct Emit {
         require(*safe);
     }
 
+    ValueId splat(hir::TypeId packed, ValueId scalar) {
+        ManagedValue v;
+        v.kind = K::Splat;
+        v.type = packed;
+        v.operands = {scalar};
+        return b.append(entry, std::move(v));
+    }
+
+    // Addresses still use the scalar position. A data use needs the
+    // original index for every lane, including a nonzero first index and
+    // any complete groups skipped on entry to the cleanup.
+    ValueId initial_indices(Shape s, hir::TypeId packed, bool cleanup) {
+        auto first = map.get(map.initial).integer;
+        if (cleanup && map.trips) first += *map.trips - *map.trips % plan.main.step();
+        const auto base = b.constant(entry, lane, first);
+        auto indices = splat(packed, base);
+        for (unsigned i = 1; i < s.vf; ++i) {
+            const auto number = b.constant(entry, word, i);
+            const auto value = b.constant(entry, lane, first + i);
+            ManagedValue insert;
+            insert.kind = K::InsertElement;
+            insert.type = packed;
+            insert.operands = {indices, number, value};
+            indices = b.append(entry, std::move(insert));
+        }
+        if (cleanup && !map.trips) {
+            const auto offset = convert(entry, consumed, lane);
+            const auto delta = splat(packed, offset);
+            indices = b.binary(entry, packed, B::Add, indices, delta);
+        }
+        return indices;
+    }
+
     void stage(Shape s, bool cleanup) {
         // A known single group needs neither an induction nor a latch.
         const auto step_limit = plan.main.step();
@@ -804,6 +853,15 @@ struct Emit {
             b.branch(entry, {body}, before);
         }
         const auto pos = once ? consumed : b.phi(body, word, {{entry, consumed}, {body, {}}});
+        ValueId indices{}, increment{};
+        if (map.data_index()) {
+            const auto first = initial_indices(s, packed, cleanup);
+            indices = once ? first : b.phi(body, packed, {{entry, first}, {body, {}}});
+            if (!once || s.ic > 1) {
+                const auto lanes = b.constant(entry, lane, s.vf);
+                increment = splat(packed, lanes);
+            }
+        }
         auto effect = f.blocks[body.value].effect;
         std::vector<std::unordered_map<std::uint32_t, ValueId>> groups(s.ic);
         // When a scaled index costs an extra instruction, advance the
@@ -831,11 +889,7 @@ struct Emit {
         for (auto r : map.recipes) {
             if (r.kind != RecipeKind::Uniform) continue;
             const auto scalar = convert(entry, invariant(r.source), lane);
-            ManagedValue v;
-            v.kind = K::Splat;
-            v.type = packed;
-            v.operands = {scalar};
-            const auto broadcast = b.append(entry, std::move(v));
+            const auto broadcast = splat(packed, scalar);
             for (auto& group : groups) group.emplace(r.source.value, broadcast);
         }
         for (unsigned j = 1; j < map.streams.size(); ++j) {
@@ -851,15 +905,29 @@ struct Emit {
                 groups[i].emplace(stream.access.value, read);
             }
         }
+        auto current = indices;
         for (unsigned i = 0; i < s.ic; ++i) {
             auto& values = groups[i];
             for (auto r : map.recipes) {
                 if (r.kind == RecipeKind::Uniform || r.kind == RecipeKind::Read) continue;
+                if (r.kind == RecipeKind::Induction) {
+                    values.emplace(r.source.value, current);
+                    if (!once || i + 1 < s.ic)
+                        current = b.binary(body, packed, B::Add, current, increment);
+                    continue;
+                }
                 const auto& source = map.get(r.source);
                 auto x = values.at(source.operands[0].value);
                 if (r.kind == RecipeKind::Binary) {
                     const auto y = values.at(source.operands[1].value);
                     x = b.binary(body, packed, source.binary, x, y);
+                } else if (r.kind == RecipeKind::Unary) {
+                    ManagedValue unary;
+                    unary.kind = K::Unary;
+                    unary.type = packed;
+                    unary.unary = source.unary;
+                    unary.operands = {x};
+                    x = b.append(body, std::move(unary));
                 } else if (r.kind == RecipeKind::Compare) {
                     const auto type = map.bits == 8 ? BuiltinType::I8 : map.bits == 16 ? BuiltinType::I16
                                     : map.bits == 32 ? BuiltinType::I32 : BuiltinType::I64;
@@ -893,6 +961,7 @@ struct Emit {
         if (once) {
             b.branch(body, {done}, effect);
         } else {
+            if (map.data_index()) f.values[indices.value].incoming.back().value = current;
             const auto next = b.binary(body, word, B::Add, pos, step);
             f.values[pos.value].incoming.back().value = next;
             const auto again = b.binary(body, truth, B::UnsignedLess, next, end);

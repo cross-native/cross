@@ -88,6 +88,14 @@ static u8 left[128], right[128], output[128];
     for (uptr i = 0; i < n; ++i) d[i] = a[i] > b[i] ? a[i] : 7;
 }
 
+[[noinline]] global void index_choice(u32 *d, const u32 *a, u32 n, u32 cutoff) {
+    for (u32 i = 3; i < n; ++i) d[i] = a[i] < cutoff ? i : a[i];
+}
+
+[[noinline]] global void index_mask(u32 *d, u32 cutoff) {
+    for (u32 i = 0; i < 101; ++i) d[i] = i < cutoff ? ~i : 3u32 * i;
+}
+
 [[noinline]] global void ordered_min(f32 *d, const f32 *a, const f32 *b, uptr n) {
     for (uptr i = 0; i < n; ++i) d[i] = a[i] < b[i] ? a[i] : b[i];
 }
@@ -204,6 +212,14 @@ global i32 test_main() {
             u8 want = i < 16 + n ? (u8)(left[i] ^ (i < n ? 61 : 45)) : 0;
             if (actual[i] != want) return 22;
         }
+    }
+    for (u32 n = 0; n <= 200; ++n) {
+        index_choice(d, a, n, 0x80000000u32);
+        for (u32 i = 3; i < n; ++i)
+            if (d[i] != (a[i] < 0x80000000u32 ? i : a[i])) return 23;
+        index_mask(d, n);
+        for (u32 i = 0; i < 101; ++i)
+            if (d[i] != (i < n ? ~i : 3u32 * i)) return 24;
     }
     return 0;
 }
