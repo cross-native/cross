@@ -358,11 +358,31 @@ private:
         append_address(insn, a);
         emit(std::move(insn));
     }
+    // The 750 accepts unaligned integer words but takes an alignment
+    // exception for floating accesses off a word boundary.
+    void unaligned_float(Register fp, const Address& memory, unsigned bytes, bool write, bool vol) {
+        const auto slot = transfer_slot();
+        if (write) store(fp, slot, bytes);
+        for (unsigned offset = 0; offset < bytes; offset += 4) {
+            const auto word = new_register(32);
+            const auto at = advanced(memory, offset, 4);
+            const auto temp = advanced(slot, offset, 4);
+            load_bytes(word, write ? temp : at, 4, false, !write && vol);
+            store(word, write ? at : temp, 4, 4, write && vol);
+        }
+        if (!write) load_bytes(fp, slot, bytes, false, false);
+    }
     void load(const V& item, Register to, const Address& a, unsigned bytes) override {
-        load_bytes(to, a, bytes, false, item.is_volatile_access);
+        if (floating_register(to) && access_alignment(item, item.type) < 4)
+            unaligned_float(to, a, bytes, false, item.is_volatile_access);
+        else load_bytes(to, a, bytes, false, item.is_volatile_access);
     }
     void store_value(const V& item, mir::ValueId data, const Address& a) override {
-        store(reg(data), a, (bits_of(data) + 7) / 8, 1, item.is_volatile_access);
+        const auto from = reg(data);
+        const auto bytes = (bits_of(data) + 7) / 8;
+        if (floating_register(from) && access_alignment(item, value(data).type) < 4)
+            unaligned_float(from, a, bytes, true, item.is_volatile_access);
+        else store(from, a, bytes, 1, item.is_volatile_access);
     }
     Instruction word_load(Register to, machine::StackSlotOperand from) const override {
         auto insn = target(Opcode::Lwz);

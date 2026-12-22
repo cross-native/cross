@@ -6,6 +6,9 @@ global volatile u32 words[16];
 const f64 factor;
 u32 extra;
 
+[[packed]] struct Readings { u8 tag; f32 single; f64 wide; };
+global volatile struct Readings readings;
+
 [[noinline]] global u32 choose(u32 i, u32 x) {
     switch (i) {
     case 0: return x - 3u32;
@@ -35,5 +38,9 @@ global i32 run() {
     if ($::atomic_fetch_add(&counter, selector, $::memory::seq_cst) != 0u32) return 2;
     selector = selector + 1u32;
     if (across($::atomic_load(&counter, $::memory::acquire)) != 31.75) return 3;
+    readings.tag = 7u8;
+    readings.single = 1.5f32;
+    readings.wide = -2.25;
+    if ((f64)readings.single + readings.wide != -0.75 || readings.tag != 7u8) return 4;
     return 0;
 }

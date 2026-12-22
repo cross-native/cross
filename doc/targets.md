@@ -2071,7 +2071,9 @@ indirect calls, sibling calls and `[[musttail]]`, variable-length arrays,
 machine instruction built-ins, constrained `[[naked]]` functions, debug
 information and call-frame directives. A 64-bit integer occupies two
 general registers, high word first. Integer conversions to and from the
-floating registers use a stack slot. Naturally aligned 8-, 16- and 32-bit
+floating registers use a stack slot. The same slot lets integer word
+accesses transfer packed floating values that lack four-byte alignment.
+Naturally aligned 8-, 16- and 32-bit
 atomics are lock-free; a read-modify-write reserves a word with `lwarx`
 and retries `stwcx.` on failure. A byte or halfword update preserves the
 other bytes of that word. On `espresso` (Wii U), the CPU fact
