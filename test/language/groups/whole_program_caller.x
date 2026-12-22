@@ -5,6 +5,8 @@
 u32 wp_provider(in u32 value);
 u32 wp_shared;
 u32 wp_local(in u32 value, in u32 ignored, out u32 other);
+u32 wp_inline(in u32 value);
+volatile u32 wp_local_storage;
 
 typedef u32 (*wp_step)(in u32);
 wp_step wp_callback;
@@ -14,6 +16,10 @@ global u32 wp_input [[link_name("wp_listed_object")]] = 3u32;
 
 [[export]] global u32 wp_api(in u32 value);
 global u32 wp_api(in u32 value) { return value - 2u32; }
+
+// Nothing uses these, so their references keep nothing external.
+static u32 unused_reader() { return wp_inline(wp_local_storage); }
+static u32 unused_caller() { return unused_reader(); }
 
 global i32 WP_START() {
     const u32 value = wp_provider(wp_input);

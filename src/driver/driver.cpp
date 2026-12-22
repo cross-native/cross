@@ -1634,10 +1634,12 @@ void internalize_whole_program(
     const std::vector<std::unique_ptr<CompilationGroup>>& groups,
     std::unordered_set<std::string>& exports) {
     // Collect link references while all groups still have their original
-    // linkage. Declarations alone need no symbol.
+    // linkage. Declarations alone need no symbol, nor do references of
+    // functions that their own group never uses.
     for (const auto& group : groups) {
-        const auto& module = *group->hir;
-        const auto& [data, raw, managed] = *group->lowered;
+        auto& module = *group->hir;
+        auto& [data, raw, managed] = *group->lowered;
+        mir::discard_unreferenced_functions(managed, module, data);
         const auto reference = [&](const auto& entity) {
             if ((!entity.definition && entity.linkage != Linkage::Static) ||
                 entity.weakref_target)
