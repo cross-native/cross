@@ -1056,6 +1056,23 @@ bool allocated_crossjump_test() {
     ok &= expect(native::crossjump_allocated_tails(pinned, policy) &&
                  pinned.blocks[1].reachable && pinned.blocks[2].reachable,
                  "addressable entries must retain their blocks when their tails split");
+    policy.is_addressable = {};
+    auto empty = make();
+    for (const auto id : {1U, 2U}) {
+        auto& code = empty.blocks[id].instructions;
+        code.erase(code.begin(), code.end() - 1);
+    }
+    auto entered = empty;
+    empty.layout = {{0}, {1}, {3}, {2}};
+    policy.frequencies = {1, 1, 9, 10};
+    ok &= expect(native::crossjump_allocated_tails(empty, policy) &&
+                 empty.blocks[1].reachable && !empty.blocks[2].reachable &&
+                 empty.layout == std::vector<machine::BlockId>{{0}, {1}, {3}, {2}},
+                 "a jump that costs nothing should serve a hotter one");
+    entered.layout = {{1}, {3}, {0}, {2}};
+    ok &= expect(native::crossjump_allocated_tails(entered, policy) &&
+                 !entered.blocks[1].reachable && entered.blocks[2].reachable,
+                 "a jump that no code falls into has no claim to its place");
     if (diagnostics.errors()) std::cerr << errors.str();
     return ok;
 }

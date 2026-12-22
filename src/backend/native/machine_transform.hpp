@@ -155,7 +155,8 @@ struct BranchDuplicationPolicy {
 
 // Allocated tails share exact physical storage and target operands. Targets
 // exclude operations with hidden state and price the extra transfer before
-// delay slots are filled. PHIs remain edge operations; addressable blocks stay.
+// delay slots are filled. PHIs remain edge operations; addressable blocks stay,
+// and so does a block that code falls into and that only leads to the next.
 struct CrossjumpPolicy {
     MachineInstructionPredicate is_phi;
     MachineInstructionPredicate eligible;

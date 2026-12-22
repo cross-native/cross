@@ -40,3 +40,8 @@ for target in ("mips-unknown-elf", "mipsel-unknown-elf"):
             expect("filter", r"(?s)\A(?!.*\tb\t)")
             expect("filter", r"\tlw\t\$\w+,16\(\$a1\)\n\tbne\t[^\n]+\n"
                              r"\tlw\t\$\w+,20\(\$a0\)\n(?:\.[^\n]+:\n)*\tlw\t\$\w+,20\(\$a1\)")
+            asm = compile_asm()
+            # Without counts the exit follows the first comparison, which
+            # starts the second instead of jumping over it.
+            expect("filter", r"\tbeql\t[^\n]+\n\tlw\t\$\w+,16\(\$a0\)\n"
+                             r"(?:\.[^\n]+:\n)*\tjr\t\$ra\n\tmove\t\$v0,\$a2\n")

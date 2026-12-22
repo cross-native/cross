@@ -1045,12 +1045,33 @@ bool crossjump_allocated_tails(machine::Function& function,
     // A split inserts after its prefix; a redirected block moves to the
     // end. Stable positions avoid shifting the whole layout on each merge.
     std::list<machine::BlockId> layout;
-    std::vector<decltype(layout)::iterator> positions;
+    std::vector<decltype(layout)::iterator> positions(function.blocks.size());
+    for (const auto id : function.layout) positions[id.value] = layout.insert(layout.end(), id);
     // Deleting one incoming edge from a large join must not shift all
     // the others. Keep stable offsets until a block's edges are read.
     using EdgeOffsets = std::unordered_multimap<std::uint32_t, std::size_t>;
     std::unordered_map<std::uint32_t, EdgeOffsets> incoming_offsets;
     const machine::BlockId erased_edge{~std::uint32_t{0}};
+    // A lone jump between the code that enters it and the code it leads to
+    // costs nothing. Merged into another block it would become a jump.
+    const auto lone_jump = [](const machine::Block& block) {
+        return block.instructions.size() == 1 &&
+            block.instructions.front().kind == machine::InstructionKind::Branch;
+    };
+    const auto falls_through = [&](const machine::Block& block) {
+        if (!lone_jump(block)) return false;
+        const auto reachable = [&](machine::BlockId id) { return function.blocks[id.value].reachable; };
+        const auto at = positions[block.id.value];
+        const auto before = std::find_if(std::make_reverse_iterator(at), layout.rend(), reachable);
+        if (before == layout.rend()) return false;
+        const auto& entered = function.blocks[before->value].successors;
+        if (std::ranges::find(entered, block.id) == entered.end()) return false;
+        const auto after = std::find_if(std::next(at), layout.end(), [&](machine::BlockId id) {
+            const auto& next = function.blocks[id.value];
+            return next.reachable && !(lone_jump(next) && next.successors == block.successors);
+        });
+        return after != layout.end() && *after == block.successors.front();
+    };
     const auto update_incoming = [&](machine::BlockId block, machine::BlockId pred, bool add) {
         auto& edges = function.blocks[block.value].predecessors;
         if (edges.size() < 8) {
@@ -1124,9 +1145,9 @@ bool crossjump_allocated_tails(machine::Function& function,
             if (!whole_left && !whole_right && cost <= policy.jump_cost) continue;
             // Prefer an existing whole block, or else the one that runs more
             // often. A block with a prefix is split after it and falls into
-            // the shared code.
-            const bool keep_right = frequencies.empty() ? whole_right && !whole_left
-                                                        : frequencies[b] > frequencies[a];
+            // the shared code. A jump that costs nothing can only be kept.
+            const bool keep_right = falls_through(right) || (!falls_through(left) &&
+                (frequencies.empty() ? whole_right && !whole_left : frequencies[b] > frequencies[a]));
             const auto keep = keep_right ? right.id : left.id;
             const auto other = keep_right ? left.id : right.id;
             const bool split = keep_right ? !whole_right : !whole_left;
@@ -1141,10 +1162,6 @@ bool crossjump_allocated_tails(machine::Function& function,
                 const auto runs = frequencies[a] + frequencies[b];
                 if (split) frequencies.push_back(runs);
                 else frequencies[host_index] = runs;
-            }
-            if (!changed) {
-                positions.resize(function.blocks.size());
-                for (auto id : function.layout) positions[id.value] = layout.insert(layout.end(), id);
             }
             std::vector<machine::BlockId> affected{left.id, right.id};
             if (redirect) {
