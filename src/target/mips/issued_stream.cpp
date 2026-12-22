@@ -1186,10 +1186,9 @@ native::VariableLocations::State FunctionPlanner::common_locations(
     return result;
 }
 
-// The locations before instruction `index` of `block` are `state` as
-// if each deferred instruction had run; until its slot runs it, what it
-// writes is stale, and a variable whose value it leaves in place is
-// still where it was before it.
+// The locations follow allocated instruction order. A moved write makes
+// its destination unavailable between its original and issued positions.
+// For a delayed instruction the old value can still be elsewhere.
 void FunctionPlanner::show_locations(const machine::Function& function, native::VariableLocations::State state,
                     machine::BlockId block, std::size_t index,
                     std::optional<native::VariableLocations::State> writing) {
@@ -1222,6 +1221,8 @@ void FunctionPlanner::defer_locations(const machine::Function& function, native:
             return location.kind != Kind::Constant && overwritten(deferred.written, location);
         };
         std::erase_if(state, [&](const auto& entry) { return stale(entry.second); });
+        // A fallthrough donor has already executed in the preceding slot.
+        if (deferred.source_block == block.value && index <= deferred.source) continue;
         // What the instructions between the deferred one and this one
         // write.
         std::vector<native::DebugLocation> between;
@@ -2190,6 +2191,16 @@ void FunctionPlanner::build_issued_stream(const machine::Function& function,
         if (found->cold && !plan_.emitting_cold) begin_cold_part();
         plan_.emitting_block = found->id.value;
         const auto& planned = layout.block(block_id);
+        if (plan_.locations) {
+            // A donor without a later consumer ran before this block.
+            // Its old location can still be present in the block prefix.
+            for (const auto& [index, consumer] : planned.moved) {
+                if (!consumer && index != 0)
+                    plan_.deferred_locations.push_back(
+                        {block_id.value, index, plan_.locations->written(found->instructions[index]),
+                         block_id.value, index});
+            }
+        }
         const auto* resume = planned.resume ? &*planned.resume : nullptr;
         if (plan_.probe_map && !plan_.probe_uncovered[block_id.value] &&
             !(resume && resume->elide_original))

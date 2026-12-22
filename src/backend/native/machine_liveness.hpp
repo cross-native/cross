@@ -115,9 +115,9 @@ struct MachineLiveness {
 // Late rewrites can also count the allocator's call-split inputs as reads.
 [[nodiscard]] MachineLiveness compute_liveness(const machine::Function& function,
     std::size_t identities, const LivenessIdentity& identity, const InstructionPredicate& is_phi,
-    bool include_call_inputs = false);
+    bool include_call_inputs = false, bool debug_copies = false);
 [[nodiscard]] MachineLiveness virtual_liveness(const machine::Function& function,
-    const InstructionPredicate& is_phi);
+    const InstructionPredicate& is_phi, bool debug_copies = false);
 [[nodiscard]] MachineLiveness unit_liveness(const machine::Function& function,
     std::size_t units, const InstructionPredicate& is_phi, bool include_assignments = false);
 

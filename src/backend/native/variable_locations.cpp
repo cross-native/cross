@@ -658,7 +658,7 @@ VariableLocations::VariableLocations(const machine::Function& function, Target g
         return state;
     };
 
-    const auto liveness = virtual_liveness(function, target.is_phi);
+    const auto liveness = virtual_liveness(function, target.is_phi, true);
     const LivenessIdentity identity = [](machine::Register reg) -> std::optional<std::size_t> {
         if (reg.kind == machine::RegisterKind::Virtual) return reg.id;
         return std::nullopt;

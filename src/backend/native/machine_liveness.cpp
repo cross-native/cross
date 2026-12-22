@@ -26,7 +26,8 @@ std::size_t DenseSet::count() const {
 }
 
 MachineLiveness compute_liveness(const machine::Function& function, std::size_t identities,
-    const LivenessIdentity& identity, const InstructionPredicate& is_phi, bool include_call_inputs) {
+    const LivenessIdentity& identity, const InstructionPredicate& is_phi, bool include_call_inputs,
+    bool debug_copies) {
     MachineLiveness result;
     result.size = identities;
     result.blocks.reserve(function.blocks.size());
@@ -95,6 +96,14 @@ MachineLiveness compute_liveness(const machine::Function& function, std::size_t 
         out.unite_inputs(successors[b], [&](std::size_t successor) -> const LiveSet& {
             return result.blocks[successor].in;
         });
+        if (debug_copies) {
+            // A read under the successor's PHI name does not make that
+            // name live around the loop through the predecessor's writes.
+            const auto& copies = function.blocks[b].debug_phi_copies;
+            for (const auto& copy : copies) out.erase(copy.first.value);
+            for (const auto& copy : copies)
+                if (auto id = identity(copy.second)) out.insert(*id);
+        }
         auto in = out;
         in.subtract(live.defs);
         in.unite(live.uses);
@@ -109,12 +118,12 @@ MachineLiveness compute_liveness(const machine::Function& function, std::size_t 
 }
 
 MachineLiveness virtual_liveness(const machine::Function& function,
-    const InstructionPredicate& is_phi) {
+    const InstructionPredicate& is_phi, bool debug_copies) {
     return compute_liveness(function, function.virtual_registers.size(),
         [](machine::Register reg) -> std::optional<std::size_t> {
             if (reg.kind == machine::RegisterKind::Virtual) return reg.id;
             return std::nullopt;
-        }, is_phi);
+        }, is_phi, false, debug_copies);
 }
 
 MachineLiveness unit_liveness(const machine::Function& function, std::size_t units,

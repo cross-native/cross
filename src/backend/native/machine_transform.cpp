@@ -827,6 +827,10 @@ bool duplicate_branch_blocks(machine::Function& function,
                 }
                 auto& source_block = function.blocks[source];
                 source_block.instructions.back() = std::move(copy);
+                if (!function.debug_states.empty()) {
+                    for (const auto& [result, input] : incoming)
+                        source_block.debug_phi_copies.emplace_back(machine::VirtualRegisterId{result}, input);
+                }
                 const auto& probes = function.blocks[tested].probes;
                 source_block.probes.insert(source_block.probes.end(), probes.begin(), probes.end());
                 source_block.successors = targets;

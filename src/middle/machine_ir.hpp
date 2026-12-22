@@ -20,6 +20,7 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <utility>
 #include <type_traits>
 #include <unordered_map>
 #include <variant>
@@ -661,6 +662,9 @@ struct Block {
     // A spilled phi holds its result on entry even when an incoming copy
     // coalesces with the destination and emits no store.
     std::vector<StackSlotId> debug_phi_homes;
+    // A duplicated test bypasses coalesced PHIs. The names still change
+    // at this block's exit even though there is no register move.
+    std::vector<std::pair<VirtualRegisterId, Register>> debug_phi_copies;
     std::optional<BranchPrediction> prediction;
 
     void redirect_successor(BlockId from, BlockId to) {
