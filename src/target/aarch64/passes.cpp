@@ -4,6 +4,7 @@
 
 #include "backend/native/control_flow.hpp"
 #include "backend/native/flag_reuse.hpp"
+#include "backend/native/known_bits.hpp"
 #include "backend/native/machine_liveness.hpp"
 #include "backend/native/machine_pass.hpp"
 #include "backend/native/machine_transform.hpp"
@@ -105,15 +106,7 @@ bool eliminate_dead_definitions(machine::Function& function) {
     return any;
 }
 
-// What a virtual register's 64 bits are known to hold: zeros from bit
-// `zero` up, and for `sign` up to 32, copies of bit sign - 1 up to bit 31
-// with zeros above; 64 knows nothing. A write of a w register clears bits
-// 32-63. A register narrower than 32 bits that returns from its spill home
-// is zero-extended from its width, so only its zeros are known.
-struct KnownBits {
-    unsigned zero{64};
-    unsigned sign{64};
-};
+using native::KnownBits;
 
 constexpr unsigned bit_width(std::uint64_t value) {
     return static_cast<unsigned>(std::bit_width(value));
@@ -144,15 +137,6 @@ KnownBits known_result(const Instruction& instruction, const std::vector<KnownBi
         };
         return unsigned_value(std::min(word ? 32U : 64U,
             std::max(upper_bound_bits(0), upper_bound_bits(1))));
-    }
-    case Opcode::Phi: {
-        KnownBits result{0, 1};
-        for (std::size_t index = 0; index < instruction.uses.size(); ++index) {
-            const auto incoming = source(index);
-            result.zero = std::max(result.zero, incoming.zero);
-            result.sign = std::max(result.sign, incoming.sign);
-        }
-        return result;
     }
     case Opcode::MovImmediate: {
         const auto value = immediate(0);
@@ -444,15 +428,9 @@ bool reduce_constant_divides(machine::Function& function, const Subtarget& subta
 // index that w registers compute, and a masked field.
 bool eliminate_redundant_extensions(machine::Function& function, const ResultWidth& callee_width,
                                     unsigned& result_width, const Subtarget* division_tune) {
-    std::vector<KnownBits> known(function.virtual_registers.size());
     const auto integer = [&](const Register& value) {
         return virtual_register(value) &&
                function.virtual_register_classes[value.id] == machine::VirtualRegisterClass::Integer;
-    };
-    const auto computed = [&](const Instruction& instruction) {
-        return instruction.defs.size() == 1 && integer(instruction.defs.front()) &&
-               (instruction.kind == machine::InstructionKind::Target ||
-                instruction.kind == machine::InstructionKind::Copy);
     };
     // A narrow ABI result need not clear its high bits. Only import the
     // stronger fact from the immediately preceding, resolved private call.
@@ -470,32 +448,11 @@ bool eliminate_redundant_extensions(machine::Function& function, const ResultWid
                 captures.emplace(capture.defs.front().id, width);
         }
     }
-    // The values it computes start knowing everything and only lose what
-    // their inputs lack, so a cycle of PHIs settles.
-    for (const auto& block : function.blocks) {
-        for (const auto& instruction : block.instructions) {
-            if (computed(instruction)) known[instruction.defs.front().id] = {0, 1};
-        }
-    }
-    for (bool changed = true; changed;) {
-        changed = false;
-        for (const auto& block : function.blocks) {
-            for (const auto& instruction : block.instructions) {
-                if (!computed(instruction)) continue;
-                auto result = known_result(instruction, known);
-                if (const auto it = captures.find(instruction.defs.front().id); it != captures.end())
-                    result = {it->second, it->second + 1U};
-                if (instruction.defs.front().mode.bits < 32) {
-                    result.sign = result.zero < instruction.defs.front().mode.bits ? result.zero + 1U : 64U;
-                }
-                auto& current = known[instruction.defs.front().id];
-                if (result.zero != current.zero || result.sign != current.sign) {
-                    current = result;
-                    changed = true;
-                }
-            }
-        }
-    }
+    auto known = native::known_bits(function, Opcode::Phi, [&](const Instruction& i, const auto& inputs) {
+        if (const auto it = captures.find(i.defs.front().id); it != captures.end())
+            return KnownBits{it->second, it->second + 1U};
+        return known_result(i, inputs);
+    });
     // Publish only single-register narrow returns whose actual producer
     // clears the upper bits on every return. A tail transfer can have a
     // different producer, and a fixed ABI input can contain arbitrary bits.
@@ -565,13 +522,7 @@ bool eliminate_redundant_extensions(machine::Function& function, const ResultWid
             default: break;
             }
             if (!redundant) continue;
-            Instruction copy;
-            copy.kind = machine::InstructionKind::Copy;
-            copy.location = instruction.location;
-            copy.inline_site = instruction.inline_site;
-            copy.defs = instruction.defs;
-            copy.uses = instruction.uses;
-            instruction = std::move(copy);
+            native::replace_extension_with_copy(instruction);
             changed = true;
         }
     }

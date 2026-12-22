@@ -3,6 +3,7 @@
 #include "target/powerpc/passes.hpp"
 
 #include "backend/native/jump_tables.hpp"
+#include "backend/native/known_bits.hpp"
 #include "backend/native/machine_transform.hpp"
 #include "target/powerpc/machine.hpp"
 
@@ -51,6 +52,58 @@ struct Field {
 std::uint32_t rotate_mask(const machine::Instruction& i) {
     const auto mb = imm(i, 2), me = imm(i, 3);
     return std::rotr(~0U << ((mb - me - 1) & 31), static_cast<int>(mb));
+}
+
+using native::KnownBits;
+
+KnownBits known_result(const machine::Instruction& i, const std::vector<KnownBits>& known) {
+    const auto source = [&](unsigned n) {
+        return i.uses[n].kind == machine::RegisterKind::Virtual ? known[i.uses[n].id] : KnownBits{};
+    };
+    const auto width = [](unsigned bits) { return KnownBits{bits, bits < 32 ? bits + 1 : 64}; };
+    const auto masked = [&](std::uint32_t mask) { return width(static_cast<unsigned>(std::bit_width(mask))); };
+    if (i.kind == InstructionKind::Copy && i.uses.size() == 1 && !i.may_load) return source(0);
+    switch (decode_opcode(i.opcode)) {
+    case Opcode::MovImmediate: return masked(imm(i, 0));
+    case Opcode::Lbz: return width(8);
+    case Opcode::Lhz: return width(16);
+    case Opcode::Extsb: return {32, 8};
+    case Opcode::Extsh: case Opcode::Lha: return {32, 16};
+    case Opcode::Cntlzw: return width(6);
+    case Opcode::Rlwinm: {
+        const auto bits = std::min(source(0).zero, 32U);
+        const auto input = bits == 32 ? ~0U : (1U << bits) - 1;
+        return masked(std::rotl(input, static_cast<int>(imm(i, 1))) & rotate_mask(i));
+    }
+    case Opcode::Andi: return masked(imm(i, 1));
+    case Opcode::Andis: return masked(imm(i, 1) << 16);
+    case Opcode::And: return width(std::min(source(0).zero, source(1).zero));
+    case Opcode::Or: case Opcode::Xor: return width(std::max(source(0).zero, source(1).zero));
+    case Opcode::Ori: case Opcode::Xori: return width(std::max(source(0).zero, masked(imm(i, 1)).zero));
+    case Opcode::Srawi: return {32, 32 - imm(i, 1)};
+    default: return {};
+    }
+}
+
+bool eliminate_redundant_extensions(machine::Function& f) {
+    const auto known = native::known_bits(f, Opcode::Phi, known_result);
+    bool changed = false;
+    for (auto& block : f.blocks) for (auto& i : block.instructions) {
+        if (i.uses.size() != 1 || i.uses[0].kind != machine::RegisterKind::Virtual ||
+            i.defs.size() != 1 || i.defs[0].kind != machine::RegisterKind::Virtual) continue;
+        const auto from = known[i.uses[0].id];
+        switch (decode_opcode(i.opcode)) {
+        case Opcode::Extsb: if (from.sign > 8) continue; break;
+        case Opcode::Extsh: if (from.sign > 16) continue; break;
+        case Opcode::Rlwinm:
+            if (imm(i, 1) || from.zero > static_cast<unsigned>(std::countr_one(rotate_mask(i)))) continue;
+            break;
+        default: continue;
+        }
+        native::replace_extension_with_copy(i);
+        changed = true;
+    }
+    return changed;
 }
 
 bool fold_fields(machine::Function& f) {
@@ -204,7 +257,7 @@ void expand_table(machine::Function& f, const hir::Module& module, std::size_t a
 
 enum class Pass {
     PropagateCopies, EliminateRedundantExpressions, EliminateRedundantLoads, EliminateDeadDefinitions, FormJumpTables,
-    FoldFields
+    FoldFields, EliminateRedundantExtensions
 };
 using Stage = native::MachineStage;
 constexpr native::MachinePassInfo pass_infos[] = {
@@ -214,6 +267,7 @@ constexpr native::MachinePassInfo pass_infos[] = {
     {Pass::EliminateDeadDefinitions, Stage::Canonicalization, "eliminate-dead-machine-values"},
     {Pass::FormJumpTables, Stage::ControlFlow, "form-jump-tables"},
     {Pass::FoldFields, Stage::Canonicalization, "fold-fields"},
+    {Pass::EliminateRedundantExtensions, Stage::Canonicalization, "eliminate-redundant-extensions"},
 };
 
 } // namespace
@@ -229,6 +283,11 @@ void optimize_selected(native::FunctionLowering& lowering) {
     });
     passes.add(pass_infos[5], [&](machine::Function& f) {
         return options.machine_combine && fold_fields(f);
+    });
+    passes.add(pass_infos[6], [&](machine::Function& f) {
+        if (!options.machine_combine || !eliminate_redundant_extensions(f)) return false;
+        if (options.cprop_registers) (void)native::propagate_word_copies(f, Opcode::Phi);
+        return true;
     });
     const auto pure = [](const machine::Instruction& i) {
         const auto virt = [](auto r) { return r.kind == machine::RegisterKind::Virtual; };
