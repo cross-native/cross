@@ -240,6 +240,7 @@ private:
                 share_tails(function);
             select_final_words(function, options.debug_info.has_value(), diagnostics, abi->back_chain.has_value());
             if (diagnostics.errors()) return false;
+            if (options.peephole2 && options.register_allocation) fold_updates(function);
             if (options.machine_combine) reuse_integer_flags(function);
         }
         if (options.crossjumping && options.register_allocation)

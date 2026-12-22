@@ -27,13 +27,17 @@ private:
         else if (op == "cror" || op == "stwcx.") writes.insert(flags);
         else if (op == "creqv" || op == "crxor") writes.insert(65);
         else if (op == "mtctr" || op == "bdnz" || op == "bdz") writes.insert(ctr);
-        else if (op == "stwu" || op == "stwux") writes.insert(stack_pointer);
+        else if (op == "stwux") writes.insert(stack_pointer);
         else if (!op.starts_with("st") && !op.starts_with('b') && !op.starts_with("tw") && sep != text.npos) {
             const auto name = text.substr(sep + 2, text.find(',') - sep - 2);
             if (const auto unit = physical_register(name)) {
                 writes.insert(*unit);
                 if (op == "lmw") for (unsigned r = *unit + 1; r < 32; ++r) writes.insert(r);
             }
+        }
+        if (op.ends_with('u') && (op.starts_with('l') || op.starts_with("st"))) {
+            const auto start = text.find("(%") + 2;
+            writes.insert(*physical_register(text.substr(start, text.size() - start - 1)));
         }
         if (op.ends_with('.')) writes.insert(flags);
         if (op.starts_with("sraw") || op == "subfic" || op == "subfc" || op == "subfe" ||
@@ -113,7 +117,8 @@ private:
         default: break;
         }
         if (memory(op)) {
-            const auto index = i.defs.empty() ? 1U : 0U;
+            const auto index = i.may_store ? 1U : 0U;
+            if (i.defs.size() + index == 2) text += 'u';
             const auto data = index ? operand(i.operands[0]) : register_name(i.defs[0].id);
             const auto base = operand(i.operands[index]);
             const auto offset = operand(i.operands[index + 1]);

@@ -7,6 +7,7 @@
 #include "backend/native/jump_tables.hpp"
 #include "backend/native/known_bits.hpp"
 #include "backend/native/machine_transform.hpp"
+#include "backend/native/variable_locations.hpp"
 #include "target/powerpc/machine.hpp"
 
 #include <algorithm>
@@ -435,9 +436,114 @@ bool count_loops(machine::Function& f, bool speed) {
     return changed;
 }
 
+// Fold field and element offsets together before choosing a cursor for
+// unrolled streams. A symbolic low half must stay paired with its high half.
+bool fold_offsets(machine::Function& f) {
+    std::vector<const machine::Instruction*> adds(f.virtual_registers.size());
+    bool changed = false;
+    for (auto& block : f.blocks) for (auto& i : block.instructions) {
+        if (i.opcode == Opcode::Addi && i.defs[0].kind == machine::RegisterKind::Virtual &&
+            i.uses[0].kind == machine::RegisterKind::Virtual &&
+            std::holds_alternative<machine::ImmediateOperand>(i.operands.back()))
+            adds[i.defs[0].id] = &i;
+        if (!memory(decode_opcode(i.opcode)) ||
+            !std::holds_alternative<machine::ImmediateOperand>(i.operands.back())) continue;
+        const auto base = i.may_store ? 1U : 0U;
+        auto& r = i.uses[base];
+        if (r.kind != machine::RegisterKind::Virtual || !adds[r.id]) continue;
+        const auto& add = *adds[r.id];
+        const auto offset = imm(i, base + 1) + imm(add, 1);
+        if (!fits(static_cast<std::int32_t>(offset))) continue;
+        r = add.uses[0];
+        i.operands[base] = register_operand(r);
+        i.operands.back() = immediate_operand(static_cast<std::uint64_t>(static_cast<std::int32_t>(offset)), true);
+        changed = true;
+    }
+    return changed;
+}
+
+// PowerPC updates before the access. Bias the initial pointer so the
+// first address in the body is exactly one stride away. Use the new
+// pointer throughout, leaving the old value dead at the add for coalescing.
+bool rebase_updates(machine::Function& f) {
+    const auto headers = native::innermost_loop_headers(f);
+    std::vector<unsigned> uses(f.virtual_registers.size());
+    for (const auto& b : f.blocks) for (const auto& i : b.instructions)
+        for (auto r : i.uses) if (r.kind == machine::RegisterKind::Virtual) ++uses[r.id];
+    std::vector<bool> biased(uses.size());
+    std::vector<std::pair<machine::BlockId, machine::Instruction>> setup;
+    bool changed = false;
+    for (auto& header : f.blocks) {
+        if (headers[header.id.value] != header.id.value || header.predecessors.size() != 2) continue;
+        auto entry = header.predecessors[0], back = header.predecessors[1];
+        if (headers[entry.value] == header.id.value) std::swap(entry, back);
+        auto& latch = f.blocks[back.value];
+        if (headers[back.value] != header.id.value || headers[entry.value] == header.id.value) continue;
+        const auto kind = f.blocks[entry.value].instructions.back().kind;
+        if (kind != InstructionKind::Branch && kind != InstructionKind::ConditionalBranch) continue;
+        auto& code = latch.instructions;
+        std::vector<std::pair<std::size_t, std::size_t>> moves;
+        for (const auto& iv : inductions(header, latch)) {
+            if (!iv.step || iv.first.kind != machine::RegisterKind::Virtual) continue;
+            const auto stride = static_cast<std::int32_t>(iv.step);
+            std::vector<std::pair<std::size_t, int>> accesses;
+            for (std::size_t n = 0; n < code.size(); ++n) {
+                const auto& i = code[n];
+                if (!memory(decode_opcode(i.opcode)) ||
+                    !std::holds_alternative<machine::ImmediateOperand>(i.operands.back())) continue;
+                const auto base = i.may_store ? 1U : 0U;
+                const auto r = i.uses[base];
+                if (r == iv.current || r == iv.next)
+                    accesses.emplace_back(n, static_cast<std::int32_t>(imm(i, base + 1)) + (r == iv.next ? stride : 0));
+            }
+            // Account for the backedge and the add. Any other use (also
+            // storing the pointer itself) needs the unbiased address.
+            if (accesses.empty() || accesses.size() + 2 != uses[iv.current.id] + uses[iv.next.id]) continue;
+            const auto [first, start] = accesses.front();
+            const auto bias = start - stride;
+            if (!fits(bias) || !std::ranges::all_of(accesses, [=](auto a) { return fits(a.second - start); }))
+                continue;
+            if (bias) {
+                const auto initial = native::clone_register(f, iv.current);
+                auto& add = setup.emplace_back(entry, *iv.add).second;
+                add.uses = {iv.first};
+                add.defs = {initial};
+                add.operands = {register_operand(iv.first), immediate_operand(static_cast<std::uint64_t>(bias))};
+                const unsigned side = std::get<machine::BlockOperand>(iv.phi->operands[0]).target == entry ? 0 : 1;
+                iv.phi->uses[side] = initial;
+                iv.phi->operands[side * 2 + 1] = register_operand(initial);
+                biased[iv.current.id] = biased[iv.next.id] = true;
+            }
+            for (const auto& [n, offset] : accesses) {
+                auto& i = code[n];
+                const auto base = i.may_store ? 1U : 0U;
+                i.uses[base] = iv.next;
+                i.operands[base] = register_operand(iv.next);
+                i.operands.back() = immediate_operand(static_cast<std::uint64_t>(offset - start), true);
+            }
+            moves.emplace_back(first, static_cast<std::size_t>(iv.add - code.data()));
+        }
+        if (moves.empty()) continue;
+        std::vector<machine::Instruction> result;
+        for (std::size_t n = 0; n < code.size(); ++n) {
+            for (auto [at, from] : moves) if (at == n) result.push_back(std::move(code[from]));
+            if (std::ranges::none_of(moves, [=](auto move) { return move.second == n; }))
+                result.push_back(std::move(code[n]));
+        }
+        code = std::move(result);
+        changed = true;
+    }
+    for (auto& [entry, add] : setup) {
+        auto& code = f.blocks[entry.value].instructions;
+        code.insert(code.end() - 1, std::move(add));
+    }
+    if (!setup.empty()) native::discard_debug_values(f, biased);
+    return changed;
+}
+
 enum class Pass {
     PropagateCopies, EliminateRedundantExpressions, EliminateRedundantLoads, EliminateDeadDefinitions, FormJumpTables,
-    FoldFields, EliminateRedundantExtensions, HoistConstants, RotatePhis, CountLoops
+    FoldFields, EliminateRedundantExtensions, HoistConstants, RotatePhis, CountLoops, FoldOffsets, RebaseUpdates
 };
 using Stage = native::MachineStage;
 constexpr native::MachinePassInfo pass_infos[] = {
@@ -451,6 +557,8 @@ constexpr native::MachinePassInfo pass_infos[] = {
     {Pass::HoistConstants, Stage::ControlFlow, "hoist-loop-constants"},
     {Pass::RotatePhis, Stage::ControlFlow, "copy-rotating-phis"},
     {Pass::CountLoops, Stage::ControlFlow, "count-loops"},
+    {Pass::FoldOffsets, Stage::Canonicalization, "fold-offsets"},
+    {Pass::RebaseUpdates, Stage::InstructionCombining, "rebase-updates"},
 };
 
 } // namespace
@@ -489,6 +597,9 @@ void optimize_selected(native::FunctionLowering& lowering) {
         return options.machine_cse && native::eliminate_redundant_loads(f, [&](const auto& i) {
             return i.may_load && pure(i);
         });
+    });
+    passes.add(pass_infos[10], [&](machine::Function& f) {
+        return options.machine_combine && options.register_allocation && fold_offsets(f);
     });
     passes.add(pass_infos[3], [&](machine::Function& f) {
         return options.register_allocation && native::eliminate_dead_definitions(f, {}, true);
@@ -543,6 +654,10 @@ void optimize_selected(native::FunctionLowering& lowering) {
         return options.schedule_insns && options.register_allocation &&
                native::copy_rotating_phis(f, phi, native::clone_register);
     });
+    passes.add(pass_infos[11], [&](machine::Function& f) {
+        return options.peephole2 && options.register_allocation && options.optimize_for == OptimizationGoal::Speed &&
+               rebase_updates(f);
+    });
     (void)passes.run(function, lowering.printer);
 
     // A zero RA field substitutes zero for r0. Constrain only that input.
@@ -590,6 +705,28 @@ void share_tails(machine::Function& function) {
     // as the return. A predecessor may still fall through to it.
     policy.instruction_cost = [](const auto& i) { return i.kind == InstructionKind::Return ? 2U : 1U; };
     (void)native::crossjump_allocated_tails(function, policy);
+}
+
+void fold_updates(machine::Function& function) {
+    for (auto& block : function.blocks) {
+        auto& code = block.instructions;
+        for (std::size_t n = 1; n < code.size(); ++n) {
+            auto& i = code[n];
+            auto& add = code[n - 1];
+            if (add.opcode != Opcode::Addi || !memory(decode_opcode(i.opcode)) || i.frame_effect ||
+                add.frame_effect || add.defs[0] != add.uses[0] || add.defs[0].id == stack_pointer ||
+                !std::holds_alternative<machine::ImmediateOperand>(add.operands.back()) ||
+                !std::holds_alternative<machine::ImmediateOperand>(i.operands.back())) continue;
+            const auto base = i.may_store ? 1U : 0U;
+            const auto r = i.uses[base];
+            const auto data = i.may_store ? i.uses[0] : i.defs[0];
+            if (add.defs[0] != r || !r.id || r.id == data.id || imm(i, base + 1)) continue;
+            i.defs.push_back(r);
+            i.operands.back() = add.operands.back();
+            add = {};
+        }
+        std::erase_if(code, [](const auto& i) { return i.kind == InstructionKind::Target && i.opcode.empty(); });
+    }
 }
 
 void reuse_integer_flags(machine::Function& function) {

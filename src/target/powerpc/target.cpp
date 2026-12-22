@@ -136,6 +136,14 @@ TargetInfo make_target() {
     result.cost_model.integer_operation = &powerpc::integer_operation;
     result.cost_model.bit_operation = &powerpc::bit_operation;
     result.cost_model.base_displacement = [](std::uint64_t, std::int64_t n) { return n >= -32768 && n <= 32767; };
+    result.cost_model.indexed_address = [](const Subtarget&, std::uint64_t scale, unsigned) {
+        return scale == 1 ? 0U : 1U;
+    };
+    result.cost_model.address_writeback = [](const CompilerOptions& options, std::uint64_t bytes,
+                                             std::int64_t offset, std::int64_t step) {
+        return options.peephole2 && options.optimize_for == OptimizationGoal::Speed && bytes <= 8 &&
+               step && step >= -32768 && step <= 32767 && offset >= step - 32768 && offset <= step + 32767;
+    };
     result.integrated_assembler = &powerpc::assemble;
     result.elf_machine = powerpc::em_ppc;
     result.linker = &powerpc::make_linker_target;
