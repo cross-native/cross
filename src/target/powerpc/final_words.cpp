@@ -20,11 +20,12 @@ class Words final : public native::WordSelector {
 public:
     Words(machine::Function& function, const Subtarget& subtarget, bool debug, Diagnostics& diagnostics, bool chain)
         : WordSelector(function, target_facts(), debug, diagnostics), chain_(chain),
-          flush_reservation_(subtarget.has_feature("dcbst-before-stwcx")) {}
+          flush_reservation_(subtarget.has_feature("dcbst-before-stwcx")), gqr_(float_gqr(subtarget)) {}
 
 private:
     bool chain_;
     bool flush_reservation_;
+    std::optional<unsigned> gqr_;
     unsigned next_label_{};
     void materialize(Register to, std::int32_t value) {
         if (fits(value)) {
@@ -37,7 +38,8 @@ private:
     }
 
     void frame_access(Instruction& i) {
-        const auto* at = std::get_if<machine::StackSlotOperand>(&i.operands.back());
+        const auto index = i.may_store ? 1U : 0U;
+        const auto* at = std::get_if<machine::StackSlotOperand>(&i.operands[index]);
         if (!at) return;
         const auto& slot = function_.stack_slots[at->slot.value];
         auto base = hard(slot_base(function_, slot));
@@ -59,9 +61,15 @@ private:
             offset = static_cast<std::int16_t>(offset);
             base = scratch;
         }
+        if (!fits(decode_opcode(i.opcode), offset)) {
+            const auto scratch = hard(frame_scratch);
+            word(Opcode::Addi, {scratch}, {base}, {register_operand(base), imm(offset)});
+            base = scratch;
+            offset = 0;
+        }
         i.uses.push_back(base);
-        i.operands.back() = register_operand(base);
-        i.operands.push_back(imm(offset));
+        i.operands[index] = register_operand(base);
+        i.operands.insert(i.operands.begin() + index + 1, imm(offset));
     }
 
     void copy(Instruction& i) override {
@@ -71,6 +79,31 @@ private:
             const auto value = load ? i.defs.front() : i.uses.front();
             i.opcode = access(load, floating(value.id), (value.mode.bits + 7) / 8);
             if (!load) i.operands.insert(i.operands.begin(), register_operand(value));
+            if (value.mode.bits == pair_bits) {
+                if (load) {
+                    i.opcode = Opcode::PsqL;
+                    i.operands.push_back(imm(0));
+                    i.operands.push_back(imm(*gqr_));
+                } else {
+                    // psq_st flushes subnormals. Swap in place and restore
+                    // the source, which may still be live after the spill.
+                    i.opcode = Opcode::Stfs;
+                    auto high = i;
+                    std::get<machine::StackSlotOperand>(high.operands[1]).offset += 4;
+                    const auto swap = [&] {
+                        const auto src = register_operand(value);
+                        word(Opcode::PsMerge10, {value}, {value, value}, {src, src});
+                    };
+                    for (auto* store : {&i, &high}) {
+                        frame_access(*store);
+                        auto& out = word(Opcode::Stfs, {}, {}, {});
+                        out = std::move(*store);
+                        swap();
+                    }
+                    keep_ = false;
+                    return;
+                }
+            }
             frame_access(i);
             return;
         }
@@ -80,7 +113,8 @@ private:
             keep_ = false;
             return;
         }
-        i.opcode = from.id == link_register ? Opcode::Mflr : floating(to.id) ? Opcode::Fmr : Opcode::Mr;
+        i.opcode = from.id == link_register ? Opcode::Mflr : to.mode.bits == pair_bits ? Opcode::PsMr :
+                   floating(to.id) ? Opcode::Fmr : Opcode::Mr;
         i.operands = {register_operand(from)};
     }
 

@@ -170,4 +170,18 @@ TargetInfo target = make_target();
 
 const TargetInfo& powerpc_target() { return target; }
 
+namespace powerpc {
+
+std::optional<unsigned> float_gqr(const Subtarget& subtarget) {
+    if (subtarget.has_feature("paired")) {
+        for (unsigned i = 0; i < 8; ++i) {
+            const auto value = subtarget.known_register("gqr" + std::to_string(i));
+            if (value && !(*value & 0x00070007)) return i;
+        }
+    }
+    return {};
+}
+
+} // namespace powerpc
+
 } // namespace cross

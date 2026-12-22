@@ -5,6 +5,7 @@ global u32 selector = 5u32;
 global volatile u32 words[16];
 const f64 factor;
 u32 extra;
+i32 pairs();
 
 [[packed]] struct Readings { u8 tag; f32 single; f64 wide; };
 global volatile struct Readings readings;
@@ -42,5 +43,5 @@ global i32 run() {
     readings.single = 1.5f32;
     readings.wide = -2.25;
     if ((f64)readings.single + readings.wide != -0.75 || readings.tag != 7u8) return 4;
-    return 0;
+    return pairs();
 }

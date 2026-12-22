@@ -1241,6 +1241,55 @@ bool FunctionSelector::vector_register_pieces(mir::ValueId id, const auto& assig
     });
 }
 
+unsigned FunctionSelector::vector_alignment(const mir::ManagedValue& item) const {
+    if (item.slot || item.object) {
+        return access_alignment(item, item.kind == mir::ValueKind::Store ||
+                                      item.kind == mir::ValueKind::GlobalStore
+                                          ? value(item.operands.front()).type
+                                          : item.type);
+    }
+    if (item.memory_alignment != 0) return item.memory_alignment;
+    const auto& pointer = hir_.type(value(item.operands.front()).type);
+    return pointer.pointee ? static_cast<unsigned>(hir::natural_alignment(hir_, *pointer.pointee, target_).value_or(1))
+                           : 1U;
+}
+
+bool FunctionSelector::lower_vector_transfer(const mir::ManagedValue& item) {
+    using K = mir::ValueKind;
+    const auto bytes = facts_.vector_bits / 8;
+    const auto transfer = [&](mir::ValueId id, const Address& address, bool read) {
+        vector_memory(id, address, read, vector_alignment(item), item.is_volatile_access);
+        return true;
+    };
+    switch (item.kind) {
+    case K::Load: return transfer(item.id, Address::in_slot({item.slot->value}), true);
+    case K::Store: return transfer(item.operands.front(), Address::in_slot({item.slot->value}), false);
+    case K::PointerLoad: return transfer(item.id, address_of(item.operands[0], bytes), true);
+    case K::PointerStore: return transfer(item.operands[1], address_of(item.operands[0], bytes), false);
+    case K::GlobalLoad: return transfer(item.id, object_address(*item.object, 0, bytes), true);
+    case K::GlobalStore: return transfer(item.operands.front(), object_address(*item.object, 0, bytes), false);
+    case K::IndexedLoad:
+        return transfer(item.id, indexed_address(item.operands[0], item.operands[1],
+                                                 element_size(value(item.operands[0])), bytes), true);
+    case K::Phi: {
+        const auto& parts = vector_parts_.at(item.id.value);
+        for (unsigned part = 0; part < parts.size(); ++part) {
+            auto phi = target(facts_.phi);
+            for (const auto& incoming : item.incoming) {
+                const auto source = vector_parts_.at(incoming.value.value)[part];
+                phi.operands.push_back(block_operand(incoming.predecessor.value));
+                phi.operands.push_back(register_operand(source));
+                phi.uses.push_back(source);
+            }
+            phi.defs.push_back(parts[part]);
+            emit(std::move(phi));
+        }
+        return true;
+    }
+    default: return false;
+    }
+}
+
 machine::StackSlotId FunctionSelector::vector_slot(mir::ValueId id, bool spill) {
     const auto slot = temporary_slot(bits_of(id) / 8, 16, "$vector", location_);
     if (spill) vector_memory(id, Address::in_slot(slot), false, 16);
@@ -2486,7 +2535,13 @@ void FunctionSelector::lower_call(const mir::ManagedValue& item) {
             const bool whole = facts_.floating(*physical) &&
                               ((!aggregate_result && bits == facts_.vector_bits && piece.value_bits == facts_.vector_bits) ||
                                (aggregate_result && piece.value_bits == facts_.vector_bits) || (vector_result && !aggregate_result && bits == facts_.vector_bits));
-            const auto view = hard_register(*physical, whole ? facts_.vector_bits : std::min(bits, word_bits_));
+            auto view_bits = whole ? facts_.vector_bits : std::min(bits, word_bits_);
+            if (vector_result && !result_slot) {
+                // The register view can be wider than the payload (paired singles).
+                const auto mode = vector_parts_.at(item.id.value).front().mode;
+                if (mode.bits > facts_.vector_bits) view_bits = mode.bits;
+            }
+            const auto view = hard_register(*physical, view_bits);
             call.defs.push_back(view);
             results.emplace_back(view, &piece);
         }

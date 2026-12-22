@@ -531,6 +531,12 @@ bool count_loops(machine::Function& f, bool speed) {
     return changed;
 }
 
+bool displaced(const machine::Instruction& i) {
+    if (!memory(decode_opcode(i.opcode))) return false;
+    const unsigned base = i.may_store ? 1 : 0;
+    return i.uses.size() > base && std::holds_alternative<machine::ImmediateOperand>(i.operands[base + 1]);
+}
+
 // Fold field and element offsets together before choosing a cursor for
 // unrolled streams. A symbolic low half must stay paired with its high half.
 bool fold_offsets(machine::Function& f) {
@@ -541,17 +547,16 @@ bool fold_offsets(machine::Function& f) {
             i.uses[0].kind == machine::RegisterKind::Virtual &&
             std::holds_alternative<machine::ImmediateOperand>(i.operands.back()))
             adds[i.defs[0].id] = &i;
-        if (!memory(decode_opcode(i.opcode)) ||
-            !std::holds_alternative<machine::ImmediateOperand>(i.operands.back())) continue;
+        if (!displaced(i)) continue;
         const auto base = i.may_store ? 1U : 0U;
         auto& r = i.uses[base];
         if (r.kind != machine::RegisterKind::Virtual || !adds[r.id]) continue;
         const auto& add = *adds[r.id];
         const auto offset = imm(i, base + 1) + imm(add, 1);
-        if (!fits(static_cast<std::int32_t>(offset))) continue;
+        if (!fits(decode_opcode(i.opcode), static_cast<std::int32_t>(offset))) continue;
         r = add.uses[0];
         i.operands[base] = register_operand(r);
-        i.operands.back() = immediate_operand(static_cast<std::uint64_t>(static_cast<std::int32_t>(offset)), true);
+        i.operands[base + 1] = immediate_operand(static_cast<std::uint64_t>(static_cast<std::int32_t>(offset)), true);
         changed = true;
     }
     return changed;
@@ -601,8 +606,7 @@ bool rebase_updates(machine::Function& f) {
                 const auto& code = f.blocks[b].instructions;
                 for (std::size_t n = 0; n < code.size(); ++n) {
                     const auto& i = code[n];
-                    if (!memory(decode_opcode(i.opcode)) ||
-                        !std::holds_alternative<machine::ImmediateOperand>(i.operands.back())) continue;
+                    if (!displaced(i)) continue;
                     const auto base = i.may_store ? 1U : 0U;
                     const auto r = i.uses[base];
                     if (r != iv.current && r != iv.next) continue;
@@ -628,7 +632,9 @@ bool rebase_updates(machine::Function& f) {
             if (first == accesses.end()) continue;
             const auto start = first->offset;
             const auto bias = start - stride;
-            if (!fits(bias) || !std::ranges::all_of(accesses, [=](auto a) { return fits(a.offset - start); }))
+            if (!fits(bias) || !std::ranges::all_of(accesses, [&](const Access& a) {
+                    return fits(decode_opcode(f.blocks[a.block].instructions[a.at].opcode), a.offset - start);
+                }))
                 continue;
             if (bias) {
                 const auto initial = native::clone_register(f, iv.current);
@@ -646,7 +652,7 @@ bool rebase_updates(machine::Function& f) {
                 const auto base = i.may_store ? 1U : 0U;
                 i.uses[base] = iv.next;
                 i.operands[base] = register_operand(iv.next);
-                i.operands.back() = immediate_operand(static_cast<std::uint64_t>(access.offset - start), true);
+                i.operands[base + 1] = immediate_operand(static_cast<std::uint64_t>(access.offset - start), true);
             }
             const auto from = static_cast<std::size_t>(iv.add - latch.instructions.data());
             moves.push_back({first->block, first->at, from, *iv.add});
@@ -865,7 +871,9 @@ void optimize_allocated(machine::Function& function, const CompilerOptions& opti
 
 void elide_copies(machine::Function& f) {
     const auto full_copy = [](const machine::Instruction& i) {
-        return native::plain_copy(i) && i.clobbers.empty() && i.defs[0].id < 64 && i.uses[0].id < 64;
+        // Reading lane zero does not make both pairs interchangeable.
+        return native::plain_copy(i) && i.clobbers.empty() && i.defs[0].id < 64 && i.uses[0].id < 64 &&
+               (i.uses[0].mode.bits != pair_bits || i.defs[0].mode.bits == pair_bits);
     };
     const auto barrier = [](const machine::Instruction& i) {
         return i.kind == InstructionKind::Call || i.opcode == Opcode::Builtin || i.opcode == Opcode::LocalLabel;
@@ -896,16 +904,16 @@ void fold_updates(machine::Function& function) {
         for (std::size_t n = 1; n < code.size(); ++n) {
             auto& i = code[n];
             auto& add = code[n - 1];
-            if (add.opcode != Opcode::Addi || !memory(decode_opcode(i.opcode)) || i.frame_effect ||
+            if (add.opcode != Opcode::Addi || !displaced(i) || i.frame_effect ||
                 add.frame_effect || add.defs[0] != add.uses[0] || add.defs[0].id == stack_pointer ||
                 !std::holds_alternative<machine::ImmediateOperand>(add.operands.back()) ||
-                !std::holds_alternative<machine::ImmediateOperand>(i.operands.back())) continue;
+                !fits(decode_opcode(i.opcode), static_cast<std::int32_t>(imm(add, 1)))) continue;
             const auto base = i.may_store ? 1U : 0U;
             const auto r = i.uses[base];
             const auto data = i.may_store ? i.uses[0] : i.defs[0];
             if (add.defs[0] != r || !r.id || r.id == data.id || imm(i, base + 1)) continue;
             i.defs.push_back(r);
-            i.operands.back() = add.operands.back();
+            i.operands[base + 1] = add.operands.back();
             add = {};
         }
         std::erase_if(code, [](const auto& i) { return i.kind == InstructionKind::Target && i.opcode.empty(); });

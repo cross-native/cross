@@ -45,7 +45,7 @@ Op describe(const Word& i, Costs costs) {
     if (op == Opcode::Cmpwi || op == Opcode::Cmplwi || op == Opcode::Cmpw || op == Opcode::Cmplw)
         return {Integer, costs[Alu]};
     if (op >= Opcode::Fmr && op <= Opcode::Fcmpo) {
-        if (op == Opcode::Fdiv || op == Opcode::Fdivs) {
+        if (op == Opcode::Fdiv || op == Opcode::Fdivs || op == Opcode::PsDiv) {
             const auto n = costs[op == Opcode::Fdiv ? DoubleDivide : FloatDivide];
             return {Floating, n, n};
         }

@@ -16,12 +16,21 @@ _start:
         li      %r0,0
         mtspr   912,%r0
         mtspr   913,%r0
-        mtspr   914,%r0
-        mtspr   915,%r0
-        mtspr   916,%r0
-        mtspr   917,%r0
+        lis     %r3,4
+        addi    %r3,%r3,4
+        mtspr   914,%r3
+        lis     %r3,5
+        addi    %r3,%r3,5
+        mtspr   915,%r3
+        lis     %r3,6
+        addi    %r3,%r3,6
+        mtspr   916,%r3
+        lis     %r3,7
+        addi    %r3,%r3,7
+        mtspr   917,%r3
         mtspr   918,%r0
         mtspr   919,%r0
+        mtfsb1  29
         # Dirty both ends first: the loader may already have cleared them.
         lis     %r3,__bss_start@ha
         addi    %r3,%r3,__bss_start@l

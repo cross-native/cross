@@ -122,6 +122,16 @@ abi "x" {
         unit_bits = 32;
     }
 
+    rule "paired" {
+        match = ["vector"];
+        action = "split";
+        bank = "floating";
+        min_bits = 64;
+        max_bits = 256;
+        unit_bits = 64;
+        requires_features = ["paired"];
+    }
+
     rule "homogeneous" {
         match = ["aggregate", "array"];
         action = "flatten";
@@ -346,14 +356,14 @@ abi "sysv_ppc" {
     }
 
     rule "result-memory" {
-        match = ["any"];
+        match = ["integer", "pointer", "floating", "pair", "aggregate", "array", "zero"];
         action = "indirect";
         bank = "integer";
         applies_to = ["results"];
     }
 
     rule "argument-memory" {
-        match = ["any"];
+        match = ["integer", "pointer", "floating", "pair", "aggregate", "array", "zero"];
         action = "indirect";
         bank = "integer";
         applies_to = ["arguments"];

@@ -19,6 +19,7 @@ using native::block_operand;
 using native::immediate_operand;
 using native::register_operand;
 using B = mir::BinaryOperation;
+using K = mir::ValueKind;
 using V = mir::ManagedValue;
 
 enum Condition : unsigned { Lt, Gt, Eq, So, Ge, Le, Ne };
@@ -51,6 +52,14 @@ private:
         return native::interfaces::is_general_scalar(hir_, type) && type_bits(hir_, type) == 64;
     }
     std::string_view unsupported_type(hir::TypeId type) const override {
+        if (native::interfaces::is_vector(hir_, type)) {
+            const auto& t = hir_.type(type);
+            if (t.scalable || t.lanes % 2 || !is_floating(hir_, *t.element) || type_bits(hir_, *t.element) != 32)
+                return "vectors other than pairs of f32 lanes";
+            if (!subtarget_.has_feature("paired")) return "f32 vectors without the paired feature";
+            if (!gqr_) return "f32 vectors without a known GQR for f32 loads and stores";
+            return {};
+        }
         if (lives_in_floating(type)) {
             if (!subtarget_.has_feature("hard-float")) return "floating point without hard-float";
             if (type_bits(hir_, type) == 32 || type_bits(hir_, type) == 64) return {};
@@ -60,6 +69,35 @@ private:
         return "this scalar or vector type";
     }
     bool binds_data_base_{};
+    std::optional<unsigned> gqr_ = float_gqr(subtarget_);
+
+    bool create_special_registers(const V& item) override {
+        if (!native::interfaces::is_vector(hir_, item.type)) return false;
+        auto& parts = vector_parts_[item.id.value];
+        for (unsigned n = 0; n < hir_.type(item.type).lanes; n += 2) parts.push_back(new_floating(pair_bits));
+        return true;
+    }
+
+    // A vector load consumed only by stores is a bit copy, even for
+    // signalling NaNs. Let lfd/stfd carry it through ordinary FP registers.
+    void find_pair_copies() {
+        auto remaining = uses_;
+        for (const auto& block : source_->blocks) for (auto id : block.values) {
+            const auto& item = value(id);
+            if (item.kind == K::Store || item.kind == K::GlobalStore || item.kind == K::PointerStore)
+                --remaining[item.operands.back().value];
+        }
+        for (auto& [index, parts] : vector_parts_) {
+            if (remaining[index]) continue;
+            const auto kind = value({index}).kind;
+            if (kind != K::Load && kind != K::GlobalLoad && kind != K::PointerLoad && kind != K::IndexedLoad) continue;
+            for (auto& part : parts) {
+                part.mode.bits = 64;
+                result_.function.virtual_registers[part.id] = part.mode;
+            }
+        }
+    }
+
     // Loads that only a byte swap reads, with their swaps, and the source of
     // each swap that only a store reads.
     std::unordered_set<std::uint32_t> reversed_;
@@ -111,6 +149,7 @@ private:
             });
         });
         count_uses();
+        if (!vector_parts_.empty()) find_pair_copies();
         find_fused_comparisons();
         find_byte_swaps();
         // A boolean used only for control flow need never enter a GPR.
@@ -196,8 +235,187 @@ private:
     void compose_vector(Register, const std::vector<std::pair<Register, const ValuePiece*>>&) override {
         unsupported(location_, "vector values");
     }
-    void vector_memory(mir::ValueId, Address, bool, unsigned, bool) override {
-        unsupported(location_, "vector values");
+    void quantized_access(Register data, Address a, bool read, unsigned gqr, bool single, bool vol) {
+        auto insn = target(read ? Opcode::PsqL : Opcode::PsqSt);
+        if (read) insn.defs = {data};
+        else {
+            insn.uses = {data};
+            insn.operands = {register_operand(data)};
+        }
+        insn.may_load = read;
+        insn.may_store = !read;
+        insn.has_side_effects = vol;
+        // A low-half relocation is 16 bits and cannot be put in a DQ field.
+        if (a.kind == Address::Kind::Symbol) a = Address::at(address_register(a));
+        if (a.kind == Address::Kind::Base && !fits(Opcode::PsqL, a.offset))
+            a = Address::indexed(a.base, constant(32, static_cast<std::uint32_t>(a.offset)), 0);
+        append_address(insn, a);
+        insn.operands.push_back(immediate_operand(single));
+        insn.operands.push_back(immediate_operand(gqr));
+        emit(std::move(insn));
+    }
+
+    // A cycle of phis and lane moves is safe if all its inputs are safe.
+    bool non_denormal(mir::ValueId id, std::unordered_set<unsigned>& seen) const {
+        if (!seen.insert(id.value).second) return true;
+        const auto& item = value(id);
+        const auto safe = [&](mir::ValueId source) { return non_denormal(source, seen); };
+        switch (item.kind) {
+        case K::ConstantFloating:
+            return (item.integer & 0x7f800000) || !(item.integer & 0x007fffff);
+        case K::Binary: return options_.floating_environment.flush_denormal_results;
+        case K::Cast:
+            if (item.cast == mir::CastOperation::Reinterpret)
+                return native::interfaces::is_vector(hir_, value(item.operands[0]).type) && safe(item.operands[0]);
+            return options_.floating_environment.flush_denormal_results;
+        case K::Unary: case K::Splat: case K::ExtractElement: return safe(item.operands[0]);
+        case K::InsertElement: return safe(item.operands[0]) && safe(item.operands[2]);
+        case K::Select: return safe(item.operands[1]) && safe(item.operands[2]);
+        case K::Phi:
+            return std::ranges::all_of(item.incoming, [&](const auto& input) { return safe(input.value); });
+        default: return false;
+        }
+    }
+    void vector_memory(mir::ValueId id, Address base, bool read, unsigned, bool vol = false) override {
+        const auto& parts = vector_parts_.at(id.value);
+        std::unordered_set<unsigned> seen;
+        const bool packed = read || non_denormal(id, seen);
+        if (parts.size() > 1 && (base.kind == Address::Kind::Indexed || base.kind == Address::Kind::Symbol))
+            base = Address::at(address_register(base));
+        for (unsigned n = 0; n < parts.size(); ++n) {
+            const auto at = advanced(base, n * 8, 8);
+            const auto data = parts[n];
+            if (data.mode.bits == 64) {
+                if (read) load_bytes(data, at, 8, false, vol);
+                else store(data, at, 8, 4, vol);
+            } else if (packed) quantized_access(data, at, read, *gqr_, false, vol);
+            else {
+                store(data, at, 4, 4, vol);
+                const auto second = compute_floating(Opcode::PsMerge11, 32, {data, data});
+                store(second, advanced(at, 4, 4), 4, 4, vol);
+            }
+        }
+    }
+    Register part(mir::ValueId id, unsigned n) const { return vector_parts_.at(id.value)[n]; }
+    struct Lane { Register data; bool second; };
+
+    Lane scalar(mir::ValueId id) {
+        const auto& item = value(id);
+        if (item.kind == K::ExtractElement) {
+            const auto lane = constant_of(item.operands[1]);
+            if (lane && *lane < hir_.type(value(item.operands[0]).type).lanes)
+                return {part(item.operands[0], static_cast<unsigned>(*lane / 2)), bool(*lane % 2)};
+        }
+        return {reg(id), false};
+    }
+    void merge(Register to, Lane a, Lane b) {
+        const auto op = a.second ? (b.second ? Opcode::PsMerge11 : Opcode::PsMerge10)
+                                 : (b.second ? Opcode::PsMerge01 : Opcode::PsMerge00);
+        if (op == Opcode::PsMerge01 && a.data == b.data) copy(to, a.data);
+        else define(op, to, {a.data, b.data});
+    }
+    void vector_lane(const V& item, bool insert) {
+        const auto input = item.operands[0], index = item.operands[1];
+        const auto lane = constant_of(index);
+        if (!lane || *lane >= hir_.type(value(input).type).lanes) {
+            const auto slot = vector_slot(input, true);
+            const auto base = slot_address(slot, 0);
+            const auto offset = shift_left(promoted(index, false), 2, 32);
+            const auto at = Address::indexed(base, offset, 0);
+            if (insert) {
+                store(reg(item.operands[2]), at, 4);
+                vector_memory(item.id, Address::in_slot(slot), true, 16);
+            } else load_bytes(reg(item.id), at, 4, false, false);
+            return;
+        }
+        const auto& parts = vector_parts_.at(input.value);
+        const auto src = parts[*lane / 2];
+        if (!insert) {
+            if (*lane % 2) define(Opcode::PsMerge11, reg(item.id), {src, src});
+            else copy(reg(item.id), src);
+            return;
+        }
+        const auto added = scalar(item.operands[2]);
+        for (unsigned n = 0; n < parts.size(); ++n) {
+            const auto to = part(item.id, n);
+            if (n != *lane / 2) copy(to, parts[n]);
+            else if (*lane % 2) merge(to, {src, false}, added);
+            else merge(to, added, {src, true});
+        }
+    }
+
+    void pair_product(Register to, const V& product, unsigned n, Opcode op, std::optional<Register> addend) {
+        const auto source = [&](mir::ValueId id) {
+            while (value(id).kind == K::Cast && vector_parts_.contains(value(id).operands[0].value))
+                id = value(id).operands[0];
+            return id;
+        };
+        auto a = source(product.operands[0]), b = source(product.operands[1]);
+        if (value(a).kind == K::Splat) std::swap(a, b);
+        const auto left = part(a, n);
+        auto right = part(b, n);
+        if (value(b).kind == K::Splat && (op == Opcode::PsMul || op == Opcode::PsMadd)) {
+            const auto factor = scalar(value(b).operands[0]);
+            right = factor.data;
+            if (addend) op = factor.second ? Opcode::PsMadds1 : Opcode::PsMadds0;
+            else op = factor.second ? Opcode::PsMuls1 : Opcode::PsMuls0;
+        }
+        if (addend) define(op, to, {left, right, *addend});
+        else define(op, to, {left, right});
+    }
+    bool pair_contract(Register to, const V& item, unsigned n, bool negate) {
+        if (!floating_contraction(options_) || item.kind != K::Binary ||
+            (item.binary != B::Add && item.binary != B::Subtract)) return false;
+        for (unsigned side = 0; side < 2; ++side) {
+            const auto& product = value(item.operands[side]);
+            if (product.kind != K::Binary || product.binary != B::Multiply || uses_[product.id.value] != 1) continue;
+            const bool negative = negate != (side && item.binary == B::Subtract);
+            const auto op = item.binary == B::Add ? (negative ? Opcode::PsNmadd : Opcode::PsMadd)
+                                                  : (negative ? Opcode::PsNmsub : Opcode::PsMsub);
+            pair_product(to, product, n, op, part(item.operands[1 - side], n));
+            return true;
+        }
+        return false;
+    }
+    void lower_vector_parts(const V& item) override {
+        if (lower_vector_transfer(item)) return;
+        if (item.kind == K::ExtractElement || item.kind == K::InsertElement)
+            return vector_lane(item, item.kind == K::InsertElement);
+        if (!vector_parts_.contains(item.id.value)) return unsupported(item.location, "this pair operation");
+        const auto& parts = vector_parts_.at(item.id.value);
+        for (unsigned n = 0; n < parts.size(); ++n) {
+            const auto to = parts[n];
+            const auto input = [&](unsigned i) { return part(item.operands[i], n); };
+            switch (item.kind) {
+            case K::Undefined: emit(machine::implicit_def(to, item.location)); break;
+            case K::Splat: {
+                const auto lane = scalar(item.operands[0]);
+                merge(to, lane, lane);
+                break;
+            }
+            case K::Cast:
+                if (!vector_parts_.contains(item.operands.front().value))
+                    return unsupported(item.location, "this conversion to a vector");
+                copy(to, input(0));
+                break;
+            case K::Select: choose(item.operands[0], {{to, input(1), input(2)}}); break;
+            case K::Unary:
+                if (!pair_contract(to, value(item.operands[0]), n, true))
+                    define(Opcode::PsNeg, to, {input(0)});
+                break;
+            case K::Binary:
+                if (pair_contract(to, item, n, false)) break;
+                switch (item.binary) {
+                case B::Add: define(Opcode::PsAdd, to, {input(0), input(1)}); break;
+                case B::Subtract: define(Opcode::PsSub, to, {input(0), input(1)}); break;
+                case B::Multiply: pair_product(to, item, n, Opcode::PsMul, {}); break;
+                case B::SignedDivide: define(Opcode::PsDiv, to, {input(0), input(1)}); break;
+                default: return unsupported(item.location, "this paired arithmetic operation");
+                }
+                break;
+            default: return unsupported(item.location, "this vector operation");
+            }
+        }
     }
     void barrier() {
         auto sync = target(Opcode::Sync);
@@ -969,7 +1187,6 @@ private:
         if (answer != to) define(Opcode::Frsp, to, {answer});
     }
     void lower_operation(const V& item) override {
-        using K = mir::ValueKind;
         using I = mir::IntrinsicOperation;
         switch (item.kind) {
         case K::IndexedAddress: {
@@ -1230,12 +1447,12 @@ private:
     }
     void complete() override {
         expand_control_flow();
-        using K = machine::InstructionKind;
+        using Kind = machine::InstructionKind;
         for (auto& block : result_.function.blocks) {
             auto& code = block.instructions;
             for (std::size_t i = 0; i < code.size(); ++i) {
                 auto& insn = code[i];
-                if (insn.kind != K::Call && insn.kind != K::IndirectBranch) continue;
+                if (insn.kind != Kind::Call && insn.kind != Kind::IndirectBranch) continue;
                 if (!std::holds_alternative<machine::RegisterOperand>(insn.operands.front())) continue;
                 auto set = target(Opcode::Mtctr);
                 set.location = insn.location;

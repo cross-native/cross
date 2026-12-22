@@ -159,6 +159,8 @@ protected:
     virtual void lower_atomic(const mir::ManagedValue& item) = 0;
     // Lowers an operation on a vector in vector_parts_.
     virtual void lower_vector_parts(const mir::ManagedValue&) {}
+    unsigned vector_alignment(const mir::ManagedValue& item) const;
+    bool lower_vector_transfer(const mir::ManagedValue& item);
     // Whether one instruction compares values of `type`.
     [[nodiscard]] virtual bool compared_type(hir::TypeId type) const = 0;
 

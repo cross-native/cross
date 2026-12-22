@@ -47,7 +47,7 @@ native::RegisterFile allocation_register_file(const Subtarget& subtarget,
     file.classes.push_back(std::move(gprs));
     file.classes.push_back(std::move(fprs));
     file.class_rules.push_back({machine::VirtualRegisterClass::Integer, 1, 32, 0});
-    file.class_rules.push_back({machine::VirtualRegisterClass::Floating, 1, 64, 1});
+    file.class_rules.push_back({machine::VirtualRegisterClass::Floating, 1, pair_bits, 1});
     file.copies_between_classes = false;
     file.subsets.push_back(std::move(tails));
     file.subsets.push_back(std::move(bases));

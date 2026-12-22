@@ -59,14 +59,22 @@ for profile in ("gamecube", "wii"):
     target = "-mprofile=" + profile
     subprocess.run([assembler, target, start, "-o", work / "start.o"], check=True)
     flags = [cc, target, "-O2", "-fcheck-machine-writes"]
-    for name in ("main", "data"):
+    for name in ("main", "data", "paired"):
+        if name == "paired":
+            flags.append("-ffp-contract=fast")
         subprocess.run([*flags, "-c", root / (name + ".x"), "-o", work / (name + ".o")], check=True)
+    pairs = subprocess.check_output([*flags, "-S", root / "paired.x", "-o", "-"], text=True)
+    for op in ("add", "sub", "mul", "div", "neg", "madd", "msub", "nmadd", "nmsub", "muls0", "muls1",
+               "madds0", "madds1", "merge11"):
+        assert "ps_" + op + " " in pairs, op
+    for op in ("psq_l", "psq_st", "psq_lx", "psq_stx"):
+        assert op + " " in pairs, op
     assembly = subprocess.check_output([*flags, "-S", root / "main.x", "-o", "-"], text=True)
     for part in ("bctr", "stwcx.", "selector@sda21", "counter@sda21", "extra@sda21", "factor@sda21"):
         assert part in assembly, part
     image = work / "boot.dol"
     subprocess.run([linker, "--oformat=dol", *layout, work / "start.o", work / "main.o", work / "data.o",
-                    "-o", image], check=True)
+                    work / "paired.o", "-o", image], check=True)
     blob = image.read_bytes()
     header = struct.unpack_from(">64I", blob)
     assert header[56] == header[18] == 0x80003100 and not any(header[57:])
@@ -83,3 +91,15 @@ for profile in ("gamecube", "wii"):
     assert position == len(blob)
     if dolphin:
         boot(image)
+
+for prop, message in [('m.arch = "750";', "paired feature"), ('known_registers = ["gqr0=4"];', "known GQR")]:
+    model = work / "missing.xm"
+    model.write_text('profile "missing" { inherits = "gamecube"; ' + prop + ' }\n')
+    bad = subprocess.run([cc, f"--model={model}", "-mprofile=missing", "-S", root / "paired.x", "-o", os.devnull],
+                         capture_output=True, text=True)
+    assert bad.returncode and message in bad.stderr, bad.stderr
+
+for abi in ("sysv_ppc", "eabi_ppc"):
+    bad = subprocess.run([cc, target, "-mabi=" + abi, "-S", root / "paired.x", "-o", os.devnull],
+                         capture_output=True, text=True)
+    assert bad.returncode and "cannot place" in bad.stderr, bad.stderr

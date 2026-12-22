@@ -2098,8 +2098,29 @@ unnamed arguments in the saved register banks and `overflow_arg_area`
 points to the unnamed stack arguments.
 
 Code generation uses absolute addresses. Position-independent code,
-thread-local storage, 128-bit integers, vector and paired-single values,
+thread-local storage, 128-bit integers, integer and `f64` vectors,
 software floating point and atomics wider than 32 bits are unsupported.
+
+### Paired singles
+
+With `paired` and a `known_registers` entry for a GQR whose load and
+store types are both `f32`, one floating register holds two `f32` lanes.
+Lane zero has the lower address. Wider vectors use successive pairs.
+For example:
+
+```text
+typedef f32 pair [[vector_size(8), aligned(4)]];
+typedef f32 quad [[vector_size(16)]];
+global quad scale(quad x, f32 c, quad y) { return x * (quad)c + y; }
+```
+
+The `x` ABI passes pairs in the same `f1`–`f13` sequence as scalars and
+returns them in `f1`–`f4`. A four-lane vector takes two registers. Excess
+arguments use the stack. Neither PowerPC C ABI passes or returns vectors.
+Arithmetic uses `ps_*` instructions, including multiply-add when contraction
+is enabled. Word-aligned `psq_l` loads are exact. Because `psq_st` flushes
+subnormals, the compiler uses it only when neither lane can be subnormal.
+Other stores use scalar stores, and plain copies can use `lfd` and `stfd`.
 
 ### GameCube and Wii
 

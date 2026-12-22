@@ -1913,20 +1913,6 @@ private:
     // The proven alignment of a vector access: its slot's or object's, or
     // through a pointer that of the pointer's element type, as the lanes of
     // a vectorized loop keep their elements' alignment.
-    unsigned vector_alignment(const mir::ManagedValue& item) const {
-        if (item.slot || item.object) {
-            return access_alignment(item, item.kind == mir::ValueKind::Store ||
-                                                  item.kind == mir::ValueKind::GlobalStore
-                                              ? value(item.operands.front()).type
-                                              : item.type);
-        }
-        if (item.memory_alignment != 0) return item.memory_alignment;
-        const auto& pointer = hir_.type(value(item.operands.front()).type);
-        return pointer.pointee ? static_cast<unsigned>(
-                                     hir::natural_alignment(hir_, *pointer.pointee, target_).value_or(1))
-                               : 1U;
-    }
-
     // An address in one register.
     Register address_register(const Address& address) override {
         if (address.kind == Address::Kind::Slot) {
@@ -3331,9 +3317,6 @@ private:
 
     void lower_vector_parts(const mir::ManagedValue& item) override {
         using mir::ValueKind;
-        const auto transfer = [&](mir::ValueId id, const Address& address, bool read) {
-            vector_memory(id, address, read, vector_alignment(item), item.is_volatile_access);
-        };
         if (vector_operation(item)) {
             const auto one = [&](mir::ValueId id) {
                 const auto& type = hir_.type(value(id).type);
@@ -3344,17 +3327,8 @@ private:
                 return;
             }
         }
+        if (lower_vector_transfer(item)) return;
         switch (item.kind) {
-        case ValueKind::Load: transfer(item.id, Address::in_slot({item.slot->value}), true); return;
-        case ValueKind::Store: transfer(item.operands.front(), Address::in_slot({item.slot->value}), false); return;
-        case ValueKind::PointerLoad: transfer(item.id, address_of(item.operands[0], 16), true); return;
-        case ValueKind::PointerStore: transfer(item.operands[1], address_of(item.operands[0], 16), false); return;
-        case ValueKind::GlobalLoad: transfer(item.id, object_address(*item.object, 0, 16), true); return;
-        case ValueKind::GlobalStore: transfer(item.operands.front(), object_address(*item.object, 0, 16), false); return;
-        case ValueKind::IndexedLoad:
-            transfer(item.id, indexed_address(item.operands[0], item.operands[1],
-                                               element_size(value(item.operands[0])), 16), true);
-            return;
         case ValueKind::ExtractElement: vector_lane(item, false); return;
         case ValueKind::InsertElement: vector_lane(item, true); return;
         case ValueKind::Cast: {
@@ -3374,40 +3348,28 @@ private:
             }
             break;
         }
-        case ValueKind::Phi: case ValueKind::Select: case ValueKind::Splat:
+        case ValueKind::Select: case ValueKind::Splat:
         case ValueKind::Unary: case ValueKind::Binary: break;
         default: unsupported(item.location, "this multi-register vector operation"); return;
         }
         const auto& parts = vector_parts_.at(item.id.value);
         for (unsigned part = 0; part < parts.size(); ++part) {
             vector_part_ = part;
-            if (item.kind == ValueKind::Phi) {
-                auto phi = target(Opcode::Phi);
-                for (const auto& incoming : item.incoming) {
-                    const auto source = reg(incoming.value);
-                    phi.operands.push_back(block_operand(incoming.predecessor.value));
-                    phi.operands.push_back(register_operand(source));
-                    phi.uses.push_back(source);
-                }
-                phi.defs.push_back(parts[part]);
-                emit(std::move(phi));
-            } else {
-                // Replicate an active lane for FP arithmetic on a partial
-                // register so inactive lanes cannot raise extra exceptions.
-                for (const auto operand : item.operands) {
-                    const auto shape = full_vector_shape(value(operand).type);
-                    if (!shape || (!shape->floating && item.cast != mir::CastOperation::SignedIntegerToFloat &&
-                                   item.cast != mir::CastOperation::UnsignedIntegerToFloat) || shape->bits % 128 == 0 ||
-                        part != shape->bits / 128 || padded_inputs_.contains(operand.value)) continue;
-                    const auto bits = shape->element_bits;
-                    auto padded = reg(operand);
-                    for (unsigned i = (shape->bits % 128) / bits; i < 128 / bits; ++i)
-                        padded = compute_floating(Opcode::VectorInsertLane, 128, {padded, padded}, {i, 0, bits});
-                    padded_inputs_.emplace(operand.value, padded);
-                }
-                lower_vector(item);
-                padded_inputs_.clear();
+            // Replicate an active lane for FP arithmetic on a partial
+            // register so inactive lanes cannot raise extra exceptions.
+            for (const auto operand : item.operands) {
+                const auto shape = full_vector_shape(value(operand).type);
+                if (!shape || (!shape->floating && item.cast != mir::CastOperation::SignedIntegerToFloat &&
+                               item.cast != mir::CastOperation::UnsignedIntegerToFloat) || shape->bits % 128 == 0 ||
+                    part != shape->bits / 128 || padded_inputs_.contains(operand.value)) continue;
+                const auto bits = shape->element_bits;
+                auto padded = reg(operand);
+                for (unsigned i = (shape->bits % 128) / bits; i < 128 / bits; ++i)
+                    padded = compute_floating(Opcode::VectorInsertLane, 128, {padded, padded}, {i, 0, bits});
+                padded_inputs_.emplace(operand.value, padded);
             }
+            lower_vector(item);
+            padded_inputs_.clear();
         }
         vector_part_.reset();
     }

@@ -43,6 +43,14 @@ enum class Opcode : std::uint16_t {
 inline constexpr unsigned stack_pointer = 1, frame_pointer = 31, flags = 64, link_register = 72, ctr = 73, ca = 74;
 constexpr bool floating(unsigned unit) { return unit >= 32 && unit < 64; }
 constexpr bool fits(std::int64_t offset) { return offset >= -32768 && offset <= 32767; }
+constexpr bool quantized(Opcode op) { return op == Opcode::PsqL || op == Opcode::PsqSt; }
+constexpr bool fits(Opcode op, std::int64_t offset) {
+    return quantized(op) ? offset >= -2048 && offset <= 2047 : fits(offset);
+}
+// The pair uses the extra 32 bits of the physical register. Only its
+// first 64 bits are call-preserved; the payload in memory is eight bytes.
+constexpr unsigned pair_bits = 96;
+std::optional<unsigned> float_gqr(const Subtarget& subtarget);
 inline machine::Register hard(unsigned unit, unsigned bits = 32) {
     return machine::Register::physical_register({unit}, {static_cast<std::uint16_t>(bits)});
 }
@@ -50,7 +58,7 @@ inline machine::Register cr() { return hard(flags, 4); }
 inline bool data_register(machine::Register r) {
     return r.kind == machine::RegisterKind::Physical && (r.id == 2 || r.id == 13);
 }
-inline bool memory(Opcode opcode) { return opcode >= Opcode::Lbz && opcode <= Opcode::Stfd; }
+inline bool memory(Opcode opcode) { return opcode >= Opcode::Lbz && opcode <= Opcode::PsqSt; }
 // Byte-reversed accesses, which have only the indexed form.
 inline bool reversed_memory(Opcode opcode) { return opcode >= Opcode::Lhbrx && opcode <= Opcode::Stwbrx; }
 Opcode access(bool load, bool fp, unsigned bytes);

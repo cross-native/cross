@@ -198,7 +198,9 @@ bool finalize_frame(SelectedFunction& selected, const hir::Function& entity, con
         for (const auto& operand : i.operands) {
             if (const auto* at = std::get_if<machine::StackSlotOperand>(&operand)) {
                 auto offset = static_cast<std::int64_t>(*f.stack_slots[at->slot.value].frame_offset) + at->offset;
-                if (!fits(offset)) needs_scratch = true;
+                const bool reload = i.kind == machine::InstructionKind::Copy && i.may_load &&
+                                    i.defs.front().mode.bits == pair_bits;
+                if (!fits(reload ? Opcode::PsqL : decode_opcode(i.opcode), offset)) needs_scratch = true;
             }
         }
     });

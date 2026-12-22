@@ -28,7 +28,7 @@ private:
         else if (op == "creqv" || op == "crxor") writes.insert(65);
         else if (op == "mtctr" || op == "bdnz" || op == "bdz") writes.insert(ctr);
         else if (op == "stwux") writes.insert(stack_pointer);
-        else if (op != "dcbst" && !op.starts_with("st") && !op.starts_with('b') &&
+        else if (op != "dcbst" && !op.starts_with("st") && !op.starts_with("psq_st") && !op.starts_with('b') &&
                  !op.starts_with("tw") && sep != text.npos) {
             const auto name = text.substr(sep + 2, text.find(',') - sep - 2);
             if (const auto unit = physical_register(name)) {
@@ -36,9 +36,9 @@ private:
                 if (op == "lmw") for (unsigned r = *unit + 1; r < 32; ++r) writes.insert(r);
             }
         }
-        if (op.ends_with('u') && (op.starts_with('l') || op.starts_with("st"))) {
+        if (op.ends_with('u') && (op.starts_with('l') || op.starts_with("st") || op.starts_with("psq_"))) {
             const auto start = text.find("(%") + 2;
-            writes.insert(*physical_register(text.substr(start, text.size() - start - 1)));
+            writes.insert(*physical_register(text.substr(start, text.find(')', start) - start)));
         }
         if (op.ends_with('.')) writes.insert(flags);
         if (op.starts_with("sraw") || op == "subfic" || op == "subfc" || op == "subfe" ||
@@ -123,9 +123,11 @@ private:
             const auto data = index ? operand(i.operands[0]) : register_name(i.defs[0].id);
             const auto base = operand(i.operands[index]);
             const auto offset = operand(i.operands[index + 1], false, data_register(i.uses[index]));
+            const auto suffix = quantized(op)
+                ? "," + operand(i.operands[index + 2]) + "," + operand(i.operands[index + 3]) : "";
             if (std::holds_alternative<machine::RegisterOperand>(i.operands[index + 1]))
-                line(text + "x " + data + "," + base + "," + offset);
-            else line(text + " " + data + "," + offset + "(" + base + ")");
+                line(text + "x " + data + "," + base + "," + offset + suffix);
+            else line(text + " " + data + "," + offset + "(" + base + ")" + suffix);
             return;
         }
         const bool explicit_output = op != Opcode::Cror && op != Opcode::Creqv && op != Opcode::Crxor &&
