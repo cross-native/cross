@@ -44,6 +44,17 @@ global u32 joined(in u32 c, in u32 a) {
     return t * 11u32 + a;
 }
 
+[[noinline]] global u32 *step(in u32 x) { return x > 9u32 ? &data[x & 15u32] : (u32 *)0; }
+
+// The null pointer that one edge passes decides the test after the join.
+// That path continues at the return and forms no pointer.
+global u32 found(in u32 x) {
+    u32 *p = (u32 *)0;
+    if (x > 3u32) p = step(x);
+    if (p == (u32 *)0) return 7u32;
+    return *p;
+}
+
 // With 64 or more live slots, a copy of the pick's computation continues
 // past the test of the count and the reduction loop's first test.
 global u32 release(in u32 live, in u32 seed, in u32 flags) {

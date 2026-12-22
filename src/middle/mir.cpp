@@ -15271,7 +15271,11 @@ void eliminate_fully_redundant_expressions(
         std::map<decltype(phi_key(ManagedValue{})), ValueId> joined;
         for (const auto id : function.blocks[block_id.value].values) {
             const auto& value = function.values[id.value];
-            if (value.kind == ValueKind::Phi) joined.emplace(phi_key(value), id);
+            if (value.kind != ValueKind::Phi) continue;
+            const auto [found, inserted] = joined.emplace(phi_key(value), id);
+            if (inserted) continue;
+            replacements.add(id, found->second);
+            removed.insert(id.value);
         }
         std::vector<ValueId> phis;
         for (const auto id : function.blocks[block_id.value].values) {

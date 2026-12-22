@@ -732,7 +732,13 @@ private:
         ValueId right;
     };
 
-    unsigned integer_bits(hir::TypeId id) const { return range_integer_bits(module_, id); }
+    // Pointers compare as unsigned addresses.
+    unsigned integer_bits(hir::TypeId id) const {
+        const auto& type = module_.type(id);
+        if (type.kind != hir::Type::Kind::Pointer) return range_integer_bits(module_, id);
+        const auto bits = hir::pointer_bits(module_, type.address_space);
+        return bits <= 64 ? bits : 0;
+    }
 
     Bounds type_bounds(hir::TypeId type, unsigned bits) const {
         return bool_type_ && type == *bool_type_ ? unsigned_bounds(bits, 0, 1)
@@ -2751,7 +2757,8 @@ private:
                                     return !blocks.contains(use.block.value);
                                 })) {
                     keep(id);
-                    ++merged;
+                    // The edge around a phi passes the value the phi took.
+                    if (function_.values[id.value].kind != ValueKind::Phi) ++merged;
                 }
             }
         }

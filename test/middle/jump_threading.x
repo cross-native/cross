@@ -20,6 +20,29 @@ global u32 data[16];
 
 static u32 mix(in u32 sum, in u32 value) { return sum * 31u32 + value; }
 
+[[noinline]] global const u32 *after(const u32 *p, in u32 step) {
+    return *p == 0u32 ? (const u32 *)0 : p + step;
+}
+
+// Null pointers decide the tests after joins, one of them on every path to
+// it and one from an earlier pass of the loop.
+[[noinline]] global u32 chase(const u32 *p, in u32 limit) {
+    u32 sum = 0u32;
+    const u32 *at = p;
+    while (sum < limit) {
+        const u32 *next = (const u32 *)0;
+        if (at != (const u32 *)0) next = after(at, 1u32);
+        if (next == (const u32 *)0) {
+            sum += 100u32;
+            break;
+        }
+        if (at == (const u32 *)0) return 1u32;
+        sum = mix(sum, *next);
+        if (*next == 5u32) at = (const u32 *)0; else at = next;
+    }
+    return at == (const u32 *)0 ? sum + 1000u32 : sum;
+}
+
 // With 64 or more live slots, the pick (seed >> 8) & 63 is below the count,
 // so its reduction loop is not entered, and the count is not zero.
 [[noinline]] global u32 release(in u32 live, in u32 seed, in u32 flags) {
@@ -354,6 +377,11 @@ global u32 test_entry() {
     if (guarded_count(&run[2], 1u32, 1, &seen) != 8u32 || seen != 1u32) return 31u32;
     if (checked(run, 2u32, 7u32, &seen) != 1u32 || seen != 2u32) return 32u32;
     if (checked(run, 6u32, 7u32, &seen) != 0u32 || seen != 3u32) return 33u32;
+    const u32 ends[5] = {1u32, 2u32, 3u32, 0u32, 9u32};
+    const u32 five[3] = {4u32, 5u32, 6u32};
+    if (chase(ends, 100000u32) != 2115u32 || chase(ends, 60u32) != 65u32 || chase(ends, 0u32) != 0u32) return 34u32;
+    if (chase(five, 100000u32) != 1105u32) return 35u32;
+    if (chase((const u32 *)0, 10u32) != 1100u32 || chase((const u32 *)0, 0u32) != 1000u32) return 36u32;
     return 0u32;
 }
 

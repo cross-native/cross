@@ -35,8 +35,8 @@ for target in ("mips-unknown-elf", "mipsel-unknown-elf"):
         else:
             # Layout makes the same load hot on the taken path.
             expect("pick", r"\tbnel\t[^\n]+\n\tlw\t\$\w+,16\(\$a0\)")
-            # The first comparison owns the shared failure fallthrough.
-            # The second should fall straight into the third comparison.
-            expect("filter", r"\tbeql\t[^\n]+\n\tlw\t\$\w+,16\(\$a0\)")
+            # The comparisons leave for one exit and fall into each other.
+            # The second starts the third.
+            expect("filter", r"(?s)\A(?!.*\tb\t)")
             expect("filter", r"\tlw\t\$\w+,16\(\$a1\)\n\tbne\t[^\n]+\n"
                              r"\tlw\t\$\w+,20\(\$a0\)\n(?:\.[^\n]+:\n)*\tlw\t\$\w+,20\(\$a1\)")
