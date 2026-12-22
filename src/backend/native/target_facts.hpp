@@ -30,6 +30,8 @@ struct TargetFacts {
     // does.
     std::array<std::uint32_t, 2> branch_scratch{};
     std::vector<std::uint32_t> call_scratch;
+    // What an allocation of stack space overwrites besides its result.
+    std::vector<std::uint32_t> allocation_scratch;
     // Registers in which a function can return the final cells of its
     // parameters, best first.
     std::vector<std::string_view> cell_registers;
@@ -49,6 +51,12 @@ struct TargetFacts {
     machine::TargetOpcodeId phi;
     machine::TargetOpcodeId stack_address;
     machine::TargetOpcodeId copy_loop;
+    machine::TargetOpcodeId builtin;
+    machine::TargetOpcodeId patch_load;
+    machine::TargetOpcodeId read_stack_pointer;
+    machine::TargetOpcodeId stack_save;
+    machine::TargetOpcodeId stack_allocate;
+    machine::TargetOpcodeId stack_restore;
     // Final words (word_selection.hpp): transfers of control, a label of
     // local code, and what -g keeps of an instruction whose own words follow
     // or vanish and of a frame exit; and whether an instruction is a word at

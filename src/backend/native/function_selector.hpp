@@ -150,7 +150,16 @@ protected:
     // carries does.
     [[nodiscard]] virtual bool absorbed(mir::ValueId) const { return false; }
     virtual bool lower_carry(mir::ValueId) { return false; }
-    virtual void lower_value(const mir::ManagedValue& item) = 0;
+    // Lowers a value that the target computes in a way of its own, and says
+    // whether it did.
+    virtual bool lower_combined(const mir::ManagedValue&) { return false; }
+    // Lowers a value of one register that an operation computes.
+    virtual void lower_operation(const mir::ManagedValue& item) = 0;
+    virtual void lower_atomic(const mir::ManagedValue& item) = 0;
+    // Lowers an operation on a vector in vector_parts_.
+    virtual void lower_vector_parts(const mir::ManagedValue&) {}
+    // Whether one instruction compares values of `type`.
+    [[nodiscard]] virtual bool compared_type(hir::TypeId type) const = 0;
 
     // --- What the target supplies: registers and arithmetic ---
 
@@ -164,12 +173,21 @@ protected:
     // extended to `to_bits`.
     virtual Register extend(Register from, unsigned bits, bool is_signed, unsigned to_bits = 32) = 0;
     virtual Register extend_field(Register from, unsigned bits, bool is_signed, unsigned to_bits) = 0;
-    virtual Register shift_left(Register from, unsigned amount, unsigned bits) = 0;
-    virtual Register shift_right(Register from, unsigned amount, unsigned bits) = 0;
     virtual Register low_bits(Register from, unsigned kept, unsigned bits) = 0;
-    virtual Register either(Register left, Register right, unsigned bits) = 0;
-    // The address that a condition chooses.
-    virtual Register choose_address(mir::ValueId condition, Register truth, Register falsity) = 0;
+    // An and, or, or exclusive or; and a shift by a constant amount.
+    virtual void bitwise(mir::BinaryOperation operation, Register to, Register left, Register right) = 0;
+    virtual void shift(mir::BinaryOperation operation, Register to, Register from, unsigned amount) = 0;
+    // A register that takes one of two values by a condition.
+    struct Choice {
+        Register to;
+        Register truth;
+        Register falsity;
+    };
+    virtual void choose(mir::ValueId condition, std::initializer_list<Choice> choices) = 0;
+    // Moves the bits of a floating-point register of two words from and to a
+    // pair of general registers.
+    virtual void join_pair(Register to, Register low, Register high) = 0;
+    virtual void split_pair(Register low, Register high, Register from) = 0;
     // The piece of a vector register that an interface places apart, and a
     // vector register from such pieces.
     virtual std::optional<Register> vector_piece(Register vector, const ValuePiece& piece) = 0;
@@ -190,6 +208,13 @@ protected:
                                                                  SourceLocation location) = 0;
     virtual void vector_memory(mir::ValueId id, Address base, bool read, unsigned alignment,
                                bool is_volatile = false) = 0;
+    // The load and the store of a value in one register, `bytes` wide, at
+    // the address that its source names.
+    virtual void load(const mir::ManagedValue& item, Register to, const Address& address, unsigned bytes) = 0;
+    virtual void store_value(const mir::ManagedValue& item, mir::ValueId data, const Address& address) = 0;
+    virtual Address store_address(const mir::ManagedValue& item, unsigned bytes) {
+        return address_of(item.operands.front(), bytes);
+    }
     // The widest access that copies records, and the alignment to assume
     // for memory that is `alignment` aligned.
     [[nodiscard]] virtual unsigned copy_unit() const = 0;
@@ -207,6 +232,7 @@ protected:
     virtual Address object_address(hir::ObjectId id, std::int64_t offset, unsigned bytes) = 0;
     virtual void symbol_address(Register to, machine::SymbolOperand symbol,
                                 std::optional<std::uint64_t> fixed_address) = 0;
+    virtual void thread_local_address(Register to, hir::ObjectId id) = 0;
     virtual void block_address(Register to, std::uint32_t block) = 0;
     [[nodiscard]] virtual bool calls_through_register(const hir::Function& callee) const = 0;
     // Sets what a conditional branch tests: a condition, or whether
@@ -233,6 +259,9 @@ protected:
                      std::initializer_list<std::uint64_t> immediates = {});
     Register compute_floating(machine::TargetOpcodeId opcode, unsigned bits, std::initializer_list<Register> from,
                               std::initializer_list<std::uint64_t> immediates = {});
+    Register shift_left(Register from, unsigned amount, unsigned bits);
+    Register shift_right(Register from, unsigned amount, unsigned bits);
+    Register either(Register left, Register right, unsigned bits);
     // The value of a constant integer operand, if it is one.
     [[nodiscard]] std::optional<std::uint64_t> constant_of(mir::ValueId id) const;
 
@@ -254,6 +283,36 @@ protected:
     // occurs.
     void unsupported(SourceLocation location, std::string_view what);
 
+    // --- Uses ---
+
+    void count_uses();
+    [[nodiscard]] std::optional<std::uint32_t> block_of(mir::ValueId id);
+    // Comparisons whose only use is a select or branch of their own block,
+    // which are emitted with it.
+    void find_fused_comparisons();
+    // Counts the calls before each value in its block.
+    void count_calls();
+    // Whether only `user` reads `id`, in the same block with no call between
+    // them, across which the operands of `id` would stay live in its place.
+    [[nodiscard]] bool read_only_here(mir::ValueId id, const mir::ManagedValue& user);
+    [[nodiscard]] bool binary_is(mir::ValueId id, mir::BinaryOperation operation) const;
+    [[nodiscard]] bool unary_is(mir::ValueId id, mir::UnaryOperation operation) const;
+    // The operands of a binary operation; a commutative one takes a constant
+    // second.
+    [[nodiscard]] std::pair<mir::ValueId, mir::ValueId> ordered_operands(const mir::ManagedValue& item) const;
+
+    // --- Values ---
+
+    void lower_value(const mir::ManagedValue& item);
+    void lower_patch(const mir::ManagedValue& item);
+    void lower_builtin(const mir::ManagedValue& item);
+    void read_stack_pointer(Register to);
+    // The forms that join and split integers of two words, whose other
+    // operations MIR has expanded into operations on the halves.
+    void lower_wide(const mir::ManagedValue& item);
+    void load_wide(const mir::ManagedValue& item, const Address& address);
+    void store_wide(const mir::ManagedValue& item, mir::ValueId data, const Address& address);
+
     // --- Records ---
 
     // A record or array value lives in a frame slot of its own; operations
@@ -271,16 +330,21 @@ protected:
     // The copy can occur during entry capture as well as in a selected
     // MIR block. Split the complete machine CFG after both are placed.
     void expand_record_copy_loops();
-    // The low `bits` of the bytes at `address`, which is `alignment`
-    // aligned, in a register; the bits above them are zero.
+    // The `bits` at `address`, which is `alignment` aligned, in a register
+    // whose other bits are zero: a value of that width, or with `carrier`
+    // the first bytes of a record in a register of so many bits, which start
+    // at the end that the target's memory order puts first.
     Register load_piece(const Address& address, unsigned bits, unsigned alignment,
-                        bool is_volatile = false);
-    // Stores the low `bits` of `data` at `address`, which is `alignment`
-    // aligned.
+                        bool is_volatile = false, unsigned carrier = 0);
+    // Stores the bits that load_piece places so.
     void store_piece(Register data, const Address& address, unsigned bits, unsigned alignment,
-                     bool is_volatile = false);
-    // The registers of a value: its own, the halves of a pair, or a vector's.
+                     bool is_volatile = false, unsigned carrier = 0);
+    // The registers of a value in memory order: its own, the halves of a
+    // pair, or a vector's.
     std::vector<Register> chunks(mir::ValueId id);
+    // How far a piece of a value lies above bit 0 of the register that holds
+    // `bits` of it. Offsets of pieces count in memory order.
+    [[nodiscard]] unsigned piece_distance(const ValuePiece& piece, unsigned bits) const;
     // The register that holds ABI piece `piece` of a value with `parts`:
     // its bits shifted down to bit 0; the bits above them are unspecified.
     std::optional<Register> piece_of(const std::vector<Register>& parts, const ValuePiece& piece);
@@ -419,6 +483,7 @@ protected:
     Diagnostics& diagnostics_;
     const TargetFacts& facts_;
     const unsigned word_bits_;
+    const bool big_endian_;
 
     SelectedFunction result_;
     const mir::ManagedFunction* source_{};
@@ -432,6 +497,14 @@ protected:
     std::optional<mir::AccessAnalysis> accesses_;
     // Gives the selected instructions what the variables hold, for -g.
     DebugBindingSelection* debug_selection_{};
+
+    std::vector<std::uint32_t> uses_;
+    std::vector<std::uint32_t> value_blocks_;
+    // Comparisons, and other operations, that their user's instruction
+    // computes; and the calls before each value in its block.
+    std::unordered_set<std::uint32_t> fused_;
+    std::unordered_set<std::uint32_t> folded_;
+    std::vector<std::uint32_t> calls_;
 
     std::vector<std::optional<Register>> registers_;
     // The halves of each value in a pair of general registers, low first.

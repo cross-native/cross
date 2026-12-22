@@ -244,6 +244,9 @@ enum class BinaryOperation {
     SignedGreaterEqual, UnsignedLess, UnsignedLessEqual,
     UnsignedGreater, UnsignedGreaterEqual,
 };
+[[nodiscard]] constexpr bool is_comparison(BinaryOperation operation) {
+    return operation >= BinaryOperation::Equal;
+}
 enum class CastOperation {
     SignExtend, ZeroExtend, Truncate, Reinterpret, FloatExtend, FloatTruncate,
     SignedIntegerToFloat, UnsignedIntegerToFloat,

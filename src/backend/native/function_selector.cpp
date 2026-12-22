@@ -35,7 +35,8 @@ FunctionSelector::FunctionSelector(const hir::Module& module, const Subtarget& s
                                    const CompilerOptions& options, Diagnostics& diagnostics,
                                    const TargetFacts& facts)
     : hir_(module), subtarget_(subtarget), target_(subtarget.target()), options_(options),
-      diagnostics_(diagnostics), facts_(facts), word_bits_(facts.word_bits) {}
+      diagnostics_(diagnostics), facts_(facts), word_bits_(facts.word_bits),
+      big_endian_(target_.data_layout.byte_order == ByteOrder::Big) {}
 
 std::optional<SelectedFunction> FunctionSelector::select(const mir::ManagedFunction& source) {
     const auto errors = diagnostics_.errors();
@@ -210,6 +211,24 @@ Register FunctionSelector::compute_floating(machine::TargetOpcodeId opcode, unsi
     return to;
 }
 
+Register FunctionSelector::shift_left(Register from, unsigned amount, unsigned bits) {
+    const auto to = new_register(bits);
+    shift(mir::BinaryOperation::ShiftLeft, to, from, amount);
+    return to;
+}
+
+Register FunctionSelector::shift_right(Register from, unsigned amount, unsigned bits) {
+    const auto to = new_register(bits);
+    shift(mir::BinaryOperation::ShiftRightLogical, to, from, amount);
+    return to;
+}
+
+Register FunctionSelector::either(Register left, Register right, unsigned bits) {
+    const auto to = new_register(bits);
+    bitwise(mir::BinaryOperation::BitOr, to, left, right);
+    return to;
+}
+
 std::optional<std::uint64_t> FunctionSelector::constant_of(mir::ValueId id) const {
     const auto& source = value(id);
     if (source.kind != mir::ValueKind::ConstantInteger) return std::nullopt;
@@ -273,6 +292,597 @@ void FunctionSelector::unsupported(SourceLocation location, std::string_view wha
     if (!reported_.insert(std::string(what)).second) return;
     diagnostics_.error(location,
                        std::string(facts_.name) + " code generation does not yet support " + std::string(what));
+}
+
+// --- Uses ---
+
+void FunctionSelector::count_uses() {
+    uses_.assign(source_->values.size(), 0);
+    const auto use = [&](mir::ValueId id) {
+        if (id.value < uses_.size()) ++uses_[id.value];
+    };
+    for (const auto& item : source_->values) {
+        for (const auto operand : item.operands) use(operand);
+        for (const auto& argument : item.call_arguments) {
+            if (argument.value) use(*argument.value);
+        }
+        for (const auto& incoming : item.incoming) use(incoming.value);
+    }
+    for (const auto& block : source_->blocks) {
+        if (block.terminator.value && !naked_jump(block.terminator)) use(*block.terminator.value);
+    }
+}
+
+std::optional<std::uint32_t> FunctionSelector::block_of(mir::ValueId id) {
+    constexpr auto none = std::numeric_limits<std::uint32_t>::max();
+    if (value_blocks_.empty()) {
+        value_blocks_.assign(source_->values.size(), none);
+        for (const auto& block : source_->blocks) {
+            for (const auto item : block.values) value_blocks_[item.value] = block.id.value;
+        }
+    }
+    const auto block = value_blocks_[id.value];
+    if (block == none) return std::nullopt;
+    return block;
+}
+
+void FunctionSelector::find_fused_comparisons() {
+    fused_.clear();
+    const auto fusable = [&](mir::ValueId condition, std::uint32_t block) {
+        const auto& compare = value(condition);
+        return compare.kind == mir::ValueKind::Binary && mir::is_comparison(compare.binary) &&
+               uses_[condition.value] == 1 && block_of(condition) == block && compare.operands.size() == 2 &&
+               compared_type(value(compare.operands[0]).type);
+    };
+    for (const auto& block : source_->blocks) {
+        for (const auto id : block.values) {
+            const auto& item = value(id);
+            if (options_.compare_select_fusion && item.kind == mir::ValueKind::Select &&
+                !item.operands.empty() && fusable(item.operands[0], block.id.value)) {
+                fused_.insert(item.operands[0].value);
+            }
+        }
+        if (options_.compare_branch_fusion &&
+            block.terminator.kind == mir::TerminatorKind::ConditionalBranch &&
+            block.terminator.value && fusable(*block.terminator.value, block.id.value)) {
+            fused_.insert(block.terminator.value->value);
+        }
+    }
+}
+
+void FunctionSelector::count_calls() {
+    calls_.assign(source_->values.size(), 0);
+    for (const auto& block : source_->blocks) {
+        // A fused comparison counts those before its select or branch.
+        std::uint32_t calls = 0;
+        for (const auto id : block.values) {
+            const auto& item = value(id);
+            calls_[id.value] = calls;
+            if (item.kind == mir::ValueKind::Select && fused_.contains(item.operands[0].value)) {
+                calls_[item.operands[0].value] = calls;
+            }
+            if (item.kind == mir::ValueKind::Call) ++calls;
+        }
+        if (block.terminator.value && fused_.contains(block.terminator.value->value)) {
+            calls_[block.terminator.value->value] = calls;
+        }
+    }
+}
+
+bool FunctionSelector::read_only_here(mir::ValueId id, const mir::ManagedValue& user) {
+    return uses_[id.value] == 1 && registers_[id.value] && block_of(id) == block_of(user.id) &&
+           calls_[id.value] == calls_[user.id.value] &&
+           std::ranges::all_of(value(id).operands, [&](mir::ValueId operand) { return held(operand); });
+}
+
+bool FunctionSelector::binary_is(mir::ValueId id, mir::BinaryOperation operation) const {
+    return value(id).kind == mir::ValueKind::Binary && value(id).binary == operation;
+}
+
+bool FunctionSelector::unary_is(mir::ValueId id, mir::UnaryOperation operation) const {
+    return value(id).kind == mir::ValueKind::Unary && value(id).unary == operation;
+}
+
+std::pair<mir::ValueId, mir::ValueId> FunctionSelector::ordered_operands(const mir::ManagedValue& item) const {
+    using mir::BinaryOperation;
+    auto left = item.operands[0];
+    auto right = item.operands[1];
+    const bool commutative =
+        item.binary == BinaryOperation::Add || item.binary == BinaryOperation::Multiply ||
+        item.binary == BinaryOperation::BitAnd || item.binary == BinaryOperation::BitOr ||
+        item.binary == BinaryOperation::BitXor;
+    if (commutative && constant_of(left) && !constant_of(right)) std::swap(left, right);
+    return {left, right};
+}
+
+// --- Values ---
+
+void FunctionSelector::lower_value(const mir::ManagedValue& item) {
+    using mir::ValueKind;
+    if (item.parameter_unused) return;
+    if (item.slot) {
+        if (const auto hard = hard_slots_.find(item.slot->value); hard != hard_slots_.end()) {
+            if (item.kind == ValueKind::Load) {
+                if (hard->second.id == facts_.stack_pointer) read_stack_pointer(reg(item.id));
+                else move(reg(item.id), hard->second);
+            }
+            if (item.kind == ValueKind::Store) move(hard->second, reg(item.operands.front()));
+            if (item.kind == ValueKind::SlotAddress)
+                unsupported(item.location, "addresses of hard-bound registers");
+            return;
+        }
+    }
+    // A value of a type the backend cannot hold was reported where it
+    // is defined.
+    for (const auto operand : item.operands) {
+        if (!held(operand)) return;
+    }
+    if (has_result(item) && !held(item.id)) return;
+    if (item.kind == ValueKind::Atomic) {
+        lower_atomic(item);
+        return;
+    }
+    if (item.kind != ValueKind::Call && item.kind != ValueKind::Parameter) {
+        const auto involves = [&](const auto& values) {
+            return values.contains(item.id.value) ||
+                   std::ranges::any_of(item.operands, [&](mir::ValueId id) { return values.contains(id.value); }) ||
+                   std::ranges::any_of(item.incoming, [&](const mir::PhiIncoming& incoming) {
+                       return values.contains(incoming.value.value);
+                   });
+        };
+        if (involves(vector_parts_)) {
+            lower_vector_parts(item);
+            return;
+        }
+        if (involves(aggregates_)) {
+            lower_aggregate(item);
+            return;
+        }
+        if (involves(wide_)) {
+            lower_wide(item);
+            return;
+        }
+    }
+    if (lower_combined(item)) return;
+    if (options_.combine_addresses && !options_.position_independent &&
+        (item.kind == ValueKind::IndexedAddress || item.kind == ValueKind::Cast ||
+         item.kind == ValueKind::IndexedLoad)) {
+        if (const auto path = mir::object_offset(*source_, hir_, subtarget_, item.id, uses_)) {
+            if (item.kind == ValueKind::IndexedLoad) {
+                const auto bytes = (bits_of(item.id) + 7U) / 8U;
+                const auto address = object_address(path->object, path->bytes, bytes);
+                load(item, reg(item.id), address, bytes);
+            } else {
+                const auto& object = hir_.object(path->object);
+                symbol_address(reg(item.id), {object.link_symbol, path->bytes, false, path->object}, {});
+            }
+            return;
+        }
+    }
+    switch (item.kind) {
+    case ValueKind::Undefined: emit(machine::implicit_def(reg(item.id), item.location)); return;
+    case ValueKind::Parameter: lower_parameter(item); return;
+    case ValueKind::ConstantInteger: constant(reg(item.id), item.integer); return;
+    case ValueKind::ConstantFloating:
+        if (floating_register(reg(item.id))) floating_constant(reg(item.id), item.integer);
+        else constant(reg(item.id), item.integer);
+        return;
+    case ValueKind::LabelAddress: lower_label_address(item); return;
+    case ValueKind::FunctionAddress:
+        if (uses_[item.id.value] == 0 && hir_.function(source_->source).naked) return;
+        symbol_address(reg(item.id),
+                       {hir_.function(*item.callee).link_symbol, 0, true, std::nullopt,
+                        item.callee},
+                       hir_.function(*item.callee).fixed_address);
+        return;
+    case ValueKind::GlobalAddress: {
+        const auto& object = hir_.object(*item.object);
+        if (object.is_thread_local) {
+            thread_local_address(reg(item.id), *item.object);
+        } else {
+            symbol_address(reg(item.id), {object.link_symbol, 0, false, item.object},
+                           object.fixed_address);
+        }
+        return;
+    }
+    case ValueKind::SlotAddress: {
+        auto instruction = target(facts_.stack_address);
+        instruction.operands.push_back(
+            machine::StackSlotOperand{{item.slot->value}, 0, machine::IntegerMode{word_bits_}});
+        instruction.defs.push_back(reg(item.id));
+        emit(std::move(instruction));
+        return;
+    }
+    case ValueKind::IndexedAddress:
+    case ValueKind::Unary:
+    case ValueKind::Binary:
+    case ValueKind::Cast:
+    case ValueKind::Select:
+    case ValueKind::Intrinsic: lower_operation(item); return;
+    case ValueKind::Phi: {
+        auto instruction = target(facts_.phi);
+        for (const auto& incoming : item.incoming) {
+            const auto source = reg(incoming.value);
+            instruction.operands.push_back(block_operand(incoming.predecessor.value));
+            instruction.operands.push_back(register_operand(source));
+            instruction.uses.push_back(source);
+        }
+        instruction.defs.push_back(reg(item.id));
+        emit(std::move(instruction));
+        return;
+    }
+    case ValueKind::LifetimeStart:
+    case ValueKind::LifetimeEnd:
+    case ValueKind::RecordPieces:
+    case ValueKind::RecordResultPiece:
+    case ValueKind::VoidValue: return;
+    case ValueKind::RecordFloatPair:
+    case ValueKind::RecordFloatLane:
+        unsupported(item.location, "packed floating record pieces");
+        return;
+    case ValueKind::Load: {
+        // The copy-out of a returned cell reads what its call defined.
+        if (const auto found = cell_loads_.find(item.id.value); found != cell_loads_.end()) {
+            const auto output = cell_outputs_.find(found->second);
+            if (output == cell_outputs_.end()) {
+                diagnostics_.error(item.location,
+                                   std::string(facts_.name) + " copy-out precedes the call that returns its cell");
+                return;
+            }
+            copy(reg(item.id), output->second);
+            return;
+        }
+        const auto bytes = (bits_of(item.id) + 7U) / 8U;
+        load(item, reg(item.id), Address::in_slot({item.slot->value}), bytes);
+        return;
+    }
+    case ValueKind::Store:
+        store_value(item, item.operands.front(), Address::in_slot({item.slot->value}));
+        return;
+    case ValueKind::PointerLoad: {
+        // A returned `inout` cell's copy-in reads its initial value.
+        if (const auto found = returned_channels_.find(item.operands.front().value);
+            found != returned_channels_.end()) {
+            copy(reg(item.id), cell_initials_.at(found->second));
+            return;
+        }
+        const auto bytes = (bits_of(item.id) + 7U) / 8U;
+        load(item, reg(item.id), address_of(item.operands.front(), bytes), bytes);
+        return;
+    }
+    case ValueKind::PointerStore: {
+        const auto data = item.operands[1];
+        store_value(item, data, store_address(item, (bits_of(data) + 7U) / 8U));
+        return;
+    }
+    case ValueKind::IndexedLoad: {
+        const auto bytes = (bits_of(item.id) + 7U) / 8U;
+        // A vector's lanes start at an element of the pointer.
+        const auto scale = is_vector(hir_, item.type) ? element_size(value(item.operands[0]))
+                                                       : storage_size(hir_, item.type, target_);
+        load(item, reg(item.id), indexed_address(item.operands[0], item.operands[1], scale, bytes),
+             bytes);
+        return;
+    }
+    case ValueKind::GlobalLoad:
+    case ValueKind::GlobalStore: {
+        const bool loads = item.kind == ValueKind::GlobalLoad;
+        const auto data = loads ? item.id : item.operands.front();
+        const auto bytes = (bits_of(data) + 7U) / 8U;
+        const auto address = object_address(*item.object, 0, bytes);
+        if (loads) {
+            load(item, reg(item.id), address, bytes);
+        } else {
+            store_value(item, data, address);
+        }
+        return;
+    }
+    case ValueKind::Call: lower_call(item); return;
+    case ValueKind::VariadicState: lower_variadic_state(item); return;
+    case ValueKind::Splat:
+    case ValueKind::ExtractElement:
+    case ValueKind::InsertElement: unsupported(item.location, "this vector operation"); return;
+    case ValueKind::ReturnAddress:
+        capture_into(reg(item.id), facts_.link_register);
+        return;
+    case ValueKind::StackAddress: read_stack_pointer(reg(item.id)); return;
+    case ValueKind::DynamicStackSave:
+    case ValueKind::DynamicAlloca:
+    case ValueKind::DynamicStackRestore: {
+        auto instruction = target(item.kind == ValueKind::DynamicStackSave ? facts_.stack_save
+            : item.kind == ValueKind::DynamicAlloca ? facts_.stack_allocate : facts_.stack_restore);
+        if (item.kind != ValueKind::DynamicStackRestore) instruction.defs = {reg(item.id)};
+        for (const auto operand : item.operands) {
+            instruction.uses.push_back(reg(operand));
+            instruction.operands.push_back(register_operand(reg(operand)));
+        }
+        instruction.has_side_effects = true;
+        result_.function.frame.dynamic_stack = true;
+        if (item.kind != ValueKind::DynamicStackSave) instruction.clobbers.push_back(hard_register(facts_.stack_pointer, word_bits_));
+        if (item.kind == ValueKind::DynamicAlloca) {
+            instruction.operands.push_back(immediate_operand(item.integer));
+            instruction.operands.push_back(immediate_operand(item.integer_high));
+            instruction.operands.push_back(immediate_operand(is_signed_integer(hir_, value(item.operands.front()).type)));
+            for (const auto unit : facts_.allocation_scratch)
+                instruction.clobbers.push_back(hard_register(unit, word_bits_));
+        }
+        emit(std::move(instruction));
+        return;
+    }
+    case ValueKind::Atomic: return;
+    case ValueKind::PatchValue: lower_patch(item); return;
+    case ValueKind::MachineInstruction: lower_builtin(item); return;
+    }
+}
+
+void FunctionSelector::lower_patch(const mir::ManagedValue& item) {
+    const auto bits = bits_of(item.id);
+    const auto address = new_register(word_bits_);
+    machine::SymbolOperand cell{patch_cell_label(item.patch_id), 0, false, {}};
+    cell.patch_cell = item.patch_id;
+    symbol_address(address, std::move(cell), {});
+    auto load = target(facts_.patch_load);
+    load.operands = {register_operand(address), immediate_operand(item.integer)};
+    if (item.patch_initial_address) {
+        const auto& initial = *item.patch_initial_address;
+        machine::SymbolOperand symbol;
+        symbol.object = initial.object;
+        symbol.function = initial.function;
+        symbol.label = initial.label;
+        symbol.is_function = initial.function.has_value() || initial.label.has_value();
+        if (initial.object) symbol.name = hir_.object(*initial.object).link_symbol;
+        else if (initial.function) symbol.name = hir_.function(*initial.function).link_symbol;
+        else {
+            const auto& label = hir_.labels.at(initial.label->value);
+            symbol.name = label.is_global ? label.link_symbol : hir::local_label_symbol(hir_, label);
+            symbol.function = label.owner;
+        }
+        symbol.addend = initial.addend;
+        load.operands.back() = std::move(symbol);
+    }
+    load.defs = {reg(item.id)};
+    load.uses = {address};
+    load.patch = machine::PatchSite{item.patch_id, bits, item.patch_sink};
+    load.may_load = true;
+    load.has_side_effects = true;
+    emit(std::move(load));
+}
+
+void FunctionSelector::lower_builtin(const mir::ManagedValue& item) {
+    const auto& form = instruction_form(target_, item.instruction_form);
+    auto instruction = target(facts_.builtin);
+    instruction.operands.emplace_back(immediate_operand(item.instruction_form.value));
+    const auto effects = [](const auto& resources, std::string_view name) {
+        return std::ranges::find(resources, name) != resources.end();
+    };
+    instruction.may_load = effects(form.implicit_reads, "memory");
+    instruction.may_store = effects(form.implicit_writes, "memory");
+    instruction.has_side_effects = !mir::pure_instruction_form(form);
+    std::size_t next = 0;
+    for (std::size_t index = 0; index < form.operands.size(); ++index) {
+        const auto& field = form.operands[index];
+        if (item.zero_register_input(index)) {
+            const auto zero = hard_register(*facts_.unit(field.zero_register), field.value_bits);
+            instruction.operands.emplace_back(register_operand(zero));
+            continue;
+        }
+        if (field.allow_register && field.role != InstructionOperandRole::Input) {
+            const auto output = reg(item.id);
+            instruction.operands.emplace_back(register_operand(output));
+            instruction.defs.push_back(output);
+            if (field.role == InstructionOperandRole::Output) continue;
+            instruction.ties.push_back({0, static_cast<std::uint16_t>(instruction.uses.size())});
+            instruction.uses.push_back(reg(item.operands[next++]));
+            continue;
+        }
+        const auto input = item.operands[next++];
+        if (field.allow_register || field.allow_memory) {
+            const auto source = reg(input);
+            instruction.operands.emplace_back(register_operand(source));
+            instruction.uses.push_back(source);
+        } else if (field.symbolic_label) {
+            const auto& label = hir_.labels.at(value(input).label->value);
+            instruction.operands.emplace_back(machine::SymbolOperand{
+                hir::local_label_symbol(hir_, label), 0, true, std::nullopt, label.owner, label.id});
+        } else {
+            instruction.operands.emplace_back(immediate_operand(value(input).integer));
+        }
+    }
+    for (const auto name : form.implicit_reads) {
+        if (const auto unit = facts_.unit(name)) instruction.uses.push_back(hard_register(*unit, word_bits_));
+    }
+    for (const auto name : form.implicit_writes) {
+        if (const auto unit = facts_.unit(name)) instruction.clobbers.push_back(hard_register(*unit, word_bits_));
+    }
+    if (form.control == InstructionControlEffect::RawReturn) {
+        const auto& entity = hir_.function(source_->source);
+        for (const auto& parameter : entity.parameters) {
+            if (parameter.mode == ParameterMode::In) continue;
+            if (const auto location = manual_register(parameter.physical_location))
+                instruction.uses.push_back(hard_register(*facts_.unit(*location), type_bits(hir_, parameter.type)));
+        }
+        for (const auto& result : layout_->results)
+            if (!result.indirect)
+                for (const auto& piece : result.pieces)
+                    if (piece.location.kind == LocationKind::Register)
+                        instruction.uses.push_back(hard_register(*facts_.unit(piece.location.reg), piece.value_bits));
+    }
+    emit(std::move(instruction));
+}
+
+void FunctionSelector::read_stack_pointer(Register to) {
+    auto read = target(facts_.read_stack_pointer);
+    read.defs = {to};
+    read.uses = {hard_register(facts_.stack_pointer, word_bits_)};
+    read.has_side_effects = true;
+    emit(std::move(read));
+}
+
+void FunctionSelector::lower_wide(const mir::ManagedValue& item) {
+    using mir::ValueKind;
+    const auto bytes = 2 * word_bits_ / 8U;
+    const auto halves = [&](mir::ValueId id) { return wide_.at(id.value); };
+    switch (item.kind) {
+    case ValueKind::Undefined: {
+        const auto [low, high] = halves(item.id);
+        emit(machine::implicit_def(low, item.location));
+        emit(machine::implicit_def(high, item.location));
+        return;
+    }
+    case ValueKind::ConstantFloating:
+    case ValueKind::ConstantInteger: {
+        const auto [low, high] = halves(item.id);
+        constant(low, item.integer);
+        constant(high, word_bits_ < 64 ? item.integer >> word_bits_ : item.integer_high);
+        return;
+    }
+    case ValueKind::Cast: {
+        const auto source = item.operands.front();
+        const bool from_wide = wide_.contains(source.value);
+        const bool to_wide = wide_.contains(item.id.value);
+        if (item.cast == mir::CastOperation::Reinterpret && from_wide != to_wide) {
+            const auto single = from_wide ? item.id : source;
+            if (is_floating(hir_, value(single).type) && bits_of(single) == 2 * word_bits_) {
+                const auto [low, high] = halves(from_wide ? source : item.id);
+                if (from_wide) join_pair(reg(single), low, high);
+                else split_pair(low, high, reg(single));
+                return;
+            }
+        }
+        if (from_wide && to_wide) {
+            const auto [low, high] = halves(source);
+            const auto [to_low, to_high] = halves(item.id);
+            copy(to_low, low);
+            copy(to_high, high);
+            return;
+        }
+        if (from_wide) {
+            if (item.cast != mir::CastOperation::Truncate &&
+                item.cast != mir::CastOperation::Reinterpret) {
+                break;
+            }
+            copy(reg(item.id), halves(source).first);
+            return;
+        }
+        if (item.cast != mir::CastOperation::ZeroExtend &&
+            item.cast != mir::CastOperation::SignExtend) {
+            break;
+        }
+        const bool is_signed = item.cast == mir::CastOperation::SignExtend;
+        const auto [low, high] = halves(item.id);
+        const auto extended = extend(reg(source), bits_of(source), is_signed, word_bits_);
+        copy(low, extended);
+        if (is_signed) {
+            shift(mir::BinaryOperation::ShiftRightArithmetic, high, low, word_bits_ - 1);
+        } else {
+            constant(high, 0);
+        }
+        return;
+    }
+    case ValueKind::Binary: {
+        const auto [left_low, left_high] = halves(item.operands[0]);
+        const auto [low, high] = halves(item.id);
+        if (item.binary == mir::BinaryOperation::BitAnd ||
+            item.binary == mir::BinaryOperation::BitOr ||
+            item.binary == mir::BinaryOperation::BitXor) {
+            const auto [right_low, right_high] = halves(item.operands[1]);
+            bitwise(item.binary, low, left_low, right_low);
+            bitwise(item.binary, high, left_high, right_high);
+            return;
+        }
+        const auto count = constant_of(item.operands[1]);
+        const bool left_shift = item.binary == mir::BinaryOperation::ShiftLeft;
+        const bool arithmetic = item.binary == mir::BinaryOperation::ShiftRightArithmetic;
+        if (!count || (!left_shift && !arithmetic &&
+                       item.binary != mir::BinaryOperation::ShiftRightLogical)) {
+            break;
+        }
+        const auto amount = static_cast<unsigned>(*count % (2 * word_bits_));
+        // The half the bits move from and into, and the other half.
+        const auto from = left_shift ? left_low : left_high;
+        const auto other = left_shift ? left_high : left_low;
+        const auto near = left_shift ? high : low;
+        const auto far = left_shift ? low : high;
+        if (amount == 0) {
+            copy(low, left_low);
+            copy(high, left_high);
+        } else if (amount >= word_bits_) {
+            if (amount == word_bits_) {
+                copy(near, from);
+            } else {
+                shift(item.binary, near, from, amount - word_bits_);
+            }
+            if (arithmetic) {
+                shift(item.binary, far, from, word_bits_ - 1);
+            } else {
+                constant(far, 0);
+            }
+        } else {
+            const auto moved = left_shift ? shift_right(from, word_bits_ - amount, word_bits_)
+                                          : shift_left(from, word_bits_ - amount, word_bits_);
+            const auto kept = left_shift ? shift_left(other, amount, word_bits_)
+                                         : shift_right(other, amount, word_bits_);
+            bitwise(mir::BinaryOperation::BitOr, near, kept, moved);
+            shift(item.binary, far, from, amount);
+        }
+        return;
+    }
+    case ValueKind::Phi:
+        for (const bool high_half : {false, true}) {
+            auto instruction = target(facts_.phi);
+            for (const auto& incoming : item.incoming) {
+                const auto pair = halves(incoming.value);
+                const auto source = high_half ? pair.second : pair.first;
+                instruction.operands.push_back(block_operand(incoming.predecessor.value));
+                instruction.operands.push_back(register_operand(source));
+                instruction.uses.push_back(source);
+            }
+            const auto pair = halves(item.id);
+            instruction.defs.push_back(high_half ? pair.second : pair.first);
+            emit(std::move(instruction));
+        }
+        return;
+    case ValueKind::Select: {
+        const auto truth = halves(item.operands[1]);
+        const auto falsity = halves(item.operands[2]);
+        const auto [low, high] = halves(item.id);
+        choose(item.operands[0], {{low, truth.first, falsity.first}, {high, truth.second, falsity.second}});
+        return;
+    }
+    case ValueKind::Load: load_wide(item, Address::in_slot({item.slot->value})); return;
+    case ValueKind::PointerLoad: load_wide(item, address_of(item.operands[0], bytes)); return;
+    case ValueKind::IndexedLoad:
+        load_wide(item, indexed_address(item.operands[0], item.operands[1], bytes, bytes));
+        return;
+    case ValueKind::GlobalLoad: load_wide(item, object_address(*item.object, 0, bytes)); return;
+    case ValueKind::Store: store_wide(item, item.operands[0], Address::in_slot({item.slot->value})); return;
+    case ValueKind::PointerStore: store_wide(item, item.operands[1], address_of(item.operands[0], bytes)); return;
+    case ValueKind::GlobalStore: store_wide(item, item.operands[0], object_address(*item.object, 0, bytes)); return;
+    default: break;
+    }
+    diagnostics_.error(item.location, std::string(facts_.name) + " selection met an unexpanded " +
+                                          std::to_string(2 * word_bits_) + "-bit integer operation");
+}
+
+// The halves lie in memory as the target orders bytes.
+void FunctionSelector::load_wide(const mir::ManagedValue& item, const Address& address) {
+    const auto bytes = word_bits_ / 8U;
+    const auto alignment = assumed_alignment(access_alignment(item, item.type));
+    const auto base = advanced(address, 0, bytes);
+    auto [first, second] = wide_.at(item.id.value);
+    if (big_endian_) std::swap(first, second);
+    copy(first, load_piece(base, word_bits_, alignment, item.is_volatile_access));
+    copy(second, load_piece(advanced(base, bytes, bytes), word_bits_, alignment, item.is_volatile_access));
+}
+
+void FunctionSelector::store_wide(const mir::ManagedValue& item, mir::ValueId data, const Address& address) {
+    const auto bytes = word_bits_ / 8U;
+    const auto alignment = assumed_alignment(access_alignment(item, value(data).type));
+    const auto base = advanced(address, 0, bytes);
+    auto [first, second] = wide_.at(data.value);
+    if (big_endian_) std::swap(first, second);
+    store_piece(first, base, word_bits_, alignment, item.is_volatile_access);
+    store_piece(second, advanced(base, bytes, bytes), word_bits_, alignment, item.is_volatile_access);
 }
 
 // --- Records ---
@@ -386,14 +996,16 @@ void FunctionSelector::expand_record_copy_loops() {
 }
 
 Register FunctionSelector::load_piece(const Address& address, unsigned bits, unsigned alignment,
-                                      bool is_volatile) {
+                                      bool is_volatile, unsigned carrier) {
     const auto total = (bits + 7U) / 8U;
+    if (carrier == 0) carrier = total * 8U;
     std::optional<Register> value;
     for (unsigned offset = 0; offset < total;) {
         const auto bytes = chunk_bytes(total - offset, alignment);
+        const auto distance = big_endian_ ? carrier - (offset + bytes) * 8U : offset * 8U;
         auto part = new_register(word_bits_);
         load_bytes(part, advanced(address, offset, bytes), bytes, false, is_volatile);
-        if (offset != 0) part = shift_left(part, offset * 8U, word_bits_);
+        if (distance != 0) part = shift_left(part, distance, word_bits_);
         value = value ? either(*value, part, word_bits_) : part;
         offset += bytes;
     }
@@ -401,12 +1013,13 @@ Register FunctionSelector::load_piece(const Address& address, unsigned bits, uns
 }
 
 void FunctionSelector::store_piece(Register data, const Address& address, unsigned bits, unsigned alignment,
-                                   bool is_volatile) {
+                                   bool is_volatile, unsigned carrier) {
     const auto total = (bits + 7U) / 8U;
+    if (carrier == 0) carrier = total * 8U;
     for (unsigned offset = 0; offset < total;) {
         const auto bytes = chunk_bytes(total - offset, alignment);
-        const auto part =
-            offset == 0 ? data : shift_right(data, offset * 8U, word_bits_);
+        const auto distance = big_endian_ ? carrier - (offset + bytes) * 8U : offset * 8U;
+        const auto part = distance == 0 ? data : shift_right(data, distance, word_bits_);
         store(part, advanced(address, offset, bytes), bytes, bytes, is_volatile);
         offset += bytes;
     }
@@ -415,9 +1028,16 @@ void FunctionSelector::store_piece(Register data, const Address& address, unsign
 std::vector<Register> FunctionSelector::chunks(mir::ValueId id) {
     if (const auto found = vector_parts_.find(id.value); found != vector_parts_.end()) return found->second;
     if (const auto found = wide_.find(id.value); found != wide_.end()) {
-        return {found->second.first, found->second.second};
+        const auto [low, high] = found->second;
+        return big_endian_ ? std::vector{high, low} : std::vector{low, high};
     }
     return {reg(id)};
+}
+
+unsigned FunctionSelector::piece_distance(const ValuePiece& piece, unsigned bits) const {
+    const auto inner = piece.value_bit_offset % word_bits_;
+    if (!big_endian_) return inner;
+    return inner + piece.value_bits < bits ? bits - inner - piece.value_bits : 0U;
 }
 
 std::optional<Register> FunctionSelector::piece_of(const std::vector<Register>& parts, const ValuePiece& piece) {
@@ -431,8 +1051,9 @@ std::optional<Register> FunctionSelector::piece_of(const std::vector<Register>& 
     const auto inner = piece.value_bit_offset % word_bits_;
     if (chunk >= parts.size() || inner + piece.value_bits > word_bits_) return std::nullopt;
     const auto source = parts[chunk];
-    if (inner == 0) return source;
-    return shift_right(source, inner, operation_bits(source.mode.bits));
+    const auto distance = piece_distance(piece, source.mode.bits);
+    if (distance == 0) return source;
+    return shift_right(source, distance, operation_bits(source.mode.bits));
 }
 
 void FunctionSelector::compose(const std::vector<Register>& targets,
@@ -449,13 +1070,13 @@ void FunctionSelector::compose(const std::vector<Register>& targets,
         std::optional<Register> value;
         for (const auto& [source, piece] : parts) {
             if (piece->value_bit_offset / word_bits_ != chunk) continue;
-            const auto inner = piece->value_bit_offset % word_bits_;
+            const auto distance = piece_distance(*piece, to.mode.bits);
             auto part = source;
             // A narrower piece's carrier bits above it are unspecified.
             if (piece->value_bits < to.mode.bits && parts.size() > 1) {
                 part = low_bits(part, piece->value_bits, width);
             }
-            if (inner != 0) part = shift_left(part, inner, width);
+            if (distance != 0) part = shift_left(part, distance, width);
             value = value ? either(*value, part, width) : part;
         }
         if (value) {
@@ -522,7 +1143,8 @@ void FunctionSelector::lower_aggregate(const mir::ManagedValue& item) {
         // A copy from the selected value's slot.
         const auto truth = slot_address(aggregates_.at(item.operands[1].value), 0);
         const auto falsity = slot_address(aggregates_.at(item.operands[2].value), 0);
-        const auto chosen = choose_address(item.operands[0], truth, falsity);
+        const auto chosen = new_register(word_bits_);
+        choose(item.operands[0], {{chosen, truth, falsity}});
         copy_bytes(own(item.id), Address::at(chosen), size, 16);
         return;
     }
@@ -1325,8 +1947,11 @@ void FunctionSelector::lower_parameter(const mir::ManagedValue& item) {
             capture_into(to, *physical);
         } else {
             const auto bytes = (to.mode.bits + 7U) / 8U;
+            // The low bytes of a promoted value's carrier.
+            const auto above = big_endian_ && piece.promotion != AbiExtensionKind::None &&
+                                       piece.carrier_bits > to.mode.bits ? piece.carrier_bits / 8U - bytes : 0U;
             const auto slot = incoming_slot(
-                static_cast<std::uint32_t>(callee_stack_offset(piece, *abi_)), bytes,
+                static_cast<std::uint32_t>(callee_stack_offset(piece, *abi_)) + above, bytes,
                 item.location);
             load_bytes(to, Address::in_slot(slot), bytes,
                        is_signed_integer(hir_, item.type), false);
@@ -1379,7 +2004,7 @@ void FunctionSelector::lower_aggregate_parameter(const mir::ManagedValue& item,
         }
         const auto part = incoming_piece(piece, bits, item.location);
         if (!part) return;
-        store_piece(*part, Address::in_slot(slot, offset), piece.value_bits, aligned);
+        store_piece(*part, Address::in_slot(slot, offset), piece.value_bits, aligned, false, piece.carrier_bits);
     }
 }
 
@@ -1452,7 +2077,8 @@ Register FunctionSelector::load_transported(const Address& address, const ValueP
         unsupported(location_, "record pieces wider than 64 bits below their alignment");
         return new_register(word_bits_);
     }
-    if (!floating_piece(piece, alignment)) return load_piece(address, piece.value_bits, alignment);
+    if (!floating_piece(piece, alignment))
+        return load_piece(address, piece.value_bits, alignment, false, piece.carrier_bits);
     const auto to = new_floating(piece.value_bits);
     load_bytes(to, address, piece.value_bits / 8U, false, false);
     return to;
@@ -1949,7 +2575,7 @@ void FunctionSelector::lower_call(const mir::ManagedValue& item) {
             const auto part = new_register(word_bits_);
             move(part, hard_register(physical.id, word_bits_));
             store_piece(part, Address::in_slot(slot, offset), piece->value_bits,
-                        offset_alignment(offset));
+                        offset_alignment(offset), false, piece->carrier_bits);
         }
         if (vector_result) vector_memory(item.id, Address::in_slot(slot), true, 16);
         return;
