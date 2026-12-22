@@ -13,6 +13,7 @@
 # KSEG0 address; QEMU_CPU selects the emulated CPU.
 
 cmake_minimum_required(VERSION 3.20)
+include("${CMAKE_CURRENT_LIST_DIR}/../../../support/native_link.cmake")
 
 if(NOT DEFINED ADDRESS_MODEL OR "${ADDRESS_MODEL}" STREQUAL "")
     set(ADDRESS_MODEL 32)
@@ -123,7 +124,7 @@ set(host_object "${OUTPUT}.host.o")
 set(host_exe "${OUTPUT}.host.exe")
 run_checked(host-compile "${CC}" "-mabi=${HOST_ABI}" -O1 -c
             "${host_x}" -o "${host_object}")
-run_checked(host-link "${HOST_CXX}" "${HOST_MAIN}" "${host_object}"
+run_checked(host-link "${HOST_CXX}" ${native_link_flags} "${HOST_MAIN}" "${host_object}"
             -o "${host_exe}")
 execute_process(
     COMMAND "${host_exe}"

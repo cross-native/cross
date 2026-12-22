@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 
 cmake_minimum_required(VERSION 3.20)
+include("${CMAKE_CURRENT_LIST_DIR}/../support/native_link.cmake")
 
 foreach(required CC HOST_CXX SOURCE_DIR MODEL RUNNER OUTPUT)
     if(NOT DEFINED ${required})
@@ -33,7 +34,7 @@ if(TEST_ARCH STREQUAL "x86_64")
             if(NOT status EQUAL 0)
                 message(FATAL_ERROR "macro scalar compile failed ${level}/${mode}\n${out}\n${err}")
             endif()
-            execute_process(COMMAND "${HOST_CXX}" -DCROSS_ENTRY=procedural_scalar_entry "${RUNNER}" "${stem}.o" -o "${stem}.exe"
+            execute_process(COMMAND "${HOST_CXX}" ${native_link_flags} -DCROSS_ENTRY=procedural_scalar_entry "${RUNNER}" "${stem}.o" -o "${stem}.exe"
                 RESULT_VARIABLE status OUTPUT_VARIABLE out ERROR_VARIABLE err)
             if(NOT status EQUAL 0)
                 message(FATAL_ERROR "macro runtime link failed ${level}/${mode}\n${out}\n${err}")

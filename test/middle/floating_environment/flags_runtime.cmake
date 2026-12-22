@@ -8,6 +8,7 @@
 # MXCSR flags.
 
 cmake_minimum_required(VERSION 3.20)
+include("${CMAKE_CURRENT_LIST_DIR}/../../support/native_link.cmake")
 
 foreach(required CC HOST_CXX SOURCE MODEL RUNNER OUTPUT LEVEL)
     if(NOT DEFINED ${required} OR "${${required}}" STREQUAL "")
@@ -40,7 +41,7 @@ foreach(group trapping masked)
 endforeach()
 
 execute_process(
-    COMMAND "${HOST_CXX}" -DCROSS_ENTRY=test_entry "${RUNNER}" ${objects}
+    COMMAND "${HOST_CXX}" ${native_link_flags} -DCROSS_ENTRY=test_entry "${RUNNER}" ${objects}
             -o "${OUTPUT}.exe"
     RESULT_VARIABLE status OUTPUT_VARIABLE stdout ERROR_VARIABLE stderr)
 if(NOT status EQUAL 0)

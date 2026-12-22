@@ -5,6 +5,7 @@
 # and to GCC-compiled walkers (va_list_driver.c), at -O0 and -O2, and through
 # the LLVM serializer when CLANG names a compiler for its output.
 cmake_minimum_required(VERSION 3.20)
+include("${CMAKE_CURRENT_LIST_DIR}/../../../support/native_link.cmake")
 
 foreach(required CC GCC SOURCE DRIVER OUTPUT)
     if(NOT DEFINED ${required} OR "${${required}}" STREQUAL "")
@@ -44,7 +45,7 @@ foreach(variant IN LISTS variants)
         endforeach()
         run_checked(compile-${variant} "${CC}" -${variant} -c "${SOURCE}" -o "${object}")
     endif()
-    run_checked(link-${variant} "${GCC}" "${OUTPUT}/driver.o" "${object}"
+    run_checked(link-${variant} "${GCC}" ${native_link_flags} "${OUTPUT}/driver.o" "${object}"
                 -o "${OUTPUT}/${variant}.exe")
     run_checked(run-${variant} "${OUTPUT}/${variant}.exe")
     if(NOT stdout STREQUAL "passed\n")

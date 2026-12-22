@@ -32,7 +32,7 @@ for mode, flags in (("colored", []), ("spilled", ["-fno-register-allocation"])):
     subprocess.run([*args, "-c", fixture, "-o", obj], check=True)
     if required <= host:
         runner = fixture.parents[2] / "support/native_entry.cpp"
-        subprocess.run([cxx, "-DCROSS_ENTRY=test_entry", runner, obj, "-o", exe], check=True)
+        subprocess.run([cxx, "-no-pie", "-DCROSS_ENTRY=test_entry", runner, obj, "-o", exe], check=True)
         subprocess.run([exe], check=True)
 if not required <= host:
     sys.exit(77)

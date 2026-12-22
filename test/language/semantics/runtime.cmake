@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 
 cmake_minimum_required(VERSION 3.20)
+include("${CMAKE_CURRENT_LIST_DIR}/../../support/native_link.cmake")
 
 foreach(required CC HOST_CXX SOURCE DRIVER OUTPUT)
     if(NOT DEFINED ${required} OR "${${required}}" STREQUAL "")
@@ -42,7 +43,7 @@ foreach(level O0 O1 O2 O3 Os Oz)
         if(NOT s EQUAL 0)
             message(FATAL_ERROR "Cross compile failed (${level}/${mode})\n${out}\n${err}")
         endif()
-        execute_process(COMMAND "${HOST_CXX}" "${DRIVER}" "${stem}.o" -o "${stem}.exe"
+        execute_process(COMMAND "${HOST_CXX}" ${native_link_flags} "${DRIVER}" "${stem}.o" -o "${stem}.exe"
             RESULT_VARIABLE s OUTPUT_VARIABLE out ERROR_VARIABLE err)
         if(NOT s EQUAL 0)
             message(FATAL_ERROR "runtime link failed (${level}/${mode})\n${out}\n${err}")

@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 
 cmake_minimum_required(VERSION 3.20)
+include("${CMAKE_CURRENT_LIST_DIR}/../support/native_link.cmake")
 
 foreach(required CC HOST_CXX SOURCE DRIVER ERRORS MODEL CUSTOM_MODEL OUTPUT)
     if(NOT DEFINED ${required})
@@ -40,7 +41,7 @@ if(TEST_ARCH STREQUAL "x86_64")
             if(NOT status EQUAL 0)
                 message(FATAL_ERROR "pointer generic compile ${level}/${mode}\n${stdout}\n${stderr}")
             endif()
-            execute_process(COMMAND "${HOST_CXX}" "${DRIVER}" "${stem}.o" -o "${stem}.exe"
+            execute_process(COMMAND "${HOST_CXX}" ${native_link_flags} "${DRIVER}" "${stem}.o" -o "${stem}.exe"
                 RESULT_VARIABLE status OUTPUT_VARIABLE stdout ERROR_VARIABLE stderr)
             if(NOT status EQUAL 0)
                 message(FATAL_ERROR "pointer generic link ${level}/${mode}\n${stdout}\n${stderr}")
@@ -80,7 +81,7 @@ if(TEST_ARCH STREQUAL "x86_64")
             if(NOT status EQUAL 0)
                 message(FATAL_ERROR "pointer source-unit compile ${order}/${level}\n${stdout}\n${stderr}")
             endif()
-            execute_process(COMMAND "${HOST_CXX}" "${test_dir}/generic_pointer_units_driver.cpp"
+            execute_process(COMMAND "${HOST_CXX}" ${native_link_flags} "${test_dir}/generic_pointer_units_driver.cpp"
                 "${stem}.o" -o "${stem}.exe"
                 RESULT_VARIABLE status OUTPUT_VARIABLE stdout ERROR_VARIABLE stderr)
             if(NOT status EQUAL 0)

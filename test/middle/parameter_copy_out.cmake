@@ -5,6 +5,7 @@
 # the ABI of the private functions: native (dynamic private ABIs), cross (the
 # Cross ABI), or custom (the two-register odd_abi of MODEL).
 cmake_minimum_required(VERSION 3.20)
+include("${CMAKE_CURRENT_LIST_DIR}/../support/native_link.cmake")
 
 foreach(required CC HOST_CXX SOURCE DRIVER MODEL MODE LEVEL OUTPUT)
     if(NOT DEFINED ${required} OR "${${required}}" STREQUAL "")
@@ -33,7 +34,7 @@ execute_process(COMMAND "${CC}" ${flags} -c "${SOURCE}" -o "${OUTPUT}.o"
 if(NOT status EQUAL 0)
     message(FATAL_ERROR "Cross compilation failed\n${out}\n${err}")
 endif()
-execute_process(COMMAND "${HOST_CXX}" "${DRIVER}" "${OUTPUT}.o" -o "${OUTPUT}.exe"
+execute_process(COMMAND "${HOST_CXX}" ${native_link_flags} "${DRIVER}" "${OUTPUT}.o" -o "${OUTPUT}.exe"
     RESULT_VARIABLE status OUTPUT_VARIABLE out ERROR_VARIABLE err)
 if(NOT status EQUAL 0)
     message(FATAL_ERROR "driver link failed\n${out}\n${err}")

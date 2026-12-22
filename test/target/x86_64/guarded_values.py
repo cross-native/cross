@@ -62,5 +62,5 @@ for flags in (
     obj = directory / "probe.o"
     exe = directory / "probe"
     subprocess.run([*args, *flags, "-c", source, "-o", obj], check=True)
-    subprocess.run([cxx, "-DCROSS_ENTRY=test_entry", runner, obj, "-o", exe], check=True)
+    subprocess.run([cxx, "-no-pie", "-DCROSS_ENTRY=test_entry", runner, obj, "-o", exe], check=True)
     subprocess.run([exe], check=True)

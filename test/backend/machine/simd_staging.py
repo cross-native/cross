@@ -66,7 +66,7 @@ for mode, flags in (("colored", []), ("spilled", ["-fno-register-allocation"])):
             assert re.search(r"x86\.flags\.backedge\.(eq|ult)", dump), dump
     if not missing_features:
         exe = args.output / mode
-        run(args.host, "-O2", f"-DTEST_MS_ABI={int(args.abi == 'ms_abi')}",
+        run(args.host, "-no-pie", "-O2", f"-DTEST_MS_ABI={int(args.abi == 'ms_abi')}",
             fixture / f"{stem}.cpp", obj, "-o", exe)
         run(exe)
 if missing_features:

@@ -34,7 +34,7 @@ if a.source == 'preserved_x16_frame_scratch.x':
     host += '\n[[abi("sysv_abi")]] global u64 frame_canary() { return keep_far(17u64, 23u64, 1u64, 2u64, 5u8, 7u8); }\n'
 (out / 'host.x').write_text(host)
 run([a.cc, '-target', 'x86_64-unknown-linux-gnu', '-O1', '-c', out / 'host.x', '-o', out / 'host.o'])
-run([a.host_cxx, here / 'driver.cpp', out / 'host.o', '-o', out / 'host'])
+run([a.host_cxx, '-no-pie', here / 'driver.cpp', out / 'host.o', '-o', out / 'host'])
 expected = run([out / 'host'])
 flags = ['-mprofile=fz-few'] if a.few else []
 target = [a.cc, '-target', 'aarch64-none-elf', '-fcheck-machine-writes',

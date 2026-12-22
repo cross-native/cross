@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 
 cmake_minimum_required(VERSION 3.20)
+include("${CMAKE_CURRENT_LIST_DIR}/../support/native_link.cmake")
 
 foreach(required CC HOST_CXX SOURCE_USE SOURCE_DEF RUNNER OUTPUT ENTRY LEVEL)
     if(NOT DEFINED ${required} OR "${${required}}" STREQUAL "")
@@ -35,7 +36,7 @@ foreach(order use_first def_first)
         message(FATAL_ERROR "${order}: Cross compilation failed\n${compile_stdout}\n${compile_stderr}")
     endif()
     execute_process(
-        COMMAND "${HOST_CXX}" "-DCROSS_ENTRY=${ENTRY}"
+        COMMAND "${HOST_CXX}" ${native_link_flags} "-DCROSS_ENTRY=${ENTRY}"
                 "${RUNNER}" "${OUTPUT}-${order}.o"
                 -o "${OUTPUT}-${order}.exe"
         RESULT_VARIABLE link_result

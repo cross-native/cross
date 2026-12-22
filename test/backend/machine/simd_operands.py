@@ -51,6 +51,6 @@ for isa, flags, required, width in (
             assert re.search(rf"x86\.frame\.save [^\n]+frame\(save [^\n]+\$xmm{reg}:i128", code), code
     if required <= features:
         check_xmm = win64 and "avx2" in features
-        run(args.host, "-O2", f"-DTEST_MS_ABI={int(win64)}", f"-DCHECK_XMM={int(check_xmm)}",
+        run(args.host, "-no-pie", "-O2", f"-DTEST_MS_ABI={int(win64)}", f"-DCHECK_XMM={int(check_xmm)}",
             fixture / "simd_operands.cpp", obj, canary, "-o", exe)
         run(exe)

@@ -6,6 +6,7 @@
 # in-range entry runs unchanged, no preset enables the checks, the checks call
 # no helper, and a naked function is not instrumented.
 cmake_minimum_required(VERSION 3.20)
+include("${CMAKE_CURRENT_LIST_DIR}/../support/native_link.cmake")
 
 foreach(required CC HOST_CXX SOURCE RUNNER OUTPUT)
     if(NOT DEFINED ${required} OR "${${required}}" STREQUAL "")
@@ -40,7 +41,7 @@ function(run_entry stem entry)
     if(ARGC GREATER 2)
         set(RUNNER "${ARGV2}")
     endif()
-    execute_process(COMMAND "${HOST_CXX}" "-DCROSS_ENTRY=${entry}" "${RUNNER}"
+    execute_process(COMMAND "${HOST_CXX}" ${native_link_flags} "-DCROSS_ENTRY=${entry}" "${RUNNER}"
             "${stem}.o" -o "${stem}-${entry}.exe"
         RESULT_VARIABLE status OUTPUT_VARIABLE out ERROR_VARIABLE err)
     if(NOT status EQUAL 0)

@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 
 cmake_minimum_required(VERSION 3.20)
+include("${CMAKE_CURRENT_LIST_DIR}/../support/native_link.cmake")
 
 if(WIN32)
     set(abi ms_abi)
@@ -14,7 +15,7 @@ foreach(level O0 O2 O3 Os Oz)
     execute_process(COMMAND "${CC}" "-mabi=${abi}" -${level} -fbounds-trap
             -c "${SOURCE}" -o "${stem}.o" COMMAND_ERROR_IS_FATAL ANY)
     foreach(entry loops_ok loops_forward loops_backward loops_strided loops_wrapping loops_nested loops_early)
-        execute_process(COMMAND "${HOST_CXX}" "-DCROSS_ENTRY=${entry}"
+        execute_process(COMMAND "${HOST_CXX}" ${native_link_flags} "-DCROSS_ENTRY=${entry}"
                 "${CMAKE_CURRENT_LIST_DIR}/bounds_trap_loops.cpp" "${stem}.o"
                 -o "${stem}-${entry}.exe" COMMAND_ERROR_IS_FATAL ANY)
         execute_process(COMMAND "${stem}-${entry}.exe"

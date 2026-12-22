@@ -106,7 +106,7 @@ global ms_callback braced = { add_one };
 global i32 call(in i32 v) { ms_callback local = { add_one }; return local(v); }
 ]=])
     file(READ "${OUTPUT}/adapter.s" adapter)
-    string(REGEX MATCHALL "leaq[ \t]+[^ \t\n]*add_one_ms_abi[^ \t\n]*" adapter_uses "${adapter}")
+    string(REGEX MATCHALL "(leaq|movl)[ \t]+[^ \t\n]*add_one_ms_abi[^ \t\n]*" adapter_uses "${adapter}")
     list(LENGTH adapter_uses adapter_count)
     if(NOT status EQUAL 0 OR NOT adapter MATCHES "\\.quad[ \t]+[^ \t\n]*add_one_ms_abi" OR adapter_count LESS 1)
         message(FATAL_ERROR "adapter: braced function pointers bypass the adapter\n${diagnostics}\n${adapter}")

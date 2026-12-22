@@ -50,14 +50,9 @@ foreach(extra IN LISTS EXTRA_SOURCES)
     list(APPEND objects "${OUTPUT}.${group}.o")
 endforeach()
 
-# Cross defaults to fixed-address ELF code. A Linux host driver may
-# default to PIE even when linking a non-PIE object.
-set(link_flags)
-if(CMAKE_HOST_SYSTEM_NAME STREQUAL "Linux" AND NOT "${CC_FLAGS}" MATCHES "(^|;)-f(pic|pie|PIC|PIE)(;|$)")
-    list(APPEND link_flags -no-pie)
-endif()
+include("${CMAKE_CURRENT_LIST_DIR}/native_link.cmake")
 execute_process(
-    COMMAND "${HOST_CXX}" ${link_flags} "-DCROSS_ENTRY=${ENTRY}" "${RUNNER}"
+    COMMAND "${HOST_CXX}" ${native_link_flags} "-DCROSS_ENTRY=${ENTRY}" "${RUNNER}"
             ${objects} -o "${OUTPUT}.exe"
     RESULT_VARIABLE link_result
     OUTPUT_VARIABLE link_stdout

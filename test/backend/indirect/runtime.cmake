@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 # The driver declares the entry points with the host's C ABI.
 cmake_minimum_required(VERSION 3.20)
+include("${CMAKE_CURRENT_LIST_DIR}/../../support/native_link.cmake")
 
 if(WIN32)
   set(HOST_ABI ms_abi)
@@ -21,7 +22,7 @@ foreach(level O0 O2 O3 Oz)
     if(NOT status EQUAL 0)
       message(FATAL_ERROR "floating callback compilation failed")
     endif()
-    execute_process(COMMAND "${HOST_CXX}" -O2
+    execute_process(COMMAND "${HOST_CXX}" ${native_link_flags} -O2
         "${CMAKE_CURRENT_LIST_DIR}/driver.cpp" "${out}.o" "${out}-floating.o" -o "${out}.exe"
         RESULT_VARIABLE status)
     if(NOT status EQUAL 0)

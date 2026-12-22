@@ -232,7 +232,7 @@ for name, flags in variants:
         private = body(dynamic_path.read_text(), "__cross_group_private_custom")
         assert "%rax" not in private, private
     exe = args.output / name
-    run([args.host, "-O2"] + (["-DWIDE512"] if wide512 else []) +
+    run([args.host, "-no-pie", "-O2"] + (["-DWIDE512"] if wide512 else []) +
         [path, dynamic_path, source / "callees.S", source / "canary.S", source / "driver.cpp", "-o", exe])
     result = subprocess.run([str(exe)], capture_output=True, text=True)
     assert result.returncode in (0, 77), f"{name}: {result.stdout}{result.stderr}"

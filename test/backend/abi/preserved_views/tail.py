@@ -39,7 +39,7 @@ for abi in ("x", "ms_abi"):
             helper = re.search(r"^__cross_group_helper:\n(.*?)^\.size", text, re.M | re.S).group(1)
             assert not re.search(r"movdqu\s+%xmm(?:[6-9]|1[0-5]),", helper), helper
         exe = args.output / tag
-        run([args.host, "-O2", assembly, source / "tail_driver.cpp", source / "tail_canary.S",
+        run([args.host, "-no-pie", "-O2", assembly, source / "tail_driver.cpp", source / "tail_canary.S",
              source / "tail_callees.S", "-o", exe])
         result = subprocess.run([str(exe)], capture_output=True, text=True)
         assert result.returncode in (0, 77), f"{tag}: {result.stdout}{result.stderr}"
@@ -69,7 +69,7 @@ for flags in (["-O2"], ["-O3"], ["-O2", "-fno-ipa-ra"], ["-O2", "-fno-register-a
     assembly = args.output / "phi.s"
     run(base + ["-S", "-mavx2", *flags, source / "loop_phi.x", "-o", assembly])
     exe = args.output / "phi"
-    run([args.host, "-O2", assembly, source / "loop_phi_driver.cpp", "-o", exe])
+    run([args.host, "-no-pie", "-O2", assembly, source / "loop_phi_driver.cpp", "-o", exe])
     result = subprocess.run([str(exe)])
     assert result.returncode in (0, 77)
     skipped |= result.returncode == 77

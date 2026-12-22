@@ -8,6 +8,7 @@
 # every printed kernel result with the host's, line by line.
 
 cmake_minimum_required(VERSION 3.20)
+include("${CMAKE_CURRENT_LIST_DIR}/../../../../support/native_link.cmake")
 
 foreach(required CC AS LD HOST_CXX TEMPLATE STARTUP HOST_MAIN SCRIPT ABI OUTPUT)
     if(NOT DEFINED ${required} OR "${${required}}" STREQUAL "")
@@ -53,7 +54,7 @@ file(WRITE "${OUTPUT}.aarch64.x" "${target_source}")
 # The host reference.
 run_checked(host-compile "${CC}" -mabi=${host_abi} -O1 -c
             "${OUTPUT}.host.x" -o "${OUTPUT}.host.o")
-run_checked(host-link "${HOST_CXX}" "${HOST_MAIN}" "${OUTPUT}.host.o" -o "${OUTPUT}.host.exe")
+run_checked(host-link "${HOST_CXX}" ${native_link_flags} "${HOST_MAIN}" "${OUTPUT}.host.o" -o "${OUTPUT}.host.exe")
 execute_process(COMMAND "${OUTPUT}.host.exe" RESULT_VARIABLE status
                 OUTPUT_VARIABLE expected ERROR_VARIABLE err)
 if(NOT status EQUAL 0)

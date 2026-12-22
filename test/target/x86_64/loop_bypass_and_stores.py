@@ -47,8 +47,9 @@ for flags, fold in (
     (["-O2"], True),
     (["-O3"], True),
     (["-O2", "-fno-peephole2"], False),
-    (["-Os"], False),
-    (["-Oz"], False),
+    (["-Os"], True),
+    (["-Oz"], True),
+    (["-Os", "-fno-peephole2"], False),
 ):
     dump = machine_pass(store_src, flags, "materialize-scalar-spills")
     for name in ("observe", "update"):
@@ -68,5 +69,5 @@ for source in (layout_src, store_src):
         obj = directory / "probe.o"
         exe = directory / "probe"
         subprocess.run([*args, *flags, "-c", source, "-o", obj], check=True)
-        subprocess.run([cxx, "-DCROSS_ENTRY=test_entry", runner, obj, "-o", exe], check=True)
+        subprocess.run([cxx, "-no-pie", "-DCROSS_ENTRY=test_entry", runner, obj, "-o", exe], check=True)
         subprocess.run([exe], check=True)

@@ -61,7 +61,7 @@ def main():
 
     executable = args.output / "residual-scalars"
     subprocess.run(
-        [args.cxx, "-std=c++20", f"-DTEST_MS_ABI={int(args.abi == 'ms_abi')}",
+        [args.cxx, "-no-pie", "-std=c++20", f"-DTEST_MS_ABI={int(args.abi == 'ms_abi')}",
          source / "residual_scalars.cpp", *objects, "-o", executable], check=True,
     )
     subprocess.run([executable], check=True)

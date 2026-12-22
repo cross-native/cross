@@ -3,6 +3,7 @@
 
 # Runs c_forms.x against the C++ reference in c_forms_driver.cpp.
 cmake_minimum_required(VERSION 3.20)
+include("${CMAKE_CURRENT_LIST_DIR}/../../support/native_link.cmake")
 
 foreach(required CC HOST_CXX SOURCE DRIVER OUTPUT)
     if(NOT DEFINED ${required} OR "${${required}}" STREQUAL "")
@@ -39,7 +40,7 @@ foreach(level O0 O2)
         if(NOT status EQUAL 0)
             message(FATAL_ERROR "Cross compile failed (${level}/${mode})\n${out}\n${err}")
         endif()
-        execute_process(COMMAND "${HOST_CXX}" -std=c++20 "${DRIVER}" "${stem}.o" -o "${stem}.exe"
+        execute_process(COMMAND "${HOST_CXX}" ${native_link_flags} -std=c++20 "${DRIVER}" "${stem}.o" -o "${stem}.exe"
             RESULT_VARIABLE status OUTPUT_VARIABLE out ERROR_VARIABLE err)
         if(NOT status EQUAL 0)
             message(FATAL_ERROR "runtime link failed (${level}/${mode})\n${out}\n${err}")

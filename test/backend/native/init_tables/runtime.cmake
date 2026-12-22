@@ -8,6 +8,7 @@
 # startup and exit code walk the tables. The sections have the ELF types of
 # their names.
 cmake_minimum_required(VERSION 3.20)
+include("${CMAKE_CURRENT_LIST_DIR}/../../../support/native_link.cmake")
 
 foreach(required CC GCC SOURCE OUTPUT)
     if(NOT DEFINED ${required} OR "${${required}}" STREQUAL "")
@@ -56,7 +57,7 @@ foreach(variant IN LISTS variants)
     else()
         run_checked(compile-${variant} "${CC}" -${variant} -c "${SOURCE}" -o "${object}")
     endif()
-    run_checked(link-${variant} "${GCC}" ${link_flags} "${object}" -o "${OUTPUT}/${variant}.exe")
+    run_checked(link-${variant} "${GCC}" ${native_link_flags} ${link_flags} "${object}" -o "${OUTPUT}/${variant}.exe")
     run_checked(run-${variant} "${OUTPUT}/${variant}.exe")
     if(NOT stdout MATCHES "${expected}")
         message(FATAL_ERROR "${variant}: the tables ran out of order\n${stdout}")

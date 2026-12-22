@@ -104,7 +104,7 @@ elseif(ARCH STREQUAL "aarch64")
     expect(frame_far "add x[0-9]+, x[0-9]+, x[0-9]+")
 else()
     check_switches("addl\t[$]13," "addl\t[$]7,"
-                   "leaq\t13[(]%rsp[)]" "leaq\t0[(]%rsp[)]")
+                   "leaq\t13[(]%rsp[)]" "movq\t%rsp, %r")
     expect(word "leal\t17[(]")
     expect(shared "addl\t[$]13,")
     expect(across_call "leal\t7[(]")
