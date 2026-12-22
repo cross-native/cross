@@ -60,7 +60,10 @@ if(TEST_ARCH STREQUAL "x86_64")
         expect_alignment(tune-${cpu} 4 ${x86} -O2 -mtune=${cpu} "${source}")
     endforeach()
     expect_alignment(march-skylake 5 ${x86} -O2 -march=skylake "${source}")
-    expect_alignment(size-skylake 3 ${x86} -Os -mtune=skylake "${source}")
+    expect_alignment(size-skylake 0 ${x86} -Os -mtune=skylake "${source}")
+    expect_alignment(minimum-skylake 0 ${x86} -Oz -mtune=skylake "${source}")
+    expect_alignment(size-explicit 4 ${x86} -Os -mtune=skylake
+                     -falign-functions=16 "${source}")
     expect_alignment(explicit-skylake 6 ${x86} -O2 -mtune=skylake
                      -falign-functions=64 "${source}")
     # --print-cpus shows the property where an entry or a base sets it.

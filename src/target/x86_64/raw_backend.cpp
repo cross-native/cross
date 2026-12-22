@@ -4775,10 +4775,9 @@ private:
                  alignment > 1; alignment >>= 1U) {
                 ++alignment_power;
             }
-        } else if (options_.optimize_for == OptimizationGoal::MinimumSize) {
-            alignment_power = 2;
-        } else if (options_.optimize_for == OptimizationGoal::Size) {
-            alignment_power = 3;
+        } else if (options_.optimize_for == OptimizationGoal::MinimumSize ||
+                   options_.optimize_for == OptimizationGoal::Size) {
+            alignment_power = 0;
         } else if (const auto preferred = preferred_alignment_) {
             // The -mtune CPU's alignment for speed.
             alignment_power =

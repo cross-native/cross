@@ -19,6 +19,8 @@ for flags in (["-O2"], ["-O3"], ["-O3", "-fno-schedule-insns2"],
               ["-O2", "-fno-machine-combine"], ["-O2", "-fno-fold-memory-operands"],
               ["-O2", "-fno-peephole2"], ["-O2", "-fno-shrink-wrap"], ["-O2", "-fno-optimize-sibling-calls"],
               ["-O2", "-fno-compare-branch-fusion"], ["-O2", "-fno-register-allocation"],
+              ["-O2", "-fno-move-loop-invariants"],
+              ["-O2", "-fno-move-loop-invariants", "-fthread-jumps-limit=0"],
               ["-Os"], ["-Oz"]):
     asm = subprocess.check_output([*args, *flags, "-S", source, "-o", "-"], text=True)
 
@@ -54,6 +56,11 @@ for flags in (["-O2"], ["-O3"], ["-O3", "-fno-schedule-insns2"],
         if len(flags) == 1 or "-fno-peephole2" in flags:
             first_mask = body("move_pair").split("andl", 1)[1].splitlines()
             assert first_mask[1].strip().startswith("movl") == (len(flags) > 1), body("move_pair")
+        if "-fno-move-loop-invariants" in flags:
+            # Keep the table address inside the repeated dispatch.
+            expected = 1 if "-fthread-jumps-limit=0" in flags else 3
+            assert len(re.findall(r"jmp\s+\*", body("walk"))) == expected, body("walk")
+            assert len(re.findall(r"movl\s+\$\w+_steps,", body("walk"))) == expected, body("walk")
         path = body("route")
         assert "call\tread_next" in path and "%rsp" in path, path
         if "-fno-optimize-sibling-calls" in flags:

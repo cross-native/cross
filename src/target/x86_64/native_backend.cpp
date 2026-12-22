@@ -26161,7 +26161,10 @@ public:
             if (phi_instruction(op) || op.opcode == Opcode::LayoutAlign ||
                 op.opcode == Opcode::IntrinsicNoop) return 0;
             if (integer_move_form(op.opcode)) return 1;
+            // An immediate symbol and its RIP-relative LEA both form
+            // one address. A TLS relocation that reads memory does not.
             if (lea_form(op.opcode) || op.opcode == Opcode::RelocLeaq ||
+                (op.opcode == Opcode::RelocMovl && !op.may_load) ||
                 op.opcode == Opcode::ScalarPointerLoad || op.opcode == Opcode::ScalarIndexedLoad ||
                 op.opcode == Opcode::SimdAndl || op.opcode == Opcode::SimdAndq ||
                 op.opcode == Opcode::SimdAddq) return 2;
