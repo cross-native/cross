@@ -2125,6 +2125,11 @@ An ordered sum or dot product can load pairs and still add each lane to
 the accumulator in source order with `fadds` followed by `ps_sum0`. This
 does not require `-ffast-math`.
 
+The sign test `x >= 0.0f32 ? a : b` can use `fsel` or `ps_sel`: both
+zeros select `a`, and a NaN selects `b`. Comparing two arbitrary values
+by subtracting them first requires fast math, since the difference can
+flush to zero or be unordered even when both operands compare equal.
+
 `psq_l` can convert a byte or halfword directly to `f32`; `psq_st` can
 truncate `f32` and store it as a byte or halfword. A direct conversion
 must be in range. A conversion through `i32` can wrap when narrowed, so

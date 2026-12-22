@@ -11,6 +11,17 @@ struct LoopInstructionBudget {
     unsigned fetch;
 };
 
+struct SignTest {
+    ValueId left;
+    std::optional<ValueId> subtract;
+    bool invert;
+};
+
+// A floating comparison that a sign-select instruction can test directly
+// or, when finite and reassociable, by forming a difference.
+[[nodiscard]] std::optional<SignTest> floating_sign_test(const ManagedFunction& f, const ManagedValue& condition,
+                                                        bool fast);
+
 [[nodiscard]] LoopInstructionBudget loop_instruction_budget(const Subtarget& subtarget,
                                                              const CompilerOptions& options);
 

@@ -8,6 +8,12 @@
 
 namespace cross::powerpc {
 
+inline std::vector<InstructionCostId> select(const Subtarget& target, const SelectCostQuery& query) {
+    if (!query.floating || !query.floating_comparison || !target.has_feature("fp-graphics") ||
+        target.vector_widths().empty()) return {};
+    return {*find_instruction_cost(target.target(), "fsel")};
+}
+
 inline unsigned memory_access(const Subtarget& target, const CompilerOptions&, const MemoryAccessCostQuery& query) {
     if (query.vector)
         return !target.vector_widths().empty() && query.bytes == 8 && query.alignment >= 4 ? query.count : 0;
@@ -36,6 +42,7 @@ inline std::vector<InstructionCostId> vector_operation(const Subtarget& target, 
     case O::BitXor: return {cost(pair ? "ps_neg" : "fneg")};
     case O::ExtractOrdered: return {cost("ps_merge11")};
     case O::AddOrdered: return {cost("fadds"), cost("ps_sum0")};
+    case O::SelectNonnegative: return {cost("ps_sel")};
     case O::DeinterleaveTwo: return {cost("ps_merge00"), cost("ps_merge11")};
     case O::DeinterleaveFour: return std::vector<InstructionCostId>(4, cost("ps_merge00"));
     default: return {};

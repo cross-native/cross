@@ -4,6 +4,7 @@
 
 #include "backend/native/literal_pool.hpp"
 #include "middle/mir_analysis.hpp"
+#include "middle/mir_loop_vectorize.hpp"
 #include "middle/mir_transform.hpp"
 #include "target/powerpc/machine.hpp"
 
@@ -155,7 +156,8 @@ private:
         if (!vector_parts_.empty()) find_pair_copies();
         if (gqr_ && accesses_ && options_.tree_slp_vectorize && options_.machine_combine &&
             options_.optimize_for == OptimizationGoal::Speed &&
-            mir::exception_behavior(*source_, hir_, options_.floating_environment) == floating::ExceptionBehavior::Ignore)
+            mir::exception_behavior(*source_, hir_, options_.floating_environment) ==
+                floating::ExceptionBehavior::Ignore)
             find_adjacent_pairs();
         if (gqr_ && accesses_ && options_.tree_loop_vectorize && !conversions_.empty()) pair_conversions();
         // A boolean used only for control flow need never enter a GPR.
@@ -295,6 +297,39 @@ private:
         fused_.insert(cast.id.value);
         fused_.insert(result.id.value);
     }
+    // A clamp to the destination's exact range makes even an intermediate
+    // i32 conversion redundant: narrowing cannot wrap on this path.
+    bool clamped_store(const V& store, const V& cast) {
+        using C = mir::CastOperation;
+        if (cast.kind != K::Cast || cast.cast != C::Truncate || uses_[cast.id.value] != 1 ||
+            !options_.machine_combine || mir::exception_behavior(*source_, hir_, options_.floating_environment) !=
+                                          floating::ExceptionBehavior::Ignore) return false;
+        const auto& word = value(cast.operands[0]);
+        if (word.kind != K::Cast || word.cast != C::FloatToSignedInteger || bits_of(word.id) != 32 ||
+            uses_[word.id.value] != 1 || bits_of(word.operands[0]) != 32) return false;
+        const auto bits = bits_of(cast.id);
+        const bool sign = is_signed_integer(hir_, cast.type);
+        const auto gqr = integer_gqr(subtarget_, false, bits, sign);
+        if (!gqr || access_alignment(store, cast.type) * 8 < bits) return false;
+        const int limit = 1 << (bits - sign);
+        const auto bound = [&](const V& select, B operation, int endpoint, unsigned uses) {
+            if (select.kind != K::Select || uses_[select.id.value] != uses) return false;
+            const auto& cmp = value(select.operands[0]);
+            const auto& constant = value(select.operands[1]);
+            return cmp.kind == K::Binary && cmp.binary == operation && uses_[cmp.id.value] == 1 &&
+                   cmp.operands[0] == select.operands[2] && cmp.operands[1] == constant.id &&
+                   constant.kind == K::ConstantFloating &&
+                   constant.integer == std::bit_cast<std::uint32_t>(static_cast<float>(endpoint));
+        };
+        const auto& upper = value(word.operands[0]);
+        if (!bound(upper, B::SignedGreater, limit - 1, 1)) return false;
+        const auto& lower = value(upper.operands[2]);
+        if (!bound(lower, B::SignedLess, sign ? -limit : 0, 2)) return false;
+        for (auto id : {cast.id, word.id, upper.id, upper.operands[0], lower.id, lower.operands[0]})
+            fused_.insert(id.value);
+        conversions_.emplace(store.id.value, Conversion{lower.operands[2], *gqr, {}});
+        return true;
+    }
     void find_conversions() {
         using C = mir::CastOperation;
         for (const auto& block : source_->blocks) for (const auto id : block.values) {
@@ -304,6 +339,7 @@ private:
                 if (const auto scale = scaled(item)) converting_read(item, value(scale->first), -scale->second);
             } else if (item.kind == K::PointerStore || item.kind == K::GlobalStore) {
                 const auto& cast = value(item.operands.back());
+                if (clamped_store(item, cast)) continue;
                 // A conversion via a wider integer wraps on narrowing,
                 // unlike a saturating store. Match only a direct cast.
                 if (cast.kind != K::Cast ||
@@ -382,6 +418,9 @@ private:
         case K::Unary: case K::Splat: case K::ExtractElement: return safe(item.operands[0]);
         case K::InsertElement: return safe(item.operands[0]) && safe(item.operands[2]);
         case K::Select: return safe(item.operands[1]) && safe(item.operands[2]);
+        case K::Intrinsic:
+            return item.intrinsic == mir::IntrinsicOperation::SelectNonnegative &&
+                   safe(item.operands[1]) && safe(item.operands[2]);
         case K::Phi:
             return std::ranges::all_of(item.incoming, [&](const auto& input) { return safe(input.value); });
         default: return false;
@@ -476,7 +515,8 @@ private:
                     loaded_lanes_.emplace(found->id.value, Lane{reg, false});
                     loaded_lanes_.emplace(id.value, Lane{reg, true});
                     reads.erase(found);
-                } else if (store && store->address == previous && options_.floating_environment.flush_denormal_results &&
+                } else if (store && store->address == previous &&
+                           options_.floating_environment.flush_denormal_results &&
                            packable(float_source(value(store->id).operands[1]), float_source(item.operands[1]))) {
                     claim(claim, value(store->id).operands[1], item.operands[1]);
                     paired_stores_[id.value] = store->id;
@@ -671,6 +711,11 @@ private:
                 copy(to, input(0));
                 break;
             case K::Select: choose(item.operands[0], {{to, input(1), input(2)}}); break;
+            case K::Intrinsic:
+                if (item.intrinsic != mir::IntrinsicOperation::SelectNonnegative)
+                    return unsupported(item.location, "this paired intrinsic");
+                define(Opcode::PsSel, to, {input(0), input(1), input(2)});
+                break;
             case K::Unary:
                 if (!pair_contract(to, value(item.operands[0]), n, true))
                     define(Opcode::PsNeg, to, {input(0)});
@@ -965,7 +1010,8 @@ private:
     void store_value(const V& item, mir::ValueId data, const Address& a) override {
         if (const auto it = conversions_.find(item.id.value); it != conversions_.end()) {
             const auto& c = it->second;
-            return quantized_access(c.pair ? *c.pair : reg(c.scalar), a, false, c.gqr, !c.pair, item.is_volatile_access);
+            const auto source = c.pair ? *c.pair : reg(c.scalar);
+            return quantized_access(source, a, false, c.gqr, !c.pair, item.is_volatile_access);
         }
         const auto bytes = (bits_of(data) + 7) / 8;
         if (const auto swap = swapped_stores_.find(item.id.value); swap != swapped_stores_.end()) {
@@ -1514,6 +1560,23 @@ private:
         case K::Binary: lower_binary(item); return;
         case K::Cast: lower_cast(item); return;
         case K::Select:
+            if (is_floating(hir_, item.type) && subtarget_.has_feature("fp-graphics") &&
+                fused_.contains(item.operands[0].value)) {
+                const auto& comparison = value(item.operands[0]);
+                const auto test = mir::floating_sign_test(*source_, comparison, options_.fast_math);
+                if (test && is_floating(hir_, value(test->left).type) &&
+                    !mir::traps_where_speculated(comparison, *source_, hir_, options_.floating_environment)) {
+                    auto sign = reg(test->left);
+                    if (test->subtract) {
+                        const auto op = sign.mode.bits == 32 ? Opcode::Fsubs : Opcode::Fsub;
+                        sign = compute_floating(op, sign.mode.bits, {sign, reg(*test->subtract)});
+                    }
+                    const auto yes = reg(item.operands[test->invert ? 2 : 1]);
+                    const auto no = reg(item.operands[test->invert ? 1 : 2]);
+                    define(Opcode::Fsel, reg(item.id), {sign, yes, no});
+                    return;
+                }
+            }
             choose(item.operands[0], {{reg(item.id), reg(item.operands[1]), reg(item.operands[2])}});
             return;
         case K::Intrinsic:

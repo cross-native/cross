@@ -13,6 +13,23 @@
 
 namespace cross::mir {
 
+std::optional<SignTest> floating_sign_test(const ManagedFunction& f, const ManagedValue& condition, bool fast) {
+    using B = BinaryOperation;
+    if (condition.kind != ValueKind::Binary) return {};
+    const auto op = condition.binary;
+    const bool reverse = op == B::SignedLessEqual || op == B::SignedGreater;
+    if (!reverse && op != B::SignedGreaterEqual && op != B::SignedLess) return {};
+    const bool invert = op == B::SignedLess || op == B::SignedGreater;
+    const auto left = condition.operands[reverse ? 1 : 0];
+    const auto right = condition.operands[reverse ? 0 : 1];
+    const auto& rhs = f.values[right.value];
+    const bool zero = rhs.kind == ValueKind::ConstantFloating && !rhs.integer;
+    // Complementing a strict comparison changes its NaN case. A
+    // difference may flush or be unordered even on equal infinities.
+    if (!fast && (invert || !zero)) return {};
+    return SignTest{left, zero ? std::nullopt : std::optional{right}, invert};
+}
+
 LoopInstructionBudget loop_instruction_budget(const Subtarget& subtarget,
                                               const CompilerOptions& options) {
     const auto& costs = subtarget.target().cost_model;
@@ -54,7 +71,7 @@ struct Induction {
     bool pointer;
 };
 
-enum class RecipeKind { Uniform, Induction, Read, View, Unary, Binary, Compare, Select };
+enum class RecipeKind { Uniform, Induction, Read, View, Unary, Binary, Compare, Select, SignSelect };
 struct Recipe {
     RecipeKind kind;
     ValueId source;
@@ -402,6 +419,16 @@ struct Map {
             return true;
         }
         if (v.kind == K::Select) {
+            if (fp && bits == 32) {
+                const auto sign = floating_sign_test(f, get(v.operands[0]), options.fast_math);
+                const auto code = target.vector_operation({O::SelectNonnegative, bits, 64, true});
+                if (sign && code && !code->empty()) {
+                    if (!value(sign->left) || (sign->subtract && !value(*sign->subtract)) ||
+                        !value(v.operands[1]) || !value(v.operands[2])) return false;
+                    recipes.push_back({RecipeKind::SignSelect, id, O::SelectNonnegative});
+                    return true;
+                }
+            }
             if (!condition(v.operands[0]) || !value(v.operands[1]) || !value(v.operands[2]))
                 return false;
             recipes.push_back({RecipeKind::Select, id, O::Select});
@@ -679,7 +706,8 @@ struct Prices {
         exact = resolved_text(options, "f.vect-cost-model") == "very-cheap";
         for (auto r : map.recipes) {
             arithmetic += r.kind == RecipeKind::Binary || r.kind == RecipeKind::Unary ||
-                          r.kind == RecipeKind::Select || r.kind == RecipeKind::Compare;
+                          r.kind == RecipeKind::Select || r.kind == RecipeKind::Compare ||
+                          r.kind == RecipeKind::SignSelect;
             uniforms += r.kind == RecipeKind::Uniform;
         }
         // find_unrollable_loop requires an unsigned ascending integer
@@ -1000,6 +1028,21 @@ struct Emit {
                     continue;
                 }
                 const auto& source = map.get(r.source);
+                if (r.kind == RecipeKind::SignSelect) {
+                    const auto test = *floating_sign_test(f, map.get(source.operands[0]), map.options.fast_math);
+                    const auto yes = values.at(source.operands[test.invert ? 2 : 1].value);
+                    const auto no = values.at(source.operands[test.invert ? 1 : 2].value);
+                    auto sign = values.at(test.left.value);
+                    if (test.subtract)
+                        sign = b.binary(body, packed, B::Subtract, sign, values.at(test.subtract->value));
+                    ManagedValue select;
+                    select.kind = K::Intrinsic;
+                    select.intrinsic = IntrinsicOperation::SelectNonnegative;
+                    select.type = packed;
+                    select.operands = {sign, yes, no};
+                    values.emplace(r.source.value, b.append(body, std::move(select)));
+                    continue;
+                }
                 auto x = values.at(source.operands[0].value);
                 if (r.kind == RecipeKind::Binary) {
                     const auto y = values.at(source.operands[1].value);

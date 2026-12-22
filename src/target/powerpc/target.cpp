@@ -143,6 +143,7 @@ TargetInfo make_target() {
     result.native_vector_widths = {{64, {}, "paired", 32, false}};
     result.native_vectors_available = [](const Subtarget& st) { return powerpc::float_gqr(st).has_value(); };
     result.cost_model.vector_operation = &powerpc::vector_operation;
+    result.cost_model.select = &powerpc::select;
     result.cost_model.memory_access = &powerpc::memory_access;
     result.select_pair_arithmetic = true;
     result.cost_model.integer_register_bits = [](const Subtarget&) { return 32U; };

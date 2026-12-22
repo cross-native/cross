@@ -201,6 +201,8 @@ enum class IntrinsicOperation {
     Memcpy,
     Memmove,
     Memset,
+    // Per floating lane: x >= 0 ? y : z, including z for unordered x.
+    SelectNonnegative,
 };
 [[nodiscard]] inline bool floating_intrinsic_operation(IntrinsicOperation operation) {
     return operation == IntrinsicOperation::Sqrt ||

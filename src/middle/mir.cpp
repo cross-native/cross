@@ -9740,6 +9740,7 @@ bool verify_function(const ManagedFunction& function, const hir::Module& hir_mod
                                    (value.kind == ValueKind::Intrinsic &&
                                     value.intrinsic !=
                                         IntrinsicOperation::Expect &&
+                                    value.intrinsic != IntrinsicOperation::SelectNonnegative &&
                                     !floating_intrinsic_operation(value.intrinsic) &&
                                     !bit_intrinsic_operation(value.intrinsic)) ||
                                    // Only an impure form joins the chain.
@@ -10065,12 +10066,17 @@ bool verify_function(const ManagedFunction& function, const hir::Module& hir_mod
                 }
             }
             if (value.kind == ValueKind::Intrinsic &&
-                floating_intrinsic_operation(value.intrinsic)) {
+                (floating_intrinsic_operation(value.intrinsic) ||
+                 value.intrinsic == IntrinsicOperation::SelectNonnegative)) {
+                const bool packed = value.intrinsic == IntrinsicOperation::SelectNonnegative;
                 const auto arity = value.intrinsic == IntrinsicOperation::Sqrt ||
                                            value.intrinsic == IntrinsicOperation::Fabs
-                                       ? 1U : 2U;
-                if (value.operands.size() != arity ||
-                    !floating_type(hir_module, value.type) ||
+                                       ? 1U : packed ? 3U : 2U;
+                const auto& type = hir_module.type(value.type);
+                const bool valid_type = packed ? type.kind == hir::Type::Kind::Vector && type.element &&
+                                            floating_type(hir_module, *type.element)
+                                          : floating_type(hir_module, value.type);
+                if (value.operands.size() != arity || !valid_type ||
                     std::any_of(value.operands.begin(), value.operands.end(),
                                 [&](ValueId operand) {
                                     return operand.value >= function.values.size() ||

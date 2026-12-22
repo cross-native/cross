@@ -1227,6 +1227,9 @@ private:
         }
         if (value.kind == ValueKind::Intrinsic) {
             switch (value.intrinsic) {
+            case mir::IntrinsicOperation::SelectNonnegative:
+                diagnostics_.error(value.location, "packed sign selection requires the native backend");
+                break;
             case mir::IntrinsicOperation::Memcpy:
             case mir::IntrinsicOperation::Memmove:
             case mir::IntrinsicOperation::Memset:

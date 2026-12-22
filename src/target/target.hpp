@@ -875,6 +875,7 @@ enum class CostedVectorOperation {
     LoadUnsignedToFloat,
     StoreFloatToSigned,
     StoreFloatToUnsigned,
+    SelectNonnegative,
     SignExtendHalfWidth,
     ZeroExtendHalfWidth,
     WideningMultiply,
