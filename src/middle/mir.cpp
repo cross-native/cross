@@ -17298,9 +17298,14 @@ void simplify_demanded_bits(ManagedFunction& function,
         }
         return std::nullopt;
     };
-    const auto resolve = [&](ValueId id, UInt128 bits) {
-        while (const auto next = skipped(id, bits)) id = *next;
-        return id;
+    std::vector<ValueId> changed;
+    const auto partial = [&](ValueId id) {
+        return widths[id.value] && demanded[id.value] != all_bits(id);
+    };
+    const auto bypass = [&](ValueId user, ValueId& operand, UInt128 bits) {
+        const auto old = operand;
+        while (const auto next = skipped(operand, bits)) operand = *next;
+        if (operand != old && partial(user)) changed.push_back(user);
     };
     const auto signed_arithmetic = [&](const ManagedValue& value) {
         if (!signed_type(hir_module, value.type)) return false;
@@ -17322,14 +17327,12 @@ void simplify_demanded_bits(ManagedFunction& function,
                 const auto bits =
                     operand_demand(value, index, demanded[id.value]);
                 if (bits) {
-                    value.operands[index] =
-                        resolve(value.operands[index], *bits);
+                    bypass(id, value.operands[index], *bits);
                 }
             }
             if (value.kind == ValueKind::Phi) {
                 for (auto& incoming : value.incoming) {
-                    incoming.value =
-                        resolve(incoming.value, demanded[id.value]);
+                    bypass(id, incoming.value, demanded[id.value]);
                 }
             }
         }
@@ -17389,11 +17392,26 @@ void simplify_demanded_bits(ManagedFunction& function,
                 ? BinaryOperation::ShiftRightLogical
                 : BinaryOperation::ShiftRightArithmetic;
             rewritten.operands = {narrow, distance};
+            changed.push_back(id);
             block.values.insert(
                 block.values.begin() + static_cast<std::ptrdiff_t>(position),
                 {narrow, distance});
             position += 2;
         }
+    }
+    // The bits outside the demand can change at each dependent operation,
+    // including across a PHI. A fully demanded result restores equality.
+    if (!changed.empty() && !function.debug_bindings.empty()) {
+        std::vector<bool> affected(count);
+        while (!changed.empty()) {
+            const auto id = changed.back();
+            changed.pop_back();
+            if (affected[id.value]) continue;
+            affected[id.value] = true;
+            for (const auto& use : uses.uses(id))
+                if (use.user && partial(*use.user)) changed.push_back(*use.user);
+        }
+        discard_debug_values(function, [&](ValueId id) { return affected[id.value]; });
     }
 }
 
@@ -20155,6 +20173,7 @@ void absorb_linear_successor(
         return;
     }
     forwarded[merge.effect.value] = owner.terminator.effect;
+    append_debug_bindings(function, owner, merge_id);
     owner.values.insert(owner.values.end(), merge.values.begin(),
                         merge.values.end());
     merge.values.clear();
@@ -40191,11 +40210,9 @@ std::optional<ManagedFunction> narrow_vector_expressions(
         rewritten->values[root.id.value].cast = CastOperation::Reinterpret;
     }
     if (rewritten) {
-        for (auto& binding : rewritten->debug_bindings) {
-            if (!binding.value) continue;
-            const auto id = binding.value->value;
-            if (rewritten->values[id].type != source.values[id].type) binding.value.reset();
-        }
+        discard_debug_values(*rewritten, [&](ValueId id) {
+            return rewritten->values[id.value].type != source.values[id.value].type;
+        });
     }
     return rewritten;
 }

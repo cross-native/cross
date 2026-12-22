@@ -1626,6 +1626,19 @@ bool rotate_one_guarded_loop(ManagedFunction& function,
         }
     }
 
+    // A binding in the body or beyond the loop needs the same version
+    // of the recurrence as an ordinary use there. Only the first guard
+    // still sees the initial value.
+    for (auto& binding : function.debug_bindings) {
+        if (!binding.value || binding.block == header_id) continue;
+        const auto found = state_index.find(binding.value->value);
+        if (found == state_index.end()) continue;
+        const auto& state = states[found->second];
+        if (loop.blocks.contains(binding.block.value)) binding.value = state.body;
+        else if (!shared_exit) binding.value = state.exit;
+        else binding.value.reset();
+    }
+
     std::vector<ValueId> rotated_values;
     std::unordered_map<std::uint32_t, ValueId> cloned_guard;
     const auto remap_guard_operand = [&](ValueId operand) {
@@ -2578,14 +2591,7 @@ bool merge_block_chains(ManagedFunction& function, bool test_only,
                                next.terminator.kind != TerminatorKind::ConditionalBranch))) {
                 break;
             }
-            // What the merged block bound follows its values; what it bound
-            // at its start follows the head's last value.
-            for (auto& binding : function.debug_bindings) {
-                if (binding.block != next_id) continue;
-                binding.block = head.id;
-                if (binding.after.empty() && !head.values.empty())
-                    binding.after.push_back(head.values.back());
-            }
+            append_debug_bindings(function, head, next_id);
             for (const auto id : next.values) {
                 const auto& value = function.values[id.value];
                 if (value.kind == ValueKind::Phi) {

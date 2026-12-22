@@ -335,6 +335,25 @@ void remap_debug_values(ManagedFunction& function,
     }
 }
 
+void discard_debug_values(ManagedFunction& function,
+                          const std::function<bool(ValueId)>& changed) {
+    for (auto& binding : function.debug_bindings) {
+        if (binding.value && changed(*binding.value)) {
+            binding.value.reset();
+            binding.constant.reset();
+        }
+    }
+}
+
+void append_debug_bindings(ManagedFunction& function, const ManagedBlock& head, BlockId next) {
+    for (auto& binding : function.debug_bindings) {
+        if (binding.block != next) continue;
+        binding.block = head.id;
+        if (binding.after.empty() && !head.values.empty())
+            binding.after.push_back(head.values.back());
+    }
+}
+
 void replace_debug_value(ManagedFunction& function, ValueId from, ValueId to) {
     for (auto& binding : function.debug_bindings) {
         if (binding.value == from) binding.value = to;

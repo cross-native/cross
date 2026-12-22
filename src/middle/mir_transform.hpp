@@ -445,6 +445,12 @@ void kill_packed_debug_bindings(ManagedFunction& function, const CanonicalLoop& 
 void remap_debug_values(ManagedFunction& function,
                         const std::vector<std::optional<ValueId>>& remap);
 void replace_debug_value(ManagedFunction& function, ValueId from, ValueId to);
+// Move the bindings of a single-predecessor successor along with its code.
+void append_debug_bindings(ManagedFunction& function, const ManagedBlock& head, BlockId next);
+// An in-place rewrite can preserve all executable uses without preserving
+// the entire source value. Keep its assignment as an end of availability.
+void discard_debug_values(ManagedFunction& function,
+                          const std::function<bool(ValueId)>& changed);
 void remap_debug_blocks(ManagedFunction& function,
                         const std::vector<std::optional<BlockId>>& remap);
 DebugVariableId add_debug_fragment(ManagedFunction& function, DebugVariableId variable,
