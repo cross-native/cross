@@ -1,0 +1,49 @@
+// Copyright (C) 2026 Cross contributors
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+struct Pair { f64 x; f64 y; };
+
+[[noinline]] global struct Pair multiply(struct Pair p) {
+    p.x = p.y * p.x;
+    return p;
+}
+
+[[noinline]] global f64 mix(i32 a, f32 f, f64 g, u32 b) { return (f64)a + (f64)f * g + (f64)b; }
+[[noinline]] global i32 signed_word(f32 x) { return (i32)x; }
+[[noinline]] global u32 unsigned_word(f64 x) { return (u32)x; }
+[[noinline]] global f64 divide(f64 x, f64 y) { return x / y; }
+[[noinline]] global f64 root(f64 x) { return $::sqrt(x); }
+[[noinline]] global i32 le(f64 x, f64 y) { return (i32)(x <= y); }
+[[noinline]] global i32 compare(f64 x, f64 y) {
+    if (x <= y) return 1;
+    if (x >= y) return 2;
+    if (x != y) return 3;
+    return 4;
+}
+
+[[noinline, abi("sysv_ppc"), variadic(void *area "reg_save_area", u8 gp "gpr", u8 fp "fpr")]]
+global i32 sysv(i32 a, ...) {
+    if (gp != 1u8 || fp != 0u8) return -1;
+    return ((i32 *)area)[1] + (i32)((f64 *)area)[4] + a;
+}
+
+[[noinline, abi("x"), variadic(u32 *g "gp_arg_area", f64 *f "fp_arg_area")]]
+global i32 cross_args(i32 a, ...) {
+    return (i32)*g + (i32)*f + a;
+}
+
+global i32 test() {
+    struct Pair p = {9.0f64, 3.5f64};
+    p = multiply(p);
+    if (p.x != 31.5f64 || p.y != 3.5f64) return 1;
+    if (mix(-2, 2.0f32, 3.5f64, 4000000000u32) != 4000000005.0f64) return 2;
+    if (unsigned_word(4000000000.9f64) != 4000000000u32 || unsigned_word(33.9f64) != 33u32) return 3;
+    if (signed_word(-33.75f32) != -33) return 4;
+    f64 n = divide(0.0f64, 0.0f64);
+    if (compare(n, 4.0f64) != 3 || compare(0.0f64, n) != 3) return 5;
+    if (compare(4.0f64, 4.0f64) != 1 || compare(6.0f64, -8.0f64) != 2) return 6;
+    if (le(n, 0.0f64) || le(0.0f64, n) || !le(3.5f64, 4.0f64)) return 7;
+    if (sysv(5, 23, 19.5f64) != 47 || cross_args(4, 23u32, 19.5f64) != 46) return 8;
+    if (root(2.0f64) != 1.4142135623730951f64) return 9;
+    return 0;
+}

@@ -8245,6 +8245,7 @@ if(BUILD_TESTING)
                 $<TARGET_FILE:cross_cc> "${CMAKE_SOURCE_DIR}" "${CMAKE_CURRENT_BINARY_DIR}/model-print-roundtrip")
     set_tests_properties(cross_model_replacement cross_model_print_roundtrip PROPERTIES
         LABELS "check.codegen;diagnostics;arch.mips;arch.aarch64;arch.x86_64;feature.abi;feature.model;feature.driver")
+    set_property(TEST cross_model_print_roundtrip APPEND PROPERTY LABELS arch.powerpc endian.big)
     add_test(NAME cross_abi_profile_inheritance
         COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/test/model/abi_profile_inheritance.py"
                 $<TARGET_FILE:cross_cc> "${CMAKE_SOURCE_DIR}/model/mips.xm"
@@ -9800,10 +9801,19 @@ if(BUILD_TESTING)
                 -P "${CMAKE_SOURCE_DIR}/test/target/aarch64/instruction_entries.cmake")
     set_tests_properties(cross_aarch64_instruction_entries PROPERTIES
         LABELS "feature.model;feature.assembler;arch.aarch64;diagnostics")
+    set(powerpc_tests ${CMAKE_SOURCE_DIR}/test/target/powerpc)
+    foreach(abi x sysv_ppc)
+        add_test(NAME cross_powerpc_codegen_${abi}
+            COMMAND "${Python3_EXECUTABLE}" -B "${powerpc_tests}/codegen/run.py"
+                    $<TARGET_FILE:cross_cc> $<TARGET_FILE:cross_as> $<TARGET_FILE:cross_ld> ${abi}
+                    "${CMAKE_CURRENT_BINARY_DIR}/powerpc/codegen/${abi}")
+        set_tests_properties(cross_powerpc_codegen_${abi} PROPERTIES
+            LABELS "arch.powerpc;check.runtime;endian.big;backend.native;feature.abi;feature.variadic;feature.floating;feature.atomics;feature.frame;feature.branch;feature.debug;feature.naked"
+            SKIP_REGULAR_EXPRESSION "skipping:")
+    endforeach()
     # The PowerPC assembler and linker: every form of the shipped table and
     # every operand spelling against GNU as, a program linked with ld and with
     # GNU ld and run under qemu-ppc, and what both tools reject.
-    set(powerpc_tests ${CMAKE_SOURCE_DIR}/test/target/powerpc)
     set(table_compiler $<TARGET_FILE:cross_cc>)
     foreach(case table operands)
         add_test(NAME cross_powerpc_assembler_${case}

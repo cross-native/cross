@@ -2002,9 +2002,21 @@ families. `as` assembles their instructions into ELF32 objects
 ([invoke.md](invoke.md#assembling)) with the instructions of
 `model/powerpc_instructions.xm`
 ([models.md](models.md#powerpc-instructions)), and `ld` links them into
-static executables ([invoke.md](invoke.md#linking)). `cc` has no code
-generator for the target: it preprocesses, runs scripts, and answers
-`--print-*` queries, and reports an error for `-S` and `-c`.
+static executables ([invoke.md](invoke.md#linking)). `cc -S` writes
+GNU-syntax assembly and `cc -c` produces big-endian ELF32 objects.
+
+For example, save this function in `scale.x`:
+
+```x
+global f64 scale(i32 x, f64 factor) {
+    return (f64)x * factor;
+}
+```
+
+```sh
+cc -target powerpc-unknown-linux-gnu -mabi=sysv_ppc -O2 -g -c scale.x -o scale.o
+cc -target powerpc-none-eabi -mabi=eabi_ppc -O2 -S scale.x -o scale.s
+```
 
 `-march=CPU` selects the processor: `generic`, `601`, `603`, `603e`, `604`,
 `604e`, `740`, `750`, `g3`, `750cl`, `gekko` (Nintendo GameCube), `broadway`
@@ -2034,7 +2046,31 @@ in `f1`–`f13`, a record of up to four members of one floating type in a
 register for each, and other records of up to 16 bytes in general registers,
 and returns up to 16 bytes in `r3`–`r6` or `f1`–`f4`.
 
-Small data lies in `.sdata` and `.sbss`, which `r13` reaches, and in the
+The generator supports integers through 64 bits, `f32` and `f64` with
+`hard-float`, records and arrays, static data, switch tables, direct and
+indirect calls, sibling calls and `[[musttail]]`, variable-length arrays,
+machine instruction built-ins, constrained `[[naked]]` functions, debug
+information and call-frame directives. A 64-bit integer occupies two
+general registers, high word first. Integer conversions to and from the
+floating registers use a stack slot. Naturally aligned 8-, 16- and 32-bit
+atomics are lock-free; a read-modify-write reserves a word with `lwarx`
+and retries `stwcx.` on failure. A byte or halfword update preserves the
+other bytes of that word.
+
+For `sysv_ppc`, a variadic call sets `cr1eq` if it uses floating argument
+registers and clears it otherwise. A definition can bind `va_list` as a
+`void *` pointing to the System V record: byte cursors `gpr` and `fpr`,
+two bytes of padding, then `overflow_arg_area` and `reg_save_area`
+pointers. Under `x`, `gp_arg_area` and `fp_arg_area` point to the first
+unnamed arguments in the saved register banks and `overflow_arg_area`
+points to the unnamed stack arguments.
+
+Code generation uses absolute addresses. Position-independent code,
+thread-local storage, 128-bit integers, vector and paired-single values,
+software floating point and atomics wider than 32 bits are unsupported.
+The compiler does not generate small-data references.
+
+In assembly, small data lies in `.sdata` and `.sbss`, which `r13` reaches, and in the
 constant sections `.sdata2` and `.sbss2`, which `r2` reaches. One instruction,
 such as `lwz %r3, name@sda21(0)`, loads an object of either area. The program
 sets both registers before such code runs:

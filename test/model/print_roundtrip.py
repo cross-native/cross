@@ -41,10 +41,11 @@ for triple in [*triples.values(), "mips64-unknown-elf"]:
     flags = ["-target", triple]
     for query in ["--print-abis", "--print-cpus"]:
         assert run(*flags, query) == run(*flags, overlay, query), (triple, query)
-    if triple == triples["powerpc"]:
-        continue  # cc generates no code for it.
     for unit in ["address_offsets", "bitwise_conditions", "branch_combining"]:
         source = root / "test/middle" / (unit + ".x")
+        if triple == triples["powerpc"] and unit == "bitwise_conditions":
+            # The common bitwise sample includes i128 parameters.
+            source = root / "test/target/powerpc/codegen/integers.x"
         for level in ["-O0", "-O2"]:
             args = [*flags, level, source]
             assert run(*args, "-S", "-o", "-") == run(overlay, *args, "-S", "-o", "-"), (triple, unit, level)
