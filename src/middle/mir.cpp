@@ -34070,6 +34070,7 @@ UInt128 possible_ones(const ManagedFunction& function, const hir::Module& hir_mo
 // An element index `x >> s`, where the element size is 2^k with k <= s,
 // is the byte offset `x >> (s - k)` when the k bits below bit s of x are
 // clear: `tab16[(m & 0x3f0000) >> 16]` reads byte `(m & 0x3f0000) >> 15`.
+// Likewise `x << s`, as wide as an address, is the byte offset `x << (s + k)`.
 // It applies where the target pays for scaling an index and the shift, or
 // its zero extension to the index width, has no other use, so the scale's
 // shift goes and nothing is added.
@@ -34105,13 +34106,17 @@ bool fold_shifted_index_scales(ManagedFunction& function, const hir::Module& hir
             }
             const auto index_id = source.operands[1];
             const auto& index = function.values[index_id.value];
-            const bool widened = index.kind == ValueKind::Cast &&
-                index.cast == CastOperation::ZeroExtend && index.operands.size() == 1;
-            const auto shift_id = widened ? index.operands[0] : index_id;
+            const bool converted = index.kind == ValueKind::Cast && index.operands.size() == 1;
+            const bool widened = converted && index.cast == CastOperation::ZeroExtend;
+            const auto shift_id = widened || (converted && index.cast == CastOperation::Reinterpret)
+                ? index.operands[0] : index_id;
             const auto& shift = function.values[shift_id.value];
             const auto bits = type_bits(hir_module, shift.type);
+            const bool left = shift.binary == BinaryOperation::ShiftLeft && !widened &&
+                              bits == hir_module.address_bits && type_bits(hir_module, index.type) == bits;
             const auto amount = shift.kind == ValueKind::Binary &&
-                    shift.binary == BinaryOperation::ShiftRightLogical &&
+                    (left || (shift.binary == BinaryOperation::ShiftRightLogical &&
+                              (widened || shift_id == index_id))) &&
                     shift.operands.size() == 2 && bits != 0 && bits <= 128 &&
                     uses.uses(index_id).size() == 1 && uses.uses(shift_id).size() == 1
                 ? folded_integer_constant(function, hir_module, shift.operands[1])
@@ -34122,11 +34127,11 @@ bool fold_shifted_index_scales(ManagedFunction& function, const hir::Module& hir
             // or zero-extended to a wider type.
             const bool nonnegative = unsigned_integer_type(hir_module, index.type) ||
                 (widened && type_bits(hir_module, index.type) > bits);
-            if (!amount || amount->high != 0 || amount->low < power || amount->low >= bits ||
-                (amount->low == power && !nonnegative) ||
-                bit_and(possible_ones(function, hir_module, shift.operands[0], 6U),
-                        shift_left(mask_to(bit_not(UInt128{}), power),
-                                   static_cast<unsigned>(amount->low) - power)) != UInt128{}) {
+            if (!amount || amount->high != 0 || amount->low >= bits - (left ? power : 0U) ||
+                (!left && (amount->low < power || (amount->low == power && !nonnegative) ||
+                           bit_and(possible_ones(function, hir_module, shift.operands[0], 6U),
+                                   shift_left(mask_to(bit_not(UInt128{}), power),
+                                              static_cast<unsigned>(amount->low) - power)) != UInt128{}))) {
                 rewritten.push_back(id);
                 continue;
             }
@@ -34146,11 +34151,11 @@ bool fold_shifted_index_scales(ManagedFunction& function, const hir::Module& hir
                 return appended;
             };
             auto offset = shorter.operands[0];
-            if (amount->low != power) {
+            if (left || amount->low != power) {
                 ManagedValue count;
                 count.kind = ValueKind::ConstantInteger;
                 count.type = function.values[shorter.operands[1].value].type;
-                count.integer = amount->low - power;
+                count.integer = left ? amount->low + power : amount->low - power;
                 shorter.operands = {offset, append(std::move(count))};
                 offset = append(std::move(shorter));
             }
@@ -42166,6 +42171,8 @@ void optimize_after_inlining(ManagedModule& module, hir::Module& hir_context,
                         function, hir_module, subtarget,
                         options, byte_pointers);
                 }
+                // The indices it replaced no longer count as readers.
+                if (options.tree_dce) eliminate_dead_values(function, hir_module, options.floating_environment);
                 return PassResult::changed_values();
             });
     }

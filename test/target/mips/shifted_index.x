@@ -33,6 +33,24 @@ global u32 unaligned_halfword(in u32 mask) {
     return (u32)halfword_table[(mask & 0x3f8000u32) >> 16];
 }
 
+// An index in quads of words is a byte offset with one shift. High bits
+// leave the address in both.
+[[noinline]]
+global u32 quad_word(in u32 quad) {
+    return word_table[(quad << 2) + 1u32] - word_table[quad << 2];
+}
+
+[[noinline]]
+global u32 quad_of(in const u32 *words, in u32 quad) {
+    return words[quad << 2];
+}
+
+// Only 32 bits of the index reach a 64-bit address.
+[[noinline]]
+global u32 narrow_quad(in const u32 *words, in u32 quad) {
+    return words[(uptr)(u32)(quad << 2)];
+}
+
 global u32 test_entry() {
     for (u32 i = 0u32; i < 64u32; i += 1u32) {
         halfword_table[i] = (u16)(i * 977u32 + 3u32);
@@ -51,6 +69,11 @@ global u32 test_entry() {
         if (shifted_word(i << 4 | 0xfffff00fu32) != (i * 0x01000193u32 ^ 0x811c9dc5u32)) {
             return 5u32;
         }
+    }
+    for (u32 i = 0u32; i < 64u32; i += 1u32) {
+        if (quad_of(word_table, i) != word_table[4u32 * i] ||
+            quad_word(i) != word_table[4u32 * i + 1u32] - word_table[4u32 * i] ||
+            narrow_quad(word_table, i + 0x40000000u32) != word_table[4u32 * i]) return 6u32;
     }
     return 0u32;
 }

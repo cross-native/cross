@@ -63,3 +63,10 @@ endforeach()
 expect(o32_cisc shifted_halfword MATCH "${scale}")
 # An index as wide as the address folds without the zero extension.
 expect(n64 shifted_wide MATCH "[\t ]dsrl[\t ][^\n]*,31\n" REJECT "${scale}")
+# A left shift takes the scale too, unless a wider address needs its low
+# 32 bits first.
+foreach(symbol quad_word quad_of narrow_quad)
+    expect(o32 ${symbol} MATCH "[\t ]sll[\t ][^\n]*,4\n" REJECT "[\t ]sll[\t ][^\n]*,2\n")
+    expect(o32_no_slsr ${symbol} MATCH "[\t ]sll[\t ][^\n]*,2\n")
+endforeach()
+expect(n64 narrow_quad MATCH "[\t ]dsll[\t ][^\n]*,2\n")
