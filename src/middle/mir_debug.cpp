@@ -4,6 +4,7 @@
 #include "middle/mir.hpp"
 #include "middle/mir_transform.hpp"
 
+#include <algorithm>
 #include <limits>
 #include <map>
 #include <tuple>
@@ -315,6 +316,29 @@ void kill_packed_debug_bindings(ManagedFunction& function, const CanonicalLoop& 
     for (std::uint32_t variable = 0; variable < assigned.size(); ++variable) {
         if (assigned[variable])
             function.debug_bindings.push_back({DebugVariableId{variable}, {}, packed, {}, {}});
+    }
+}
+
+void preserve_debug_positions(ManagedFunction& function,
+                              const std::function<bool(ValueId)>& removed) {
+    // Removing a long run of expressions can exhaust the short list of
+    // anchors. Before erasing them, find the last surviving predecessor.
+    // Otherwise an assignment after the run moves to the block's start.
+    std::vector<std::optional<ValueId>> previous;
+    for (auto& binding : function.debug_bindings) {
+        if (binding.after.empty() || !std::ranges::all_of(binding.after, removed)) continue;
+        if (previous.empty()) {
+            previous.resize(function.values.size());
+            for (const auto& block : function.blocks) {
+                std::optional<ValueId> kept;
+                for (auto id : block.values) {
+                    if (removed(id)) previous[id.value] = kept;
+                    else kept = id;
+                }
+            }
+        }
+        if (const auto kept = previous[binding.after.front().value])
+            binding.after.push_back(*kept);
     }
 }
 

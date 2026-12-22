@@ -102,6 +102,7 @@ void replace_value_uses(ManagedFunction& function, ValueId from,
 void remove_values(ManagedFunction& function,
                    const std::unordered_set<std::uint32_t>& removed) {
     if (removed.empty()) return;
+    preserve_debug_positions(function, [&](ValueId id) { return removed.contains(id.value); });
     for (auto& block : function.blocks) {
         std::erase_if(block.values, [&](ValueId value) {
             return removed.contains(value.value);

@@ -440,6 +440,10 @@ std::size_t copy_debug_bindings(ManagedFunction& function, BlockId source,
 void kill_packed_debug_bindings(ManagedFunction& function, const CanonicalLoop& loop,
                                 BlockId packed);
 
+// Keep assignments in sequence even when every nearby instruction goes.
+void preserve_debug_positions(ManagedFunction& function,
+                              const std::function<bool(ValueId)>& removed);
+
 // Keep debug bindings on the values, blocks, and slots that a transformation
 // renumbers, replaces, or removes.
 void remap_debug_values(ManagedFunction& function,

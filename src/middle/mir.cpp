@@ -13433,6 +13433,9 @@ void eliminate_dead_values(ManagedFunction& function,
             }
         }
     }
+    preserve_debug_positions(function, [&](ValueId id) {
+        return !live[id.value] || lifetimes.contains(id.value);
+    });
     for (auto& block : function.blocks) {
         std::erase_if(block.values, [&](ValueId value) {
             return !live[value.value] && !lifetimes.contains(value.value);
@@ -13490,6 +13493,7 @@ void remove_effectful_values(
             forwarded[value.effect_output->value] = *value.effect_input;
     }
     forward_effects(function, forwarded);
+    preserve_debug_positions(function, [&](ValueId id) { return removed.contains(id.value); });
     for (auto& block : function.blocks) {
         std::erase_if(block.values, [&](ValueId value) {
             return removed.contains(value.value);
@@ -14385,6 +14389,7 @@ void remove_replaced_values(
     ManagedFunction& function,
     const std::unordered_set<std::uint32_t>& removed) {
     if (removed.empty()) return;
+    preserve_debug_positions(function, [&](ValueId id) { return removed.contains(id.value); });
     for (auto& block : function.blocks) {
         std::erase_if(block.values, [&](ValueId value) {
             return removed.contains(value.value);
