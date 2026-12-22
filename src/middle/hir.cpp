@@ -2764,6 +2764,8 @@ private:
                 } else {
                     target->used = target->used || function.used;
                     target->retain = target->retain || function.retain;
+                    // Callers that this module does not see may use the alias.
+                    stabilize_function_address(module_, target->id);
                 }
             }
             if (function.weakref_target) {
