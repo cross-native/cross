@@ -430,12 +430,14 @@ cross_tool(cross_as)
 function(cross_linker_formats target path)
     set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${path}")
     cross_model_text(formats "${path}")
-    set(layout "${CMAKE_CURRENT_SOURCE_DIR}/model/windows.ld")
-    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${layout}")
-    cross_model_text(windows "${layout}")
     set(dir "${CMAKE_CURRENT_BINARY_DIR}/generated/${target}")
     file(GENERATE OUTPUT "${dir}/shipped_formats.inc" CONTENT "${formats}")
-    file(GENERATE OUTPUT "${dir}/windows_layout.inc" CONTENT "${windows}")
+    foreach(name windows dol)
+        set(layout "${CMAKE_CURRENT_SOURCE_DIR}/model/${name}.ld")
+        set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${layout}")
+        cross_model_text(text "${layout}")
+        file(GENERATE OUTPUT "${dir}/${name}_layout.inc" CONTENT "${text}")
+    endforeach()
     target_include_directories(${target} PRIVATE "${dir}")
 endfunction()
 
@@ -9803,6 +9805,11 @@ if(BUILD_TESTING)
     set_tests_properties(cross_aarch64_instruction_entries PROPERTIES
         LABELS "feature.model;feature.assembler;arch.aarch64;diagnostics")
     set(powerpc_tests ${CMAKE_SOURCE_DIR}/test/target/powerpc)
+    add_test(NAME cross_powerpc_dol
+        COMMAND "${Python3_EXECUTABLE}" -B "${powerpc_tests}/dol.py" $<TARGET_FILE:cross_as>
+                $<TARGET_FILE:cross_ld> "${CMAKE_CURRENT_BINARY_DIR}/powerpc/dol")
+    set_tests_properties(cross_powerpc_dol PROPERTIES
+        LABELS "arch.powerpc;check.compile;endian.big;feature.linker")
     add_test(NAME cross_powerpc_small
         COMMAND "${Python3_EXECUTABLE}" -B "${powerpc_tests}/small.py" $<TARGET_FILE:cross_cc>
                 "${CMAKE_CURRENT_BINARY_DIR}/powerpc/small")

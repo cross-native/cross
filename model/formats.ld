@@ -97,3 +97,68 @@ format pe(base = __ImageBase, section_align = 0x1000, file_align = 0x200,
     assert(all.first == base + align(headers, section_align), "PE sections must follow the headers");
     records(all) { mark(raw); contents(); pad(align(.p, file_align)); }
 }
+
+// Nintendo executable. Partition each directory into consecutive runs,
+// coalescing sections separated only by alignment padding.
+format dol() {
+    sections code [[from(image), where(size && loaded && executable)]];
+    sections data [[from(image), where(size && loaded && !executable)]];
+    sections zero [[from(image), where(size && !loaded)]];
+    assert(image.machine == 20, "DOL requires PowerPC input");
+
+    records(zero) {
+        assert(!index || address >= zend[index - 1], "DOL zero sections must be in address order");
+        mark(zend, address + size);
+    }
+    mark(zlimit, zero.count ? zend[zero.count - 1] : 0);
+    records(code) {
+        mark(cend, address + size);
+        mark(cgroup, index && address >= cend[index - 1] && address <= align(cend[index - 1], 32)
+                     ? cgroup[index - 1] : index);
+        mark(cgap, cgroup[index] == index ? 0 : address - cend[index - 1]);
+    }
+    records(data) {
+        mark(dend, address + size);
+        mark(dgroup, index && address >= dend[index - 1] && address <= align(dend[index - 1], 32)
+                     ? dgroup[index - 1] : index);
+        mark(dgap, dgroup[index] == index ? 0 : address - dend[index - 1]);
+    }
+
+    records(code, group(cgroup[index])) {
+        assert(index < 7, "DOL has more than 7 code segments");
+        u32be(coff[index]);
+    }
+    pad(0x1c);
+    records(data, group(dgroup[index])) {
+        assert(index < 11, "DOL has more than 11 data segments");
+        u32be(doff[index]);
+    }
+    pad(0x48);
+    records(code, group(cgroup[index])) { u32be(address); }
+    pad(0x64);
+    records(data, group(dgroup[index])) { u32be(address); }
+    pad(0x90);
+    records(code, group(cgroup[index])) { u32be(csize[index]); }
+    pad(0xac);
+    records(data, group(dgroup[index])) { u32be(dsize[index]); }
+    pad(0xd8);
+    u32be(zero.first); u32be(zlimit - zero.first); u32be(image.entry);
+    pad(0x100);
+
+    records(code, group(cgroup[index])) {
+        mark(coff);
+        records(group) { fill(cgap[index]); contents(); }
+        pad(align(.p, 32));
+        mark(csize, .p - coff[index]);
+        assert(!(address & 31), "unaligned DOL code segment");
+        assert(address >= zlimit || address + csize[index] <= zero.first, "DOL zero range overlaps code");
+    }
+    records(data, group(dgroup[index])) {
+        mark(doff);
+        records(group) { fill(dgap[index]); contents(); }
+        pad(align(.p, 32));
+        mark(dsize, .p - doff[index]);
+        assert(!(address & 31), "unaligned DOL data segment");
+        assert(address >= zlimit || address + dsize[index] <= zero.first, "DOL zero range overlaps data");
+    }
+}

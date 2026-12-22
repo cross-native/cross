@@ -104,7 +104,7 @@ void print_help() {
   --major-os-version N, --minor-os-version N
                           set PE version fields
   --no-insert-timestamp   set the PE timestamp to zero (default)
-  --oformat=FORMAT        select the output by BFD name, such as elf32-bigmips or binary
+  --oformat=FORMAT        select the output by BFD name, binary, or dol
                           or elf64-x86-64
   -G N                    set the MIPS small common size limit (default 8)
   -EB, -EL                select big- or little-endian output
@@ -391,7 +391,9 @@ public:
                 options.small_data_limit = static_cast<unsigned>(*size);
             } else if ((value = take(argument, "--oformat", {}))) {
                 options.binary_output = *value == "binary";
-                if (!options.binary_output && !format(options, *value, linker::elf_formats, "output format"))
+                options.dol_output = *value == "dol";
+                if (!options.binary_output && !options.dol_output &&
+                    !format(options, *value, linker::elf_formats, "output format"))
                     return false;
             } else if ((value = take(argument, "--format", "-b", true))) {
                 options.inputs.push_back({linker::Input::Kind::Format, *value, {}});
@@ -650,6 +652,11 @@ int link_main(int argc, char** argv) {
     bool version = false;
     CommandLine command(argc, argv, diagnostics);
     if (!command.parse(options, help, version)) return 1;
+    if (options.dol_output && !options.script) {
+        for (const auto part : {
+#include "dol_layout.inc"
+        }) options.dol_layout += part;
+    }
     if (help) {
         print_help();
         return 0;

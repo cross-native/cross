@@ -353,8 +353,12 @@ void PowerPcLinker::relocate(const linker::RelocationContext& context, std::span
             break;
         case r_ppc_emb_sda21: {
             const auto* output = symbol.output;
+            // Image layouts qualify section names with the image name.
+            std::string_view section_name = output ? output->name : std::string_view{};
+            if (output && output->format_name) section_name = *output->format_name;
+            else if (output && !output->image.empty()) section_name.remove_prefix(output->image.size());
             const auto area = std::ranges::find_if(small_data, [&](const SmallData& each) {
-                return output && (output->name == each.data || output->name == each.zero);
+                return section_name == each.data || section_name == each.zero;
             });
             if (area == std::end(small_data)) {
                 context.error(offset, what + " refers to a symbol outside the small data sections");

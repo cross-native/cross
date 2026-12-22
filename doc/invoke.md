@@ -1524,6 +1524,7 @@ symbol with non-default visibility.
 | `--print-export-list=FILE` | Write the whole-program export list to FILE. |
 | `-m EMULATION`, `--oformat=FORMAT`, `-EB`, `-EL` | Select the output explicitly. Windows uses `i386pep`. ELF uses the emulations `elf32btsmip`, `elf32ltsmip`, `elf32ebmip`, `elf32elmip`, `elf64btsmip`, `elf64ltsmip`, `aarch64linux`, `aarch64elf`, `elf32ppclinux`, `elf32ppc`, `elf32ppcsim`, `elf32ppceabi`, and `elf_x86_64`, or the formats `elf32-bigmips`, `elf32-littlemips`, `elf32-tradbigmips`, `elf32-tradlittlemips`, their `elf64-` counterparts, `elf64-littleaarch64`, `elf32-powerpc`, and `elf64-x86-64`. |
 | `--oformat=binary`, `--oformat binary` | Write the final link as a raw image to the ordinary output file. The first byte is at the lowest load address of a nonempty, allocated section with loadable contents. Gaps read as zero. `NOLOAD`, `NOBITS`, and nonallocated sections contribute no bytes. |
+| `--oformat=dol` | Write a [GameCube or Wii](targets.md#gamecube-and-wii) executable with the embedded `model/dol.ld` layout. A `-T` layout can supply its own `image` with `[[format(dol)]]`. |
 | `-z relro`, `-z norelro` | Emit or disable the GNU RELRO segment for protected data. Dynamic links enable it by default. The last option wins. |
 | `-z max-page-size=SIZE` | The alignment of loadable segments in the file: by default 4 KiB on x86-64, 64 KiB on AArch64 and PowerPC, and on MIPS 64 KiB for ELF64, the `ts` emulations and `trad` formats, otherwise 4 KiB. |
 | `-z dead-reloc-in-nonalloc=GLOB=VALUE` | Store the low-order bytes of VALUE, a non-negative integer, in place of each address of removed code in the nonallocated input sections whose names match the wildcard GLOB; see **Debugging data of removed code**. When several of these options match a section, the last one wins. |
@@ -2338,7 +2339,14 @@ including `.p` for the file offset and `sections(image)` for the loaded
 image. Parameters, table names and marks are local to the application and
 shadow layout names.
 
-The linker looks up shipped definitions by name. To override a shipped
+The linker looks up the shipped `pe` and `dol` definitions by name.
+`dol` writes a 256-byte big-endian header, then up to seven code and
+eleven data segments. Align each segment to 32 bytes. Adjacent sections
+of the same kind can share a segment; its file size rounds up to 32 bytes.
+Place `noload` sections together in increasing address order: they describe
+one zero range that must exclude all loaded bytes, including padding.
+
+To override a shipped
 definition, write `format NAME(...) [[replaces]] { ... }`. A replacement
 must name a shipped definition. The built-in names `binary`, `elf` and
 `text` cannot be redeclared.
