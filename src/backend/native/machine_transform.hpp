@@ -160,6 +160,8 @@ struct CrossjumpPolicy {
     MachineInstructionPredicate is_phi;
     MachineInstructionPredicate eligible;
     MachineBlockPredicate is_addressable;
+    // Whether a block may share its tail, by default every one.
+    MachineBlockPredicate shares;
     std::function<unsigned(const machine::Instruction&)> instruction_cost;
     unsigned jump_cost{1};
     // A fused condition may be discarded when both edges now agree only

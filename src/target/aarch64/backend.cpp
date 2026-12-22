@@ -10,6 +10,7 @@
 #include "common/options.hpp"
 #include "middle/mir_analysis.hpp"
 #include "middle/mir_transform.hpp"
+#include "middle/shrink_wrap.hpp"
 #include "target/aarch64/abi.hpp"
 #include "target/aarch64/emission.hpp"
 #include "target/aarch64/final_words.hpp"
@@ -1135,6 +1136,27 @@ private:
         return result;
     }
 
+    // Blocks that end alike share one tail, and with it the instructions
+    // that tear the frame down, where that saves more than a jump.
+    static void share_tails(machine::Function& function) {
+        const auto framed = machine::framed_blocks(function);
+        const auto teardown = function.frame.program ? function.frame.program->epilogue.size() : 0U;
+        native::CrossjumpPolicy policy;
+        policy.is_phi = [](const machine::Instruction& value) { return value.opcode == Opcode::Phi; };
+        policy.eligible = [](const machine::Instruction& value) {
+            return value.kind != machine::InstructionKind::Scratch && value.opcode != Opcode::Builtin;
+        };
+        // The return of a block outside a shrink-wrapped frame is one word.
+        policy.shares = [&](machine::BlockId id) { return id.value >= framed.size() || framed[id.value]; };
+        policy.instruction_cost = [&](const machine::Instruction& value) {
+            if (value.kind == machine::InstructionKind::Return) return static_cast<unsigned>(1U + teardown);
+            // A tail call takes the return's word; a jump may fall through.
+            return value.kind == machine::InstructionKind::Branch || value.tail_transfer || value.must_tail ? 0U : 1U;
+        };
+        policy.condition_is_pure = [](const machine::Instruction&) { return true; };
+        (void)native::crossjump_allocated_tails(function, policy);
+    }
+
     bool finalize_machine(machine::Module& module, const hir::Module& hir_module,
                           const Subtarget& subtarget, const CompilerOptions& options,
                           Diagnostics& diagnostics) const override {
@@ -1206,6 +1228,10 @@ private:
             shrink_wrap_frame(function, hir_module.function(function.source),
                               hir_module, own, options);
             if (options.cprop_registers && options.register_allocation) elide_redundant_copies(function);
+            if (options.crossjumping && options.register_allocation && !entity.naked &&
+                (options.optimize_for == OptimizationGoal::Size ||
+                 options.optimize_for == OptimizationGoal::MinimumSize))
+                share_tails(function);
             // -freorder-blocks-and-partition: B reaches the other part, so a
             // conditional branch goes there through one.
             if (options.reorder_blocks_and_partition &&

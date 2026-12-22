@@ -756,7 +756,7 @@ std::span<const OptionDefinition> common_option_definitions() {
          "move blocks a sample profile shows never ran to a cold part of their function"},
         {"f.crossjumping", {}, OptionValueKind::Boolean, false, {}, 0, 0,
          OptionCategory::Optimization, true, OptionImplementation::Partial,
-         "merge identical allocated machine tails and blocks (MIPS)"},
+         "merge identical allocated machine tails and blocks"},
         {"f.register-allocation", {}, OptionValueKind::Boolean, false, {},
          0, 0, OptionCategory::Optimization, true,
          OptionImplementation::Partial,

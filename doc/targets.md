@@ -1546,10 +1546,10 @@ loop join that gets a register from one backedge can also pass it to
 a value live through the dispatch if the join is its only backedge
 partner and the register survives all its calls.
 
-With `-fcompare-branch-fusion`, the speed pipeline revisits equality
-tests against zero after register allocation. It can use `cbz` or
-`cbnz` when the flags are dead after the branch and its modeled latency
-does not exceed that of the compare and conditional branch together.
+With `-fcompare-branch-fusion`, equality tests against zero are
+revisited after register allocation. They use `cbz` or `cbnz` when the
+flags are dead after the branch and, for speed, its modeled latency does
+not exceed that of the compare and conditional branch together.
 
 `cc -S` writes GNU syntax that GNU `as`, LLVM's assembler, and `as` accept,
 and `cc -c` assembles it with `as`. Code generation covers:

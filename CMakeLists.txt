@@ -8422,6 +8422,15 @@ if(BUILD_TESTING)
     set_tests_properties(cross_aarch64_codegen_branch_flags PROPERTIES
         LABELS "check.compile;check.runtime;arch.aarch64;backend.native;feature.optimization;feature.control;feature.scheduling;opt.O2;opt.O3;opt.Os"
         SKIP_REGULAR_EXPRESSION "skipping: qemu")
+    add_test(NAME cross_aarch64_codegen_compact_exits
+        COMMAND "${CMAKE_COMMAND}" -DCC=$<TARGET_FILE:cross_cc>
+                -DAS=$<TARGET_FILE:cross_as> -DLD=$<TARGET_FILE:cross_ld>
+                -DSOURCE=${aarch64_codegen}/compact_exits.x
+                -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/aarch64-codegen/compact-exits
+                -P "${aarch64_codegen}/compact_exits.cmake")
+    set_tests_properties(cross_aarch64_codegen_compact_exits PROPERTIES
+        LABELS "check.compile;check.runtime;arch.aarch64;backend.native;feature.optimization;feature.control;opt.O2;opt.Os;opt.Oz"
+        SKIP_REGULAR_EXPRESSION "skipping: qemu")
     add_test(NAME cross_aarch64_codegen_schedule
         COMMAND "${CMAKE_COMMAND}"
                 -DCC=$<TARGET_FILE:cross_cc>

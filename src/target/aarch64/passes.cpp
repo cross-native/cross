@@ -45,6 +45,7 @@ enum class Pass : std::uint16_t {
     CopyRotatingPhis,
     RebaseUpdates,
     ClusterAccesses,
+    FormCopiedConstants,
     FoldExtendedRegisters,
     ShortenCallArguments,
     ScheduleValues,
@@ -2779,10 +2780,68 @@ constexpr native::MachinePassInfo pass_infos[] = {
     {Pass::CopyRotatingPhis, Stage::Scheduling, "copy-rotating-phis"},
     {Pass::RebaseUpdates, Stage::InstructionCombining, "rebase-updates"},
     {Pass::ClusterAccesses, Stage::Scheduling, "cluster-accesses"},
+    {Pass::FormCopiedConstants, Stage::InstructionCombining, "form-copied-constants"},
     {Pass::FoldExtendedRegisters, Stage::InstructionCombining, "fold-extended-registers"},
     {Pass::ShortenCallArguments, Stage::Scheduling, "shorten-call-arguments"},
     {Pass::ScheduleValues, Stage::Scheduling, "schedule-values"},
 };
+
+Register clone_register(machine::Function& function, const Register& like) {
+    const machine::VirtualRegisterId id{static_cast<std::uint32_t>(function.virtual_registers.size())};
+    function.virtual_registers.push_back(like.mode);
+    function.virtual_register_classes.push_back(function.virtual_register_classes[like.id]);
+    function.virtual_register_assignments.push_back(std::nullopt);
+    function.rematerialized_immediates.push_back(std::nullopt);
+    return Register::virtual_register(id, like.mode);
+}
+
+// A constant that one instruction forms costs no more than a copy of it.
+// Form it where a copy or the edge of a PHI reads it, so that it need not
+// live from another block or across a call for that.
+bool form_copied_constants(machine::Function& function) {
+    const auto constant = [](const Instruction& instruction) {
+        if (instruction.opcode != Opcode::MovImmediate || instruction.patch ||
+            instruction.defs.size() != 1 || !virtual_register(instruction.defs.front())) return false;
+        return constant_instructions(std::get<machine::ImmediateOperand>(instruction.operands.front()).value,
+                                     instruction.defs.front().mode.bits > 32 ? 64 : 32) == 1;
+    };
+    struct Definition {
+        unsigned count{};
+        std::optional<machine::Operand> value;
+    };
+    std::vector<Definition> definitions(function.virtual_registers.size());
+    for (const auto& block : function.blocks) {
+        for (const auto& instruction : block.instructions) {
+            for (const auto& def : instruction.defs)
+                if (virtual_register(def)) ++definitions[def.id].count;
+            if (constant(instruction)) definitions[instruction.defs.front().id].value = instruction.operands.front();
+        }
+    }
+    bool changed = false;
+    for (auto& block : function.blocks) {
+        for (auto& copy : block.instructions) {
+            if (!plain_copy(copy) || copy.patch || !virtual_register(copy.uses.front())) continue;
+            const auto& source = definitions[copy.uses.front().id];
+            const auto to = copy.defs.front();
+            if (source.count != 1 || !source.value || to.mode != copy.uses.front().mode ||
+                to.mode != function.virtual_registers[copy.uses.front().id] ||
+                (virtual_register(to) ? function.virtual_register_classes[to.id] !=
+                     function.virtual_register_classes[copy.uses.front().id] : to.id >= stack_pointer)) continue;
+            copy.kind = machine::InstructionKind::Target;
+            copy.opcode = machine_opcode(Opcode::MovImmediate);
+            copy.operands = {*source.value};
+            copy.uses.clear();
+            changed = true;
+        }
+    }
+    native::PhiConstantPolicy policy;
+    policy.is_constant = constant;
+    policy.is_phi = [](const Instruction& instruction) { return instruction.opcode == Opcode::Phi; };
+    policy.clone_register = clone_register;
+    changed |= native::rematerialize_phi_constants(function, policy);
+    if (changed) (void)eliminate_dead_definitions(function);
+    return changed;
+}
 
 // Move one independent register operation to the entry's call setup if
 // it frees a live input to use its incoming ABI register. The result
@@ -3045,15 +3104,7 @@ unsigned optimize_selected(machine::Function& function, const hir::Module& modul
     passes.add(pass_infos[8], [&](machine::Function& target) {
         if (!options.schedule_insns || !options.register_allocation) return false;
         return native::copy_rotating_phis(
-            target, [](const Instruction& instruction) { return instruction.opcode == Opcode::Phi; },
-            [](machine::Function& owner, const Register& like) {
-                const machine::VirtualRegisterId id{static_cast<std::uint32_t>(owner.virtual_registers.size())};
-                owner.virtual_registers.push_back(like.mode);
-                owner.virtual_register_classes.push_back(owner.virtual_register_classes[like.id]);
-                owner.virtual_register_assignments.push_back(std::nullopt);
-                owner.rematerialized_immediates.push_back(std::nullopt);
-                return Register::virtual_register(id, like.mode);
-            });
+            target, [](const Instruction& instruction) { return instruction.opcode == Opcode::Phi; }, clone_register);
     });
     passes.add(pass_infos[9], [&](machine::Function& target) {
         if (!options.peephole2 || !options.register_allocation) return false;
@@ -3065,14 +3116,17 @@ unsigned optimize_selected(machine::Function& function, const hir::Module& modul
                cluster_accesses(target, options.optimize_for == OptimizationGoal::Speed);
     });
     passes.add(pass_infos[11], [&](machine::Function& target) {
-        return options.machine_combine && fold_register_operands(target);
+        return options.rematerialize && options.register_allocation && form_copied_constants(target);
     });
     passes.add(pass_infos[12], [&](machine::Function& target) {
+        return options.machine_combine && fold_register_operands(target);
+    });
+    passes.add(pass_infos[13], [&](machine::Function& target) {
         return options.optimize_for == OptimizationGoal::Speed && options.schedule_insns &&
                options.register_allocation && options.cprop_registers &&
                shorten_call_arguments(target);
     });
-    passes.add(pass_infos[13], [&](machine::Function& target) {
+    passes.add(pass_infos[14], [&](machine::Function& target) {
         return options.optimize_for == OptimizationGoal::Speed && options.schedule_insns &&
                options.register_allocation && schedule_values(target, subtarget, file, own);
     });
@@ -3529,13 +3583,13 @@ static void fold_compare_edges(machine::Function& fn, const Units& units, const 
 
 // Copy propagation and flag reuse can expose a test against zero
 // after selection. The branch can test the register if NZCV dies here.
-static void fold_zero_branches(machine::Function& function, const Subtarget& subtarget) {
+static void fold_zero_branches(machine::Function& function, const Subtarget& subtarget, bool speed) {
     const auto profitable = [&](std::string_view test, std::string_view branch) {
         const auto fused = find_instruction_cost(subtarget.target(), test);
         const auto compare = find_instruction_cost(subtarget.target(), "cmp");
         const auto jump = find_instruction_cost(subtarget.target(), branch);
         return fused && compare && jump && subtarget.has_instruction(*fused) &&
-               subtarget.latency(*fused) <= subtarget.latency(*compare) + subtarget.latency(*jump);
+               (!speed || subtarget.latency(*fused) <= subtarget.latency(*compare) + subtarget.latency(*jump));
     };
     const bool use_cbz = profitable("cbz", "b.eq");
     const bool use_cbnz = profitable("cbnz", "b.ne");
@@ -3667,14 +3721,13 @@ void optimize_allocated(machine::Function& function, const CompilerOptions& opti
         return std::any_of(function.labels.begin(), function.labels.end(),
                            [&](const machine::Function::LocalLabel& label) { return label.block == block; });
     });
-    if (options.optimize_for == OptimizationGoal::Speed) (void)duplicate_tests(function, TestPlacement::Fallthrough);
-    improve_fallthroughs(function, options.optimize_for == OptimizationGoal::Speed);
-    if (options.optimize_for == OptimizationGoal::Speed) {
-        (void)duplicate_tests(function, TestPlacement::NestedEntry);
-        if (options.compare_branch_fusion) {
-            fold_zero_branches(function, subtarget);
-            if (options.machine_combine) fold_condition_branches(function);
-        }
+    const bool speed = options.optimize_for == OptimizationGoal::Speed;
+    if (speed) (void)duplicate_tests(function, TestPlacement::Fallthrough);
+    improve_fallthroughs(function, speed);
+    if (speed) (void)duplicate_tests(function, TestPlacement::NestedEntry);
+    if (options.compare_branch_fusion) {
+        fold_zero_branches(function, subtarget, speed);
+        if (options.machine_combine) fold_condition_branches(function);
     }
 }
 
