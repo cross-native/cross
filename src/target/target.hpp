@@ -868,6 +868,8 @@ enum class CostedVectorOperation {
     Compare,
     Select,
     ExtractOrdered,
+    // Accumulator-first scalar additions of each lane, including extracts.
+    AddOrdered,
     SignExtendHalfWidth,
     ZeroExtendHalfWidth,
     WideningMultiply,

@@ -70,6 +70,9 @@ for profile in ("gamecube", "wii"):
     loops = compile_program("loops", "-O3", "-ffp-contract=off")
     assert "ps_add " in loops.split(".size update")[0]
     assert "psq_st " in loops.split("complex_product:")[1].split(".size")[0]
+    assert "ps_sum1 " in loops.split("complex_product:")[1].split(".size")[0]
+    for name in ("ordered", "total"):
+        assert "ps_sum0 " in loops.split(name + ":")[1].split(".size")[0], name
     for op in ("add", "sub", "mul", "div", "neg", "madd", "msub", "nmadd", "nmsub", "muls0", "muls1",
                "madds0", "madds1", "merge11"):
         assert "ps_" + op + " " in pairs, op

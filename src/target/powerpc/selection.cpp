@@ -336,6 +336,10 @@ private:
             std::optional<Access> store;
             for (const auto id : block.values) {
                 const auto& item = value(id);
+                if (item.kind == K::Binary && item.binary == B::Add && is_floating(hir_, item.type) &&
+                    bits_of(id) == 32 && adjacent_product(item)) {
+                    claim(claim, item.operands[0], item.operands[1]);
+                }
                 const bool read = item.kind == K::PointerLoad;
                 const bool write = item.kind == K::PointerStore;
                 if (!read && !write && !item.effect_input && !item.effect_output) continue;
@@ -387,9 +391,22 @@ private:
             return a.binary == B::Add || a.binary == B::Subtract || a.binary == B::Multiply ||
                    a.binary == B::SignedDivide;
         // A complex product interleaves a difference and a sum.
-        return a.binary == B::Subtract && b.binary == B::Add &&
-               std::ranges::all_of(a.operands, [&](auto id) { return binary_is(id, B::Multiply); }) &&
-               std::ranges::all_of(b.operands, [&](auto id) { return binary_is(id, B::Multiply); });
+        return a.binary == B::Subtract && b.binary == B::Add && adjacent_product(a) && adjacent_product(b);
+    }
+    // Two products of adjacent inputs, possibly in reverse lane order.
+    bool adjacent_product(const V& sum) const {
+        const auto x = float_source(sum.operands[0]), y = float_source(sum.operands[1]);
+        const auto& a = value(x);
+        const auto& b = value(y);
+        if (!binary_is(x, B::Multiply) || !binary_is(y, B::Multiply) || !packable(x, y)) return false;
+        for (unsigned i = 0; i < 2; ++i) {
+            const auto first = loaded_lanes_.find(float_source(a.operands[i]).value);
+            const auto second = loaded_lanes_.find(float_source(b.operands[i]).value);
+            if (first == loaded_lanes_.end() || second == loaded_lanes_.end() ||
+                first->second.data != second->second.data || first->second.second == second->second.second)
+                return false;
+        }
+        return true;
     }
     Register pack(mir::ValueId x, mir::ValueId y) {
         x = float_source(x);
@@ -412,13 +429,15 @@ private:
                                         pair_bits, {data, factor.data});
             }
         }
+        if (a.binary != b.binary) {
+            const auto products = pack(a.operands[0], a.operands[1]);
+            const auto cross = pack(b.operands[0], b.operands[1]);
+            const auto high = compute_floating(Opcode::PsMerge11, 32, {products, products});
+            const auto real = compute_floating(Opcode::Fsubs, 32, {products, high});
+            return compute_floating(Opcode::PsSum1, pair_bits, {cross, real, cross});
+        }
         const auto left = pack(a.operands[0], b.operands[0]);
         const auto right = pack(a.operands[1], b.operands[1]);
-        if (a.binary != b.binary) {
-            const auto real = compute_floating(Opcode::Fsubs, 32, {left, right});
-            const auto imag = compute_floating(Opcode::PsAdd, pair_bits, {left, right});
-            return compute_floating(Opcode::PsMerge01, pair_bits, {real, imag});
-        }
         const auto op = a.binary == B::Add ? Opcode::PsAdd : a.binary == B::Subtract ? Opcode::PsSub :
                         a.binary == B::Multiply ? Opcode::PsMul : Opcode::PsDiv;
         return compute_floating(op, pair_bits, {left, right});
@@ -1110,6 +1129,25 @@ private:
         auto b = reg(right);
         if (floating_register(to)) {
             const bool single = to.mode.bits == 32;
+            if (single && gqr_ && options_.machine_combine) {
+                if (op == B::Add && !loaded_lanes_.empty() && adjacent_product(item)) {
+                    const auto products = pack(left, right);
+                    define(Opcode::PsSum0, to, {products, products, products});
+                    return;
+                }
+                const auto x = scalar(left), y = scalar(right);
+                if (!x.second) a = x.data;
+                if (!y.second) b = y.data;
+                else if (op == B::Add) {
+                    // Ordered reduction: keep the running sum first. The
+                    // other result lane is dead, so copy it from the pair.
+                    define(Opcode::PsSum0, to, {a, y.data, y.data});
+                    return;
+                } else if (op == B::Multiply && a.mode.bits == pair_bits) {
+                    define(Opcode::PsMuls1, to, {a, y.data});
+                    return;
+                }
+            }
             switch (op) {
             case B::Add: define(single ? Opcode::Fadds : Opcode::Fadd, to, {a, b}); return;
             case B::Subtract: define(single ? Opcode::Fsubs : Opcode::Fsub, to, {a, b}); return;

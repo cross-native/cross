@@ -2121,6 +2121,9 @@ Arithmetic uses `ps_*` instructions, including multiply-add when contraction
 is enabled. Word-aligned `psq_l` loads are exact. Because `psq_st` flushes
 subnormals, the compiler uses it only when neither lane can be subnormal.
 Other stores use scalar stores, and plain copies can use `lfd` and `stfd`.
+An ordered sum or dot product can load pairs and still add each lane to
+the accumulator in source order with `fadds` followed by `ps_sum0`. This
+does not require `-ffast-math`.
 
 ### GameCube and Wii
 

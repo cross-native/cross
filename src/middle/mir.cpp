@@ -35681,13 +35681,19 @@ std::optional<PackedLoopCost> packed_loop_cost(
         cost.latency += longest_path;
     }
     if (ordered) {
-        const auto extraction = subtarget.vector_operation({
-            CostedVectorOperation::ExtractOrdered, element_bits, vector_bits, true, false,
-            options.machine_combine && pattern.reduction->accumulator_first});
-        if (!extraction || extraction->empty()) return std::nullopt;
-        // The ordered add chain is identical on both paths. Require a
-        // saving over an unrolled scalar body even before loop control.
-        if (cost.packed + groups * extraction->size() >= cost.scalar) return std::nullopt;
+        const bool chain = options.machine_combine && pattern.reduction->accumulator_first;
+        const auto adds = chain ? subtarget.vector_operation(
+            {CostedVectorOperation::AddOrdered, element_bits, vector_bits, true}) : std::nullopt;
+        // A target can consume lanes in order without separate extracts.
+        // Otherwise charge for extracts on top of the same scalar adds.
+        if (adds && !adds->empty()) {
+            if (cost.packed + groups * adds->size() >= cost.scalar + groups * lanes) return std::nullopt;
+        } else {
+            const auto extraction = subtarget.vector_operation(
+                {CostedVectorOperation::ExtractOrdered, element_bits, vector_bits, true, false, chain});
+            if (!extraction || extraction->empty() || cost.packed + groups * extraction->size() >= cost.scalar)
+                return std::nullopt;
+        }
     }
     return cost;
 }
