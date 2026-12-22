@@ -1027,9 +1027,10 @@ global label, `generic` that of one instance of a generic function, and
 compilation group, from the same values as `entity`. Without `local`, such a
 definition is named after its source unit, so that local definitions of
 several source units never share a name. With it, a name that a local
-definition shares with a definition named otherwise, or with an earlier local
-one, takes the first free suffix `.1`, `.2`, ..., as C compilers number
-repeated local statics; names count over all compilation groups of an output.
+definition shares with a definition named otherwise, with an undefined
+reference, or with an earlier local one, takes the first free suffix `.1`,
+`.2`, ..., as C compilers number repeated local statics; names count over all
+compilation groups of an output.
 An entry may also set `debug_linkage_names`, described below; other rule
 names are errors. The shipped `plain` mangling is `cross` with
 `local = name;`, which names local definitions as C compilers do, and the

@@ -1,8 +1,9 @@
 # Copyright (C) 2026 Cross contributors
 # SPDX-License-Identifier: GPL-3.0-or-later
 """local_names.py CC AS LD ARCH WORK: a mangling that names local definitions by their source names keeps the copies of
-a file in several groups apart, also from the global of a later group. Aliases follow their own group's copy, and a
-private function that one exposes keeps its registered interface."""
+a file in several groups apart, also from the global of a later group and from references to other groups, which keep
+their names. Aliases follow their own group's copy, and a private function that one exposes keeps its registered
+interface."""
 import platform
 import struct
 import subprocess
@@ -22,6 +23,7 @@ u32 twice(u32 x) { return step(step(x)); }
 """,
     "a": """u32 twice(u32 x);
 global u32 run_a(u32 x) { return twice(x); }
+global u32 total = 40;
 """,
     "b": """u32 twice(u32 x);
 global u32 run_b(u32 x) { return twice(x) * 2; }
@@ -33,19 +35,27 @@ static u32 choose(u32 x, u32 negative) { return negative ? 0 - x : x; }
 global u32 keep_b(u32 x) { return choose(x, 0) + choose(x + 1, 0); }
 [[alias("choose")]] global u32 choose_b(u32 x, u32 negative);
 """,
+    # Names that the next file refers to in group a.
+    "own": """static u32 run_a(u32 x) { return x + total; }
+static u32 total = 2;
+global u32 own(u32 x) { return run_a(x); }
+""",
     # Each group counts by itself: 5, 6, 12.
     "c": """global u32 step(u32 x) { return x + 1000; }
-global u32 run_a(u32 x);
-global u32 run_b(u32 x);
+u32 run_a(u32 x);
+u32 run_b(u32 x);
+u32 total;
+u32 own(u32 x);
 global u32 step_b(u32 x);
 global u32 read_b();
 global u32 keep_b(u32 x);
 global u32 choose_b(u32 x, u32 negative);
-global i32 test_main() {
+[[export]] global i32 test_main() {
     if (run_a(1) != 12 || run_b(1) != 24 || step(1) != 1001) return 1;
     if (step_b(3) != 15 || read_b() != 15) return 2;
     if (keep_b(5) != 11 || choose_b(7, 0) != 7 || choose_b(7, 1) != 0 - 7u32) return 3;
-    return run_a(0) == 24 ? 0 : 4;
+    if (total != 40 || own(5) != 7) return 4;
+    return run_a(0) == 24 ? 0 : 5;
 }
 """,
 }
@@ -53,12 +63,12 @@ for name, text in SOURCES.items():
     (work / f"{name}.x").write_text(text)
 TARGETS = {"x86_64": [["-target", "x86_64-unknown-linux-gnu"]], "aarch64": [["-target", "aarch64-none-elf"]],
            "mips": [["-mprofile=vr4300-o32"], ["-target", "mips64el-unknown-elf"]]}
-LOCAL = {"count", "count.1", "step.1", "step.2", "twice", "twice.1", "choose"}
-GLOBAL = {"run_a", "run_b", "step", "step_b", "count_b", "read_b", "keep_b", "choose_b", "test_main"}
+LOCAL = {"count", "count.1", "step.1", "step.2", "twice", "twice.1", "choose", "run_a.1", "total.1"}
+GLOBAL = {"run_a", "run_b", "step", "step_b", "count_b", "read_b", "keep_b", "choose_b", "total", "own", "test_main"}
 
 
 def symbols(path):
-    """Name to (binding, section, value) of the defined symbols of an ELF object."""
+    """Name to (binding, section, value) of the symbols of an ELF object, all of them defined."""
     data = path.read_bytes()
     wide, order = data[4] == 2, "<" if data[5] == 1 else ">"
     table, = struct.unpack_from(order + ("Q" if wide else "I"), data, 40 if wide else 32)
@@ -75,13 +85,14 @@ def symbols(path):
             else:
                 name, value, _, info, _, section = struct.unpack_from(order + "IIIBBH", data, at)
             text = data[strings + name:].split(b"\0", 1)[0].decode()
-            if section and info & 15 in (0, 1, 2) and text and not text.startswith(("$", ".")):
+            if info & 15 in (0, 1, 2) and text and not text.startswith(("$", ".")):
+                assert section, f"undefined reference to {text}"
                 assert text not in result, f"two definitions of {text}"
                 result[text] = ("local" if info >> 4 == 0 else "global", section, value)
     return result
 
 
-inputs = [f"{group}={name}.x" for group, name in (("a", "a"), ("a", "shared"), ("b", "b"), ("b", "shared"), ("c", "c"))]
+inputs = [f"{group}={name}.x" for group, name in (("a", "a"), ("a", "shared"), ("b", "b"), ("b", "shared"), ("c", "own"), ("c", "c"))]
 for index, target in enumerate(TARGETS[arch]):
     for flags in (["-O0"], ["-O2", "-g", "-fno-inline"], ["-Os", "-fwhole-program", "-fno-inline"]):
         unit = work / f"{index}{flags[0]}.o"
@@ -91,9 +102,7 @@ for index, target in enumerate(TARGETS[arch]):
         if "-fwhole-program" not in flags:
             assert bound == {"local": LOCAL, "global": GLOBAL}, bound
         assert found["step_b"][1:] == found["step.2"][1:] and found["count_b"][1:] == found["count.1"][1:], found
-        # A whole program keeps no entry named test_main.
-        if (arch != "x86_64" or platform.system() != "Linux" or platform.machine() not in ("x86_64", "amd64")
-                or "-fwhole-program" in flags):
+        if arch != "x86_64" or platform.system() != "Linux" or platform.machine() not in ("x86_64", "amd64"):
             continue
         script = work / "start.s"
         script.write_text("\t.globl _start\n_start:\n\tcall test_main\n\tmovl %eax, %edi\n\tmovl $60, %eax\n\tsyscall\n")

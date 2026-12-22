@@ -159,13 +159,13 @@ const Attribute* object_attribute(const ObjectDecl& object, std::string_view nam
     return nullptr;
 }
 
-// Whether a mangling's `local` rule names the entity: a definition or
-// declaration that is not global and has no explicit name.
+// Whether the entity is a definition that is not global and has no explicit
+// name, so that its link name may repeat. An undefined reference keeps the
+// name under which another group or object defines the entity.
 template <typename Entity>
-bool named_by_local_rule(const Entity& entity) {
-    const auto* declaration = entity.definition ? entity.definition
-        : entity.declarations.empty() ? nullptr : entity.declarations.back();
-    if (entity.linkage == Linkage::Global || entity.weakref_target || !declaration) return false;
+bool has_repeatable_name(const Entity& entity) {
+    if (entity.linkage == Linkage::Global || !(entity.definition || entity.alias_target)) return false;
+    const auto* declaration = entity.definition ? entity.definition : entity.declarations.back();
     if constexpr (requires { declaration->attribute("link_name"); })
         return decode_attribute_string(declaration->attribute("link_name")).empty();
     else
@@ -2918,9 +2918,9 @@ private:
             return entity.linker_source_name.empty() ? entity.source_name : entity.linker_source_name;
         };
         for (const auto& function : module_.functions)
-            if (!named_by_local_rule(function)) sources.insert(source_spelling(function));
+            if (!has_repeatable_name(function)) sources.insert(source_spelling(function));
         for (const auto& object : module_.objects)
-            if (!named_by_local_rule(object)) sources.insert(source_spelling(object));
+            if (!has_repeatable_name(object)) sources.insert(source_spelling(object));
         for (const auto& label : module_.labels) {
             if (!label.is_global) continue;
             sources.insert(label.linker_source_name.empty() ? label.qualified_name : label.linker_source_name);
@@ -2933,7 +2933,7 @@ private:
                 entity.linker_source_name = spelling + '.' + std::to_string(ordinal);
         };
         for (auto& function : module_.functions) {
-            const bool local = named_by_local_rule(function);
+            const bool local = has_repeatable_name(function);
             if (!options_.profile_sample_use.empty()) {
                 // The file component depends on linkage after whole-program internalization.
                 std::string_view name = function.link_symbol;
@@ -2944,7 +2944,7 @@ private:
             if (local) number_source(function);
         }
         for (auto& object : module_.objects)
-            if (named_by_local_rule(object)) number_source(object);
+            if (has_repeatable_name(object)) number_source(object);
         number_repeated_local_names(std::array{&module_}, options_);
     }
 
@@ -4426,16 +4426,16 @@ void number_repeated_local_names(std::span<Module* const> modules, const Compile
     std::unordered_set<std::string> names;
     for (const auto* module : modules) {
         for (const auto& function : module->functions)
-            if (!named_by_local_rule(function)) names.insert(function.link_symbol);
+            if (!has_repeatable_name(function)) names.insert(function.link_symbol);
         for (const auto& object : module->objects)
-            if (!named_by_local_rule(object)) names.insert(object.link_symbol);
+            if (!has_repeatable_name(object)) names.insert(object.link_symbol);
         for (const auto& label : module->labels)
             if (label.is_global) names.insert(label.link_symbol);
     }
     for (auto* module : modules) {
         std::unordered_map<std::string, std::string> renamed;
         const auto number = [&](auto& entity) {
-            if (!named_by_local_rule(entity)) return;
+            if (!has_repeatable_name(entity)) return;
             auto name = entity.link_symbol;
             // Numbering the module alone may have added a suffix.
             if (entity.link_ordinal) name.resize(name.rfind('.'));
