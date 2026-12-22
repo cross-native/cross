@@ -260,6 +260,10 @@ KnownBits known_result(const Instruction& instruction, const std::vector<KnownBi
     case Opcode::LoadU16:
     case Opcode::Uxth: return unsigned_value(16);
     case Opcode::Uxtw: return {32, 64};
+    // Each halfword keeps its place, so the upper ones stay zero.
+    case Opcode::Rev16:
+        if (source(0).zero <= 16) return unsigned_value(16);
+        return word ? KnownBits{32, 64} : KnownBits{};
     case Opcode::Cset: return unsigned_value(1);
     case Opcode::Clz: return unsigned_value(7);
     case Opcode::Ubfx: return unsigned_value(static_cast<unsigned>(immediate(2)));

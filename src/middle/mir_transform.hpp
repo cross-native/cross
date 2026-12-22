@@ -288,6 +288,13 @@ bool expand_wide_integers(ManagedFunction& function, hir::Module& hir_module,
     ManagedFunction& function, hir::Module& module, const Subtarget& subtarget,
     const CompilerOptions& options, std::span<const CanonicalLoop> loops);
 
+// Join the loads of consecutive bytes that an OR tree gathers in one integer,
+// or the stores of consecutive pieces of an integer or of constants.
+[[nodiscard]] bool merge_loads(ManagedFunction& function, hir::Module& module,
+                               const Subtarget& subtarget, const CompilerOptions& options);
+[[nodiscard]] bool merge_stores(ManagedFunction& function, hir::Module& module,
+                                const Subtarget& subtarget, const CompilerOptions& options);
+
 // A part of an aggregate that one register-wide access moves.
 struct MemoryUnit {
     std::uint64_t offset{};

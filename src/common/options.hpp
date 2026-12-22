@@ -299,6 +299,7 @@ struct CompilerOptions {
     bool compare_branch_fusion{};
     bool compare_select_fusion{};
     bool jump_tables{};
+    bool store_merging{};
     bool tree_switch_conversion{};
     bool bit_tests{};
     bool combine_addresses{};

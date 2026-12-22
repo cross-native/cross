@@ -254,6 +254,7 @@ add_library(cross_middle
     src/middle/mir_debug.cpp
     src/middle/mir_memory.cpp
     src/middle/mir_memory_vectorize.cpp
+    src/middle/mir_access_merge.cpp
     src/middle/mir_byte_map.cpp
     src/middle/mir_loop_vectorize.cpp
     src/middle/mir_interleaved.cpp
@@ -14498,6 +14499,57 @@ if(BUILD_TESTING)
                 -P "${CMAKE_SOURCE_DIR}/test/middle/range_tests.cmake")
     set_tests_properties(cross_range_tests_codegen PROPERTIES
         LABELS "check.compile;arch.x86_64;middle;backend.native;feature.optimization;opt.O2")
+    set(access_merge_source "${CMAKE_SOURCE_DIR}/test/middle/access_merge.x")
+    foreach(mode O0 O2 O3 Os Oz no-store-merging)
+        set(flags "-${mode}")
+        if(mode STREQUAL "no-store-merging")
+            set(flags "-O2;-fno-store-merging")
+        endif()
+        add_test(NAME cross_runtime_access_merge_${mode}
+            COMMAND "${CMAKE_COMMAND}"
+                -DCC=$<TARGET_FILE:cross_cc> -DHOST_CXX=${CMAKE_CXX_COMPILER}
+                -DSOURCE=${access_merge_source} -DRUNNER=${CMAKE_SOURCE_DIR}/test/support/native_entry.cpp
+                -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/runtime-access-merge-${mode}
+                -DENTRY=test_entry -DEXPECTED=0 "-DCC_FLAGS=${flags};-fno-eval-calls;-fcheck-machine-writes"
+                -P "${CMAKE_SOURCE_DIR}/test/support/run_native.cmake")
+        set_tests_properties(cross_runtime_access_merge_${mode} PROPERTIES
+            LABELS "check.runtime;arch.x86_64;backend.native;middle;feature.optimization;feature.memory;opt.O2")
+    endforeach()
+    foreach(mode O2 Os strict-align)
+        set(level O2)
+        set(flags "-fno-eval-calls -fcheck-machine-writes")
+        if(mode STREQUAL "strict-align")
+            string(APPEND flags " -mstrict-align")
+        else()
+            set(level ${mode})
+        endif()
+        add_test(NAME cross_runtime_access_merge_aarch64_${mode}
+            COMMAND "${CMAKE_COMMAND}"
+                -DCC=$<TARGET_FILE:cross_cc> -DAS=$<TARGET_FILE:cross_as> -DLD=$<TARGET_FILE:cross_ld>
+                -DSOURCE=${access_merge_source} -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/runtime-access-merge-aarch64-${mode}
+                -DOPT_LEVEL=-${level} "-DFLAGS=${flags}"
+                -P "${CMAKE_SOURCE_DIR}/test/target/aarch64/codegen/runtime.cmake")
+        set_tests_properties(cross_runtime_access_merge_aarch64_${mode} PROPERTIES
+            LABELS "check.runtime;arch.aarch64;backend.native;middle;feature.optimization;feature.memory;opt.${level}")
+    endforeach()
+    add_test(NAME cross_runtime_access_merge_mips
+        COMMAND "${CMAKE_COMMAND}"
+            -DCC=$<TARGET_FILE:cross_cc> -DSOURCE=${access_merge_source}
+            -DSTARTUP=${CMAKE_SOURCE_DIR}/test/support/mips_entry_start.s
+            -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/runtime-access-merge-mips
+            -DEXPECTED=P "-DCC_FLAGS=-O2;-fno-eval-calls;-fcheck-machine-writes"
+            -P "${CMAKE_SOURCE_DIR}/test/language/semantics/mips.cmake")
+    set_tests_properties(cross_runtime_access_merge_mips PROPERTIES
+        LABELS "check.runtime;arch.mips;backend.native;middle;feature.optimization;feature.memory;isa.vr4300;isa.r3000;endian.big;endian.little;opt.O2"
+        SKIP_REGULAR_EXPRESSION "skipping MIPS")
+    foreach(arch x86_64 aarch64 mips)
+        add_test(NAME cross_access_merge_codegen_${arch}
+            COMMAND "${CMAKE_COMMAND}" -DCC=$<TARGET_FILE:cross_cc> -DSOURCE=${access_merge_source}
+                -DARCH=${arch} -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/access-merge-codegen-${arch}
+                -P "${CMAKE_SOURCE_DIR}/test/middle/access_merge.cmake")
+        set_tests_properties(cross_access_merge_codegen_${arch} PROPERTIES
+            LABELS "check.codegen;arch.${arch};backend.native;middle;feature.optimization;feature.memory;opt.O2")
+    endforeach()
     if(CMAKE_HOST_SYSTEM_NAME STREQUAL "Linux")
         add_test(NAME cross_x86_64_switch_tables
             COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/test/target/x86_64/switch_tables.py"

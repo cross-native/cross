@@ -48,6 +48,7 @@ optimization "O0" {
     f.compare-branch-fusion = false;
     f.compare-select-fusion = false;
     f.jump-tables = false;
+    f.store-merging = false;
     f.tree-switch-conversion = false;
     f.bit-tests = false;
     f.combine-addresses = false;
@@ -140,6 +141,7 @@ optimization "O1" {
 
 optimization "O2" {
     inherits = "O1";
+    f.store-merging = true;
     f.tree-switch-conversion = true;
     f.bit-tests = true;
     f.strict-aliasing = true;

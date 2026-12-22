@@ -1011,6 +1011,8 @@ struct TargetCostModel {
     bool cheaper_zero_branch{};
     // Can test an integer against this immediate mask without a temporary.
     bool (*immediate_mask_test)(unsigned bits, std::uint64_t mask){};
+    // Can store this integer without forming it in a register?
+    bool (*immediate_store)(unsigned bits, std::uint64_t value){};
     // Can branch on a single bit without forming the mask or flags.
     std::optional<InstructionCostId> bit_test_branch{};
     // Cost of transferring control on a computed condition.

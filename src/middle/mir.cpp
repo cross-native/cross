@@ -16291,116 +16291,6 @@ void simplify_integer_operations(ManagedFunction& function,
     fold_range_tests(function, hir_module, target.cost_model);
 }
 
-// A complete OR tree of distinct, consecutive byte reads can use one
-// unaligned load, byte-swapped if the shifts describe the opposite order.
-// Keep the low address's effect edge. DCE forwards the other read edges.
-bool combine_byte_loads(ManagedFunction& function, hir::Module& module,
-                        const Subtarget& subtarget, const CompilerOptions& options) {
-    const auto& target = subtarget.target();
-    std::optional<UseLists> uses;
-    bool changed = false;
-    for (auto& block : function.blocks) {
-        for (std::size_t i = 0; i < block.values.size(); ++i) {
-            const auto root = block.values[i];
-            const auto& value = function.values[root.value];
-            if (value.kind != ValueKind::Binary || value.binary != BinaryOperation::BitOr ||
-                !unsigned_integer_type(module, value.type)) continue;
-            const auto type = value.type;
-            const auto bits = type_bits(module, type);
-            if (bits != 32 && bits != 64) continue;
-            const auto bytes = bits / 8;
-            if (subtarget.memory_access_instructions(options, {bytes, 1, false, false}) != 1) continue;
-            if (!uses) uses.emplace(function);
-            const auto sole = [&](ValueId id) {
-                return id.value < uses->value_count() && uses->uses(id).size() == 1 &&
-                       uses->definition_block(id) == block.id;
-            };
-            std::array<std::optional<ValueId>, 8> lanes;
-            std::array<std::uint64_t, 8> offsets{};
-            std::optional<ValueId> base;
-            unsigned count = 0;
-            const auto collect = [&](auto&& self, ValueId id, unsigned depth) -> bool {
-                if (depth > bytes || (id != root && !sole(id))) return false;
-                const auto& term = function.values[id.value];
-                if (term.kind == ValueKind::Binary && term.binary == BinaryOperation::BitOr)
-                    return self(self, term.operands.front(), depth + 1) &&
-                           self(self, term.operands.back(), depth + 1);
-                unsigned lane = 0;
-                if (term.kind == ValueKind::Binary && term.binary == BinaryOperation::ShiftLeft) {
-                    const auto shift = folded_integer_constant(function, module, term.operands.back());
-                    if (!shift || shift->high || shift->low >= bits || shift->low % 8) return false;
-                    lane = static_cast<unsigned>(shift->low / 8);
-                    id = term.operands.front();
-                    if (!sole(id)) return false;
-                }
-                const auto& extend = function.values[id.value];
-                if (lanes[lane] || extend.kind != ValueKind::Cast ||
-                    extend.cast != CastOperation::ZeroExtend || extend.type != type) return false;
-                const auto input = extend.operands.front();
-                const auto& read = function.values[input.value];
-                if (!sole(input) || read.kind != ValueKind::PointerLoad || read.is_volatile_access ||
-                    read.bit_field_region || read.partial_update_read || read.lane_access ||
-                    read.copy_out_read || read.patch_sink || type_bits(module, read.type) != 8 ||
-                    !unsigned_integer_type(module, read.type) ||
-                    module.type(read.type).builtin == BuiltinType::Bool) return false;
-                const auto addr = read.operands.front();
-                if (module.type(function.values[addr.value].type).address_space != 0) return false;
-                const auto location = constant_address_offset(function, module, target, addr);
-                if (!location || location->second.high || (base && location->first != *base)) return false;
-                base = location->first;
-                lanes[lane] = input;
-                offsets[lane] = location->second.low;
-                ++count;
-                return true;
-            };
-            if (!collect(collect, root, 0) || count != bytes) continue;
-            const bool little = offsets.front() < offsets[bytes - 1];
-            const auto first = little ? 0U : bytes - 1;
-            const bool swap = little != (target.data_layout.byte_order == ByteOrder::Little);
-            if (swap && !subtarget.bit_operation_cost(CostedBitOperation::ByteSwap, bits)) continue;
-            bool consecutive = true;
-            for (unsigned j = 1; j < bytes; ++j)
-                consecutive &= offsets[little ? j : first - j] == offsets[first] + j;
-            if (!consecutive) continue;
-            // No intervening store, call, volatile access or other effect.
-            const auto low = *lanes[first];
-            auto at = i;
-            unsigned seen = 0;
-            for (auto j = i; j-- && seen < bytes;) {
-                const auto id = block.values[j];
-                if (!is_effectful_value(function.values[id.value])) continue;
-                if (std::ranges::find(lanes, id) == lanes.end()) break;
-                if (id == low) at = j;
-                ++seen;
-            }
-            if (seen != bytes) continue;
-            const auto address = function.values[low.value].operands.front();
-            const auto pointer = module.pointer_to(type);
-            auto cast = make_cast(function, module, pointer, CastOperation::Reinterpret, address);
-            cast.id = {static_cast<std::uint32_t>(function.values.size())};
-            cast.location = value.location;
-            cast.inline_site = value.inline_site;
-            block.values.insert(block.values.begin() + static_cast<std::ptrdiff_t>(at), cast.id);
-            ++i;
-            auto& wide = function.values[low.value];
-            wide.operands = {cast.id};
-            wide.type = type;
-            wide.memory_alignment = 1;
-            wide.type_classes = 0;
-            wide.access_record.reset();
-            wide.access_offset.reset();
-            auto& result = function.values[root.value];
-            result.operands = {low};
-            result.kind = swap ? ValueKind::Intrinsic : ValueKind::Cast;
-            if (swap) result.intrinsic = IntrinsicOperation::Bswap;
-            else result.cast = CastOperation::Reinterpret;
-            function.values.push_back(std::move(cast));
-            changed = true;
-        }
-    }
-    return changed;
-}
-
 // The values for which a test of an integer holds, as the circular range
 // [low, low + length) of BITS-bit unsigned integers; a length of zero is
 // no value and 2^BITS every value.
@@ -42517,11 +42407,14 @@ void optimize_after_inlining(ManagedModule& module, hir::Module& hir_context,
     if (options.ipa_vrp)
         for (auto& function : module.functions) function.private_call_ranges.reset();
 
-    if (native && options.tree_dce && options.tree_reassoc && options.risc_cisc_balance > 50) {
+    if (native && options.store_merging) {
         for (auto& function : module.functions) {
-            if (!combine_byte_loads(function, hir_context, subtarget, options)) continue;
-            eliminate_dead_values(function, hir_context, options.floating_environment);
-            refresh_debug_bindings(function);
+            const bool loads = options.tree_dce && merge_loads(function, hir_context, subtarget, options);
+            if (loads) eliminate_dead_values(function, hir_context, options.floating_environment);
+            const bool stores = merge_stores(function, hir_context, subtarget, options);
+            if (stores && options.tree_dce)
+                eliminate_dead_values(function, hir_context, options.floating_environment);
+            if (loads || stores) refresh_debug_bindings(function);
         }
     }
 

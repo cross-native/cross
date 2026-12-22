@@ -835,6 +835,7 @@ TargetInfo make_target(ByteOrder order, std::vector<TriplePrefix> prefixes) {
     result.instruction_model = &instruction_model;
     result.cost_model.register_pressure = register_pressure;
     result.cost_model.memory_access = memory_access_instructions;
+    result.cost_model.immediate_store = [](unsigned, std::uint64_t value) { return value == 0; };
     result.cost_model.base_displacement = [](std::uint64_t, std::int64_t bytes) {
         return std::in_range<std::int16_t>(bytes);
     };
