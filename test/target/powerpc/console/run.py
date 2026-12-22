@@ -68,6 +68,18 @@ for profile in ("gamecube", "wii"):
 
     pairs = compile_program("paired", "-ffp-contract=fast")
     loops = compile_program("loops", "-O3", "-ffp-contract=off")
+    model = work / "scaled.xm"
+    model.write_text(f'''profile "scaled" {{
+        inherits = "{profile}";
+        known_registers = ["gqr0=0", "gqr1=0x02060206", "gqr2=0x40004", "gqr3=0x50005",
+                           "gqr4=0x60006", "gqr5=0x70007"];
+    }}''')
+    convert = compile_program("convert", "-O3", f"--model={model}", "-mprofile=scaled")
+    for gqr in (2, 3, 4, 5):
+        for op in ("l", "st"):
+            assert re.search(rf"psq_{op}u?x? .*?,0,{gqr}\n", convert), (op, gqr)
+    for op in ("l", "st"):
+        assert re.search(rf"psq_{op} .*?,1,1\n", convert), op
     assert "ps_add " in loops.split(".size update")[0]
     assert "psq_st " in loops.split("complex_product:")[1].split(".size")[0]
     assert "ps_sum1 " in loops.split("complex_product:")[1].split(".size")[0]
@@ -83,7 +95,7 @@ for profile in ("gamecube", "wii"):
         assert part in assembly, part
     image = work / "boot.dol"
     subprocess.run([linker, "--oformat=dol", *layout, work / "start.o", work / "main.o", work / "data.o",
-                    work / "paired.o", work / "loops.o", "-o", image], check=True)
+                    work / "paired.o", work / "loops.o", work / "convert.o", "-o", image], check=True)
     blob = image.read_bytes()
     header = struct.unpack_from(">64I", blob)
     assert header[56] == header[18] == 0x80003100 and not any(header[57:])

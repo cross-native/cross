@@ -7,6 +7,7 @@ const f64 factor;
 u32 extra;
 i32 pairs();
 i32 loops();
+i32 conversions();
 
 [[packed]] struct Readings { u8 tag; f32 single; f64 wide; };
 global volatile struct Readings readings;
@@ -46,5 +47,7 @@ global i32 run() {
     if ((f64)readings.single + readings.wide != -0.75 || readings.tag != 7u8) return 4;
     i32 result = pairs();
     if (result != 0) return result;
-    return loops();
+    result = loops();
+    if (result != 0) return result;
+    return conversions();
 }

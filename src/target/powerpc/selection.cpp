@@ -151,11 +151,13 @@ private:
         count_uses();
         find_fused_comparisons();
         find_byte_swaps();
+        if (subtarget_.has_feature("paired")) find_conversions();
         if (!vector_parts_.empty()) find_pair_copies();
         if (gqr_ && accesses_ && options_.tree_slp_vectorize && options_.machine_combine &&
             options_.optimize_for == OptimizationGoal::Speed &&
             mir::exception_behavior(*source_, hir_, options_.floating_environment) == floating::ExceptionBehavior::Ignore)
             find_adjacent_pairs();
+        if (gqr_ && accesses_ && options_.tree_loop_vectorize && !conversions_.empty()) pair_conversions();
         // A boolean used only for control flow need never enter a GPR.
         // Follow inverted tests too, counting each MIR edge just once.
         auto remaining = uses_;
@@ -259,6 +261,107 @@ private:
         emit(std::move(insn));
     }
 
+    struct Conversion {
+        mir::ValueId scalar;
+        unsigned gqr;
+        std::optional<Register> pair;
+        mir::ValueId high{};
+    };
+    std::unordered_map<unsigned, Conversion> conversions_;
+
+    // Scaling is exact throughout the integer formats' range. GQR load
+    // scales divide by the power of two, while store scales multiply.
+    std::optional<std::pair<mir::ValueId, int>> scaled(const V& product) const {
+        if (product.kind != K::Binary || product.binary != B::Multiply ||
+            !is_floating(hir_, product.type) || bits_of(product.id) != 32) return {};
+        for (unsigned side = 0; side < 2; ++side) {
+            const auto& factor = value(product.operands[side]);
+            if (factor.kind != K::ConstantFloating || (factor.integer & 0x807fffff)) continue;
+            const auto power = static_cast<int>((factor.integer >> 23) & 255) - 127;
+            return std::pair{product.operands[1 - side], power};
+        }
+        return {};
+    }
+    void converting_read(const V& result, const V& cast, int scale) {
+        using C = mir::CastOperation;
+        if (cast.kind != K::Cast || (cast.cast != C::SignedIntegerToFloat && cast.cast != C::UnsignedIntegerToFloat) ||
+            bits_of(cast.id) != 32 || (cast.id != result.id && uses_[cast.id.value] != 1)) return;
+        const auto& read = value(cast.operands[0]);
+        if ((read.kind != K::PointerLoad && read.kind != K::IndexedLoad && read.kind != K::GlobalLoad) ||
+            uses_[read.id.value] != 1 || access_alignment(read, read.type) * 8 < bits_of(read.id)) return;
+        const auto gqr = integer_gqr(subtarget_, true, bits_of(read.id), cast.cast == C::SignedIntegerToFloat, scale);
+        if (!gqr || (cast.id == result.id && conversions_.contains(read.id.value))) return;
+        conversions_.insert_or_assign(read.id.value, Conversion{result.id, *gqr, {}});
+        fused_.insert(cast.id.value);
+        fused_.insert(result.id.value);
+    }
+    void find_conversions() {
+        using C = mir::CastOperation;
+        for (const auto& block : source_->blocks) for (const auto id : block.values) {
+            const auto& item = value(id);
+            if (item.kind == K::Cast) converting_read(item, item, 0);
+            else if (item.kind == K::Binary) {
+                if (const auto scale = scaled(item)) converting_read(item, value(scale->first), -scale->second);
+            } else if (item.kind == K::PointerStore || item.kind == K::GlobalStore) {
+                const auto& cast = value(item.operands.back());
+                // A conversion via a wider integer wraps on narrowing,
+                // unlike a saturating store. Match only a direct cast.
+                if (cast.kind != K::Cast ||
+                    (cast.cast != C::FloatToSignedInteger && cast.cast != C::FloatToUnsignedInteger)) continue;
+                const auto bits = bits_of(cast.id);
+                const bool sign = cast.cast == C::FloatToSignedInteger;
+                auto input = cast.operands.front();
+                if (bits_of(input) != 32 || access_alignment(item, cast.type) * 8 < bits) continue;
+                auto gqr = integer_gqr(subtarget_, false, bits, sign);
+                if (const auto scale = scaled(value(input))) {
+                    if (const auto q = integer_gqr(subtarget_, false, bits, sign, scale->second)) {
+                        input = scale->first;
+                        gqr = q;
+                    }
+                }
+                if (!gqr) continue;
+                conversions_.emplace(id.value, Conversion{input, *gqr, {}});
+                if (uses_[cast.id.value] == 1) fused_.insert(cast.id.value);
+            }
+        }
+    }
+
+    void pair_conversions() {
+        for (const auto& block : source_->blocks) {
+            std::optional<mir::ValueId> last;
+            for (const auto id : block.values) {
+                const auto& item = value(id);
+                if (!item.effect_input && !item.effect_output) continue;
+                const auto previous = last;
+                last.reset();
+                if (!conversions_.contains(id.value) || item.is_volatile_access ||
+                    (item.kind != K::PointerLoad && item.kind != K::PointerStore)) continue;
+                last = id;
+                if (!previous || value(*previous).kind != item.kind) continue;
+                auto& first = conversions_.at(previous->value);
+                const auto& second = conversions_.at(id.value);
+                if (first.gqr != second.gqr) continue;
+                auto low = accesses_->access(value(*previous));
+                const auto high = accesses_->access(item);
+                if (!low || !high || low->address.offset > INT64_MAX - 2) continue;
+                low->address.offset += static_cast<std::int64_t>(low->size);
+                if (low->address != high->address) continue;
+                if (item.kind == K::PointerLoad) {
+                    first.pair = new_floating(pair_bits);
+                    first.high = second.scalar;
+                    loaded_lanes_[first.scalar.value] = {*first.pair, false};
+                    loaded_lanes_[first.high.value] = {*first.pair, true};
+                } else {
+                    const auto a = scalar(first.scalar), b = scalar(second.scalar);
+                    if (a.second || !b.second || a.data != b.data) continue;
+                    first.pair = a.data;
+                }
+                fused_.insert(id.value);
+                last.reset();
+            }
+        }
+    }
+
     // A cycle of phis and lane moves is safe if all its inputs are safe.
     bool non_denormal(mir::ValueId id, std::unordered_set<unsigned>& seen) const {
         if (!seen.insert(id.value).second) return true;
@@ -273,7 +376,9 @@ private:
                 const auto type = value(item.operands[0]).type;
                 return (native::interfaces::is_vector(hir_, type) || is_floating(hir_, type)) && safe(item.operands[0]);
             }
-            return options_.floating_environment.flush_denormal_results;
+            return item.cast == mir::CastOperation::SignedIntegerToFloat ||
+                   item.cast == mir::CastOperation::UnsignedIntegerToFloat ||
+                   options_.floating_environment.flush_denormal_results;
         case K::Unary: case K::Splat: case K::ExtractElement: return safe(item.operands[0]);
         case K::InsertElement: return safe(item.operands[0]) && safe(item.operands[2]);
         case K::Select: return safe(item.operands[1]) && safe(item.operands[2]);
@@ -843,6 +948,14 @@ private:
         }
     }
     void load(const V& item, Register to, const Address& a, unsigned bytes) override {
+        if (const auto it = conversions_.find(item.id.value); it != conversions_.end()) {
+            const auto& c = it->second;
+            if (!c.pair) return quantized_access(reg(c.scalar), a, true, c.gqr, true, item.is_volatile_access);
+            quantized_access(*c.pair, a, true, c.gqr, false, false);
+            copy(reg(c.scalar), *c.pair);
+            define(Opcode::PsMerge11, reg(c.high), {*c.pair, *c.pair});
+            return;
+        }
         if (reversed_.contains(item.id.value))
             reversed_access(bytes == 2 ? Opcode::Lhbrx : Opcode::Lwbrx, to, a, item.is_volatile_access);
         else if (floating_register(to) && access_alignment(item, item.type) < 4)
@@ -850,6 +963,10 @@ private:
         else load_bytes(to, a, bytes, false, item.is_volatile_access);
     }
     void store_value(const V& item, mir::ValueId data, const Address& a) override {
+        if (const auto it = conversions_.find(item.id.value); it != conversions_.end()) {
+            const auto& c = it->second;
+            return quantized_access(c.pair ? *c.pair : reg(c.scalar), a, false, c.gqr, !c.pair, item.is_volatile_access);
+        }
         const auto bytes = (bits_of(data) + 7) / 8;
         if (const auto swap = swapped_stores_.find(item.id.value); swap != swapped_stores_.end()) {
             const auto op = bytes == 2 ? Opcode::Sthbrx : Opcode::Stwbrx;

@@ -45,6 +45,8 @@ struct Stream {
     ValueId access, base;
     unsigned alignment;
     std::uint64_t first;
+    unsigned bytes;
+    std::optional<ValueId> conversion;
 };
 
 struct Induction {
@@ -88,6 +90,7 @@ struct Map {
     std::vector<unsigned> checks{};
     std::vector<Recipe> recipes{};
     std::unordered_set<std::uint32_t> seen{};
+    std::unordered_map<std::uint32_t, ValueId> conversions{};
 
     const ManagedValue& get(ValueId id) const { return f.values[id.value]; }
     bool inside(ValueId id) const {
@@ -236,6 +239,12 @@ struct Map {
         if (!write) return false;
         store = *write;
         result = get(store).operands[1];
+        const auto& cast = get(result);
+        if (cast.kind == K::Cast && (cast.cast == C::FloatToSignedInteger || cast.cast == C::FloatToUnsignedInteger) &&
+            converting(cast, false)) {
+            conversions.emplace(store.value, result);
+            result = cast.operands[0];
+        }
         fp = !integer_bits(m, get(result).type);
         bits = width_of(get(result).type);
         if (!bits) return false;
@@ -245,6 +254,17 @@ struct Map {
             if (hir::layout_size(m, *ptr.pointee, target.target()) != bits / 8) return false;
         }
         return stream(store);
+    }
+
+    bool converting(const ManagedValue& cast, bool read) const {
+        const auto integer = read ? get(cast.operands[0]).type : cast.type;
+        const auto real = read ? cast.type : get(cast.operands[0]).type;
+        if (m.type(real).builtin != BuiltinType::F32 || pointer_end || !options.machine_combine ||
+            (integer_bits(m, integer) != 8 && integer_bits(m, integer) != 16)) return false;
+        const auto op = read ? (cast.cast == C::SignedIntegerToFloat ? O::LoadSignedToFloat : O::LoadUnsignedToFloat)
+                             : (cast.cast == C::FloatToSignedInteger ? O::StoreFloatToSigned : O::StoreFloatToUnsigned);
+        const auto cost = target.vector_operation({op, integer_bits(m, integer), 64, true});
+        return cost && !cost->empty();
     }
 
     bool stream(ValueId id) {
@@ -259,9 +279,17 @@ struct Map {
             base = get(base).operands[0];
         }
         const auto& ptr = m.type(get(base).type);
-        if (ptr.kind != hir::Type::Kind::Pointer || ptr.address_space || !ptr.pointee ||
-            width_of(*ptr.pointee) != bits ||
-            hir::layout_size(m, *ptr.pointee, target.target()) != bits / 8) return false;
+        if (ptr.kind != hir::Type::Kind::Pointer || ptr.address_space || !ptr.pointee) return false;
+        std::optional<ValueId> conversion;
+        auto bytes = bits / 8;
+        if (const auto it = conversions.find(id.value); it != conversions.end()) {
+            conversion = it->second;
+            const auto type = id == store ? get(*conversion).type : v.type;
+            bytes = integer_bits(m, type) / 8;
+            if (integer_bits(m, *ptr.pointee) != bytes * 8 || (v.memory_alignment && v.memory_alignment < bytes))
+                return false;
+        } else if (width_of(*ptr.pointee) != bits) return false;
+        if (hir::layout_size(m, *ptr.pointee, target.target()) != bytes) return false;
         std::uint64_t first = 0;
         const auto pointer = std::ranges::find(inductions, base, &Induction::phi);
         if (pointer != inductions.end()) {
@@ -295,8 +323,9 @@ struct Map {
             // interval, including the boundary of any sign extension.
             if (width < m.address_bits) safe_trips = std::min(safe_trips, max - first + 1);
         }
-        if (first > mask(m.address_bits - 1) / (bits / 8)) return false;
-        streams.push_back({id, base, v.memory_alignment ? v.memory_alignment : bits / 8, first});
+        if (first > mask(m.address_bits - 1) / bytes) return false;
+        if (conversion) safe_trips = std::min(safe_trips, mask(m.address_bits) / 4);
+        streams.push_back({id, base, v.memory_alignment ? v.memory_alignment : bytes, first, bytes, conversion});
         return true;
     }
 
@@ -341,6 +370,15 @@ struct Map {
         const auto& v = get(id);
         const auto width = width_of(v.type);
         if (width < bits || (fp && width != bits)) return false;
+        if (fp && v.kind == K::Cast && (v.cast == C::SignedIntegerToFloat || v.cast == C::UnsignedIntegerToFloat) &&
+            converting(v, true)) {
+            const auto& read = get(v.operands[0]);
+            if (!inside(read.id) || (read.kind != K::PointerLoad && read.kind != K::IndexedLoad) ||
+                !seen.insert(read.id.value).second) return false;
+            conversions.emplace(read.id.value, id);
+            recipes.push_back({RecipeKind::Read, id});
+            return true;
+        }
         // Strip views before broadcasting. The same bound can appear
         // with and without qualifiers in a comparison and its select.
         if (v.kind == K::Cast && width_of(get(v.operands[0]).type) >= bits &&
@@ -454,7 +492,7 @@ struct Map {
             a.address.offset = 0;
             a.address.index.reset();
             a.address.scale = 0;
-            a.size = bits / 8;
+            a.size = s.bytes;
             a.record_offset.reset();
             if (!options.strict_aliasing) {
                 a.type_classes = 0;
@@ -473,11 +511,11 @@ struct Map {
         for (unsigned i = 1; i < streams.size(); ++i) {
             const auto read = streams[i];
             const auto from = access.decompose(read.base);
-            if (to.base == from.base && to.id == from.id &&
+            if (out.bytes == read.bytes && to.base == from.base && to.id == from.id &&
                 to.index == from.index && to.scale == from.scale) {
                 // As in the dynamic test, measure the forward distance
                 // modulo pointer width. A partial element still conflicts.
-                const auto bytes = bits / 8;
+                const auto bytes = out.bytes;
                 const auto delta = (static_cast<std::uint64_t>(to.offset) -
                     static_cast<std::uint64_t>(from.offset) + (out.first - read.first) * bytes)
                     & mask(m.address_bits);
@@ -489,7 +527,8 @@ struct Map {
                 if (other && other != root) continue;
             }
             if (std::ranges::any_of(checks, [&](unsigned j) {
-                    return streams[j].base == read.base && streams[j].first == read.first;
+                    return streams[j].base == read.base && streams[j].first == read.first &&
+                           streams[j].bytes == read.bytes;
                 })) continue;
             if (may_read_written(dst, memory(read))) checks.push_back(i);
         }
@@ -527,6 +566,10 @@ struct Prices {
     unsigned memory(unsigned bytes, unsigned count, bool vector) const {
         unsigned sum = 0;
         for (auto s : map.streams) {
+            if (s.conversion) {
+                sum += count;
+                continue;
+            }
             const auto cost = target.memory_access_instructions(
                 options, {bytes, s.alignment, s.access == map.store, vector, false, count});
             if (!cost) return 0;
@@ -651,6 +694,7 @@ struct Prices {
         std::vector<Shape> shapes;
         for (const auto& w : target.vector_widths()) {
             if (w.bits > limit || !w.supports(target, map.fp, map.bits) || w.bits < map.bits * 2) continue;
+            if (!map.conversions.empty() && w.bits != 64) continue;
             if (!w.integer_lanes && std::ranges::find(map.recipes, RecipeKind::Compare, &Recipe::kind) !=
                                     map.recipes.end()) continue;
             registers = packed_output_registers(map.f, map.m, target, options, w.bits);
@@ -777,13 +821,32 @@ struct Emit {
         // Test the complement modulo address width, including exact in-place.
         const auto dst = b.cast(entry, word, C::Reinterpret, bases[0]);
         const auto one = b.constant(entry, word, 1);
-        const auto span = b.constant(entry, word, plan.main.step() * (map.bits / 8) - 1);
+        const auto span = b.constant(entry, word, plan.main.step() * map.streams[0].bytes - 1);
         std::optional<ValueId> safe;
         for (auto i : map.checks) {
             const auto src = b.cast(entry, word, C::Reinterpret, bases[i]);
             const auto delta = b.binary(entry, word, B::Subtract, dst, src);
-            const auto offset = b.binary(entry, word, B::Subtract, delta, one);
-            const auto ok = b.binary(entry, truth, B::UnsignedGreaterEqual, offset, span);
+            ValueId ok;
+            if (map.streams[i].bytes != map.streams[0].bytes) {
+                // Unequal strides can catch up later in the loop. Require
+                // disjoint ranges, not just a safe distance for one group.
+                const auto covers = [&](ValueId distance, unsigned bytes) {
+                    if (map.trips) {
+                        const auto length = b.constant(entry, word, *map.trips * bytes);
+                        return b.binary(entry, truth, B::UnsignedGreaterEqual, distance, length);
+                    }
+                    const auto unit = b.constant(entry, word, bytes);
+                    const auto length = b.binary(entry, word, B::Multiply, trips, unit);
+                    return b.binary(entry, truth, B::UnsignedGreaterEqual, distance, length);
+                };
+                const auto after = covers(delta, map.streams[i].bytes);
+                const auto back = b.binary(entry, word, B::Subtract, src, dst);
+                const auto before = covers(back, map.streams[0].bytes);
+                ok = b.binary(entry, truth, B::BitAnd, after, before);
+            } else {
+                const auto offset = b.binary(entry, word, B::Subtract, delta, one);
+                ok = b.binary(entry, truth, B::UnsignedGreaterEqual, offset, span);
+            }
             safe = safe ? b.binary(entry, truth, B::BitAnd, *safe, ok) : ok;
         }
         require(*safe);
@@ -872,18 +935,19 @@ struct Emit {
             indexed_cost(map.target, map.bits / 8, s.vf * map.bits / 8));
         std::vector<ValueId> pointers;
         for (auto base : bases) {
+            const auto type = map.streams[pointers.size()].conversion ? map.get(base).type : ptr;
             if (advance) {
                 if (cleanup) base = indexed(entry, base, consumed);
-                const auto start = b.cast(entry, ptr, C::Reinterpret, base);
-                pointers.push_back(b.phi(body, ptr, {{entry, start}, {body, {}}}));
+                const auto start = b.cast(entry, type, C::Reinterpret, base);
+                pointers.push_back(b.phi(body, type, {{entry, start}, {body, {}}}));
             } else {
                 const auto start = indexed(body, base, pos);
-                pointers.push_back(b.cast(body, ptr, C::Reinterpret, start));
+                pointers.push_back(b.cast(body, type, C::Reinterpret, start));
             }
         }
         const auto address = [&](unsigned stream, unsigned group) {
             if (!group) return pointers[stream];
-            const auto delta = b.constant(body, word, group);
+            const auto delta = b.constant(body, word, group * (map.streams[stream].conversion ? s.vf : 1));
             return indexed(body, pointers[stream], delta);
         };
         for (auto r : map.recipes) {
@@ -901,6 +965,25 @@ struct Emit {
                 v.location = map.get(stream.access).location;
                 v.memory_alignment = stream.alignment;
                 v.operands = {address(j, i)};
+                if (stream.conversion) {
+                    // Keep memory in its scalar type. No integer vector
+                    // register or in-register endian reinterpretation is needed.
+                    v.type = map.get(stream.access).type;
+                    const auto cast = map.get(*stream.conversion).cast;
+                    const auto low = b.operation(body, v, effect);
+                    const auto index = b.constant(body, word, 1);
+                    v.operands[0] = indexed(body, v.operands[0], index);
+                    const auto high = b.operation(body, std::move(v), effect);
+                    ManagedValue pair;
+                    pair.kind = K::Splat;
+                    pair.type = packed;
+                    pair.operands = {b.cast(body, lane, cast, low)};
+                    const auto first = b.append(body, pair);
+                    pair.kind = K::InsertElement;
+                    pair.operands = {first, index, b.cast(body, lane, cast, high)};
+                    groups[i].emplace(stream.conversion->value, b.append(body, std::move(pair)));
+                    continue;
+                }
                 const auto read = b.operation(body, std::move(v), effect);
                 groups[i].emplace(stream.access.value, read);
             }
@@ -949,12 +1032,30 @@ struct Emit {
             v.location = map.get(map.store).location;
             v.memory_alignment = map.streams[0].alignment;
             v.operands = {address(0, i), values.at(map.result.value)};
+            if (const auto conversion = map.streams[0].conversion) {
+                const auto type = map.get(*conversion).type;
+                const auto cast = map.get(*conversion).cast;
+                for (unsigned n = 0; n < s.vf; ++n) {
+                    auto write = v;
+                    const auto index = b.constant(body, word, n);
+                    ManagedValue extract;
+                    extract.kind = K::ExtractElement;
+                    extract.type = lane;
+                    extract.operands = {v.operands[1], index};
+                    const auto scalar = b.append(body, std::move(extract));
+                    write.operands[1] = b.cast(body, type, cast, scalar);
+                    if (n) write.operands[0] = indexed(body, v.operands[0], index);
+                    b.operation(body, std::move(write), effect);
+                }
+                continue;
+            }
             b.operation(body, std::move(v), effect);
         }
         if (advance) {
             const auto units = b.constant(pre, word, s.ic);
-            for (auto pointer : pointers) {
-                const auto inc = indexed(body, pointer, units);
+            for (unsigned i = 0; i < pointers.size(); ++i) {
+                const auto pointer = pointers[i];
+                const auto inc = indexed(body, pointer, map.streams[i].conversion ? step : units);
                 f.values[pointer.value].incoming.back().value = inc;
             }
         }

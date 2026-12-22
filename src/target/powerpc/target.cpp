@@ -183,6 +183,17 @@ std::optional<unsigned> float_gqr(const Subtarget& subtarget) {
     return {};
 }
 
+std::optional<unsigned> integer_gqr(const Subtarget& subtarget, bool read, unsigned bits, bool sign, int scale) {
+    if (!subtarget.has_feature("paired") || (bits != 8 && bits != 16) || scale < -32 || scale > 31) return {};
+    const auto type = 4U + (bits == 16) + 2U * sign;
+    const auto field = type | ((static_cast<unsigned>(scale) & 63U) << 8);
+    for (unsigned i = 0; i < 8; ++i) {
+        const auto value = subtarget.known_register("gqr" + std::to_string(i));
+        if (value && ((*value >> (read ? 16 : 0)) & 0x3f07) == field) return i;
+    }
+    return {};
+}
+
 } // namespace powerpc
 
 } // namespace cross

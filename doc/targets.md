@@ -2125,6 +2125,20 @@ An ordered sum or dot product can load pairs and still add each lane to
 the accumulator in source order with `fadds` followed by `ps_sum0`. This
 does not require `-ffast-math`.
 
+`psq_l` can convert a byte or halfword directly to `f32`; `psq_st` can
+truncate `f32` and store it as a byte or halfword. A direct conversion
+must be in range. A conversion through `i32` can wrap when narrowed, so
+it cannot in general use this saturating store. Both instructions can
+operate on one element or on two consecutive elements.
+
+The GQR store type occupies bits 0–2 and the load type bits 16–18, counting
+from the least significant bit. Types 0, 4, 5, 6 and 7 mean `f32`, `u8`,
+`u16`, `i8` and `i16`. For integers, the signed six-bit scale in bits 8–13
+multiplies by a power of two before storing; the load scale in bits 24–29
+divides by a power of two. For example, `gqr1=0x02060206` lets a load
+compute `(f32)*p * 0.25f32` from an `i8` and a store compute
+`(i8)(x * 4.0f32)`. Declare only values maintained by the program.
+
 ### GameCube and Wii
 
 Select `-mprofile=gamecube` for Gekko or `-mprofile=wii` for Broadway.

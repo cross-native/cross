@@ -15,7 +15,9 @@ _start:
         isync
         li      %r0,0
         mtspr   912,%r0
-        mtspr   913,%r0
+        lis     %r3,0x0206
+        ori     %r3,%r3,0x0206
+        mtspr   913,%r3
         lis     %r3,4
         addi    %r3,%r3,4
         mtspr   914,%r3

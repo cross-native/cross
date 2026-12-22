@@ -4,6 +4,7 @@
 
 #include "target/subtarget.hpp"
 #include "target/target.hpp"
+#include "target/powerpc/machine.hpp"
 
 namespace cross::powerpc {
 
@@ -15,11 +16,18 @@ inline unsigned memory_access(const Subtarget& target, const CompilerOptions&, c
 }
 
 inline std::vector<InstructionCostId> vector_operation(const Subtarget& target, const VectorOperationCostQuery& query) {
-    if (target.vector_widths().empty() || !query.floating || query.element_bits != 32 ||
-        (query.vector_bits != 64 && query.vector_bits != 32)) return {};
+    if (target.vector_widths().empty() || !query.floating || (query.vector_bits != 64 && query.vector_bits != 32))
+        return {};
     using O = CostedVectorOperation;
     const bool pair = query.vector_bits == 64;
     const auto cost = [&](std::string_view name) { return *find_instruction_cost(target.target(), name); };
+    if (query.operation >= O::LoadSignedToFloat && query.operation <= O::StoreFloatToUnsigned) {
+        const bool read = query.operation == O::LoadSignedToFloat || query.operation == O::LoadUnsignedToFloat;
+        const bool sign = query.operation == O::LoadSignedToFloat || query.operation == O::StoreFloatToSigned;
+        if (pair && integer_gqr(target, read, query.element_bits, sign)) return {cost(read ? "psq_l" : "psq_st")};
+        return {};
+    }
+    if (query.element_bits != 32) return {};
     switch (query.operation) {
     case O::Add: return {cost(pair ? "ps_add" : "fadds")};
     case O::Subtract: return {cost(pair ? "ps_sub" : "fsubs")};

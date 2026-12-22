@@ -51,6 +51,7 @@ constexpr bool fits(Opcode op, std::int64_t offset) {
 // first 64 bits are call-preserved; the payload in memory is eight bytes.
 constexpr unsigned pair_bits = 96;
 std::optional<unsigned> float_gqr(const Subtarget& subtarget);
+std::optional<unsigned> integer_gqr(const Subtarget& subtarget, bool read, unsigned bits, bool sign, int scale = 0);
 inline machine::Register hard(unsigned unit, unsigned bits = 32) {
     return machine::Register::physical_register({unit}, {static_cast<std::uint16_t>(bits)});
 }

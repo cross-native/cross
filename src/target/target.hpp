@@ -870,6 +870,11 @@ enum class CostedVectorOperation {
     ExtractOrdered,
     // Accumulator-first scalar additions of each lane, including extracts.
     AddOrdered,
+    // The memory element width and the packed floating result/input width.
+    LoadSignedToFloat,
+    LoadUnsignedToFloat,
+    StoreFloatToSigned,
+    StoreFloatToUnsigned,
     SignExtendHalfWidth,
     ZeroExtendHalfWidth,
     WideningMultiply,
