@@ -9,6 +9,7 @@
 #include "middle/machine_ir.hpp"
 #include "backend/native/machine_print.hpp"
 #include "backend/native/register_file.hpp"
+#include "backend/native/target_facts.hpp"
 
 #include <cstdint>
 #include <optional>
@@ -22,17 +23,6 @@ namespace cross::aarch64 {
 
 [[nodiscard]] native::RegisterFile allocation_register_file(const Subtarget& subtarget,
     const CompilerOptions& options, const AbiEntry& abi);
-void constrain_naked_registers(native::RegisterFile& file, const hir::Function& entity,
-                               std::span<const std::uint32_t> results);
-bool naked_writable(const hir::Function& entity, std::span<const std::uint32_t> results, std::uint32_t unit);
-[[nodiscard]] native::CallPreservation function_preservation(const native::RegisterFile& file,
-    const Subtarget& subtarget, const CompilerOptions& options, const hir::Module& module,
-    const hir::Function& entity);
-[[nodiscard]] native::CallPreservation preservation(const native::RegisterFile& file,
-    const Subtarget& subtarget, const CompilerOptions& options, const AbiEntry& abi);
-
-[[nodiscard]] std::string patch_cell_label(std::uint32_t identity);
-
 enum class Extend : std::uint8_t { Uxtb, Uxth, Uxtw, Sxtb, Sxth, Sxtw };
 
 enum class Opcode : std::uint16_t {
@@ -50,6 +40,9 @@ enum class Opcode : std::uint16_t {
 [[nodiscard]] std::string_view opcode_name(machine::TargetOpcodeId opcode) noexcept;
 // Opcode names and the register names of register_name, with nzcv.
 [[nodiscard]] native::MachineNames machine_names();
+
+// What the shared selection and lowering need to know about AArch64.
+[[nodiscard]] const native::TargetFacts& target_facts();
 
 // Physical storage: x0-x30 are 0-30, sp is 31, v0-v31 are 32-63, NZCV is
 // 64, and the zero register, which reads as zero and discards writes, 65.

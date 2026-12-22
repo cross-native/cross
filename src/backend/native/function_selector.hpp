@@ -9,6 +9,7 @@
 
 #include "backend/native/interfaces.hpp"
 #include "backend/native/register_file.hpp"
+#include "backend/native/target_facts.hpp"
 #include "backend/native/variable_locations.hpp"
 #include "common/diagnostic.hpp"
 #include "common/options.hpp"
@@ -102,32 +103,6 @@ struct Address {
     }
 };
 
-// What the shared code needs to know about a target's registers and opcodes.
-struct SelectorFacts {
-    // The target's name in diagnostics.
-    std::string_view name;
-    // The widths of a general register and of a floating-point and vector
-    // register.
-    unsigned word_bits{};
-    unsigned vector_bits{};
-    std::uint32_t stack_pointer{};
-    std::uint32_t frame_pointer{};
-    std::uint32_t link_register{};
-    std::optional<std::uint32_t> zero_register;
-    // Registers that a branch can overwrite on its way to a distant or
-    // replaceable symbol.
-    std::array<std::uint32_t, 2> branch_scratch{};
-    // The storage that a model register name gives; whether it is a
-    // floating-point and vector register; and whether values can travel in
-    // it between functions.
-    std::optional<std::uint32_t> (*unit)(std::string_view name){};
-    bool (*floating)(std::uint32_t unit){};
-    bool (*transports)(std::uint32_t unit){};
-    machine::TargetOpcodeId phi;
-    machine::TargetOpcodeId stack_address;
-    machine::TargetOpcodeId copy_loop;
-};
-
 [[nodiscard]] machine::Operand register_operand(Register value);
 [[nodiscard]] machine::Operand immediate_operand(std::uint64_t value, bool is_signed = false);
 [[nodiscard]] machine::Operand block_operand(std::uint32_t block);
@@ -137,7 +112,7 @@ struct SelectorFacts {
 class FunctionSelector {
 public:
     FunctionSelector(const hir::Module& module, const Subtarget& subtarget, const CompilerOptions& options,
-                     Diagnostics& diagnostics, const SelectorFacts& facts);
+                     Diagnostics& diagnostics, const TargetFacts& facts);
     virtual ~FunctionSelector() = default;
     FunctionSelector(const FunctionSelector&) = delete;
     FunctionSelector& operator=(const FunctionSelector&) = delete;
@@ -158,10 +133,8 @@ protected:
 
     // --- What the target supplies: the function ---
 
-    [[nodiscard]] virtual const AbiEntry* abi_model(AbiId id) const = 0;
-    // What calls under an ABI and this function itself preserve.
-    [[nodiscard]] virtual CallPreservation preserved_by(const AbiEntry& abi) const = 0;
-    [[nodiscard]] virtual CallPreservation preserved_by(const hir::Function& function, const AbiEntry& abi) const = 0;
+    // The registers that the allocator gives a function under an ABI.
+    [[nodiscard]] virtual RegisterFile register_file(const AbiEntry& abi) const = 0;
     // Why the target cannot hold a value of `type`, or empty.
     [[nodiscard]] virtual std::string_view unsupported_type(hir::TypeId type) const = 0;
     // Whether a value of `type` lives in a floating-point register, and
@@ -444,7 +417,7 @@ protected:
     const TargetInfo& target_;
     const CompilerOptions& options_;
     Diagnostics& diagnostics_;
-    const SelectorFacts& facts_;
+    const TargetFacts& facts_;
     const unsigned word_bits_;
 
     SelectedFunction result_;

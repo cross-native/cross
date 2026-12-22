@@ -3,6 +3,7 @@
 #include "backend/native/function_selector.hpp"
 
 #include "backend/native/machine_transform.hpp"
+#include "backend/native/preservation.hpp"
 #include "backend/native/symbols.hpp"
 #include "target/tail_transport.hpp"
 
@@ -32,7 +33,7 @@ Register hard_register(std::uint32_t unit, unsigned bits) {
 
 FunctionSelector::FunctionSelector(const hir::Module& module, const Subtarget& subtarget,
                                    const CompilerOptions& options, Diagnostics& diagnostics,
-                                   const SelectorFacts& facts)
+                                   const TargetFacts& facts)
     : hir_(module), subtarget_(subtarget), target_(subtarget.target()), options_(options),
       diagnostics_(diagnostics), facts_(facts), word_bits_(facts.word_bits) {}
 
@@ -53,7 +54,7 @@ std::optional<SelectedFunction> FunctionSelector::select(const mir::ManagedFunct
     function.frame.outgoing_argument_alignment = 16;
     function.frame.has_frame_pointer = true;
     result_.returns = mir::has_reachable_return(source);
-    abi_ = abi_model(entity.abi);
+    abi_ = abi_model(entity.abi, target_);
     if (!abi_) {
         diagnostics_.error(source.location,
                            "the function's ABI has no " + std::string(facts_.name) + " model entry");
@@ -1096,7 +1097,7 @@ const hir::Function* FunctionSelector::naked_jump(const mir::ManagedTerminator& 
 }
 
 void FunctionSelector::naked_tail_inputs(const hir::Function& callee, SourceLocation location, Instruction& jump) {
-    const auto* abi = abi_model(callee.abi);
+    const auto* abi = abi_model(callee.abi, target_);
     const auto signature = hir::call_signature(hir_, callee.id, {});
     const auto layout = abi ? classify_function(hir_, callee, subtarget_, *abi) : std::nullopt;
     if (!signature || !layout) {
@@ -1462,7 +1463,7 @@ Register FunctionSelector::load_transported(const Address& address, const ValueP
 void FunctionSelector::lower_call(const mir::ManagedValue& item) {
     const auto signature = hir::call_signature(hir_, item.callee, item.call_signature);
     const hir::Function* callee = item.callee ? &hir_.function(*item.callee) : nullptr;
-    const auto* abi = signature ? abi_model(signature->abi) : nullptr;
+    const auto* abi = signature ? abi_model(signature->abi, target_) : nullptr;
     if (!signature || !abi) {
         diagnostics_.error(item.location, "the callee's ABI has no " + std::string(facts_.name) + " model entry");
         return;
@@ -1507,7 +1508,7 @@ void FunctionSelector::lower_call(const mir::ManagedValue& item) {
         if (argument.value && !held(*argument.value)) return;
     }
     auto kept = callee && hir::fully_custom(hir_, *callee)
-        ? preserved_by(*callee, *abi)
+        ? preserved_by_function(register_file(*abi), subtarget_, options_, hir_, *callee, facts_)
         : call_preservation(*signature, *abi);
     for (const auto& output : outputs) {
         if (output && !output->indirect_value_bits && output->location.kind == LocationKind::Register)
@@ -1521,7 +1522,7 @@ void FunctionSelector::lower_call(const mir::ManagedValue& item) {
             diagnostics_.error(item.location, std::string(facts_.name) + " cannot satisfy musttail: " + std::string(failure));
             return;
         }
-        own = preserved_by(hir_.function(source_->source), *abi_);
+        own = preserved_by_function(register_file(*abi_), subtarget_, options_, hir_, hir_.function(source_->source), facts_);
         if (!(callee && callee->noreturn()) && !std::ranges::equal(own.preserved_bits, kept.preserved_bits,
                 [](auto required, auto preserved) { return required <= preserved; })) {
             unsupported(item.location, "[[musttail]] calls whose callee preserves fewer register bits");
@@ -2112,7 +2113,7 @@ CallPreservation FunctionSelector::call_preservation(const hir::FunctionSignatur
                                                      const AbiEntry& abi) {
     const auto [cached, inserted] = call_preservations_.try_emplace(abi.id.value);
     if (inserted) {
-        cached->second = preserved_by(abi);
+        cached->second = preserved_by_calls(register_file(abi), subtarget_, options_, abi, facts_);
     }
     auto kept = cached->second;
     for (const auto& name : signature.clobbers) {
@@ -2223,7 +2224,7 @@ bool FunctionSelector::can_sibling_call(const mir::ManagedValue& item, const hir
         sibling_frame_safe_ = std::ranges::none_of(source_->values, [](const mir::ManagedValue& value) {
             return value.kind == mir::ValueKind::DynamicAlloca;
         });
-        sibling_preserved_ = preserved_by(caller, *abi_);
+        sibling_preserved_ = preserved_by_function(register_file(*abi_), subtarget_, options_, hir_, caller, facts_);
     }
     return sibling_frame_safe_ &&
         std::ranges::none_of(source_->slots, [&](const mir::ManagedSlot& slot) {

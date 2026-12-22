@@ -25,6 +25,9 @@ namespace cross::native::interfaces {
 [[nodiscard]] unsigned storage_size(const hir::Module& module, hir::TypeId id,
                                     const TargetInfo& target);
 
+// The model entry of an ABI of the target's architecture, or none.
+[[nodiscard]] const AbiEntry* abi_model(AbiId id, const TargetInfo& target);
+
 [[nodiscard]] AbiValue abi_value_for(const hir::Module& module, hir::TypeId id,
                                      const TargetInfo& target, const AbiEntry& abi,
                                      ValueTransport transport = ValueTransport::Direct);

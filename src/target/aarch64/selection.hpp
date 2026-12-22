@@ -7,7 +7,6 @@
 #include "common/options.hpp"
 #include "middle/hir.hpp"
 #include "middle/mir.hpp"
-#include "middle/mir_profile.hpp"
 #include "target/subtarget.hpp"
 
 #include <cstdint>
@@ -20,11 +19,7 @@ using native::SelectedFunction;
 
 // Selects managed MIR into AArch64 Machine IR.
 [[nodiscard]] std::optional<SelectedFunction> select_function(
-    const mir::ManagedFunction&, std::span<const sample::BlockCount>,
-    const hir::Module&, const Subtarget&, const CompilerOptions&, Diagnostics&);
-
-[[nodiscard]] std::vector<SelectedFunction> select_module(
-    const mir::ManagedModule& managed, const hir::Module& hir_module,
-    const Subtarget& subtarget, const CompilerOptions& options, Diagnostics& diagnostics);
+    const mir::ManagedFunction& function, const hir::Module& hir_module, const Subtarget& subtarget,
+    const CompilerOptions& options, Diagnostics& diagnostics);
 
 } // namespace cross::aarch64

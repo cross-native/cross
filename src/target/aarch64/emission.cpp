@@ -1503,7 +1503,7 @@ private:
         out_ << *directive << '\n';
         for (const auto& [id, inst] : patch_cells_) {
             const auto bytes = inst->patch->field_bits / 8;
-            const auto label = patch_cell_label(id);
+            const auto label = native::patch_cell_label(id);
             const auto& initial = inst->operands[1];
             out_ << ".p2align " << std::countr_zero(bytes) << '\n' << label << ":\n\t"
                  << (bytes == 8 ? ".xword " : bytes == 4 ? ".word " : bytes == 2 ? ".hword " : ".byte ")

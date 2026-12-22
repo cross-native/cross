@@ -73,6 +73,11 @@ unsigned storage_size(const hir::Module& module, hir::TypeId id, const TargetInf
     return size <= std::numeric_limits<unsigned>::max() ? static_cast<unsigned>(size) : 0U;
 }
 
+const AbiEntry* abi_model(AbiId id, const TargetInfo& target) {
+    const auto* abi = model_registry().find_abi(id);
+    return abi && abi->architecture == target.architecture ? abi : nullptr;
+}
+
 AbiValue abi_value_for(const hir::Module& module, hir::TypeId id, const TargetInfo& target,
                        const AbiEntry& abi, ValueTransport transport) {
     AbiValue result;

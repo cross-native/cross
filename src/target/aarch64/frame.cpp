@@ -3,6 +3,7 @@
 #include "target/aarch64/frame.hpp"
 
 #include "backend/native/shrink_wrap.hpp"
+#include "backend/native/preservation.hpp"
 #include "backend/native/unwind_records.hpp"
 #include "backend/native/variable_locations.hpp"
 
@@ -725,7 +726,7 @@ bool finalize_frame(SelectedFunction& selected, const hir::Function& entity, con
             const auto undeclared = [&](const auto& registers) {
                 return std::ranges::any_of(registers, [&](auto reg) {
                     return reg.kind == machine::RegisterKind::Physical && reg.id != zero_register &&
-                           !naked_writable(entity, selected.result_registers, reg.id);
+                           !native::naked_writable(entity, selected.result_registers, reg.id, target_facts());
                 });
             };
             if ((!memory && instruction.may_store) || undeclared(instruction.defs) ||

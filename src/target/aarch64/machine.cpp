@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "target/aarch64/machine.hpp"
 
+#include "backend/native/preservation.hpp"
 #include "target/operand_encoders.hpp"
 #include "target/aarch64/abi.hpp"
 #include "target/subtarget.hpp"
@@ -45,66 +46,13 @@ native::RegisterFile allocation_register_file(const Subtarget& subtarget,
     for (unsigned number = 0; number < 16; ++number) fprs.order.push_back({static_cast<std::uint16_t>(first_vector + number)});
     file.classes.push_back(std::move(fprs));
     file.class_rules.push_back({machine::VirtualRegisterClass::Floating, 1, 128, 1});
-    const auto own = preservation(file, subtarget, options, abi);
+    const auto own = native::preserved_by_calls(file, subtarget, options, abi, target_facts());
     native::DenseSet tail_targets(file.units.size());
     for (unsigned unit = 0; unit < frame_pointer; ++unit) {
         if (!own.preserved_bits[unit]) tail_targets.insert(unit);
     }
     file.subsets.push_back(std::move(tail_targets));
     return file;
-}
-
-void constrain_naked_registers(native::RegisterFile& file, const hir::Function& entity,
-                               std::span<const std::uint32_t> results) {
-    if (!entity.naked) return;
-    for (std::uint32_t unit = 0; unit < file.units.size(); ++unit)
-        if (!naked_writable(entity, results, unit)) file.reserved.insert(unit);
-}
-
-bool naked_writable(const hir::Function& entity, std::span<const std::uint32_t> results, std::uint32_t unit) {
-    const auto matches = [&](std::string_view name) { return physical_register(name) == unit; };
-    return std::ranges::any_of(entity.clobbers, matches) ||
-           std::ranges::find(results, unit) != results.end() ||
-           std::ranges::any_of(entity.parameters, [&](const hir::Parameter& parameter) {
-               return parameter.mode != ParameterMode::In && parameter.physical_location &&
-                      matches(*parameter.physical_location);
-           });
-}
-
-native::CallPreservation preservation(const native::RegisterFile& file,
-    const Subtarget& subtarget, const CompilerOptions& options, const AbiEntry& abi) {
-    return native::call_preservation(file, subtarget.target(), abi, options.position_independent,
-        [](std::string_view name) -> std::optional<machine::PhysicalRegisterId> {
-            if (auto id = physical_register(name)) return machine::PhysicalRegisterId{*id};
-            return std::nullopt;
-        });
-}
-
-native::CallPreservation function_preservation(const native::RegisterFile& file,
-    const Subtarget& subtarget, const CompilerOptions& options, const hir::Module& module,
-    const hir::Function& entity) {
-    auto own = preservation(file, subtarget, options, *abi_model(entity.abi));
-    if (hir::fully_custom(module, entity) && !entity.naked) {
-        for (std::uint32_t unit = 0; unit < flags; ++unit)
-            own.preserved_bits[unit] = file.units[unit].bits;
-    }
-    // Frame lowering restores sp; it has no ordinary callee-save home.
-    own.preserved_bits[stack_pointer] = 0;
-    for (const auto& name : entity.clobbers) {
-        if (auto unit = physical_register(name)) own.preserved_bits[*unit] = 0;
-    }
-    const auto output = [&](const auto& endpoint) {
-        if (const auto name = output_register(subtarget.target(), endpoint))
-            if (const auto unit = physical_register(*name)) own.preserved_bits[*unit] = 0;
-    };
-    output(entity.result_location);
-    for (const auto& parameter : entity.parameters)
-        if (parameter.mode != ParameterMode::In) output(parameter.physical_location);
-    return own;
-}
-
-std::string patch_cell_label(std::uint32_t identity) {
-    return ".Lcross.patch.value." + std::to_string(identity);
 }
 
 Opcode decode_opcode(machine::TargetOpcodeId opcode) noexcept {
@@ -126,6 +74,29 @@ native::MachineNames machine_names() {
 machine::Register gpr(std::uint32_t number, unsigned bits) {
     return machine::Register::physical_register(
         {number}, {static_cast<std::uint16_t>(bits)});
+}
+
+const native::TargetFacts& target_facts() {
+    static const native::TargetFacts facts{
+        .name = "AArch64",
+        .word_bits = 64,
+        .vector_bits = 128,
+        .stack_pointer = stack_pointer,
+        .frame_pointer = frame_pointer,
+        .link_register = link_register,
+        .zero_register = zero_register,
+        .branch_scratch = {16, 17},
+        .call_scratch = {16, 17, link_register, flags},
+        .cell_registers = {"x0", "x1", "x2", "x3", "x4", "x5", "x6", "x7", "x9", "x10", "x11", "x12", "x13", "x14",
+                           "x15"},
+        .unit = physical_register,
+        .floating = vector_register,
+        .transports = [](std::uint32_t unit) { return unit < stack_pointer || vector_register(unit); },
+        .phi = Opcode::Phi,
+        .stack_address = Opcode::StackAddress,
+        .copy_loop = Opcode::RecordCopyLoop,
+    };
+    return facts;
 }
 
 machine::Register flags_register() {

@@ -5,13 +5,11 @@
 #include "backend/native/symbols.hpp"
 #include "backend/native/tls.hpp"
 
-#include "backend/native/function_jobs.hpp"
 #include "backend/native/machine_transform.hpp"
 #include "backend/native/variable_locations.hpp"
 #include "middle/mir_analysis.hpp"
 #include "middle/mir_carry.hpp"
 #include "middle/mir_transform.hpp"
-#include "middle/mir_profile.hpp"
 #include "target/aarch64/abi.hpp"
 #include "target/aarch64/atomic.hpp"
 #include "target/aarch64/costs.hpp"
@@ -44,23 +42,6 @@ using native::immediate_operand;
 using native::IndexExtend;
 using native::reaches_through_got;
 using native::register_operand;
-
-const native::SelectorFacts selector_facts{
-    .name = "AArch64",
-    .word_bits = 64,
-    .vector_bits = 128,
-    .stack_pointer = stack_pointer,
-    .frame_pointer = frame_pointer,
-    .link_register = link_register,
-    .zero_register = zero_register,
-    .branch_scratch = {16, 17},
-    .unit = physical_register,
-    .floating = vector_register,
-    .transports = [](std::uint32_t unit) { return unit < stack_pointer || vector_register(unit); },
-    .phi = Opcode::Phi,
-    .stack_address = Opcode::StackAddress,
-    .copy_loop = Opcode::RecordCopyLoop,
-};
 
 constexpr std::uint64_t low_mask(unsigned bits) {
     return bits >= 64 ? ~std::uint64_t{0} : (std::uint64_t{1} << bits) - 1U;
@@ -136,22 +117,15 @@ class Selector final : public native::FunctionSelector {
 public:
     Selector(const hir::Module& hir_module, const Subtarget& subtarget,
              const CompilerOptions& options, Diagnostics& diagnostics)
-        : FunctionSelector(hir_module, subtarget, options, diagnostics, selector_facts) {}
+        : FunctionSelector(hir_module, subtarget, options, diagnostics, target_facts()) {}
 
 private:
     using FunctionSelector::constant;
 
     // --- The function ---
 
-    const AbiEntry* abi_model(AbiId id) const override { return aarch64::abi_model(id); }
-
-    native::CallPreservation preserved_by(const AbiEntry& abi) const override {
-        return preservation(allocation_register_file(subtarget_, options_, abi), subtarget_, options_, abi);
-    }
-
-    native::CallPreservation preserved_by(const hir::Function& function, const AbiEntry& abi) const override {
-        return function_preservation(allocation_register_file(subtarget_, options_, abi), subtarget_, options_,
-                                     hir_, function);
+    native::RegisterFile register_file(const AbiEntry& abi) const override {
+        return allocation_register_file(subtarget_, options_, abi);
     }
 
     bool lives_in_floating(hir::TypeId type) const override {
@@ -1748,7 +1722,7 @@ private:
     void lower_patch(const mir::ManagedValue& item) {
         const auto bits = bits_of(item.id);
         const auto address = new_register(64);
-        machine::SymbolOperand cell{patch_cell_label(item.patch_id), 0, false, {}};
+        machine::SymbolOperand cell{native::patch_cell_label(item.patch_id), 0, false, {}};
         cell.patch_cell = item.patch_id;
         symbol_address(address, std::move(cell), {});
         auto load = target(Opcode::PatchLoad);
@@ -5461,39 +5435,12 @@ private:
 
 } // namespace
 
-std::optional<SelectedFunction> select_function(
-    const mir::ManagedFunction& function, std::span<const sample::BlockCount> counts,
-    const hir::Module& hir_module, const Subtarget& subtarget, const CompilerOptions& options,
-    Diagnostics& diagnostics) {
-    auto narrowed = options.machine_combine && subtarget.has_feature("simd")
+std::optional<SelectedFunction> select_function(const mir::ManagedFunction& function, const hir::Module& hir_module,
+                                                const Subtarget& subtarget, const CompilerOptions& options,
+                                                Diagnostics& diagnostics) {
+    const auto narrowed = options.machine_combine && subtarget.has_feature("simd")
         ? mir::narrow_vector_expressions(function, hir_module, 64) : std::nullopt;
-    auto body = Selector(hir_module, subtarget, options, diagnostics).select(narrowed ? *narrowed : function);
-    if (!body) return {};
-    const auto predictions = mir::predict_branches(function);
-    for (auto& block : body->function.blocks) {
-        if (block.id.value < counts.size()) block.count = counts[block.id.value];
-        if (block.id.value < predictions.size()) block.prediction = predictions[block.id.value];
-    }
-    return body;
-}
-
-std::vector<SelectedFunction> select_module(const mir::ManagedModule& managed,
-                                            const hir::Module& hir_module,
-                                            const Subtarget& subtarget,
-                                            const CompilerOptions& options,
-                                            Diagnostics& diagnostics) {
-    std::vector<std::optional<SelectedFunction>> selected(managed.functions.size());
-    native::run_function_jobs(selected.size(), options.jobs, diagnostics,
-        [&](std::size_t index, Diagnostics& local) {
-            const auto& function = managed.functions[index];
-            const auto counts = mir::sample_block_counts(managed, function, hir_module);
-            selected[index] = select_function(function, counts, hir_module, subtarget, options, local);
-        });
-    std::vector<SelectedFunction> result;
-    result.reserve(selected.size());
-    for (auto& body : selected)
-        if (body) result.push_back(std::move(*body));
-    return result;
+    return Selector(hir_module, subtarget, options, diagnostics).select(narrowed ? *narrowed : function);
 }
 
 } // namespace cross::aarch64

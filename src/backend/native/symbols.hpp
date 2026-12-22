@@ -6,6 +6,9 @@
 #include "middle/hir.hpp"
 #include "middle/machine_ir.hpp"
 
+#include <cstdint>
+#include <string>
+
 namespace cross::native {
 
 // Whether a function's code lies in a section named after its link name.
@@ -19,5 +22,8 @@ namespace cross::native {
 // position-independent code.
 [[nodiscard]] bool reaches_through_got(const hir::Module& module, const CompilerOptions& options,
                                        const machine::SymbolOperand& symbol);
+
+// The label of the cell that holds a patchable value.
+[[nodiscard]] std::string patch_cell_label(std::uint32_t identity);
 
 } // namespace cross::native
