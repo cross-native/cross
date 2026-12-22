@@ -2057,6 +2057,14 @@ atomics are lock-free; a read-modify-write reserves a word with `lwarx`
 and retries `stwcx.` on failure. A byte or halfword update preserves the
 other bytes of that word.
 
+`740`, `750`, and the CPUs after them in the list above supply
+[`schedule` costs](models.md#cpu-entries), which `-fschedule-insns` and
+`-fschedule-insns2` use at speed goals; the other CPUs supply none, and their
+instructions keep the order of selection. A function saves four or more
+registers up to `r31` with `stmw`, and three at `-Os` and `-Oz`. These two
+presets share one return, which restores them with `lmw`; the others restore
+them with separate loads at each return.
+
 For `sysv_ppc`, a variadic call sets `cr1eq` if it uses floating argument
 registers and clears it otherwise. A definition can bind `va_list` as a
 `void *` pointing to the System V record: the one-byte counts `gpr` and

@@ -21,7 +21,7 @@ using Graph = native::ScheduleGraph;
 using Costs = std::span<const unsigned>;
 
 enum Parameter {
-#define X(id, name) id,
+#define X(id, name, minimum, maximum) id,
 #include "target/powerpc/schedule.def"
 #undef X
 };

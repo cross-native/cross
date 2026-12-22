@@ -71,7 +71,7 @@ const SubtargetTable subtargets{
 #undef X
     },
     {
-#define X(id, name) {name, 1, 64},
+#define X(id, name, minimum, maximum) {name, minimum, maximum},
 #include "target/powerpc/schedule.def"
 #undef X
     },

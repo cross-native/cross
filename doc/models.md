@@ -2330,6 +2330,23 @@ removes these costs. A nonempty list contains each target setting once as
   shifts and bit fields. `pair.compare` allows a comparison and its
   conditional branch to issue together. Each takes 0 or 1.
 
+PowerPC defines the following settings, from 1 to 255 unless stated
+otherwise.
+
+* `integer-units`, 1 or 2, is the number of units that execute integer
+  instructions. Only one of them multiplies and divides.
+* `alu`, `load`, `store`, `multiply`, `multiply-high-unsigned`,
+  `multiply-immediate`, `divide`, `float` (every floating-point operation
+  without a setting of its own), `double-multiply`, `float-divide`,
+  `double-divide`, `special` (condition register logic and moves from that
+  register), and `to-counter` (`mtctr`) give result latencies in cycles. An
+  integer multiply and any divide keep their unit busy for the whole latency.
+* `double-interval` is the number of cycles before the floating-point unit
+  accepts another instruction after a double-precision multiply.
+* `branch-lookahead` is the number of cycles that the condition or the
+  counter of a branch must be ready before the end of the block, so that the
+  processor continues past the branch without waiting.
+
 An `instruction "NAME"` block describes one instruction, named as
 `cc --print-costs` lists the target's instructions. A cost for a specific
 encoding can use its form name where the target lists one, such as
