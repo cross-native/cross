@@ -6,6 +6,6 @@
 
 namespace cross::powerpc {
 
-void select_final_words(machine::Function& function, bool debug, Diagnostics& diagnostics);
+void select_final_words(machine::Function& function, bool debug, Diagnostics& diagnostics, bool chain);
 
 } // namespace cross::powerpc

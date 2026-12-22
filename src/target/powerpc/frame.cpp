@@ -19,7 +19,9 @@ constexpr unsigned align_up(unsigned n, unsigned alignment) { return (n + alignm
 
 bool needs_fp(const machine::Function& function) {
     return function.frame.dynamic_stack || function.frame.cfa_anchor_register ||
-           std::ranges::any_of(function.stack_slots, [](const auto& slot) { return !slot.elided && slot.alignment > 16; });
+           std::ranges::any_of(function.stack_slots, [](const auto& slot) {
+               return !slot.elided && slot.alignment > 16;
+           });
 }
 
 unsigned slot_base(const machine::Function& function, const machine::StackSlot& slot) {
@@ -54,7 +56,7 @@ bool finalize_frame(SelectedFunction& selected, const hir::Function& entity, con
         function.frame.finalized = true;
         auto& program = function.frame.program.emplace();
         program.stack_pointer = hard(stack_pointer);
-        program.entry_alignment = program.body_alignment = 16;
+        program.entry_alignment = program.body_alignment = abi.stack_alignment;
         return valid;
     }
     auto& f = selected.function;
@@ -68,8 +70,7 @@ bool finalize_frame(SelectedFunction& selected, const hir::Function& entity, con
     const auto fp = hard(frame_pointer);
     auto& program = frame.program.emplace();
     program.stack_pointer = sp;
-    program.entry_alignment = abi.stack_alignment;
-    program.body_alignment = 16;
+    program.entry_alignment = program.body_alignment = abi.stack_alignment;
     std::vector<machine::StackSlotId> order;
     std::vector<machine::Register> saves;
     unsigned outgoing = link || frame.dynamic_stack ? abi.argument_stack_base : 0;
@@ -86,10 +87,6 @@ bool finalize_frame(SelectedFunction& selected, const hir::Function& entity, con
             program.body_alignment = std::max(program.body_alignment, slot.alignment);
         }
     }
-    if (program.body_alignment > 16) {
-        diagnostics.error(f.location, "PowerPC does not support over-aligned frames");
-        return false;
-    }
     if (frame.has_frame_pointer) saves.push_back(fp);
     if (!order.empty() || !saves.empty()) outgoing = std::max(outgoing, abi.argument_stack_base);
     const auto locals = machine::place_frame_slots(f, order, outgoing);
@@ -102,11 +99,15 @@ bool finalize_frame(SelectedFunction& selected, const hir::Function& entity, con
         top = align_up(top, bytes) + bytes;
         depths.push_back(top);
     }
-    if (static_cast<std::uint64_t>(top) + locals + 16 > INT32_MAX) {
+    if (static_cast<std::uint64_t>(top) + locals + program.body_alignment + 16 > INT32_MAX) {
         diagnostics.error(f.location, "the PowerPC frame exceeds the signed 32-bit offset range");
         return false;
     }
-    const auto size = align_up(locals + top, 16);
+    // Above the ABI alignment the fixed slots use the next aligned address
+    // above the frame pointer. Leave room for that gap below the saves.
+    const auto padding = program.body_alignment - program.entry_alignment;
+    const auto size = align_up(locals + top + padding, 16);
+    program.target_stack_effects = padding != 0;
     program.stack_size = size;
     for (const auto& [slot, offset] : selected.incoming_arguments)
         f.stack_slots[slot.value].frame_offset = static_cast<std::int32_t>(size + offset);
@@ -164,7 +165,7 @@ bool finalize_frame(SelectedFunction& selected, const hir::Function& entity, con
     if (frame.has_frame_pointer) program.prologue.push_back(copy(fp, sp));
     if (size) program.epilogue.push_back(adjust(static_cast<int>(size)));
     frame.finalized = true;
-    needs_scratch = size >= 32764;
+    needs_scratch = size >= 32764 || padding;
     machine::for_each_instruction(f, [&](const auto& i) {
         for (const auto& operand : i.operands) {
             if (const auto* at = std::get_if<machine::StackSlotOperand>(&operand)) {

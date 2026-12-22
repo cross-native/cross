@@ -113,7 +113,7 @@ const native::TargetFacts& target_facts() {
         .zero_register = std::nullopt,
         .branch_scratch = {11, 12},
         .call_scratch = {11, 12, link_register, ctr, flags, ca},
-        .allocation_scratch = {12, flags, ca, ctr},
+        .allocation_scratch = {11, 12},
         .cell_registers = {"r3", "r4", "r5", "r6", "r7", "r8", "r9", "r10"},
         .unit = physical_register,
         .floating = floating,
@@ -139,7 +139,8 @@ const native::TargetFacts& target_facts() {
         .debug_anchor = Opcode::DebugAnchor,
         .debug_exit = Opcode::DebugExit,
         .emits_word = [](const machine::Instruction& i) {
-            return i.opcode != Opcode::LocalLabel && i.opcode != Opcode::DebugAnchor && i.opcode != Opcode::DebugExit;
+            return !i.opcode.empty() && i.opcode != Opcode::LocalLabel &&
+                   i.opcode != Opcode::DebugAnchor && i.opcode != Opcode::DebugExit;
         },
     };
     return facts;

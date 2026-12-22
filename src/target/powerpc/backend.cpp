@@ -5,18 +5,19 @@
 #include "backend/native/function_backend.hpp"
 #include "backend/native/machine_transform.hpp"
 #include "backend/native/preservation.hpp"
+#include "backend/native/register_allocation.hpp"
+#include "backend/native/register_verifier.hpp"
+#include "backend/native/variable_locations.hpp"
+#include "target/backend.hpp"
 #include "target/powerpc/emission.hpp"
 #include "target/powerpc/final_words.hpp"
 #include "target/powerpc/frame.hpp"
 #include "target/powerpc/machine.hpp"
 #include "target/powerpc/passes.hpp"
-#include "target/powerpc/selection.hpp"
 #include "target/powerpc/relaxation.hpp"
-#include "backend/native/register_allocation.hpp"
-#include "backend/native/register_verifier.hpp"
-#include "backend/native/variable_locations.hpp"
-#include "target/backend.hpp"
+#include "target/powerpc/selection.hpp"
 #include "target/subtarget.hpp"
+
 #include <algorithm>
 
 namespace cross::powerpc {
@@ -41,7 +42,8 @@ public:
         if (subtarget.object_format() != ObjectFormat::Elf) {
             diagnostics.command_error("PowerPC code generation supports ELF objects only");
         }
-        if (options.position_independent) diagnostics.command_error("PowerPC does not support position-independent code");
+        if (options.position_independent)
+            diagnostics.command_error("PowerPC does not support position-independent code");
         validate_interfaces(hir_module, subtarget, diagnostics);
         return diagnostics.errors() == 0;
     }
@@ -119,17 +121,19 @@ private:
                           Diagnostics& diagnostics) const override {
         const auto is_phi = [](const machine::Instruction& instruction) { return instruction.opcode == Opcode::Phi; };
         for (auto& function : module.functions) {
-            auto file = allocation_register_file(subtarget, options, *native::interfaces::abi_model(function.abi, subtarget.target()));
+            const auto* abi = native::interfaces::abi_model(function.abi, subtarget.target());
+            auto file = allocation_register_file(subtarget, options, *abi);
             const auto& entity = hir_module.function(function.source);
             if (entity.naked) {
-                const auto layout = native::interfaces::classify_function(hir_module, entity, subtarget, *native::interfaces::abi_model(entity.abi, subtarget.target()));
+                const auto layout = native::interfaces::classify_function(hir_module, entity, subtarget, *abi);
                 std::vector<std::uint32_t> results;
                 for (const auto& result : layout->results) for (const auto& piece : result.pieces)
                     if (const auto unit = physical_register(piece.location.reg)) results.push_back(*unit);
                 native::constrain_naked_registers(file, entity, results, target_facts());
             }
             if (function.frame.has_frame_pointer) file.reserved.insert(frame_pointer);
-            const auto own = native::preserved_by_function(file, subtarget, options, hir_module, entity, target_facts());
+            const auto own =
+                native::preserved_by_function(file, subtarget, options, hir_module, entity, target_facts());
             native::AllocationVerification verification;
             verification.constraints = [&](const machine::Instruction& instruction) {
                 return allocation_constraints(function, instruction);
@@ -155,7 +159,8 @@ private:
             }
             // Callers may already keep live values in the registers this
             // function's private clobber summary promised to preserve.
-            if (options.ipa_ra && options.register_allocation && native::summarized(entity, options.position_independent)) {
+            if (options.ipa_ra && options.register_allocation &&
+                native::summarized(entity, options.position_independent)) {
                 const auto written = native::written_registers(function, file, own, target_facts());
                 for (const auto& unit : file.units) {
                     const auto id = unit.id.value;
@@ -184,7 +189,7 @@ private:
             optimize_allocated(function, options);
             native::settle_resolved_locations(function);
             native::physicalize_registers(function);
-            select_final_words(function, options.debug_info.has_value(), diagnostics);
+            select_final_words(function, options.debug_info.has_value(), diagnostics, abi->back_chain.has_value());
             if (diagnostics.errors()) return false;
             relax_branches(function);
         }

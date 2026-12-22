@@ -5,6 +5,8 @@
 #include "backend/native/word_selection.hpp"
 #include "target/powerpc/frame.hpp"
 
+#include <bit>
+
 namespace cross::powerpc {
 namespace {
 
@@ -13,9 +15,11 @@ machine::Operand imm(std::int64_t n) { return native::immediate_operand(static_c
 
 class Words final : public native::WordSelector {
 public:
-    using WordSelector::WordSelector;
+    Words(machine::Function& function, bool debug, Diagnostics& diagnostics, bool chain)
+        : WordSelector(function, target_facts(), debug, diagnostics), chain_(chain) {}
 
 private:
+    bool chain_;
     void materialize(Register to, std::int32_t value) {
         if (fits(value)) {
             word(Opcode::Li, {to}, {}, {imm(value)});
@@ -32,6 +36,16 @@ private:
         const auto& slot = function_.stack_slots[at->slot.value];
         auto base = hard(slot_base(function_, slot));
         auto offset = static_cast<std::int64_t>(*slot.frame_offset) + at->offset;
+        const auto alignment = function_.frame.program->body_alignment;
+        if (function_.frame.program->target_stack_effects && slot.kind != machine::StackSlotKind::IncomingArgument &&
+            slot.kind != machine::StackSlotKind::OutgoingArgument) {
+            const auto scratch = hard(frame_scratch);
+            materialize(scratch, static_cast<std::int32_t>(alignment - 1));
+            word(Opcode::Add, {scratch}, {base, scratch}, {register_operand(base), register_operand(scratch)});
+            word(Opcode::Rlwinm, {scratch}, {scratch},
+                 {register_operand(scratch), imm(0), imm(0), imm(31 - std::countr_zero(alignment))});
+            base = scratch;
+        }
         if (!fits(offset)) {
             const auto scratch = hard(frame_scratch);
             word(Opcode::Addis, {scratch}, {base},
@@ -80,6 +94,53 @@ private:
     void reclaim_arguments(std::uint64_t bytes) override { adjust(-static_cast<std::int64_t>(bytes)); }
     void release_arguments(std::uint64_t bytes) override { adjust(static_cast<std::int64_t>(bytes)); }
 
+    void allocate(const Instruction& i) {
+        debug_anchor();
+        keep_ = false;
+        const auto get = [&](unsigned n) { return std::get<machine::ImmediateOperand>(i.operands[n]).value; };
+        const auto bytes = static_cast<unsigned>(get(1));
+        const auto align = std::max(16U, static_cast<unsigned>(get(2)));
+        const auto sp = hard(stack_pointer), a = hard(12), b = hard(11);
+        const auto bound = i.uses[0];
+        const auto to = i.defs[0];
+        const auto reg = native::register_operand;
+        const auto binary = [&](Opcode op, Register dst, Register x, Register y) {
+            word(op, {dst}, {x, y}, {reg(x), reg(y)});
+        };
+        // Trap on a nonpositive bound, a product overflow or wraparound
+        // while subtracting the allocation and the outgoing area.
+        if (bound.mode.bits == 32) word(Opcode::Mr, {a}, {bound}, {reg(bound)});
+        else if (get(3)) word(bound.mode.bits == 8 ? Opcode::Extsb : Opcode::Extsh, {a}, {bound}, {reg(bound)});
+        else word(Opcode::Rlwinm, {a}, {bound}, {reg(bound), imm(0), imm(32 - bound.mode.bits), imm(31)});
+        word(Opcode::Twi, {}, {a}, {imm(get(3) ? 20 : 4), reg(a), imm(0)});
+        if (bytes > 1) {
+            materialize(b, static_cast<std::int32_t>(UINT32_MAX / bytes));
+            word(Opcode::Tw, {}, {a, b}, {imm(1), reg(a), reg(b)});
+            materialize(b, static_cast<std::int32_t>(bytes));
+            binary(Opcode::Mullw, a, a, b);
+        }
+        word(Opcode::Tw, {}, {sp, a}, {imm(2), reg(sp), reg(a)});
+        binary(Opcode::Sub, a, sp, a);
+        word(Opcode::Rlwinm, {a}, {a}, {reg(a), imm(0), imm(0), imm(31 - std::countr_zero(align))});
+        const auto area = (std::max(chain_ ? 8U : 0U, function_.frame.outgoing_argument_size) + 15) & ~15U;
+        if (area) {
+            materialize(b, static_cast<std::int32_t>(area));
+            word(Opcode::Tw, {}, {a, b}, {imm(2), reg(a), reg(b)});
+            binary(Opcode::Sub, a, a, b);
+        }
+        if (chain_) {
+            const auto fp = hard(frame_pointer);
+            binary(Opcode::Sub, a, a, sp);
+            word(Opcode::Lwz, {b}, {fp}, {reg(fp), imm(0)}).may_load = true;
+            word(Opcode::Stwux, {sp}, {b, sp, a}, {reg(b), reg(sp), reg(a)}).may_store = true;
+        } else word(Opcode::Mr, {sp}, {a}, {reg(a)});
+        if (fits(area)) word(Opcode::Addi, {to}, {sp}, {reg(sp), imm(area)});
+        else {
+            materialize(b, static_cast<std::int32_t>(area));
+            binary(Opcode::Add, to, sp, b);
+        }
+    }
+
     void select_target(Instruction& i) override {
         const auto op = decode_opcode(i.opcode);
         switch (op) {
@@ -93,27 +154,80 @@ private:
             frame_access(i);
             return;
         case Opcode::ReadStackPointer:
+        case Opcode::StackSave:
             i.opcode = Opcode::Mr;
             i.uses = {hard(stack_pointer)};
             i.operands = {register_operand(i.uses.front())};
             return;
         case Opcode::Builtin:
-        case Opcode::PatchLoad:
-        case Opcode::StackRestore:
-        case Opcode::StackAllocate:
-        case Opcode::StackSave:
-            diagnostics_.error(i.location, "unsupported PowerPC instruction: " + std::string(opcode_name(i.opcode)));
+            for (auto tie : i.ties) {
+                const auto to = i.defs[tie.definition];
+                auto& from = i.uses[tie.use];
+                if (to.id != from.id) word(Opcode::Mr, {to}, {from}, {register_operand(from)});
+                from = to;
+            }
             return;
+        case Opcode::StackRestore:
+            i.opcode = Opcode::Mr;
+            i.defs = {hard(stack_pointer)};
+            return;
+        case Opcode::StackAllocate: allocate(i); return;
         default:
             if (memory(op)) frame_access(i);
         }
     }
 };
 
+// The prologue precedes every branch. In the body, expose each word
+// before a restore or stack adjustment so relaxation sees its full size.
+void epilogue_prefixes(std::vector<machine::Instruction>& instructions) {
+    using F = machine::FrameOperation;
+    if (std::ranges::none_of(instructions, [](const auto& i) { return i.frame_effect.has_value(); })) return;
+    std::vector<machine::Instruction> code;
+    const auto tmp = hard(0), scratch = hard(frame_scratch), sp = hard(stack_pointer);
+    const auto reg = native::register_operand;
+    for (auto& i : instructions) {
+        const auto add = [&](Opcode op, machine::Register to, std::initializer_list<machine::Register> uses,
+                             std::initializer_list<machine::Operand> operands) -> machine::Instruction& {
+            auto& word = code.emplace_back();
+            word.location = i.location;
+            word.debug_continuation = true;
+            word.has_side_effects = true;
+            word.opcode = op;
+            word.defs = {to};
+            word.uses = uses;
+            word.operands = operands;
+            return word;
+        };
+        if (const auto& effect = i.frame_effect) {
+            if (effect->operation == F::AdjustStack && !fits(effect->stack_delta)) {
+                const auto delta = effect->stack_delta;
+                add(Opcode::Lis, tmp, {}, {imm(delta >> 16)});
+                if (delta & 65535) add(Opcode::Ori, tmp, {tmp}, {reg(tmp), imm(delta & 65535)});
+            } else if (!effect->transfers.empty()) {
+                const auto& transfer = effect->transfers.front();
+                const bool lr = transfer.reg.id == link_register;
+                auto base = sp;
+                const auto offset = static_cast<std::int64_t>(transfer.offset);
+                if (!fits(offset)) {
+                    const auto high = static_cast<std::int16_t>((offset + 32768) >> 16);
+                    add(Opcode::Addis, scratch, {sp}, {reg(sp), imm(high)});
+                    base = scratch;
+                }
+                if (lr)
+                    add(Opcode::Lwz, tmp, {base}, {reg(base), imm(static_cast<std::int16_t>(offset))}).may_load = true;
+            }
+        }
+        code.push_back(std::move(i));
+    }
+    instructions = std::move(code);
+}
+
 } // namespace
 
-void select_final_words(machine::Function& function, bool debug, Diagnostics& diagnostics) {
-    Words(function, target_facts(), debug, diagnostics).run();
+void select_final_words(machine::Function& function, bool debug, Diagnostics& diagnostics, bool chain) {
+    Words(function, debug, diagnostics, chain).run();
+    for (auto& block : function.blocks) epilogue_prefixes(block.instructions);
 }
 
 } // namespace cross::powerpc

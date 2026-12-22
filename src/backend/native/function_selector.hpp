@@ -165,6 +165,9 @@ protected:
 
     virtual Register reg(mir::ValueId id);
     virtual void copy(Register to, Register from);
+    // A hidden call argument may live in a condition bit rather than a
+    // transport register. Return true after defining it and adding its use.
+    virtual bool implicit_argument(Instruction&, std::string_view, std::uint64_t) { return false; }
     // Moves the bits of `from` to a register of either class.
     virtual void move(Register to, Register from) = 0;
     virtual void constant(Register to, std::uint64_t bits) = 0;

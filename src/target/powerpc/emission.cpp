@@ -16,16 +16,19 @@ public:
 
 private:
     native::DenseSet reserved_units(const machine::Function& f) const override {
-        return allocation_register_file(subtarget_, options_, *native::interfaces::abi_model(f.abi, subtarget_.target())).reserved;
+        const auto* abi = native::interfaces::abi_model(f.abi, subtarget_.target());
+        return allocation_register_file(subtarget_, options_, *abi).reserved;
     }
     native::DenseSet written_units(std::string_view text) override {
         const auto sep = text.find(' ');
         const auto op = text.substr(0, sep);
         native::DenseSet writes(77);
         if (op == "bl" || op == "bctrl" || op == "mtlr") writes.insert(link_register);
+        else if (op == "cror" || op == "stwcx.") writes.insert(flags);
+        else if (op == "creqv" || op == "crxor") writes.insert(65);
         else if (op == "mtctr") writes.insert(ctr);
         else if (op == "stwu" || op == "stwux") writes.insert(stack_pointer);
-        else if (!op.starts_with("st") && !op.starts_with('b') && sep != text.npos) {
+        else if (!op.starts_with("st") && !op.starts_with('b') && !op.starts_with("tw") && sep != text.npos) {
             const auto name = text.substr(sep + 2, text.find(',') - sep - 2);
             if (const auto unit = physical_register(name)) writes.insert(*unit);
         }
@@ -38,12 +41,41 @@ private:
         if (const auto* imm = std::get_if<machine::ImmediateOperand>(&value))
             return std::to_string(static_cast<std::int64_t>(imm->value));
         const auto* sym = std::get_if<machine::SymbolOperand>(&value);
-        return (sym ? symbol(*sym) : branch_target(value)) + (high ? "@ha" : "@l");
+        const auto name = std::holds_alternative<machine::LiteralPoolOperand>(value) ? literal(value)
+                          : sym ? symbol(*sym) : branch_target(value);
+        return name + (high ? "@ha" : "@l");
+    }
+    void builtin(const Instruction& i) {
+        const auto& form = instruction_form(subtarget_.target(), {static_cast<unsigned>(immediate_at(i, 0))});
+        std::string text(form.assembly_mnemonic);
+        bool first = true;
+        const auto append = [&](std::string_view arg) {
+            text += first ? " " : ",";
+            text += arg;
+            first = false;
+        };
+        for (std::size_t n = 0; n <= form.operands.size(); ++n) {
+            for (const auto& arg : form.assembly_literals) if (arg.position == n) append(arg.text);
+            if (n == form.operands.size()) break;
+            const auto& arg = i.operands[n + 1];
+            if (const auto* label = std::get_if<machine::SymbolOperand>(&arg)) append(symbol(*label));
+            else append(operand(arg));
+        }
+        // The model declares the register effects of the selected form.
+        line(text, false);
     }
     void emit_target(const Instruction& i) override {
         const auto op = decode_opcode(i.opcode);
         auto text = std::string(opcode_name(i.opcode));
         switch (op) {
+        case Opcode::Builtin: builtin(i); return;
+        case Opcode::PatchLoad: {
+            const auto dst = i.defs.front();
+            const auto load = access(true, floating(dst.id), i.patch->field_bits / 8);
+            line(std::string(opcode_name(load)) + " " + register_name(dst.id) + ",0(" + operand(i.operands[0]) + ")");
+            patch_cells_.try_emplace(i.patch->identity, &i);
+            return;
+        }
         case Opcode::None: case Opcode::DebugAnchor: case Opcode::DebugExit: return;
         case Opcode::LocalLabel: out_ << branch_target(i.operands[0]) << ":\n"; return;
         case Opcode::B: case Opcode::Bl: {
@@ -53,10 +85,11 @@ private:
         }
         case Opcode::Bc: {
             const auto test = immediate_at(i, 0);
-            line(std::string(test & 4 ? "bc 4," : "bc 12,") + std::to_string(test & 3) + "," + branch_target(i.operands[1]));
+            line(std::string(test & 4 ? "bc 4," : "bc 12,") + std::to_string(test & 3) + "," +
+                 branch_target(i.operands[1]));
             return;
         }
-        case Opcode::Trap: case Opcode::Nop: case Opcode::Blr: case Opcode::Bctr: case Opcode::Bctrl:
+        case Opcode::Sync: case Opcode::Trap: case Opcode::Nop: case Opcode::Blr: case Opcode::Bctr: case Opcode::Bctrl:
             line(text);
             return;
         case Opcode::Mtctr: line("mtctr " + operand(i.operands[0])); return;
@@ -73,8 +106,15 @@ private:
             else line(text + " " + data + "," + offset + "(" + base + ")");
             return;
         }
-        text += " " + register_name(i.defs[0].id);
-        for (const auto& arg : i.operands) text += "," + operand(arg, op == Opcode::Lis);
+        const bool explicit_output = op != Opcode::Cror && op != Opcode::Creqv && op != Opcode::Crxor &&
+                                     op != Opcode::Stwcx && op != Opcode::Stwux && !i.defs.empty();
+        if (explicit_output) text += " " + register_name(i.defs[0].id);
+        bool first = !explicit_output;
+        for (const auto& arg : i.operands) {
+            text += first ? " " : ",";
+            text += operand(arg, op == Opcode::Lis);
+            first = false;
+        }
         line(text);
     }
 
@@ -88,8 +128,10 @@ private:
                 if (chain) line("stwu %r1," + std::to_string(delta) + "(%r1)");
                 else line("addi %r1,%r1," + std::to_string(delta));
             } else {
-                line("lis %r0," + std::to_string(delta >> 16));
-                if (delta & 65535) line("ori %r0,%r0," + std::to_string(delta & 65535));
+                if (delta < 0) {
+                    line("lis %r0," + std::to_string(delta >> 16));
+                    if (delta & 65535) line("ori %r0,%r0," + std::to_string(delta & 65535));
+                }
                 line(chain ? "stwux %r1,%r1,%r0" : "add %r1,%r1,%r0");
             }
             return;
@@ -99,23 +141,26 @@ private:
             return;
         }
         const auto& transfer = e.transfers.front();
-        auto offset = static_cast<std::int64_t>(transfer.offset);
         const bool load = e.operation == F::Restore;
         const bool lr = transfer.reg.id == link_register;
-        if (lr && !load) line("mflr %r0");
-        std::string base = "%r1";
-        if (!fits(offset)) {
-            line("addis %r12,%r1," + std::to_string(static_cast<std::int16_t>((offset + 32768) >> 16)));
-            offset = static_cast<std::int16_t>(offset);
-            base = "%r12";
+        if (lr && load) {
+            line("mtlr %r0");
+            return;
         }
+        if (lr) line("mflr %r0");
+        if (!load && !fits(transfer.offset)) {
+            const auto high = (static_cast<std::int64_t>(transfer.offset) + 32768) >> 16;
+            line("addis %r12,%r1," + std::to_string(static_cast<std::int16_t>(high)));
+        }
+        const auto base = fits(transfer.offset) ? "%r1" : "%r12";
+        const auto offset = static_cast<std::int16_t>(transfer.offset);
         const auto op = access(load, floating(transfer.reg.id), transfer.reg.mode.bits / 8);
         const auto data = lr ? "%r0" : register_name(transfer.reg.id);
         line(std::string(opcode_name(op)) + " " + data + "," + std::to_string(offset) + "(" + base + ")");
-        if (lr && load) line("mtlr %r0");
     }
     std::optional<Place> slot_place(const machine::Function& f, const machine::StackSlot& slot) const override {
         if (!slot.frame_offset) return {};
+        if (f.frame.program->target_stack_effects && slot.kind != machine::StackSlotKind::IncomingArgument) return {};
         return Place{slot_base(f, slot), *slot.frame_offset};
     }
     Place frame_base(const machine::Function& f) const override {

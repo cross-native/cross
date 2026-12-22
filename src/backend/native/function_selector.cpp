@@ -2361,6 +2361,7 @@ void FunctionSelector::lower_call(const mir::ManagedValue& item) {
     call.has_side_effects = true;
     std::vector<std::pair<Register, Register>> implicit;
     for (const auto& value : layout.call.implicit_register_values) {
+        if (implicit_argument(call, value.reg, value.value)) continue;
         const auto physical = facts_.unit(value.reg);
         if (!physical || facts_.floating(*physical) || !facts_.transports(*physical) || value.bits > word_bits_) {
             unsupported(item.location, "this variadic hidden register value");

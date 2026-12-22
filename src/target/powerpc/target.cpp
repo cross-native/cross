@@ -122,6 +122,12 @@ TargetInfo make_target() {
     result.subtargets = &subtargets;
     result.address_spaces = {{0, 0, 0, 0, true, true, true, true, false, true, true}};
     result.instruction_model = &instruction_model;
+    result.naked_lowering = NakedLowering::Constrained;
+    result.places_naked_endpoints = true;
+    result.supports_manual_variadic_parameters = true;
+    result.supports_manual_tail_outputs = true;
+    result.language_features = {{"variadics", {}}, {"atomics", {}}};
+    result.lock_free_atomic_widths = {{8, {}}, {16, {}}, {32, {}}};
     // r13 and r2 hold _SDA_BASE_ and _SDA2_BASE_.
     result.data_base_registers = {"r13", "r2"};
     result.selected_integer_bits = [](const Subtarget&) { return 32U; };
