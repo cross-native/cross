@@ -534,12 +534,7 @@ private:
             return value.kind == machine::InstructionKind::Branch || value.tail_transfer || value.must_tail ? 0U : 1U;
         };
         policy.condition_is_pure = [](const machine::Instruction&) { return true; };
-        if (speed) {
-            // An instruction less is worth a jump in one of 32 calls.
-            policy.frequencies = native::estimated_block_frequencies(function, 65536);
-            const auto entries = policy.frequencies[function.entry.value];
-            policy.pays = [entries](unsigned cost, std::uint64_t runs) { return runs * 32 <= entries * cost; };
-        }
+        if (speed) native::share_rare_tails(policy, function);
         (void)native::crossjump_allocated_tails(function, policy);
     }
 

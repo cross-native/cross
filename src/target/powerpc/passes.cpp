@@ -741,7 +741,9 @@ void optimize_allocated(machine::Function& function, const CompilerOptions& opti
         return i.opcode == Opcode::Cmpwi || i.opcode == Opcode::Cmplwi ||
                i.opcode == Opcode::Cmpw || i.opcode == Opcode::Cmplw;
     }, [](machine::Instruction& i) { std::get<machine::ImmediateOperand>(i.operands[0]).value ^= 4; }};
+    if (speed) (void)native::duplicate_tests(function, native::TestPlacement::Fallthrough, tests);
     native::improve_fallthroughs(function, speed, tests);
+    if (speed) (void)native::duplicate_tests(function, native::TestPlacement::NestedEntry, tests);
 }
 
 void elide_copies(machine::Function& f) {
@@ -754,16 +756,20 @@ void elide_copies(machine::Function& f) {
     native::elide_redundant_physical_copies(f, 64, full_copy, barrier);
 }
 
-void share_tails(machine::Function& function) {
+void share_tails(machine::Function& function, bool speed) {
     native::CrossjumpPolicy policy;
     policy.is_phi = [](const auto& i) { return i.opcode == Opcode::Phi; };
     policy.eligible = [](const auto& i) {
         return i.kind != InstructionKind::Scratch && i.opcode != Opcode::Builtin;
     };
     policy.condition_is_pure = [](const auto&) { return true; };
-    // At size goals prefer a single exit even if a jump costs as much
-    // as the return. A predecessor may still fall through to it.
-    policy.instruction_cost = [](const auto& i) { return i.kind == InstructionKind::Return ? 2U : 1U; };
+    // A return also gives the frame back. At size goals prefer a single exit
+    // even if a jump costs as much. A predecessor may still fall through to it.
+    const auto teardown = speed && function.frame.program ? function.frame.program->epilogue.size() : 1U;
+    policy.instruction_cost = [=](const auto& i) {
+        return i.kind == InstructionKind::Return ? static_cast<unsigned>(1U + teardown) : 1U;
+    };
+    if (speed) native::share_rare_tails(policy, function);
     (void)native::crossjump_allocated_tails(function, policy);
 }
 

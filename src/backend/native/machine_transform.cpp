@@ -985,6 +985,12 @@ bool same_allocated_instruction(const machine::Function& function,
 
 } // namespace
 
+void share_rare_tails(CrossjumpPolicy& policy, const machine::Function& function) {
+    policy.frequencies = estimated_block_frequencies(function, 65536);
+    const auto entries = policy.frequencies[function.entry.value];
+    policy.pays = [entries](unsigned cost, std::uint64_t runs) { return runs * 32 <= entries * cost; };
+}
+
 bool crossjump_allocated_tails(machine::Function& function,
                                const CrossjumpPolicy& policy) {
     std::unordered_set<std::uint32_t> address_taken;

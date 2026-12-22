@@ -175,6 +175,8 @@ struct CrossjumpPolicy {
     MachineInstructionPredicate condition_is_pure;
 };
 
+// At speed goals a jump on one call in 32 is worth an instruction less.
+void share_rare_tails(CrossjumpPolicy& policy, const machine::Function& function);
 [[nodiscard]] bool crossjump_allocated_tails(
     machine::Function& function, const CrossjumpPolicy& policy);
 

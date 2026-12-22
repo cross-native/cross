@@ -14,7 +14,7 @@ std::string table_label(const hir::Module& module, const machine::Function& func
 std::span<const native::MachinePassInfo> selected_passes();
 void optimize_selected(native::FunctionLowering& lowering);
 void optimize_allocated(machine::Function& function, const CompilerOptions& options);
-void share_tails(machine::Function& function);
+void share_tails(machine::Function& function, bool speed);
 void elide_copies(machine::Function& function);
 void fold_updates(machine::Function& function);
 void branch_on_outcomes(machine::Function& function);
