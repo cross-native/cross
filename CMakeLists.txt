@@ -9805,6 +9805,13 @@ if(BUILD_TESTING)
     set_tests_properties(cross_aarch64_instruction_entries PROPERTIES
         LABELS "feature.model;feature.assembler;arch.aarch64;diagnostics")
     set(powerpc_tests ${CMAKE_SOURCE_DIR}/test/target/powerpc)
+    find_program(DOLPHIN_EXECUTABLE dolphin-emu-nogui)
+    add_test(NAME cross_powerpc_console
+        COMMAND "${Python3_EXECUTABLE}" -B "${powerpc_tests}/console/run.py"
+                $<TARGET_FILE:cross_cc> $<TARGET_FILE:cross_as> $<TARGET_FILE:cross_ld>
+                "${CMAKE_CURRENT_BINARY_DIR}/powerpc/console" "$<$<BOOL:${DOLPHIN_EXECUTABLE}>:${DOLPHIN_EXECUTABLE}>")
+    set_tests_properties(cross_powerpc_console PROPERTIES
+        LABELS "arch.powerpc;check.runtime;endian.big;feature.linker;backend.native")
     add_test(NAME cross_powerpc_dol
         COMMAND "${Python3_EXECUTABLE}" -B "${powerpc_tests}/dol.py" $<TARGET_FILE:cross_as>
                 $<TARGET_FILE:cross_ld> "${CMAKE_CURRENT_BINARY_DIR}/powerpc/dol")
