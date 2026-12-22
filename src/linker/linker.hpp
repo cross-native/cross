@@ -451,7 +451,6 @@ struct StableSectionOrder {
 struct Options {
     std::string shipped_formats;
     std::string windows_layout;
-    std::string dol_layout;
     std::vector<Input> inputs;
     std::vector<std::filesystem::path> library_paths;
     std::optional<std::filesystem::path> script;
@@ -486,7 +485,10 @@ struct Options {
     std::optional<bool> big_endian;
     OutputFormat format;
     bool binary_output{};
-    bool dol_output{};
+    // The image format that --oformat names, and the layout shipped for it,
+    // which applies without a script.
+    std::string image_format;
+    std::optional<std::string> image_layout;
     bool gc_sections{};
     bool print_gc_sections{};
     // `-z dead-reloc-in-nonalloc=GLOB=VALUE`, in order; the last match wins.

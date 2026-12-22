@@ -37,6 +37,17 @@ constexpr std::array emulations{
     Format{"elf32ppcsim", false, true, 0x10000, false, 20},   Format{"elf32ppceabi", false, true, 0x10000, false, 20},
 };
 
+// The layout shipped for an image format that --oformat can name.
+std::optional<std::string> shipped_layout(std::string_view format) {
+    using namespace std::string_view_literals;
+    if (format != "dol") return std::nullopt;
+    std::string layout;
+    for (const auto part : {
+#include "dol_layout.inc"
+    }) layout += part;
+    return layout;
+}
+
 void print_help() {
     std::cout << R"(Usage: ld [options] file ...
   -o FILE                 write the output to FILE (default a.out)
@@ -391,8 +402,9 @@ public:
                 options.small_data_limit = static_cast<unsigned>(*size);
             } else if ((value = take(argument, "--oformat", {}))) {
                 options.binary_output = *value == "binary";
-                options.dol_output = *value == "dol";
-                if (!options.binary_output && !options.dol_output &&
+                options.image_layout = shipped_layout(*value);
+                options.image_format = options.image_layout ? *value : "";
+                if (!options.binary_output && !options.image_layout &&
                     !format(options, *value, linker::elf_formats, "output format"))
                     return false;
             } else if ((value = take(argument, "--format", "-b", true))) {
@@ -652,11 +664,6 @@ int link_main(int argc, char** argv) {
     bool version = false;
     CommandLine command(argc, argv, diagnostics);
     if (!command.parse(options, help, version)) return 1;
-    if (options.dol_output && !options.script) {
-        for (const auto part : {
-#include "dol_layout.inc"
-        }) options.dol_layout += part;
-    }
     if (help) {
         print_help();
         return 0;

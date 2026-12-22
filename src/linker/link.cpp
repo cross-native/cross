@@ -1423,16 +1423,12 @@ bool Link::run(std::span<const std::string> scope_definitions) {
     }
     const auto layout_start = script_.commands.size();
     script_.generated = options_.section_order;
-    if (options_.dol_output && (options_.relocatable || options_.shared || options_.pie)) {
-        diagnostics_.command_error("DOL output requires a static executable");
+    const auto& format = options_.image_format;
+    if (!format.empty() && (options_.relocatable || options_.shared || options_.pie)) {
+        diagnostics_.command_error("--oformat=" + format + " requires a static executable");
         return false;
     }
-    if (!options_.dol_layout.empty()) {
-        const auto* source = options_.process_script
-            ? options_.process_script("<default script>", sources_, diagnostics_, std::move(options_.dol_layout))
-            : sources_.add("<default script>", std::move(options_.dol_layout));
-        if (!source || !script::parse(*source, script_, options_.library_paths, sources_, diagnostics_)) return false;
-    } else if (options_.script) {
+    if (options_.script) {
         std::string message;
         const auto* source = options_.process_script ? options_.process_script(*options_.script, sources_, diagnostics_, {})
                                                      : sources_.load(*options_.script, message);
@@ -1443,6 +1439,11 @@ bool Link::run(std::span<const std::string> scope_definitions) {
         if (!script::parse(*source, script_, options_.library_paths, sources_, diagnostics_)) {
             return false;
         }
+    } else if (options_.image_layout) {
+        const auto* source = options_.process_script
+            ? options_.process_script("<default script>", sources_, diagnostics_, std::move(*options_.image_layout))
+            : sources_.add("<default script>", std::move(*options_.image_layout));
+        if (!source || !script::parse(*source, script_, options_.library_paths, sources_, diagnostics_)) return false;
     }
     for (std::size_t index = options_.definitions_before_script; index < options_.definitions.size(); ++index) {
         if (!definition(options_.definitions[index])) return false;
@@ -1461,11 +1462,11 @@ bool Link::run(std::span<const std::string> scope_definitions) {
     }
     if (script_.images && !script::resolve_formats(script_, options_.shipped_formats, sources_, diagnostics_))
         return false;
-    if (options_.dol_output && std::ranges::none_of(script_.commands, [](const auto& command) {
+    if (!format.empty() && std::ranges::none_of(script_.commands, [&](const auto& command) {
             const auto* image = std::get_if<script::Image>(&command);
-            return image && image->format_name == "dol";
+            return image && image->format_name == format;
         })) {
-        diagnostics_.command_error("--oformat=dol requires an image with [[format(dol)]]");
+        diagnostics_.command_error("--oformat=" + format + " requires an image with [[format(" + format + ")]]");
         return false;
     }
     const bool has_layout = std::ranges::any_of(script_.commands, [](const auto& command) {
