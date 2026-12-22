@@ -1225,8 +1225,8 @@ struct TargetInfo {
     // The widest integer the native backend selects. MIR splits integers
     // twice as wide into halves first (mir::expand_wide_integers).
     unsigned (*selected_integer_bits)(const Subtarget&){};
-    // Keep pair additions, subtractions and comparisons for instruction
-    // selection on targets with carry and condition registers.
+    // Keep pair additions, subtractions, comparisons and conversions to
+    // double for instruction selection.
     bool select_pair_arithmetic{};
     // Cross's own assembler; none while objects of the target still go
     // through llvm-mc.

@@ -11,6 +11,8 @@ struct Pair { f64 x; f64 y; };
 [[noinline]] global f64 mix(i32 a, f32 f, f64 g, u32 b) { return (f64)a + (f64)f * g + (f64)b; }
 [[noinline]] global i32 signed_word(f32 x) { return (i32)x; }
 [[noinline]] global u32 unsigned_word(f64 x) { return (u32)x; }
+[[noinline]] global f64 signed_double(i64 x) { return (f64)x; }
+[[noinline]] global f64 unsigned_double(u64 x) { return (f64)x; }
 [[noinline]] global f64 divide(f64 x, f64 y) { return x / y; }
 [[noinline]] global f64 root(f64 x) { return $::sqrt(x); }
 [[noinline]] global i32 le(f64 x, f64 y) { return (i32)(x <= y); }
@@ -33,6 +35,10 @@ global i32 cross_args(i32 a, ...) {
 }
 
 global i32 test() {
+    if (signed_double(-1i64) != -1.0f64 || signed_double(-4294967297i64) != -4294967297.0f64) return 10;
+    if (signed_double(-9007199254740993i64) != -9007199254740992.0f64) return 11;
+    if (unsigned_double(9007199254740995u64) != 9007199254740996.0f64) return 12;
+    if (unsigned_double(0xffffffffffffffffu64) != 18446744073709551616.0f64) return 13;
     struct Pair p = {9.0f64, 3.5f64};
     p = multiply(p);
     if (p.x != 31.5f64 || p.y != 3.5f64) return 1;

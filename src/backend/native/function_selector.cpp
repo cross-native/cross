@@ -720,6 +720,7 @@ void FunctionSelector::read_stack_pointer(Register to) {
 
 void FunctionSelector::lower_wide(const mir::ManagedValue& item) {
     using mir::ValueKind;
+    if (lower_pair_arithmetic(item)) return;
     const auto bytes = 2 * word_bits_ / 8U;
     const auto halves = [&](mir::ValueId id) { return wide_.at(id.value); };
     switch (item.kind) {
@@ -780,7 +781,6 @@ void FunctionSelector::lower_wide(const mir::ManagedValue& item) {
         return;
     }
     case ValueKind::Binary: {
-        if (lower_pair_arithmetic(item)) return;
         const auto [left_low, left_high] = halves(item.operands[0]);
         const auto [low, high] = halves(item.id);
         if (item.binary == mir::BinaryOperation::BitAnd ||

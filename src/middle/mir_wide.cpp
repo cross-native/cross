@@ -355,14 +355,16 @@ private:
     // whole wide integers. Keep its other native numeric casts at that
     // boundary and legalize their integer inputs and outputs as needed.
     bool native_wide_float_cast(const ManagedValue& value) const {
-        if (subtarget_.selected_integer_bits() <= half_bits_ || value.kind != ValueKind::Cast) return false;
+        if (value.kind != ValueKind::Cast) return false;
+        const auto selected = subtarget_.selected_integer_bits();
         switch (value.cast) {
         case CastOperation::SignedIntegerToFloat:
         case CastOperation::UnsignedIntegerToFloat:
-            return wide(function_.values[value.operands.front().value].type);
+            return (selected > half_bits_ || (selected == half_bits_ && subtarget_.target().select_pair_arithmetic &&
+                    floating_bits(value.type) == 64)) && wide(function_.values[value.operands.front().value].type);
         case CastOperation::FloatToSignedInteger:
         case CastOperation::FloatToUnsignedInteger:
-            return wide(value.type);
+            return selected > half_bits_ && wide(value.type);
         default:
             return false;
         }

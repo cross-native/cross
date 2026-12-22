@@ -375,6 +375,17 @@ private:
         i.defs.push_back(hard(ca));
     }
     bool lower_pair_arithmetic(const V& item) override {
+        using C = mir::CastOperation;
+        if (item.kind == mir::ValueKind::Cast &&
+            (item.cast == C::SignedIntegerToFloat || item.cast == C::UnsignedIntegerToFloat)) {
+            // Both halves convert exactly. Only the final addition rounds.
+            const auto [lo, hi] = wide_.at(item.operands[0].value);
+            const auto upper = from_int(hi, item.cast == C::SignedIntegerToFloat, true);
+            const auto lower = from_int(lo, false);
+            define(Opcode::Fadd, reg(item.id), {upper, lower});
+            return true;
+        }
+        if (item.kind != mir::ValueKind::Binary) return false;
         const auto op = item.binary;
         if (mir::is_comparison(op)) {
             boolean(reg(item.id), item);
@@ -642,13 +653,14 @@ private:
         floating_constant(r, std::bit_cast<std::uint64_t>(number));
         return r;
     }
-    Register from_int(Register from, bool sign) {
-        // The low word is an integer in units of the last bit at 2^52.
+    Register from_int(Register from, bool sign, bool upper = false) {
+        // The low fraction word counts units of one at 2^52, or 2^32
+        // at 2^84 for the upper half of a register pair.
         if (sign) from = compute(Opcode::Xoris, 32, {from}, {0x8000});
-        const auto exponent = constant(32, 0x43300000);
+        const auto exponent = constant(32, upper ? 0x45300000 : 0x43300000);
         const auto bits = new_floating(64);
         join_pair(bits, from, exponent);
-        const auto bias = literal(sign ? 0x1p52 + 0x1p31 : 0x1p52);
+        const auto bias = literal((sign ? 0x1p52 + 0x1p31 : 0x1p52) * (upper ? 0x1p32 : 1.0));
         return compute_floating(Opcode::Fsub, 64, {bits, bias});
     }
     Register signed_word(Register from) {
