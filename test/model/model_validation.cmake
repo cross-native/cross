@@ -51,6 +51,21 @@ function(expect_accepted label text)
 endfunction()
 
 # Profiles and presets that no compilation selects.
+# The words of a caller's frame that an ABI lets a function use lie in the
+# area that it reserves.
+expect_rejected(link-word 1 "ABI link_word must be an aligned word within argument_stack_base" [=[
+abi "deep_link" {
+    inherits = "sysv_ppc";
+    link_word = 8;
+}
+]=])
+expect_rejected(back-chain 1 "ABI back_chain must be an aligned word within argument_stack_base" [=[
+abi "odd_chain" {
+    inherits = "sysv_ppc";
+    back_chain = 2;
+}
+]=])
+
 expect_rejected(profile-option 2 "unknown option 'f[.]no-such-option'" [=[
 profile "p" {
     f.no-such-option = true;

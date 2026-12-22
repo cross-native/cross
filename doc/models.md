@@ -373,6 +373,8 @@ abi "example-regs" {
 | `stack_layout` | text | `"packed"` | no |
 | `stack_order` | list | `["arguments"]` | no |
 | `argument_stack_base` | integer | `0` | no |
+| `link_word` | integer | none | no |
+| `back_chain` | integer | none | no |
 | `return_address_bytes` | integer | `0` | no |
 | `argument_register_failure` | text | `"stack"` | no |
 | `result_register_failure` | text | `"error"` | no |
@@ -432,6 +434,11 @@ described in [Variadic functions](#variadic-functions).
   uses `["arguments", "results", "argument_spills"]`.
 - `argument_stack_base` is the number of bytes reserved at the start of the
   outgoing argument area: 32 in the shipped `ms_abi`, and 16 in `o32`.
+- `link_word` and `back_chain` are offsets within these bytes: of the word
+  where a function keeps its return address, in its caller's area, and of
+  the word at its own stack pointer that holds its caller's stack pointer.
+  The PowerPC System V ABI has them at 4 and 0. Without them a function
+  keeps its return address in its own frame, and frames are not chained.
 - `return_address_bytes` is the size of the return address that a call
   pushes: 8 on x86-64 and 0 on MIPS.
 - `argument_register_failure` and `result_register_failure` are `"stack"`,

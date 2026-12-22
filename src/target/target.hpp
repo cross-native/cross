@@ -297,6 +297,10 @@ struct AbiEntry {
     AbiRegisterFailure result_register_failure{AbiRegisterFailure::Error};
     AbiStackLayout stack_layout{AbiStackLayout::Packed};
     unsigned argument_stack_base{};
+    // Offsets within these bytes of the words where a function may keep its
+    // return address and the stack pointer of its caller.
+    std::optional<unsigned> link_word;
+    std::optional<unsigned> back_chain;
     unsigned stack_alignment{};
     unsigned stack_slot_bytes{};
     unsigned return_address_bytes{};

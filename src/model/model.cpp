@@ -1828,7 +1828,7 @@ private:
                  "call_clobbers", "pic_call_clobbers",
                  "call_preserved_views", "reserved_registers", "argument_register_failure",
                  "result_register_failure", "stack_layout",
-                 "argument_stack_base", "stack_alignment",
+                 "argument_stack_base", "link_word", "back_chain", "stack_alignment",
                  "stack_slot_bytes", "return_address_bytes",
                  "stack_order", "variadic_supported",
                  "variadic_count_cursor", "variadic_count_register",
@@ -1976,6 +1976,17 @@ private:
         if (const auto value =
                 unsigned_property(properties, "argument_stack_base")) {
             result.argument_stack_base = *value;
+        }
+        for (const auto& [name, word] : {std::pair{"link_word", &result.link_word},
+                                         std::pair{"back_chain", &result.back_chain}}) {
+            const auto value = unsigned_property(properties, name);
+            if (!value) continue;
+            const auto bytes = std::max(result.address_bits, 32U) / 8U;
+            if (*value % bytes != 0 || *value + bytes > result.argument_stack_base) {
+                fail(line, "ABI " + std::string(name) + " must be an aligned word within argument_stack_base");
+                return std::nullopt;
+            }
+            *word = *value;
         }
         if (const auto value =
                 unsigned_property(properties, "stack_alignment")) {

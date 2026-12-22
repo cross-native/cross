@@ -185,6 +185,8 @@ abi "sysv_ppc" {
     result_register_failure = "error";
     stack_layout = "packed";
     argument_stack_base = 8;
+    back_chain = 0;
+    link_word = 4;
     stack_alignment = 16;
     stack_slot_bytes = 4;
     return_address_bytes = 0;
