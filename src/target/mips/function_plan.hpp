@@ -4,6 +4,7 @@
 #pragma once
 
 #include "backend/native/debug_info.hpp"
+#include "backend/native/symbols.hpp"
 #include "backend/native/unwind_records.hpp"
 #include "backend/native/probe_map.hpp"
 #include "backend/native/variable_locations.hpp"
@@ -883,7 +884,7 @@ public:
                              const std::function<BoundScheduler(Diagnostics&)>& make_scheduler);
     // Whether the function's literals join its unit's shared pool.
     bool shares_unit_literals(const hir::Function& entity) const {
-        return entity.section || !own_section(entity);
+        return entity.section || !native::own_section(entity, options_);
     }
 
 private:
@@ -1313,7 +1314,6 @@ private:
     void schedule_bound_transfers(machine::Function& function, const BlockTransfers& layout,
                                   const BoundScheduler& scheduler);
 
-    bool own_section(const hir::Function& entity) const;
     void emit_literal_pools(const machine::Function& function, std::ostream& out);
     void emit_jump_tables(const machine::Function& function, std::ostream& out);
     const DataBaseOptions* jump_table_base(const machine::Function& function,

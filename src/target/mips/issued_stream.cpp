@@ -1967,7 +1967,7 @@ void FunctionPlanner::build_issued_stream(const machine::Function& function,
                     return instruction.patch.has_value();
                 });
         });
-    const auto split_function = own_section(entity);
+    const auto split_function = native::own_section(entity, options_);
     const auto section = entity.section
         ? *entity.section
         : patch_function
@@ -2163,7 +2163,7 @@ void FunctionPlanner::build_issued_stream(const machine::Function& function,
         block_profile.end(plan_.directives);
         if (plan_.probe_map) plan_.probe_map->end_part(plan_.directives);
         const auto cold_section = assembly_section_directive(
-            format_, {own_section(entity) ? ".text.unlikely." + function.symbol
+            format_, {native::own_section(entity, options_) ? ".text.unlikely." + function.symbol
                                           : std::string(".text.unlikely"),
                       AssemblySectionKind::Code, false, false, {}},
             section_error, options_.group_sections.get());

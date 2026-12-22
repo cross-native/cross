@@ -177,7 +177,7 @@ unsupported(naked_external 3 18 "naked musttail argument in x16 may be overwritt
     [[musttail]] return remote(a);
 }
 ]=])
-unsupported(naked_section 3 18 "naked musttail argument in x17 may be overwritten by a linker veneer or PLT entry" [=[
+unsupported(naked_section 3 18 "naked musttail argument in w17 may be overwritten by a linker veneer or PLT entry" [=[
 [[naked, section(".text.far")]] static void distant(u32 a "w17") { $::_ret(); }
 [[naked]] global void jump(u32 a "w17") {
     [[musttail]] return distant(a);

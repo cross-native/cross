@@ -42,13 +42,6 @@ bool safe_assembly_text(std::string_view text) {
            });
 }
 
-// A function in a section named after its link name.
-bool FunctionPlanner::own_section(const hir::Function& entity) const {
-    return options_.function_sections || entity.retain ||
-           entity.mergeable ||
-           entity.temperature != hir::FunctionTemperature::Normal;
-}
-
 // The function's literals follow it. In the shared read-only section,
 // or the first section of a data base that admits them, later functions
 // of its unit use them too.
@@ -56,7 +49,7 @@ void FunctionPlanner::emit_literal_pools(const machine::Function& function, std:
     if (plan_.float_literals.empty() && plan_.integer_literals.empty()) return;
     const auto& entity = hir_.function(function.source);
     native::LiteralPoolSections sections(out, format_, options_, diagnostics_, function, entity,
-                                         !entity.section && own_section(entity), literal_data_base(options_));
+                                         !entity.section && native::own_section(entity, options_), literal_data_base(options_));
     for (const auto& literal : plan_.float_literals) {
         const auto size = literal.width / 8U;
         if (!sections.select(size, size)) return;
@@ -88,7 +81,7 @@ void FunctionPlanner::emit_literal_pools(const machine::Function& function, std:
 // code model, or under PIC that address's distance from _gp.
 void FunctionPlanner::emit_jump_tables(const machine::Function& function, std::ostream& out) {
     const auto& entity = hir_.function(function.source);
-    const bool split = !entity.section && own_section(entity);
+    const bool split = !entity.section && native::own_section(entity, options_);
     const auto group = entity.mergeable ? assembly_symbol(function.symbol) : std::string{};
     const bool gp_relative = pic_ == PicModel::Pic;
     const bool wide = large_code_model() && !gp_relative;

@@ -8,6 +8,7 @@
 #include "middle/mir_profile.hpp"
 #include "middle/mir_transform.hpp"
 #include "backend/native/shrink_wrap.hpp"
+#include "backend/native/symbols.hpp"
 #include "backend/native/function_jobs.hpp"
 #include "backend/native/block_profile.hpp"
 #include "backend/native/debug_info.hpp"
@@ -26336,7 +26337,7 @@ public:
         for (auto& function : module_.functions) {
             next_label_ = 0;
             const auto& entity = hir_.function(function.source);
-            const bool split = !entity.section && own_section(entity);
+            const bool split = !entity.section && native::own_section(entity, options_);
             const bool size = options_.optimize_for == OptimizationGoal::Size ||
                               options_.optimize_for == OptimizationGoal::MinimumSize;
             const bool share_vectors = size && options_.tree_slp_vectorize &&
@@ -28585,13 +28586,6 @@ private:
                 std::make_move_iterator(prefix.begin()), std::make_move_iterator(prefix.end()));
             owner.instructions.push_back(std::move(result));
         }
-    }
-
-    // A function in a section named after its link name.
-    bool own_section(const hir::Function& entity) const {
-        return options_.function_sections || entity.retain ||
-               entity.mergeable ||
-               entity.temperature != hir::FunctionTemperature::Normal;
     }
 
     void emit_jump_tables(const machine::Function& function, bool in_code) {
@@ -31638,7 +31632,7 @@ private:
         }
         const auto symbol = assembly_symbol(function.symbol);
         const auto patch_function = has_patch(function);
-        const auto split_function = own_section(entity);
+        const auto split_function = native::own_section(entity, options_);
         const auto section_prefix = [&]() -> std::string {
             if (format_ == ObjectFormat::Coff) {
                 if (entity.temperature == hir::FunctionTemperature::Hot)
@@ -31775,7 +31769,7 @@ private:
                 block_profile.end(output_);
                 if (locations_) debug_->variable_locations(output_, {});
                 const auto cold_section = assembly_section_directive(
-                    format_, {own_section(entity) ? ".text.unlikely." + function.symbol
+                    format_, {native::own_section(entity, options_) ? ".text.unlikely." + function.symbol
                                                   : std::string(".text.unlikely"),
                               AssemblySectionKind::Code, false, false, {}},
                     section_error, options_.group_sections.get());
