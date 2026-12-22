@@ -1104,7 +1104,6 @@ void DebugInfo::row(std::ostream& output, SourceLocation location,
             writing_armed_ = true;
         }
     }
-    instruction_since_label_ = true;
     std::vector<std::size_t> scopes;
     // The position carries its own inline chain, even when a synthesized
     // instruction (such as a folded join address) has no site of its own.
@@ -1128,7 +1127,6 @@ void DebugInfo::row(std::ostream& output, SourceLocation location,
             scopes_.nodes[scopes[index]].ranges.push_back({label, {}});
         open_scopes_ = std::move(scopes);
     }
-    ++instruction_;
     if (!lines()) return;
     // Line zero, in the function's file, starts a function or cold part whose
     // first instruction has no position; it also ends an inline scope that

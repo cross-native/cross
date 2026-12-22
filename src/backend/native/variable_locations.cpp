@@ -425,6 +425,14 @@ public:
             if (use.kind == machine::RegisterKind::Virtual && registers_[use.id])
                 state[*registers_[use.id]] = static_cast<int>(use.id);
         }
+        // Copying a result to its own ABI register preserves its bits.
+        // In particular, a return may be the very next instruction.
+        if (inst.kind == machine::InstructionKind::Copy && inst.defs.size() == 1 &&
+            inst.uses.size() == 1 && inst.clobbers.empty() && !inst.debug_definition &&
+            inst.defs.front().kind == machine::RegisterKind::Physical &&
+            inst.uses.front().kind == machine::RegisterKind::Virtual &&
+            inst.uses.front().mode == inst.defs.front().mode &&
+            target_.reg(inst.defs.front()) == target_.reg(inst.uses.front())) return;
         for (const auto* list : {&inst.defs, &inst.clobbers}) for (const auto def : *list) {
             if (const auto unit = target_.reg(def)) {
                 const auto at = units_.find(*unit);

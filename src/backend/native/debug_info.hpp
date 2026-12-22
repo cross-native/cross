@@ -96,11 +96,14 @@ public:
     // A tail transfer's PC, or a call's return PC after its delay slot.
     void call_site(std::ostream& output, std::optional<mir::ValueId> call, bool tail,
                    const LocationState& surviving = {});
-    // The incoming registers are directly readable at the first instruction.
+    // Count emitted instructions, including continuations without their
+    // own row. A source row or frame-exit marker need not emit any code.
     void instruction_end(std::ostream& out) {
+        ++instruction_;
+        instruction_since_label_ = true;
+        // The incoming registers are directly readable at the first instruction.
         if (at_entry_) {
             at_entry_ = false;
-            ++instruction_;
             entry_end_ = place_label(out);
         }
     }
