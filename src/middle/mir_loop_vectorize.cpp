@@ -649,10 +649,10 @@ struct Prices {
         const auto scalar = arithmetic + (scalar_mem + 3.0) / copies;
         scalar_tail = arithmetic + memory(map.bits / 8, 1, false) + 3;
         std::vector<Shape> shapes;
-        for (const auto& w : target.target().native_vector_widths) {
-            const auto feature = map.fp ? w.floating_feature : w.integer_feature;
-            if (w.bits > limit || w.lane_bits < map.bits || w.bits < map.bits * 2 ||
-                (!feature.empty() && !target.has_feature(feature))) continue;
+        for (const auto& w : target.vector_widths()) {
+            if (w.bits > limit || !w.supports(target, map.fp, map.bits) || w.bits < map.bits * 2) continue;
+            if (!w.integer_lanes && std::ranges::find(map.recipes, RecipeKind::Compare, &Recipe::kind) !=
+                                    map.recipes.end()) continue;
             registers = packed_output_registers(map.f, map.m, target, options, w.bits);
             for (unsigned ic = 1; ic <= options.vector_interleave; ic *= 2)
                 if (const auto s = price(w.bits, ic)) shapes.push_back(*s);

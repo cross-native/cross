@@ -12488,7 +12488,7 @@ std::vector<std::optional<std::size_t>> inline_managed_calls(ManagedModule& modu
     const bool credit_retirement = !headers && options.optimize_for == OptimizationGoal::Speed &&
         inline_limit && inline_limit->origin == OptionOrigin::Preset &&
         (options.tree_loop_vectorize || options.tree_slp_vectorize) &&
-        !subtarget.target().native_vector_widths.empty();
+        !subtarget.vector_widths().empty();
     const auto preset = [&](std::string_view key) {
         const auto* option = find_resolved_option(options, key);
         return option && option->origin == OptionOrigin::Preset;
@@ -35307,16 +35307,9 @@ unsigned preferred_vector_bits(const Subtarget& subtarget,
         if (converted.ec == std::errc{}) cap = parsed;
     }
     unsigned result{};
-    for (const auto& width :
-         subtarget.target().native_vector_widths) {
-        const auto feature = floating ? width.floating_feature
-                                      : width.integer_feature;
-        if (width.bits > cap || width.bits % element_bits != 0 ||
-            element_bits > width.lane_bits ||
-            width.bits / element_bits < 2 ||
-            (!feature.empty() && !subtarget.has_feature(feature))) {
-            continue;
-        }
+    for (const auto& width : subtarget.vector_widths()) {
+        if (width.bits > cap || width.bits % element_bits != 0 || width.bits / element_bits < 2 ||
+            !width.supports(subtarget, floating, element_bits)) continue;
         result = std::max(result, width.bits);
     }
     return result;
@@ -37790,10 +37783,11 @@ const VectorWidthEntry* slp_width(const Subtarget& subtarget) {
     // groups increase packing latency and register pressure without the
     // amortization available to a counted loop.
     const VectorWidthEntry* selected = nullptr;
-    for (const auto& width : subtarget.target().native_vector_widths) {
-        if (width.bits < 128 || (!width.floating_feature.empty() &&
-            !subtarget.has_feature(width.floating_feature))) continue;
-        if (!selected || width.bits < selected->bits) selected = &width;
+    for (const auto& width : subtarget.vector_widths()) {
+        if (!width.supports(subtarget, true, 32)) continue;
+        // Prefer a full vector where available, otherwise pack pairs.
+        if (!selected || (width.bits >= 128 && (selected->bits < 128 || width.bits < selected->bits)))
+            selected = &width;
     }
     return selected;
 }
@@ -37843,10 +37837,10 @@ bool vectorize_constant_stores_for_size(ManagedFunction& function, hir::Module& 
                 const auto& first = run[start];
                 unsigned lanes = 1;
                 int best = 0;
-                for (const auto& width : target.native_vector_widths) {
+                for (const auto& width : subtarget.vector_widths()) {
                     const auto count = width.bits / first.bits;
-                    if (count < 2 || count > run.size() - start || first.bits > width.lane_bits ||
-                        (!width.floating_feature.empty() && !subtarget.has_feature(width.floating_feature)))
+                    if (count < 2 || count > run.size() - start ||
+                        !width.supports(subtarget, true, first.bits))
                         continue;
                     const auto zero = std::ranges::all_of(std::span(run).subspan(start, count),
                                                           &ConstantStore::zero);
@@ -37940,10 +37934,9 @@ bool vectorize_slp(ManagedFunction& function, hir::Module& hir_module,
     if (!width_entry) return false;
     const auto vector_bits = width_entry->bits;
     const auto lane_bits = width_entry->lane_bits;
-    const bool native_pair = std::ranges::any_of(subtarget.target().native_vector_widths,
+    const bool native_pair = std::ranges::any_of(subtarget.vector_widths(),
         [&](const auto& width) {
-            return width.bits == 64 && (width.floating_feature.empty() ||
-                                        subtarget.has_feature(width.floating_feature));
+            return width.bits == 64 && width.supports(subtarget, true, 32);
         });
     const auto extract_pair = native_pair ? subtarget.vector_operation(
         {CostedVectorOperation::ExtractOrdered, 32, 64, true}) : std::nullopt;
@@ -38467,7 +38460,7 @@ void vectorize_reduction_loops(ManagedFunction& function,
                                const LoopForest& forest, const ManagedModule& managed) {
     const auto& loops = forest.canonical_loops();
     if (options.optimize_for != OptimizationGoal::Speed || loops.empty() ||
-        subtarget.target().native_vector_widths.empty()) return;
+        subtarget.vector_widths().empty()) return;
     const auto counts = sample_block_counts(managed, function, hir_module);
     std::vector<CompletePeel> single_passes;
     auto definitions = value_definition_blocks(function);
@@ -41956,7 +41949,7 @@ void optimize_after_inlining(ManagedModule& module, hir::Module& hir_context,
             PassId::MemoryVectorization,
             [&](ManagedFunction& function, FunctionAnalysisManager& analyses) {
                 bool outputs = false;
-                if (!subtarget.target().native_vector_widths.empty() &&
+                if (!subtarget.vector_widths().empty() &&
                     options.optimize_for == OptimizationGoal::Speed) {
                     while (vectorize_interleaved_loops(function, hir_context, subtarget, options,
                                analyses.loops().canonical_loops(), analyses.uses()) ||

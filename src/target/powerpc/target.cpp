@@ -8,6 +8,7 @@
 #include "target/powerpc/costs.hpp"
 #include "target/powerpc/instructions.hpp"
 #include "target/powerpc/linker.hpp"
+#include "target/powerpc/machine.hpp"
 #include "target/subtarget.hpp"
 #include "target/target.hpp"
 
@@ -139,14 +140,14 @@ TargetInfo make_target() {
     // r13 and r2 hold _SDA_BASE_ and _SDA2_BASE_.
     result.data_base_registers = {"r13", "r2"};
     result.selected_integer_bits = [](const Subtarget&) { return 32U; };
+    result.native_vector_widths = {{64, {}, "paired", 32, false}};
+    result.native_vectors_available = [](const Subtarget& st) { return powerpc::float_gqr(st).has_value(); };
+    result.cost_model.vector_operation = &powerpc::vector_operation;
+    result.cost_model.memory_access = &powerpc::memory_access;
     result.select_pair_arithmetic = true;
     result.cost_model.integer_register_bits = [](const Subtarget&) { return 32U; };
     result.cost_model.integer_operation = &powerpc::integer_operation;
     result.cost_model.bit_operation = &powerpc::bit_operation;
-    // The integer unit accesses words at any alignment.
-    result.cost_model.memory_access = [](const Subtarget&, const CompilerOptions&, const MemoryAccessCostQuery& query) {
-        return !query.vector && query.bytes <= 4 ? 1U : 0U;
-    };
     result.cost_model.count_register = true;
     result.cost_model.base_displacement = [](std::uint64_t, std::int64_t n) { return n >= -32768 && n <= 32767; };
     result.cost_model.indexed_address = [](const Subtarget&, std::uint64_t scale, unsigned) {

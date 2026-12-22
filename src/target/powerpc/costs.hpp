@@ -7,6 +7,32 @@
 
 namespace cross::powerpc {
 
+inline unsigned memory_access(const Subtarget& target, const CompilerOptions&, const MemoryAccessCostQuery& query) {
+    if (query.vector)
+        return !target.vector_widths().empty() && query.bytes == 8 && query.alignment >= 4 ? query.count : 0;
+    // The integer unit accesses words at any alignment.
+    return query.bytes <= 4 ? query.count : 0;
+}
+
+inline std::vector<InstructionCostId> vector_operation(const Subtarget& target, const VectorOperationCostQuery& query) {
+    if (target.vector_widths().empty() || !query.floating || query.element_bits != 32 ||
+        (query.vector_bits != 64 && query.vector_bits != 32)) return {};
+    using O = CostedVectorOperation;
+    const bool pair = query.vector_bits == 64;
+    const auto cost = [&](std::string_view name) { return *find_instruction_cost(target.target(), name); };
+    switch (query.operation) {
+    case O::Add: return {cost(pair ? "ps_add" : "fadds")};
+    case O::Subtract: return {cost(pair ? "ps_sub" : "fsubs")};
+    case O::Multiply: return {cost(pair ? "ps_mul" : "fmuls")};
+    case O::Divide: return {cost(pair ? "ps_div" : "fdivs")};
+    case O::BitXor: return {cost(pair ? "ps_neg" : "fneg")};
+    case O::ExtractOrdered: return {cost("ps_merge11")};
+    case O::DeinterleaveTwo: return {cost("ps_merge00"), cost("ps_merge11")};
+    case O::DeinterleaveFour: return std::vector<InstructionCostId>(4, cost("ps_merge00"));
+    default: return {};
+    }
+}
+
 inline std::vector<InstructionCostId> integer_operation(const Subtarget& subtarget, CostedIntegerOperation op,
                                                        const IntegerOperationCostQuery& query) {
     using O = CostedIntegerOperation;

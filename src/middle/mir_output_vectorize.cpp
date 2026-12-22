@@ -197,10 +197,8 @@ public:
 
     bool native_shape(hir::TypeId type) const {
         const auto width = bits(type);
-        return std::ranges::any_of(target.target().native_vector_widths, [&](const auto& shape) {
-            const auto feature = floating(type) ? shape.floating_feature : shape.integer_feature;
-            return shape.bits == lanes * width && width <= shape.lane_bits &&
-                   (feature.empty() || target.has_feature(feature));
+        return std::ranges::any_of(target.vector_widths(), [&](const auto& shape) {
+            return shape.bits == lanes * width && shape.supports(target, floating(type), width);
         });
     }
 
@@ -938,7 +936,7 @@ bool vectorize_output_loops(ManagedFunction& function, hir::Module& module,
                             const Subtarget& target, const CompilerOptions& options,
                             std::span<const CanonicalLoop> loops, const DominatorTree& dom,
                             const UseLists& uses) {
-    if (options.optimize_for != OptimizationGoal::Speed || target.target().native_vector_widths.empty() ||
+    if (options.optimize_for != OptimizationGoal::Speed || target.vector_widths().empty() ||
         loops.size() < 2 || options.floating_environment.behavior != floating::ExceptionBehavior::Ignore)
         return false;
     for (const auto& outer : loops) {

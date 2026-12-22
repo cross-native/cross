@@ -149,9 +149,13 @@ private:
             });
         });
         count_uses();
-        if (!vector_parts_.empty()) find_pair_copies();
         find_fused_comparisons();
         find_byte_swaps();
+        if (!vector_parts_.empty()) find_pair_copies();
+        if (gqr_ && accesses_ && options_.tree_slp_vectorize && options_.machine_combine &&
+            options_.optimize_for == OptimizationGoal::Speed &&
+            mir::exception_behavior(*source_, hir_, options_.floating_environment) == floating::ExceptionBehavior::Ignore)
+            find_adjacent_pairs();
         // A boolean used only for control flow need never enter a GPR.
         // Follow inverted tests too, counting each MIR edge just once.
         auto remaining = uses_;
@@ -265,8 +269,10 @@ private:
             return (item.integer & 0x7f800000) || !(item.integer & 0x007fffff);
         case K::Binary: return options_.floating_environment.flush_denormal_results;
         case K::Cast:
-            if (item.cast == mir::CastOperation::Reinterpret)
-                return native::interfaces::is_vector(hir_, value(item.operands[0]).type) && safe(item.operands[0]);
+            if (item.cast == mir::CastOperation::Reinterpret) {
+                const auto type = value(item.operands[0]).type;
+                return (native::interfaces::is_vector(hir_, type) || is_floating(hir_, type)) && safe(item.operands[0]);
+            }
             return options_.floating_environment.flush_denormal_results;
         case K::Unary: case K::Splat: case K::ExtractElement: return safe(item.operands[0]);
         case K::InsertElement: return safe(item.operands[0]) && safe(item.operands[2]);
@@ -298,8 +304,146 @@ private:
     }
     Register part(mir::ValueId id, unsigned n) const { return vector_parts_.at(id.value)[n]; }
     struct Lane { Register data; bool second; };
+    std::unordered_map<unsigned, Lane> loaded_lanes_;
+    std::unordered_map<unsigned, mir::ValueId> paired_stores_;
+
+    mir::ValueId float_source(mir::ValueId id) const {
+        while (value(id).kind == K::Cast && value(id).cast == mir::CastOperation::Reinterpret &&
+               is_floating(hir_, value(value(id).operands.front()).type))
+            id = value(id).operands.front();
+        return id;
+    }
+
+    // Keep reads together only between writes. Delay a store only across
+    // pure computations, so even pointers into the same array are safe.
+    void find_adjacent_pairs() {
+        struct Access { mir::ValueId id; mir::MemoryAddress address; };
+        std::unordered_set<unsigned> used;
+        const auto claim = [&](const auto& self, mir::ValueId x, mir::ValueId y) -> void {
+            x = float_source(x);
+            y = float_source(y);
+            if (packable(x, y)) {
+                for (unsigned i = 0; i < 2; ++i) self(self, value(x).operands[i], value(y).operands[i]);
+            } else {
+                for (auto input : {x, y}) {
+                    const auto found = loaded_lanes_.find(input.value);
+                    if (found != loaded_lanes_.end()) used.insert(found->second.data.id);
+                }
+            }
+        };
+        for (const auto& block : source_->blocks) {
+            std::vector<Access> reads;
+            std::optional<Access> store;
+            for (const auto id : block.values) {
+                const auto& item = value(id);
+                const bool read = item.kind == K::PointerLoad;
+                const bool write = item.kind == K::PointerStore;
+                if (!read && !write && !item.effect_input && !item.effect_output) continue;
+                if (!read) reads.clear();
+                if (!write) store.reset();
+                if ((!read && !write) || item.is_volatile_access || item.bit_field_region) {
+                    reads.clear();
+                    store.reset();
+                    continue;
+                }
+                const auto type = read ? item.type : value(item.operands[1]).type;
+                const auto access = accesses_->access(item);
+                if (!is_floating(hir_, type) || type_bits(hir_, type) != 32 || access_alignment(item, type) < 4 ||
+                    !access || access->address.base != mir::MemoryAddress::Base::Value) {
+                    store.reset();
+                    continue;
+                }
+                auto previous = access->address;
+                if (previous.offset < INT64_MIN + 4) continue;
+                previous.offset -= 4;
+                if (read) {
+                    const auto found = std::ranges::find(reads, previous, &Access::address);
+                    if (found == reads.end()) {
+                        if (reads.size() == 16) reads.erase(reads.begin());
+                        reads.push_back({id, access->address});
+                        continue;
+                    }
+                    const auto reg = new_floating(pair_bits);
+                    loaded_lanes_.emplace(found->id.value, Lane{reg, false});
+                    loaded_lanes_.emplace(id.value, Lane{reg, true});
+                    reads.erase(found);
+                } else if (store && store->address == previous && options_.floating_environment.flush_denormal_results &&
+                           packable(float_source(value(store->id).operands[1]), float_source(item.operands[1]))) {
+                    claim(claim, value(store->id).operands[1], item.operands[1]);
+                    paired_stores_[id.value] = store->id;
+                    fused_.insert(store->id.value);
+                    store.reset();
+                } else store = Access{id, access->address};
+            }
+        }
+        // Without a packed consumer two lfs are cheaper than unpacking.
+        std::erase_if(loaded_lanes_, [&](const auto& it) { return !used.contains(it.second.data.id); });
+    }
+    bool packable(mir::ValueId x, mir::ValueId y) const {
+        const auto& a = value(x);
+        const auto& b = value(y);
+        if (a.kind != K::Binary || b.kind != K::Binary || uses_[x.value] != 1 || uses_[y.value] != 1) return false;
+        if (a.binary == b.binary)
+            return a.binary == B::Add || a.binary == B::Subtract || a.binary == B::Multiply ||
+                   a.binary == B::SignedDivide;
+        // A complex product interleaves a difference and a sum.
+        return a.binary == B::Subtract && b.binary == B::Add &&
+               std::ranges::all_of(a.operands, [&](auto id) { return binary_is(id, B::Multiply); }) &&
+               std::ranges::all_of(b.operands, [&](auto id) { return binary_is(id, B::Multiply); });
+    }
+    Register pack(mir::ValueId x, mir::ValueId y) {
+        x = float_source(x);
+        y = float_source(y);
+        const auto& a = value(x);
+        const auto& b = value(y);
+        if (!packable(x, y)) {
+            const auto first = scalar(x);
+            const auto second = scalar(y);
+            if (first.data == second.data && !first.second && second.second) return first.data;
+            const auto to = new_floating(pair_bits);
+            merge(to, first, second);
+            return to;
+        }
+        if (a.binary == B::Multiply) {
+            for (unsigned i = 0; i < 2; ++i) if (a.operands[i] == b.operands[i]) {
+                const auto factor = scalar(a.operands[i]);
+                const auto data = pack(a.operands[1 - i], b.operands[1 - i]);
+                return compute_floating(factor.second ? Opcode::PsMuls1 : Opcode::PsMuls0,
+                                        pair_bits, {data, factor.data});
+            }
+        }
+        const auto left = pack(a.operands[0], b.operands[0]);
+        const auto right = pack(a.operands[1], b.operands[1]);
+        if (a.binary != b.binary) {
+            const auto real = compute_floating(Opcode::Fsubs, 32, {left, right});
+            const auto imag = compute_floating(Opcode::PsAdd, pair_bits, {left, right});
+            return compute_floating(Opcode::PsMerge01, pair_bits, {real, imag});
+        }
+        const auto op = a.binary == B::Add ? Opcode::PsAdd : a.binary == B::Subtract ? Opcode::PsSub :
+                        a.binary == B::Multiply ? Opcode::PsMul : Opcode::PsDiv;
+        return compute_floating(op, pair_bits, {left, right});
+    }
+    bool lower_combined(const V& item) override {
+        if (const auto it = loaded_lanes_.find(item.id.value); it != loaded_lanes_.end()) {
+            const auto [data, second] = it->second;
+            if (!second) {
+                quantized_access(data, address_of(item.operands[0], 8), true, *gqr_, false, false);
+                copy(reg(item.id), data);
+            } else define(Opcode::PsMerge11, reg(item.id), {data, data});
+            return true;
+        }
+        if (const auto it = paired_stores_.find(item.id.value); it != paired_stores_.end()) {
+            const auto& low = value(it->second);
+            const auto data = pack(low.operands[1], item.operands[1]);
+            quantized_access(data, address_of(low.operands[0], 8), false, *gqr_, false, false);
+            return true;
+        }
+        return false;
+    }
 
     Lane scalar(mir::ValueId id) {
+        id = float_source(id);
+        if (const auto it = loaded_lanes_.find(id.value); it != loaded_lanes_.end()) return it->second;
         const auto& item = value(id);
         if (item.kind == K::ExtractElement) {
             const auto lane = constant_of(item.operands[1]);
@@ -339,7 +483,11 @@ private:
         for (unsigned n = 0; n < parts.size(); ++n) {
             const auto to = part(item.id, n);
             if (n != *lane / 2) copy(to, parts[n]);
-            else if (*lane % 2) merge(to, {src, false}, added);
+            else if (value(input).kind == K::Splat) {
+                const auto other = scalar(value(input).operands.front());
+                if (*lane % 2) merge(to, other, added);
+                else merge(to, added, other);
+            } else if (*lane % 2) merge(to, {src, false}, added);
             else merge(to, added, {src, true});
         }
     }

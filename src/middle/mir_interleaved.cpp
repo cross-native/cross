@@ -395,7 +395,7 @@ struct MapGroup {
             return b.operation(at, read, effect);
         };
         std::array<ValueId, 4> columns;
-        if (lanes == 2) {
+        if (lanes == 2 && preferred_vector_bits(target, options, false, 32)) {
             // Pairs expose complete structure loads to native lane packing.
             for (unsigned k = 0; k < n; ++k) {
                 const auto low = load(k, false);
@@ -405,11 +405,14 @@ struct MapGroup {
         } else {
             std::array<ValueId, 4> rows;
             for (unsigned k = 0; k < n; ++k) rows[k] = load(k * lanes, true);
+            // Two pairs make one four-field record. Unzip corresponding
+            // halves of consecutive records, not the halves of one record.
+            if (n == 4 && lanes == 2) std::swap(rows[1], rows[2]);
             for (unsigned k = 0; k < n; k += 2) {
                 columns[k] = unzip(rows[k], rows[k + 1], 0);
                 columns[k + 1] = unzip(rows[k], rows[k + 1], 1);
             }
-            if (n == 4) {
+            if (n == 4 && lanes == 4) {
                 rows = columns;
                 for (unsigned k = 0; k < 4; ++k)
                     columns[k] = unzip(rows[k % 2], rows[k % 2 + 2], k / 2);

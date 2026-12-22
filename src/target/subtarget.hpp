@@ -131,6 +131,7 @@ public:
     [[nodiscard]] std::optional<std::vector<InstructionCostId>>
     vector_operation(const VectorOperationCostQuery& query) const;
     [[nodiscard]] unsigned integer_register_bits() const;
+    [[nodiscard]] std::span<const VectorWidthEntry> vector_widths() const { return vector_widths_; }
     [[nodiscard]] std::optional<std::uint64_t> known_register(std::string_view name) const;
     [[nodiscard]] unsigned selected_integer_bits() const;
     // The instructions of one load or store, zero when it has none; without
@@ -191,6 +192,7 @@ private:
     std::string cpu_;
     std::string tune_;
     std::vector<std::string> enabled_features_;
+    std::span<const VectorWidthEntry> vector_widths_;
     std::vector<std::pair<std::string_view, std::uint64_t>> known_registers_;
     std::vector<std::uint64_t> enabled_feature_words_;
     HazardStages hazard_stages_;

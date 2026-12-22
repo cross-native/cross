@@ -705,6 +705,8 @@ struct VectorWidthEntry {
     std::string_view integer_feature;
     std::string_view floating_feature;
     unsigned lane_bits{64};
+    bool integer_lanes{true};
+    bool supports(const Subtarget& subtarget, bool floating, unsigned element_bits) const;
 };
 
 // Source-level pointer spaces are distinct from Machine IR frame/outgoing
@@ -1253,6 +1255,8 @@ struct TargetInfo {
     // The registered ABI places a naked function's automatic endpoints;
     // otherwise they must be explicit.
     bool places_naked_endpoints{};
+    // Some vector instructions require register state promised by a profile.
+    bool (*native_vectors_available)(const Subtarget&){};
 
     std::uint32_t record_transfer_limit_bytes{max_record_transfer_bytes};
     bool expand_wide_integer_vector_lanes{};

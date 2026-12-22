@@ -136,6 +136,12 @@ std::optional<unsigned> Subtarget::select_cost(
     return path_latency(target_->cost_model.select(*this, query));
 }
 
+bool VectorWidthEntry::supports(const Subtarget& subtarget, bool floating, unsigned element_bits) const {
+    const auto feature = floating ? floating_feature : integer_feature;
+    return (floating || integer_lanes) && element_bits <= lane_bits &&
+           (feature.empty() || subtarget.has_feature(feature));
+}
+
 std::optional<std::vector<InstructionCostId>> Subtarget::vector_operation(
     const VectorOperationCostQuery& query) const {
     if (!target_ || !target_->cost_model.vector_operation) return std::nullopt;
@@ -184,7 +190,7 @@ unsigned Subtarget::selected_integer_bits() const {
 unsigned Subtarget::memory_access_instructions(
     const CompilerOptions& options, const MemoryAccessCostQuery& query) const {
     if (target_ && target_->cost_model.memory_access) {
-        if (query.count > 1 && target_->native_vector_widths.empty()) {
+        if (query.count > 1 && vector_widths_.empty()) {
             auto single = query;
             single.count = 1;
             return query.count * target_->cost_model.memory_access(*this, options, single);
@@ -966,6 +972,8 @@ std::optional<Subtarget> resolve_subtarget(const TargetInfo& target,
                 std::uint64_t{1} << (index % 64U);
         }
     }
+    if (!target.native_vectors_available || target.native_vectors_available(result))
+        result.vector_widths_ = target.native_vector_widths;
     return result;
 }
 

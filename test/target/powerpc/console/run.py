@@ -59,11 +59,17 @@ for profile in ("gamecube", "wii"):
     target = "-mprofile=" + profile
     subprocess.run([assembler, target, start, "-o", work / "start.o"], check=True)
     flags = [cc, target, "-O2", "-fcheck-machine-writes"]
-    for name in ("main", "data", "paired"):
-        if name == "paired":
-            flags.append("-ffp-contract=fast")
+    for name in ("main", "data"):
         subprocess.run([*flags, "-c", root / (name + ".x"), "-o", work / (name + ".o")], check=True)
-    pairs = subprocess.check_output([*flags, "-S", root / "paired.x", "-o", "-"], text=True)
+    def compile_program(name, *extra):
+        args = [*flags, *extra, root / (name + ".x")]
+        subprocess.run([*args, "-c", "-o", work / (name + ".o")], check=True)
+        return subprocess.check_output([*args, "-S", "-o", "-"], text=True)
+
+    pairs = compile_program("paired", "-ffp-contract=fast")
+    loops = compile_program("loops", "-O3", "-ffp-contract=off")
+    assert "ps_add " in loops.split(".size update")[0]
+    assert "psq_st " in loops.split("complex_product:")[1].split(".size")[0]
     for op in ("add", "sub", "mul", "div", "neg", "madd", "msub", "nmadd", "nmsub", "muls0", "muls1",
                "madds0", "madds1", "merge11"):
         assert "ps_" + op + " " in pairs, op
@@ -74,7 +80,7 @@ for profile in ("gamecube", "wii"):
         assert part in assembly, part
     image = work / "boot.dol"
     subprocess.run([linker, "--oformat=dol", *layout, work / "start.o", work / "main.o", work / "data.o",
-                    work / "paired.o", "-o", image], check=True)
+                    work / "paired.o", work / "loops.o", "-o", image], check=True)
     blob = image.read_bytes()
     header = struct.unpack_from(">64I", blob)
     assert header[56] == header[18] == 0x80003100 and not any(header[57:])
