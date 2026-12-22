@@ -67,6 +67,14 @@ private:
         const auto consume = [&](mir::ValueId id) {
             while (--remaining[id.value] == 0) {
                 const auto& item = value(id);
+                if ((item.kind == mir::ValueKind::Intrinsic && item.intrinsic == mir::IntrinsicOperation::Expect) ||
+                    (item.kind == mir::ValueKind::Cast && (item.cast == mir::CastOperation::ZeroExtend ||
+                                                           item.cast == mir::CastOperation::SignExtend) &&
+                     !lives_in_pair(item.type))) {
+                    fused_.insert(id.value);
+                    id = item.operands[0];
+                    continue;
+                }
                 if (item.kind == mir::ValueKind::Binary && mir::is_comparison(item.binary) &&
                     !lives_in_floating(value(item.operands[0]).type)) {
                     fused_.insert(id.value);
@@ -487,6 +495,8 @@ private:
     }
     unsigned set_flags(mir::ValueId id) {
         if (fused_.contains(id.value)) {
+            if (value(id).kind == mir::ValueKind::Intrinsic || value(id).kind == mir::ValueKind::Cast)
+                return set_flags(value(id).operands[0]);
             if (unary_is(id, mir::UnaryOperation::IsZero)) return set_flags(value(id).operands[0]) ^ 4;
             return compare(value(id));
         }
@@ -506,14 +516,16 @@ private:
         insn.uses = {cr()};
     }
     void is_zero(Register to, Register from, bool invert) {
-        if (invert) {
+        if (invert && options_.optimize_for != OptimizationGoal::Speed) {
             const auto tmp = new_register(32);
             with_carry(define(Opcode::Addic, tmp, {from}, {~std::uint64_t{0}}), false);
             with_carry(define(Opcode::Subfe, to, {tmp, from}), true);
             return;
         }
         const auto zeros = compute(Opcode::Cntlzw, 32, {from});
-        shift(B::ShiftRightLogical, to, zeros, 5);
+        const auto result = invert ? new_register(32) : to;
+        shift(B::ShiftRightLogical, result, zeros, 5);
+        if (invert) define(Opcode::Xori, to, {result}, {1});
     }
     bool immediate(B op, Register to, Register a, std::uint32_t n) {
         const auto signed_word = static_cast<std::int32_t>(n);

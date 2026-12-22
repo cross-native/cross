@@ -340,8 +340,14 @@ private:
                     if (smallest != 0) layouts[layout_count++] = {0, largest + 1U};
                 }
                 for (std::size_t layout = 0; layout < layout_count; ++layout) {
-                    const auto [base, span] = layouts[layout];
+                    auto [base, span] = layouts[layout];
                     if (span == 0 || span > maximum_entries) continue;
+                    // The unguarded form appends one final fallback
+                    // entry at index span. Charge the other holes here.
+                    if (policy_.pad_to_bound && policy_.goal == OptimizationGoal::Speed && !base &&
+                        bound && *bound > span && *bound < maximum_entries && *bound < speed_growth * seen.size() &&
+                        !unreachable(fallback))
+                        span = *bound;
                     const bool bounded =
                         !unreachable(fallback) && !(base == 0 && bound && *bound <= span);
                     const auto entries = span + (bounded ? 0U : 1U);

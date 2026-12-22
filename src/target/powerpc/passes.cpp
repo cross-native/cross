@@ -231,9 +231,13 @@ void expand_table(machine::Function& f, const hir::Module& module, std::size_t a
     for (auto entry : table.entries)
         if (std::ranges::find(destinations, entry) == destinations.end()) destinations.push_back(entry);
     if (table.bounded) {
-        const auto bound = temp();
-        make(Opcode::MovImmediate, bound, {}, {immediate_operand(table.entries.size())});
-        make(Opcode::Cmplw, cr(), {key, bound}, {register_operand(key), register_operand(bound)});
+        if (table.entries.size() <= 65535) {
+            make(Opcode::Cmplwi, cr(), {key}, {register_operand(key), immediate_operand(table.entries.size())});
+        } else {
+            const auto bound = temp();
+            make(Opcode::MovImmediate, bound, {}, {immediate_operand(table.entries.size())});
+            make(Opcode::Cmplw, cr(), {key, bound}, {register_operand(key), register_operand(bound)});
+        }
         machine::Block body;
         body.id = {static_cast<unsigned>(f.blocks.size())};
         body.location = head.location;
@@ -258,14 +262,12 @@ void expand_table(machine::Function& f, const hir::Module& module, std::size_t a
     symbol.name = table_label(module, f, index);
     symbol.jump_table = static_cast<unsigned>(index);
     const auto high = temp();
-    const auto base = temp();
     const auto offset = temp();
     const auto entry = temp();
-    make(Opcode::Lis, high, {}, {symbol});
-    make(Opcode::Addi, base, {high}, {register_operand(high), symbol});
     make(Opcode::Rlwinm, offset, {key},
          {register_operand(key), immediate_operand(2), immediate_operand(0), immediate_operand(29)});
-    make(Opcode::Lwz, entry, {base, offset}, {register_operand(base), register_operand(offset)}).may_load = true;
+    make(Opcode::Addis, high, {offset}, {register_operand(offset), symbol});
+    make(Opcode::Lwz, entry, {high}, {register_operand(high), symbol}).may_load = true;
     make(Opcode::Mtctr, hard(ctr), {entry}, {register_operand(entry)});
     dispatch.uses = {hard(ctr)};
     dispatch.operands = {register_operand(hard(ctr))};
@@ -612,6 +614,12 @@ void optimize_selected(native::FunctionLowering& lowering) {
         policy.goal = options.optimize_for;
         policy.costs = table_costs();
         policy.equality_branch = equality_branch;
+        policy.pad_to_bound = true;
+        policy.selector_maximum = [](const auto& block, auto r) -> std::optional<std::uint64_t> {
+            for (const auto& i : block.instructions)
+                if (i.opcode == Opcode::Rlwinm && i.defs.front() == r) return rotate_mask(i);
+            return {};
+        };
         policy.is_phi = [](const auto& i) { return i.opcode == Opcode::Phi; };
         policy.is_addressable = [&](auto id) {
             return std::ranges::any_of(f.labels, [&](const auto& label) { return label.block == id; });
@@ -622,6 +630,8 @@ void optimize_selected(native::FunctionLowering& lowering) {
             if (code.empty()) continue;
             if (auto table = native::jump_table_index(code.back())) expand_table(f, lowering.module, at, *table);
         }
+        if (options.machine_combine && options.register_allocation && fold_fields(f))
+            (void)native::eliminate_dead_definitions(f, {}, true);
         return true;
     });
     const auto constant = [](const machine::Instruction& i) {
@@ -732,6 +742,28 @@ void fold_updates(machine::Function& function) {
             add = {};
         }
         std::erase_if(code, [](const auto& i) { return i.kind == InstructionKind::Target && i.opcode.empty(); });
+    }
+}
+
+// The four FP outcomes are exclusive. For an ordered <= or >=, branch
+// on either accepted outcome (or on the other two after inversion)
+// rather than waiting for the serialized CR operation.
+void branch_on_outcomes(machine::Function& function) {
+    for (auto& block : function.blocks) {
+        auto& code = block.instructions;
+        for (std::size_t n = 1; n < code.size(); ++n) {
+            auto& combine = code[n - 1];
+            auto& branch = code[n];
+            if (combine.opcode != Opcode::Cror || branch.opcode != Opcode::Bc) continue;
+            const auto bit = imm(combine, 0);
+            const auto test = imm(branch, 0);
+            if ((test & 3) != bit) continue;
+            const bool invert = test & 4;
+            combine.opcode = Opcode::Bc;
+            combine.defs.clear();
+            combine.operands = {immediate_operand(bit ^ invert), branch.operands[1]};
+            branch.operands[0] = immediate_operand(invert ? 3 : 2);
+        }
     }
 }
 

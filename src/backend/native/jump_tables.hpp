@@ -53,6 +53,9 @@ struct JumpTablePolicy {
     JumpTableCosts costs;
     // Require a cycle saving to accept growth under the speed goal.
     bool break_speed_ties_by_size{};
+    // Allow trailing fallback entries up to a known selector maximum
+    // instead of a range check at speed goals.
+    bool pad_to_bound{};
 };
 
 // A ladder is a chain of equality branches on one selector, each reached by

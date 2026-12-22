@@ -133,7 +133,7 @@ private:
         bool first = !explicit_output;
         for (const auto& arg : i.operands) {
             text += first ? " " : ",";
-            text += operand(arg, op == Opcode::Lis);
+            text += operand(arg, op == Opcode::Lis || op == Opcode::Addis);
             first = false;
         }
         line(text);

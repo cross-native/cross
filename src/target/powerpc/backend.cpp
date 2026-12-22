@@ -242,6 +242,8 @@ private:
             if (diagnostics.errors()) return false;
             if (options.peephole2 && options.register_allocation) fold_updates(function);
             if (options.machine_combine) reuse_integer_flags(function);
+            if (options.machine_combine && options.optimize_for == OptimizationGoal::Speed)
+                branch_on_outcomes(function);
             if (options.schedule_insns2 && options.optimize_for == OptimizationGoal::Speed && !entity.naked)
                 schedule_words(function, subtarget);
         }

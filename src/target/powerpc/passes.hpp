@@ -17,6 +17,7 @@ void optimize_allocated(machine::Function& function, const CompilerOptions& opti
 void share_tails(machine::Function& function);
 void elide_copies(machine::Function& function);
 void fold_updates(machine::Function& function);
+void branch_on_outcomes(machine::Function& function);
 bool schedule_values(native::FunctionLowering& lowering);
 void schedule_words(machine::Function& function, const Subtarget& subtarget);
 void reuse_integer_flags(machine::Function& function);

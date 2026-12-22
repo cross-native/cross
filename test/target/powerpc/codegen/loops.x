@@ -29,6 +29,20 @@
     return sum;
 }
 
+[[noinline]] global u32 masked_dispatch(u32 key, u32 x) {
+    u32 tag = (key >> 3) & 15u32;
+    if (tag == 0u32) return x;
+    if (tag == 1u32) return x + 2u32;
+    if (tag == 2u32) return x ^ 7u32;
+    if (tag == 3u32) return x >> 1;
+    if (tag == 4u32) return x - 3u32;
+    if (tag == 5u32) return x * 4u32;
+    if (tag == 6u32) return ~x;
+    if (tag == 7u32) return x | 5u32;
+    if (tag == 8u32) return x & 9u32;
+    return 23u32;
+}
+
 global i32 test() {
     volatile u32 limit = 5u32;
     if (countdown(0u32, &limit) != 0u32 || countdown(1u32, &limit) != 1u32 ||
@@ -40,5 +54,6 @@ global i32 test() {
     if (words[0] != 4u32 || words[8] != 12u32) return 3;
     u32 *links[4] = {words, words + 8, words, words + 8};
     if (walk(links, 4u32) != 36u32 || words[0] != 20u32) return 4;
+    if (masked_dispatch(0xffffffffu32, 4u32) != 23u32 || masked_dispatch(42u32, 7u32) != 28u32) return 5;
     return 0;
 }
