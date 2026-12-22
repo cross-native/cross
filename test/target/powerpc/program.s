@@ -102,6 +102,15 @@ case2:
 	cmpwi	%r4, 31
 	bne-	fail
 
+	li	%r31, 9			# calls that Linux compilers mark for a table
+	li	%r3, 4
+	.reloc	., R_PPC_PLTREL24, triangle
+	bl	.
+	.reloc	., R_PPC_LOCAL24PC, triangle
+	bl	.
+	cmpwi	%r3, 55
+	bne-	fail
+
 	li	%r0, 4			# write
 	li	%r3, 1
 	lis	%r4, message@ha

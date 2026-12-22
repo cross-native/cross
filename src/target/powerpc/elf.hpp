@@ -25,6 +25,8 @@ enum : std::uint32_t {
     r_ppc_rel14 = 11,
     r_ppc_rel14_brtaken = 12,
     r_ppc_rel14_brntaken = 13,
+    r_ppc_pltrel24 = 18,
+    r_ppc_local24pc = 23,
     r_ppc_uaddr32 = 24,
     r_ppc_uaddr16 = 25,
     r_ppc_rel32 = 26,

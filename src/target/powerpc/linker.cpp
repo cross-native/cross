@@ -26,8 +26,9 @@ constexpr std::pair<std::uint32_t, const char*> relocation_names[] = {
     {r_ppc_addr16_ha, "R_PPC_ADDR16_HA"}, {r_ppc_addr14, "R_PPC_ADDR14"},
     {r_ppc_addr14_brtaken, "R_PPC_ADDR14_BRTAKEN"}, {r_ppc_addr14_brntaken, "R_PPC_ADDR14_BRNTAKEN"},
     {r_ppc_rel24, "R_PPC_REL24"}, {r_ppc_rel14, "R_PPC_REL14"}, {r_ppc_rel14_brtaken, "R_PPC_REL14_BRTAKEN"},
-    {r_ppc_rel14_brntaken, "R_PPC_REL14_BRNTAKEN"}, {r_ppc_uaddr32, "R_PPC_UADDR32"},
-    {r_ppc_uaddr16, "R_PPC_UADDR16"}, {r_ppc_rel32, "R_PPC_REL32"}, {r_ppc_sdarel16, "R_PPC_SDAREL16"},
+    {r_ppc_rel14_brntaken, "R_PPC_REL14_BRNTAKEN"}, {r_ppc_pltrel24, "R_PPC_PLTREL24"},
+    {r_ppc_local24pc, "R_PPC_LOCAL24PC"}, {r_ppc_uaddr32, "R_PPC_UADDR32"}, {r_ppc_uaddr16, "R_PPC_UADDR16"},
+    {r_ppc_rel32, "R_PPC_REL32"}, {r_ppc_sdarel16, "R_PPC_SDAREL16"},
     {r_ppc_emb_sda2rel, "R_PPC_EMB_SDA2REL"}, {r_ppc_emb_sda21, "R_PPC_EMB_SDA21"},
 };
 
@@ -232,14 +233,19 @@ void PowerPcLinker::relocate(const linker::RelocationContext& context, std::span
         case r_ppc_addr14_brtaken:
         case r_ppc_addr14_brntaken: branch(distance(s_a, 0), 0xfffcU, 16); break;
         case r_ppc_rel24:
+        case r_ppc_pltrel24:
+        case r_ppc_local24pc:
         case r_ppc_rel14:
         case r_ppc_rel14_brtaken:
         case r_ppc_rel14_brntaken: {
             context.pc_relative(offset);
             // A branch to an undefined weak symbol goes to the next
             // instruction.
-            const auto value = symbol.undefined ? 4 : distance(s_a, p);
-            if (type == r_ppc_rel24) branch(value, 0x03fffffcU, 26);
+            // A static program calls the function itself: the addend of a
+            // call through the procedure linkage table only says where the
+            // caller's register points into its global offset table.
+            const auto value = symbol.undefined ? 4 : distance(type == r_ppc_pltrel24 ? symbol.value : s_a, p);
+            if (type == r_ppc_rel24 || type == r_ppc_pltrel24 || type == r_ppc_local24pc) branch(value, 0x03fffffcU, 26);
             else branch(value, 0xfffcU, 16);
             break;
         }

@@ -938,7 +938,7 @@ in `.altmacro` mode, an argument `%expr` passes the expression's decimal
 value, `<text>` passes text, parameters may be named without a backslash, and
 `LOCAL` names labels unique to an expansion.
 
-For ELF output on all three targets, `.reloc offset, type[, expression]`
+For ELF output on every target, `.reloc offset, type[, expression]`
 emits an explicit relocation. A constant offset counts from the start of
 the current section. A label or `.` with an optional displacement selects a
 location after layout. Use a target relocation name such as `R_X86_64_PC32`,
@@ -2819,8 +2819,9 @@ IRIX-compatible formats (all but the `ts` emulations and `trad` formats)
 table's `sh_info` counts only the section symbols.
 
 **PowerPC.** `ld` applies `R_PPC_ADDR32`, `ADDR16` with its `_LO`, `_HI`, and
-`_HA` forms, `ADDR24`, `ADDR14`, `REL24`, `REL14`, `REL32`, the unaligned
-`UADDR32` and `UADDR16`, the hinted `_BRTAKEN` and `_BRNTAKEN` branches, and
+`_HA` forms, `ADDR24`, `ADDR14`, `REL24`, `REL14`, `REL32`, `LOCAL24PC` and
+`PLTREL24`, which calls the function itself, the unaligned `UADDR32` and
+`UADDR16`, the hinted `_BRTAKEN` and `_BRNTAKEN` branches, and
 the small data relocations `SDAREL16`, `EMB_SDA2REL`, and `EMB_SDA21`. The last
 one chooses the base register by the section of its symbol: `r13` for `.sdata`
 and `.sbss`, `r2` for `.sdata2` and `.sbss2`. `_SDA_BASE_` and `_SDA2_BASE_`

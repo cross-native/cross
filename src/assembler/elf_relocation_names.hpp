@@ -8,7 +8,8 @@
 
 namespace cross::assembler {
 
-// Relocation names accepted by the ELF64 x86/AArch64 and ELF MIPS assemblers.
+// Relocation names accepted by the ELF64 x86/AArch64 and ELF MIPS and PowerPC
+// assemblers.
 inline std::optional<std::uint32_t> named_relocation(unsigned machine, std::string_view name, bool elf64) {
     struct Name { std::string_view spelling; std::uint32_t type; unsigned bits{}; };
     static constexpr Name x86_64[] = {
@@ -301,6 +302,33 @@ inline std::optional<std::uint32_t> named_relocation(unsigned machine, std::stri
         {"R_MIPS_PC32", 248},
         {"R_MIPS_EH", 249},
     };
+    static constexpr Name powerpc[] = {
+        {"BFD_RELOC_NONE", 0},
+        {"R_PPC_NONE", 0},
+        {"BFD_RELOC_32", 1},
+        {"R_PPC_ADDR32", 1},
+        {"R_PPC_ADDR24", 2},
+        {"BFD_RELOC_16", 3},
+        {"R_PPC_ADDR16", 3},
+        {"R_PPC_ADDR16_LO", 4},
+        {"R_PPC_ADDR16_HI", 5},
+        {"R_PPC_ADDR16_HA", 6},
+        {"R_PPC_ADDR14", 7},
+        {"R_PPC_ADDR14_BRTAKEN", 8},
+        {"R_PPC_ADDR14_BRNTAKEN", 9},
+        {"R_PPC_REL24", 10},
+        {"R_PPC_REL14", 11},
+        {"R_PPC_REL14_BRTAKEN", 12},
+        {"R_PPC_REL14_BRNTAKEN", 13},
+        {"R_PPC_PLTREL24", 18},
+        {"R_PPC_LOCAL24PC", 23},
+        {"R_PPC_UADDR32", 24},
+        {"R_PPC_UADDR16", 25},
+        {"R_PPC_REL32", 26},
+        {"R_PPC_SDAREL16", 32},
+        {"R_PPC_EMB_SDA2REL", 108},
+        {"R_PPC_EMB_SDA21", 109},
+    };
     const auto lookup = [&](const auto& names) -> std::optional<std::uint32_t> {
         for (const auto& entry : names)
             if (entry.spelling == name && (!entry.bits || entry.bits == (elf64 ? 64U : 32U))) return entry.type;
@@ -310,6 +338,7 @@ inline std::optional<std::uint32_t> named_relocation(unsigned machine, std::stri
     case 62: return lookup(x86_64);
     case 183: return lookup(aarch64);
     case 8: return lookup(mips);
+    case 20: return lookup(powerpc);
     default: return std::nullopt;
     }
 }
