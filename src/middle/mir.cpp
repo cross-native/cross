@@ -9965,12 +9965,17 @@ bool verify_function(const ManagedFunction& function, const hir::Module& hir_mod
                     }
                 }
             }
+            // A scalar loaded through a pointer to const keeps the qualifier.
+            const auto lane = [&](hir::TypeId vector, ValueId scalar) {
+                const auto element = hir_module.type(vector).element;
+                return element && representation_compatible(
+                    hir_module, *element, function.values[scalar.value].type);
+            };
             if (value.kind == ValueKind::Splat) {
                 if (value.operands.size() != 1 ||
                     !vector_type(hir_module, value.type) ||
                     value.operands.front().value >= function.values.size() ||
-                    hir_module.type(value.type).element !=
-                        function.values[value.operands.front().value].type) {
+                    !lane(value.type, value.operands.front())) {
                     fail(value.location, "invalid vector splat");
                 }
             }
@@ -10001,14 +10006,12 @@ bool verify_function(const ManagedFunction& function, const hir::Module& hir_mod
                 } else {
                     const auto source_type =
                         function.values[value.operands[0].value].type;
-                    const auto& source = hir_module.type(source_type);
                     if (source_type != value.type ||
                         !vector_type(hir_module, source_type) ||
                         !integer_type(
                             hir_module,
                             function.values[value.operands[1].value].type) ||
-                        source.element !=
-                            function.values[value.operands[2].value].type) {
+                        !lane(source_type, value.operands[2])) {
                         fail(value.location, "vector insertion type mismatch");
                     }
                 }

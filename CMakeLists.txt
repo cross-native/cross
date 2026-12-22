@@ -10855,6 +10855,38 @@ if(BUILD_TESTING)
         set_tests_properties(cross_inline_context_runtime_aarch64_${mode} PROPERTIES
             SKIP_REGULAR_EXPRESSION "skipping: qemu-system-aarch64")
     endforeach()
+    set(const_lanes_source "${CMAKE_SOURCE_DIR}/test/middle/const_lanes.x")
+    foreach(level O2 O3)
+        add_test(NAME cross_const_lanes_x86_64_${level}
+            COMMAND "${CMAKE_COMMAND}" -DCC=$<TARGET_FILE:cross_cc> -DHOST_CXX=${CMAKE_CXX_COMPILER}
+                -DSOURCE=${const_lanes_source} -DRUNNER=${CMAKE_SOURCE_DIR}/test/support/native_entry.cpp
+                -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/const-lanes-x86_64-${level}
+                -DENTRY=test_entry -DEXPECTED=0 "-DCC_FLAGS=-${level};-fno-eval-calls"
+                -P "${CMAKE_SOURCE_DIR}/test/support/run_native.cmake")
+        add_test(NAME cross_const_lanes_mips_${level}
+            COMMAND "${CMAKE_COMMAND}" -DCC=$<TARGET_FILE:cross_cc>
+                -DSOURCE=${const_lanes_source} -DSTARTUP=${CMAKE_SOURCE_DIR}/test/support/mips_entry_start.s
+                -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/const-lanes-mips-${level}
+                -DMIPS_CPUS=vr4300 -DMIPS_ENDIANS=b -DMIPS_SINGLE_CASE=ON
+                -DEXPECTED=P "-DCC_FLAGS=-${level};-fno-eval-calls"
+                -P "${CMAKE_SOURCE_DIR}/test/language/semantics/mips.cmake")
+        add_test(NAME cross_const_lanes_aarch64_${level}
+            COMMAND "${CMAKE_COMMAND}" -DCC=$<TARGET_FILE:cross_cc>
+                -DAS=$<TARGET_FILE:cross_as> -DLD=$<TARGET_FILE:cross_ld>
+                -DSOURCE=${const_lanes_source} "-DFLAGS=-${level} -fno-eval-calls"
+                -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/const-lanes-aarch64-${level}
+                -P "${CMAKE_SOURCE_DIR}/test/target/aarch64/codegen/runtime.cmake")
+        foreach(arch x86_64 aarch64 mips)
+            set_tests_properties(cross_const_lanes_${arch}_${level} PROPERTIES
+                LABELS "check.runtime;arch.${arch};middle;backend.native;feature.vector;feature.optimization;opt.${level}")
+        endforeach()
+        set_property(TEST cross_const_lanes_mips_${level} APPEND PROPERTY
+            LABELS "profile.o32;isa.vr4300;endian.big")
+        set_tests_properties(cross_const_lanes_mips_${level} PROPERTIES
+            SKIP_REGULAR_EXPRESSION "skipping MIPS")
+        set_tests_properties(cross_const_lanes_aarch64_${level} PROPERTIES
+            SKIP_REGULAR_EXPRESSION "skipping: qemu-system-aarch64")
+    endforeach()
     # -fprofile-sample-use: hot calls inline within -finline-hot-limit, calls
     # that never ran stay, and inlined code counts by its callee's record;
     # the decisions on x86-64, MIPS o32 and n64, and AArch64, and the same
