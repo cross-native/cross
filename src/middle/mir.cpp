@@ -55,37 +55,6 @@ std::uint64_t odd_inverse(std::uint64_t odd) {
     return inverse;
 }
 
-unsigned type_bits(const hir::Module& module, hir::TypeId id) {
-    const auto& type = module.type(id);
-    if (type.kind == hir::Type::Kind::Pointer) return hir::pointer_bits(module, type.address_space);
-    if (type.kind == hir::Type::Kind::Record && type.record) {
-        const auto size = module.record(*type.record).size;
-        return size <= std::numeric_limits<unsigned>::max() / 8U
-                   ? static_cast<unsigned>(size * 8U)
-                   : 0;
-    }
-    if (type.kind == hir::Type::Kind::Vector ||
-        type.kind == hir::Type::Kind::Array) {
-        return (type.kind != hir::Type::Kind::Vector || !type.scalable) &&
-                       type.element
-                   ? type_bits(module, *type.element) * type.lanes
-                   : 0;
-    }
-    switch (type.builtin) {
-    case BuiltinType::Bool: case BuiltinType::I8: case BuiltinType::U8: return 8;
-    case BuiltinType::I16: case BuiltinType::U16: return 16;
-    case BuiltinType::I32: case BuiltinType::U32: case BuiltinType::F32: return 32;
-    case BuiltinType::I64: case BuiltinType::U64: case BuiltinType::F64:
-        return 64;
-    case BuiltinType::Iptr: case BuiltinType::Uptr: case BuiltinType::Fptr:
-    case BuiltinType::Label: return module.address_bits;
-    case BuiltinType::F80: return 80;
-    case BuiltinType::I128: case BuiltinType::U128: case BuiltinType::F128: return 128;
-    case BuiltinType::Void: return 0;
-    }
-    return 0;
-}
-
 std::uint64_t storage_size(const hir::Module& module, hir::TypeId id,
                            const TargetInfo& target) {
     return hir::layout_size(module, id, target).value_or(0);

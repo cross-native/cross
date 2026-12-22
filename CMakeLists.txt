@@ -300,6 +300,7 @@ add_library(cross_native_backend
     src/backend/native/frame_cfi.cpp
     src/backend/native/unwind_records.cpp
     src/backend/native/shrink_wrap.cpp
+    src/backend/native/interfaces.cpp
     src/backend/native/jump_tables.cpp
     src/backend/native/literal_pool.cpp
     src/backend/native/machine_pass.cpp

@@ -4433,6 +4433,74 @@ unsigned pointer_bits(const Module& module, std::uint32_t address_space) {
     return module.address_bits;
 }
 
+unsigned type_bits(const Module& module, TypeId id) {
+    const auto& type = module.type(id);
+    if (type.kind == Type::Kind::Pointer) return pointer_bits(module, type.address_space);
+    if (type.kind == Type::Kind::Record && type.record) {
+        const auto bytes = module.record(*type.record).size;
+        return bytes <= std::numeric_limits<unsigned>::max() / 8U
+                   ? static_cast<unsigned>(bytes * 8U)
+                   : 0U;
+    }
+    if (type.kind == Type::Kind::Array || type.kind == Type::Kind::Vector) {
+        if (!type.element || type.lanes == 0 || type.scalable) return 0;
+        const auto element = type_bits(module, *type.element);
+        return element != 0 && type.lanes <= std::numeric_limits<unsigned>::max() / element
+                   ? element * type.lanes
+                   : 0U;
+    }
+    switch (type.builtin) {
+    case BuiltinType::Bool:
+    case BuiltinType::I8:
+    case BuiltinType::U8: return 8;
+    case BuiltinType::I16:
+    case BuiltinType::U16: return 16;
+    case BuiltinType::I32:
+    case BuiltinType::U32:
+    case BuiltinType::F32: return 32;
+    case BuiltinType::I64:
+    case BuiltinType::U64:
+    case BuiltinType::F64: return 64;
+    case BuiltinType::Iptr:
+    case BuiltinType::Uptr:
+    case BuiltinType::Fptr:
+    case BuiltinType::Label: return module.address_bits;
+    case BuiltinType::F80: return 80;
+    case BuiltinType::I128:
+    case BuiltinType::U128:
+    case BuiltinType::F128: return 128;
+    case BuiltinType::Void: return 0;
+    }
+    return 0;
+}
+
+bool is_void(const Module& module, TypeId id) {
+    const auto& type = module.type(id);
+    return type.kind == Type::Kind::Builtin && type.builtin == BuiltinType::Void;
+}
+
+bool is_floating(const Module& module, TypeId id) {
+    const auto& type = module.type(id);
+    return type.kind == Type::Kind::Builtin &&
+           (type.builtin == BuiltinType::F32 || type.builtin == BuiltinType::F64 ||
+            type.builtin == BuiltinType::F80 || type.builtin == BuiltinType::F128 ||
+            type.builtin == BuiltinType::Fptr);
+}
+
+bool is_signed_integer(const Module& module, TypeId id) {
+    const auto& type = module.type(id);
+    if (type.kind != Type::Kind::Builtin) return false;
+    switch (type.builtin) {
+    case BuiltinType::I8:
+    case BuiltinType::I16:
+    case BuiltinType::I32:
+    case BuiltinType::I64:
+    case BuiltinType::I128:
+    case BuiltinType::Iptr: return true;
+    default: return false;
+    }
+}
+
 std::optional<std::uint64_t> natural_size(const Module& module, TypeId id,
                                           const TargetInfo& target) {
     const auto& type = module.type(id);

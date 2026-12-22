@@ -561,6 +561,12 @@ private:
 };
 
 unsigned pointer_bits(const Module& module, std::uint32_t address_space);
+// The bits of a value of the type, or 0 for void and a type without a fixed
+// size.
+[[nodiscard]] unsigned type_bits(const Module& module, TypeId id);
+[[nodiscard]] bool is_void(const Module& module, TypeId id);
+[[nodiscard]] bool is_floating(const Module& module, TypeId id);
+[[nodiscard]] bool is_signed_integer(const Module& module, TypeId id);
 Module build(Program& program, const CompilerOptions& options,
              const TargetInfo& target, Diagnostics& diagnostics);
 ContinuationTask<Module> build_async(Program& program, const CompilerOptions& options,

@@ -52,12 +52,6 @@ std::size_t align_up(std::size_t value, std::size_t alignment) {
     return (value + alignment - 1U) & ~(alignment - 1U);
 }
 
-bool is_void(const hir::Module& module, hir::TypeId id) {
-    const auto& type = module.type(id);
-    return type.kind == hir::Type::Kind::Builtin &&
-           type.builtin == BuiltinType::Void;
-}
-
 std::optional<ScalarMode> scalar_mode(const hir::Module& module,
                                       hir::TypeId id) {
     const auto& type = module.type(id);

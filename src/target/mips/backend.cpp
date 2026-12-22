@@ -101,43 +101,6 @@ bool valid_indirect_transfer(const machine::Function& function, const machine::I
     return false;
 }
 
-unsigned type_bits(const hir::Module& module, hir::TypeId id) {
-    const auto& type = module.type(id);
-    if (type.kind == hir::Type::Kind::Pointer) return hir::pointer_bits(module, type.address_space);
-    if (type.kind == hir::Type::Kind::Record && type.record) {
-        return static_cast<unsigned>(std::min<std::uint64_t>(
-            module.record(*type.record).size * 8U,
-            std::numeric_limits<unsigned>::max()));
-    }
-    if ((type.kind == hir::Type::Kind::Array ||
-         type.kind == hir::Type::Kind::Vector) && type.element) {
-        return type_bits(module, *type.element) * type.lanes;
-    }
-    switch (type.builtin) {
-    case BuiltinType::Bool:
-    case BuiltinType::I8:
-    case BuiltinType::U8: return 8;
-    case BuiltinType::I16:
-    case BuiltinType::U16: return 16;
-    case BuiltinType::I32:
-    case BuiltinType::U32:
-    case BuiltinType::F32: return 32;
-    case BuiltinType::I64:
-    case BuiltinType::U64:
-    case BuiltinType::F64: return 64;
-    case BuiltinType::Iptr:
-    case BuiltinType::Uptr:
-    case BuiltinType::Fptr:
-    case BuiltinType::Label: return module.address_bits;
-    case BuiltinType::F80: return 80;
-    case BuiltinType::I128:
-    case BuiltinType::U128:
-    case BuiltinType::F128: return 128;
-    case BuiltinType::Void: return 0;
-    }
-    return 0;
-}
-
 // Keep native GPRs and ABI pieces doubleword-sized. Only the MIR expansion
 // uses words when the CPU lacks a doubleword arithmetic instruction.
 bool expand_missing_doubleword_arithmetic(mir::ManagedModule& module,

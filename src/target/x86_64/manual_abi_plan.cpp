@@ -36,51 +36,6 @@ bool retains_variadic_shadows(const ManualBoundary& boundary,
 
 namespace {
 
-unsigned type_bits(const hir::Module& module, hir::TypeId id) {
-    const auto& type = module.type(id);
-    if (type.kind == hir::Type::Kind::Pointer) return hir::pointer_bits(module, type.address_space);
-    if (type.kind == hir::Type::Kind::Record && type.record) {
-        const auto size = module.record(*type.record).size;
-        return size <= std::numeric_limits<unsigned>::max() / 8U
-                   ? static_cast<unsigned>(size * 8U)
-                   : 0;
-    }
-    if ((type.kind == hir::Type::Kind::Vector ||
-         type.kind == hir::Type::Kind::Array) &&
-        (type.kind != hir::Type::Kind::Vector || !type.scalable) &&
-        type.element && type.lanes != 0) {
-        const auto element = type_bits(module, *type.element);
-        return element != 0 &&
-                       type.lanes <=
-                           std::numeric_limits<unsigned>::max() / element
-                   ? element * type.lanes
-                   : 0;
-    }
-    switch (type.builtin) {
-    case BuiltinType::Void: return 0;
-    case BuiltinType::Bool:
-    case BuiltinType::I8:
-    case BuiltinType::U8: return 8;
-    case BuiltinType::I16:
-    case BuiltinType::U16: return 16;
-    case BuiltinType::I32:
-    case BuiltinType::U32:
-    case BuiltinType::F32: return 32;
-    case BuiltinType::I64:
-    case BuiltinType::U64:
-    case BuiltinType::Iptr:
-    case BuiltinType::Uptr:
-    case BuiltinType::F64:
-    case BuiltinType::Fptr:
-    case BuiltinType::Label: return 64;
-    case BuiltinType::F80: return 80;
-    case BuiltinType::I128:
-    case BuiltinType::U128:
-    case BuiltinType::F128: return 128;
-    }
-    return 0;
-}
-
 // Values travel as their type without its own requested alignment; members
 // keep the storage alignment of theirs.
 unsigned value_size(const hir::Module& module, hir::TypeId id) {

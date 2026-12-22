@@ -439,22 +439,6 @@ const AbiRegisterBank* abi_bank(const AbiEntry& abi,
     return found == abi.banks.end() ? nullptr : &*found;
 }
 
-bool is_void(const hir::Module& module, hir::TypeId id) {
-    const auto& type = module.type(id);
-    return type.kind == hir::Type::Kind::Builtin &&
-           type.builtin == BuiltinType::Void;
-}
-
-bool is_floating(const hir::Module& module, hir::TypeId id) {
-    const auto& type = module.type(id);
-    return type.kind == hir::Type::Kind::Builtin &&
-           (type.builtin == BuiltinType::F32 ||
-            type.builtin == BuiltinType::F64 ||
-            type.builtin == BuiltinType::F80 ||
-            type.builtin == BuiltinType::F128 ||
-            type.builtin == BuiltinType::Fptr);
-}
-
 
 bool is_vector(const hir::Module& module, hir::TypeId id) {
     const auto& type = module.type(id);
@@ -471,58 +455,6 @@ bool is_aggregate(const hir::Module& module, hir::TypeId id) {
 bool vector_is_floating(const hir::Module& module, hir::TypeId id) {
     const auto& type = module.type(id);
     return is_vector(module, id) && is_floating(module, *type.element);
-}
-
-bool is_signed_integer(const hir::Module& module, hir::TypeId id) {
-    const auto& type = module.type(id);
-    if (type.kind != hir::Type::Kind::Builtin) return false;
-    return type.builtin == BuiltinType::I8 ||
-           type.builtin == BuiltinType::I16 ||
-           type.builtin == BuiltinType::I32 ||
-           type.builtin == BuiltinType::I64 ||
-           type.builtin == BuiltinType::I128 ||
-           type.builtin == BuiltinType::Iptr;
-}
-
-unsigned type_bits(const hir::Module& module, hir::TypeId id) {
-    const auto& type = module.type(id);
-    if (type.kind == hir::Type::Kind::Pointer) return hir::pointer_bits(module, type.address_space);
-    if (type.kind == hir::Type::Kind::Record && type.record) {
-        const auto size = module.record(*type.record).size;
-        return size <= std::numeric_limits<unsigned>::max() / 8U
-                   ? static_cast<unsigned>(size * 8U)
-                   : 0;
-    }
-    if (type.kind == hir::Type::Kind::Vector ||
-        type.kind == hir::Type::Kind::Array) {
-        return (type.kind != hir::Type::Kind::Vector || !type.scalable) &&
-                       type.element
-                   ? type_bits(module, *type.element) * type.lanes
-                   : 0;
-    }
-    switch (type.builtin) {
-    case BuiltinType::Bool:
-    case BuiltinType::I8:
-    case BuiltinType::U8: return 8;
-    case BuiltinType::I16:
-    case BuiltinType::U16: return 16;
-    case BuiltinType::I32:
-    case BuiltinType::U32:
-    case BuiltinType::F32: return 32;
-    case BuiltinType::I64:
-    case BuiltinType::U64:
-    case BuiltinType::Iptr:
-    case BuiltinType::Uptr:
-    case BuiltinType::F64:
-    case BuiltinType::Fptr:
-    case BuiltinType::Label: return 64;
-    case BuiltinType::F80: return 80;
-    case BuiltinType::I128:
-    case BuiltinType::U128:
-    case BuiltinType::F128: return 128;
-    case BuiltinType::Void: return 0;
-    }
-    return 0;
 }
 
 ScalarMode abi_scalar_mode(const hir::Module& module, hir::TypeId id,

@@ -99,7 +99,7 @@ native::CallPreservation function_preservation(const native::RegisterFile& file,
         if (auto unit = physical_register(name)) own.preserved_bits[*unit] = 0;
     }
     const auto output = [&](const auto& endpoint) {
-        if (const auto name = output_register(endpoint))
+        if (const auto name = output_register(subtarget.target(), endpoint))
             if (const auto unit = physical_register(*name)) own.preserved_bits[*unit] = 0;
     };
     output(entity.result_location);

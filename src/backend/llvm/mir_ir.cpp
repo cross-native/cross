@@ -215,15 +215,10 @@ unsigned ir_alignment(const hir::Module& module, hir::TypeId id) {
     }
 }
 
-bool is_void(const hir::Module& module, hir::TypeId id) {
-    const auto& type = module.type(id);
-    return type.kind == hir::Type::Kind::Builtin && type.builtin == BuiltinType::Void;
-}
-
-bool is_floating(const hir::Module& module, hir::TypeId id) {
+bool holds_floating(const hir::Module& module, hir::TypeId id) {
     const auto& type = module.type(id);
     if (type.kind == hir::Type::Kind::Vector && type.element) {
-        return is_floating(module, *type.element);
+        return holds_floating(module, *type.element);
     }
     return type.kind == hir::Type::Kind::Builtin &&
            (type.builtin == BuiltinType::F32 ||
@@ -236,7 +231,7 @@ bool is_floating(const hir::Module& module, hir::TypeId id) {
 // A builtin integer, which LLVM types as iN; and whether it is signed.
 bool builtin_integer(const hir::Module& module, hir::TypeId id) {
     const auto& type = module.type(id);
-    return type.kind == hir::Type::Kind::Builtin && !is_floating(module, id) &&
+    return type.kind == hir::Type::Kind::Builtin && !holds_floating(module, id) &&
            type.builtin != BuiltinType::Void && type.builtin != BuiltinType::Label;
 }
 
@@ -298,7 +293,7 @@ AbiValue llvm_abi_value(const hir::Module& module, hir::TypeId id) {
         return AbiValue{ScalarMode::vector(
             static_cast<std::uint16_t>(abi_type_bits(module, id)))};
     }
-    if (is_floating(module, id)) {
+    if (holds_floating(module, id)) {
         return AbiValue{ScalarMode::floating(
             static_cast<std::uint16_t>(abi_type_bits(module, id)))};
     }
@@ -593,7 +588,7 @@ private:
         std::string compare_type = type;
         std::string compare_expected = expected_value;
         std::string compare_desired = reference(desired);
-        if (is_floating(hir_, object_type)) {
+        if (holds_floating(hir_, object_type)) {
             const auto bits = integer_ir_type(
                 static_cast<unsigned>(alignment * 8U));
             const auto expected_bits = stem + ".expected.bits";
@@ -616,7 +611,7 @@ private:
              << alignment << '\n';
         out_ << "  " << observed_bits << " = extractvalue " << pair_type
              << ' ' << pair << ", 0\n";
-        if (is_floating(hir_, object_type)) {
+        if (holds_floating(hir_, object_type)) {
             out_ << "  " << observed << " = bitcast " << compare_type << ' '
                  << observed_bits << " to " << type << '\n';
         }
@@ -627,7 +622,7 @@ private:
         out_ << failed << ":\n";
         out_ << "  store " << (expected_volatile ? "volatile " : "")
              << type << ' '
-             << (is_floating(hir_, object_type) ? observed : observed_bits)
+             << (holds_floating(hir_, object_type) ? observed : observed_bits)
              << ", ptr " << reference(expected_pointer) << ", align "
              << alignment << '\n';
         out_ << "  br label %" << continuation << '\n';
@@ -662,7 +657,7 @@ private:
              << " [ " << initial << ", %" << active_label_ << " ], [ "
              << observed << ", %" << retry << " ]\n";
 
-        const bool floating = is_floating(hir_, object_type);
+        const bool floating = holds_floating(hir_, object_type);
         const auto operation = floating
             ? (value.binary == mir::BinaryOperation::Add ? "fadd" :
                value.binary == mir::BinaryOperation::Subtract ? "fsub" :
@@ -1353,7 +1348,7 @@ private:
             const auto vector = is_vector(hir_, operand_id);
             if (value.unary == mir::UnaryOperation::IsZero) {
                 const auto predicate = "%mir.p" + std::to_string(value.id.value);
-                if (is_floating(hir_, operand_id)) {
+                if (holds_floating(hir_, operand_id)) {
                     out_ << "  " << predicate << " = fcmp "
                          << floating_flags(options_) << "oeq " << type << ' '
                          << reference(operand) << ", "
@@ -1374,7 +1369,7 @@ private:
                     out_ << "  " << result << " = zext i1 " << predicate
                          << " to i8\n";
                 }
-            } else if (is_floating(hir_, operand_id)) {
+            } else if (holds_floating(hir_, operand_id)) {
                 out_ << "  " << result << " = fneg "
                      << floating_flags(options_) << type << ' '
                      << reference(operand) << '\n';
@@ -1488,7 +1483,7 @@ private:
         }
         if (comparison(value.binary)) {
             const auto predicate = "%mir.p" + std::to_string(value.id.value);
-            if (is_floating(hir_, operand_type_id)) {
+            if (holds_floating(hir_, operand_type_id)) {
                 const auto predicate_name = value.binary == mir::BinaryOperation::Equal ? "oeq" :
                     value.binary == mir::BinaryOperation::NotEqual ? "une" :
                     value.binary == mir::BinaryOperation::SignedLess ? "olt" :
@@ -1512,13 +1507,13 @@ private:
                      << " to i8\n";
             }
         } else {
-            const auto operation = is_floating(hir_, operand_type_id)
+            const auto operation = holds_floating(hir_, operand_type_id)
                 ? (value.binary == mir::BinaryOperation::Add ? "fadd" :
                    value.binary == mir::BinaryOperation::Subtract ? "fsub" :
                    value.binary == mir::BinaryOperation::Multiply ? "fmul" : "fdiv")
                 : binary_name(value.binary);
             out_ << "  " << result << " = " << operation << ' ';
-            if (is_floating(hir_, operand_type_id)) {
+            if (holds_floating(hir_, operand_type_id)) {
                 out_ << floating_flags(options_);
             }
             out_ << operand_type << ' ' << reference(left) << ", "

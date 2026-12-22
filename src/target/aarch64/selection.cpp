@@ -6986,7 +6986,7 @@ private:
             if (output && !output->indirect_value_bits && output->location.kind == LocationKind::Register)
                 kept.preserved_bits[*physical_register(output->location.reg)] = 0;
         }
-        if (const auto name = output_register(signature->result_location))
+        if (const auto name = output_register(target_, signature->result_location))
             kept.preserved_bits[*physical_register(*name)] = 0;
         native::CallPreservation own;
         if (item.must_tail) {
