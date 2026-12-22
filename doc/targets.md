@@ -1996,6 +1996,8 @@ model is the Cortex-A510's. No AArch64 instruction has costs, so
 | --- | --- | --- | --- |
 | `powerpc-unknown-linux-gnu` | ELF | `powerpc-linux` | `x` |
 | `powerpc-none-eabi` | ELF | `powerpc-eabi` | `x` |
+| `powerpc-none-eabi` | ELF | `gamecube` | `x` |
+| `powerpc-none-eabi` | ELF | `wii` | `x` |
 
 The PowerPC target describes 32-bit big-endian processors of the 6xx and 7xx
 families. `as` assembles their instructions into ELF32 objects
@@ -2040,7 +2042,7 @@ Conditional branches still have to reach their targets directly.
 (Wii), or `espresso` (Wii U). Its features are `hard-float`, `fp-graphics`
 (`fres`, `frsqrte`, `fsel`, and `stfiwx`), and `paired` (paired singles,
 quantized loads and stores, and `dcbz_l`), which `-mFEATURE` and
-`-mno-FEATURE` adjust. The profiles use `750`.
+`-mno-FEATURE` adjust. The Linux and EABI defaults use `750`.
 
 ABIs:
 
@@ -2096,19 +2098,75 @@ points to the unnamed stack arguments.
 Code generation uses absolute addresses. Position-independent code,
 thread-local storage, 128-bit integers, vector and paired-single values,
 software floating point and atomics wider than 32 bits are unsupported.
-The compiler does not generate small-data references.
 
-In assembly, small data lies in `.sdata` and `.sbss`, which `r13` reaches, and in the
-constant sections `.sdata2` and `.sbss2`, which `r2` reaches. One instruction,
-such as `lwz %r3, name@sda21(0)`, loads an object of either area. The program
-sets both registers before such code runs:
+### GameCube and Wii
+
+Select `-mprofile=gamecube` for Gekko or `-mprofile=wii` for Broadway.
+Both use the Cross ABI and both small-data bases. The compiler produces
+ELF objects; `ld --oformat=dol` links them into a console executable.
+For example, save this as `main.x`:
+
+```x
+global volatile u32 count = 1u32;
+global void run() { count = count + 1u32; }
+```
+
+Save the following as `start.s`. It assumes a loader with floating point
+enabled, MEM1 mapped at `0x80000000` and room for the stack below
+`0x81800000`. HID2 bits 0 and 2 enable paired singles and quantized
+accesses. A zero quantization register selects unscaled floating point.
 
 ```text
-        lis     %r13, _SDA_BASE_@ha
-        addi    %r13, %r13, _SDA_BASE_@l
-        lis     %r2, _SDA2_BASE_@ha
-        addi    %r2, %r2, _SDA2_BASE_@l
+        .text
+        .globl _start
+_start:
+        lis    %r1,0x8180
+        addi   %r1,%r1,-32
+        lis    %r13,_SDA_BASE_@ha
+        addi   %r13,%r13,_SDA_BASE_@l
+        lis    %r2,_SDA2_BASE_@ha
+        addi   %r2,%r2,_SDA2_BASE_@l
+        mfspr  %r3,920
+        oris   %r3,%r3,0xa000
+        mtspr  920,%r3
+        isync
+        li     %r0,0
+        mtspr  912,%r0
+        mtspr  913,%r0
+        mtspr  914,%r0
+        mtspr  915,%r0
+        mtspr  916,%r0
+        mtspr  917,%r0
+        mtspr  918,%r0
+        mtspr  919,%r0
+        lis    %r3,__bss_start@ha
+        addi   %r3,%r3,__bss_start@l
+        lis    %r4,_end@ha
+        addi   %r4,%r4,_end@l
+1:      cmplw  %r3,%r4
+        bge    2f
+        stw    %r0,0(%r3)
+        addi   %r3,%r3,4
+        b      1b
+2:      bl     run
+3:      b      3b
 ```
+
+```sh
+cc -mprofile=gamecube -O2 -c main.x -o main.o
+as -target powerpc-none-eabi -march=gekko start.s -o start.o
+ld --oformat=dol start.o main.o -o main.dol
+```
+
+For Wii use `wii` and `broadway` in those commands. The embedded
+`model/dol.ld` layout starts code at `0x80003100`, then places constants,
+initialized data and finally the zero range from `__bss_start` up to
+`_end`. To place code in Wii MEM2, use `ld -T wii.ld` with an
+`image app [[format(dol)]]` layout. For example, place a separate
+`.mem2` input section after the zero range with `.v = 0x90000000;`
+and `mem2 { *(.mem2) };`. Calls between these regions use linker thunks.
+Dolphin identifies a Wii DOL by an `mtspr 1011,%r0` instruction in its
+code; a branch can skip this HID4 write.
 
 ## Bit intrinsics
 

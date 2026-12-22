@@ -467,3 +467,17 @@ profile "powerpc-eabi" {
     default_for = ["powerpc-*"];
     target = "powerpc-none-eabi";
 }
+
+profile "gamecube" {
+    inherits = "powerpc-eabi";
+    default_for = [];
+    data_bases = ["ppc-sda", "ppc-sda2"];
+    m.arch = "gekko";
+}
+
+profile "wii" {
+    inherits = "powerpc-eabi";
+    default_for = [];
+    data_bases = ["ppc-sda", "ppc-sda2"];
+    m.arch = "broadway";
+}
