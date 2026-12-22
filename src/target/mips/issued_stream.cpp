@@ -1095,7 +1095,9 @@ void FunctionPlanner::emit_delay_slot(const machine::Function& function,
 
 void FunctionPlanner::emit_successor_delay_instruction(
     const machine::Function& function, const machine::Instruction& value) {
-    issue_target(function, value);
+    if (value.frame_effect) emit_frame_instruction(function, value, false);
+    else if (value.kind == machine::InstructionKind::Copy) emit_copy(function, value);
+    else issue_target(function, value);
     // The target retains its transfer and the padding after its resume
     // label. The textual fallthrough of an unconditional or annulled
     // edge does not execute the copied transfer.
@@ -1301,8 +1303,8 @@ void FunctionPlanner::emit_selected_call(const machine::Function& function, cons
 
         const auto& slot = *word.delay_slot;
         if (slot.frame_effect) {
-            emit_frame_instruction(function, slot, false);
-        } else if (word.delay_slot == call.delay_slot) {
+            emit_frame_instruction(function, slot, !call.tail_transfer);
+        } else if (word.delay_slot == call.delay_slot || slot.kind == machine::InstructionKind::Copy) {
             emit_delay_slot(function, slot, &call);
         } else {
             issue_target(function, slot);
@@ -1555,7 +1557,9 @@ void FunctionPlanner::emit_terminator(
         case ReturnRoute::Direct:
         case ReturnRoute::SharedJump:
             issue_target(function, *planned_block.exit_word);
-            emit_delay();
+            if (const auto& restore = planned_block.exit_word->delay_slot)
+                emit_frame_instruction(function, *restore, false);
+            else emit_delay();
             break;
         case ReturnRoute::SharedFallthrough:
             break;
@@ -1650,7 +1654,19 @@ void FunctionPlanner::emit_terminator(
 }
 
 void FunctionPlanner::emit_frame_exit(const machine::Function& function, const FrameExit& epilogue) {
-    for (const auto& restore : epilogue.restores) emit_frame_instruction(function, restore);
+    auto restores = epilogue.restores;
+    if (epilogue.first_restore) {
+        // All paths reaching the resume label have done the load. Its
+        // CFI change belongs here, never at a jump's textual successor.
+        if (!epilogue.elide_first) emit_frame_instruction(function, restores.front());
+        else if (plan_.cfi) frame_directives(false, [&](std::ostream& out) {
+            const auto& effect = *restores.front().frame_effect;
+            frame_cfi().transition(out, plan_.cfi_state, frame_cfi().after(plan_.cfi_state, effect));
+        });
+        code_label(epilogue.resume_name);
+        restores = restores.subspan(1);
+    }
+    for (const auto& restore : restores) emit_frame_instruction(function, restore);
     issue_target(function, epilogue.transfer);
     const auto& slot = *epilogue.transfer.delay_slot;
     if (slot.frame_effect) emit_frame_instruction(function, slot, false);
@@ -2280,7 +2296,7 @@ void FunctionPlanner::build_issued_stream(const machine::Function& function,
                 plan_.epilogue_location = value.location;
                 plan_.epilogue_site = value.inline_site;
             }
-            if (value.kind == machine::InstructionKind::Target) {
+            if (value.kind == machine::InstructionKind::Target || value.kind == machine::InstructionKind::Copy) {
                 // A forwarded edge resumes at another block's label.
                 const bool resumes_here = resume && resume->instruction == index &&
                     !resume->fused_compare && !resume->forward;
@@ -2295,17 +2311,19 @@ void FunctionPlanner::build_issued_stream(const machine::Function& function,
                         continue;
                     }
                 }
-                const auto condition = planned.conditions.find(index);
-                issue_target(function, value,
-                            condition == planned.conditions.end() ? nullptr : &condition->second);
+                if (value.kind == machine::InstructionKind::Copy) {
+                    emit_copy(function, value);
+                } else {
+                    const auto condition = planned.conditions.find(index);
+                    issue_target(function, value,
+                                 condition == planned.conditions.end() ? nullptr : &condition->second);
+                }
                 if (resumes_here) {
                     code_label(planned.resume_name);
                 }
             } else if (value.kind == machine::InstructionKind::Call) {
                 emit_selected_call(function, value, planned.calls.at(index));
                 if (value.tail_transfer) index = after_call(*found, index);
-            } else if (value.kind == machine::InstructionKind::Copy) {
-                emit_copy(function, value);
             } else {
                 const auto& transfer = planned.condition_branch ? *planned.condition_branch : value;
                 if (planned.condition_branch) {

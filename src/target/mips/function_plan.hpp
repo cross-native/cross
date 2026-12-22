@@ -589,6 +589,9 @@ struct PhiEdgeProgram {
 struct FrameExit {
     std::span<const machine::Instruction> restores;
     machine::Instruction transfer;
+    std::string resume_name;
+    std::shared_ptr<const machine::Instruction> first_restore;
+    bool elide_first{};
 };
 
 // The branch targets are local block numbers within this late split.
@@ -1060,6 +1063,10 @@ private:
             const SuccessorDelayEntry* resume = nullptr) const;
     FrameExit select_frame_exit(std::span<const machine::Instruction> epilogue,
                                     const machine::Instruction& value) const;
+    std::shared_ptr<const machine::Instruction> copy_slot_word(const machine::Instruction& head);
+    bool jump_slot_word(const machine::Function& function, const machine::Instruction& op);
+    void fill_direct_call_slots(const machine::Function& function, BlockTransfers& layout);
+    void fill_jump_slots(machine::Function& function, BlockTransfers& layout);
     void select_transfer_templates(const machine::Function& function, BlockTransfers& layout);
     void select_local_labels(const machine::Function& function, BlockTransfers& layout);
 

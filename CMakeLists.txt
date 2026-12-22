@@ -2707,6 +2707,48 @@ if(BUILD_TESTING)
             endif()
         endforeach()
     endforeach()
+    foreach(cpu vr4300 r3000 mips32r2 mips32r6 mips64)
+        foreach(order big little)
+            if(order STREQUAL "big")
+                set(endian b)
+            else()
+                set(endian l)
+            endif()
+            set(name cross_mips_jump_slots_${cpu}_${order})
+            set(source ${CMAKE_SOURCE_DIR}/test/target/mips/jump_slots.x)
+            set(base -DCC=$<TARGET_FILE:cross_cc> -DSOURCE=${source}
+                -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/${name} -DEXPECTED=P)
+            set(labels "arch.mips;backend.native;feature.delay_slots;feature.frame;isa.${cpu};endian.${order};opt.O2")
+            if(cpu STREQUAL "mips64")
+                set(profile n64)
+                add_test(NAME ${name} COMMAND "${CMAKE_COMMAND}" ${base}
+                    -DSTARTUP=${CMAKE_SOURCE_DIR}/test/support/mips_n64_entry_start.s
+                    -DLINKER=${CMAKE_SOURCE_DIR}/test/target/mips/bare-n64.ld
+                    -DN64_ENDIAN=${order} -DN64_QEMU_CPU=MIPS64R2-generic
+                    "-DEXTRA_FLAGS=-fno-eval-calls -fno-reorder-blocks -march=mips64"
+                    -P "${CMAKE_SOURCE_DIR}/test/target/mips/n64_runtime.cmake")
+            else()
+                set(profile o32)
+                set(emulator -DQEMU_CPU=R4000)
+                if(cpu STREQUAL "mips32r2")
+                    set(emulator -DQEMU_CPU=MIPS64R2-generic)
+                elseif(cpu STREQUAL "mips32r6")
+                    set(emulator -DQEMU_CPU=mips32r6-generic -DMIPS_RELEASE6=ON)
+                endif()
+                add_test(NAME ${name} COMMAND "${CMAKE_COMMAND}" ${base}
+                    -DSTARTUP=${CMAKE_SOURCE_DIR}/test/support/mips_entry_start.s
+                    -DMIPS_CPUS=${cpu} -DMIPS_ENDIANS=${endian} -DMIPS_SINGLE_CASE=ON
+                    ${emulator} "-DCC_FLAGS=-fno-eval-calls;-fno-reorder-blocks"
+                    -P "${CMAKE_SOURCE_DIR}/test/language/semantics/mips.cmake")
+            endif()
+            set_tests_properties(${name} PROPERTIES LABELS "check.runtime;${labels};profile.${profile}"
+                SKIP_REGULAR_EXPRESSION "skipping MIPS")
+            add_test(NAME ${name}_codegen
+                COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/test/target/mips/jump_slots.py"
+                    $<TARGET_FILE:cross_cc> "${source}" ${cpu} ${order} "${CMAKE_CURRENT_BINARY_DIR}/${name}_codegen")
+            set_tests_properties(${name}_codegen PROPERTIES LABELS "check.codegen;${labels};profile.${profile}")
+        endforeach()
+    endforeach()
     # Integer reductions must keep the wrapped word, including on a skipped
     # entry. A loop that calls or divides still uses the ordinary arithmetic.
     add_test(NAME cross_mips_word_reduction_codegen COMMAND "${CMAKE_COMMAND}"

@@ -671,6 +671,7 @@ bool FunctionPlanner::lower_function_plan(machine::Function& function, const Bou
     fold_likely_slot_constants(function, layout);
     select_local_labels(function, layout);
     select_data_words(function, layout);
+    fill_jump_slots(function, layout);
     if (debug_ && !function.debug_states.empty()) {
         // An ordinary slot filled from the fallthrough path runs on
         // the taken edge too. That edge has no original definition to

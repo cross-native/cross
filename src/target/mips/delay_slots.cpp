@@ -1608,6 +1608,11 @@ bool FunctionPlanner::hilo_access(const machine::Function& function,
         case Opcode::Urem:
         case Opcode::Sdivrem:
         case Opcode::Udivrem:
+        case Opcode::MulAcc:
+        case Opcode::WordAccumulatorInit:
+        case Opcode::WordProductAccumulate:
+        case Opcode::WordProductSubtract:
+        case Opcode::WordAccumulatorResult:
             return true;
         default: break;
         }
@@ -2901,6 +2906,290 @@ void FunctionPlanner::plan_successor_delay_slots(const machine::Function& functi
         if (canonical != slots.resume.end()) {
             entry.elide_original = canonical->second.elide_original;
         }
+    }
+}
+
+// The data selector has already expanded the operation. Reuse its
+// physical word, including the allocated operands, in the new bundle.
+std::shared_ptr<const machine::Instruction> FunctionPlanner::copy_slot_word(
+    const machine::Instruction& head) {
+    auto slot = std::make_shared<const machine::Instruction>(head);
+    if (const auto data = plan_.data.find(&head); data != plan_.data.end())
+        plan_.data.emplace(slot.get(), data->second);
+    return slot;
+}
+
+bool FunctionPlanner::jump_slot_word(const machine::Function& function,
+                                     const machine::Instruction& op) {
+    using Kind = machine::InstructionKind;
+    if (op.patch || op.frame_effect || op.delay_slot || op.local_program ||
+        (op.defs.size() == 1 && formed_value(function, op.defs.front())) ||
+        op.opcode == Opcode::Machine || hilo_access(function, op)) return false;
+    const auto uses_at = [&](const auto& regs) {
+        return register_units(subtarget_, function, regs).test(1);
+    };
+    if (uses_at(op.defs) || uses_at(op.uses)) return false;
+    // Do not duplicate a high relocation without its matching low
+    // half or take a pool reference into another section.
+    if (std::ranges::any_of(op.operands, [](const auto& operand) {
+            return std::holds_alternative<machine::SymbolOperand>(operand) ||
+                std::holds_alternative<machine::LiteralPoolOperand>(operand);
+        })) return false;
+    // These split integer operations already name one hardware word.
+    if (op.opcode == Opcode::Lui || op.opcode == Opcode::Ori) return true;
+    const auto data = plan_.data.find(&op);
+    if (data == plan_.data.end() || data->second.size() != 1) return false;
+    const auto& word = data->second.front();
+    if (uses_at(word.defs) || uses_at(word.uses)) return false;
+    if (op.kind == Kind::Copy) {
+        return word.opcode == Opcode::DataMove || word.opcode == Opcode::DataMovS ||
+            word.opcode == Opcode::DataMovD;
+    }
+    return op.kind == Kind::Target &&
+        (single_delay_slot_instruction(function, op) || slot_store(function, op) ||
+         op.opcode == Opcode::Store || op.opcode == Opcode::Fstore);
+}
+
+void FunctionPlanner::fill_direct_call_slots(const machine::Function& function, BlockTransfers& layout) {
+    using Kind = machine::InstructionKind;
+    // A bare JAL clobbers just the link register before the slot.
+    // A donor can pass the save of that register, never replace it.
+    if (plan_.dynamic_stack || plan_.pinned_frame) return;
+    for (const auto id : layout.emitted_blocks) {
+        auto& plan = layout.blocks[id.value];
+        const auto& code = function.blocks[id.value].instructions;
+        for (auto& [index, call] : plan.calls) {
+            if (call.size() != 1 || call.front().opcode != Opcode::LateJal ||
+                (call.front().delay_slot->opcode != Opcode::Nop &&
+                 call.front().delay_slot->opcode != Opcode::LateNop) ||
+                code[index].tail_transfer || !code[index].live_across_call.empty()) continue;
+            for (auto i = index; i-- != 0;) {
+                const auto& op = code[i];
+                if (no_output_prefix(function, op)) continue;
+                if (plan.moved.contains(i) || (plan.resume && plan.resume->instruction == i) ||
+                    op.patch || plan.programs.contains(i)) break;
+                const auto data = plan_.data.find(&op);
+                if (data == plan_.data.end() || data->second.size() != 1) break;
+                if (movable_frame_save(op) && op.frame_effect->transfers.size() == 1) {
+                    const auto saved = op.frame_effect->transfers.front().reg.id;
+                    if (saved == 31) continue;
+                    if (saved < 16 || saved > 23) break;
+                } else {
+                    const auto writes = register_units(subtarget_, function, op.defs);
+                    const auto regs = writes | register_units(subtarget_, function, op.uses);
+                    if (regs.test(1) || regs.test(31) || writes.test(29)) break;
+                    if (op.kind == Kind::Copy && jump_slot_word(function, op)) {
+                        if ((writes & register_units(subtarget_, function, code[index].clobbers)).any() ||
+                            !std::ranges::any_of(function.callee_saved_registers,
+                                [&](auto r) { return r.value < 32 && writes.test(r.value); })) break;
+                    } else if (op.opcode != Opcode::AddLo) break;
+                }
+                call.front().delay_slot = copy_slot_word(op);
+                plan.moved.emplace(i, InstructionPosition{id, index});
+                break;
+            }
+        }
+    }
+}
+
+// Once scheduling and local bundles are fixed, the visible head may be a
+// copy, a selected stack access or even the successor's own transfer.
+void FunctionPlanner::fill_jump_slots(machine::Function& function, BlockTransfers& layout) {
+    using Kind = machine::InstructionKind;
+    if (!options_.delayed_branch || !options_.register_allocation ||
+        options_.optimize_for != OptimizationGoal::Speed || release6(subtarget_) ||
+        subtarget_.has_feature(Feature::FixR5900) || plan_.opaque_forms ||
+        hir_.function(function.source).naked) return;
+
+    const auto empty = [](const machine::Instruction& op) {
+        return !op.delay_slot || op.delay_slot->opcode == Opcode::Nop;
+    };
+    const auto first_word = [&](const machine::Block& block, const BlockPlan& plan) {
+        std::size_t i = 0;
+        for (; i + 1 < block.instructions.size(); ++i) {
+            const auto& op = block.instructions[i];
+            if (plan.moved.contains(i) || no_output_prefix(function, op) ||
+                in_frame_region(op, machine::FrameRegion::Epilogue)) continue;
+            if (op.kind == Kind::Copy && !op.patch && !plan.programs.contains(i) &&
+                plan_.data.contains(&op) && plan_.data.at(&op).empty()) continue;
+            break;
+        }
+        return i;
+    };
+
+    fill_direct_call_slots(function, layout);
+
+    // A shared exit is emitted once per part. Fallthroughs and exits
+    // with an occupied slot still enter before the first restore.
+    const auto restore = [&](machine::Instruction& jump, FrameExit& exit) {
+        if (plan_.pinned_frame || plan_.dynamic_stack || exit.restores.empty() ||
+            !subtarget_.has_feature(Feature::LoadInterlocks)) return false;
+        const auto& first = exit.restores.front();
+        if (first.opcode != Opcode::FrameRestore || first.frame_effect->transfers.size() != 1 ||
+            first.frame_effect->transfers.front().reg.id >= 32 || first.patch ||
+            !plan_.data.contains(&first) || plan_.data.at(&first).size() != 1) return false;
+        if (!exit.first_restore) {
+            exit.first_restore = copy_slot_word(first);
+            exit.resume_name = local_label(function);
+        }
+        std::get<machine::SymbolOperand>(jump.operands.front()).name = exit.resume_name;
+        jump.delay_slot = exit.first_restore;
+        return true;
+    };
+    std::array<bool, 2> needs_head{};
+    for (const auto id : layout.emitted_blocks) {
+        auto& from = layout.blocks[id.value];
+        const auto& block = function.blocks[id.value];
+        if (from.return_route == ReturnRoute::SharedFallthrough ||
+            (from.return_route == ReturnRoute::SharedJump &&
+             (!empty(block.instructions.back()) ||
+              !restore(*from.exit_word, *layout.shared_epilogues[block.cold]))))
+            needs_head[block.cold] = true;
+    }
+    for (std::size_t i = 0; i < needs_head.size(); ++i) {
+        if (auto& exit = layout.shared_epilogues[i]) exit->elide_first = !needs_head[i];
+    }
+
+    const auto can_enter = [&](machine::BlockId id, machine::BlockId to) {
+        const auto& target = layout.block(to);
+        return to != id && to != function.entry && !function.frame.begins_at(to) &&
+            plan_.framed[to.value] == plan_.framed[id.value] &&
+            !function.blocks[to.value].instructions.empty() && !target.forwarded_or_returned &&
+            !target.advance_slot_before &&
+            !(target.resume && (target.resume->forward || target.resume->elide_original));
+    };
+    std::vector<machine::BlockId> resumed;
+    const auto prepare_resume = [&](machine::BlockId to, BlockPlan& target, std::size_t first) {
+        if (!target.resume) {
+            target.resume = SuccessorDelayEntry{to, first, plan_.next_label++, false, false, {}, to};
+            target.resume_name = resume_label(function, *target.resume);
+            resumed.push_back(to);
+        }
+    };
+    for (const auto id : layout.emitted_blocks) {
+        auto& from = layout.blocks[id.value];
+        if (!from.edge_jump || from.edge_jump->successor_slot || from.returns_on_edge) continue;
+        const auto& source = function.blocks[id.value];
+        const auto& branch = source.instructions.back();
+        const bool secondary = branch.kind == Kind::ConditionalBranch;
+        if (!secondary && !empty(branch)) continue;
+        auto& jump = *from.edge_jump;
+        auto to = std::get<machine::BlockOperand>(branch.operands[secondary ? 2 : 0]).target;
+        for (std::size_t steps = 0; steps < function.blocks.size(); ++steps) {
+            if (!can_enter(id, to)) break;
+            const auto& block = function.blocks[to.value];
+            auto& target = layout.blocks[to.value];
+            const auto first = first_word(block, target);
+            const auto& head = block.instructions[first];
+            if (first + 1 < block.instructions.size()) {
+                if (target.programs.contains(first) || target.conditions.contains(first) ||
+                    !jump_slot_word(function, head) ||
+                    (target.resume && target.resume->instruction != first)) break;
+                prepare_resume(to, target, first);
+                jump.transfer = select_layout_jump(function, id, to, &*target.resume);
+                jump.transfer.delay_slot = copy_slot_word(head);
+                jump.successor_slot = true;
+                jump.probe_successor = to;
+                if (!steps) from.edges.push_back(*target.resume);
+                if (!secondary) from.branch_slot = BranchSlot::Successor;
+                break;
+            }
+            // A transfer with its own slot is already a complete two-word
+            // replacement. Never separate that slot from its destination.
+            if (!target.before_exit.empty() || target.returns_on_edge ||
+                !block.probes.empty() || target.resume) break;
+            const machine::Instruction* transfer = nullptr;
+            auto slot = head.delay_slot;
+            if (head.kind == Kind::Branch && target.edge_jump) {
+                const auto& outgoing = *target.edge_jump;
+                if (outgoing.successor_slot &&
+                    (!head.delay_slot || target.branch_slot != BranchSlot::Ordinary)) {
+                    transfer = &outgoing.transfer;
+                    slot = transfer->delay_slot;
+                } else {
+                    transfer = &outgoing.ordinary;
+                    if (empty(head)) {
+                        const auto next = std::get<machine::BlockOperand>(head.operands.front()).target;
+                        if (next == to || next == id) break;
+                        to = next;
+                        auto direct = select_layout_jump(function, id, to);
+                        direct.delay_slot = jump.transfer.delay_slot;
+                        jump.transfer = std::move(direct);
+                        if (!secondary) from.branch_slot = BranchSlot::Successor;
+                        continue;
+                    }
+                }
+            } else if (head.kind == Kind::Return && target.exit_word &&
+                       (target.return_route == ReturnRoute::Direct ||
+                        target.return_route == ReturnRoute::SharedJump)) {
+                transfer = &*target.exit_word;
+                if (transfer->delay_slot) slot = transfer->delay_slot;
+            } else if (head.kind == Kind::Return &&
+                       (target.return_route == ReturnRoute::InlineFrame ||
+                        target.return_route == ReturnRoute::SharedFallthrough)) {
+                auto& exit = target.return_route == ReturnRoute::InlineFrame
+                    ? *target.epilogue : *layout.shared_epilogues[block.cold];
+                auto direct = select_layout_jump(function, id, to);
+                if (!restore(direct, exit)) break;
+                jump.transfer = std::move(direct);
+                jump.successor_slot = true;
+                jump.probe_successor = to;
+                if (!secondary) from.branch_slot = BranchSlot::Successor;
+                break;
+            }
+            if (!transfer || source.cold != block.cold ||
+                (slot && slot->opcode != Opcode::Nop && slot->opcode != Opcode::FrameRestore &&
+                 !jump_slot_word(function, *slot))) break;
+            if (!slot) slot = jump.transfer.delay_slot;
+            jump.transfer = *transfer;
+            jump.transfer.delay_slot = std::move(slot);
+            jump.successor_slot = true;
+            if (!secondary) from.branch_slot = BranchSlot::Successor;
+            break;
+        }
+    }
+    // The taken edge of a likely branch is the same case. Keep the
+    // current branch direction and leave assigned and PHI slots alone.
+    for (const auto id : layout.emitted_blocks) {
+        if (!selects_branch_likely()) break;
+        auto& from = layout.blocks[id.value];
+        if (!from.primary || from.primary->successor_slot || !from.taken_edge ||
+            from.phi_slot || from.primary->copy_stub || plan_.unfilled_slots.contains(id.value) ||
+            from.primary->word.condition_predicate == Opcode::Machine) continue;
+        auto& source = function.blocks[id.value];
+        auto& branch = source.instructions.back();
+        if (!branch.delay_slot || !empty(branch)) continue;
+        const auto to = *from.taken_edge;
+        auto& destination = std::get<machine::SymbolOperand>(from.primary->word.operands.front());
+        if (!can_enter(id, to) || destination.name != block_label(function, to) ||
+            edge_has_phi_copies(function, id, to)) continue;
+        const auto& block = function.blocks[to.value];
+        auto& target = layout.blocks[to.value];
+        const auto first = first_word(block, target);
+        const auto& head = block.instructions[first];
+        if (first + 1 == block.instructions.size() || target.programs.contains(first) ||
+            target.conditions.contains(first) || !jump_slot_word(function, head) ||
+            (target.resume && target.resume->instruction != first) ||
+            (head.kind != Kind::Copy && head.opcode != Opcode::Lui &&
+             head.opcode != Opcode::Store && head.opcode != Opcode::Fstore)) continue;
+        prepare_resume(to, target, first);
+        destination.name = target.resume_name;
+        branch.delay_slot = copy_slot_word(head);
+        if (from.condition_branch) from.condition_branch->delay_slot = branch.delay_slot;
+        from.primary->likely = true;
+        from.primary->successor_slot = true;
+        from.primary->probe_successor = to;
+        from.branch_slot = BranchSlot::Successor;
+        from.edges.push_back(*target.resume);
+    }
+    for (const auto id : resumed) {
+        auto& resume = *layout.blocks[id.value].resume;
+        const auto& incoming = function.blocks[id.value].predecessors;
+        resume.elide_original = !incoming.empty() && !labeled_block(function, id) &&
+            std::ranges::all_of(incoming, [&](auto source) {
+                const auto* edge = layout.edge(source, id);
+                return edge && edge->successor == id && edge->instruction == resume.instruction;
+            });
     }
 }
 

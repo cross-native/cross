@@ -928,8 +928,9 @@ set(affine_constant
     "(li[\t ][^\n]*,1664525|lui[\t ][^\n]*,25\n[\t ]+ori[\t ][^\n]*,26125)")
 if(NOT unit_exit MATCHES "[\t ]${affine_constant}" OR
    unit_exit MATCHES "\\.bb\\.[0-9]+:\n[\t ]+${affine_constant}" OR
-   NOT rematerialized_exit MATCHES
-       "\\.bb\\.[0-9]+:\n[\t ]+${affine_constant}")
+   # Its taken slot starts the constant that each iteration forms again.
+   NOT rematerialized_exit MATCHES "[\t ]bnel[^\n]*\n[\t ]+lui[\t ][^\n]*,25\n" OR
+   NOT rematerialized_exit MATCHES "\\.tmp\\.[0-9]+:\n[\t ]+ori[\t ][^\n]*,26125\n")
     message(FATAL_ERROR
         "target-costed MIR LICM did not hoist a two-instruction MIPS "
         "constant or honor -fno-move-loop-invariants\n"

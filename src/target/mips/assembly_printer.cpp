@@ -305,7 +305,7 @@ void FunctionPlanner::print_final_layout(const machine::Function& function,
                 append(slot, *plan.edge_result);
                 if (slot.size() == 1)
                     words.back().delay_slot = std::make_shared<const machine::Instruction>(std::move(slot.front()));
-            } else {
+            } else if (!plan.exit_word->delay_slot) {
                 words.back().delay_slot = code.back().delay_slot;
             }
         } else {
