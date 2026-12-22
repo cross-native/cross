@@ -740,8 +740,8 @@ private:
                               binary == B::UnsignedDivide || binary == B::UnsignedRemainder;
         if (sign && bits < 32) {
             const auto extension = bits == 8 ? Opcode::Extsb : Opcode::Extsh;
-            define(extension, hard(4), {old});
-            old = hard(4);
+            define(extension, hard(3), {old});
+            old = hard(3);
             if (division) define(extension, rhs, {rhs});
         }
         if (division) {
@@ -766,9 +766,10 @@ private:
         auto& write = cas ? blocks[1] : loop;
         auto& done = blocks.back();
         // Keep the reservation free of spill stores, even when the object
-        // and a spill slot share a reservation granule.
-        const auto address = hard(12), rhs = hard(11), expected = hard(10), word = hard(9);
-        const auto old = hard(8), next = hard(7), amount = hard(6), status = hard(5);
+        // and a spill slot share a reservation granule. Loads of the operands
+        // may form their addresses in r12.
+        const auto address = hard(11), rhs = hard(10), expected = hard(9), word = hard(8);
+        const auto old = hard(7), next = hard(6), amount = hard(5), status = hard(4);
         block_ = &before;
         copy(address, item.uses[0]);
         const auto input = item.uses[cas ? 2 : 1];

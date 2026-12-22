@@ -2059,9 +2059,9 @@ other bytes of that word.
 
 For `sysv_ppc`, a variadic call sets `cr1eq` if it uses floating argument
 registers and clears it otherwise. A definition can bind `va_list` as a
-`void *` pointing to the System V record: byte cursors `gpr` and `fpr`,
-two bytes of padding, then `overflow_arg_area` and `reg_save_area`
-pointers. Under `x`, `gp_arg_area` and `fp_arg_area` point to the first
+`void *` pointing to the System V record: the one-byte counts `gpr` and
+`fpr` of argument registers already used, two bytes of padding, then the
+`overflow_arg_area` and `reg_save_area` pointers. Under `x`, `gp_arg_area` and `fp_arg_area` point to the first
 unnamed arguments in the saved register banks and `overflow_arg_area`
 points to the unnamed stack arguments.
 

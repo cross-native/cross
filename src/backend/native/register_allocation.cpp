@@ -2381,6 +2381,12 @@ private:
 };
 
 void Allocator::rewrite_spills(const std::vector<bool>& newly_spilled) {
+    // A copy may take only the low bits of a value. Its home holds all of
+    // them, and where the low ones lie depends on the byte order.
+    const auto whole = [](Register reg, Register owner) {
+        reg.mode = owner.mode;
+        return reg;
+    };
     const auto selected = [&](Register reg) { return virtual_reg(reg) && reg.id < newly_spilled.size() && newly_spilled[reg.id]; };
     for (auto& block : function_.blocks) {
         std::vector<Instruction> code;
@@ -2390,12 +2396,12 @@ void Allocator::rewrite_spills(const std::vector<bool>& newly_spilled) {
                 recipes_.contains(instruction.defs.front().id)) continue;
             if (instruction.kind == InstructionKind::Copy && instruction.defs.size() == 1 && instruction.uses.size() == 1) {
                 if (selected(instruction.defs[0]) && !virtual_reg(instruction.uses[0])) {
-                    code.push_back(access(false, instruction.uses[0], instruction.defs[0], instruction));
+                    code.push_back(access(false, whole(instruction.uses[0], instruction.defs[0]), instruction.defs[0], instruction));
                     continue;
                 }
                 if (selected(instruction.uses[0]) && !virtual_reg(instruction.defs[0]) &&
                     !recipes_.contains(instruction.uses[0].id)) {
-                    code.push_back(access(true, instruction.defs[0], instruction.uses[0], instruction));
+                    code.push_back(access(true, whole(instruction.defs[0], instruction.uses[0]), instruction.uses[0], instruction));
                     continue;
                 }
             }
@@ -2774,7 +2780,8 @@ bool materialize_phi_copies(machine::Function& function, const RegisterFile& fil
         for (const auto& cls : file.classes) {
             const bool holds_like = std::any_of(cls.order.begin(), cls.order.end(),
                 [&](RegisterCandidate candidate) { return candidate.first == like.id; });
-            classes.insert(holds_like ? classes.begin() : classes.end(), &cls);
+            if (holds_like) classes.insert(classes.begin(), &cls);
+            else if (file.copies_between_classes) classes.push_back(&cls);
         }
         for (const auto* cls : classes) for (const auto candidate : cls->order) {
             if (candidate.count != 1 || busy.contains(candidate.first) || !file.available(candidate) ||
@@ -2868,7 +2875,8 @@ bool materialize_phi_copies(machine::Function& function, const RegisterFile& fil
                 }
                 if (!instructions.empty()) {
                     const auto a = std::get<Register>(first->to), b = std::get<Register>(first->from);
-                    auto left_reg = a, right_reg = b; left_reg.mode = right_reg.mode = machine::i64;
+                    auto left_reg = a, right_reg = b;
+                    left_reg.mode = right_reg.mode = instructions.front().defs.front().mode;
                     swaps.push_back({code.size(), instructions.size(), left_reg, right_reg, xor_opcode});
                     code.insert(code.end(), std::make_move_iterator(instructions.begin()), std::make_move_iterator(instructions.end()));
                     const auto left = first->to, right = first->from;

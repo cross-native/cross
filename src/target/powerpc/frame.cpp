@@ -84,6 +84,8 @@ bool finalize_frame(SelectedFunction& selected, const hir::Function& entity, con
             outgoing = std::max(outgoing, slot.size);
         } else {
             order.push_back(slot.id);
+            // No register is wider than a double.
+            if (slot.kind == StackSlotKind::Spill) slot.alignment = std::min(slot.alignment, 8U);
             program.body_alignment = std::max(program.body_alignment, slot.alignment);
         }
     }

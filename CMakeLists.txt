@@ -9811,6 +9811,16 @@ if(BUILD_TESTING)
             LABELS "arch.powerpc;check.runtime;endian.big;backend.native;feature.abi;feature.variadic;feature.floating;feature.atomics;feature.frame;feature.branch;feature.debug;feature.naked"
             SKIP_REGULAR_EXPRESSION "skipping:")
     endforeach()
+    foreach(case x-O0 x-O2 x-Os sysv_ppc-O2 eabi_ppc-O0)
+        string(REGEX MATCH "^(.*)-(O.)$" match "${case}")
+        add_test(NAME cross_powerpc_programs_${case}
+            COMMAND "${Python3_EXECUTABLE}" -B "${powerpc_tests}/codegen/programs.py"
+                    $<TARGET_FILE:cross_cc> $<TARGET_FILE:cross_as> $<TARGET_FILE:cross_ld> ${CMAKE_MATCH_1} ${CMAKE_MATCH_2}
+                    "${CMAKE_CURRENT_BINARY_DIR}/powerpc/programs/${case}")
+        set_tests_properties(cross_powerpc_programs_${case} PROPERTIES
+            LABELS "arch.powerpc;check.runtime;endian.big;backend.native;feature.optimization;feature.codegen"
+            SKIP_REGULAR_EXPRESSION "skipping:" PROCESSORS 4)
+    endforeach()
     # The PowerPC assembler and linker: every form of the shipped table and
     # every operand spelling against GNU as, a program linked with ld and with
     # GNU ld and run under qemu-ppc, and what both tools reject.

@@ -58,6 +58,8 @@ struct RegisterFile {
     std::vector<RegisterTransfer> transfers;
     std::vector<DenseSet> subsets;
     DenseSet reserved;
+    // Whether a copy can move a value to a register of another class.
+    bool copies_between_classes{true};
     [[nodiscard]] std::optional<std::uint16_t> class_for(
         machine::VirtualRegisterClass kind, unsigned bits) const;
     template <typename Visitor> void each_unit(RegisterCandidate candidate, Visitor&& visitor) const {

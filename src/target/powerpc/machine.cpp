@@ -45,6 +45,7 @@ native::RegisterFile allocation_register_file(const Subtarget& subtarget,
     file.classes.push_back(std::move(fprs));
     file.class_rules.push_back({machine::VirtualRegisterClass::Integer, 1, 32, 0});
     file.class_rules.push_back({machine::VirtualRegisterClass::Floating, 1, 64, 1});
+    file.copies_between_classes = false;
     file.subsets.push_back(std::move(tails));
     file.subsets.push_back(std::move(bases));
     return file;
@@ -112,7 +113,9 @@ const native::TargetFacts& target_facts() {
         .link_register = link_register,
         .zero_register = std::nullopt,
         .branch_scratch = {11, 12},
-        .call_scratch = {11, 12, link_register, ctr, flags, ca},
+        // Linker veneers take r11 and r12, and every saved return address passes
+        // through r0.
+        .call_scratch = {0, 11, 12, link_register, ctr, flags, ca},
         .allocation_scratch = {11, 12},
         .cell_registers = {"r3", "r4", "r5", "r6", "r7", "r8", "r9", "r10"},
         .unit = physical_register,
