@@ -4,6 +4,8 @@ typedef f32 pair [[vector_size(8), aligned(4)]];
 typedef f32 quad [[vector_size(16), aligned(4)]];
 union bits { u32 word[4]; quad value; };
 
+[[noinline]] global pair duplicate(in const f32 *p) { return (pair)*p; }
+
 [[noinline]] global quad scale(quad x, f32 c, quad y) {
     return x * (quad)c + y;
 }
@@ -49,6 +51,8 @@ union bits { u32 word[4]; quad value; };
 global i32 pairs() {
     f32 inputs[] = {6.0f32, 12.0f32, 2.0f32, 4.0f32};
     pair a = *(pair *)inputs, b = *(pair *)(inputs + 2);
+    pair splat = duplicate(inputs + 1);
+    if (splat[0] != 12 || splat[1] != 12) return 9;
     f32 expect[] = {8,16, 4,8, 12,48, 3,3, -6,-12, 13,49, 11,47, -13,-49, -11,-47, 12,24, 24,48, 8,16};
     for (u32 op = 0; op < 12; ++op) {
         pair r = operate(a, b, (pair)1.0f32, op);

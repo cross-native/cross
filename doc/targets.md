@@ -2106,6 +2106,8 @@ software floating point and atomics wider than 32 bits are unsupported.
 With `paired` and a `known_registers` entry for a GQR whose load and
 store types are both `f32`, one floating register holds two `f32` lanes.
 Lane zero has the lower address. Wider vectors use successive pairs.
+When a single-precision load or arithmetic result supplies both lanes,
+it can define the pair without a separate broadcast.
 For example:
 
 ```text

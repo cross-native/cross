@@ -697,10 +697,45 @@ bool rebase_updates(machine::Function& f) {
     return changed;
 }
 
+// lfs and single-precision arithmetic define both lanes. Give the
+// producer the pair's virtual register so even an intervening spill
+// or call preserves both lanes. An fmr would preserve only lane zero.
+bool fold_splats(machine::Function& f) {
+    std::vector<machine::Instruction*> definitions(f.virtual_registers.size());
+    std::vector<unsigned> uses(definitions.size());
+    for (auto& block : f.blocks) for (auto& i : block.instructions) {
+        for (auto r : i.uses) if (r.kind == machine::RegisterKind::Virtual) ++uses[r.id];
+        if (i.defs.size() != 1 || i.defs[0].kind != machine::RegisterKind::Virtual) continue;
+        switch (decode_opcode(i.opcode)) {
+        case Opcode::Lfs: case Opcode::Frsp: case Opcode::Fadds: case Opcode::Fsubs:
+        case Opcode::Fmuls: case Opcode::Fdivs: definitions[i.defs[0].id] = &i; break;
+        default: break;
+        }
+    }
+    std::vector<bool> removed(uses.size());
+    bool changed = false;
+    for (auto& block : f.blocks) for (auto& i : block.instructions) {
+        if (i.opcode != Opcode::PsMerge00 || i.uses[0] != i.uses[1]) continue;
+        const auto input = i.uses[0];
+        if (input.kind != machine::RegisterKind::Virtual || uses[input.id] != 2 || !definitions[input.id]) continue;
+        definitions[input.id]->defs[0] = i.defs[0];
+        i = {};
+        removed[input.id] = changed = true;
+    }
+    if (changed) {
+        native::discard_debug_values(f, removed);
+        for (auto& block : f.blocks)
+            std::erase_if(block.instructions, [](const auto& i) {
+                return i.kind == InstructionKind::Target && i.opcode.empty();
+            });
+    }
+    return changed;
+}
+
 enum class Pass {
     PropagateCopies, EliminateRedundantExpressions, EliminateRedundantLoads, EliminateDeadDefinitions, FormJumpTables,
     FoldFields, EliminateRedundantExtensions, HoistConstants, RotatePhis, CountLoops, FoldOffsets, RebaseUpdates,
-    ScheduleValues
+    ScheduleValues, FoldSplats
 };
 using Stage = native::MachineStage;
 constexpr native::MachinePassInfo pass_infos[] = {
@@ -717,6 +752,7 @@ constexpr native::MachinePassInfo pass_infos[] = {
     {Pass::FoldOffsets, Stage::Canonicalization, "fold-offsets"},
     {Pass::RebaseUpdates, Stage::InstructionCombining, "rebase-updates"},
     {Pass::ScheduleValues, Stage::Scheduling, "schedule-values"},
+    {Pass::FoldSplats, Stage::Canonicalization, "fold-paired-splats"},
 };
 
 } // namespace
@@ -761,6 +797,10 @@ void optimize_selected(native::FunctionLowering& lowering) {
     });
     passes.add(pass_infos[3], [&](machine::Function& f) {
         return options.register_allocation && native::eliminate_dead_definitions(f, {}, true);
+    });
+    passes.add(pass_infos[13], [&](machine::Function& f) {
+        return options.machine_combine && options.register_allocation && !lowering.subtarget.vector_widths().empty() &&
+               fold_splats(f);
     });
     passes.add(pass_infos[4], [&](machine::Function& f) {
         if (!options.jump_tables || lowering.entity.naked) return false;

@@ -67,6 +67,7 @@ for profile in ("gamecube", "wii"):
         return subprocess.check_output([*args, "-S", "-o", "-"], text=True)
 
     pairs = compile_program("paired", "-ffp-contract=fast")
+    assert "ps_merge00" not in pairs.split("duplicate:")[1].split(".size")[0]
     loops = compile_program("loops", "-O3", "-ffp-contract=off")
     model = work / "scaled.xm"
     model.write_text(f'''profile "scaled" {{
