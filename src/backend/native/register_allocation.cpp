@@ -2179,9 +2179,13 @@ private:
                     })) {
                     std::get<machine::BlockOperand>(last.operands[*position]).target = edge.id;
                 }
-                if (const auto position = nth(from.successors, nth_edge,
-                                              [&](machine::BlockId id) { return id == target_id; })) {
-                    from.successors[*position] = edge.id;
+                // Carry the branch hint to the new edge. A degenerate
+                // conditional can have two occurrences of the same target.
+                if (from.successors.size() == 2 && from.successors[0] == from.successors[1]) {
+                    from.successors[nth_edge] = edge.id;
+                    from.prediction.reset();
+                } else {
+                    from.redirect_successor(target_id, edge.id);
                 }
                 auto& into = function_.blocks[target];
                 into.predecessors[slot] = edge.id;

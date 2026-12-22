@@ -292,6 +292,45 @@ bool allocation_test() {
     policy.call_split = [](const native::CallSplitCosts&) { return true; };
     std::ostringstream errors;
     Diagnostics diagnostics(errors);
+    // A conditional directly reaches a PHI on the likely arm.
+    auto diamond = pressure_function(1, false);
+    diamond.blocks.resize(3);
+    diamond.layout = {{0}, {1}, {2}};
+    auto& entry = diamond.blocks[0];
+    entry.successors = {{1}, {2}};
+    entry.prediction = BranchPrediction{1, 2, branch_certain / 10};
+    auto& cond = entry.instructions.back();
+    cond.kind = machine::InstructionKind::ConditionalBranch;
+    cond.operands = {machine::BlockOperand{{1}}, machine::BlockOperand{{2}}};
+    auto& arm = diamond.blocks[1];
+    arm.id = {1};
+    arm.predecessors = {{0}};
+    arm.successors = {{2}};
+    machine::Instruction jump;
+    jump.kind = machine::InstructionKind::Branch;
+    jump.operands = {machine::BlockOperand{{2}}};
+    arm.instructions = {jump};
+    auto& join = diamond.blocks[2];
+    join.id = {2};
+    join.predecessors = {{0}, {1}};
+    diamond.virtual_registers.push_back(machine::i64);
+    diamond.virtual_register_classes.push_back(machine::VirtualRegisterClass::Integer);
+    diamond.virtual_register_assignments.resize(2);
+    diamond.rematerialized_immediates.resize(2);
+    machine::Instruction phi, ret;
+    phi.opcode = 1;
+    phi.defs = {reg(1)};
+    phi.uses = {reg(0), reg(0)};
+    phi.operands = {machine::BlockOperand{{0}}, machine::RegisterOperand{reg(0)},
+                    machine::BlockOperand{{1}}, machine::RegisterOperand{reg(0)}};
+    ret.kind = machine::InstructionKind::Return;
+    ret.uses = {reg(1)};
+    join.instructions = {phi, ret};
+    const auto result = native::allocate_registers(diamond, file, own, policy, diagnostics);
+    if (!expect(result.valid && diamond.blocks.size() == 4 && diamond.blocks[0].prediction &&
+                diamond.blocks[0].prediction->falsity == 3 &&
+                diamond.blocks[0].prediction->taken == branch_certain / 10,
+                "PHI edge splitting retains the branch prediction")) return false;
     auto f = pressure_function(8, true);
     const auto allocation = native::allocate_registers(f, file, own, policy, diagnostics);
     bool ok = expect(allocation.valid && f.virtual_registers.size() > 15 &&
