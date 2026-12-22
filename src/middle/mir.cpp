@@ -34972,7 +34972,7 @@ bool vector_lane_compatible(const hir::Module& hir_module, hir::TypeId left,
 
 std::optional<VectorLoopPattern> find_vector_loop(
     const ManagedFunction& function, const hir::Module& hir_module,
-    const CanonicalLoop& loop, bool indexed_fill = false) {
+    const CanonicalLoop& loop) {
     if (loop.blocks.size() < 2 || loop.blocks.size() > 3 ||
         std::any_of(function.labels.begin(), function.labels.end(),
                     [&](const ManagedLabel& label) {
@@ -34987,12 +34987,9 @@ std::optional<VectorLoopPattern> find_vector_loop(
         return std::nullopt;
     }
     const auto& condition = function.values[terminator.value->value];
-    // The zero start and unit step checked below reach every unsigned
-    // bound exactly, so != and < have the same iterations.
-    const bool exact = condition.binary == BinaryOperation::NotEqual && indexed_fill;
     if (condition.kind != ValueKind::Binary ||
         (condition.binary != BinaryOperation::UnsignedLess &&
-         condition.binary != BinaryOperation::SignedLess && !exact) ||
+         condition.binary != BinaryOperation::SignedLess) ||
         condition.operands.size() != 2) {
         return std::nullopt;
     }
@@ -35161,16 +35158,17 @@ std::optional<VectorLoopPattern> find_vector_loop(
             update_on_false, update.operands[0] == id};
     }
 
+    if (!reduction) return std::nullopt;
     VectorLoopPattern result{
         loop, body_id, exit_id, index_id, *initial_index,
         condition.operands[1], *index_next, {},
         reduction, std::move(affine_values), {}, {}};
-    if (reduction) result.element_type = function.values[reduction->phi.value].type;
+    result.element_type = function.values[reduction->phi.value].type;
 
     // Skipping several scalar iterations is legal only when every other phi
     // is invariant or is one of the affine recurrences advanced below.
     for (const auto id : header.values) {
-        if (id == result.index || (reduction && id == reduction->phi) ||
+        if (id == result.index || id == reduction->phi ||
             std::any_of(result.affine_values.begin(),
                         result.affine_values.end(),
                         [&](const AffineLoopValue& affine) {
@@ -35206,17 +35204,12 @@ std::optional<VectorLoopPattern> find_vector_loop(
         }
         const auto element = function.values[store.operands[1].value].type;
         if (!scalar_vector_element(hir_module, element) ||
-            (reduction && !vector_element_compatible(
-                hir_module, element, result.element_type))) {
+            !vector_element_compatible(hir_module, element, result.element_type)) {
             return std::nullopt;
         }
-        if (!reduction) result.element_type = element;
         result.stores.push_back(
             {id, address_id, address.operands[0], store.operands[1]});
     }
-    if (!reduction && result.stores.empty()) return std::nullopt;
-    if (exact && (reduction || !unsigned_integer_type(hir_module, index.type) ||
-                  !loop_invariant(result.stores.front().value))) return std::nullopt;
     for (const auto& affine : result.affine_values) {
         if (!vector_element_compatible(
                 hir_module, function.values[affine.phi.value].type,
@@ -36637,14 +36630,6 @@ bool vectorize_reduction_loop(
             return found->second;
         }
         const auto source = function.values[id.value];
-        if (!reduction && source.kind == ValueKind::Cast &&
-            source.cast == CastOperation::Reinterpret &&
-            unqualified_representation_compatible(
-                hir_module, source.type, function.values[source.operands.front().value].type)) {
-            const auto result = vectorize_value(source.operands.front());
-            vector_values.emplace(id.value, result);
-            return result;
-        }
         if (!definitions[id.value] ||
             !pattern.loop.blocks.contains(definitions[id.value]->value) ||
             source.kind == ValueKind::ConstantInteger ||
@@ -38239,96 +38224,6 @@ bool peel_packed_loop(ManagedFunction& function, hir::Module& module,
     return false;
 }
 
-// Narrow the select tree produced by integer promotion before packing a
-// byte or halfword store. An extension may be discarded from the stored
-// bits. Comparisons may discard it only if both operands use the same
-// extension, so they still compare in the original order.
-bool narrow_promoted_store(ManagedFunction& function, const hir::Module& module,
-                           const VectorLoopPattern& pattern) {
-    const auto& store = pattern.stores.front();
-    const auto root = function.values[store.value.value];
-    if (root.kind != ValueKind::Cast || root.cast != CastOperation::Truncate ||
-        !integer_type(module, root.type) || type_bits(module, root.type) >= 32 ||
-        function.values[root.operands.front().value].kind != ValueKind::Select) {
-        return false;
-    }
-    const auto bits = type_bits(module, root.type);
-    struct NarrowValue {
-        ValueId id;
-        std::optional<CastOperation> extension;
-    };
-    std::unordered_map<std::uint32_t, NarrowValue> known;
-    std::vector<ValueId> copies;
-    const auto append = [&](ManagedValue value) {
-        value.id = ValueId{static_cast<std::uint32_t>(function.values.size())};
-        copies.push_back(value.id);
-        function.values.push_back(std::move(value));
-        return copies.back();
-    };
-    const std::function<std::optional<NarrowValue>(ValueId)> narrow =
-        [&](ValueId id) -> std::optional<NarrowValue> {
-            if (const auto at = known.find(id.value); at != known.end()) return at->second;
-            auto value = function.values[id.value];
-            NarrowValue result;
-            if (value.kind == ValueKind::Cast &&
-                (value.cast == CastOperation::SignExtend || value.cast == CastOperation::ZeroExtend) &&
-                integer_type(module, function.values[value.operands.front().value].type) &&
-                type_bits(module, function.values[value.operands.front().value].type) == bits) {
-                const auto input = value.operands.front();
-                if (function.values[input.value].type == root.type) {
-                    result = {input, value.cast};
-                } else {
-                    const auto extension = value.cast;
-                    value.cast = CastOperation::Reinterpret;
-                    value.type = root.type;
-                    result = {append(std::move(value)), extension};
-                }
-            } else if (value.kind == ValueKind::Cast && value.cast == CastOperation::Reinterpret &&
-                       type_bits(module, value.type) ==
-                           type_bits(module, function.values[value.operands.front().value].type)) {
-                return narrow(value.operands.front());
-            } else if (value.kind == ValueKind::Select) {
-                auto compare = function.values[value.operands[0].value];
-                if (compare.kind != ValueKind::Binary || !comparison(compare.binary) ||
-                    !integer_type(module, function.values[compare.operands[0].value].type)) {
-                    return std::nullopt;
-                }
-                const auto left = narrow(compare.operands[0]);
-                const auto right = narrow(compare.operands[1]);
-                const auto truth = narrow(value.operands[1]);
-                const auto falsity = narrow(value.operands[2]);
-                if (!left || !right || !truth || !falsity ||
-                    !left->extension || left->extension != right->extension) {
-                    return std::nullopt;
-                }
-                if (left->extension == CastOperation::ZeroExtend) {
-                    switch (compare.binary) {
-                    case BinaryOperation::SignedLess: compare.binary = BinaryOperation::UnsignedLess; break;
-                    case BinaryOperation::SignedLessEqual: compare.binary = BinaryOperation::UnsignedLessEqual; break;
-                    case BinaryOperation::SignedGreater: compare.binary = BinaryOperation::UnsignedGreater; break;
-                    case BinaryOperation::SignedGreaterEqual: compare.binary = BinaryOperation::UnsignedGreaterEqual; break;
-                    default: break;
-                    }
-                }
-                compare.operands = {left->id, right->id};
-                value.type = root.type;
-                value.operands = {append(std::move(compare)), truth->id, falsity->id};
-                result = {append(std::move(value)), truth->extension == falsity->extension
-                                                       ? truth->extension : std::nullopt};
-            } else {
-                return std::nullopt;
-            }
-            known.emplace(id.value, result);
-            return result;
-        };
-    const auto value = narrow(root.operands.front());
-    if (!value) return false;
-    auto& body = function.blocks[pattern.body.value].values;
-    body.insert(std::find(body.begin(), body.end(), store.store), copies.begin(), copies.end());
-    function.values[store.store.value].operands[1] = value->id;
-    return true;
-}
-
 // A reduction loop the vectorizer accepts, with what vectorizing it needs.
 struct ReductionVectorPlan {
     VectorLoopPattern pattern;
@@ -38355,7 +38250,7 @@ std::optional<ReductionVectorPlan> plan_reduction_vectorization(
     std::unordered_set<std::uint32_t> narrowed;
     const auto* reduction = pattern->reduction ? &*pattern->reduction : nullptr;
     const bool ordered = reduction && floating && !floating_reassociation(options);
-    bool term_vectorizable = !reduction ||
+    bool term_vectorizable =
         (vectorizable_reduction_term(function, hir_module, *pattern, definitions,
                                      reduction->term, required, narrowed) &&
          (!reduction->condition ||
@@ -38381,31 +38276,7 @@ std::optional<ReductionVectorPlan> plan_reduction_vectorization(
         return pointee && storage_size(hir_module, *pointee, subtarget.target()) == element_bits / 8;
     };
     if (!pattern->stores.empty() && !contiguous(pattern->stores.front().base)) return std::nullopt;
-    if (!reduction && std::none_of(required.begin(), required.end(),
-            [&](std::uint32_t id) {
-                return definitions[id] && pattern->loop.blocks.contains(definitions[id]->value) &&
-                       function.values[id].kind == ValueKind::Select;
-            })) {
-        // An invariant fill splats its value once. Price one vector store
-        // and its index against the stores covering the same scalar lanes,
-        // including any pairs the target can form after unrolling.
-        const auto& store = pattern->stores.front();
-        const auto& access = function.values[store.store.value];
-        const auto address_cost = subtarget.target().cost_model.indexed_address;
-        if (access.bit_field_region ||
-            !loop_invariant_value(*pattern, definitions, function, store.value)) return std::nullopt;
-        const auto bytes = element_bits / 8;
-        const auto alignment = access.memory_alignment ? access.memory_alignment : bytes;
-        const auto scalar = subtarget.memory_access_instructions(
-            options, {bytes, alignment, true, false, false, width / element_bits});
-        const auto packed = subtarget.memory_access_instructions(
-            options, {width / 8, alignment, true, true});
-        const auto indexed = subtarget.target().cost_model.indexed_displacement;
-        if (!address_cost && (!indexed || !indexed(bytes, 0))) return std::nullopt;
-        const auto extra = address_cost ? address_cost(subtarget, bytes, width / 8) : 0U;
-        if (!packed || packed + extra >= scalar) return std::nullopt;
-    }
-    if ((ordered || !reduction) && std::any_of(required.begin(), required.end(),
+    if (ordered && std::any_of(required.begin(), required.end(),
             [&](std::uint32_t id) {
                 return definitions[id] && pattern->loop.blocks.contains(definitions[id]->value) &&
                     traps_where_speculated(function.values[id], function, hir_module,
@@ -38583,19 +38454,8 @@ void vectorize_reduction_loops(ManagedFunction& function,
         return true;
     };
     for (const auto& loop : loops) {
-        auto shape = find_vector_loop(function, hir_module, loop,
-                                      subtarget.target().cost_model.indexed_displacement != nullptr);
+        auto shape = find_vector_loop(function, hir_module, loop);
         if (!shape) continue;
-        if (!shape->reduction && type_bits(hir_module, shape->element_type) < 32) {
-            auto trial = function;
-            if (narrow_promoted_store(trial, hir_module, *shape) &&
-                vectorize(trial, value_definition_blocks(trial),
-                          find_vector_loop(trial, hir_module, loop))) {
-                function = std::move(trial);
-                definitions = value_definition_blocks(function);
-                continue;
-            }
-        }
         (void)vectorize(function, definitions, std::move(shape));
     }
     peel_single_iteration_remainders(function, hir_module, single_passes);
@@ -38669,10 +38529,11 @@ bool if_convert_vectorizable_loops(ManagedFunction& function, const ManagedModul
                     trial, hir_module, subtarget, options,
                     value_definition_blocks(trial),
                     find_vector_loop(trial, hir_module, *converted));
-                if (!plan) break;
-                // A wider reduction has fewer lanes to share the arms.
-                if (const auto planned = plan->lanes(hir_module);
-                    planned < lanes) {
+                const auto planned = plan ? plan->lanes(hir_module)
+                    : planned_map_lanes(trial, hir_module, subtarget, options, *converted);
+                if (!planned) break;
+                // A wider element has fewer lanes to share the arms.
+                if (planned < lanes) {
                     lanes = planned;
                     continue;
                 }

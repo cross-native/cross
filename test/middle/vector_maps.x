@@ -57,6 +57,37 @@ static u8 left[128], right[128], output[128];
     for (uptr i = 0; i < 128; ++i) dest[i] = d[i] + 1u32;
 }
 
+[[noinline]] global void stencil(f32 *d, const f32 *a, uptr n) {
+    for (uptr i = 0; i < n; ++i)
+        d[i] = (f32)0.25 * a[i] + (f32)0.5 * a[i+1] + (f32)0.25 * a[i+2];
+}
+
+[[noinline]] global void condition(i32 *d, const i32 *a, const i32 *b, uptr n) {
+    for (uptr i = 0; i < n; ++i) d[i] = a[i] > b[i] ? a[i] : 7;
+}
+
+[[noinline]] global void ordered_min(f32 *d, const f32 *a, const f32 *b, uptr n) {
+    for (uptr i = 0; i < n; ++i) d[i] = a[i] < b[i] ? a[i] : b[i];
+}
+
+union repr { f32 f; u32 bits; };
+static u32 raw(f32 x) { union repr a; a.f = x; return a.bits; }
+static f32 as_float(u32 x) { union repr a; a.bits = x; return a.f; }
+
+typedef f32 ByteAligned [[aligned(1)]];
+
+[[noinline]] global void cap(ByteAligned *d, const ByteAligned *a, u32 n) {
+    for (u32 i = 0; i < n; ++i) d[i] = a[i] > (f32)0.375 ? (f32)0.375 : a[i];
+}
+
+[[noinline]] global void replace_negative(i32 *d, const i32 *a, uptr n) {
+    for (uptr i = 0; i < n; ++i) {
+        i32 v = a[i];
+        if (v < 0) v = 7;
+        d[i] = v;
+    }
+}
+
 global i32 test_main() {
     u8 actual[344];
     volatile u8 reference[344];
@@ -108,6 +139,37 @@ global i32 test_main() {
         if (two_indices(d, b, n) != (n <= 3 ? 0 : n - 3)) return 13;
         for (uptr i = 3; i < n; ++i) if (d[i-3] != (b[i] ^ 17u32)) return 14;
     }
+    f32 x[160], y[160], z[160];
+    volatile f32 r[160];
+    for (uptr offset = 0; offset < 24; ++offset) {
+        for (uptr i = 0; i < 160; ++i) x[i] = r[i] = (f32)(i * i % 197);
+        stencil(x + offset, x + 8, 131);
+        for (uptr i = 0; i < 131; ++i)
+            r[i+offset] = (f32)0.25 * r[i+8] + (f32)0.5 * r[i+9] + (f32)0.25 * r[i+10];
+        for (uptr i = 0; i < 160; ++i) if (r[i] != x[i]) return 15;
+    }
+    for (uptr i = 0; i < 160; ++i) {
+        x[i] = i % 2 == 0 ? (f32)0.0 : (f32)-0.0;
+        y[i] = i % 2 == 0 ? (f32)-0.0 : (f32)0.0;
+    }
+    x[13] = as_float(0x7fc00012u32);
+    y[14] = as_float(0xffc00033u32);
+    ordered_min(z, x, y, 160);
+    for (uptr i = 0; i < 160; ++i)
+        if (raw(z[i]) != raw(y[i])) return 16;
+    i32 src[128], rhs[128], dst[128];
+    for (i32 i = 0; i < 128; ++i) {
+        src[i] = i - 70;
+        rhs[i] = 30 - i;
+    }
+    condition(dst, src, rhs, 128);
+    for (i32 i = 0; i < 128; ++i)
+        if (dst[i] != (i > 50 ? i - 70 : 7)) return 17;
+    cap((ByteAligned *)z, (const ByteAligned *)x, 160);
+    for (uptr i = 0; i < 160; ++i) if (raw(z[i]) != raw(x[i])) return 20;
+    replace_negative(dst, src, 128);
+    for (i32 i = 0; i < 128; ++i)
+        if (dst[i] != (i >= 70 ? i - 70 : 7)) return 19;
     return 0;
 }
 
