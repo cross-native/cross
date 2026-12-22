@@ -14,8 +14,9 @@ namespace cross::native {
 
 // What the shared code needs to know about a target's registers and opcodes.
 struct TargetFacts {
-    // The target's name in diagnostics.
+    // The target's name in diagnostics and in local labels.
     std::string_view name;
+    std::string_view label_name;
     // The widths of a general register and of a floating-point and vector
     // register.
     unsigned word_bits{};
@@ -38,9 +39,29 @@ struct TargetFacts {
     std::optional<std::uint32_t> (*unit)(std::string_view name){};
     bool (*floating)(std::uint32_t unit){};
     bool (*transports)(std::uint32_t unit){};
+    // The number of a register in debug and unwind information.
+    unsigned (*dwarf_register)(std::uint32_t unit){};
+    // Whether an assembler can read the bare name of a symbol as a register
+    // or a keyword.
+    bool (*needs_symbol_quotes)(std::string_view name){};
+    // The directives of data of 1, 2, 4, and 8 bytes.
+    std::array<std::string_view, 4> data_directives;
     machine::TargetOpcodeId phi;
     machine::TargetOpcodeId stack_address;
     machine::TargetOpcodeId copy_loop;
+    // Final words (word_selection.hpp): transfers of control, a label of
+    // local code, and what -g keeps of an instruction whose own words follow
+    // or vanish and of a frame exit; and whether an instruction is a word at
+    // all.
+    machine::TargetOpcodeId jump;
+    machine::TargetOpcodeId jump_register;
+    machine::TargetOpcodeId call;
+    machine::TargetOpcodeId call_register;
+    machine::TargetOpcodeId leave;
+    machine::TargetOpcodeId label;
+    machine::TargetOpcodeId debug_anchor;
+    machine::TargetOpcodeId debug_exit;
+    bool (*emits_word)(const machine::Instruction& instruction){};
 };
 
 } // namespace cross::native

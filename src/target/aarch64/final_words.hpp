@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
 
+#include "backend/native/branch_relaxation.hpp"
 #include "common/options.hpp"
 #include "target/aarch64/machine.hpp"
 
@@ -14,7 +15,7 @@ void select_final_words(machine::Function& function, bool debug, Diagnostics& di
 
 // Target-local code labels use immediate operands. VLA labels come in
 // trap/done pairs, while branch islands use a separate range of IDs.
-inline constexpr std::uint64_t island_label_bit = std::uint64_t{1} << 63;
+using native::island_label_bit;
 inline constexpr std::uint64_t stack_probe_label_bit = std::uint64_t{1} << 62;
 
 [[nodiscard]] bool emits_word(const machine::Instruction& instruction);

@@ -2,17 +2,14 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "target/aarch64/final_words.hpp"
 
+#include "backend/native/word_selection.hpp"
 #include "target/aarch64/frame.hpp"
 
-#include "middle/shrink_wrap.hpp"
-
 #include <algorithm>
-#include <iterator>
 
 namespace cross::aarch64 {
 namespace {
 
-using machine::BlockId;
 using machine::Instruction;
 using machine::InstructionKind;
 using machine::Operand;
@@ -29,108 +26,12 @@ std::uint64_t imm(const Instruction& value, std::size_t index) {
     return std::get<machine::ImmediateOperand>(value.operands[index]).value;
 }
 
-class WordSelection {
+class WordSelection final : public native::WordSelector {
 public:
     WordSelection(machine::Function& function, bool debug, Diagnostics& diagnostics, CodeModel model)
-        : function_(function), debug_(debug), diagnostics_(diagnostics), model_(model) {}
-
-    void run() {
-        std::vector<machine::Block*> blocks;
-        for (auto& block : function_.blocks) {
-            if (block.id.value >= blocks.size()) blocks.resize(block.id.value + 1U);
-            blocks[block.id.value] = &block;
-        }
-        const auto framed = machine::framed_blocks(function_);
-        bool has_words = function_.frame.program && !function_.frame.program->prologue.empty();
-        for (std::size_t index = 0; index < function_.layout.size(); ++index) {
-            auto& block = *blocks[function_.layout[index].value];
-            const auto next = index + 1 < function_.layout.size() &&
-                blocks[function_.layout[index + 1].value]->cold == block.cold
-                ? std::optional(function_.layout[index + 1]) : std::nullopt;
-            framed_ = framed[block.id.value];
-            select_block(block, next);
-            if (function_.frame.begins_at(block.id)) {
-                const auto& prologue = function_.frame.program->prologue;
-                block.instructions.insert(block.instructions.begin(), prologue.begin(), prologue.end());
-                for (std::size_t at = 0; at < prologue.size(); ++at) {
-                    auto& word = block.instructions[at];
-                    word.frame_effect->region = machine::FrameRegion::Prologue;
-                    word.debug_continuation = true;
-                }
-            }
-            has_words = has_words || std::ranges::any_of(block.instructions, emits_word);
-        }
-        if (!has_words && !function_.layout.empty()) {
-            auto& code = blocks[function_.layout.back().value]->instructions;
-            // A body with no words ends in an empty block or unreachable.
-            if (code.empty()) {
-                code.emplace_back();
-                code.back().debug_continuation = true;
-            }
-            code.back().opcode = Opcode::Brk;
-            code.back().operands = {imm(1000)};
-        }
-    }
+        : WordSelector(function, target_facts(), debug, diagnostics), model_(model) {}
 
 private:
-    void select_block(machine::Block& block, std::optional<BlockId> next) {
-        tail_transfer_ = false;
-        bool expanded = false;
-        auto& code = block.instructions;
-        for (std::size_t index = 0; index < code.size(); ++index) {
-            auto& instruction = code[index];
-            near_ = &instruction;
-            keep_ = true;
-            if (index + 1 == code.size() && function_.frame.ends_at(block.id))
-                epilogue(instruction);
-            select(instruction, block, next);
-            if (!expanded && extra_.empty() && keep_) continue;
-            if (!expanded && !keep_ && extra_.size() == 1) {
-                instruction = std::move(extra_.front());
-                extra_.clear();
-                continue;
-            }
-            if (!expanded) {
-                expanded = true;
-                words_.reserve(code.size());
-                words_.insert(words_.end(), std::make_move_iterator(code.begin()),
-                              std::make_move_iterator(code.begin() + static_cast<std::ptrdiff_t>(index)));
-            }
-            words_.insert(words_.end(), std::make_move_iterator(extra_.begin()),
-                          std::make_move_iterator(extra_.end()));
-            extra_.clear();
-            if (keep_) words_.push_back(std::move(instruction));
-        }
-        if (expanded) {
-            code.swap(words_);
-            words_.clear();
-        }
-    }
-
-    void word(Opcode opcode, std::initializer_list<Register> defs,
-              std::initializer_list<Register> uses, std::initializer_list<Operand> operands) {
-        auto& instruction = extra_.emplace_back();
-        instruction.opcode = opcode;
-        instruction.location = near_->location;
-        instruction.inline_site = near_->inline_site;
-        instruction.debug_continuation = true;
-        instruction.defs = defs;
-        instruction.uses = uses;
-        instruction.operands = operands;
-    }
-
-    void debug_anchor(Opcode opcode = Opcode::DebugAnchor) {
-        if (!debug_) return;
-        word(opcode, {}, {}, {});
-        auto& anchor = extra_.back();
-        anchor.debug_continuation = false;
-        anchor.debug_state = near_->debug_state;
-        // A sibling transfer has no returning call clobbers.
-        if (opcode == Opcode::DebugExit && near_->tail_transfer) return;
-        anchor.defs = near_->defs;
-        anchor.clobbers = near_->clobbers;
-    }
-
     void materialize(Register to, std::uint64_t value) {
         const unsigned bits = to.mode.bits > 32 ? 64 : 32;
         const unsigned pieces = bits / 16;
@@ -225,7 +126,7 @@ private:
         }
     }
 
-    void copy(Instruction& instruction) {
+    void copy(Instruction& instruction) override {
         instruction.kind = InstructionKind::Target;
         if (instruction.defs.empty() || instruction.uses.empty()) {
             const bool load = !instruction.defs.empty();
@@ -338,58 +239,37 @@ private:
         move(to, x16);
     }
 
-    void select_condition(Instruction& instruction, machine::Block& block, std::optional<BlockId> next) {
-        const bool bit = instruction.condition_predicate == Opcode::BranchBit;
-        const bool zero = instruction.condition_predicate == Opcode::BranchZero;
-        const unsigned test = bit ? 2 : zero ? 1 : 0;
-        const auto truth = std::get<machine::BlockOperand>(instruction.operands[test + 1]);
-        const auto falsity = std::get<machine::BlockOperand>(instruction.operands[test + 2]);
-        const bool inverted = next == truth.target;
-        const auto taken = inverted ? falsity : truth;
-        const auto other = inverted ? truth : falsity;
-        const auto condition = imm(instruction, test);
-        if (bit || zero) {
-            const bool nonzero = (condition != 0) != inverted;
-            instruction.opcode = bit ? (nonzero ? Opcode::Tbnz : Opcode::Tbz)
-                                     : (nonzero ? Opcode::Cbnz : Opcode::Cbz);
-            instruction.operands[test] = taken;
+    void branch(Instruction& instruction, bool inverted) override {
+        auto& operands = instruction.operands;
+        const auto test = imm(instruction, operands.size() - 1);
+        if (instruction.condition_predicate == Opcode::BranchBit) {
+            instruction.opcode = (test != 0) != inverted ? Opcode::Tbnz : Opcode::Tbz;
+            operands.pop_back();
+        } else if (instruction.condition_predicate == Opcode::BranchZero) {
+            instruction.opcode = (test != 0) != inverted ? Opcode::Cbnz : Opcode::Cbz;
+            operands.pop_back();
         } else {
             instruction.opcode = Opcode::BCond;
-            if (inverted) instruction.operands[0] = imm(condition ^ 1U);
-            instruction.operands[1] = taken;
+            if (inverted) operands[0] = imm(test ^ 1U);
         }
-        const auto target_index = bit || zero ? test : 1U;
-        instruction.operands.resize(target_index + 1);
-        instruction.condition_predicate = {};
-        if (next == other.target) {
-            instruction.operands.push_back(other);
-            block.successors = {taken.target, other.target};
-            return;
-        }
-        const auto location = instruction.location;
-        const auto inline_site = instruction.inline_site;
-        instruction.kind = InstructionKind::Target;
-        extra_.push_back(std::move(instruction));
-        instruction = {};
-        instruction.kind = InstructionKind::ConditionalBranch;
-        instruction.opcode = Opcode::B;
-        instruction.location = location;
-        instruction.inline_site = inline_site;
-        instruction.debug_continuation = true;
-        instruction.operands = {other, taken};
-        block.successors = {other.target, taken.target};
     }
 
-    void epilogue(Instruction& instruction) {
-        if (!function_.frame.program) return;
-        debug_anchor(Opcode::DebugExit);
-        if (debug_) instruction.debug_continuation = true;
-        if (!framed_) return;
-        // Keep the frame template for the shared stack-state verifier.
-        for (const auto& effect : function_.frame.program->epilogue) {
-            auto& word = extra_.emplace_back(effect);
-            word.frame_effect->region = machine::FrameRegion::Epilogue;
-            word.debug_continuation = true;
+    void trap(Instruction& instruction) override {
+        instruction.opcode = Opcode::Brk;
+        instruction.operands = {imm(1000)};
+    }
+
+    void reclaim_arguments(std::uint64_t bytes) override {
+        const auto sp = gpr(stack_pointer, 64);
+        add_offset(sp, sp, -static_cast<std::int64_t>(bytes));
+    }
+
+    void release_arguments(std::uint64_t bytes) override {
+        const auto sp = gpr(stack_pointer, 64);
+        while (bytes) {
+            const auto step = arithmetic_immediate_part(bytes);
+            word(Opcode::ReleaseArguments, {sp}, {sp}, {imm(step)});
+            bytes -= step;
         }
     }
 
@@ -408,7 +288,7 @@ private:
             word(Opcode::MovkAddress, {to}, {to}, {address, imm(part)});
     }
 
-    void select_target(Instruction& instruction) {
+    void select_target(Instruction& instruction) override {
         const auto opcode = decode_opcode(instruction.opcode);
         switch (opcode) {
         case Opcode::MovImmediate:
@@ -678,77 +558,9 @@ private:
         }
     }
 
-    void select(Instruction& instruction, machine::Block& block, std::optional<BlockId> next) {
-        switch (instruction.kind) {
-        case InstructionKind::Target: select_target(instruction); return;
-        case InstructionKind::Copy: copy(instruction); return;
-        case InstructionKind::Branch:
-            if (std::get<machine::BlockOperand>(instruction.operands[0]).target != next)
-                instruction.opcode = Opcode::B;
-            return;
-        case InstructionKind::ConditionalBranch: select_condition(instruction, block, next); return;
-        case InstructionKind::IndirectBranch:
-            instruction.opcode = std::holds_alternative<machine::SymbolOperand>(instruction.operands.front())
-                ? Opcode::B : Opcode::Br;
-            return;
-        case InstructionKind::Call: {
-            const bool direct = std::holds_alternative<machine::SymbolOperand>(instruction.operands.front());
-            if (instruction.must_tail || instruction.tail_transfer) {
-                epilogue(instruction);
-                instruction.opcode = direct ? Opcode::B : Opcode::Br;
-                tail_transfer_ = true;
-            } else {
-                instruction.opcode = direct ? Opcode::Bl : Opcode::Blr;
-                if (instruction.operands.size() == 2) {
-                    const auto popped = imm(instruction, 1);
-                    instruction.operands.resize(1);
-                    extra_.push_back(instruction);
-                    const auto sp = gpr(stack_pointer, 64);
-                    add_offset(sp, sp, -static_cast<std::int64_t>(popped));
-                    keep_ = false;
-                }
-            }
-            return;
-        }
-        case InstructionKind::Return:
-            if (!tail_transfer_) {
-                epilogue(instruction);
-                if (!instruction.operands.empty()) {
-                    const auto sp = gpr(stack_pointer, 64);
-                    for (auto bytes = imm(instruction, 0); bytes;) {
-                        const auto step = arithmetic_immediate_part(bytes);
-                        word(Opcode::ReleaseArguments, {sp}, {sp}, {imm(step)});
-                        bytes -= step;
-                    }
-                    instruction.operands.clear();
-                }
-                instruction.opcode = Opcode::Ret;
-            }
-            return;
-        case InstructionKind::Trap:
-            instruction.opcode = Opcode::Brk;
-            instruction.operands = {imm(1000)};
-            return;
-        case InstructionKind::Unreachable: return;
-        case InstructionKind::ImplicitDef:
-        case InstructionKind::Scratch:
-            diagnostics_.error(instruction.location, "unmaterialized allocation scratch");
-            return;
-        }
-    }
-
-    machine::Function& function_;
-    bool debug_;
-    bool framed_{};
-    Diagnostics& diagnostics_;
     CodeModel model_;
-    const Instruction* near_{};
-    std::vector<Instruction> words_;
-    std::vector<Instruction> extra_;
     std::uint64_t next_vla_{};
     std::uint64_t next_probe_{1};
-    bool tail_transfer_{};
-    bool keep_{};
 };
 
 } // namespace

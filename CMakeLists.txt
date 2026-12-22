@@ -301,10 +301,13 @@ add_library(cross_native_backend
     src/backend/native/unwind_records.cpp
     src/backend/native/shrink_wrap.cpp
     src/backend/native/interfaces.cpp
+    src/backend/native/branch_relaxation.cpp
     src/backend/native/function_backend.cpp
+    src/backend/native/function_emitter.cpp
     src/backend/native/function_selector.cpp
     src/backend/native/preservation.cpp
     src/backend/native/symbols.cpp
+    src/backend/native/word_selection.cpp
     src/backend/native/jump_tables.cpp
     src/backend/native/literal_pool.cpp
     src/backend/native/machine_pass.cpp

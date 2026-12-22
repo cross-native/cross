@@ -5,6 +5,8 @@
 #include "backend/native/preservation.hpp"
 #include "target/operand_encoders.hpp"
 #include "target/aarch64/abi.hpp"
+#include "target/aarch64/assembler.hpp"
+#include "target/aarch64/final_words.hpp"
 #include "target/subtarget.hpp"
 
 #include <algorithm>
@@ -79,6 +81,7 @@ machine::Register gpr(std::uint32_t number, unsigned bits) {
 const native::TargetFacts& target_facts() {
     static const native::TargetFacts facts{
         .name = "AArch64",
+        .label_name = "a64",
         .word_bits = 64,
         .vector_bits = 128,
         .stack_pointer = stack_pointer,
@@ -92,9 +95,21 @@ const native::TargetFacts& target_facts() {
         .unit = physical_register,
         .floating = vector_register,
         .transports = [](std::uint32_t unit) { return unit < stack_pointer || vector_register(unit); },
+        .dwarf_register = [](std::uint32_t unit) { return dwarf_register(unit); },
+        .needs_symbol_quotes = needs_symbol_quotes,
+        .data_directives = {".byte", ".hword", ".word", ".xword"},
         .phi = Opcode::Phi,
         .stack_address = Opcode::StackAddress,
         .copy_loop = Opcode::RecordCopyLoop,
+        .jump = Opcode::B,
+        .jump_register = Opcode::Br,
+        .call = Opcode::Bl,
+        .call_register = Opcode::Blr,
+        .leave = Opcode::Ret,
+        .label = Opcode::LocalLabel,
+        .debug_anchor = Opcode::DebugAnchor,
+        .debug_exit = Opcode::DebugExit,
+        .emits_word = emits_word,
     };
     return facts;
 }
