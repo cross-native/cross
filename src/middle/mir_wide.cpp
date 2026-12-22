@@ -1042,7 +1042,12 @@ private:
         }
         const bool variable_divisor = !constant_of(b.low) || !constant_of(b.high);
         const bool digits = variable_divisor && digit_division_profitable();
-        if (digits) {
+        // Pair targets can keep the compact restoring loop at size goals
+        // and still use a native divide for two word-sized magnitudes.
+        const bool narrow = options_.optimize_for == OptimizationGoal::Size &&
+            subtarget_.target().select_pair_arithmetic && half_bits_ == subtarget_.selected_integer_bits() &&
+            subtarget_.integer_operation_cost(CostedIntegerOperation::Divide, half_divide);
+        if (digits || narrow) {
             for (const auto& result : divisions_)
                 if (result.dividend == value.operands[0] &&
                     result.divisor == value.operands[1] && result.is_signed == is_signed)
@@ -1057,7 +1062,7 @@ private:
             b = choose(*divisor_negative, negated(b), b);
         }
         auto [quotient, rest] = digits
-            ? divide_digits(a, b) : divide_loop(a, b);
+            ? divide_digits(a, b) : divide_loop(a, b, narrow);
         if (is_signed) {
             const auto quotient_negative =
                 binary(BinaryOperation::BitXor, bool_, *dividend_negative,
@@ -1065,7 +1070,7 @@ private:
             quotient = choose(quotient_negative, negated(quotient), quotient);
             rest = choose(*dividend_negative, negated(rest), rest);
         }
-        if (digits)
+        if (digits || narrow)
             divisions_.push_back({value.operands[0], value.operands[1], is_signed,
                                   quotient, rest});
         return remainder ? rest : quotient;
@@ -1125,6 +1130,22 @@ private:
     void division_enter(BlockId block) {
         block_ = block;
         effect_ = function_.blocks[block.value].effect;
+    }
+
+    ValueId division_phi(std::vector<PhiIncoming> incoming) {
+        ManagedValue value;
+        value.kind = ValueKind::Phi;
+        value.type = half_;
+        value.incoming = std::move(incoming);
+        return add(std::move(value));
+    }
+
+    std::pair<Pair, Pair> divide_word(ValueId a, ValueId b) {
+        const auto q = binary(BinaryOperation::UnsignedDivide, half_, a, b);
+        const Pair quotient{q, zero()};
+        const Pair remainder{binary(BinaryOperation::Subtract, half_, a,
+            binary(BinaryOperation::Multiply, half_, q, b)), zero()};
+        return {quotient, remainder};
     }
 
     ValueId half_clz(ValueId operand) {
@@ -1226,10 +1247,7 @@ private:
         const auto double_word = division_block();
         division_branch(compare(BinaryOperation::Equal, a.high, zero()), {single, double_word});
         division_enter(single);
-        const auto q = binary(BinaryOperation::UnsignedDivide, half_, a.low, b.low);
-        const Pair single_quotient{q, zero()};
-        const Pair single_remainder{binary(BinaryOperation::Subtract, half_, a.low,
-            binary(BinaryOperation::Multiply, half_, q, b.low)), zero()};
+        const auto [single_quotient, single_remainder] = divide_word(a.low, b.low);
         finish(single_quotient, single_remainder);
 
         division_enter(double_word);
@@ -1245,15 +1263,8 @@ private:
                                   binary(BinaryOperation::Multiply, half_, high_q, b.low));
         division_branch(std::nullopt, {low_divide});
         division_enter(low_divide);
-        const auto phi = [&](std::vector<PhiIncoming> incoming) {
-            ManagedValue value;
-            value.kind = ValueKind::Phi;
-            value.type = half_;
-            value.incoming = std::move(incoming);
-            return add(std::move(value));
-        };
-        const auto q_high = phi({{high_start, z}, {high_divide, high_q}});
-        const auto r_high = phi({{high_start, a.high}, {high_divide, high_r}});
+        const auto q_high = division_phi({{high_start, z}, {high_divide, high_q}});
+        const auto r_high = division_phi({{high_start, a.high}, {high_divide, high_r}});
         const auto shift = half_clz(b.low);
         const auto normalized = binary(BinaryOperation::ShiftLeft, half_, b.low, shift);
         const auto n_low = binary(BinaryOperation::ShiftLeft, half_, a.low, shift);
@@ -1302,7 +1313,7 @@ private:
                 const auto pair = remainder ? result.second : result.first;
                 incoming.push_back({predecessor, high ? pair.high : pair.low});
             }
-            return phi(std::move(incoming));
+            return division_phi(std::move(incoming));
         };
         return {{result_phi(false, false), result_phi(false, true)},
                 {result_phi(true, false), result_phi(true, true)}};
@@ -1312,7 +1323,7 @@ private:
     // loop of its own block: the dividend shifts left into the remainder,
     // which keeps the divisor subtracted when it fits, and the freed low
     // bits of the dividend collect the quotient.
-    std::pair<Pair, Pair> divide_loop(Pair dividend, Pair divisor) {
+    std::pair<Pair, Pair> divide_loop(Pair dividend, Pair divisor, bool try_word) {
         const auto head = block_;
         const auto entry_effect = effect_;
         const BlockId loop{static_cast<std::uint32_t>(function_.blocks.size())};
@@ -1320,6 +1331,14 @@ private:
         const auto location = location_;
         const auto count_start = constant(u32_, UInt128{2 * half_bits_});
         const auto zero_value = zero();
+        // A zero divisor still goes through the original loop.
+        std::optional<ValueId> narrow;
+        if (try_word) {
+            const auto high = binary(BinaryOperation::BitOr, half_, dividend.high, divisor.high);
+            const auto small = compare(BinaryOperation::Equal, high, zero_value);
+            const auto valid = compare(BinaryOperation::NotEqual, divisor.low, zero_value);
+            narrow = binary(BinaryOperation::BitAnd, bool_, small, valid);
+        }
 
         // The continuation receives the rest of the block and its terminator.
         function_.blocks[head.value].values = std::move(current_);
@@ -1425,8 +1444,27 @@ private:
         loop_block.terminator = {TerminatorKind::ConditionalBranch, location, more,
                                  {loop, after}, loop_effect, inline_site_};
 
-        block_ = after;
-        effect_ = after_effect;
+        if (narrow) {
+            const auto single = division_block();
+            auto& entry = function_.blocks[head.value];
+            entry.terminator = {TerminatorKind::ConditionalBranch, location, narrow, {single, loop},
+                                entry_effect, inline_site_};
+            auto& fast = function_.blocks[single.value];
+            fast.predecessors.push_back(head);
+            function_.effects[fast.effect.value].incoming.push_back({head, entry_effect});
+            division_enter(single);
+            const auto [quotient, remainder] = divide_word(dividend.low, divisor.low);
+            division_branch(std::nullopt, {after});
+            division_enter(after);
+            const auto join = [&](Pair fast_result, Pair slow_result) {
+                return Pair{division_phi({{loop, slow_result.low}, {single, fast_result.low}}),
+                            division_phi({{loop, slow_result.high}, {single, fast_result.high}})};
+            };
+            const auto result = join(quotient, next_quotient);
+            const auto residue = join(remainder, next_rest);
+            return {result, residue};
+        }
+        division_enter(after);
         return {next_quotient, next_rest};
     }
 
