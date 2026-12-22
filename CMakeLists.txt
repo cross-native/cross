@@ -296,6 +296,7 @@ cross_component(cross_raw_backend)
 
 add_library(cross_native_backend
     src/backend/native/call_interfaces.cpp
+    src/backend/native/control_flow.cpp
     src/backend/native/data_emitter.cpp
     src/backend/native/frame_cfi.cpp
     src/backend/native/unwind_records.cpp

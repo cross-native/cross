@@ -227,6 +227,20 @@ struct FrameFrequencies {
 propagate_virtual_register_copies(machine::Function& function,
                                   const MachineInstructionPredicate& is_copy);
 
+// A register-to-register copy without memory or other effects.
+[[nodiscard]] bool plain_copy(const machine::Instruction& instruction);
+
+// A new virtual register of the width and class of another one.
+[[nodiscard]] machine::Register clone_register(machine::Function& function, const machine::Register& like);
+
+// Uses of a copy's result read its source instead when both are virtual
+// registers of one class, each defined once, and of one width or integers of
+// at most 32 bits: a reader of such a register sees the bits of its own
+// width and ignores those above them, while a wider one reads what an
+// extension that became the copy left there. A PHI's inputs keep its width,
+// and a copy that something still reads stays.
+bool propagate_word_copies(machine::Function& function, machine::TargetOpcodeId phi);
+
 [[nodiscard]] bool share_phi_views(machine::Function& function,
                                    const MachineInstructionPredicate& is_phi,
                                    const MachineInstructionPredicate& is_view);

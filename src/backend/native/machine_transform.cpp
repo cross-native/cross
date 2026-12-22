@@ -3629,4 +3629,97 @@ bool merge_branch_tails(machine::Function& function,
     return changed;
 }
 
+bool plain_copy(const machine::Instruction& instruction) {
+    return instruction.kind == machine::InstructionKind::Copy && instruction.defs.size() == 1 &&
+           instruction.uses.size() == 1 && instruction.operands.empty() && !instruction.may_load &&
+           !instruction.may_store && !instruction.has_side_effects;
+}
+
+machine::Register clone_register(machine::Function& function, const machine::Register& like) {
+    const machine::VirtualRegisterId id{static_cast<std::uint32_t>(function.virtual_registers.size())};
+    function.virtual_registers.push_back(like.mode);
+    function.virtual_register_classes.push_back(function.virtual_register_classes[like.id]);
+    function.virtual_register_assignments.push_back(std::nullopt);
+    function.rematerialized_immediates.push_back(std::nullopt);
+    return machine::Register::virtual_register(id, like.mode);
+}
+
+bool propagate_word_copies(machine::Function& function, machine::TargetOpcodeId phi) {
+    std::vector<unsigned> definitions(function.virtual_registers.size());
+    for (const auto& block : function.blocks) {
+        for (const auto& instruction : block.instructions) {
+            for (const auto& def : instruction.defs) {
+                if (def.kind == machine::RegisterKind::Virtual) ++definitions[def.id];
+            }
+        }
+    }
+    std::unordered_map<std::uint32_t, machine::Register> replacements;
+    for (const auto& block : function.blocks) {
+        for (const auto& instruction : block.instructions) {
+            // A PHI that receives the same virtual register on every edge
+            // gives that value a second name, just as a copy does.
+            if (instruction.opcode == phi) {
+                if (instruction.uses.empty() || !std::ranges::all_of(instruction.uses,
+                    [&](machine::Register use) { return use == instruction.uses.front(); })) continue;
+            } else if (!plain_copy(instruction)) continue;
+            const auto to = instruction.defs.front();
+            const auto from = instruction.uses.front();
+            if (to.kind != machine::RegisterKind::Virtual || from.kind != machine::RegisterKind::Virtual || definitions[to.id] != 1 ||
+                definitions[from.id] != 1 ||
+                function.virtual_register_classes[to.id] != function.virtual_register_classes[from.id]) {
+                continue;
+            }
+            const bool words = function.virtual_register_classes[to.id] == machine::VirtualRegisterClass::Integer &&
+                               to.mode.bits <= 32 && from.mode.bits <= 32;
+            if (to.mode == from.mode || words) replacements.emplace(to.id, from);
+        }
+    }
+    if (replacements.empty()) return false;
+    const auto resolve = [&](machine::Register value, bool same_width) {
+        for (std::size_t step = 0; value.kind == machine::RegisterKind::Virtual && step <= replacements.size(); ++step) {
+            const auto found = replacements.find(value.id);
+            if (found == replacements.end() || (same_width && found->second.mode != value.mode)) break;
+            value = found->second;
+        }
+        return value;
+    };
+    std::vector<bool> read(function.virtual_registers.size());
+    bool changed = false;
+    for (auto& block : function.blocks) {
+        for (auto& instruction : block.instructions) {
+            const bool joins = instruction.opcode == phi;
+            for (auto& use : instruction.uses) {
+                const auto resolved = resolve(use, joins);
+                changed = changed || resolved != use;
+                use = resolved;
+            }
+            for (auto& live : instruction.live_across_call) live = resolve(live, false);
+            for (auto& operand : instruction.operands) {
+                if (auto* reg = std::get_if<machine::RegisterOperand>(&operand)) {
+                    reg->value = resolve(reg->value, joins);
+                }
+            }
+            for (const auto* registers : {&instruction.uses, &instruction.live_across_call}) {
+                for (const auto& use : *registers) {
+                    if (use.kind == machine::RegisterKind::Virtual) read[use.id] = true;
+                }
+            }
+        }
+    }
+    for (auto& block : function.blocks) {
+        changed = std::erase_if(block.instructions, [&](const machine::Instruction& instruction) {
+            if (instruction.opcode != phi && !plain_copy(instruction)) return false;
+            const auto to = instruction.defs.front();
+            return to.kind == machine::RegisterKind::Virtual && replacements.contains(to.id) && !read[to.id];
+        }) != 0 || changed;
+    }
+    // A variable held in a copy is in its source, which has its width.
+    for (auto& state : function.debug_states) {
+        for (auto& value : state) {
+            if (value.value) value.value = resolve(*value.value, true);
+        }
+    }
+    return changed;
+}
+
 } // namespace cross::native
