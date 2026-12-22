@@ -1,0 +1,139 @@
+// Copyright (C) 2026 Cross contributors
+// SPDX-License-Identifier: GPL-3.0-or-later
+#include "target/powerpc/emission.hpp"
+
+#include "backend/native/function_emitter.hpp"
+#include "target/powerpc/frame.hpp"
+#include "target/powerpc/machine.hpp"
+#include "target/powerpc/passes.hpp"
+
+namespace cross::powerpc {
+namespace {
+
+class Emitter final : public native::FunctionEmitter {
+public:
+    using FunctionEmitter::FunctionEmitter;
+
+private:
+    native::DenseSet reserved_units(const machine::Function& f) const override {
+        return allocation_register_file(subtarget_, options_, *native::interfaces::abi_model(f.abi, subtarget_.target())).reserved;
+    }
+    native::DenseSet written_units(std::string_view text) override {
+        const auto sep = text.find(' ');
+        const auto op = text.substr(0, sep);
+        native::DenseSet writes(77);
+        if (op == "bl" || op == "bctrl" || op == "mtlr") writes.insert(link_register);
+        else if (op == "mtctr") writes.insert(ctr);
+        else if (op == "stwu" || op == "stwux") writes.insert(stack_pointer);
+        else if (!op.starts_with("st") && !op.starts_with('b') && sep != text.npos) {
+            const auto name = text.substr(sep + 2, text.find(',') - sep - 2);
+            if (const auto unit = physical_register(name)) writes.insert(*unit);
+        }
+        if (op == "sraw" || op == "srawi") writes.insert(ca);
+        return writes;
+    }
+
+    std::string operand(const machine::Operand& value, bool high = false) {
+        if (const auto* reg = std::get_if<machine::RegisterOperand>(&value)) return register_name(reg->value.id);
+        if (const auto* imm = std::get_if<machine::ImmediateOperand>(&value))
+            return std::to_string(static_cast<std::int64_t>(imm->value));
+        const auto* sym = std::get_if<machine::SymbolOperand>(&value);
+        return (sym ? symbol(*sym) : branch_target(value)) + (high ? "@ha" : "@l");
+    }
+    void emit_target(const Instruction& i) override {
+        const auto op = decode_opcode(i.opcode);
+        auto text = std::string(opcode_name(i.opcode));
+        switch (op) {
+        case Opcode::None: case Opcode::DebugAnchor: case Opcode::DebugExit: return;
+        case Opcode::LocalLabel: out_ << branch_target(i.operands[0]) << ":\n"; return;
+        case Opcode::B: case Opcode::Bl: {
+            const auto* sym = std::get_if<machine::SymbolOperand>(&i.operands[0]);
+            line(text + " " + (sym ? symbol(*sym) : branch_target(i.operands[0])));
+            return;
+        }
+        case Opcode::Bc: {
+            const auto test = immediate_at(i, 0);
+            line(std::string(test & 4 ? "bc 4," : "bc 12,") + std::to_string(test & 3) + "," + branch_target(i.operands[1]));
+            return;
+        }
+        case Opcode::Trap: case Opcode::Nop: case Opcode::Blr: case Opcode::Bctr: case Opcode::Bctrl:
+            line(text);
+            return;
+        case Opcode::Mtctr: line("mtctr " + operand(i.operands[0])); return;
+        case Opcode::Mfcr: case Opcode::Mflr: line(text + " " + register_name(i.defs[0].id)); return;
+        default: break;
+        }
+        if (memory(op)) {
+            const auto index = i.defs.empty() ? 1U : 0U;
+            const auto data = index ? operand(i.operands[0]) : register_name(i.defs[0].id);
+            const auto base = operand(i.operands[index]);
+            const auto offset = operand(i.operands[index + 1]);
+            if (std::holds_alternative<machine::RegisterOperand>(i.operands[index + 1]))
+                line(text + "x " + data + "," + base + "," + offset);
+            else line(text + " " + data + "," + offset + "(" + base + ")");
+            return;
+        }
+        text += " " + register_name(i.defs[0].id);
+        for (const auto& arg : i.operands) text += "," + operand(arg, op == Opcode::Lis);
+        line(text);
+    }
+
+    void emit_frame_words(const Instruction& i) override {
+        const auto& e = *i.frame_effect;
+        using F = machine::FrameOperation;
+        if (e.operation == F::AdjustStack) {
+            const bool chain = i.opcode == Opcode::FrameChain;
+            const auto delta = e.stack_delta;
+            if (fits(delta)) {
+                if (chain) line("stwu %r1," + std::to_string(delta) + "(%r1)");
+                else line("addi %r1,%r1," + std::to_string(delta));
+            } else {
+                line("lis %r0," + std::to_string(delta >> 16));
+                if (delta & 65535) line("ori %r0,%r0," + std::to_string(delta & 65535));
+                line(chain ? "stwux %r1,%r1,%r0" : "add %r1,%r1,%r0");
+            }
+            return;
+        }
+        if (e.operation == F::CopyBase) {
+            line("mr " + register_name(e.destination->id) + "," + register_name(e.base.id));
+            return;
+        }
+        const auto& transfer = e.transfers.front();
+        auto offset = static_cast<std::int64_t>(transfer.offset);
+        const bool load = e.operation == F::Restore;
+        const bool lr = transfer.reg.id == link_register;
+        if (lr && !load) line("mflr %r0");
+        std::string base = "%r1";
+        if (!fits(offset)) {
+            line("addis %r12,%r1," + std::to_string(static_cast<std::int16_t>((offset + 32768) >> 16)));
+            offset = static_cast<std::int16_t>(offset);
+            base = "%r12";
+        }
+        const auto op = access(load, floating(transfer.reg.id), transfer.reg.mode.bits / 8);
+        const auto data = lr ? "%r0" : register_name(transfer.reg.id);
+        line(std::string(opcode_name(op)) + " " + data + "," + std::to_string(offset) + "(" + base + ")");
+        if (lr && load) line("mtlr %r0");
+    }
+    std::optional<Place> slot_place(const machine::Function& f, const machine::StackSlot& slot) const override {
+        if (!slot.frame_offset) return {};
+        return Place{slot_base(f, slot), *slot.frame_offset};
+    }
+    Place frame_base(const machine::Function& f) const override {
+        return {f.frame.has_frame_pointer ? frame_pointer : stack_pointer, f.frame.program->stack_size};
+    }
+    std::string local_label(std::uint64_t id) const override { return own_label("local." + std::to_string(id)); }
+    void emit_jump_table(const machine::Function& function, std::size_t index) override {
+        out_ << ".p2align 2\n" << table_label(hir_, function, index) << ":\n";
+        for (const auto entry : function.jump_tables[index].entries) out_ << "\t.long " << block_label(entry) << '\n';
+    }
+};
+
+} // namespace
+
+mir::ManagedAssembly emit_assembly(const machine::Module& module, const hir::Module& hir_module,
+                                   const Subtarget& subtarget, const CompilerOptions& options,
+                                   Diagnostics& diagnostics, native::DebugInfo* debug) {
+    return Emitter(hir_module, subtarget, options, diagnostics, debug, target_facts()).run(module);
+}
+
+} // namespace cross::powerpc

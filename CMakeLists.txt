@@ -337,6 +337,14 @@ add_library(cross_native_backend
     src/target/aarch64/relaxation.cpp
     src/target/aarch64/schedule.cpp
     src/target/aarch64/selection.cpp
+    src/target/powerpc/backend.cpp
+    src/target/powerpc/emission.cpp
+    src/target/powerpc/final_words.cpp
+    src/target/powerpc/frame.cpp
+    src/target/powerpc/machine.cpp
+    src/target/powerpc/passes.cpp
+    src/target/powerpc/relaxation.cpp
+    src/target/powerpc/selection.cpp
     src/target/backend.cpp
     src/target/mips/assembly_printer.cpp
     src/target/mips/backend.cpp

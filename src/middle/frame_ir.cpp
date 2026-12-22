@@ -299,7 +299,8 @@ bool verify_frame_program(const Function& function, Diagnostics& diagnostics) {
                 }
                 const auto bytes = static_cast<std::uint32_t>(transfer.reg.mode.bits / 8U);
                 const auto address = origin + transfer.offset;
-                if (address < stack_offset() + red_zone || address + bytes > 0) {
+                const bool caller_link = program.caller_link_slot && transfer.slot == program.caller_link_slot;
+                if (address < stack_offset() + red_zone || (address + bytes > 0 && !caller_link)) {
                     fail("machine frame transfer lies outside allocated stack storage");
                 }
                 if (!transfer.slot) {

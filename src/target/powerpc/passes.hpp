@@ -1,0 +1,18 @@
+// Copyright (C) 2026 Cross contributors
+// SPDX-License-Identifier: GPL-3.0-or-later
+#pragma once
+
+#include "backend/native/function_backend.hpp"
+
+namespace cross::powerpc {
+
+constexpr native::JumpTableCosts table_costs() {
+    return {{2, 8}, {12, 32}, {2, 8}, {1, 4}, {1, 4}, {6, 16}, {2, 8}, 4, 4};
+}
+
+std::string table_label(const hir::Module& module, const machine::Function& function, std::size_t index);
+std::span<const native::MachinePassInfo> selected_passes();
+void optimize_selected(native::FunctionLowering& lowering);
+void optimize_allocated(machine::Function& function, const CompilerOptions& options);
+
+} // namespace cross::powerpc

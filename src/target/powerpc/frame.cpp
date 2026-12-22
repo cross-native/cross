@@ -1,0 +1,179 @@
+// Copyright (C) 2026 Cross contributors
+// SPDX-License-Identifier: GPL-3.0-or-later
+#include "target/powerpc/frame.hpp"
+
+#include "backend/native/preservation.hpp"
+#include "target/powerpc/machine.hpp"
+
+#include <algorithm>
+
+namespace cross::powerpc {
+namespace {
+
+using machine::FrameOperation;
+using machine::StackSlotKind;
+
+constexpr unsigned align_up(unsigned n, unsigned alignment) { return (n + alignment - 1) & -alignment; }
+
+} // namespace
+
+bool needs_fp(const machine::Function& function) {
+    return function.frame.dynamic_stack || function.frame.cfa_anchor_register ||
+           std::ranges::any_of(function.stack_slots, [](const auto& slot) { return !slot.elided && slot.alignment > 16; });
+}
+
+unsigned slot_base(const machine::Function& function, const machine::StackSlot& slot) {
+    return function.frame.has_frame_pointer && slot.kind != StackSlotKind::OutgoingArgument
+        ? frame_pointer : stack_pointer;
+}
+
+bool finalize_frame(SelectedFunction& selected, const hir::Function& entity, const AbiEntry& abi,
+                    Diagnostics& diagnostics, bool& needs_scratch) {
+    needs_scratch = false;
+    if (entity.naked) {
+        auto& function = selected.function;
+        bool valid = !function.frame.dynamic_stack &&
+            std::ranges::all_of(function.stack_slots, [](const auto& slot) { return slot.elided; });
+        if (!valid)
+            diagnostics.error(entity.location, "PowerPC naked function requires a stack slot or a spill");
+        const bool memory = std::ranges::find(entity.clobbers, "memory") != entity.clobbers.end();
+        machine::for_each_instruction(function, [&](const auto& instruction) {
+            const auto undeclared = [&](const auto& registers) {
+                return std::ranges::any_of(registers, [&](auto reg) {
+                    return reg.kind == machine::RegisterKind::Physical &&
+                           !native::naked_writable(entity, selected.result_registers, reg.id, target_facts());
+                });
+            };
+            if ((!memory && instruction.may_store) || undeclared(instruction.defs) ||
+                undeclared(instruction.clobbers)) {
+                diagnostics.error(instruction.location, "PowerPC naked function writes an undeclared resource");
+                valid = false;
+            }
+        });
+        function.frame.has_frame_pointer = false;
+        function.frame.finalized = true;
+        auto& program = function.frame.program.emplace();
+        program.stack_pointer = hard(stack_pointer);
+        program.entry_alignment = program.body_alignment = 16;
+        return valid;
+    }
+    auto& f = selected.function;
+    auto& frame = f.frame;
+    frame.has_frame_pointer = needs_fp(f);
+    bool link = false;
+    machine::for_each_instruction(f, [&](const auto& i) {
+        if (i.kind == machine::InstructionKind::Call && !i.must_tail && !i.tail_transfer) link = true;
+    });
+    const auto sp = hard(stack_pointer);
+    const auto fp = hard(frame_pointer);
+    auto& program = frame.program.emplace();
+    program.stack_pointer = sp;
+    program.entry_alignment = abi.stack_alignment;
+    program.body_alignment = 16;
+    std::vector<machine::StackSlotId> order;
+    std::vector<machine::Register> saves;
+    unsigned outgoing = link || frame.dynamic_stack ? abi.argument_stack_base : 0;
+    for (auto& slot : f.stack_slots) {
+        if (slot.elided || slot.kind == StackSlotKind::IncomingArgument) continue;
+        if (slot.kind == StackSlotKind::CalleeSave) {
+            const auto reg = *slot.saved_register;
+            if (reg.id < 64 && !(frame.has_frame_pointer && reg.id == frame_pointer)) saves.push_back(reg);
+        } else if (slot.kind == StackSlotKind::OutgoingArgument) {
+            slot.frame_offset = 0;
+            outgoing = std::max(outgoing, slot.size);
+        } else {
+            order.push_back(slot.id);
+            program.body_alignment = std::max(program.body_alignment, slot.alignment);
+        }
+    }
+    if (program.body_alignment > 16) {
+        diagnostics.error(f.location, "PowerPC does not support over-aligned frames");
+        return false;
+    }
+    if (frame.has_frame_pointer) saves.push_back(fp);
+    if (!order.empty() || !saves.empty()) outgoing = std::max(outgoing, abi.argument_stack_base);
+    const auto locals = machine::place_frame_slots(f, order, outgoing);
+    frame.local_size = locals;
+    const bool chain = abi.back_chain.has_value();
+    unsigned top = link && !chain ? 4 : 0;
+    std::vector<unsigned> depths;
+    for (const auto reg : saves) {
+        const auto bytes = reg.mode.bits / 8U;
+        top = align_up(top, bytes) + bytes;
+        depths.push_back(top);
+    }
+    if (static_cast<std::uint64_t>(top) + locals + 16 > INT32_MAX) {
+        diagnostics.error(f.location, "the PowerPC frame exceeds the signed 32-bit offset range");
+        return false;
+    }
+    const auto size = align_up(locals + top, 16);
+    program.stack_size = size;
+    for (const auto& [slot, offset] : selected.incoming_arguments)
+        f.stack_slots[slot.value].frame_offset = static_cast<std::int32_t>(size + offset);
+    const auto instruction = [&](machine::FrameEffect effect, Opcode opcode = Opcode::Frame) {
+        return machine::frame_instruction(machine_opcode(opcode), std::move(effect), f.location);
+    };
+    const auto adjust = [&](int delta) {
+        machine::FrameEffect effect;
+        effect.base = sp;
+        effect.operation = FrameOperation::AdjustStack;
+        effect.stack_delta = delta;
+        auto i = instruction(effect, chain && delta < 0 ? Opcode::FrameChain : Opcode::Frame);
+        if (!fits(delta)) i.clobbers.push_back(hard(0));
+        return i;
+    };
+    const auto copy = [&](machine::Register to, machine::Register from) {
+        machine::FrameEffect effect;
+        effect.base = from;
+        effect.destination = to;
+        effect.operation = FrameOperation::CopyBase;
+        return instruction(effect);
+    };
+    if (size) program.prologue.push_back(adjust(-static_cast<int>(size)));
+    if (frame.has_frame_pointer) program.epilogue.push_back(copy(sp, fp));
+    const auto save = [&](machine::Register reg, unsigned offset) {
+        auto it = std::ranges::find_if(f.stack_slots, [&](const auto& s) { return s.saved_register == reg; });
+        if (it == f.stack_slots.end()) {
+            machine::StackSlot slot;
+            slot.id = {static_cast<unsigned>(f.stack_slots.size())};
+            slot.name = "$save." + register_name(reg.id);
+            slot.kind = StackSlotKind::CalleeSave;
+            slot.saved_register = reg;
+            slot.size = slot.alignment = reg.mode.bits / 8;
+            slot.location = f.location;
+            f.stack_slots.push_back(std::move(slot));
+            it = f.stack_slots.end() - 1;
+        }
+        it->frame_offset = static_cast<std::int32_t>(offset);
+        if (chain && reg.id == link_register) program.caller_link_slot = it->id;
+        const auto transfer = [&](FrameOperation operation) {
+            machine::FrameEffect effect;
+            effect.operation = operation;
+            effect.base = sp;
+            effect.transfers.push_back({reg, *it->frame_offset, it->id});
+            auto i = instruction(std::move(effect));
+            if (reg.id == link_register) i.clobbers.push_back(hard(0));
+            if (!fits(offset)) i.clobbers.push_back(hard(frame_scratch));
+            return i;
+        };
+        program.prologue.push_back(transfer(FrameOperation::Save));
+        program.epilogue.push_back(transfer(FrameOperation::Restore));
+    };
+    if (link) save(hard(link_register), chain ? size + *abi.link_word : size - 4);
+    for (std::size_t i = 0; i < saves.size(); ++i) save(saves[i], size - depths[i]);
+    if (frame.has_frame_pointer) program.prologue.push_back(copy(fp, sp));
+    if (size) program.epilogue.push_back(adjust(static_cast<int>(size)));
+    frame.finalized = true;
+    needs_scratch = size >= 32764;
+    machine::for_each_instruction(f, [&](const auto& i) {
+        for (const auto& operand : i.operands) {
+            if (const auto* at = std::get_if<machine::StackSlotOperand>(&operand)) {
+                auto offset = static_cast<std::int64_t>(*f.stack_slots[at->slot.value].frame_offset) + at->offset;
+                if (!fits(offset)) needs_scratch = true;
+            }
+        }
+    });
+    return true;
+}
+
+} // namespace cross::powerpc

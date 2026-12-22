@@ -586,6 +586,8 @@ struct FrameProgram {
     // Realignment and probing use stack effects beyond the common linear
     // displacement model.
     bool target_stack_effects{};
+    // Some ABIs reserve a word in the caller's linkage area for this save.
+    std::optional<StackSlotId> caller_link_slot;
 };
 
 // A register view and the independently writable parts of the save it

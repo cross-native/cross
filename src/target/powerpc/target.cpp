@@ -5,6 +5,7 @@
 #include "common/options.hpp"
 #include "target/powerpc/assembler.hpp"
 #include "target/powerpc/elf.hpp"
+#include "target/powerpc/costs.hpp"
 #include "target/powerpc/instructions.hpp"
 #include "target/powerpc/linker.hpp"
 #include "target/subtarget.hpp"
@@ -125,6 +126,9 @@ TargetInfo make_target() {
     result.data_base_registers = {"r13", "r2"};
     result.selected_integer_bits = [](const Subtarget&) { return 32U; };
     result.cost_model.integer_register_bits = [](const Subtarget&) { return 32U; };
+    result.cost_model.integer_operation = &powerpc::integer_operation;
+    result.cost_model.bit_operation = &powerpc::bit_operation;
+    result.cost_model.base_displacement = [](std::uint64_t, std::int64_t n) { return n >= -32768 && n <= 32767; };
     result.integrated_assembler = &powerpc::assemble;
     result.elf_machine = powerpc::em_ppc;
     result.linker = &powerpc::make_linker_target;
