@@ -32,7 +32,7 @@ private:
             const auto name = text.substr(sep + 2, text.find(',') - sep - 2);
             if (const auto unit = physical_register(name)) writes.insert(*unit);
         }
-        if (op == "sraw" || op == "srawi") writes.insert(ca);
+        if (op == "sraw" || op == "srawi" || op == "subfic") writes.insert(ca);
         return writes;
     }
 

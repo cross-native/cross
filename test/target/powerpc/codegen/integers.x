@@ -33,7 +33,34 @@ global volatile u64 pair = 0x89abcdef12345678u64;
     return 42u32;
 }
 
+#define REL(x, op, k, y) (((x) op (k)) == ((x) op (y)) && ((k) op (x)) == ((y) op (x)))
+#define ALL(x, k, y) (REL(x, ==, k, y) && REL(x, !=, k, y) && REL(x, <, k, y) && \
+                     REL(x, <=, k, y) && REL(x, >, k, y) && REL(x, >=, k, y))
+#define BOUND(k) { \
+    volatile i32 y = k; \
+    if (!ALL(x, k, y) || !ALL((u32)x, (u32)(k), (u32)y)) return 7; \
+}
+
+[[noinline]] global i32 bounds(i32 x) {
+    BOUND(0)
+    BOUND(32767)
+    BOUND(32768)
+    BOUND(65535)
+    BOUND(65536)
+    BOUND(-32767)
+    BOUND(-32768)
+    BOUND(-65535)
+    BOUND(-65536)
+    return 0;
+}
+
 global i32 test() {
+    i32 edges[5] = {0, 32767, 32768, 65535, 65536};
+    for (i32 i = 0; i < 5; i++) {
+        for (i32 d = -1; d <= 1; d++) {
+            if (bounds(edges[i] + d) || bounds(-edges[i] + d)) return 7;
+        }
+    }
     struct Three a = {3u8, 31u8, 17u8};
     a = change(a);
     if (a.a != 3u8 || a.b != 48u8 || a.c != 17u8) return 1;

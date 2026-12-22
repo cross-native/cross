@@ -25,7 +25,7 @@ std::optional<native::EqualityBranch> equality_branch(const machine::Block& bloc
     const auto& code = block.instructions;
     if (code.size() < 2 || code.back().kind != InstructionKind::ConditionalBranch) return {};
     const auto& cmp = code[code.size() - 2];
-    if (cmp.opcode != Opcode::Cmpwi || cmp.uses[0].mode.bits != 32 ||
+    if ((cmp.opcode != Opcode::Cmpwi && cmp.opcode != Opcode::Cmplwi) || cmp.uses[0].mode.bits != 32 ||
         cmp.uses[0].kind != machine::RegisterKind::Virtual) return {};
     const auto& operands = code.back().operands;
     const auto condition = std::get<machine::ImmediateOperand>(operands[0]).value;

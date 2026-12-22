@@ -337,6 +337,14 @@ private:
         branch(Ne, loop.id, done);
     }
 
+    std::optional<std::uint32_t> word_constant(mir::ValueId id, bool sign = false) const {
+        const auto bits = constant_of(id);
+        if (!bits) return {};
+        const auto shift = 32 - std::min(32U, bits_of(id));
+        const auto word = static_cast<std::uint32_t>(*bits) << shift;
+        if (sign) return static_cast<std::int32_t>(word) >> shift;
+        return word >> shift;
+    }
     unsigned compare(const V& item) {
         const auto op = item.binary;
         if (lives_in_floating(value(item.operands[0]).type)) {
@@ -352,17 +360,29 @@ private:
         }
         const bool sign = op == B::SignedLess || op == B::SignedLessEqual ||
                           op == B::SignedGreater || op == B::SignedGreaterEqual;
-        const auto a = promoted(item.operands[0], sign);
-        if (op == B::Equal || op == B::NotEqual) {
-            const auto n = constant_of(item.operands[1]);
-            if (n && fits(static_cast<std::int32_t>(*n))) {
-                define(Opcode::Cmpwi, cr(), {a}, {static_cast<std::uint64_t>(static_cast<std::int32_t>(*n))});
-                return condition(op);
+        const bool equality = op == B::Equal || op == B::NotEqual;
+        auto left = item.operands[0], right = item.operands[1];
+        auto test = condition(op);
+        if (constant_of(left)) {
+            std::swap(left, right);
+            if (!equality) test ^= 1;
+        }
+        const auto a = promoted(left, sign);
+        if (const auto n = word_constant(right, sign)) {
+            std::int64_t k = *n;
+            if (sign || (equality && fits(static_cast<std::int32_t>(*n)))) k = static_cast<std::int32_t>(*n);
+            const bool logical = !sign && !(equality && fits(k));
+            const auto valid = [&](auto x) { return logical ? x >= 0 && x <= 65535 : fits(x); };
+            // Swap the strict and inclusive bounds without wrapping at word limits.
+            const auto bound = valid(k) || equality ? k : k + (test == Lt || test == Ge ? -1 : 1);
+            if (valid(bound)) {
+                define(logical ? Opcode::Cmplwi : Opcode::Cmpwi, cr(), {a}, {static_cast<std::uint64_t>(bound)});
+                return bound == k ? test : test ^ 5;
             }
         }
-        const auto b = promoted(item.operands[1], sign);
+        const auto b = promoted(right, sign);
         define(sign ? Opcode::Cmpw : Opcode::Cmplw, cr(), {a, b});
-        return condition(op);
+        return test;
     }
     unsigned set_flags(mir::ValueId id) {
         if (fused_.contains(id.value)) return compare(value(id));
@@ -387,13 +407,48 @@ private:
         shift(B::ShiftRightLogical, result, zeros, 5);
         if (invert) define(Opcode::Xori, to, {result}, {1});
     }
+    bool immediate(B op, Register to, Register a, std::uint32_t n) {
+        const auto signed_word = static_cast<std::int32_t>(n);
+        if (op == B::Multiply && fits(signed_word)) {
+            define(Opcode::Mulli, to, {a}, {static_cast<std::uint64_t>(signed_word)});
+            return true;
+        }
+        if (op == B::Add || op == B::Subtract) {
+            if (op == B::Subtract) n = -n;
+            const auto lo = static_cast<std::int16_t>(n);
+            const auto hi = static_cast<std::int16_t>((n + 0x8000) >> 16);
+            if (hi) {
+                const auto tmp = lo ? new_register(32) : to;
+                define(Opcode::Addis, tmp, {a}, {static_cast<std::uint64_t>(hi)});
+                a = tmp;
+            }
+            if (lo || !hi) define(Opcode::Addi, to, {a}, {static_cast<std::uint64_t>(lo)});
+            return true;
+        }
+        if (op != B::BitOr && op != B::BitXor) return false;
+        const auto lo = n & 65535, hi = n >> 16;
+        if (hi) {
+            const auto tmp = lo ? new_register(32) : to;
+            define(op == B::BitOr ? Opcode::Oris : Opcode::Xoris, tmp, {a}, {hi});
+            a = tmp;
+        }
+        if (lo || !hi) define(op == B::BitOr ? Opcode::Ori : Opcode::Xori, to, {a}, {lo});
+        return true;
+    }
     void boolean(Register to, const V& item) {
         const auto op = item.binary;
         const bool integer = !lives_in_floating(value(item.operands[0]).type);
         if (integer && (op == B::Equal || op == B::NotEqual)) {
-            const auto a = reg(item.operands[0]);
-            const auto b = reg(item.operands[1]);
-            const auto difference = compute(Opcode::Xor, 32, {a, b});
+            auto left = item.operands[0], right = item.operands[1];
+            if (constant_of(left)) std::swap(left, right);
+            const auto a = reg(left);
+            auto difference = a;
+            if (const auto n = word_constant(right)) {
+                if (*n) {
+                    difference = new_register(32);
+                    immediate(B::BitXor, difference, a, *n);
+                }
+            } else difference = compute(Opcode::Xor, 32, {a, reg(right)});
             is_zero(to, low_bits(difference, bits_of(item.operands[0]), 32), op == B::NotEqual);
             return;
         }
@@ -411,7 +466,7 @@ private:
         const auto op = item.binary;
         const auto to = reg(item.id);
         if (mir::is_comparison(op)) return boolean(to, item);
-        const auto left = item.operands[0], right = item.operands[1];
+        const auto [left, right] = ordered_operands(item);
         auto a = reg(left);
         auto b = reg(right);
         if (floating_register(to)) {
@@ -422,6 +477,14 @@ private:
             case B::Multiply: define(single ? Opcode::Fmuls : Opcode::Fmul, to, {a, b}); return;
             case B::SignedDivide: define(single ? Opcode::Fdivs : Opcode::Fdiv, to, {a, b}); return;
             default: unsupported(item.location, "this floating operation"); return;
+            }
+        }
+        if (const auto n = word_constant(right); n && immediate(op, to, a, *n)) return;
+        if (op == B::Subtract) {
+            if (const auto n = word_constant(left, true); n && fits(static_cast<std::int32_t>(*n))) {
+                define(Opcode::Subfic, to, {b}, {static_cast<std::uint64_t>(static_cast<std::int32_t>(*n))})
+                    .clobbers = {hard(ca)};
+                return;
             }
         }
         switch (op) {
