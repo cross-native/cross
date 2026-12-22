@@ -30,7 +30,8 @@ native::RegisterFile allocation_register_file(const Subtarget& subtarget,
         });
     native::RegisterClass gprs, fprs;
     native::DenseSet bases(file.units.size()), tails(file.units.size());
-    for (unsigned i = 3; i <= 12; ++i) {
+    // Leave the first argument and result registers free for ABI copies.
+    for (unsigned i = 12; i >= 3; --i) {
         gprs.order.push_back({static_cast<std::uint16_t>(i)});
         tails.insert(i);
         bases.insert(i);

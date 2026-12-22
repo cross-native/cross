@@ -174,10 +174,11 @@ bool finalize_frame(SelectedFunction& selected, const hir::Function& entity, con
     if (link) save(hard(link_register), chain ? size + *abi.link_word : size - 4);
     for (std::size_t i = 0; i < saves.size(); ++i) {
         unsigned run = 1;
-        if (saves[i].id == 31 && (goal == OptimizationGoal::Size || goal == OptimizationGoal::MinimumSize)) {
+        if (saves[i].id == 31) {
             while (i + run < saves.size() && saves[i + run].id == 31 - run) ++run;
         }
-        if (run < 3) run = 1;
+        // Keep short sequences independently issuable at speed goals.
+        if (run < (goal == OptimizationGoal::Speed ? 4U : 3U)) run = 1;
         i += run - 1;
         save(saves[i], size - depths[i], run);
     }
