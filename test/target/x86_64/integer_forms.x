@@ -125,3 +125,33 @@ global i32 live_condition(i32 a, i32 b, i32 *p) {
     if (less) *p = a;
     return (i32)less;
 }
+
+// Each intervening store may overwrite exactly the bytes just read.
+#define ALIAS_CASE(name, type, member, expression) \
+    global void name(Fields *p, Fields *q) { \
+        type x = p->member; \
+        q->member = 45; \
+        p->member = (expression); \
+    }
+ALIAS_CASE(alias_inc, u64, count, x + 1)
+ALIAS_CASE(alias_dec, u64, count, x - 1)
+ALIAS_CASE(alias_add, u64, count, x + 11)
+ALIAS_CASE(alias_and, u32, value, x & 63)
+ALIAS_CASE(alias_or, u8, tag, x | 32)
+ALIAS_CASE(alias_xor, u8, mask, x ^ 4)
+ALIAS_CASE(alias_neg, u16, code, -x)
+ALIAS_CASE(alias_not, u32, value, ~x)
+ALIAS_CASE(alias_left, u64, count, x << 3)
+ALIAS_CASE(alias_right, u64, count, x >> 2)
+ALIAS_CASE(alias_signed, i32, step, x >> 3)
+#undef ALIAS_CASE
+
+global i32 alias_compare(Fields *p, Fields *q) {
+    u16 before = p->code;
+    q->code = 45;
+    return before == 53;
+}
+global void volatile_output(Fields *p) {
+    ((volatile Fields *)p)->count = p->count + 11;
+}
+global void wide_literal(Fields *p) { p->count = 0x100000003u64; }

@@ -51,6 +51,20 @@ int bounded(int, int, int);
 int guarded(int, int, int*);
 int test_path(int, int*);
 int live_condition(int, int, int*);
+void alias_inc(Fields*, Fields*);
+void alias_dec(Fields*, Fields*);
+void alias_add(Fields*, Fields*);
+void alias_and(Fields*, Fields*);
+void alias_or(Fields*, Fields*);
+void alias_xor(Fields*, Fields*);
+void alias_neg(Fields*, Fields*);
+void alias_not(Fields*, Fields*);
+void alias_left(Fields*, Fields*);
+void alias_right(Fields*, Fields*);
+void alias_signed(Fields*, Fields*);
+int alias_compare(Fields*, Fields*);
+void volatile_output(Fields*);
+void wide_literal(Fields*);
 }
 
 int main() {
@@ -104,6 +118,31 @@ int main() {
         assert(test_path(i, &stored) == (skip ? 7 : 4));
         assert(stored == (i < 0 ? 4 : skip ? 2 : 5));
     }
+    Fields p{7, 6, 12, 53, 127, -80};
+    alias_inc(&p, &p);
+    assert(p.count == 8);
+    alias_dec(&p, &p);
+    assert(p.count == 7);
+    alias_add(&p, &p);
+    assert(p.count == 18);
+    alias_and(&p, &p);
+    alias_or(&p, &p);
+    alias_xor(&p, &p);
+    assert(p.value == 63 && p.tag == 38 && p.mask == 8);
+    assert(alias_compare(&p, &p) && p.code == 45);
+    p.code = 31;
+    alias_neg(&p, &p);
+    alias_not(&p, &p);
+    assert(p.code == uint16_t(-31) && p.value == ~63u);
+    alias_left(&p, &p);
+    assert(p.count == 144);
+    alias_right(&p, &p);
+    alias_signed(&p, &p);
+    assert(p.count == 36 && p.step == -10);
+    volatile_output(&p);
+    assert(p.count == 47);
+    wide_literal(&p);
+    assert(p.count == 0x100000003ULL);
     uint8_t bytes[7]{};
     assert(local_address(54) == 54);
     assert(offset(bytes, 5) == bytes + 5);

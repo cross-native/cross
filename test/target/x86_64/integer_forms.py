@@ -36,6 +36,12 @@ for level in ("-Os", "-Oz", "-O2", "-O3"):
     assert re.search(r"\tmovl\s+\$storage, %eax", body(code, "address")), body(code, "address")
     for name in ("alias", "retained", "prior", "device", "observed"):
         assert not re.search(r"\t(?:testb|addq|subq)\s+[^\n]*\(%", body(code, name)), body(code, name)
+    for name, op in (("alias_inc", "incq"), ("alias_dec", "decq"), ("alias_add", "addq"),
+                     ("alias_and", "andl"), ("alias_or", "orb"), ("alias_xor", "xorb"),
+                     ("alias_neg", "negw"), ("alias_not", "notl"), ("alias_left", "shlq"),
+                     ("alias_right", "shrq"), ("alias_signed", "sarl"), ("alias_compare", "cmpw"),
+                     ("volatile_output", "addq")):
+        assert not re.search(rf"\t{op}\s+[^\n]*\(%", body(code, name)), (level, name, body(code, name))
     assert "lock xaddl" in body(code, "fetch")
     assert re.search(r"\tmovq\s+%rsp, %", body(code, "local_address"))
     assert not re.search(r"\bset\w+\s+%\w+", body(code, "guarded")), body(code, "guarded")
