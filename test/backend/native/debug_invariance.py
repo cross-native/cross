@@ -127,7 +127,8 @@ def main():
                     "target/aarch64/codegen/frame_addresses.x",
                     "middle/loaded_loop_bounds.x", "middle/floating_identities.x", BRANCH_LOOP],
         "x86_64": ["middle/wide_division_policy.x", "backend/native/debug_info.x",
-                   "backend/native/debug_info_copies.x", "backend/machine/loop_constants.x"],
+                   "backend/native/debug_info_copies.x", "backend/machine/loop_constants.x",
+                   "target/x86_64/integer_forms.x"],
     }[args.arch])
     variants = [(name, flags) for name in cases]
     if args.arch == "aarch64":

@@ -1,0 +1,127 @@
+// Copyright (C) 2026 Cross contributors
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+typedef struct Fields {
+    u64 count;
+    u8 tag;
+    u8 mask;
+    u16 code;
+    u32 value;
+    i32 step;
+} Fields;
+
+global u32 storage;
+global u32 [[atomic]] shared;
+global u32 *address() { return &storage; }
+global i32 minus_one() { return -1; }
+global void stamp(Fields *p) { p->tag = 3; }
+global void increase(Fields *p) { p->count += 1; }
+global void decrease(Fields *p) { p->count -= 1; }
+global void advance(Fields *p) { p->count += 11; }
+global void retreat(Fields *p) { p->count -= 16; }
+global void keep(Fields *p) { p->value &= 63; }
+global void enable(Fields *p) { p->tag |= 32; }
+global void toggle(Fields *p) { p->mask ^= 4; }
+global void invert(Fields *p) { p->value = ~p->value; }
+global void negate(Fields *p) { p->code = -p->code; }
+global void shift(Fields *p) { p->count <<= 3; }
+global void down(Fields *p) { p->count >>= 2; }
+global void signed_down(Fields *p) { p->step >>= 3; }
+global void accumulate(Fields *p, u64 x) { p->count += x; }
+global i32 match(Fields *p) { return p->code == 53; }
+global i32 equal_byte(Fields *p) { return p->tag == 7; }
+global i32 match_long(Fields *p) { return p->value == 515; }
+global i32 has_bit(Fields *p) { return (p->mask & 32) != 0; }
+global i32 has_word_bit(Fields *p) { return (p->code & 512) != 0; }
+global i32 below(Fields *p, u32 x) { return p->value < x; }
+global u8 *offset(u8 *p, uptr i) { return p + i; }
+global i32 normalize(i32 a, i32 b) { return (a <= b) != 0; }
+global i32 choose(i32 a, i32 b) { if ((a <= b) != 0) return a + 7; return b - 1; }
+
+global u64 retained(Fields *p) {
+    u64 before = p->count;
+    p->count = before - 16;
+    return before;
+}
+global void alias(Fields *p, u64 *q) {
+    u64 before = p->count;
+    *q = 19;
+    p->count = before - 16;
+}
+global i32 prior(Fields *p, u8 *q) {
+    u8 before = p->mask;
+    *q = 0;
+    return (before & 32) != 0;
+}
+global void device(volatile Fields *p) { p->count += 3; }
+global void observed(Fields *p, volatile u64 *q) {
+    u64 before = p->count;
+    *q = 8;
+    p->count = before + 3;
+}
+global u32 fetch() { return $::atomic_fetch_add(&shared, 3u32, $::memory::relaxed); }
+global i32 arms(Fields *p, i32 mode) {
+    if (mode < 1) {
+        p->tag = 1;
+        p->value = 27;
+        p->count = 72;
+        return 51;
+    }
+    if (mode < 2) {
+        p->tag = 2;
+        p->value = 27;
+        p->count = 72;
+        return 51;
+    }
+    p->tag = 3;
+    p->value = 27;
+    p->count = 72;
+    return 51;
+}
+
+global i32 bounded(i32 x, i32 y, i32 z) {
+    return x > 0 && y > 0 && z <= x * y;
+}
+global i32 guarded(i32 x, i32 limit, i32 *result) {
+    bool valid;
+    if (x < 0) valid = (bool)0;
+    else {
+        *result = x;
+        valid = x <= limit;
+    }
+    if (valid) return 1;
+    return -1;
+}
+global i32 test_path(i32 x, i32 *result) {
+    i32 mask;
+    if (x < 0) {
+        *result = 1;
+        mask = 0;
+    } else {
+        *result = 2;
+        mask = x & 3;
+    }
+    if (mask) return 7;
+    *result += 3;
+    return 4;
+}
+
+global i32 observe(i32 *p);
+global i32 local_address(i32 x) {
+    i32 saved = x;
+    return observe(&saved);
+}
+
+global u8 *advance_pointer(u8 *p, uptr n, i32 k) {
+    while (k > 0) {
+        p += n;
+        k--;
+    }
+    return p;
+}
+
+global i32 live_condition(i32 a, i32 b, i32 *p) {
+    bool less = a < b;
+    if (less) *p = a;
+    return (i32)less;
+}

@@ -1,0 +1,112 @@
+// Copyright (C) 2026 Cross contributors
+// SPDX-License-Identifier: GPL-3.0-or-later
+#include <cassert>
+#include <cstdint>
+
+struct Fields {
+    uint64_t count;
+    uint8_t tag, mask;
+    uint16_t code;
+    uint32_t value;
+    int32_t step;
+};
+extern "C" {
+extern uint32_t storage;
+uint32_t* address();
+int minus_one();
+int observe(int* p) { return *p; }
+int local_address(int);
+uint8_t* advance_pointer(uint8_t*, uintptr_t, int);
+void stamp(Fields*);
+void increase(Fields*);
+void decrease(Fields*);
+void advance(Fields*);
+void retreat(Fields*);
+void keep(Fields*);
+void enable(Fields*);
+void toggle(Fields*);
+void invert(Fields*);
+void negate(Fields*);
+void shift(Fields*);
+void down(Fields*);
+void signed_down(Fields*);
+void accumulate(Fields*, uint64_t);
+int match(Fields*);
+int equal_byte(Fields*);
+int match_long(Fields*);
+int has_bit(Fields*);
+int has_word_bit(Fields*);
+int below(Fields*, uint32_t);
+uint8_t* offset(uint8_t*, uintptr_t);
+int normalize(int, int);
+int choose(int, int);
+uint64_t retained(Fields*);
+void alias(Fields*, uint64_t*);
+int prior(Fields*, uint8_t*);
+void device(Fields*);
+void observed(Fields*, volatile uint64_t*);
+uint32_t fetch();
+int arms(Fields*, int);
+int bounded(int, int, int);
+int guarded(int, int, int*);
+int test_path(int, int*);
+int live_condition(int, int, int*);
+}
+
+int main() {
+    assert(address() == &storage && minus_one() == -1);
+    assert(fetch() == 0 && fetch() == 3);
+    for (unsigned i = 0; i < 65536; ++i) {
+        const auto start = (uint64_t(i) << 48) + i;
+        Fields p{start, uint8_t(i), uint8_t(i), uint16_t(i), i, -int(i) * 8};
+        assert(match(&p) == (i == 53) && equal_byte(&p) == (uint8_t(i) == 7));
+        assert(match_long(&p) == (i == 515) && below(&p, 512) == (i < 512));
+        assert(has_bit(&p) == !!(i & 32) && has_word_bit(&p) == !!(i & 512));
+        assert(normalize(i, 123) == (i <= 123) && choose(i, 123) == (i <= 123 ? int(i) + 7 : 122));
+        increase(&p);
+        assert(p.count == start + 1);
+        decrease(&p);
+        advance(&p);
+        retreat(&p);
+        assert(p.count == start - 5);
+        accumulate(&p, 5);
+        shift(&p);
+        down(&p);
+        signed_down(&p);
+        assert(p.count == ((start << 3) >> 2) && p.step == -int(i));
+        stamp(&p);
+        enable(&p);
+        toggle(&p);
+        negate(&p);
+        keep(&p);
+        invert(&p);
+        assert(p.tag == 35 && p.mask == (uint8_t(i) ^ 4) && p.code == uint16_t(-i));
+        assert(p.value == ~(i & 63u));
+        assert(prior(&p, &p.mask) == !!(i & 32) && p.mask == 0);
+        p.count = start;
+        assert(retained(&p) == start && p.count == start - 16);
+        alias(&p, &p.count);
+        assert(p.count == start - 32);
+        device(&p);
+        observed(&p, &p.count);
+        assert(p.count == start - 26);
+        assert(arms(&p, i % 3) == 51 && p.tag == i % 3 + 1 && p.value == 27 && p.count == 72);
+    }
+    for (int i = -16; i <= 16; ++i) {
+        int stored = -99;
+        assert(live_condition(i, 0, &stored) == (i < 0));
+        assert(stored == (i < 0 ? i : -99));
+        stored = -99;
+        assert(bounded(i, 3, 21) == (i >= 7));
+        assert(guarded(i, 9, &stored) == (i >= 0 && i <= 9 ? 1 : -1));
+        assert(stored == (i < 0 ? -99 : i));
+        const bool skip = i >= 0 && (i & 3);
+        assert(test_path(i, &stored) == (skip ? 7 : 4));
+        assert(stored == (i < 0 ? 4 : skip ? 2 : 5));
+    }
+    uint8_t bytes[7]{};
+    assert(local_address(54) == 54);
+    assert(offset(bytes, 5) == bytes + 5);
+    assert(advance_pointer(bytes, 2, 3) == bytes + 6);
+    assert(advance_pointer(bytes, 2, 0) == bytes);
+}

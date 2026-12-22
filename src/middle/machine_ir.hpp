@@ -518,6 +518,9 @@ struct Instruction {
     std::optional<StackSlotId> debug_paired_store;
     bool may_load{};
     bool may_store{};
+    // Stores have side effects even when nonvolatile. A target combining
+    // a load and a store must still be able to distinguish the two.
+    bool is_volatile_access{};
     bool has_side_effects{};
     // A floating operation that may raise a trapped exception and that its
     // function's exception behavior never runs where the source does not.

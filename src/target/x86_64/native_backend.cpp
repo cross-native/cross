@@ -2687,11 +2687,13 @@ private:
         store_float(target, dest);
     }
 
+public:
     static Op compare_form(unsigned bits, bool test) {
         return test ? by_lane(bits, Op::SimdTestb, Op::SimdTestw, Op::SimdTestl, Op::SimdTestq)
                     : by_lane(bits, Op::SimdCmpb, Op::SimdCmpw, Op::SimdCmpl, Op::SimdCmpq);
     }
 
+private:
     void set_condition(machine::TargetOpcodeId condition, Reg dest) {
         auto& set = form(Op::ScalarSetcc, {}, r(view(dest, 8)));
         set.condition_predicate = condition;
@@ -3444,7 +3446,7 @@ private:
             inst.operands.push_back(imm(anchor));
         inst.defs = {dest};
         inst.operands.push_back(r(dest));
-        inst.may_load = op == Op::RelocMovl || op == Op::RelocMovq;
+        inst.may_load = (op == Op::RelocMovl && kind != AddressRelocation::Absolute) || op == Op::RelocMovq;
     }
 
     void segment_access(Op op, ThreadSegment segment, unsigned offset, Reg dest) {
@@ -3459,6 +3461,15 @@ private:
         const auto offset = symbol.addend;
         const auto temp = gpr(dest.id == gpr("r11", 64).id ? "r10" : "r11", 64);
         using R = AddressRelocation;
+        // The small fixed ELF image places symbols in the low 2 GiB.
+        // A dword MOV zero extends. Keep arbitrary addends PC relative.
+        if (kind == SymbolAddress::Rip && !offset && options_.peephole2 &&
+            absolute_indexed_address(subtarget_, options_) &&
+            (optimizing_for_size(options_) ||
+             subtarget_.latency(Instruction::Movl) <= subtarget_.latency(Instruction::Leaq))) {
+            relocation(Op::RelocMovl, std::move(symbol), R::Absolute, view(dest, 32));
+            return;
+        }
         if (kind == SymbolAddress::Rip || kind == SymbolAddress::Absolute) {
             relocation(kind == SymbolAddress::Rip ? Op::RelocLeaq : Op::RelocMovabsq,
                        std::move(symbol), kind == SymbolAddress::Rip ? R::Rip : R::Absolute, dest);
@@ -3613,6 +3624,12 @@ private:
         }
     }
 
+public:
+    static Op step_form(unsigned bits, bool increment) {
+        return increment ? by_lane(bits, Op::ScalarIncb, Op::ScalarIncw, Op::ScalarIncl, Op::ScalarIncq)
+                         : by_lane(bits, Op::ScalarDecb, Op::ScalarDecw, Op::SimdDecl, Op::ScalarDecq);
+    }
+
     static Op alu_form(Op opcode, unsigned bits) {
         switch (opcode) {
         case Op::Add: return by_lane(bits, Op::SimdAddb, Op::SimdAddw, Op::SimdAddl, Op::SimdAddq);
@@ -3632,6 +3649,7 @@ private:
         }
     }
 
+private:
     void lea(Reg base, Reg index, std::uint64_t scale, std::int64_t disp, Reg dest) {
         auto& inst = form(dest.mode.bits == 64 ? Op::ScalarLeaqIndexed : Op::ScalarLealIndexed,
                          {r(view(base, 64)), r(view(index, 64)), imm(scale), imm(static_cast<std::uint64_t>(disp), true)}, r(dest));
@@ -3812,9 +3830,7 @@ private:
             (options_.optimize_for == OptimizationGoal::Size ||
              options_.optimize_for == OptimizationGoal::MinimumSize) &&
             immediate.value == 1 && immediate.high == 0) {
-            const auto inc = by_lane(bits, Op::ScalarIncb, Op::ScalarIncw, Op::ScalarIncl, Op::ScalarIncq);
-            const auto dec = by_lane(bits, Op::ScalarDecb, Op::ScalarDecw, Op::SimdDecl, Op::ScalarDecq);
-            wide_form(base == Op::Add ? inc : dec, {}, r(dest), true);
+            wide_form(step_form(bits, base == Op::Add), {}, r(dest), true);
         } else {
             const bool shift = !variable_shift(base).empty();
             const unsigned width = dword_mask || dword_sum ? 32 : bits;
@@ -12027,6 +12043,7 @@ private:
                     if (is_vector(hir_, type)) frame.reset();
                 }
                 auto instruction = lower_value(managed_value, frame, target.instructions);
+                instruction.is_volatile_access = managed_value.is_volatile_access;
                 if (instruction.opcode == Opcode::Add && carry.between_steps.contains(value.value)) {
                     instruction.opcode = Opcode::CarryPreservingAdd;
                     append_fixed_clobber(instruction, "rax", machine::i64);
@@ -15507,7 +15524,7 @@ private:
         std::unordered_map<const machine::Instruction*, std::optional<machine::Instruction>>& stores) {
         using Reg = machine::Register;
         using Op = machine::Instruction;
-        // Machine stores retain the effect but not the volatile qualifier.
+        // Avoid changing the grouping of writes around a volatile store.
         if (std::ranges::any_of(source_->values, [](const auto& value) {
                 return value.kind == mir::ValueKind::PointerStore && value.is_volatile_access;
             })) return;
@@ -19783,8 +19800,15 @@ private:
             const auto test = tested.instructions.back();
             if (std::find(tested.successors.begin(), tested.successors.end(), tested.id) !=
                     tested.successors.end()) continue;
-            if (test.kind != machine::InstructionKind::ConditionalBranch ||
-                !test.condition_predicate.empty() || test.uses.size() != 1 ||
+            const bool zero_test = (test.condition_predicate == Opcode::CmpNeImm ||
+                test.condition_predicate == Opcode::CmpEqImm) && test.operands.size() == 4 &&
+                std::holds_alternative<machine::ImmediateOperand>(test.operands.back()) &&
+                !std::get<machine::ImmediateOperand>(test.operands.back()).value &&
+                !std::get<machine::ImmediateOperand>(test.operands.back()).high;
+            if (test.kind != machine::InstructionKind::ConditionalBranch || tested.successors.size() != 2 ||
+                tested.successors.front() == tested.successors.back() ||
+                (!test.condition_predicate.empty() && !zero_test) || test.uses.size() != 1 ||
+                !test.uses.front().mode.bits || test.uses.front().mode.bits > 64 || test.patch ||
                 test.uses.front().kind != machine::RegisterKind::Virtual ||
                 uses[test.uses.front().id] != 1) continue;
             if (const auto unit = register_unit(current_, test.uses.front());
@@ -19797,7 +19821,8 @@ private:
                 if (tested.predecessors.size() < 2 || from == tested.id) continue;
                 auto& source = current_.blocks[from.value];
                 if (source.instructions.empty() || source.successors != std::vector{tested.id} ||
-                    source.instructions.back().kind != machine::InstructionKind::Branch) continue;
+                    source.instructions.back().kind != machine::InstructionKind::Branch ||
+                    source.instructions.back().patch) continue;
                 std::unordered_map<std::uint32_t, machine::Register> incoming;
                 bool free = true;
                 for (const auto& value : tested.instructions) {
@@ -19811,25 +19836,61 @@ private:
                     }
                 }
                 const auto condition = incoming.find(test.uses.front().id);
-                if (!free || condition == incoming.end() ||
+                if (!free || condition == incoming.end() || condition->second.mode != test.uses.front().mode ||
                     condition->second.kind != machine::RegisterKind::Virtual ||
                     uses[condition->second.id] != 1) continue;
                 const auto definition = std::find_if(source.instructions.begin(), source.instructions.end() - 1,
                     [&](const auto& value) {
-                        return !flags_condition(value.opcode).empty() && value.defs.size() == 1 &&
-                               value.defs.front() == condition->second;
+                        if (value.kind != machine::InstructionKind::Target || value.patch ||
+                            value.may_store || value.may_load || value.has_side_effects || value.may_trap ||
+                            value.defs.size() != 1 || value.defs.front() != condition->second) return false;
+                        if (!flags_condition(value.opcode).empty() || value.opcode == Opcode::Constant) return true;
+                        const auto base = binary_base_opcode(value.opcode);
+                        return value.operands.size() == 2 && !value.uses.empty() &&
+                            value.uses.front().mode.bits <= 64 &&
+                            (has_property(base, OpcodeProperty::Comparison) || has_property(base, OpcodeProperty::Test)) &&
+                            !has_property(base, OpcodeProperty::Floating) && !has_property(base, OpcodeProperty::Vector);
                     });
                 if (definition == source.instructions.end() - 1 ||
                     definition + 1 != source.instructions.end() - 1) continue;
                 if (const auto unit = register_unit(current_, condition->second);
                     unit && edge_reads_unit(current_, live, from, tested, *unit, &*condition_phi)) continue;
                 auto branch = test;
-                branch.condition_predicate = definition->opcode;
-                branch.uses = definition->uses;
-                branch.operands.front() = register_operand(branch.uses.front());
+                source.successors = tested.successors;
+                const bool inverted = test.condition_predicate == Opcode::CmpEqImm;
+                if (definition->opcode == Opcode::Constant) {
+                    const auto literal = std::get<machine::ImmediateOperand>(definition->operands.front());
+                    const auto bits = condition->second.mode.bits;
+                    const bool nonzero = (literal.value & (UINT64_MAX >> (64 - bits))) != 0;
+                    const auto to = tested.successors[nonzero != inverted ? 0 : 1];
+                    source.successors = {to};
+                    branch = source.instructions.back();
+                    branch.operands = {machine::BlockOperand{to}};
+                } else {
+                    if (inverted) std::swap(source.successors[0], source.successors[1]);
+                    branch.condition_predicate = definition->opcode;
+                    branch.uses = definition->uses;
+                    branch.operands = {register_operand(branch.uses.front()),
+                        machine::BlockOperand{source.successors[0]}, machine::BlockOperand{source.successors[1]}};
+                    if (definition->operands.size() == 2) branch.operands.push_back(definition->operands.back());
+                    branch.clobbers = definition->clobbers;
+                }
+                if (!current_.debug_states.empty()) {
+                    std::vector<bool> removed(current_.virtual_registers.size());
+                    for (const auto reg : {condition->second, test.uses.front()}) {
+                        removed[reg.id] = true;
+                        // A debug-only PHI can give the same unit another
+                        // name on any successor, including a loop header.
+                        if (const auto unit = register_unit(current_, reg))
+                            for (const auto& block : current_.blocks)
+                                for (const auto& op : block.instructions)
+                                    if (phi(op) && register_unit(current_, op.defs.front()) == unit)
+                                        removed[op.defs.front().id] = true;
+                    }
+                    native::discard_debug_values(current_, removed);
+                }
                 source.instructions.back() = std::move(branch);
                 source.instructions.erase(definition);
-                source.successors = tested.successors;
                 const auto rename = [&](machine::Register reg) {
                     const auto found = incoming.find(reg.id);
                     return reg.kind == machine::RegisterKind::Virtual && found != incoming.end()
@@ -23287,7 +23348,7 @@ private:
         // Allocation may have erased an identity copy to a physical ABI
         // endpoint. Its consumer still needs the literal in that register.
         const bool immediate_stores = options_.machine_combine &&
-            options_.optimize_for == OptimizationGoal::Speed;
+            (options_.optimize_for == OptimizationGoal::Speed || optimizing_for_size(options_));
         const bool narrow_stores = immediate_stores && options_.peephole2 &&
             subtarget_.has_instruction(Instruction::Movl) && subtarget_.latency(Instruction::Movl) != 0;
         const auto live = immediate_stores
@@ -24080,7 +24141,9 @@ private:
                         !code.back().patch && !operation.patch && !code.back().has_side_effects) {
                         auto immediate = std::get<machine::ImmediateOperand>(code.back().operands.front());
                         const auto bits = target.mode.bits;
-                        if (bits != 64 || std::in_range<std::int32_t>(static_cast<std::int64_t>(immediate.value))) {
+                        const bool cheaper_zero = optimizing_for_size(options_) && bits >= 32 && !immediate.value;
+                        if (!cheaper_zero && (bits != 64 ||
+                            std::in_range<std::int32_t>(static_cast<std::int64_t>(immediate.value)))) {
                             for (auto& state : current_.debug_states) {
                                 for (auto& binding : state) {
                                     if (binding.value == target) {
@@ -26001,7 +26064,6 @@ public:
             select_integer_arithmetic(function);
             select_storage(function);
             select_residual_scalars(function);
-            if (options_.fold_memory_operands) fold_immediate_compares(function);
             if (options_.machine_combine && options_.compare_select_fusion &&
                 options_.optimize_for == OptimizationGoal::Speed)
                 fold_carry_addresses(function);
@@ -26010,6 +26072,7 @@ public:
             select_vector_literals(function);
             if (options_.peephole2) reuse_edge_register_copies(function);
             if (options_.machine_combine) reuse_integer_flags(function);
+            compact_integer_forms(function);
         }
     }
 
@@ -26116,7 +26179,8 @@ public:
             index_storage(function);
             const auto align = aligned_loop_headers(function);
             const bool wide = uses_wide_vectors(function);
-            if (share_return_tails(function, wide)) index_storage(function);
+            if (share_allocated_tails(function, wide)) index_storage(function);
+            const auto targets = compact_layout(function, align);
             const auto framed = machine::framed_blocks(function);
             const auto depths = options_.cprop_registers && options_.optimize_for == OptimizationGoal::Speed
                 ? native::loop_depths(function) : std::vector<unsigned>{};
@@ -26126,9 +26190,16 @@ public:
             for (std::size_t index = 0; index < function.layout.size(); ++index) {
                 auto& owner = function.blocks[function.layout[index].value];
                 if (owner.instructions.empty()) continue;
-                const auto next = index + 1 < function.layout.size() &&
+                auto next = index + 1 < function.layout.size() &&
                         block(function, function.layout[index + 1]).cold == owner.cold
                     ? std::optional(function.layout[index + 1]) : std::nullopt;
+                if (next && !targets.empty()) {
+                    for (const auto id : owner.successors)
+                        if (targets[id.value] == targets[next->value]) {
+                            next = id;
+                            break;
+                        }
+                }
                 std::vector<machine::Instruction> code;
                 code.reserve(owner.instructions.size());
                 if (!owner.cold && align.contains(owner.id.value))
@@ -27858,39 +27929,333 @@ private:
         }
     }
 
-    // CMP imm, [base+disp] reads the same bytes as the adjacent load.
-    // The register holding those bytes must be dead on both outgoing edges.
-    static void fold_immediate_compares(machine::Function& function) {
-        std::optional<native::MachineLiveness> live;
+    // Accesses selected either as a scalar pointer operation or as a
+    // physical zero-extending move. The width is the number of bits read.
+    struct IntegerLoad {
+        machine::FrameAddressOperand address;
+        unsigned bits;
+        std::size_t result;
+    };
+
+    static std::optional<IntegerLoad> integer_load(const machine::Function& function,
+                                                   const machine::Instruction& load) {
+        if (!load.may_load || load.may_store || load.has_side_effects || load.is_volatile_access ||
+            load.patch || load.defs.empty() || load.uses.size() != 1 || !load.clobbers.empty()) return {};
+        const auto result = register_unit(function, load.defs.front());
+        if (!result) return {};
+        if (load.opcode == Opcode::ScalarPointerLoad && load.operands.size() <= 2) {
+            const auto base = register_unit(function, load.uses.front());
+            if (!base) return {};
+            const auto reg = machine::Register::physical_register({static_cast<unsigned>(*base)}, machine::i64);
+            return IntegerLoad{{reg, static_cast<std::int32_t>(pointer_displacement(load, 1))},
+                               load.defs.front().mode.bits, *result};
+        }
+        if (load.operands.size() != 2) return {};
+        const auto* address = std::get_if<machine::FrameAddressOperand>(&load.operands.front());
+        if (!address) return {};
+        if (load.opcode == Opcode::FrameMovzbl || load.opcode == Opcode::SimdMovzbq)
+            return IntegerLoad{*address, 8, *result};
+        if (load.opcode == Opcode::SimdMovzwl || load.opcode == Opcode::SimdMovzwq)
+            return IntegerLoad{*address, 16, *result};
+        return {};
+    }
+
+    static bool memory_compare(const IntegerLoad& input, const machine::Instruction& load,
+                               machine::Instruction& cmp) {
+        if (cmp.operands.size() != 2 || cmp.may_load || cmp.may_store || cmp.patch ||
+            cmp.has_side_effects) return false;
+        const auto* rhs = std::get_if<machine::RegisterOperand>(&cmp.operands[1]);
+        if (!rhs || rhs->value.kind != machine::RegisterKind::Physical || rhs->value.id != input.result)
+            return false;
+        const auto bits = rhs->value.mode.bits;
+        const bool test = cmp.opcode == SimdSelection::compare_form(bits, true);
+        if (!test && cmp.opcode != SimdSelection::compare_form(bits, false)) return false;
+        auto& left = cmp.operands.front();
+        const bool self = test && left == cmp.operands[1];
+        const auto* imm = std::get_if<machine::ImmediateOperand>(&left);
+        // Narrowing CMP can change signed ordering. A wider TEST is safe
+        // only if its sign bit stays clear in both widths.
+        if (bits != input.bits && !(test && bits > input.bits && imm && input.bits < 64 &&
+                                    imm->value < (1ULL << (input.bits - 1)))) return false;
+        if (self) {
+            left = immediate_operand(0, 0, machine::i64);
+            cmp.opcode = SimdSelection::compare_form(bits, false);
+        } else if (test) {
+            cmp.opcode = SimdSelection::compare_form(input.bits, true);
+        }
+        std::vector<machine::Register> uses{input.address.base};
+        if (const auto* source = std::get_if<machine::RegisterOperand>(&left)) {
+            if (source->value.kind != machine::RegisterKind::Physical ||
+                source->value.id == input.result) return false;
+            uses.push_back(source->value);
+        } else if (!std::holds_alternative<machine::ImmediateOperand>(left)) return false;
+        cmp.uses = std::move(uses);
+        cmp.operands.back() = input.address;
+        cmp.may_load = true;
+        cmp.may_trap = load.may_trap;
+        cmp.memory = load.memory;
+        return true;
+    }
+
+    // Only a destructive ALU operation can update the same bytes. A
+    // promotion and truncation cancel for low-bit operations. Right shifts
+    // additionally need the correct extension of the input.
+    bool memory_update(const machine::Function& function, machine::Instruction& store,
+                       const machine::Instruction& alu, const std::optional<IntegerLoad>& input,
+                       bool flags_live) const {
+        using O = Opcode;
+        if (store.opcode != O::ScalarPointerStore || store.uses.size() != 2 ||
+            store.operands.size() > 3 || store.is_volatile_access || store.patch ||
+            alu.patch || alu.has_side_effects || alu.may_store || alu.may_trap ||
+            alu.defs.empty() || alu.operands.empty() || !alu.clobbers.empty() ||
+            alu.defs.front().kind != machine::RegisterKind::Physical) return false;
+        const auto dest = alu.defs.front();
+        const auto base = register_unit(function, store.uses.front());
+        const auto bits = store.uses.back().mode.bits;
+        const auto width = dest.mode.bits;
+        if (!base || *base == dest.id || bits > width || width > 64 ||
+            register_unit(function, store.uses.back()) != dest.id ||
+            (bits != 8 && bits != 16 && bits != 32 && bits != 64)) return false;
+        const auto address_reg = machine::Register::physical_register({static_cast<unsigned>(*base)}, machine::i64);
+        const machine::FrameAddressOperand address{
+            address_reg, static_cast<std::int32_t>(pointer_displacement(store, 2))};
+        O form = O::Invalid;
+        std::optional<machine::Operand> source;
+        const auto flags = machine::Register::physical_register(flags_storage, machine::i64);
+        const bool produces_flags = std::ranges::find(alu.defs, flags) != alu.defs.end();
+        if (alu.may_load) {
+            // The other input is already in the destructive register.
+            // Reversing a folded subtract would reverse the operands.
+            if (bits != width || alu.operands.size() != 3 ||
+                alu.operands[1] != register_operand(address_reg) ||
+                pointer_displacement(alu, 2) != address.offset ||
+                alu.operands.front() != register_operand(dest)) return false;
+            const auto operation = alu.opcode == O::ScalarFoldedAdd ? O::Add :
+                alu.opcode == O::ScalarFoldedAnd ? O::And : alu.opcode == O::ScalarFoldedOr ? O::Or :
+                alu.opcode == O::ScalarFoldedXor ? O::Xor : O::Invalid;
+            if (operation == O::Invalid || !optimizing_for_size(options_)) return false;
+            form = SimdSelection::alu_form(operation, bits);
+            source = register_operand(dest);
+        } else {
+            if (!input || input->bits != bits || input->address != address || input->result != dest.id ||
+                alu.operands.back() != register_operand(dest) || alu.operands.size() > 2 ||
+                (width != bits && flags_live)) return false;
+            for (const auto operation : {O::Add, O::Sub, O::And, O::Or, O::Xor, O::Neg, O::Not,
+                                         O::Shl, O::ShrS, O::ShrU}) {
+                if (alu.opcode != SimdSelection::alu_form(operation, width)) continue;
+                if (operation == O::ShrS && width != bits) return false;
+                if ((operation == O::Shl || operation == O::ShrU || operation == O::ShrS) &&
+                    !optimizing_for_size(options_)) return false;
+                form = SimdSelection::alu_form(operation, bits);
+            }
+            if (alu.opcode == SimdSelection::step_form(width, true))
+                form = SimdSelection::step_form(bits, true);
+            if (alu.opcode == SimdSelection::step_form(width, false))
+                form = SimdSelection::step_form(bits, false);
+            if (form == O::Invalid) return false;
+            if (alu.operands.size() == 2) {
+                source = alu.operands.front();
+                if (auto* reg = std::get_if<machine::RegisterOperand>(&*source)) {
+                    if (reg->value.kind != machine::RegisterKind::Physical || reg->value.id == dest.id) return false;
+                    if (reg->value.mode.bits == width) reg->value.mode = machine::IntegerMode(bits);
+                } else if (auto* imm = std::get_if<machine::ImmediateOperand>(&*source)) {
+                    if (bits < width) imm->value &= (1ULL << bits) - 1;
+                } else return false;
+            }
+        }
+        store.opcode = form;
+        store.operands.clear();
+        store.uses = {address_reg};
+        if (source) {
+            store.operands.push_back(*source);
+            if (const auto* reg = std::get_if<machine::RegisterOperand>(&*source))
+                store.uses.push_back(reg->value);
+        }
+        store.operands.push_back(address);
+        if (produces_flags) store.defs = {flags};
+        if (std::ranges::find(alu.uses, flags) != alu.uses.end()) store.uses.push_back(flags);
+        store.may_load = true;
+        store.register_reservations.clear();
+        return true;
+    }
+
+    void shorten_integer_form(const machine::Function& function, machine::Instruction& op,
+                              bool flags_live) const {
+        using O = Opcode;
+        using I = Instruction;
+        if (op.patch || op.frame_effect || op.has_side_effects || op.defs.empty() ||
+            op.defs.front().kind != machine::RegisterKind::Physical || op.operands.empty()) return;
+        const auto dest = op.defs.front();
+        const bool wide = dest.mode == machine::i64;
+        const auto flags = machine::Register::physical_register(flags_storage, machine::i64);
+        if (op.opcode == O::SimdMovl || op.opcode == O::SimdMovq) {
+            if (flags_live || !optimizing_for_size(options_) || op.operands.size() != 2) return;
+            auto* imm = std::get_if<machine::ImmediateOperand>(&op.operands.front());
+            if (!imm || imm->value != (wide ? UINT64_MAX : UINT32_MAX)) return;
+            imm->value = UINT64_MAX;
+            imm->is_signed = true;
+            op.opcode = wide ? O::SimdOrq : O::SimdOrl;
+            op.defs.push_back(flags);
+            return;
+        }
+        if (op.opcode == O::FrameLea || op.opcode == O::ScalarLeal) {
+            machine::FrameAddressOperand address;
+            if (const auto* frame = std::get_if<machine::FrameAddressOperand>(&op.operands.front())) {
+                address = *frame;
+            } else if (const auto* slot = std::get_if<machine::StackSlotOperand>(&op.operands.front());
+                       slot && function.frame.program && function.frame.program->addresses) {
+                address = local_address(*function.frame.program, slot_offset(function, slot->slot) + slot->offset);
+            } else return;
+            if (address.offset != 0) return;
+            auto from = address.base;
+            from.mode = dest.mode;
+            op.opcode = wide ? O::SimdMovq : O::SimdMovl;
+            op.operands.front() = register_operand(from);
+            op.uses = {from};
+            op.may_load = false;
+            return;
+        }
+        if (flags_live || (op.opcode != O::ScalarIndexedPointer &&
+            op.opcode != O::ScalarLeaqIndexed && op.opcode != O::ScalarLealIndexed) ||
+            op.operands.size() != 5 || std::get<machine::ImmediateOperand>(op.operands[2]).value != 1 ||
+            std::get<machine::ImmediateOperand>(op.operands[3]).value) return;
+        const auto base = std::get<machine::RegisterOperand>(op.operands[0]).value;
+        const auto index = std::get<machine::RegisterOperand>(op.operands[1]).value;
+        if (base.id != dest.id && index.id != dest.id) return;
+        const auto add = wide ? I::Addq : I::Addl;
+        const auto lea = wide ? I::Leaq : I::Leal;
+        if (!optimizing_for_size(options_) &&
+            (subtarget_.latency(add) > subtarget_.latency(lea) ||
+             subtarget_.instruction_cost(add).issue > subtarget_.instruction_cost(lea).issue)) return;
+        auto other = base.id == dest.id ? index : base;
+        other.mode = dest.mode;
+        op.opcode = wide ? O::SimdAddq : O::SimdAddl;
+        op.operands = {register_operand(other), register_operand(dest)};
+        op.uses = {dest, other};
+        op.ties = {{0, 0}};
+        op.defs.push_back(flags);
+    }
+
+    // A SETcc produces exactly zero or one. Reuse its flags if the next
+    // consumer tests that byte and no other user needs the new flags.
+    static bool forward_condition(const machine::Function& function, const machine::Block& block,
+                                  std::size_t first, std::span<machine::Instruction> code,
+                                  const std::vector<native::LiveSet>& after) {
+        using O = Opcode;
+        using K = machine::InstructionKind;
+        const auto& set = code[first];
+        if (set.opcode != O::ScalarSetcc || set.patch || set.defs.empty() ||
+            set.condition_predicate.empty() || first + 1 == code.size()) return false;
+        const auto reg = set.defs.front();
+        auto& test = code[first + 1];
+        if (test.patch) return false;
+        if (test.kind == K::ConditionalBranch && test.condition_predicate.empty() &&
+            test.uses.size() == 1 && test.uses.front().mode == machine::i8 &&
+            register_unit(function, test.uses.front()) == reg.id &&
+            std::ranges::none_of(block.edge_programs, [](const auto& edge) { return !edge.target; })) {
+            const auto flags = machine::Register::physical_register(flags_storage, machine::i64);
+            test.operands.front() = register_operand(flags);
+            test.uses = {flags};
+            test.condition_predicate = set.condition_predicate;
+            return true;
+        }
+        if (test.opcode != O::SimdTestb || test.operands.size() != 2 ||
+            test.operands[0] != register_operand(reg) || test.operands[1] != test.operands[0] ||
+            first + 2 == code.size()) return false;
+        auto& consumer = code[first + 2];
+        if ((consumer.opcode != O::ScalarSetcc && consumer.kind != K::ConditionalBranch) ||
+            consumer.patch || after[first + 2].contains(flags_storage.value) ||
+            (consumer.condition_predicate != O::FlagsEq && consumer.condition_predicate != O::FlagsNe))
+            return false;
+        consumer.condition_predicate = consumer.condition_predicate == O::FlagsNe
+            ? set.condition_predicate : machine_opcode(inverse_flags(set.condition_predicate));
+        return true;
+    }
+
+    void compact_integer_forms(machine::Function& function) const {
+        if (!options_.peephole2 && !options_.fold_memory_operands) return;
+        const auto live = native::unit_liveness(function, flags_storage.value + 1, phi_instruction, true);
+        const auto unit = [&](auto reg) { return register_unit(function, reg); };
+        std::vector<bool> dropped(function.virtual_registers.size());
+        native::DenseSet lost(flags_storage.value + 1);
         for (auto& block : function.blocks) {
             auto& code = block.instructions;
-            if (code.size() < 3 || code.back().kind != machine::InstructionKind::ConditionalBranch ||
-                !block.edge_programs.empty()) continue;
-            auto& cmp = code[code.size() - 2];
-            const auto& load = code[code.size() - 3];
-            if (load.opcode != Opcode::ScalarPointerLoad || load.patch || load.has_side_effects ||
-                load.uses.size() != 1 || load.defs.size() != 1 || load.operands.size() > 2 ||
-                cmp.operands.size() != 2 || cmp.uses.size() != 1 || cmp.patch ||
-                !std::holds_alternative<machine::ImmediateOperand>(cmp.operands.front())) continue;
-            const auto bits = load.defs.front().mode.bits;
-            if (!((bits == 8 && cmp.opcode == Opcode::SimdCmpb) ||
-                  (bits == 16 && cmp.opcode == Opcode::SimdCmpw) ||
-                  (bits == 32 && cmp.opcode == Opcode::SimdCmpl) ||
-                  (bits == 64 && cmp.opcode == Opcode::SimdCmpq))) continue;
-            const auto result = register_unit(function, load.defs.front());
-            const auto base = register_unit(function, load.uses.front());
-            if (!base || !result || result != register_unit(function, cmp.uses.front())) continue;
-            if (!live) live = native::unit_liveness(function, flags_storage.value + 1, phi_instruction, true);
-            if (live->blocks[live->index(block.id)].out.contains(*result)) continue;
-            const auto address = machine::Register::physical_register(
-                {static_cast<std::uint32_t>(*base)}, machine::i64);
-            cmp.operands.back() = machine::FrameAddressOperand{
-                address, static_cast<std::int32_t>(pointer_displacement(load, 1))};
-            cmp.uses = {address};
-            cmp.may_load = true;
-            cmp.may_trap = load.may_trap;
-            cmp.memory = load.memory;
-            code.erase(code.end() - 3);
+            if (code.empty()) continue;
+            auto current = live.blocks[live.index(block.id)].out;
+            const auto read = [&](auto reg) { if (const auto id = unit(reg)) current.insert(*id); };
+            for (const auto& program : block.edge_programs)
+                for (const auto& op : program.instructions)
+                    for (const auto reg : op.uses) read(reg);
+            std::vector<native::LiveSet> after(code.size());
+            for (auto i = code.size(); i-- > 0;) {
+                const auto& op = code[i];
+                after[i] = current;
+                for (const auto* writes : {&op.defs, &op.clobbers})
+                    for (const auto reg : *writes)
+                        if (const auto id = unit(reg)) current.erase(*id);
+                for (const auto reg : op.uses) read(reg);
+                for (const auto reg : op.live_across_call) read(reg);
+            }
+            std::vector<bool> removed(code.size());
+            const auto discard = [&](std::size_t i) {
+                removed[i] = true;
+                for (const auto def : code[i].defs) {
+                    if (def.kind == machine::RegisterKind::Virtual) dropped[def.id] = true;
+                    if (const auto id = unit(def)) lost.insert(*id);
+                }
+                if (code[i].debug_definition) dropped[code[i].debug_definition->value] = true;
+            };
+            for (std::size_t i = 0; i < code.size(); ++i) {
+                if (removed[i]) continue;
+                auto& op = code[i];
+                const bool flags_live = after[i].contains(flags_storage.value);
+                if (options_.peephole2 && options_.compare_branch_fusion &&
+                    forward_condition(function, block, i, code, after)) {
+                    // A later use of the byte still needs SETcc. It leaves
+                    // the original flags intact, so either way omit TEST.
+                    if (!after[i + 1].contains(op.defs.front().id)) discard(i);
+                    if (code[i + 1].opcode == Opcode::SimdTestb) discard(i + 1);
+                    continue;
+                }
+                if (options_.peephole2) shorten_integer_form(function, op, flags_live);
+                if (!options_.fold_memory_operands || i == 0 || removed[i - 1]) continue;
+                if (op.opcode == Opcode::ScalarPointerStore && !op.uses.empty()) {
+                    const auto result = unit(op.uses.back());
+                    if (!result || after[i].contains(*result)) continue;
+                    auto j = i - 1;
+                    if (j && code[j].opcode == Opcode::IntrinsicNoop && code[j].uses.size() == 1 &&
+                        unit(code[j].uses.front()) == result && !code[j].patch &&
+                        std::ranges::all_of(code[j].defs, [&](auto reg) { return unit(reg) == result; })) --j;
+                    if (removed[j]) continue;
+                    const auto input = j && !removed[j - 1] && !code[j].may_load
+                        ? integer_load(function, code[j - 1]) : std::nullopt;
+                    if (memory_update(function, op, code[j], input, flags_live)) {
+                        if (input) {
+                            op.may_trap |= code[j - 1].may_trap;
+                            discard(j - 1);
+                        }
+                        for (; j < i; ++j) discard(j);
+                    }
+                } else if (const auto input = integer_load(function, code[i - 1]);
+                           input && !after[i].contains(input->result) &&
+                           memory_compare(*input, code[i - 1], op)) {
+                    discard(i - 1);
+                }
+            }
+            std::size_t index = 0;
+            std::erase_if(code, [&](const auto&) { return removed[index++]; });
+        }
+        // PHIs and coalesced projections are names, not new writes. A
+        // deleted physical definition must not reappear under those names
+        // on another incoming path, including a loop backedge.
+        if (!function.debug_states.empty()) {
+            for (const auto& block : function.blocks)
+                for (const auto& op : block.instructions)
+                    if (phi_instruction(op) || op.opcode == Opcode::IntrinsicNoop)
+                        for (const auto def : op.defs)
+                            if (def.kind == machine::RegisterKind::Virtual)
+                                if (const auto id = unit(def); id && lost.contains(*id)) dropped[def.id] = true;
+            native::discard_debug_values(function, dropped);
         }
     }
 
@@ -30084,7 +30449,145 @@ private:
         ret.has_side_effects = true;
     }
 
-    bool share_return_tails(machine::Function& function, bool wide) {
+    // Estimate distances in the selected stream. The assembler does exact
+    // relaxation after encoding, including REX prefixes and displacements.
+    static unsigned instruction_bytes(const machine::Instruction& op) {
+        using K = machine::InstructionKind;
+        if (op.kind == K::Call) return 5;
+        if (op.kind == K::ConditionalBranch) return 2;
+        if (op.kind != K::Target || op.opcode == Opcode::IntrinsicNoop || phi_instruction(op) ||
+            op.opcode == Opcode::LifetimeStart || op.opcode == Opcode::LifetimeEnd) return 0;
+        if (op.opcode == Opcode::LayoutReturn) return 1;
+        if (op.opcode == Opcode::RelocLeaq) return 7;
+        if (op.opcode == Opcode::RelocMovl) return 5;
+        if (op.may_load || op.may_store) return 4;
+        if (op.operands.size() >= 2 && std::holds_alternative<machine::ImmediateOperand>(op.operands[0]))
+            return integer_move_form(op.opcode) ? 5 : 4;
+        return 2 + static_cast<unsigned>(std::ranges::any_of(op.uses, [](auto reg) {
+            return reg.mode == machine::i64;
+        }));
+    }
+
+    // An empty block still owns its PHI names and debug bindings. Put its
+    // label at its successor's PC, keeping the CFG and edge copies intact.
+    std::vector<machine::BlockId> compact_layout(machine::Function& function,
+                                                const std::unordered_set<std::uint32_t>& aligned) const {
+        using Id = machine::BlockId;
+        using K = machine::InstructionKind;
+        if (!options_.reorder_blocks || function.layout.size() < 2 ||
+            function.frame.prologue_block || std::ranges::any_of(function.blocks, &machine::Block::cold))
+            return {};
+        std::vector<bool> pinned(function.blocks.size());
+        pinned[function.entry.value] = true;
+        for (const auto& label : function.labels) pinned[label.block.value] = true;
+        std::vector<Id> target(function.blocks.size());
+        for (const auto& block : function.blocks) {
+            const auto& code = block.instructions;
+            auto& to = target[block.id.value];
+            to = block.id;
+            if (!pinned[block.id.value] && !aligned.contains(block.id.value) && !code.empty() &&
+                block.edge_programs.empty() && code.back().kind == K::Branch &&
+                std::all_of(code.begin(), code.end() - 1, [](const auto& op) {
+                    return phi_instruction(op) || op.opcode == Opcode::IntrinsicNoop ||
+                        op.opcode == Opcode::LifetimeStart || op.opcode == Opcode::LifetimeEnd;
+                })) {
+                const auto next = block.successors.front();
+                if (!pinned[next.value] && !aligned.contains(next.value)) to = next;
+            }
+        }
+        // Compress paths, leaving a real self jump in a cycle of empty blocks.
+        std::vector<bool> seen(target.size());
+        std::vector<Id> path;
+        for (const auto start : function.layout) {
+            Id end = start;
+            path.clear();
+            while (target[end.value] != end && !seen[end.value]) {
+                seen[end.value] = true;
+                path.push_back(end);
+                end = target[end.value];
+            }
+            if (target[end.value] != end) {
+                if (std::ranges::find(path, end) != path.end()) target[end.value] = end;
+                else end = target[end.value];
+            }
+            for (const auto id : path) target[id.value] = end;
+        }
+        std::vector<std::vector<Id>> labels(target.size());
+        std::vector<Id> order;
+        for (const auto id : function.layout) {
+            const auto dest = target[id.value];
+            if (id == dest) order.push_back(id);
+            else labels[dest.value].push_back(id);
+        }
+        if (optimizing_for_size(options_)) {
+            // Try placing each disconnected fallthrough chain next to a
+            // chain it branches to. Never break an existing fallthrough.
+            const auto edge = [&](Id from, Id to) {
+                return std::ranges::any_of(function.blocks[from.value].successors,
+                    [&](Id dst) { return target[dst.value] == to; });
+            };
+            std::vector<unsigned> bytes(target.size()), chain(target.size());
+            std::vector<std::vector<Id>> chains;
+            for (auto id : order) {
+                if (chains.empty() || !edge(chains.back().back(), id)) chains.emplace_back();
+                chain[id.value] = static_cast<unsigned>(chains.size() - 1);
+                chains.back().push_back(id);
+                const auto& block = function.blocks[id.value];
+                for (const auto& op : block.instructions) bytes[id.value] += instruction_bytes(op);
+                for (const auto& program : block.edge_programs)
+                    for (const auto& op : program.instructions) bytes[id.value] += instruction_bytes(op);
+            }
+            const auto price = [&](const std::vector<Id>& layout) {
+                std::vector<std::int64_t> offset(target.size());
+                std::int64_t position = 0;
+                for (auto id : layout) {
+                    offset[id.value] = position;
+                    position += bytes[id.value];
+                }
+                unsigned total = 0;
+                for (std::size_t i = 0; i < layout.size(); ++i) {
+                    const auto id = layout[i];
+                    const auto& b = function.blocks[id.value];
+                    if (b.successors.empty() || b.instructions.back().kind == K::IndirectBranch) continue;
+                    const auto pc = offset[id.value] + bytes[id.value];
+                    bool falls = false;
+                    for (const auto next : b.successors) {
+                        const auto dest = target[next.value];
+                        if (i + 1 < layout.size() && layout[i + 1] == dest) falls = true;
+                        else if (!std::in_range<std::int8_t>(offset[dest.value] - pc))
+                            total += b.successors.size() == 1 ? 3U : 4U;
+                    }
+                    if (!falls) total += 2;
+                }
+                return total;
+            };
+            std::vector<Id> trial;
+            std::vector<bool> placed(chains.size());
+            for (unsigned root = 0; root < chains.size(); ++root) {
+                auto at = root;
+                while (!placed[at]) {
+                    placed[at] = true;
+                    const auto& part = chains[at];
+                    trial.insert(trial.end(), part.begin(), part.end());
+                    for (auto id : part)
+                        for (auto dst : function.blocks[id.value].successors) {
+                            const auto next = chain[target[dst.value].value];
+                            if (!placed[next]) at = next;
+                        }
+                }
+            }
+            if (price(trial) < price(order)) order = std::move(trial);
+        }
+        function.layout.clear();
+        for (auto id : order) {
+            const auto& group = labels[id.value];
+            function.layout.insert(function.layout.end(), group.begin(), group.end());
+            function.layout.push_back(id);
+        }
+        return target;
+    }
+
+    bool share_allocated_tails(machine::Function& function, bool wide) {
         if (!options_.crossjumping ||
             (options_.optimize_for != OptimizationGoal::Size &&
              options_.optimize_for != OptimizationGoal::MinimumSize) ||
@@ -30116,7 +30619,6 @@ private:
         }
         // A branch to a return tail may require the full rel32 encoding.
         constexpr unsigned jump_bytes = 5;
-        if (bytes == 0) return false;
         const auto framed = machine::framed_blocks(function);
         std::vector<machine::BlockId> exits;
         for (const auto& block : function.blocks) {
@@ -30126,7 +30628,6 @@ private:
                 !std::ranges::any_of(code, &machine::Instruction::tail_transfer))
                 exits.push_back(block.id);
         }
-        if (exits.size() < 2) return false;
         for (const auto id : exits) {
             auto& code = function.blocks[id.value].instructions;
             auto transfer = std::move(code.back());
@@ -30147,14 +30648,26 @@ private:
             return id.value < edge_destinations.size() &&
                 (edge_destinations[id.value] || !framed[id.value]);
         };
-        policy.eligible = [](const auto& op) {
-            return op.kind == machine::InstructionKind::Return ||
-                op.opcode == Opcode::LayoutReturn || op.opcode == Opcode::LayoutFrameExit;
+        policy.eligible = [&](const auto& op) {
+            using K = machine::InstructionKind;
+            // In a shrink-wrapped function only the explicitly selected
+            // epilogues above guarantee the same frame state.
+            if (op.kind == K::Return || op.opcode == Opcode::LayoutReturn ||
+                op.opcode == Opcode::LayoutFrameExit) return true;
+            if (function.frame.prologue_block || op.tail_transfer || op.may_trap || op.is_volatile_access ||
+                !op.required_homes.empty() || op.spill_value || op.source_parameter) return false;
+            if (op.kind == K::Branch) return true;
+            if (op.kind == K::ConditionalBranch) return !flags_condition(op.condition_predicate).empty();
+            return op.kind == K::Target && (explicit_simd_form(op.opcode) ||
+                op.opcode == Opcode::RelocLeaq || op.opcode == Opcode::RelocMovl ||
+                op.opcode == Opcode::ScalarPointerLoad || op.opcode == Opcode::ScalarPointerStore ||
+                op.opcode == Opcode::ScalarIndexedLoad || op.opcode == Opcode::ScalarIndexedStore);
         };
+        policy.condition_is_pure = [](const auto& op) { return !flags_condition(op.condition_predicate).empty(); };
         policy.instruction_cost = [&](const auto& op) {
             if (op.opcode == Opcode::LayoutFrameExit) return bytes;
             if (op.opcode == Opcode::LayoutReturn) return op.operands.empty() ? 1U : 3U;
-            return 0U;
+            return instruction_bytes(op);
         };
         policy.jump_cost = jump_bytes;
         return native::crossjump_allocated_tails(function, policy);
@@ -31136,10 +31649,8 @@ private:
                  alignment > 1; alignment >>= 1U) {
                 ++alignment_power;
             }
-        } else if (options_.optimize_for == OptimizationGoal::MinimumSize) {
+        } else if (optimizing_for_size(options_)) {
             alignment_power = 0;
-        } else if (options_.optimize_for == OptimizationGoal::Size) {
-            alignment_power = 3;
         } else if (const auto preferred =
                        subtarget_.function_alignment()) {
             // The -mtune CPU's alignment for speed.

@@ -73,7 +73,7 @@ for flags in (["-O2"], ["-O3"], ["-O3", "-fno-schedule-insns2"],
 
     obj, exe = directory / "probe.o", directory / "probe"
     subprocess.run([*args, *flags, "-c", source, "-o", obj], check=True)
-    subprocess.run([cxx, "-DCROSS_ENTRY=test_entry", runner, obj, "-o", exe], check=True)
+    subprocess.run([cxx, "-no-pie", "-DCROSS_ENTRY=test_entry", runner, obj, "-o", exe], check=True)
     subprocess.run([exe], check=True)
 
 # The hot arm calls a private helper. The other arm crosses two calls

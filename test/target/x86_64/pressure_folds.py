@@ -15,6 +15,13 @@ args = [cc, "-target", "x86_64-unknown-linux-gnu", "-mabi=" + abi,
         "-O2", "-fno-eval-calls", "-fcheck-machine-writes"]
 home = r"-?\d*\(%r(?:bp|sp)\)"
 
+def address_registers(code):
+    # Fixed-address small-model symbols use a dword write. Match each
+    # register against the full-width view used for addressing.
+    for reg in re.findall(r"\tmovl\s+\$actual, (%\w+)", code):
+        yield reg[:-1] if reg.endswith("d") else reg.replace("%e", "%r")
+
+
 for fixture in (tests / "backend/native/scratch_colors.x",
                 tests / "target/x86_64/loop_operand_folds.x",
                 tests / "language/semantics/memory_intrinsics.x", Path(__file__).with_suffix(".x")):
@@ -29,7 +36,7 @@ for fixture in (tests / "backend/native/scratch_colors.x",
         normal = subprocess.check_output([*args, *flags, "-S", source, "-o", "-"], text=True)
         symbol = re.search(r"^(__cross_static_\d+_check_copy):$", normal, re.M).group(1)
         normal = normal.split("\n" + symbol + ":\n", 1)[1].split("\n.size " + symbol + ",", 1)[0]
-        base, = re.findall(r"\tleaq\s+actual\(%rip\), (%\w+)", normal)
+        base, = address_registers(normal)
         assert len(re.findall(r"\tmovb\s+%\w+, [123]?\(" + base + ",", normal)) == 4, normal
         assert re.search(r"\tcmpb\s+\(" + base + r",%\w+\), %dl", normal), normal
 
@@ -74,8 +81,8 @@ for fixture in (tests / "backend/native/scratch_colors.x",
                 # Both PHI inputs deliver the wanted byte in EDX. The
                 # comparison can use its low view without a staging copy.
                 assert re.search(r"^\tcmpb\s+\(%\w+,%\w+\), %dl$", body, re.M), body
-                assert re.search(r"^\tleaq\s+[^\n]*actual\(%rip\), " + address + r"\n\tjmp\s",
-                                 before, re.M), body
+                preheaders = re.findall(r"^\tmovl\s+\$actual, %\w+(?=\n\tjmp\s)", before, re.M)
+                assert address in address_registers("\n".join(preheaders)), body
                 reload = r"^\tmovq\s+" + home + ", "
                 assert not re.search(reload + address + r"\n\Z", before, re.M), body
                 control = subprocess.check_output([*args, *flags, "-fno-rematerialize", "-S", source,
@@ -108,6 +115,6 @@ for fixture in (tests / "backend/native/scratch_colors.x",
             continue
         obj, exe = directory / "fixture.o", directory / "fixture"
         subprocess.run([*args, *flags, *mode, "-c", source, "-o", obj], check=True)
-        subprocess.run([cxx, "-DCROSS_ENTRY=check_pressure", tests / "support/native_entry.cpp",
+        subprocess.run([cxx, "-no-pie", "-DCROSS_ENTRY=check_pressure", tests / "support/native_entry.cpp",
                         obj, "-o", exe], check=True)
         subprocess.run([exe], check=True)

@@ -999,7 +999,9 @@ bool crossjump_allocated_tails(machine::Function& function,
         if (key) peers[*key].erase(id.value);
         key.reset();
         const auto& block = function.blocks[id.value];
-        if (!block.reachable || block.instructions.empty() || (policy.shares && !policy.shares(id))) return;
+        // A shared suffix would also have to execute identical edge copies.
+        if (!block.reachable || block.instructions.empty() || !block.edge_programs.empty() ||
+            (policy.shares && !policy.shares(id))) return;
         const auto kind = block.instructions.back().kind;
         if (kind != machine::InstructionKind::Branch &&
             kind != machine::InstructionKind::ConditionalBranch &&

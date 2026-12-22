@@ -135,7 +135,8 @@ void transfer(const machine::Function& fn, machine::Instruction& inst, Facts& fa
         op == Opcode::LayoutVexEncoding) return;
     // A symbol LEA between a masked index and its address calculation
     // writes only its named destination. Other dword writes still extend.
-    const bool address = op == Opcode::RelocLeaq && !inst.defs.empty() &&
+    const bool address = (op == Opcode::RelocLeaq || (op == Opcode::RelocMovl && !inst.may_load)) &&
+                         !inst.defs.empty() &&
                          inst.defs.front().kind == machine::RegisterKind::Physical;
     if (inst.patch || inst.frame_effect || (!address && !explicit_simd_form(inst.opcode) &&
         op != Opcode::ScalarPointerLoad && op != Opcode::ScalarIndexedLoad &&

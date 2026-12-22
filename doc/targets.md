@@ -304,6 +304,13 @@ this removes its only copy. With `-fmachine-combine` and
 value already live at the branch. A speed build can also branch on one
 variable-indexed bit of a 32- or 64-bit register when the target's
 `bt` latency is no greater than the shift and test it replaces.
+With `-ffold-memory-operands`, a compare or bit test can read a
+single-use integer directly from memory, including a byte or word.
+An adjacent load, integer operation and store to the same bytes can
+become one memory update when the result register is dead. Volatile
+and atomic accesses retain their original operations. The size presets
+also allow shifts in memory and omit optional function alignment.
+
 With `-ffold-memory-operands`, a branch can compare a spilled condition
 with zero in its stack slot. Speed builds can also compare a scalar
 directly with a spill slot, test a mask in the slot, and update a spill
@@ -315,7 +322,8 @@ build can reuse the register holding a 32- or 64-bit reload or a 64-bit
 spill across operations that preserve the register and private stack
 slot, including stores through program pointers.
 
-For small-model ELF code at a fixed address, speed builds with
+For small-model ELF code at a fixed address, `-fpeephole2` can load
+a symbol address with a 32-bit immediate. Speed builds with
 `-ffold-memory-operands` can dispatch a switch with one indexed jump
 through a table of eight-byte addresses. Link such objects into a
 non-PIE executable (for example with `gcc -no-pie`). For a PIE,
