@@ -19,13 +19,20 @@ foreach(mode normal strict)
         endif()
         math(EXPR length "${end} - ${first}")
         string(SUBSTRING "${text}" ${first} ${length} body)
+        # Byte streams use half-width cleanup. For words, a full Q
+        # register saves another loop branch every four elements.
+        if(fn MATCHES "^(copy_words|fill_alias|fill_until)$")
+            set(tail q)
+        else()
+            set(tail d)
+        endif()
         if(mode STREQUAL strict OR fn STREQUAL copy_volatile)
             if(body MATCHES "\t(ldp|stp|ldr|str) [qd][0-9]+")
                 message(FATAL_ERROR "unexpected wide access in ${mode} ${fn}\n${body}")
             endif()
-        elseif(NOT body MATCHES "\tstp q" OR NOT body MATCHES "\tstr d" OR
-               (fn MATCHES "^copy" AND (NOT body MATCHES "\tldp q" OR NOT body MATCHES "\tldr d")))
-            message(FATAL_ERROR "missing paired loop or D tail in ${fn}\n${body}")
+        elseif(NOT body MATCHES "\tstp q" OR NOT body MATCHES "\tstr ${tail}" OR
+               (fn MATCHES "^copy" AND (NOT body MATCHES "\tldp q" OR NOT body MATCHES "\tldr ${tail}")))
+            message(FATAL_ERROR "missing paired loop or ${tail} tail in ${fn}\n${body}")
         endif()
     endforeach()
 endforeach()

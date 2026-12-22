@@ -32,6 +32,31 @@ static u8 left[128], right[128], output[128];
     for (u32 i = 0; i < (n & 7u32); ++i) d[i] = (u8)(a[i] ^ 61);
 }
 
+[[noinline]] global void distinct(u32 *restrict d, const u32 *a, const u32 *b) {
+    for (uptr i = 0; i < 128; ++i) d[i] = a[i] ^ b[i];
+}
+
+[[noinline]] global u32 *copy_end(u32 *d, const u32 *a, const u32 *end) {
+    while (a != end) { *d = *a; ++d; ++a; }
+    return d;
+}
+
+[[noinline]] global u32 *count_down(u32 *d, const u32 *a, u32 n) {
+    while (n != 0) { *d = *a + 3u32; ++d; ++a; --n; }
+    return d;
+}
+
+[[noinline]] global uptr two_indices(u32 *d, const u32 *a, uptr n) {
+    uptr j = 0;
+    for (uptr i = 3; i < n; ++i, ++j) d[j] = a[i] ^ 17u32;
+    return j;
+}
+
+[[noinline]] global void same_root(u32 *restrict d) {
+    u32 *dest = d + 1;
+    for (uptr i = 0; i < 128; ++i) dest[i] = d[i] + 1u32;
+}
+
 global i32 test_main() {
     u8 actual[344];
     volatile u8 reference[344];
@@ -71,6 +96,18 @@ global i32 test_main() {
     }
     objects();
     for (u32 i = 0; i < 128; ++i) if (output[i] != (u8)(left[i] ^ right[i])) return 18;
+    distinct(d, a, b);
+    for (uptr i = 0; i < 128; ++i) if (d[i] != (a[i] ^ b[i])) return 7;
+    same_root(d);
+    for (uptr i = 0; i <= 128; ++i) if (d[i] != (u32)i + d[0]) return 8;
+    for (uptr n = 0; n <= 200; ++n) {
+        if (copy_end(d, a, a + n) != d + n) return 9;
+        for (uptr i = 0; i < n; ++i) if (d[i] != a[i]) return 10;
+        if (count_down(d, a, (u32)n) != d + n) return 11;
+        for (uptr i = 0; i < n; ++i) if (d[i] != a[i] + 3u32) return 12;
+        if (two_indices(d, b, n) != (n <= 3 ? 0 : n - 3)) return 13;
+        for (uptr i = 3; i < n; ++i) if (d[i-3] != (b[i] ^ 17u32)) return 14;
+    }
     return 0;
 }
 

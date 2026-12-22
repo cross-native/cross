@@ -44,6 +44,12 @@ using O = CostedVectorOperation;
 struct Stream {
     ValueId access, base;
     unsigned alignment;
+    std::uint64_t first;
+};
+
+struct Induction {
+    ValueId phi, start;
+    bool pointer;
 };
 
 enum class RecipeKind { Uniform, Read, View, Binary };
@@ -74,6 +80,9 @@ struct Map {
     unsigned bits{}, index_bits{};
     std::optional<std::uint64_t> trips{};
     std::uint64_t upper{UINT64_MAX};
+    bool pointer_end{}, countdown{};
+    std::uint64_t safe_trips{UINT64_MAX}, distance{UINT64_MAX};
+    std::vector<Induction> inductions{};
     std::vector<Stream> streams{}; // Output first, then inputs in execution order.
     std::vector<unsigned> checks{};
     std::vector<Recipe> recipes{};
@@ -121,33 +130,70 @@ struct Map {
         index = cond.operands[0];
         bound = cond.operands[1];
         test = cond.binary;
+        if (get(index).kind != K::Phi) {
+            if (test == B::UnsignedGreater) test = B::UnsignedLess;
+            else if (test != B::NotEqual) return false;
+            std::swap(index, bound);
+        }
         if ((test != B::SignedLess && test != B::UnsignedLess && test != B::NotEqual) ||
-            !invariant(bound)) return false;
-        const auto& phi = get(index);
-        index_bits = integer_bits(m, phi.type);
-        if (!index_bits || index_bits > m.address_bits || phi.kind != K::Phi ||
-            integer_bits(m, get(bound).type) != index_bits) return false;
-        const auto start = incoming_from(phi, loop.preheader);
-        const auto next = incoming_from(phi, latch);
-        if (!start || !next || phi.incoming.size() != 2 || !constant(*start)) return false;
-        initial = *start;
-        const auto first = get(initial).integer;
-        const auto maximum = mask(index_bits - (test == B::SignedLess));
-        if (first > maximum) return false;
-        const auto& update = get(*next);
-        if (update.kind != K::Binary || update.binary != B::Add) return false;
-        const auto step = update.operands[0] == index ? update.operands[1] : update.operands[0];
-        if ((update.operands[0] != index && update.operands[1] != index) ||
-            !constant(step) || get(step).integer != 1) return false;
-        const auto zeros = known_leading_zeros(f, m, bound);
-        if (zeros >= index_bits) return false;
-        const auto end = std::min(maximum, mask(index_bits - zeros));
-        if (end <= first) return false;
-        upper = end - first;
-        if (constant(bound)) {
-            const auto limit = get(bound).integer;
-            if (limit > maximum || limit <= first) return false;
-            trips = limit - first;
+            get(index).kind != K::Phi || !invariant(bound)) return false;
+        for (const auto id : h.values) {
+            const auto& phi = get(id);
+            if (phi.kind != K::Phi) continue;
+            const auto start = incoming_from(phi, loop.preheader);
+            const auto next = incoming_from(phi, latch);
+            if (!start || !next || !invariant(*start) || phi.incoming.size() != 2) return false;
+            const auto& update = get(*next);
+            if (update.operands.size() != 2) return false;
+            const auto& type = m.type(phi.type);
+            const bool pointer = type.kind == hir::Type::Kind::Pointer;
+            const auto width = integer_bits(m, phi.type);
+            const auto a = update.operands[0], b = update.operands[1];
+            if (pointer) {
+                if (type.address_space || !type.pointee || update.kind != K::IndexedAddress ||
+                    a != id || !constant(b) || get(b).integer != 1) return false;
+            } else {
+                if (!width || width > m.address_bits || update.kind != K::Binary ||
+                    (a != id && b != id)) return false;
+                const auto step = a == id ? b : a;
+                if (!constant(step)) return false;
+                const auto delta = get(step).integer;
+                if (id == index && test == B::NotEqual && constant(bound) &&
+                    get(bound).integer == 0 && a == id &&
+                    ((update.binary == B::Subtract && delta == 1) ||
+                     (update.binary == B::Add && delta == mask(width)))) {
+                    countdown = true;
+                } else if (update.binary != B::Add || delta != 1 || !constant(*start)) {
+                    return false;
+                }
+            }
+            inductions.push_back({id, *start, pointer});
+            if (id == index) {
+                initial = *start;
+                index_bits = width;
+                pointer_end = pointer;
+            }
+        }
+        if (pointer_end) {
+            if (test == B::SignedLess || m.type(get(bound).type).kind != hir::Type::Kind::Pointer)
+                return false;
+        } else if (countdown) {
+            if (constant(initial)) trips = get(initial).integer;
+        } else {
+            if (!index_bits || integer_bits(m, get(bound).type) != index_bits) return false;
+            const auto first = get(initial).integer;
+            const auto maximum = mask(index_bits - (test == B::SignedLess));
+            if (first >= maximum) return false;
+            const auto zeros = known_leading_zeros(f, m, bound);
+            if (zeros >= index_bits) return false;
+            const auto end = std::min(maximum, mask(index_bits - zeros));
+            if (end <= first) return false;
+            upper = end - first;
+            if (constant(bound)) {
+                const auto limit = get(bound).integer;
+                if (limit > maximum || limit <= first) return false;
+                trips = limit - first;
+            }
         }
 
         std::optional<ValueId> write;
@@ -160,27 +206,65 @@ struct Map {
         store = *write;
         result = get(store).operands[1];
         bits = integer_bits(m, get(result).type);
-        return bits && stream(store);
+        if (!bits) return false;
+        for (const auto iv : inductions) {
+            if (!iv.pointer) continue;
+            const auto& ptr = m.type(get(iv.phi).type);
+            if (hir::layout_size(m, *ptr.pointee, target.target()) != bits / 8) return false;
+        }
+        return stream(store);
     }
 
     bool stream(ValueId id) {
         const auto& v = get(id);
         if (v.is_volatile_access || v.partial_update_read || v.bit_field_region ||
             v.lane_access || v.patch_sink || v.access_offset.value_or(0)) return false;
-        const auto& address = v.kind == K::IndexedLoad ? v : get(v.operands[0]);
-        if ((v.kind != K::IndexedLoad && address.kind != K::IndexedAddress) ||
-            address.operands.size() != 2) return false;
-        const auto base = address.operands[0];
+        auto base = v.operands[0];
+        std::optional<ValueId> sub;
+        if (v.kind == K::IndexedLoad) sub = v.operands[1];
+        else if (get(base).kind == K::IndexedAddress) {
+            sub = get(base).operands[1];
+            base = get(base).operands[0];
+        }
         const auto& ptr = m.type(get(base).type);
-        if (!invariant(base) || ptr.kind != hir::Type::Kind::Pointer ||
-            ptr.address_space || !ptr.pointee || integer_bits(m, *ptr.pointee) != bits ||
+        if (ptr.kind != hir::Type::Kind::Pointer || ptr.address_space || !ptr.pointee ||
+            integer_bits(m, *ptr.pointee) != bits ||
             hir::layout_size(m, *ptr.pointee, target.target()) != bits / 8) return false;
-        auto sub = address.operands[1];
-        const auto& ext = get(sub);
-        if (ext.kind == K::Cast && (ext.cast == C::ZeroExtend ||
-            (ext.cast == C::SignExtend && test == B::SignedLess))) sub = ext.operands[0];
-        if (sub != index) return false;
-        streams.push_back({id, base, v.memory_alignment ? v.memory_alignment : bits / 8});
+        std::uint64_t first = 0;
+        const auto pointer = std::ranges::find(inductions, base, &Induction::phi);
+        if (pointer != inductions.end()) {
+            if (!pointer->pointer || (sub && !constant(*sub))) return false;
+            base = pointer->start;
+            if (sub) first = get(*sub).integer;
+        } else {
+            if (!sub || !invariant(base)) return false;
+            const auto& ext = get(*sub);
+            const bool sign = ext.kind == K::Cast && ext.cast == C::SignExtend;
+            if (sign || (ext.kind == K::Cast && ext.cast == C::ZeroExtend)) sub = ext.operands[0];
+            const auto& offset = get(*sub);
+            std::uint64_t displacement = 0;
+            bool subtract = false;
+            if (offset.kind == K::Binary && constant(offset.operands[1]) &&
+                (offset.binary == B::Add || offset.binary == B::Subtract)) {
+                displacement = get(offset.operands[1]).integer;
+                subtract = offset.binary == B::Subtract;
+                sub = offset.operands[0];
+            }
+            const auto iv = std::ranges::find(inductions, *sub, &Induction::phi);
+            if (iv == inductions.end() || iv->pointer || (countdown && *sub == index))
+                return false;
+            const auto width = integer_bits(m, get(*sub).type);
+            if (width != integer_bits(m, offset.type) || width <= 1) return false;
+            const auto max = mask(width - sign);
+            first = get(iv->start).integer;
+            if (first > max || displacement > (subtract ? first : max - first)) return false;
+            first = subtract ? first - displacement : first + displacement;
+            // Keep every original-width subscript within a single linear
+            // interval, including the boundary of any sign extension.
+            if (width < m.address_bits) safe_trips = std::min(safe_trips, max - first + 1);
+        }
+        if (first > mask(m.address_bits - 1) / (bits / 8)) return false;
+        streams.push_back({id, base, v.memory_alignment ? v.memory_alignment : bits / 8, first});
         return true;
     }
 
@@ -230,10 +314,23 @@ struct Map {
         return true;
     }
 
+    // Only the copied, restricted writer parameter has this contract.
+    // Ambiguous derivations (including pointer merges) still need checks.
+    std::optional<unsigned> parameter(ValueId id) const {
+        for (;;) {
+            const auto& v = get(id);
+            const auto& type = m.type(v.type);
+            if (type.kind != hir::Type::Kind::Pointer || type.address_space) return {};
+            if (v.kind == K::Parameter && !v.parameter_address && !v.parameter_byte_offset &&
+                v.parameter_index < m.function(f.source).parameters.size()) return v.parameter_index;
+            if (v.kind != K::IndexedAddress && !(v.kind == K::Cast && v.cast == C::Reinterpret))
+                return {};
+            id = v.operands[0];
+        }
+    }
+
     bool analyze() {
-        if (!shape() || !value(result) ||
-            std::ranges::none_of(recipes, [](auto r) { return r.kind == RecipeKind::Binary; }))
-            return false;
+        if (!shape() || !value(result)) return false;
         bool written = false;
         for (const auto block : {loop.header, body, latch}) {
             for (const auto id : f.blocks[block.value].values) {
@@ -241,7 +338,7 @@ struct Map {
                 if (v.patch_sink || v.is_volatile_access ||
                     traps_where_speculated(v, f, m, options.floating_environment)) return false;
                 if (v.kind == K::Phi) {
-                    if (id != index) return false;
+                    if (block != loop.header) return false;
                     continue;
                 }
                 if (id == store) {
@@ -277,12 +374,36 @@ struct Map {
             }
             return a;
         };
-        const auto dst = memory(streams.front());
+        if (trips && *trips > safe_trips) return false;
+        if (upper <= safe_trips) safe_trips = UINT64_MAX;
+        upper = std::min(upper, safe_trips);
+        const auto out = streams.front();
+        const auto dst = memory(out);
+        const auto to = access.decompose(out.base);
+        const auto root = parameter(out.base);
+        const bool restricted = root && m.type(m.function(f.source).parameters[*root].type).is_restrict;
         for (unsigned i = 1; i < streams.size(); ++i) {
-            const auto base = streams[i].base;
-            if (std::any_of(streams.begin(), streams.begin() + i,
-                            [&](auto s) { return s.base == base; })) continue;
-            if (may_read_written(dst, memory(streams[i]))) checks.push_back(i);
+            const auto read = streams[i];
+            const auto from = access.decompose(read.base);
+            if (to.base == from.base && to.id == from.id &&
+                to.index == from.index && to.scale == from.scale) {
+                // As in the dynamic test, measure the forward distance
+                // modulo pointer width. A partial element still conflicts.
+                const auto bytes = bits / 8;
+                const auto delta = (static_cast<std::uint64_t>(to.offset) -
+                    static_cast<std::uint64_t>(from.offset) + (out.first - read.first) * bytes)
+                    & mask(m.address_bits);
+                if (delta) distance = std::min(distance, delta / bytes);
+                continue;
+            }
+            if (restricted) {
+                const auto other = parameter(read.base);
+                if (other && other != root) continue;
+            }
+            if (std::ranges::any_of(checks, [&](unsigned j) {
+                    return streams[j].base == read.base && streams[j].first == read.first;
+                })) continue;
+            if (may_read_written(dst, memory(read))) checks.push_back(i);
         }
         return checks.size() <= resolved_unsigned(options, "f.vector-max-alias-checks");
     }
@@ -309,7 +430,7 @@ struct Prices {
     const Map& map;
     const Subtarget& target{map.target};
     const CompilerOptions& options{map.options};
-    unsigned arithmetic{}, uniforms{};
+    unsigned arithmetic{}, uniforms{}, scalar_tail{};
     const LoopInstructionBudget budget{loop_instruction_budget(target, options)};
     unsigned registers{}, growth{};
     bool exact{};
@@ -351,35 +472,51 @@ struct Prices {
 
     void consider(Shape main, Shape cleanup, double scalar) {
         const auto step = main.step();
+        if (step > map.distance) return;
         if (exact && (!map.trips || *map.trips % step || !map.checks.empty())) return;
         const auto guards = static_cast<unsigned>(map.checks.size());
         const auto checks = guards * 4 + (guards != 0);
-        const auto fixed = map.trips ? 0U : 4U; // Entry, rounding and resume.
+        // Include distance arithmetic, the entry test, rounding and
+        // scalar resume. Independent live IVs each need one adjustment.
+        const auto fixed = (map.trips ? 0U : 4U) + (map.pointer_end ? 3U : 0U) +
+            (map.safe_trips != UINT64_MAX ? 2U : 0U) +
+            static_cast<unsigned>(map.inductions.size() - 1);
         const auto setup = main.setup + (cleanup.vf ? 3 + cleanup.setup : 0);
         const auto added = checks + fixed + setup + main.size + cleanup.size;
         if (added > growth || main.size > budget.growth) return;
         const auto p = guards ? double(success) / trials : 1.0;
         const auto net = step * scalar - main.work;
         if (net <= 0) return;
-        // Charge even a zero-length cleanup. Each cleanup iteration must
-        // independently improve on its scalar residue.
-        if (cleanup.vf && cleanup.work >= cleanup.vf * scalar) return;
-        const auto entry = checks + fixed + double(added) / budget.fetch;
-        const auto payback = [&](Shape shape) {
-            const auto profit = shape.step() * scalar - shape.work;
-            const auto groups = 1 + static_cast<unsigned>((entry / p + setup) / profit);
-            return groups * shape.step();
+        // The unrolled scalar alternative can use memory pairs. The
+        // scalar continuation executes one iteration per branch. Price
+        // each residue separately, including the cost of that difference.
+        if (cleanup.vf && cleanup.work >= cleanup.vf * scalar_tail) return;
+        const auto residue = [&](unsigned n) {
+            const auto vectors = cleanup.vf ? n / cleanup.vf : 0U;
+            const auto left = n - vectors * cleanup.vf;
+            return n * scalar - (vectors * cleanup.work + left * scalar_tail);
         };
-        // A short entry can skip the main loop and use just the cleanup.
-        // Once a main group fits it must also pay back all fixed costs.
-        auto minimum = payback(main);
-        if (cleanup.vf && minimum == step) minimum = std::min(minimum, payback(cleanup));
+        const auto entry = checks + fixed + double(added) / budget.fetch;
+        const auto payback = [&](double profit, unsigned group) {
+            double worst = 0;
+            for (unsigned n = 0; n < group; ++n) worst = std::min(worst, residue(n));
+            const auto groups = 1 + static_cast<unsigned>((entry / p + setup - worst) / profit);
+            return groups * group;
+        };
+        auto minimum = step;
+        if (!map.trips) {
+            minimum = payback(net, step);
+            // Short entries may skip the main loop and use just the
+            // cleanup when either path pays back the shared setup.
+            const auto extra = cleanup.vf * scalar - cleanup.work;
+            if (minimum == step && extra > 0)
+                minimum = std::min(minimum, payback(extra, cleanup.vf));
+        }
         if (step > map.upper || minimum > map.upper) return;
         const auto saving = [&](std::uint64_t n) -> double {
             if (n < minimum) return -1;
             const auto tail = static_cast<unsigned>(n % step);
-            const auto extra = cleanup.vf ? (tail / cleanup.vf) * (cleanup.vf * scalar - cleanup.work) : 0;
-            return p * (static_cast<double>(n / step) * net + extra - setup) - entry;
+            return p * (static_cast<double>(n / step) * net + residue(tail) - setup) - entry;
         };
         double gain = 0;
         if (map.trips) {
@@ -405,10 +542,13 @@ struct Prices {
             arithmetic += r.kind == RecipeKind::Binary;
             uniforms += r.kind == RecipeKind::Uniform;
         }
-        const auto copies = options.unroll_loops ? std::max(1U, options.unroll_factor) : 1U;
+        // The scalar unroller starts at the largest power of two in its budget.
+        const auto copies = options.unroll_loops
+            ? std::bit_floor(std::max(1U, options.unroll_factor)) : 1U;
         const auto scalar_mem = memory(map.bits / 8, copies, false);
         if (!scalar_mem) return {};
         const auto scalar = arithmetic + (scalar_mem + 3.0) / copies;
+        scalar_tail = arithmetic + memory(map.bits / 8, 1, false) + 3;
         std::vector<Shape> shapes;
         for (const auto& w : target.target().native_vector_widths) {
             if (w.bits > limit || w.lane_bits < map.bits || w.bits < map.bits * 2 ||
@@ -476,12 +616,35 @@ struct Emit {
         const auto effect = entry == pre ? f.blocks[entry.value].terminator.effect
                                          : f.blocks[entry.value].effect;
         b.branch(entry, {passed, header}, effect, condition);
-        f.values[map.index.value].incoming.push_back({entry, map.initial});
+        for (auto iv : map.inductions)
+            f.values[iv.phi.value].incoming.push_back({entry, iv.start});
         entry = passed;
     }
 
     void guard() {
-        if (!map.trips) {
+        if (map.pointer_end) {
+            const auto first = b.cast(pre, word, C::Reinterpret, map.initial);
+            const auto last = b.cast(pre, word, C::Reinterpret, invariant(map.bound));
+            const auto bytes = b.binary(pre, word, B::Subtract, last, first);
+            auto valid = b.binary(pre, truth, B::UnsignedGreater, last, first);
+            trips = bytes;
+            if (map.bits > 8) {
+                const auto shift = b.constant(pre, word, static_cast<unsigned>(std::countr_zero(map.bits / 8)));
+                trips = b.binary(pre, word, B::ShiftRightLogical, bytes, shift);
+                const auto low = b.constant(pre, word, map.bits / 8 - 1);
+                const auto odd = b.binary(pre, word, B::BitAnd, bytes, low);
+                const auto zero = b.constant(pre, word, 0);
+                const auto reachable = b.binary(pre, truth, B::Equal, odd, zero);
+                valid = b.binary(pre, truth, B::BitAnd, valid, reachable);
+            }
+            const auto threshold = b.constant(pre, word, plan.minimum);
+            const auto enough = b.binary(pre, truth, B::UnsignedGreaterEqual, trips, threshold);
+            require(b.binary(pre, truth, B::BitAnd, valid, enough));
+        } else if (!map.trips && map.countdown) {
+            trips = convert(pre, map.initial, word);
+            const auto threshold = b.constant(pre, word, plan.minimum);
+            require(b.binary(pre, truth, B::UnsignedGreaterEqual, trips, threshold));
+        } else if (!map.trips) {
             const auto limit = invariant(map.bound);
             trips = convert(pre, limit, word);
             const auto first = map.get(map.initial).integer;
@@ -495,10 +658,13 @@ struct Emit {
             const auto op = map.test == B::SignedLess ? B::SignedGreaterEqual : B::UnsignedGreaterEqual;
             require(b.binary(pre, truth, op, limit, threshold));
         }
+        if (!map.trips && map.safe_trips != UINT64_MAX) {
+            const auto limit = b.constant(pre, word, map.safe_trips);
+            require(b.binary(entry, truth, B::UnsignedLessEqual, trips, limit));
+        }
         for (auto stream : map.streams) {
             auto base = invariant(stream.base);
-            if (map.get(map.initial).integer)
-                base = indexed(entry, base, convert(pre, map.initial, word));
+            if (stream.first) base = indexed(entry, base, b.constant(pre, word, stream.first));
             bases.push_back(base);
         }
         if (map.checks.empty()) return;
@@ -632,17 +798,26 @@ struct Emit {
         std::erase_if(f.effects[old.effect.value].incoming,
                       [&](auto e) { return e.predecessor == pre; });
         old.copies_priced = true;
-        std::erase_if(f.values[map.index.value].incoming,
-                      [&](auto e) { return e.predecessor == pre; });
+        for (auto iv : map.inductions)
+            std::erase_if(f.values[iv.phi.value].incoming,
+                          [&](auto e) { return e.predecessor == pre; });
         guard();
         consumed = b.constant(pre, word, 0);
         stage(plan.main, !map.trips && plan.minimum < plan.main.step());
         if (plan.cleanup.vf) stage(plan.cleanup, true);
-        auto next = consumed;
-        if (map.get(map.initial).integer)
-            next = b.binary(entry, word, B::Add, next, convert(pre, map.initial, word));
-        next = convert(entry, next, map.get(map.index).type);
-        f.values[map.index.value].incoming.push_back({entry, next});
+        for (auto iv : map.inductions) {
+            ValueId next;
+            if (iv.pointer) {
+                next = indexed(entry, iv.start, consumed);
+            } else {
+                const auto type = map.get(iv.phi).type;
+                const auto start = convert(pre, iv.start, word);
+                const auto op = iv.phi == map.index && map.countdown ? B::Subtract : B::Add;
+                const auto resume = b.binary(entry, word, op, start, consumed);
+                next = convert(entry, resume, type);
+            }
+            f.values[iv.phi.value].incoming.push_back({entry, next});
+        }
         b.branch(entry, {header}, f.blocks[entry.value].effect);
     }
 };
