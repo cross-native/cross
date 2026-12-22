@@ -78,11 +78,14 @@ expect_loop(combined generate "\tmovl\t[$]54, " FALSE)
 expect(combined gather_pairs "\txorq\t${indexed}, ${register}\n" TRUE)
 expect(combined widen "\tmovslq\t${indexed}, ${register}\n" TRUE)
 expect(combined widen "\tmovslq\t%e" FALSE)
-expect(combined offset_copy "\tmovl\t${register}, ${register}\n" FALSE)
 expect(combined rotate_kept "\trorxq\t[$]57, ${register}, ${register}\n" TRUE)
 expect_loop(combined chase "\tmovq\t%r[a-z0-9]+, %r[a-z0-9]+\n" FALSE)
 expect(combined rotate_kept32 "\trorxl\t[$]19, ${register}, ${register}\n" TRUE)
 expect(combined rotate_right_kept "\trorxq\t[$]9, ${register}, ${register}\n" TRUE)
+
+# The packed loop's setup copies the count, the scalar loop's index stays put.
+compile(scalar -O2 -fno-unroll-loops -fno-tree-loop-vectorize -march=x86-64-v3)
+expect(scalar offset_copy "\tmovl\t${register}, ${register}\n" FALSE)
 
 compile(unrolled -O2 -march=x86-64-v3)
 expect(unrolled wide_xor "%ymm" FALSE)
