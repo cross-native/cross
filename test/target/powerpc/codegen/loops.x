@@ -43,6 +43,27 @@
     return 23u32;
 }
 
+struct Step { u32 op; u32 operand; u32 extra; };
+
+[[noinline]] global u32 interpret(struct Step *code, u32 count) {
+    u32 x = 0u32;
+    for (u32 i = 0u32; i < count; i++) {
+        u32 op = code[i].op & 15u32;
+        u32 arg = code[i].operand;
+        if (op == 0u32) x += arg;
+        else if (op == 1u32) x -= arg;
+        else if (op == 2u32) x *= arg;
+        else if (op == 3u32) x ^= arg;
+        else if (op == 4u32) x &= arg;
+        else if (op == 5u32) x |= arg;
+        else if (op == 6u32) x >>= 1;
+        else if (op == 7u32) x <<= 1;
+        else if (op == 8u32) x = code[arg].operand;
+        else x += code[i].extra;
+    }
+    return x;
+}
+
 global i32 test() {
     volatile u32 limit = 5u32;
     if (countdown(0u32, &limit) != 0u32 || countdown(1u32, &limit) != 1u32 ||
@@ -55,5 +76,7 @@ global i32 test() {
     u32 *links[4] = {words, words + 8, words, words + 8};
     if (walk(links, 4u32) != 36u32 || words[0] != 20u32) return 4;
     if (masked_dispatch(0xffffffffu32, 4u32) != 23u32 || masked_dispatch(42u32, 7u32) != 28u32) return 5;
+    struct Step code[4] = {{8u32, 2u32, 0u32}, {18u32, 3u32, 0u32}, {3u32, 5u32, 0u32}, {15u32, 0u32, 6u32}};
+    if (interpret(code, 4u32) != 16u32) return 6;
     return 0;
 }

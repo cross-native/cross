@@ -261,18 +261,53 @@ void expand_table(machine::Function& f, const hir::Module& module, std::size_t a
     machine::SymbolOperand symbol;
     symbol.name = table_label(module, f, index);
     symbol.jump_table = static_cast<unsigned>(index);
-    const auto high = temp();
+    const auto base = temp();
     const auto offset = temp();
     const auto entry = temp();
     make(Opcode::Rlwinm, offset, {key},
          {register_operand(key), immediate_operand(2), immediate_operand(0), immediate_operand(29)});
-    make(Opcode::Addis, high, {offset}, {register_operand(offset), symbol});
-    make(Opcode::Lwz, entry, {high}, {register_operand(high), symbol}).may_load = true;
+    make(Opcode::TableAddress, base, {}, {symbol});
+    make(Opcode::Lwz, entry, {base, offset}, {register_operand(base), register_operand(offset)}).may_load = true;
     make(Opcode::Mtctr, hard(ctr), {entry}, {register_operand(entry)});
     dispatch.uses = {hard(ctr)};
     dispatch.operands = {register_operand(hard(ctr))};
     for (auto id : destinations) dispatch.operands.push_back(block_operand(id.value));
     block->instructions.push_back(std::move(dispatch));
+}
+
+// Keep a hoisted table base in a register for lwzx. Otherwise split
+// the relocation over addis and lwz, taking one word off the dispatch.
+void lower_table_addresses(machine::Function& f) {
+    for (auto& block : f.blocks) {
+        auto& code = block.instructions;
+        for (std::size_t n = 0; n < code.size(); ++n) {
+            auto& addr = code[n];
+            if (addr.opcode != Opcode::TableAddress) continue;
+            const auto base = addr.defs[0];
+            const auto symbol = addr.operands[0];
+            auto& next = code[n + 1];
+            if (next.opcode == Opcode::Lwz && next.uses.size() == 2 && next.uses[0] == base) {
+                const auto offset = next.uses[1];
+                addr.opcode = Opcode::Addis;
+                addr.uses = {offset};
+                addr.operands = {register_operand(offset), symbol};
+                next.uses = {base};
+                next.operands = {register_operand(base), symbol};
+            } else {
+                const auto high = native::clone_register(f, base);
+                addr.opcode = Opcode::Lis;
+                addr.defs = {high};
+                machine::Instruction low;
+                low.location = addr.location;
+                low.opcode = Opcode::Addi;
+                low.uses = {high};
+                low.defs = {base};
+                low.operands = {register_operand(high), symbol};
+                ++n;
+                code.insert(code.begin() + static_cast<std::ptrdiff_t>(n), std::move(low));
+            }
+        }
+    }
 }
 
 // The two inputs of a loop-carried word and the add which steps it.
@@ -635,7 +670,7 @@ void optimize_selected(native::FunctionLowering& lowering) {
         return true;
     });
     const auto constant = [](const machine::Instruction& i) {
-        return i.opcode == Opcode::MovImmediate || i.opcode == Opcode::Lis;
+        return i.opcode == Opcode::MovImmediate || i.opcode == Opcode::Lis || i.opcode == Opcode::TableAddress;
     };
     const auto phi = [](const machine::Instruction& i) { return i.opcode == Opcode::Phi; };
     passes.add(pass_infos[9], [&](machine::Function& f) {
@@ -658,6 +693,14 @@ void optimize_selected(native::FunctionLowering& lowering) {
             policy.capacity.push_back(colors > 3 ? colors - 3 : 0);
         }
         policy.prioritize_latch = options.optimize_for == OptimizationGoal::Speed;
+        if (policy.prioritize_latch && !f.jump_tables.empty()) {
+            // Even a reload can overlap extraction of the index, unlike
+            // adding the high half to the index on every trip.
+            policy.price_backedges = true;
+            policy.profitable_split = [](const auto& i, const auto&, const auto&, auto) {
+                return i.opcode == Opcode::TableAddress;
+            };
+        }
         if (!native::hoist_loop_constants(f, policy)) return false;
         if (options.machine_cse) (void)native::eliminate_redundant_expressions(f, constant);
         return true;
@@ -675,6 +718,7 @@ void optimize_selected(native::FunctionLowering& lowering) {
                options.optimize_for == OptimizationGoal::Speed && schedule_values(lowering);
     });
     (void)passes.run(function, lowering.printer);
+    if (!function.jump_tables.empty()) lower_table_addresses(function);
 
     // A zero RA field substitutes zero for r0. Constrain only that input.
     for (auto& block : function.blocks) for (auto& i : block.instructions) {

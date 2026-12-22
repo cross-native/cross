@@ -93,6 +93,11 @@ protected:
             };
         }
         policy.keep_region_reloads = speed;
+        if (speed && !function.jump_tables.empty()) {
+            const auto& cpu = lowering.subtarget;
+            const auto load = cpu.instruction_cost(*find_instruction_cost(cpu.target(), "lwz"));
+            policy.dispatch_load_cost = load.latency / std::max(1U, load.issue);
+        }
         // Compare a save and restore at each call with a home reloaded at each use.
         policy.call_split = [speed](const native::CallSplitCosts& costs) {
             return speed ? costs.use_weight + costs.hottest_use >= 2 * costs.call_weight

@@ -288,6 +288,8 @@ private:
         if (size != 1) {
             if (std::has_single_bit(size))
                 offset = shift_left(offset, static_cast<unsigned>(std::countr_zero(size)), 32);
+            else if (size <= 32767)
+                offset = compute(Opcode::Mulli, 32, {offset}, {size});
             else {
                 const auto scale = constant(32, size);
                 offset = compute(Opcode::Mullw, 32, {offset, scale});
