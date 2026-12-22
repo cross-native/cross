@@ -27,6 +27,10 @@ struct RankedEndpoint {
     bool reserve_affinities{};
 };
 
+struct CallSavePrices {
+    unsigned save, split, paired_split;
+};
+
 struct AllocationPolicy {
     // Compare the weighted cost of definitions and uses before degree.
     // Retry with cost per live point if pressure leaves values without colors.
@@ -67,6 +71,9 @@ struct AllocationPolicy {
     // as an operation that copies one of them into its result first.
     std::function<std::vector<std::size_t>(const machine::Instruction&)> preferred_uses;
     std::function<unsigned(const DenseSet&, std::uint16_t)> save_cost;
+    // With weight priority, price a new save against the first or
+    // second transfer of a pair around a clobbering call.
+    std::function<CallSavePrices(const DenseSet&, std::uint16_t)> call_save_prices;
     // With degree priority, price fresh saves and call splits.
     bool price_register_saves{};
     bool amortize_register_saves{};

@@ -466,6 +466,11 @@ void schedule_counter(machine::Function& function, machine::Block& tail, Costs c
 
 } // namespace
 
+unsigned reload_latency(const Subtarget& subtarget, unsigned fallback) {
+    const auto costs = subtarget.schedule();
+    return costs.empty() ? fallback : costs[Load];
+}
+
 RangeSelect range_select(const Subtarget& subtarget) {
     const auto costs = subtarget.schedule();
     if (subtarget.issue_width() < 2 || costs.empty() || costs[Alu] != 1) return RangeSelect::Separate;

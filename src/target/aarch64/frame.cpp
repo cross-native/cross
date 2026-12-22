@@ -140,7 +140,7 @@ public:
                                                      {{fp, 0, fp_slot}, {lr, 8, lr_slot}}));
             }
             program.prologue.push_back(copy(fp, sp));
-            auto groups = pairs(pieces);
+            auto groups = pairs(pieces, locals);
             for (const auto& group : groups) {
                 program.prologue.push_back(transfer(FrameOperation::Save, 0, FrameUpdate::None, group));
             }
@@ -185,39 +185,52 @@ public:
                 adjust(program.epilogue, save_area);
             }
         } else if (!saves.empty()) {
-            // The saves above the locals: the lowest group moves sp to the
-            // area where its pre-indexed form reaches, and returns it last.
+            // With only spill homes below the saves, reverse the areas
+            // so one indexed transfer can allocate the entire small frame.
+            // Even a single post-indexed LDR must reach the old SP.
+            const bool combine = non_tail_calls && locals && size <= 255 && !ordered && !selected_.outgoing_arguments &&
+                options_.register_allocation && options_.optimize_for == OptimizationGoal::Speed &&
+                std::ranges::none_of(function_.stack_slots, [](const auto& slot) {
+                    return !slot.elided && slot.kind == machine::StackSlotKind::Local;
+                });
+            if (combine) {
+                for (auto& slot : function_.stack_slots)
+                    if (!slot.elided && slot.kind == machine::StackSlotKind::Spill)
+                        *slot.frame_offset += static_cast<std::int32_t>(save_area);
+            }
+            const auto below = combine ? 0U : locals;
+            const auto allocation = size - below;
             std::vector<std::pair<Register, machine::StackSlotId>> pieces;
-            std::uint32_t save_offset = locals;
+            std::uint32_t save_offset = below;
             for (auto reg : saves) {
                 save_offset = align_up(save_offset, (reg.mode.bits + 7U) / 8U);
                 pieces.emplace_back(reg, save_slot(reg, save_offset));
                 save_offset += (reg.mode.bits + 7U) / 8U;
             }
-            auto groups = pairs(pieces);
+            auto groups = pairs(pieces, below);
             const bool indexed = groups.front().front().offset == 0 &&
-                                 save_area <= (groups.front().size() == 2 ? 504U : 255U);
+                                 allocation <= (groups.front().size() == 2 ? 504U : 255U);
             if (indexed) {
-                program.prologue.push_back(transfer(FrameOperation::Save, -static_cast<std::int32_t>(save_area),
+                program.prologue.push_back(transfer(FrameOperation::Save, -static_cast<std::int32_t>(allocation),
                                                     FrameUpdate::BeforeMemory, groups.front()));
             } else {
-                adjust(program.prologue, -static_cast<std::int64_t>(save_area));
+                adjust(program.prologue, -static_cast<std::int64_t>(allocation));
             }
             for (std::size_t index = indexed ? 1U : 0U; index < groups.size(); ++index) {
                 program.prologue.push_back(transfer(FrameOperation::Save, 0, FrameUpdate::None, groups[index]));
             }
-            allocate_locals(program, locals, save_area != 0, extends_stack);
-            adjust(program.epilogue, locals);
+            allocate_locals(program, below, save_area != 0, extends_stack);
+            adjust(program.epilogue, below);
             if (indexed && ordered && options_.unwind_records->ranges)
                 std::reverse(groups.begin() + 1, groups.end());
             for (std::size_t index = indexed ? 1U : 0U; index < groups.size(); ++index) {
                 program.epilogue.push_back(transfer(FrameOperation::Restore, 0, FrameUpdate::None, groups[index]));
             }
             if (indexed) {
-                program.epilogue.push_back(transfer(FrameOperation::Restore, static_cast<std::int32_t>(save_area),
+                program.epilogue.push_back(transfer(FrameOperation::Restore, static_cast<std::int32_t>(allocation),
                                                     FrameUpdate::AfterMemory, groups.front()));
             } else {
-                adjust(program.epilogue, save_area);
+                adjust(program.epilogue, allocation);
             }
         } else if (locals != 0) {
             allocate_locals(program, locals, save_area != 0, extends_stack);
@@ -347,12 +360,12 @@ private:
     // Save transfers in pairs of consecutive slots, offsets from the save
     // area's base.
     std::vector<std::vector<machine::FrameTransfer>> pairs(
-        const std::vector<std::pair<Register, machine::StackSlotId>>& pieces) const {
+        const std::vector<std::pair<Register, machine::StackSlotId>>& pieces, std::uint32_t base) const {
         std::vector<std::vector<machine::FrameTransfer>> result;
         for (std::size_t index = 0; index < pieces.size();) {
             const auto offset = [&](std::size_t item) {
                 return *function_.stack_slots[pieces[item].second.value].frame_offset -
-                    static_cast<std::int32_t>(function_.frame.local_size);
+                    static_cast<std::int32_t>(base);
             };
             std::vector<machine::FrameTransfer> group{{pieces[index].first, offset(index), pieces[index].second}};
             const bool pair = index + 1 < pieces.size() && pieces[index].first.mode == pieces[index + 1].first.mode &&

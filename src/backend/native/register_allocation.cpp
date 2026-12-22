@@ -1167,15 +1167,21 @@ std::vector<std::optional<std::uint32_t>> color_spill_homes(
     return spill_colors;
 }
 
+// Flow estimation indexes by block ID. During lowering the allocator
+// can see a block list with gaps or with IDs out of order.
+static bool indexed_blocks(const machine::Function& function) {
+    for (std::size_t b = 0; b < function.blocks.size(); ++b)
+        if (function.blocks[b].id.value != b) return false;
+    return true;
+}
+
 // A join may forward the previous iteration's value on most edges and
 // update it on others. Give the join the loop header's color if this
 // moves the copies to fewer edges and reduces their weighted execution.
 static void recolor_loop_phi_copies(machine::Function& function, const RegisterFile& file,
     const CallPreservation& own, const AllocationPolicy& policy, const AllocationProblem& problem,
     std::vector<std::optional<RegisterCandidate>>& colors, const LiveSet& dispatch) {
-    for (std::size_t index = 0; index < function.blocks.size(); ++index) {
-        if (function.blocks[index].id.value != index) return;
-    }
+    if (!indexed_blocks(function)) return;
     struct Copy {
         std::uint32_t destination, source;
     };
@@ -1420,7 +1426,7 @@ static LiveSet dispatch_values(const machine::Function& function, const Allocati
 static std::size_t color_weighted(machine::Function& function, const RegisterFile& file,
     const CallPreservation& own, const AllocationPolicy& policy, const AllocationProblem& problem,
     std::span<const std::uint64_t> traffic, std::span<const std::uint64_t> benefit,
-    const LiveSet& dispatch, std::vector<std::uint32_t>& order);
+    std::span<const std::uint64_t> frequency, const LiveSet& dispatch, std::vector<std::uint32_t>& order);
 
 std::size_t color_registers(machine::Function& function, const RegisterFile& file,
     const CallPreservation& own, const AllocationPolicy& policy, const AllocationProblem& problem) {
@@ -1432,8 +1438,11 @@ std::size_t color_registers(machine::Function& function, const RegisterFile& fil
     auto& assignments = function.virtual_register_assignments;
     const auto initial = assignments;
     std::vector<std::uint32_t> order_ids;
+    std::vector<std::uint64_t> weights;
+    if (by_weight && policy.call_save_prices && !problem.calls.empty() && indexed_blocks(function))
+        weights = estimated_block_frequencies(function, 65536);
     const auto uncolored = by_weight
-        ? color_weighted(function, file, own, policy, problem, {}, {}, dispatch, order_ids)
+        ? color_weighted(function, file, own, policy, problem, {}, {}, weights, dispatch, order_ids)
         : color_degree(function, file, own, policy, problem);
     const auto finish = [&](std::size_t remaining) {
         if (by_weight) (void)mark_call_splits(function, problem, order_ids);
@@ -1463,7 +1472,7 @@ std::size_t color_registers(machine::Function& function, const RegisterFile& fil
         // In a multiway dispatch, loop depth alone charges every handler
         // as often as the shared header. Price uses and clobbers with
         // the same flow estimate, including profile data when available.
-        std::vector<std::uint64_t> weights, degree_traffic;
+        std::vector<std::uint64_t> degree_traffic;
         const auto flow_price = [&](std::uint32_t id, RegisterCandidate color) {
             std::uint64_t sum = 0;
             for (auto index : problem.values[id].calls) {
@@ -1500,10 +1509,9 @@ std::size_t color_registers(machine::Function& function, const RegisterFile& fil
         };
         std::vector<std::uint64_t> traffic;
         const auto estimate = [&] {
-            for (std::size_t b = 0; b < function.blocks.size(); ++b)
-                if (function.blocks[b].id.value != b) return false;
+            if (!indexed_blocks(function)) return false;
             if (!by_weight) degree_traffic = std::move(traffic);
-            weights = estimated_block_frequencies(function, 65536);
+            if (!by_weight || weights.empty()) weights = estimated_block_frequencies(function, 65536);
             traffic.assign(problem.values.size(), 0);
             for (const auto& block : function.blocks) for (const auto& op : block.instructions)
                 for (const auto* regs : {&op.defs, &op.uses}) for (auto reg : *regs)
@@ -1568,7 +1576,8 @@ std::size_t color_registers(machine::Function& function, const RegisterFile& fil
             if (by_weight) {
                 auto trial_policy = policy;
                 trial_policy.split_cost = split_price;
-                (void)color_weighted(function, file, own, trial_policy, problem, traffic, benefit, dispatch, trial_order);
+                (void)color_weighted(function, file, own, trial_policy, problem, traffic, benefit,
+                                     weights, dispatch, trial_order);
             } else
                 (void)color_degree(function, file, own, policy, problem, order,
                                    degree_traffic.empty() ? traffic : degree_traffic, benefit);
@@ -1735,7 +1744,7 @@ std::size_t color_registers(machine::Function& function, const RegisterFile& fil
 static std::size_t color_weighted(machine::Function& function, const RegisterFile& file,
     const CallPreservation& own, const AllocationPolicy& policy, const AllocationProblem& problem,
     std::span<const std::uint64_t> traffic, std::span<const std::uint64_t> benefit,
-    const LiveSet& dispatch, std::vector<std::uint32_t>& order) {
+    std::span<const std::uint64_t> frequency, const LiveSet& dispatch, std::vector<std::uint32_t>& order) {
     const auto count = problem.values.size();
     function.virtual_register_assignments.assign(count, std::nullopt);
     std::vector<std::optional<RegisterCandidate>> assigned(count);
@@ -1756,6 +1765,24 @@ static std::size_t color_weighted(machine::Function& function, const RegisterFil
         return wx != wy ? wx > wy : x.neighbors.size() > y.neighbors.size();
     });
     DenseSet saves(file.units.size());
+    // A save for a range defined on a cold path can itself move there.
+    // Cap its estimated frequency at the frequency of the definition.
+    const bool price_splits = policy.call_save_prices && function.entry.value < frequency.size();
+    std::vector<std::uint64_t> save_runs;
+    if (price_splits) {
+        save_runs.assign(count, frequency[function.entry.value]);
+        for (std::size_t b = 0; b < function.blocks.size(); ++b)
+            for (const auto& op : function.blocks[b].instructions)
+                for (auto def : op.defs) if (virtual_reg(def))
+                    save_runs[def.id] = std::min(save_runs[def.id], frequency[b]);
+    }
+    // Estimate pairs of adjacent splits before assigning stack offsets.
+    std::vector<std::optional<std::uint32_t>> pending(price_splits ? problem.calls.size() : 0);
+    const auto pairs = [&](std::size_t call, std::uint32_t id) {
+        const auto other = pending[call];
+        return other && function.virtual_registers[*other] == function.virtual_registers[id] &&
+               function.virtual_register_classes[*other] == function.virtual_register_classes[id];
+    };
     const auto legal = [&](std::uint32_t id, RegisterCandidate color) {
         const auto& value = problem.values[id];
         return file.available(color) && !file.intersects(value.forbidden, color) &&
@@ -1765,6 +1792,11 @@ static std::size_t color_weighted(machine::Function& function, const RegisterFil
     const auto assign = [&](std::uint32_t id, RegisterCandidate color) {
         assigned[id] = color;
         function.virtual_register_assignments[id] = machine::PhysicalRegisterId{color.first};
+        if (price_splits) for (auto call : problem.values[id].calls) {
+            if (problem.calls[call].preservation.preserves(color, function.virtual_registers[id].bits)) continue;
+            if (pairs(call, id)) pending[call].reset();
+            else pending[call] = id;
+        }
         for (auto neighbor : problem.values[id].neighbors) file.insert_units(blocked[neighbor], color);
         file.each_unit(color, [&](unsigned unit) {
             if (own.preserved_bits[unit]) saves.insert(unit);
@@ -1813,6 +1845,34 @@ static std::size_t color_weighted(machine::Function& function, const RegisterFil
             if (!std::get<0>(cost) && (!best || cost < best->second)) best = std::pair{color, cost};
         }
         if (!best) continue;
+        // Only displace a fresh save. Keep intact volatile colors and
+        // registers already saved by the function ahead of any split.
+        const auto unit = best->first.first;
+        const auto bits = function.virtual_registers[id].bits;
+        if (price_splits && !value.calls.empty() && own.preserved_bits[unit] && !saves.contains(unit) &&
+            !problem.needs_call_split(id, best->first, bits) && allow_call_split(policy, value)) {
+            const auto price = policy.call_save_prices(saves, unit);
+            const auto limit = save_runs[id] * price.save;
+            auto least = limit;
+            for (auto color : value.candidates) {
+                if (own.preserved_bits[color.first] || !legal(id, color)) continue;
+                std::uint64_t cost = 0;
+                for (auto index : value.calls) {
+                    const auto& call = problem.calls[index];
+                    if (call.preservation.preserves(color, bits)) continue;
+                    const auto runs = frequency[call.block];
+                    if (runs >= save_runs[id]) { cost = limit; break; }
+                    cost += runs * (pairs(index, id) ? price.paired_split : price.split);
+                    if (cost >= limit) break;
+                }
+                if (cost >= limit || cost > least) continue;
+                const auto preference = rank(color);
+                if (cost < least || preference < best->second) {
+                    least = cost;
+                    best = std::pair{color, preference};
+                }
+            }
+        }
         const auto color = best->first;
         assign(id, color);
         for (auto partner : value.backedges) {

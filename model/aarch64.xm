@@ -1258,8 +1258,8 @@ cpu "cost-arm-divide-signed-12-20" {
     instruction "udiv/x" { latency = 19; issue = 19; }
 }
 
-# Cross's Cortex-A53 scheduling measurements. Separate from the costs
-# used by instruction selection and allocation.
+# Cross's Cortex-A53 scheduling measurements. The allocator also
+# uses the load delay to price reloads across calls.
 cpu "cost-cross-a53" {
     architecture = "aarch64";
     schedule = ["alu=1", "shift=2", "rotate=2", "variable=1",

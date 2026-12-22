@@ -11,6 +11,7 @@ namespace native { struct RegisterFile; struct CallPreservation; }
 namespace aarch64 {
 
 enum class RangeSelect { Separate, Chained, Mask };
+unsigned reload_latency(const Subtarget& subtarget, unsigned fallback);
 RangeSelect range_select(const Subtarget& subtarget);
 bool schedule_values(machine::Function& function, const Subtarget& subtarget,
                      const native::RegisterFile& file, const native::CallPreservation& own);

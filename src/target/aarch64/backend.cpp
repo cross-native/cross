@@ -790,6 +790,29 @@ private:
                 const auto load = subtarget.instruction_cost(
                     find_instruction_cost(subtarget.target(), "ldr").value_or(Instruction::Ldr));
                 if (load.available) policy.dispatch_load_cost = load.latency / std::max(1U, load.issue);
+                const auto store = subtarget.instruction_cost(
+                    find_instruction_cost(subtarget.target(), "str").value_or(Instruction::Str));
+                if (options.shrink_wrap && options.shrink_wrap_separate && load.available && store.available) {
+                    // A caller may read a reload immediately. Restores in
+                    // the epilogue only occupy issue slots. Discount the
+                    // second transfer, allowing for imperfect pairing.
+                    const unsigned save = store.issue + load.issue;
+                    const unsigned split = store.issue + std::max(load.issue, reload_latency(subtarget, load.latency));
+                    const bool link = options.omit_frame_pointer && !body.frame.dynamic_stack &&
+                                      !body.frame.cfa_anchor_register;
+                    policy.call_save_prices = [&, save, split, link](const native::DenseSet& saved, std::uint16_t unit) {
+                        const auto bits = own.preserved_bits[unit];
+                        const bool vector = vector_register(unit);
+                        unsigned count = link && !vector && bits == 64;
+                        saved.each([&](std::size_t other) {
+                            if (own.preserved_bits[other] == bits &&
+                                vector_register(static_cast<std::uint32_t>(other)) == vector)
+                                ++count;
+                        });
+                        return native::CallSavePrices{count % 2 ? save : 4 * save, 4 * split,
+                                                      options.peephole2 ? split : 4 * split};
+                    };
+                }
             }
             // Compare saves and restores at calls with reloads at reads.
             policy.call_split = [size](const native::CallSplitCosts& costs) {

@@ -2139,6 +2139,15 @@ if(BUILD_TESTING)
                 LABELS "check.compile;backend.native;arch.${tail_arch};endian.${tail_endian};feature.calls;feature.frame;opt.O2")
         endif()
     endforeach()
+    cross_target_tests(cross_cold_calls "${CMAKE_SOURCE_DIR}/test/backend/native/shrink_wrap/cold_calls.cmake"
+        ARCHS x86_64 aarch64 mips
+        ARGS -DCC=$<TARGET_FILE:cross_cc> -DAS=$<TARGET_FILE:cross_as> -DLD=$<TARGET_FILE:cross_ld>
+             -DHOST_CXX=${CMAKE_CXX_COMPILER}
+        LABELS backend.native check.runtime feature.calls feature.frame feature.register_allocation opt.O2 opt.Os opt.Oz
+        MIPS_LABELS isa.vr4300 profile.o32 endian.big)
+    foreach(arch x86_64 aarch64 mips)
+        set_tests_properties(cross_cold_calls_${arch} PROPERTIES SKIP_REGULAR_EXPRESSION "skipping")
+    endforeach()
     function(add_tail_frame_tests arch endian abi)
         foreach(level O1 O2 O3 Os Oz)
             set(name cross_tail_frame_${arch}_${abi}_${endian}_${level})

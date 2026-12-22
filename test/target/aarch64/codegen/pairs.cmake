@@ -95,8 +95,12 @@ foreach(name pairs O3)
     expect(${name} sum_ahead "ldp x${r}, x${r}, \\[x${r}, #16\\]!\n")
     expect(${name} scale_quads "stp q${r}, q${r}, \\[x${r}\\], #64\n")
     expect(${name} scale_quads "stp q${r}, q${r}, \\[x${r}, #-32\\]\n")
-    expect(${name} crowded "stp x${r}, x${r}, \\[sp\\]\n(\t[^\n]+\n)*\tblr? ")
-    expect(${name} crowded "blr? [^\n]+\n\tldp x${r}, x${r}, \\[sp\\]\n")
+    # The indexed save covers the preserved registers and the spill
+    # pair above them. No separate adjustment around the call.
+    expect(${name} crowded "stp x19, x20, \\[sp, #-112\\]!\n")
+    expect(${name} crowded "stp x${r}, x${r}, \\[sp, #96\\]\n(\t[^\n]+\n)*\tblr? ")
+    expect(${name} crowded "blr? [^\n]+\n\tldp x${r}, x${r}, \\[sp, #96\\]\n")
+    reject(${name} crowded "(sub|add) sp, sp,")
     # A store between that may alias, and volatile accesses, keep their
     # loads apart.
     reject(${name} load_store_load "ldp ")

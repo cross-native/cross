@@ -114,7 +114,8 @@ def main():
     tests = Path(__file__).resolve().parents[2]
     cases = ["middle/load_pre.x", "middle/load_pre_edges.x", "middle/load_pre_room.x",
              "middle/span_limit.x", "middle/guarded_read.x", "middle/unroll_pressure.x",
-             "backend/native/debug_info_inline_values.x", "backend/native/debug_invariance.x"]
+             "backend/native/debug_info_inline_values.x", "backend/native/debug_invariance.x",
+             "backend/native/shrink_wrap/cold_calls.x"]
     if args.arch != "mips":
         cases.extend(("middle/packed_bytes.x", "target/aarch64/codegen/vector_narrow.x"))
     cases.extend({
@@ -129,6 +130,8 @@ def main():
                    "backend/native/debug_info_copies.x", "backend/machine/loop_constants.x"],
     }[args.arch])
     variants = [(name, flags) for name in cases]
+    if args.arch == "aarch64":
+        variants.append(("backend/native/shrink_wrap/cold_calls.x", [*flags, "-fno-ipa-ra"]))
     variants.append(("backend/native/debug_invariance.x", [*flags, "-fpeel-loops", "-fpeel-limit=300"]))
     if args.arch == "mips":
         variants.append(("backend/native/debug_invariance.x", MIPS32R2))

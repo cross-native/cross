@@ -191,7 +191,7 @@ foreach(reg RANGE 24 28)
 endforeach()
 function_body(split lookup body ${limited})
 if(body MATCHES "ldr x[0-9]+, \\[sp" OR
-   NOT body MATCHES "str w[0-9]+, \\[sp\\]\n\tbl mix\n\tldr w[0-9]+, \\[sp\\]")
+   NOT body MATCHES "str w[0-9]+, \\[sp, #48\\]\n\tbl mix\n\tldr w[0-9]+, \\[sp, #48\\]")
     message(FATAL_ERROR "Expected a word split across the first call\n${body}")
 endif()
 function_body(no_split lookup body ${limited} -mtune=wide-load)
