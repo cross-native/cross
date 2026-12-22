@@ -169,7 +169,15 @@ bool finalize_frame(SelectedFunction& selected, const hir::Function& entity, con
             return i;
         };
         program.prologue.push_back(transfer(FrameOperation::Save));
-        program.epilogue.push_back(transfer(FrameOperation::Restore));
+        // Individual loads can overlap the link restore and the caller's
+        // first instructions. Keep lmw if splitting needs a new high half.
+        if (goal == OptimizationGoal::Speed && count > 1 && fits(offset + 4 * (count - 1))) {
+            const auto registers = std::move(effect.transfers);
+            for (const auto& item : registers) {
+                effect.transfers = {item};
+                program.epilogue.push_back(transfer(FrameOperation::Restore));
+            }
+        } else program.epilogue.push_back(transfer(FrameOperation::Restore));
     };
     if (link) save(hard(link_register), chain ? size + *abi.link_word : size - 4);
     for (std::size_t i = 0; i < saves.size(); ++i) {
