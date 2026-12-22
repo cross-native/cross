@@ -94,6 +94,11 @@ if arch == "x86_64":
     running = variable(info, "running")
     assert at(running, pc) == ["DW_OP_reg0 RAX"], running
 
+    text, info = compile_case(arch, "-O2", edges)
+    pc, _ = instruction(text, "choose", r"addq\s+%rdi, %rax")
+    selected = variable(info, "selected")
+    assert at(selected, pc) == ["DW_OP_reg0 RAX"], selected
+
 if arch == "aarch64":
     text, info = compile_case(arch, "-O1", edges)
     arg = variable(info, "arg")

@@ -56,3 +56,13 @@
     return t5 ^ current ^ (u32)(t1 ^ (t1 >> 32))
            ^ (u32)(t2 ^ (t2 >> 32)) ^ (u32)(t3 ^ (t3 >> 32)) ^ (u32)t4;
 }
+
+// The return uses both the input and the result of if-conversion.
+[[noinline]] global u64 choose(in u64 x, in u64 y, in u64 flag) {
+    u64 selected = x;
+    if ((i64)flag < 0)
+        selected = y;
+    else
+        selected ^= flag;
+    return selected + x;
+}
