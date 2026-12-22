@@ -3,9 +3,11 @@
 #include "target/powerpc/final_words.hpp"
 
 #include "backend/native/word_selection.hpp"
+#include "backend/native/symbols.hpp"
 #include "target/powerpc/frame.hpp"
 
 #include <bit>
+#include <map>
 
 namespace cross::powerpc {
 namespace {
@@ -241,6 +243,60 @@ void epilogue_prefixes(std::vector<machine::Instruction>& instructions) {
 void select_final_words(machine::Function& function, bool debug, Diagnostics& diagnostics, bool chain) {
     Words(function, debug, diagnostics, chain).run();
     for (auto& block : function.blocks) epilogue_prefixes(block.instructions);
+}
+
+// Share a complete restore sequence only within the same ordinary text
+// section. Each jump arrives with exactly the host's frame and unwind state.
+void share_epilogues(machine::Module& module, const hir::Module& hir_module, const CompilerOptions& options) {
+    if (options.function_sections || options.code_model == CodeModel::Large) return;
+    using Key = std::vector<std::int64_t>;
+    std::map<Key, hir::FunctionId> exits;
+    // Leave headroom for prefixes, alignment and branch relaxation.
+    std::uint64_t span = 0;
+    for (const auto& f : module.functions) {
+        span += options.function_alignment + 4;
+        for (const auto& b : f.blocks) span += 12 * b.instructions.size();
+    }
+    if (span >= (1U << 25)) return;
+    for (auto& f : module.functions) {
+        const auto& entity = hir_module.function(f.source);
+        if (entity.section || native::own_section(entity, options) || entity.weak || entity.naked) continue;
+        const auto& frame = *f.frame.program;
+        if (!frame.stack_size || !fits(frame.stack_size) || f.frame.has_frame_pointer) continue;
+        Key key{static_cast<std::int64_t>(frame.stack_size)};
+        bool link = false;
+        for (const auto& i : frame.epilogue) {
+            const auto& effect = *i.frame_effect;
+            key.push_back(static_cast<std::int64_t>(effect.transfers.size()));
+            for (const auto& t : effect.transfers) {
+                key.insert(key.end(), {t.reg.id, t.reg.mode.bits, t.offset});
+                link |= t.reg.id == link_register;
+            }
+        }
+        if (!link) continue;
+        // For these small frames the only prefix word reloads LR into r0.
+        const auto count = frame.epilogue.size() + 1;
+        if (options.optimize_for == OptimizationGoal::Speed && count < 4) continue;
+        for (auto& block : f.blocks) {
+            auto& code = block.instructions;
+            if (code.empty() || code.back().opcode != Opcode::Blr ||
+                !code[code.size() - 2].frame_effect) continue;
+            auto first = code.end() - static_cast<std::ptrdiff_t>(count + 1);
+            auto [it, inserted] = exits.try_emplace(key, f.source);
+            if (inserted) {
+                machine::Instruction label;
+                label.opcode = Opcode::ExitLabel;
+                label.location = first->location;
+                label.debug_continuation = true;
+                code.insert(first, std::move(label));
+            } else {
+                code.erase(first, code.end() - 1);
+                auto& ret = code.back();
+                ret.opcode = Opcode::BExit;
+                ret.operands = {imm(it->second.value)};
+            }
+        }
+    }
 }
 
 } // namespace cross::powerpc

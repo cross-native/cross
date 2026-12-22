@@ -241,8 +241,10 @@ private:
             select_final_words(function, options.debug_info.has_value(), diagnostics, abi->back_chain.has_value());
             if (diagnostics.errors()) return false;
             if (options.machine_combine) reuse_integer_flags(function);
-            relax_branches(function);
         }
+        if (options.crossjumping && options.register_allocation)
+            share_epilogues(module, hir_module, options);
+        for (auto& function : module.functions) relax_branches(function);
         return diagnostics.errors() == 0;
     }
 

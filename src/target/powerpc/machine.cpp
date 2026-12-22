@@ -143,7 +143,7 @@ const native::TargetFacts& target_facts() {
         .debug_anchor = Opcode::DebugAnchor,
         .debug_exit = Opcode::DebugExit,
         .emits_word = [](const machine::Instruction& i) {
-            return !i.opcode.empty() && i.opcode != Opcode::LocalLabel &&
+            return !i.opcode.empty() && i.opcode != Opcode::LocalLabel && i.opcode != Opcode::ExitLabel &&
                    i.opcode != Opcode::DebugAnchor && i.opcode != Opcode::DebugExit;
         },
     };

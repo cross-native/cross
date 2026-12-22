@@ -84,6 +84,12 @@ private:
         }
         case Opcode::None: case Opcode::DebugAnchor: case Opcode::DebugExit: return;
         case Opcode::LocalLabel: out_ << branch_target(i.operands[0]) << ":\n"; return;
+        case Opcode::ExitLabel: out_ << own_label("exit") << ":\n"; return;
+        case Opcode::BExit: {
+            const auto id = hir::FunctionId{static_cast<std::uint32_t>(immediate_at(i, 0))};
+            line("b .Lcross.ppc." + hir::label_stem(hir_.function(id)) + ".exit");
+            return;
+        }
         case Opcode::B: case Opcode::Bl: {
             const auto* sym = std::get_if<machine::SymbolOperand>(&i.operands[0]);
             line(text + " " + (sym ? symbol(*sym) : branch_target(i.operands[0])));

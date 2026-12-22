@@ -3,9 +3,11 @@
 #pragma once
 
 #include "target/powerpc/machine.hpp"
+#include "middle/hir.hpp"
 
 namespace cross::powerpc {
 
 void select_final_words(machine::Function& function, bool debug, Diagnostics& diagnostics, bool chain);
+void share_epilogues(machine::Module& module, const hir::Module& hir_module, const CompilerOptions& options);
 
 } // namespace cross::powerpc
