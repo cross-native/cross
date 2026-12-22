@@ -255,6 +255,7 @@ add_library(cross_middle
     src/middle/mir_memory.cpp
     src/middle/mir_memory_vectorize.cpp
     src/middle/mir_byte_map.cpp
+    src/middle/mir_loop_vectorize.cpp
     src/middle/mir_interleaved.cpp
     src/middle/mir_output_vectorize.cpp
     src/middle/mir_pass.cpp

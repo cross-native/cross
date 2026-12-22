@@ -151,6 +151,8 @@ optimization "O2" {
     f.peel-times = 16;
     f.thread-jumps-limit = 6;
     f.vector-interleave = 4;
+    f.vector-loop-growth = 96;
+    f.vector-max-alias-checks = 4;
     f.inline-limit = 36;
     f.partial-inlining = true;
     f.inline-growth-outside-loops = 8;
@@ -197,6 +199,8 @@ optimization "O3" {
     f.unroll-factor = 4;
     f.peel-limit = 192;
     f.vector-interleave = 4;
+    f.vector-loop-growth = 192;
+    f.vector-max-alias-checks = 8;
     f.inline-limit = 48;
     f.inline-growth-outside-loops = 16;
     f.inline-callee-growth = 32;

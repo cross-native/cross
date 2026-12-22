@@ -22,6 +22,16 @@
     for (u32 i = 0; i < n; ++i) d[i] = (u8)(a[i] ^ 65);
 }
 
+static u8 left[128], right[128], output[128];
+
+[[noinline]] global void objects() {
+    for (u32 i = 0; i < 128; ++i) output[i] = (u8)(left[i] ^ right[i]);
+}
+
+[[noinline]] global void too_short(u8 *d, const u8 *a, u32 n) {
+    for (u32 i = 0; i < (n & 7u32); ++i) d[i] = (u8)(a[i] ^ 61);
+}
+
 global i32 test_main() {
     u8 actual[344];
     volatile u8 reference[344];
@@ -55,6 +65,12 @@ global i32 test_main() {
             if (d[i] != a[i]*b[i]+19u32) return 5;
         if (d[n] != 0) return 6;
     }
+    for (u32 i = 0; i < 128; ++i) {
+        left[i] = (u8)i;
+        right[i] = (u8)(i * 17u32);
+    }
+    objects();
+    for (u32 i = 0; i < 128; ++i) if (output[i] != (u8)(left[i] ^ right[i])) return 18;
     return 0;
 }
 

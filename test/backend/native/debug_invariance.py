@@ -117,7 +117,7 @@ def main():
              "backend/native/debug_info_inline_values.x", "backend/native/debug_invariance.x",
              "backend/native/shrink_wrap/cold_calls.x"]
     if args.arch != "mips":
-        cases.extend(("middle/packed_bytes.x", "target/aarch64/codegen/vector_narrow.x"))
+        cases.extend(("middle/vector_maps.x", "middle/packed_bytes.x", "target/aarch64/codegen/vector_narrow.x"))
     cases.extend({
         "mips": ["backend/native/shrink_wrap/mips.x"],
         "aarch64": ["target/aarch64/codegen/tail_frames.x",

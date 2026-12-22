@@ -14,6 +14,7 @@
 #include "middle/initializer.hpp"
 #include "middle/mir_analysis.hpp"
 #include "middle/mir_loop_builder.hpp"
+#include "middle/mir_loop_vectorize.hpp"
 #include "middle/mir_pass.hpp"
 #include "middle/mir_profile.hpp"
 #include "middle/patch_sink.hpp"
@@ -31551,29 +31552,6 @@ struct UnrollPrice {
     }
 };
 
-struct LoopInstructionBudget {
-    unsigned growth;
-    unsigned fetch;
-};
-
-LoopInstructionBudget loop_instruction_budget(const Subtarget& subtarget,
-                                              const CompilerOptions& options) {
-    const auto& costs = subtarget.target().cost_model;
-    const auto bytes = std::max(1U, costs.inline_instruction_bytes);
-    unsigned budget = 64;
-    unsigned fetch = std::max(1U, subtarget.issue_width());
-    for (const auto& cache : subtarget.caches()) {
-        if (cache.level != 1 || cache.kind == CacheKind::Data || !cache.line) continue;
-        // Bound additional hot code by cache lines and L1 capacity.
-        const auto lines = options.expensive_optimizations ? 8U : 4U;
-        budget = static_cast<unsigned>(std::min<std::uint64_t>(std::uint64_t{lines} * cache.line,
-                                                                cache.size / (512U / lines)) / bytes);
-        fetch = std::max(fetch, cache.line / bytes);
-        break;
-    }
-    return {budget, fetch};
-}
-
 UnrollPrice price_unroll(const ManagedFunction& function, const hir::Module& module,
                          const Subtarget& subtarget, const CompilerOptions& options,
                          const UnrollLoopPattern& loop,
@@ -42056,7 +42034,9 @@ void optimize_after_inlining(ManagedModule& module, hir::Module& hir_context,
                     while (vectorize_interleaved_loops(function, hir_context, subtarget, options,
                                analyses.loops().canonical_loops(), analyses.uses()) ||
                            vectorize_output_loops(function, hir_context, subtarget, options,
-                               analyses.loops().canonical_loops(), analyses.dominators(), analyses.uses())) {
+                               analyses.loops().canonical_loops(), analyses.dominators(), analyses.uses()) ||
+                           vectorize_loop_maps(function, hir_context, subtarget, options,
+                               analyses.loops().canonical_loops(), analyses.uses())) {
                         analyses.invalidate(PreservedAnalyses::none());
                         outputs = true;
                     }
