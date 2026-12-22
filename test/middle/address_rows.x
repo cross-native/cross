@@ -76,7 +76,30 @@
         for (u32 x = 0u32; x < width; ++x) to[x * height + y] = from[y * width + x];
 }
 
+// Elements that no pass reads lie between those of two passes. The last
+// step may leave the object.
+[[noinline]] global u32 every_second(in const u32 *table, u32 n) {
+    u32 sum = 0u32;
+    for (u32 i = 0u32; i < n; ++i) sum = sum * 3u32 + table[2u32 * i];
+    return sum;
+}
+
+[[noinline]] global u32 fourth_down(in const u32 *table, u32 n) {
+    u32 sum = 0u32;
+    for (u32 i = n; i-- > 0u32;) sum = sum * 3u32 + table[4u32 * i + 3u32];
+    return sum;
+}
+
+[[noinline]] global void spread(in u32 *to, in const u32 *from, u32 n) {
+    for (u32 i = 0u32; i < n; ++i) if (from[i] != 0u32) to[3u32 * i + 1u32] = from[i];
+}
+
 global volatile u32 far = 0x40000000u32;
+
+// The same sum with indices no loop computes.
+u32 strided(in const u32 *table, u32 at, u32 step, u32 n) {
+    return n == 0u32 ? 0u32 : strided(table, at, step, n - 1u32) * 3u32 + table[at + step * (n - 1u32)];
+}
 
 global u32 test_entry() {
     u32 table[64], other[64];
@@ -108,6 +131,15 @@ global u32 test_entry() {
     transpose(other, table, 5u32, 7u32);
     for (u32 y = 0u32; y < 7u32; ++y)
         for (u32 x = 0u32; x < 5u32; ++x) if (other[x * 7u32 + y] != table[y * 5u32 + x]) return 12;
+    if (every_second(table, 32u32) != strided(table, 0u32, 2u32, 32u32) || every_second(table, 0u32) != 0u32) return 13;
+    u32 expected = 0u32;
+    for (u32 i = 64u32; i > 0u32; i -= 4u32) expected = expected * 3u32 + table[i - 1u32];
+    if (fourth_down(table, 16u32) != expected || fourth_down(table, 1u32) != table[3]) return 14;
+    table[5] = 0u32;
+    for (u32 i = 0u32; i < 64u32; ++i) other[i] = 1u32;
+    spread(other, table, 21u32);
+    for (u32 i = 0u32; i < 64u32; ++i)
+        if (other[i] != (i % 3u32 == 1u32 && i != 16u32 ? table[i / 3u32] : 1u32)) return 15;
     return 0;
 }
 global u32 test_main() { return test_entry(); }

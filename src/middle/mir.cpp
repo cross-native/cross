@@ -28830,30 +28830,8 @@ bool reduce_affine_address_inductions(
                     std::all_of(group.accesses.begin(), group.accesses.end(),
                                 [](const Access& access) { return access.element_offset >= 0; })) {
                     if (std::any_of(group.accesses.begin(), group.accesses.end(),
-                                    [&](const Access& access) {
-                            return access.element_offset >= delta - 1 &&
-                                   dominators.dominates(access.block, latch);
-                        })) return false;
-                    // A known object extent can cover the final pointer
-                    // even when a strided pass does not access every lane.
-                    auto base = group.base;
-                    while (function.values[base.value].kind == ValueKind::Cast &&
-                           function.values[base.value].cast == CastOperation::Reinterpret &&
-                           function.values[base.value].operands.size() == 1) {
-                        base = function.values[base.value].operands[0];
-                    }
-                    const auto& address = function.values[base.value];
-                    const auto object_type =
-                        address.kind == ValueKind::GlobalAddress && address.object
-                            ? std::optional{hir_module.object(*address.object).type}
-                        : address.kind == ValueKind::SlotAddress && address.slot
-                            ? std::optional{function.slots[address.slot->value].type}
-                            : std::nullopt;
-                    const auto extent = object_type
-                        ? storage_size(hir_module, *object_type, target) / group.element_size : 0;
-                    const auto end = bounds ? integer_constant(bounds->bound) : std::nullopt;
-                    if (end && *end >= 0 && static_cast<std::uint64_t>(*end) <=
-                            extent / static_cast<std::uint64_t>(group.scale)) return false;
+                                    [&](const Access& access) { return dominators.dominates(access.block, latch); }))
+                        return false;
                 }
                 if (edge_entry || !bounds || !single_exit) {
                     // A header load witnesses the initial address and the next
@@ -28922,72 +28900,18 @@ bool reduce_affine_address_inductions(
                             return access.block == loop.header;
                         });
                 }
-                group.anchor = delta < 0 ? *high + 1 : *low - (delta - 1);
-                // Nothing but the accesses of each pass places an unknown
-                // origin: they must span the step.
-                if (group.origin) {
-                    if (*high - *low < std::abs(delta) - 1 ||
-                        (!guaranteed_entry && options.optimize_for != OptimizationGoal::Speed)) return true;
-                    if (delta > 0) group.anchor = *low;
-                }
-                if (std::any_of(group.accesses.begin(), group.accesses.end(), [&](const Access& access) {
-                        return static_cast<std::uint64_t>(std::abs(access.element_offset - group.anchor)) >
-                               32767U / group.element_size;
-                    })) return true;
-                // A unit step ends at its last access (descending), or
-                // one past it (ascending), even with an interior base.
-                if (delta == -1 || delta == 1 || group.origin) return false;
-                // A counter's no-wrap proof alone does not make a sparse
-                // pointer step safe across a signed address-index wrap.
-                const auto address_limit = hir_module.address_bits == 64
-                    ? static_cast<std::uint64_t>(std::numeric_limits<std::int64_t>::max())
-                    : (std::uint64_t{1} << (hir_module.address_bits - 1U)) - 1U;
-                const auto magnitude = [](std::int64_t value) {
-                    return value < 0
-                        ? std::uint64_t{0} - static_cast<std::uint64_t>(value)
-                        : static_cast<std::uint64_t>(value);
-                };
-                const auto scale = static_cast<std::uint64_t>(std::abs(group.scale));
-                const auto maximum_index = (address_limit - magnitude(group.anchor)) / scale;
-                const auto address_range_fits = [&](ValueId index) {
-                    if (const auto value = integer_constant(index)) {
-                        return magnitude(*value) <= maximum_index;
-                    }
-                    if (folded_integer_constant(function, hir_module, index)) return false;
-                    if (signed_type(hir_module, index_type) &&
-                        index_bits <= hir_module.address_bits &&
-                        group.scale == 1 && group.anchor == 0) return true;
-                    if (index_bits >= hir_module.address_bits) return false;
-                    const auto maximum = signed_type(hir_module, index_type)
-                        ? std::uint64_t{1} << (index_bits - 1U)
-                        : (std::uint64_t{1} << index_bits) - 1U;
-                    return maximum <= maximum_index;
-                };
-                if (!address_range_fits(initial_id) ||
-                    !address_range_fits(bounds->bound)) return true;
-                const auto nonnegative = [&](std::int64_t index) {
-                    const auto magnitude = index < 0
-                        ? std::uint64_t{0} - static_cast<std::uint64_t>(index)
-                        : static_cast<std::uint64_t>(index);
-                    const auto scale = static_cast<std::uint64_t>(std::abs(group.scale));
-                    if ((index < 0) != (group.scale < 0)) {
-                        return group.anchor >= 0 &&
-                               magnitude <= static_cast<std::uint64_t>(group.anchor) / scale;
-                    }
-                    return group.anchor >= 0 ||
-                           magnitude >= (static_cast<std::uint64_t>(-group.anchor) + scale - 1U) / scale;
-                };
-                if (delta < 0) {
-                    // The last step may reach the base, never precede it.
-                    if (const auto end = integer_constant(bounds->bound)) return !nonnegative(*end);
-                    return !unsigned_integer_type(hir_module, index_type) ||
-                           group.scale < 0 || group.anchor < 0;
-                }
-                // The initial biased pointer lies between the base and the
-                // first access. Its final value is one past the last access.
-                if (const auto start = integer_constant(initial_id)) return !nonnegative(*start);
-                return !unsigned_integer_type(hir_module, index_type) ||
-                       group.scale < 0 || group.anchor < 0;
+                // Start where the first pass accesses, or one past it on the
+                // way down. Addresses wrap as integers do and need to lie in
+                // the object only where they access it, so the last update
+                // may step out.
+                group.anchor = delta < 0 ? *high + 1 : *low;
+                // The guard of a loop that may be empty is too long there.
+                if (!guaranteed_entry && options.optimize_for != OptimizationGoal::Speed &&
+                    (group.origin || std::abs(delta) != 1)) return true;
+                return std::any_of(group.accesses.begin(), group.accesses.end(), [&](const Access& access) {
+                    return static_cast<std::uint64_t>(std::abs(access.element_offset - group.anchor)) >
+                           32767U / group.element_size;
+                });
             });
 
             // A scaled index costs a shift and an add per access, a byte
@@ -29506,6 +29430,21 @@ bool reduce_affine_address_inductions(
                 value.operands = {left, right};
                 return preappend(std::move(value));
             };
+            // VALUE * SCALE + ADDEND.
+            const auto affine_value = [&](ValueId value, std::int64_t scale, std::int64_t addend) {
+                if (scale == -1) {
+                    const auto from = preconstant(addend);
+                    return combine(BinaryOperation::Subtract, from, value);
+                }
+                if (scale != 1) {
+                    const bool shift = scale > 1 && std::has_single_bit(static_cast<std::uint64_t>(scale));
+                    const auto amount = preconstant(shift ? std::countr_zero(static_cast<std::uint64_t>(scale)) : scale);
+                    value = combine(shift ? BinaryOperation::ShiftLeft : BinaryOperation::Multiply, value, amount);
+                }
+                if (addend == 0) return value;
+                const auto amount = preconstant(addend);
+                return combine(BinaryOperation::Add, value, amount);
+            };
             std::optional<ValueId> entry_test;
             const auto endpoint = [&](const Group& group, ValueId index, bool guard) {
                 if (guaranteed_entry || base_on_empty_walk(group)) guard = false;
@@ -29521,10 +29460,7 @@ bool reduce_affine_address_inductions(
                             const auto first = view(initial_id);
                             offset = combine(BinaryOperation::Subtract, offset, first);
                         }
-                        if (group.scale != 1) {
-                            const auto scale = preconstant(group.scale);
-                            offset = combine(BinaryOperation::Multiply, offset, scale);
-                        }
+                        offset = affine_value(offset, group.scale, 0);
                     }
                 } else if (group.reflected) {
                     if (index != initial_id && reverse_ends_at_base) return group.preheader_base;
@@ -29542,14 +29478,8 @@ bool reduce_affine_address_inductions(
                            static_cast<std::uint64_t>(group.anchor);
                     offset = preconstant(static_cast<std::int64_t>(bits));
                 } else {
-                    offset = view(index);
-                    for (const auto operation : {BinaryOperation::Multiply, BinaryOperation::Add}) {
-                        const auto amount = operation == BinaryOperation::Multiply
-                            ? group.scale : group.anchor;
-                        if (amount == (operation == BinaryOperation::Multiply ? 1 : 0)) continue;
-                        const auto operand = preconstant(amount);
-                        offset = combine(operation, offset, operand);
-                    }
+                    const auto from = view(index);
+                    offset = affine_value(from, group.scale, group.anchor);
                 }
                 if (group.origin && !from_start) {
                     const auto origin = view(*group.origin);

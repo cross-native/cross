@@ -1,17 +1,20 @@
 #!/usr/bin/env python3
 # Copyright (C) 2026 Cross contributors
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""address_rows.py CC SOURCE ARCH: loops over a row step one pointer: no pass scales an index or adds the row's start."""
+"""address_rows.py CC SOURCE ARCH: loops over a row or every few elements step one pointer.
+
+No pass scales an index or adds the row's start.
+"""
 import re
 import subprocess
 import sys
 
 cc, source, arch = sys.argv[1:]
 TARGETS = {
-    "mips": (["-mprofile=vr4300-o32"], r"\b(sll|dsll)\b", 5, 12),
-    "powerpc": (["-mprofile=powerpc-eabi"], r"\b(rlwinm|mulli|\w+x) ", 5, 10),
+    "mips": (["-mprofile=vr4300-o32"], r"\b(sll|dsll)\b", 5, 12, 7),
+    "powerpc": (["-mprofile=powerpc-eabi"], r"\b(rlwinm|mulli|\w+x) ", 5, 10, 5),
 }
-flags, scaled, sum_length, product_length = TARGETS[arch]
+flags, scaled, sum_length, product_length, stride_length = TARGETS[arch]
 
 
 def loops(assembly, name):
@@ -31,7 +34,9 @@ def loops(assembly, name):
 
 assembly = subprocess.run([cc, *flags, "-O2", "-fno-unroll-loops", "-fno-peel-loops", "-S", source, "-o", "-"],
                           capture_output=True, text=True, check=True).stdout
-for name, length in ("row_sum", sum_length), ("row_product", product_length):
+for name, length, scales in ("row_sum", sum_length, 0), ("row_product", product_length, 0), \
+                            ("every_second", stride_length, 1):
     found = list(loops(assembly, name))
     assert len(found) == 1 and len(found[0]) <= length, (name, found)
-    assert not any(re.search(scaled, text) for text in found[0]), (name, found)
+    # The sum's product by three takes the one shift that strides leave.
+    assert sum(bool(re.search(scaled, text)) for text in found[0]) == scales, (name, found)

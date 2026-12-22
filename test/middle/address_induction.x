@@ -181,7 +181,7 @@ BOUND_DOWN(i64, i64)
     return c;
 }
 // The counter does not wrap, but its high unsigned values become negative
-// address indices. A sparse pointer recurrence would end before the object.
+// address indices. A pointer's last step ends before the object.
 [[noinline]] global u32 sparse_high(in const u32 *a) {
     u32 c = 0u32;
     for (uptr j = 0uptr - 2uptr; j > 0uptr - 6uptr; j -= 2uptr)
