@@ -87,10 +87,13 @@ expect(O3 vf_count "\tcmeq v${r}\\.4s, v${r}\\.4s, v${r}\\.4s\n\tsub v${r}\\.4s,
 expect(O3 vf_clamp "\tcmhi v${r}\\.2d, v${r}\\.2d, v${r}\\.2d\n")
 expect(O3 vf_clamp "\t(bsl|bit|bif) v${r}\\.16b, v${r}\\.16b, v${r}\\.16b\n")
 reject(O3 vf_clamp "\teor v")
-# A search tests whether any lane matched in the bits of umaxp.
+# A search tests whether any lane matched in the bits of umaxp. Its chunks may
+# not read past the match where nothing says that those elements exist.
 expect(O3 vf_find "\tcmeq v${r}\\.4s, v${r}\\.4s, v${r}\\.4s\n")
 expect(O3 vf_find "\tumaxp v${r}\\.4s, v${r}\\.4s, v${r}\\.4s\n\tfmov x${r}, d${r}\n\tcbn?z x${r}, ")
+expect(O3 vf_find "\tcmp x${r}, #256\n")
 reject(scalar vf_find "umaxp")
+reject(O3 vf_find_pointer "v${r}\\.")
 reject(nosimd vf_find "v${r}\\.")
 # A shift right by lanes shifts left by their negation.
 expect(O3 vf_shift "\tneg v${r}\\.4s, v${r}\\.4s\n\tushl v${r}\\.4s, v${r}\\.4s, v${r}\\.4s\n")

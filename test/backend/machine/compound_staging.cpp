@@ -22,6 +22,7 @@ extern u128 compound_wide_output[7];
 extern long double compound_x87_input[2];
 extern long double compound_x87_output[3];
 extern std::uint32_t compound_branch_trace[3];
+extern std::uint64_t compound_scan_values[25];
 
 extern u128 compound_control_output[6];
 extern unsigned compound_shift_count;
@@ -36,7 +37,7 @@ ABI void compound_divide_lanes();
 ABI std::uint32_t compound_wide();
 ABI std::uint32_t compound_x87();
 ABI void compound_predicates(std::uint32_t, double, double, const std::uint32_t*);
-ABI std::uintptr_t compound_scan(const std::uint64_t*, std::uintptr_t, std::uint64_t);
+ABI std::uintptr_t compound_scan(std::uintptr_t, std::uint64_t);
 }
 
 int main() {
@@ -83,13 +84,13 @@ int main() {
     correct &= require(compound_branch_trace[0] && compound_branch_trace[1] && compound_branch_trace[2],
                        "true branch predicates", 0);
 
-    std::uint64_t scan[25];
+    auto& scan = compound_scan_values;
     for (std::uint64_t i = 0; i < 25; ++i) scan[i] = 3 * i;
     for (unsigned count = 0; count <= 25; ++count) {
         for (unsigned limit = 0; limit < 80; ++limit) {
             unsigned expected = 0;
             while (expected < count && scan[expected] < limit) ++expected;
-            correct &= require(compound_scan(scan, count, limit) == expected, "vector early-exit branch", count);
+            correct &= require(compound_scan(count, limit) == expected, "vector early-exit branch", count);
         }
     }
     const u128 sign_bit = u128(1) << 127;

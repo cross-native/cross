@@ -46,10 +46,11 @@ global u32 compound_branch_trace[3];
     if (value < limits[3]) compound_branch_trace[2] = 1;
 }
 
-[[noinline, runtime_only]] global uptr compound_scan(in const u64* values, in uptr count,
-                                                in u64 threshold) {
+global u64 compound_scan_values[25];
+
+[[noinline, runtime_only]] global uptr compound_scan(in uptr count, in u64 threshold) {
     uptr index = 0;
-    while (index < count && values[index] < threshold) {
+    while (index < count && compound_scan_values[index] < threshold) {
         ++index;
     }
     return index;

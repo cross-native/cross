@@ -48,7 +48,15 @@ global u64 vf_clamp(in const u64 *p, in uptr n) {
     return s;
 }
 
-global uptr vf_find(in const u32 *p, in uptr n, in u32 key) {
+global u32 vf_table[256];
+
+global uptr vf_find(in uptr n, in u32 key) {
+    uptr i = 0;
+    while (i < n && vf_table[i] != key) i = i + 1;
+    return i;
+}
+
+global uptr vf_find_pointer(in const u32 *p, in uptr n, in u32 key) {
     uptr i = 0;
     while (i < n && p[i] != key) i = i + 1;
     return i;

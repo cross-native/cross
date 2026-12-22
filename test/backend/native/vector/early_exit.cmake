@@ -88,10 +88,22 @@ foreach(body not_equal_body reversed_body signed_body)
             "${body} did not use vector early-exit lowering\n${${body}}")
     endif()
 endforeach()
-extract_function("${optimized}" early_exit_volatile volatile_body)
-if(volatile_body MATCHES "[	 ]vptest[	 ]")
+# The bound never takes a chunk past the array of nine elements.
+if(NOT less_body MATCHES "cmpq[\t ]+\\$9,[^\n]*\n[\t ]+cmovb")
     message(FATAL_ERROR
-        "volatile early-exit load was illegally vectorized\n${volatile_body}")
+        "early-exit loop does not limit its chunks to the array\n${less_body}")
+endif()
+foreach(function early_exit_volatile early_exit_pointer)
+    extract_function("${optimized}" ${function} scalar_body)
+    if(scalar_body MATCHES "[	 ]vptest[	 ]|%ymm")
+        message(FATAL_ERROR
+            "${function} was illegally vectorized\n${scalar_body}")
+    endif()
+endforeach()
+extract_function("${optimized}" early_exit_local local_body)
+if(NOT local_body MATCHES "[	 ]vptest[	 ]")
+    message(FATAL_ERROR
+        "a search of a local array was not vectorized\n${local_body}")
 endif()
 
 compile_assembly("${OUTPUT}.disabled.s" -O3 -march=x86-64-v3

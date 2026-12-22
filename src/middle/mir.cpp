@@ -38952,6 +38952,28 @@ std::optional<EarlyExitLoopPattern> find_early_exit_loop(
         flipped ? *negated_integer_comparison(condition.binary) : condition.binary, load_on_left};
 }
 
+// The bytes from BASE to the end of the ordinary slot or defined object that
+// holds it, or zero. A read of them that assumes ALIGNMENT cannot fault, even
+// where the source stops before it.
+std::uint64_t readable_extent(const ManagedFunction& function, const hir::Module& module,
+                              const TargetInfo& target, ValueId base, std::uint64_t alignment) {
+    MemoryAccess access;
+    access.address = AccessAnalysis(function, module, target).decompose(base);
+    const auto& address = access.address;
+    if (!faultless_access(function, module, target, access, alignment)) return 0;
+    hir::TypeId type;
+    if (address.base == MemoryAddress::Base::Slot) {
+        const auto& slot = function.slots[address.id];
+        if (slot.physical_location || slot.result || slot.is_volatile) return 0;
+        type = slot.type;
+    } else {
+        const auto& object = module.object(hir::ObjectId{address.id});
+        if (object.provides_storage) return 0;
+        type = object.type;
+    }
+    return *hir::layout_size(module, type, target) - static_cast<std::uint64_t>(address.offset);
+}
+
 // Skip whole groups of zeros. The original loop decides both exits, including
 // which element stopped a group. All speculative reads must be in bounds.
 bool widen_zero_scan(ManagedFunction& function, hir::Module& module, const Subtarget& subtarget,
@@ -38992,15 +39014,8 @@ bool widen_zero_scan(ManagedFunction& function, hir::Module& module, const Subta
     const auto low = down ? bound.integer : first.integer;
     if (high <= low || high - low < 2 * group || high > (UINT64_MAX >> (65 - bits)) ||
         high >= (UINT64_MAX >> (65 - module.address_bits)) / element) return false;
-    const AccessAnalysis accesses(function, module, subtarget.target());
-    MemoryAccess range;
-    range.address = accesses.decompose(p.base);
-    range.size = (high + down) * element;
-    if (!faultless_access(function, module, subtarget.target(), range, alignment)) return false;
-    if (range.address.base == MemoryAddress::Base::Slot) {
-        const auto& slot = function.slots[range.address.id];
-        if (slot.physical_location || slot.result || slot.is_volatile) return false;
-    } else if (module.object(hir::ObjectId{range.address.id}).provides_storage) return false;
+    if (readable_extent(function, module, subtarget.target(), p.base, alignment) <
+        (high + down) * element) return false;
 
     const auto count = (high - low) / group * group;
     const auto end = down ? first.integer - count : first.integer + count;
@@ -39062,11 +39077,13 @@ bool widen_zero_scan(ManagedFunction& function, hir::Module& module, const Subta
     return true;
 }
 
+// The loop may stop at any element, so its chunks stay within the ELEMENTS
+// known to be readable from the base, whatever its bound says.
 bool vectorize_early_exit_loop(ManagedFunction& function,
                                hir::Module& hir_module,
                                const EarlyExitLoopPattern& pattern,
                                const std::vector<std::optional<BlockId>>& definitions,
-                               unsigned vector_bits) {
+                               unsigned vector_bits, std::uint64_t elements) {
     if (pattern.loop.header.value >= function.blocks.size() ||
         pattern.loop.preheader.value >= function.blocks.size()) {
         return false;
@@ -39087,7 +39104,7 @@ bool vectorize_early_exit_loop(ManagedFunction& function,
     const auto element_bits = type_bits(hir_module, scalar_type);
     if (element_bits == 0 || vector_bits % element_bits != 0) return false;
     const auto lanes = vector_bits / element_bits;
-    if (lanes < 2 || !std::has_single_bit(lanes)) return false;
+    if (lanes < 2 || !std::has_single_bit(lanes) || elements < lanes) return false;
     const auto failure_operation =
         negated_integer_comparison(pattern.continuation);
     if (!failure_operation) return false;
@@ -39181,12 +39198,33 @@ bool vectorize_early_exit_loop(ManagedFunction& function,
     mask.integer = limit_mask.low;
     mask.integer_high = limit_mask.high;
     const auto mask_id = append_value(preheader_values, std::move(mask));
+    auto bound = pattern.bound;
+    const auto& source_bound = function.values[bound.value];
+    const bool within = source_bound.kind == ValueKind::ConstantInteger &&
+        !source_bound.patch_sink && source_bound.integer_high == 0 &&
+        source_bound.integer <= elements;
+    if (!within && (index_bits >= 64 || elements >> index_bits == 0)) {
+        const auto extent = add_integer_constant(index_type, elements);
+        ManagedValue shorter;
+        shorter.location = vector_header.location;
+        shorter.type = bool_type;
+        shorter.kind = ValueKind::Binary;
+        shorter.binary = BinaryOperation::UnsignedLess;
+        shorter.operands = {bound, extent};
+        const auto shorter_id = append_value(preheader_values, std::move(shorter));
+        ManagedValue smaller;
+        smaller.location = vector_header.location;
+        smaller.type = index_type;
+        smaller.kind = ValueKind::Select;
+        smaller.operands = {shorter_id, bound, extent};
+        bound = append_value(preheader_values, std::move(smaller));
+    }
     ManagedValue limit;
     limit.location = vector_header.location;
     limit.type = index_type;
     limit.kind = ValueKind::Binary;
     limit.binary = BinaryOperation::BitAnd;
-    limit.operands = {pattern.bound, mask_id};
+    limit.operands = {bound, mask_id};
     const auto vector_limit =
         append_value(preheader_values, std::move(limit));
     ManagedValue invariant_splat;
@@ -39387,10 +39425,15 @@ bool vectorize_early_exit_loops(ManagedFunction& function,
             hir_module, function.values[pattern->load.value].type);
         const auto width = preferred_vector_bits(
             subtarget, options, false, element_bits);
-        if (width != 0 && vectorize_early_exit_loop(
-                              function, hir_module, *pattern, definitions, width)) {
-            changed = true;
-        }
+        const auto& pointer = hir_module.type(function.values[pattern->base.value].type);
+        if (width == 0 || !pointer.pointee || pointer.address_space != 0 ||
+            type_bits(hir_module, *pointer.pointee) != element_bits) continue;
+        const auto alignment = assumed_alignment(function, hir_module, subtarget.target(),
+                                                 function.values[pattern->load.value]);
+        const auto elements = readable_extent(function, hir_module, subtarget.target(),
+                                              pattern->base, alignment) / (element_bits / 8U);
+        changed |= vectorize_early_exit_loop(function, hir_module, *pattern, definitions,
+                                             width, elements);
     }
     return changed;
 }

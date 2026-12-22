@@ -19015,11 +19015,28 @@ if(BUILD_TESTING)
                 -DRUNNER=${CMAKE_SOURCE_DIR}/test/support/native_entry.cpp
                 -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/native-early-exit-vectorization
                 -DENTRY=early_exit_entry
-                -DEXPECTED=16
+                -DEXPECTED=22
                 "-DCC_FLAGS=-O3;-march=x86-64-v3"
                 -P "${CMAKE_SOURCE_DIR}/test/support/run_native.cmake")
     set_tests_properties(cross_runtime_x86_64_early_exit_vectorization PROPERTIES
         LABELS "check.runtime;arch.x86_64;backend.native;feature.vector;feature.optimization;opt.O3")
+    foreach(variant IN ITEMS "sse2;-march=x86-64" "avx2;-march=x86-64-v3")
+        list(GET variant 0 variant_name)
+        list(GET variant 1 variant_march)
+        add_test(NAME cross_runtime_x86_64_search_page_${variant_name}
+            COMMAND "${CMAKE_COMMAND}"
+                    -DCC=$<TARGET_FILE:cross_cc>
+                    -DHOST_CXX=${CMAKE_CXX_COMPILER}
+                    -DSOURCE=${CMAKE_SOURCE_DIR}/test/backend/native/vector/search_page.x
+                    -DRUNNER=${CMAKE_SOURCE_DIR}/test/backend/native/vector/search_page.cpp
+                    -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/native-search-page-${variant_name}
+                    -DENTRY=main
+                    -DEXPECTED=0
+                    "-DCC_FLAGS=-O3;${variant_march}"
+                    -P "${CMAKE_SOURCE_DIR}/test/support/run_native.cmake")
+        set_tests_properties(cross_runtime_x86_64_search_page_${variant_name} PROPERTIES
+            LABELS "check.runtime;arch.x86_64;backend.native;feature.vector;feature.optimization;opt.O3")
+    endforeach()
     add_test(NAME cross_wide_vectors
         COMMAND $<TARGET_FILE:cross_cc> -S -O2
                 "${CMAKE_SOURCE_DIR}/test/backend/native/vector/wide_runtime.x"
