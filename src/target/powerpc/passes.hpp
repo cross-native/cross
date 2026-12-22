@@ -14,6 +14,7 @@ std::string table_label(const hir::Module& module, const machine::Function& func
 std::span<const native::MachinePassInfo> selected_passes();
 void optimize_selected(native::FunctionLowering& lowering);
 void optimize_allocated(machine::Function& function, const CompilerOptions& options);
+void share_exits(machine::Function& function, OptimizationGoal goal);
 void reuse_integer_flags(machine::Function& function);
 
 } // namespace cross::powerpc

@@ -30,7 +30,7 @@ unsigned slot_base(const machine::Function& function, const machine::StackSlot& 
 }
 
 bool finalize_frame(SelectedFunction& selected, const hir::Function& entity, const AbiEntry& abi,
-                    Diagnostics& diagnostics, bool& needs_scratch) {
+                    OptimizationGoal goal, Diagnostics& diagnostics, bool& needs_scratch) {
     needs_scratch = false;
     if (entity.naked) {
         auto& function = selected.function;
@@ -90,6 +90,8 @@ bool finalize_frame(SelectedFunction& selected, const hir::Function& entity, con
         }
     }
     if (frame.has_frame_pointer) saves.push_back(fp);
+    // stmw and lmw run through r31 in ascending address order.
+    std::ranges::sort(saves, std::greater{}, &machine::Register::id);
     if (!order.empty() || !saves.empty()) outgoing = std::max(outgoing, abi.argument_stack_base);
     const auto locals = machine::place_frame_slots(f, order, outgoing);
     frame.local_size = locals;
@@ -134,7 +136,7 @@ bool finalize_frame(SelectedFunction& selected, const hir::Function& entity, con
     };
     if (size) program.prologue.push_back(adjust(-static_cast<int>(size)));
     if (frame.has_frame_pointer) program.epilogue.push_back(copy(sp, fp));
-    const auto save = [&](machine::Register reg, unsigned offset) {
+    const auto saved_slot = [&](machine::Register reg, unsigned offset) {
         auto it = std::ranges::find_if(f.stack_slots, [&](const auto& s) { return s.saved_register == reg; });
         if (it == f.stack_slots.end()) {
             machine::StackSlot slot;
@@ -149,12 +151,19 @@ bool finalize_frame(SelectedFunction& selected, const hir::Function& entity, con
         }
         it->frame_offset = static_cast<std::int32_t>(offset);
         if (chain && reg.id == link_register) program.caller_link_slot = it->id;
+        return it->id;
+    };
+    const auto save = [&](machine::Register reg, unsigned offset, unsigned count = 1) {
+        machine::FrameEffect effect;
+        effect.base = sp;
+        for (unsigned n = 0; n < count; ++n) {
+            const auto at = offset + 4 * n;
+            const auto r = count == 1 ? reg : hard(reg.id + n);
+            effect.transfers.push_back({r, static_cast<std::int32_t>(at), saved_slot(r, at)});
+        }
         const auto transfer = [&](FrameOperation operation) {
-            machine::FrameEffect effect;
             effect.operation = operation;
-            effect.base = sp;
-            effect.transfers.push_back({reg, *it->frame_offset, it->id});
-            auto i = instruction(std::move(effect));
+            auto i = instruction(effect);
             if (reg.id == link_register) i.clobbers.push_back(hard(0));
             if (!fits(offset)) i.clobbers.push_back(hard(frame_scratch));
             return i;
@@ -163,7 +172,15 @@ bool finalize_frame(SelectedFunction& selected, const hir::Function& entity, con
         program.epilogue.push_back(transfer(FrameOperation::Restore));
     };
     if (link) save(hard(link_register), chain ? size + *abi.link_word : size - 4);
-    for (std::size_t i = 0; i < saves.size(); ++i) save(saves[i], size - depths[i]);
+    for (std::size_t i = 0; i < saves.size(); ++i) {
+        unsigned run = 1;
+        if (saves[i].id == 31 && (goal == OptimizationGoal::Size || goal == OptimizationGoal::MinimumSize)) {
+            while (i + run < saves.size() && saves[i + run].id == 31 - run) ++run;
+        }
+        if (run < 3) run = 1;
+        i += run - 1;
+        save(saves[i], size - depths[i], run);
+    }
     if (frame.has_frame_pointer) program.prologue.push_back(copy(fp, sp));
     if (size) program.epilogue.push_back(adjust(static_cast<int>(size)));
     frame.finalized = true;

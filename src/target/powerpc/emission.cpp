@@ -30,7 +30,10 @@ private:
         else if (op == "stwu" || op == "stwux") writes.insert(stack_pointer);
         else if (!op.starts_with("st") && !op.starts_with('b') && !op.starts_with("tw") && sep != text.npos) {
             const auto name = text.substr(sep + 2, text.find(',') - sep - 2);
-            if (const auto unit = physical_register(name)) writes.insert(*unit);
+            if (const auto unit = physical_register(name)) {
+                writes.insert(*unit);
+                if (op == "lmw") for (unsigned r = *unit + 1; r < 32; ++r) writes.insert(r);
+            }
         }
         if (op.ends_with('.')) writes.insert(flags);
         if (op.starts_with("sraw") || op == "subfic" || op == "subfc" || op == "subfe" ||
@@ -157,9 +160,10 @@ private:
         }
         const auto base = fits(transfer.offset) ? "%r1" : "%r12";
         const auto offset = static_cast<std::int16_t>(transfer.offset);
-        const auto op = access(load, floating(transfer.reg.id), transfer.reg.mode.bits / 8);
+        const auto op = e.transfers.size() > 1 ? (load ? "lmw" : "stmw")
+            : opcode_name(access(load, floating(transfer.reg.id), transfer.reg.mode.bits / 8));
         const auto data = lr ? "%r0" : register_name(transfer.reg.id);
-        line(std::string(opcode_name(op)) + " " + data + "," + std::to_string(offset) + "(" + base + ")");
+        line(std::string(op) + " " + data + "," + std::to_string(offset) + "(" + base + ")");
     }
     std::optional<Place> slot_place(const machine::Function& f, const machine::StackSlot& slot) const override {
         if (!slot.frame_offset) return {};

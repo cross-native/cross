@@ -15,6 +15,6 @@ inline constexpr unsigned frame_scratch = 12;
 bool needs_fp(const machine::Function& function);
 unsigned slot_base(const machine::Function& function, const machine::StackSlot& slot);
 bool finalize_frame(SelectedFunction& selected, const hir::Function& entity, const AbiEntry& abi,
-                    Diagnostics& diagnostics, bool& needs_scratch);
+                    OptimizationGoal goal, Diagnostics& diagnostics, bool& needs_scratch);
 
 } // namespace cross::powerpc

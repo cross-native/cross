@@ -362,6 +362,23 @@ void optimize_allocated(machine::Function& function, const CompilerOptions& opti
     if (options.reorder_blocks) (void)native::schedule_block_layout(function, options.optimize_for);
 }
 
+void share_exits(machine::Function& function, OptimizationGoal goal) {
+    const auto teardown = function.frame.program->epilogue.size();
+    if (goal == OptimizationGoal::Speed && teardown < 3) return;
+    native::CrossjumpPolicy policy;
+    policy.is_phi = [](const auto& i) { return i.opcode == Opcode::Phi; };
+    policy.eligible = [](const auto& i) {
+        return i.kind != InstructionKind::Scratch && i.opcode != Opcode::Builtin;
+    };
+    policy.shares = [&](machine::BlockId id) {
+        return function.blocks[id.value].instructions.back().kind == InstructionKind::Return;
+    };
+    // At size goals prefer a single exit even if a jump costs as much
+    // as the return. A predecessor may still fall through to it.
+    policy.instruction_cost = [](const auto& i) { return i.kind == InstructionKind::Return ? 2U : 1U; };
+    (void)native::crossjump_allocated_tails(function, policy);
+}
+
 void reuse_integer_flags(machine::Function& function) {
     using Effect = native::FlagEffect;
     const auto effect = [](const machine::Instruction& i) {

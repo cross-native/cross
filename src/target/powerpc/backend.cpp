@@ -85,7 +85,8 @@ protected:
             reserve_exchange_slot(function, file, lowering.own);
             lowering.printer.print(native::MachinePoint::Allocation, function);
             bool scratch = false;
-            if (!finalize_frame(selected, entity, lowering.abi, lowering.diagnostics, scratch)) return std::nullopt;
+            if (!finalize_frame(selected, entity, lowering.abi, options.optimize_for, lowering.diagnostics, scratch))
+                return std::nullopt;
             if (!scratch || file.reserved.contains(frame_scratch)) break;
             file.reserved.insert(frame_scratch);
             selected = std::move(original);
@@ -213,6 +214,8 @@ private:
             optimize_allocated(function, options);
             native::settle_resolved_locations(function);
             native::physicalize_registers(function);
+            if (options.crossjumping && options.register_allocation && !entity.naked)
+                share_exits(function, options.optimize_for);
             select_final_words(function, options.debug_info.has_value(), diagnostics, abi->back_chain.has_value());
             if (diagnostics.errors()) return false;
             if (options.machine_combine) reuse_integer_flags(function);

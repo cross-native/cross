@@ -36,7 +36,7 @@ native::RegisterFile allocation_register_file(const Subtarget& subtarget,
         bases.insert(i);
     }
     gprs.order.push_back({0});
-    for (unsigned i = 14; i < 32; ++i) {
+    for (unsigned i = 31; i >= 14; --i) {
         gprs.order.push_back({static_cast<std::uint16_t>(i)});
         bases.insert(i);
     }
