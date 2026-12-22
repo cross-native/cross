@@ -90,11 +90,13 @@ foreach(mode preoff off slow late single noextra a57bothoff a57preoff a57off pla
     elseif(masked_${mode} MATCHES "\tbic " OR masked_wide_${mode} MATCHES "\tand ")
         message(FATAL_ERROR "unexpected sign mask in ${mode}")
     endif()
-    # All memory, call, stack and transfer sites keep their order.
+    # Only the independent indexed reads in dot may exchange places.
     string(REGEX MATCHALL "\t((ld[a-z]* [^,]+,|st[a-z]* [^,]+,|b([.][a-z]+|r|l|lr)? |ret|[a-z]+ sp)[^\n]*)" effects "${asm_${mode}}")
     string(REGEX REPLACE "ldr [wx][0-9]+," "ldr reg," effects "${effects}")
     # Scheduling before allocation can also change the index register.
     string(REGEX REPLACE ", [wx][0-9]+, (uxtw|lsl) #3]" ", index, \\1 #3]" effects "${effects}")
+    string(REGEX REPLACE "(\tldr reg, \\[x1, w[0-9]+, uxtw #2\\]);(\tldr reg, \\[x0, w[0-9]+, uxtw #2\\])"
+                         "\\2;\\1" effects "${effects}")
     if(mode MATCHES "off$")
         set(original "${effects}")
     elseif(NOT effects STREQUAL original)
@@ -112,7 +114,7 @@ if(NOT scaled_off MATCHES "\tlsrv [^\n]+\n\tmul " OR
     message(FATAL_ERROR "expected early multiply and load scheduling\n${scaled_generic}")
 endif()
 if(NOT dot_generic MATCHES "\tldp " OR
-   NOT dot_generic MATCHES "\tldr [^\n]+uxtw #2[^\n]+\n\tldr [^\n]+uxtw #2[^\n]+\n\tadd [^\n]+, #1\n" OR
+   NOT dot_generic MATCHES "\tldr [^\n]+x1, [^\n]+uxtw #2[^\n]+\n\tldr [^\n]+x0, [^\n]+uxtw #2[^\n]+\n\tadd [^\n]+, #1\n" OR
    NOT skip_generic MATCHES "\tadd [^\n]+, #1\n\tcmp " OR
    NOT dot_on STREQUAL dot_generic OR NOT dot_dual STREQUAL dot_generic OR
    NOT dot_noextra MATCHES "\tadd [^\n]+, #1\n\tcmp " OR

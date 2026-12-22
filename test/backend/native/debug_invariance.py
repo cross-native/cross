@@ -120,6 +120,7 @@ def main():
     cases.extend({
         "mips": ["backend/native/shrink_wrap/mips.x"],
         "aarch64": ["target/aarch64/codegen/tail_frames.x",
+                    "target/aarch64/codegen/schedule_loads.x",
                     "target/aarch64/codegen/preschedule.x", "middle/call_restores.x",
                     "middle/partial_inline.x",
                     "target/aarch64/codegen/frame_addresses.x",

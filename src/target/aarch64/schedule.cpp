@@ -146,10 +146,12 @@ bool pair(Costs costs, const Op& a, const Op& b) {
     return costs[a.memory() || b.memory() ? PairMemory : PairAlu];
 }
 
-Graph dependences(Costs costs, std::span<const Op> ops) {
+Graph dependences(Costs costs, std::span<const Op> ops, bool reorder_loads) {
     return Graph::build(ops, [&](const Op& a, const Op& b, Mask reaching) {
         return latency(costs, a.kind, b, (reaching & b.address) != 0);
-    }, [](const Op& a, const Op& b) { return a.memory() && b.memory(); });
+    }, [reorder_loads](const Op& a, const Op& b) {
+        return a.memory() && b.memory() && (!reorder_loads || a.kind == Kind::Store || b.kind == Kind::Store);
+    });
 }
 
 struct Score {
@@ -168,6 +170,8 @@ struct Score {
     }
 };
 
+enum class Order { Original, PreserveMemory, IndependentLoads };
+
 struct Plan {
     Score score;
     std::array<unsigned, Graph::capacity> order{};
@@ -175,7 +179,7 @@ struct Plan {
 
 // Charge through the last issue, including the fixed terminal consumer.
 // A second slot is useful only if the instruction is ready in that cycle.
-Plan plan(Costs costs, std::span<const Op> ops, unsigned count, bool reorder,
+Plan plan(Costs costs, std::span<const Op> ops, unsigned count, Order order,
           Pressure* pressure = nullptr) {
     struct Result { unsigned cycle{}; Kind kind{}; };
     struct Start { unsigned cycle; bool address; };
@@ -216,7 +220,7 @@ Plan plan(Costs costs, std::span<const Op> ops, unsigned count, bool reorder,
             writers[static_cast<unsigned>(std::countr_zero(m))] = {cycle, op.kind};
         result.order[length++] = i;
     };
-    if (reorder) {
+    if (order != Order::Original) {
         const auto fits = [&](unsigned i) {
             return !pressure || pressure->fits(ops[i].reads, ops[i].writes);
         };
@@ -228,7 +232,8 @@ Plan plan(Costs costs, std::span<const Op> ops, unsigned count, bool reorder,
                                ops[i].kind == Kind::Multiply;
             return std::pair{start(i).cycle, defer};
         };
-        if (!dependences(costs, ops).schedule(count, priority, issue, fits)) return {};
+        const auto graph = dependences(costs, ops, order == Order::IndependentLoads);
+        if (!graph.schedule(count, priority, issue, fits)) return {};
     } else
         for (unsigned i = 0; i < count; ++i) issue(i);
     if (count < ops.size()) issue(count);
@@ -332,11 +337,21 @@ void schedule_run(machine::Function& function, std::span<Bundle> code,
                   std::span<Op> ops, Costs costs, bool rename,
                   std::vector<Word>& scratch) {
     const auto count = static_cast<unsigned>(code.size());
-    const auto original = plan(costs, ops, count, false).score;
-    auto best = plan(costs, ops, count, true);
+    const auto original = plan(costs, ops, count, Order::Original).score;
+    auto best = plan(costs, ops, count, Order::PreserveMemory);
     if (!best.score.improves(original)) best.score = original;
+    // Try filling a stall with a later independent read. Only ordinary
+    // scalar loads survive describe(). Keep every store ordered with
+    // every access and stay within this straight-line run.
+    if ((best.score.address_wait || best.score.data_wait) &&
+        std::ranges::count(ops, Kind::Load, &Op::kind) > 1) {
+        const auto reads = plan(costs, ops, count, Order::IndependentLoads);
+        if (reads.score.improves(best.score) &&
+            (reads.score.address_wait < best.score.address_wait || reads.score.data_wait < best.score.data_wait))
+            best = reads;
+    }
     if (rename && reuse_destinations(code, ops)) {
-        const auto alternative = plan(costs, ops, count, true);
+        const auto alternative = plan(costs, ops, count, Order::PreserveMemory);
         if (alternative.score.improves(original) && alternative.score.cycles < best.score.cycles) {
             apply_names(code, ops);
             best = alternative;
@@ -412,9 +427,9 @@ void schedule_counter(machine::Function& function, machine::Block& tail, Costs c
         if (ops[i].address & reg) address = true;
     }
     if (!address || after == update) return;
-    const auto old = plan(costs, ops.first(count), count, false).score;
+    const auto old = plan(costs, ops.first(count), count, Order::Original).score;
     std::rotate(ops.begin() + after, ops.begin() + update, ops.begin() + update + 1);
-    const auto next = plan(costs, ops.first(count), count, false).score;
+    const auto next = plan(costs, ops.first(count), count, Order::Original).score;
     if (!next.no_worse(old)) return;
 
     if (!function.debug_states.empty()) restrict_locations(function, words.subspan(after, update + 1 - after));
@@ -429,7 +444,7 @@ void schedule_counter(machine::Function& function, machine::Block& tail, Costs c
                 !(ops[i - 1].writes & ops[i + 1].reads) || ops[i + 2].kind == Kind::Store ||
                 !pair(costs, ops[i - 1], ops[i]) || !pair(costs, ops[i + 1], ops[i])) continue;
             std::swap(ops[i], ops[i + 1]);
-            if (plan(costs, ops.first(count), count, false).score == next)
+            if (plan(costs, ops.first(count), count, Order::Original).score == next)
                 std::rotate(words[i - 1].data(), words[i].data(), words[i].data() + words[i].size());
             else
                 std::swap(ops[i], ops[i + 1]);
@@ -525,7 +540,7 @@ bool schedule_values(machine::Function& function, const Subtarget& subtarget,
             }
             scored = std::span(ops).last(count + 1);
         }
-        const auto original = plan(costs, scored, count, false).score;
+        const auto original = plan(costs, scored, count, Order::Original).score;
         if (!original.data_wait && !original.address_wait) return;
         Mask exit = 0;
         bool fits = true;
@@ -535,7 +550,7 @@ bool schedule_values(machine::Function& function, const Subtarget& subtarget,
             exit |= bit;
         });
         if (!fits || !pressure.prepare(std::span<const Op>(run), exit, scratch)) return;
-        const auto next = plan(costs, scored, count, true, &pressure);
+        const auto next = plan(costs, scored, count, Order::PreserveMemory, &pressure);
         // Leave a single cycle to the physical scheduler. Moving a value
         // here can cost a copy or break an instruction fold.
         if (!next.score.cycles || next.score.cycles + 1 >= original.cycles || !next.score.improves(original) ||

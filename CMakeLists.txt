@@ -8423,6 +8423,16 @@ if(BUILD_TESTING)
                 -P "${aarch64_codegen}/schedule.cmake")
     set_tests_properties(cross_aarch64_codegen_schedule PROPERTIES
         LABELS "check.runtime;check.codegen;arch.aarch64;backend.native;feature.codegen;feature.scheduling;feature.model;feature.debug;feature.atomic;endian.little;opt.O2;opt.O3;opt.Os")
+    add_test(NAME cross_aarch64_codegen_schedule_loads
+        COMMAND "${CMAKE_COMMAND}"
+                -DCC=$<TARGET_FILE:cross_cc>
+                -DAS=$<TARGET_FILE:cross_as>
+                -DLD=$<TARGET_FILE:cross_ld>
+                -DSOURCE=${aarch64_codegen}/schedule_loads.x
+                -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/aarch64-codegen/schedule_loads
+                -P "${aarch64_codegen}/schedule_loads.cmake")
+    set_tests_properties(cross_aarch64_codegen_schedule_loads PROPERTIES
+        LABELS "check.runtime;check.codegen;arch.aarch64;backend.native;feature.codegen;feature.scheduling;feature.model;feature.debug;feature.atomic;endian.little;opt.O2;opt.O3;opt.Os;opt.Oz")
     add_test(NAME cross_aarch64_codegen_preschedule
         COMMAND "${CMAKE_COMMAND}"
                 -DCC=$<TARGET_FILE:cross_cc>
