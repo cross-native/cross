@@ -3,7 +3,7 @@
 cmake_minimum_required(VERSION 3.20)
 
 if(ARCH STREQUAL "aarch64")
-    set(target -mprofile=aarch64-elf -march=cortex-a57)
+    set(target -target aarch64-none-elf -march=cortex-a57)
     set(packed "fdiv[ \t]+v[0-9]+[.]4s")
 elseif(ARCH STREQUAL "x86_64")
     set(target -target x86_64-unknown-linux-gnu)
@@ -32,12 +32,20 @@ if(ARCH STREQUAL "mips")
     check_pack(speed FALSE -O2)
 else()
     check_pack(speed TRUE -O2)
+    # Both peeling followed by SLP and packing the original loop can
+    # handle four lanes. Exercise each route with the other disabled.
+    check_pack(peeled TRUE -O2 -fno-tree-loop-vectorize)
+    check_pack(loop TRUE -O2 -fno-tree-slp-vectorize -fno-peel-loops -fno-unroll-loops)
+    # Strict ordering applies to exceptions enabled by the profile.
+    check_pack(masked TRUE -O2 -ffp-exception-behavior=strict -fno-tree-slp-vectorize)
+    check_pack(trapping FALSE -O2 -ffp-exception-behavior=strict
+        "--model=${CMAKE_CURRENT_LIST_DIR}/floating_environment/environments.xm" -mprofile=divide-trap-fp)
 endif()
-check_pack(scalar FALSE -O2 -fno-tree-slp-vectorize)
-check_pack(rolled FALSE -O2 -fno-peel-loops -fno-unroll-loops)
+check_pack(scalar FALSE -O2 -fno-tree-loop-vectorize -fno-tree-slp-vectorize)
+check_pack(rolled FALSE -O2 -fno-tree-loop-vectorize -fno-peel-loops -fno-unroll-loops)
 check_pack(size FALSE -Os)
 check_pack(minimum FALSE -Oz)
-check_pack(strict FALSE -O2 -ffp-exception-behavior=strict)
+check_pack(strict FALSE -O2 -ffp-exception-behavior=strict -fno-tree-loop-vectorize)
 
 if(ARCH STREQUAL "aarch64")
     file(READ "${OUTPUT}-speed.s" asm)
