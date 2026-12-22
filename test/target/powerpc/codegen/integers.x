@@ -62,7 +62,17 @@ global volatile u64 pair = 0x89abcdef12345678u64;
     return (x & 0x5a5a0000u32) | (y & 0xa55au32);
 }
 
+[[noinline]] global u64 chain(u64 x, u64 y) {
+    if (x < y) return (x + y) - 32768u64;
+    if (x == y) return 5u64 - x;
+    return (x - y) + 32767u64;
+}
+
 global i32 test() {
+    if (chain(0xffffffffu64, 0x100000001u64) != 0x1ffff8000u64) return 10;
+    if (chain(0x100000007u64, 0x100000007u64) != 0xfffffffefffffffeu64) return 11;
+    if (chain(0x200000000u64, 0x100000001u64) != 0x100007ffeu64) return 12;
+    if (chain(0x1ffffffffu64, 0x100000001u64) != 0x100007ffdu64) return 13;
     if (insert(0x89abcdefu32, 0x12345678u32) != 0x898acfefu32) return 8;
     if (split_mask(0x12345678u32, 0x89abcdefu32) != 0x1210854au32) return 9;
     i32 edges[5] = {0, 32767, 32768, 65535, 65536};

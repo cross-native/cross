@@ -780,6 +780,7 @@ void FunctionSelector::lower_wide(const mir::ManagedValue& item) {
         return;
     }
     case ValueKind::Binary: {
+        if (lower_pair_arithmetic(item)) return;
         const auto [left_low, left_high] = halves(item.operands[0]);
         const auto [low, high] = halves(item.id);
         if (item.binary == mir::BinaryOperation::BitAnd ||

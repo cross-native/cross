@@ -131,6 +131,7 @@ TargetInfo make_target() {
     // r13 and r2 hold _SDA_BASE_ and _SDA2_BASE_.
     result.data_base_registers = {"r13", "r2"};
     result.selected_integer_bits = [](const Subtarget&) { return 32U; };
+    result.select_pair_arithmetic = true;
     result.cost_model.integer_register_bits = [](const Subtarget&) { return 32U; };
     result.cost_model.integer_operation = &powerpc::integer_operation;
     result.cost_model.bit_operation = &powerpc::bit_operation;

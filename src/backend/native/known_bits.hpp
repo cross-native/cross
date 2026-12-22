@@ -56,7 +56,7 @@ std::vector<KnownBits> known_bits(const machine::Function& function, machine::Ta
     return known;
 }
 
-inline void replace_extension_with_copy(machine::Instruction& i) {
+inline void replace_with_copy(machine::Instruction& i) {
     machine::Instruction copy;
     copy.kind = machine::InstructionKind::Copy;
     copy.location = i.location;

@@ -522,7 +522,7 @@ bool eliminate_redundant_extensions(machine::Function& function, const ResultWid
             default: break;
             }
             if (!redundant) continue;
-            native::replace_extension_with_copy(instruction);
+            native::replace_with_copy(instruction);
             changed = true;
         }
     }

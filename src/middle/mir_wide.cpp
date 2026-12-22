@@ -1872,7 +1872,12 @@ private:
         const auto larger = [&](hir::TypeId type) {
             return integer_bits(type) > 2 * half_bits_;
         };
-        if (value.kind == ValueKind::Atomic || native_wide_float_cast(value) || larger(value.type) ||
+        const bool pair_arithmetic = subtarget_.target().select_pair_arithmetic &&
+            half_bits_ == subtarget_.selected_integer_bits() && value.kind == ValueKind::Binary &&
+            wide(function_.values[value.operands[0].value].type) &&
+            (value.binary == BinaryOperation::Add || value.binary == BinaryOperation::Subtract ||
+             is_comparison(value.binary));
+        if (pair_arithmetic || value.kind == ValueKind::Atomic || native_wide_float_cast(value) || larger(value.type) ||
             std::any_of(value.operands.begin(), value.operands.end(),
                         [&](ValueId source) { return larger(function_.values[source.value].type); }) ||
             (value.kind == ValueKind::Cast && value.cast == CastOperation::Reinterpret &&

@@ -20,6 +20,7 @@ public:
 
 private:
     bool chain_;
+    unsigned next_label_{};
     void materialize(Register to, std::int32_t value) {
         if (fits(value)) {
             word(Opcode::Li, {to}, {}, {imm(value)});
@@ -144,6 +145,17 @@ private:
     void select_target(Instruction& i) override {
         const auto op = decode_opcode(i.opcode);
         switch (op) {
+        case Opcode::CmpPair: {
+            // An unequal high word already gives the final ordering.
+            const auto label = imm(next_label_++);
+            const auto sign = std::get<machine::ImmediateOperand>(i.operands.back()).value;
+            word(sign ? Opcode::Cmpw : Opcode::Cmplw, {cr()}, {i.uses[0], i.uses[1]}, {i.operands[0], i.operands[1]});
+            word(Opcode::Bc, {}, {cr()}, {imm(6), label});
+            word(Opcode::Cmplw, {cr()}, {i.uses[2], i.uses[3]}, {i.operands[2], i.operands[3]});
+            word(Opcode::LocalLabel, {}, {}, {label});
+            keep_ = false;
+            return;
+        }
         case Opcode::MovImmediate:
             debug_anchor();
             materialize(i.defs[0], static_cast<std::int32_t>(std::get<machine::ImmediateOperand>(i.operands[0]).value));

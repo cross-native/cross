@@ -150,6 +150,7 @@ protected:
     // carries does.
     [[nodiscard]] virtual bool absorbed(mir::ValueId) const { return false; }
     virtual bool lower_carry(mir::ValueId) { return false; }
+    virtual bool lower_pair_arithmetic(const mir::ManagedValue&) { return false; }
     // Lowers a value that the target computes in a way of its own, and says
     // whether it did.
     virtual bool lower_combined(const mir::ManagedValue&) { return false; }

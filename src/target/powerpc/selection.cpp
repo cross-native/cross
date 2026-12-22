@@ -61,9 +61,34 @@ private:
     void prepare(const hir::Function&) override {
         count_uses();
         find_fused_comparisons();
+        // A boolean used only for control flow need never enter a GPR.
+        // Follow inverted tests too, counting each MIR edge just once.
+        auto remaining = uses_;
+        const auto consume = [&](mir::ValueId id) {
+            while (--remaining[id.value] == 0) {
+                const auto& item = value(id);
+                if (item.kind == mir::ValueKind::Binary && mir::is_comparison(item.binary) &&
+                    !lives_in_floating(value(item.operands[0]).type)) {
+                    fused_.insert(id.value);
+                    break;
+                }
+                if (!unary_is(id, mir::UnaryOperation::IsZero) ||
+                    lives_in_floating(value(item.operands[0]).type)) break;
+                fused_.insert(id.value);
+                id = item.operands[0];
+            }
+        };
+        for (const auto& block : source_->blocks) {
+            if (options_.compare_select_fusion) for (auto id : block.values) {
+                const auto& item = value(id);
+                if (item.kind == mir::ValueKind::Select) consume(item.operands[0]);
+            }
+            if (options_.compare_branch_fusion && block.terminator.kind == mir::TerminatorKind::ConditionalBranch)
+                consume(*block.terminator.value);
+        }
     }
     bool absorbed(mir::ValueId id) const override { return fused_.contains(id.value); }
-    bool compared_type(hir::TypeId type) const override { return !lives_in_pair(type); }
+    bool compared_type(hir::TypeId) const override { return true; }
     bool implicit_argument(Instruction& call, std::string_view name, std::uint64_t n) override {
         if (name != "cr1eq") return false;
         const auto field = hard(65, 4);
@@ -345,6 +370,62 @@ private:
         if (sign) return static_cast<std::int32_t>(word) >> shift;
         return word >> shift;
     }
+    void with_carry(Instruction& i, bool input) {
+        if (input) i.uses.push_back(hard(ca));
+        i.defs.push_back(hard(ca));
+    }
+    bool lower_pair_arithmetic(const V& item) override {
+        const auto op = item.binary;
+        if (mir::is_comparison(op)) {
+            boolean(reg(item.id), item);
+            return true;
+        }
+        if (op != B::Add && op != B::Subtract) return false;
+        const auto [left, right] = ordered_operands(item);
+        const auto [a, ah] = wide_.at(left.value);
+        const auto [b, bh] = wide_.at(right.value);
+        const auto [lo, hi] = wide_.at(item.id.value);
+        if (const auto n = constant_of(right)) {
+            const auto addend = op == B::Add ? *n : -*n;
+            const auto low = static_cast<std::int32_t>(addend);
+            const auto high = static_cast<std::uint32_t>(addend >> 32);
+            if (!low) {
+                copy(lo, a);
+                immediate(B::Add, hi, ah, high);
+                return true;
+            }
+            if (fits(low) && (high == 0 || high == ~0U)) {
+                with_carry(define(Opcode::Addic, lo, {a}, {static_cast<std::uint64_t>(low)}), false);
+                with_carry(define(high ? Opcode::Addme : Opcode::Addze, hi, {ah}), true);
+                return true;
+            }
+        }
+        if (op == B::Subtract) {
+            const auto n = constant_of(left);
+            if (n && (*n >> 32) == 0 && fits(static_cast<std::int32_t>(*n))) {
+                const auto k = static_cast<std::uint64_t>(static_cast<std::int32_t>(*n));
+                with_carry(define(Opcode::Subfic, lo, {b}, {k}), false);
+                with_carry(define(Opcode::Subfze, hi, {bh}), true);
+            } else {
+                with_carry(define(Opcode::Subfc, lo, {b, a}), false);
+                with_carry(define(Opcode::Subfe, hi, {bh, ah}), true);
+            }
+        } else {
+            with_carry(define(Opcode::Addc, lo, {a, b}), false);
+            with_carry(define(Opcode::Adde, hi, {ah, bh}), true);
+        }
+        return true;
+    }
+    Register pair_difference(const V& item, bool record) {
+        const auto [a, ah] = wide_.at(item.operands[0].value);
+        const auto [b, bh] = wide_.at(item.operands[1].value);
+        const auto lo = compute(Opcode::Xor, 32, {a, b});
+        const auto hi = compute(Opcode::Xor, 32, {ah, bh});
+        const auto result = new_register(32);
+        auto& i = define(record ? Opcode::OrRecord : Opcode::Or, result, {lo, hi});
+        if (record) i.defs.push_back(cr());
+        return result;
+    }
     unsigned compare(const V& item) {
         const auto op = item.binary;
         if (lives_in_floating(value(item.operands[0]).type)) {
@@ -361,6 +442,15 @@ private:
         const bool sign = op == B::SignedLess || op == B::SignedLessEqual ||
                           op == B::SignedGreater || op == B::SignedGreaterEqual;
         const bool equality = op == B::Equal || op == B::NotEqual;
+        if (lives_in_pair(value(item.operands[0]).type)) {
+            if (equality) pair_difference(item, true);
+            else {
+                const auto [a, ah] = wide_.at(item.operands[0].value);
+                const auto [b, bh] = wide_.at(item.operands[1].value);
+                define(Opcode::CmpPair, cr(), {ah, bh, a, b}, {sign});
+            }
+            return condition(op);
+        }
         auto left = item.operands[0], right = item.operands[1];
         auto test = condition(op);
         if (constant_of(left)) {
@@ -385,7 +475,10 @@ private:
         return test;
     }
     unsigned set_flags(mir::ValueId id) {
-        if (fused_.contains(id.value)) return compare(value(id));
+        if (fused_.contains(id.value)) {
+            if (unary_is(id, mir::UnaryOperation::IsZero)) return set_flags(value(id).operands[0]) ^ 4;
+            return compare(value(id));
+        }
         const auto test = promoted(id, false);
         define(Opcode::Cmpwi, cr(), {test}, {0});
         return Ne;
@@ -402,10 +495,14 @@ private:
         insn.uses = {cr()};
     }
     void is_zero(Register to, Register from, bool invert) {
+        if (invert) {
+            const auto tmp = new_register(32);
+            with_carry(define(Opcode::Addic, tmp, {from}, {~std::uint64_t{0}}), false);
+            with_carry(define(Opcode::Subfe, to, {tmp, from}), true);
+            return;
+        }
         const auto zeros = compute(Opcode::Cntlzw, 32, {from});
-        const auto result = invert ? new_register(32) : to;
-        shift(B::ShiftRightLogical, result, zeros, 5);
-        if (invert) define(Opcode::Xori, to, {result}, {1});
+        shift(B::ShiftRightLogical, to, zeros, 5);
     }
     bool immediate(B op, Register to, Register a, std::uint32_t n) {
         const auto signed_word = static_cast<std::int32_t>(n);
@@ -438,7 +535,9 @@ private:
     void boolean(Register to, const V& item) {
         const auto op = item.binary;
         const bool integer = !lives_in_floating(value(item.operands[0]).type);
+        const bool pair = lives_in_pair(value(item.operands[0]).type);
         if (integer && (op == B::Equal || op == B::NotEqual)) {
+            if (pair) return is_zero(to, pair_difference(item, false), op == B::NotEqual);
             auto left = item.operands[0], right = item.operands[1];
             if (constant_of(left)) std::swap(left, right);
             const auto a = reg(left);
@@ -452,8 +551,21 @@ private:
             is_zero(to, low_bits(difference, bits_of(item.operands[0]), 32), op == B::NotEqual);
             return;
         }
-        if (integer && op == B::SignedLess && constant_of(item.operands[1]) == 0) {
-            shift(B::ShiftRightLogical, to, promoted(item.operands[0], true), 31);
+        if (integer && ((op == B::SignedLess && constant_of(item.operands[1]) == 0) ||
+                        (op == B::SignedGreater && constant_of(item.operands[0]) == 0))) {
+            const auto id = item.operands[op == B::SignedLess ? 0 : 1];
+            const auto input = pair ? wide_.at(id.value).second : promoted(id, true);
+            shift(B::ShiftRightLogical, to, input, 31);
+            return;
+        }
+        if (!pair && (op == B::UnsignedLess || op == B::UnsignedGreater)) {
+            const auto a = promoted(item.operands[op == B::UnsignedLess ? 0 : 1], false);
+            const auto b = promoted(item.operands[op == B::UnsignedLess ? 1 : 0], false);
+            const auto diff = new_register(32);
+            const auto mask = new_register(32);
+            with_carry(define(Opcode::Subfc, diff, {b, a}), false);
+            with_carry(define(Opcode::Subfe, mask, {diff, diff}), true);
+            define(Opcode::Neg, to, {mask});
             return;
         }
         const auto test = compare(item);

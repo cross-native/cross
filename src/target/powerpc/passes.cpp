@@ -100,7 +100,7 @@ bool eliminate_redundant_extensions(machine::Function& f) {
             break;
         default: continue;
         }
-        native::replace_extension_with_copy(i);
+        native::replace_with_copy(i);
         changed = true;
     }
     return changed;
@@ -121,6 +121,20 @@ bool fold_fields(machine::Function& f) {
             const auto id = i.defs[0].id;
             const auto op = decode_opcode(i.opcode);
             if (op == Opcode::MovImmediate) constants[id] = imm(i, 0);
+            // Joining the halves of a register pair ORs each with zero.
+            if (op == Opcode::Or || op == Opcode::Xor || op == Opcode::And) {
+                const auto identity = op == Opcode::And ? ~0U : 0U;
+                const auto side = constants[i.uses[0].id] == identity ? 0U : 1U;
+                if (constants[i.uses[side].id] == identity) {
+                    const auto input = i.uses[1 - side];
+                    fields[id] = fields[input.id];
+                    constants[id] = constants[input.id];
+                    i.uses = {input};
+                    native::replace_with_copy(i);
+                    changed = true;
+                    continue;
+                }
+            }
             if (op == Opcode::Or) {
                 auto a = fields[i.uses[0].id], b = fields[i.uses[1].id];
                 if (!a || !b || a->mask != ~b->mask) continue;
@@ -282,7 +296,9 @@ void optimize_selected(native::FunctionLowering& lowering) {
         return options.cprop_registers && native::propagate_word_copies(f, Opcode::Phi);
     });
     passes.add(pass_infos[5], [&](machine::Function& f) {
-        return options.machine_combine && fold_fields(f);
+        if (!options.machine_combine || !fold_fields(f)) return false;
+        if (options.cprop_registers) (void)native::propagate_word_copies(f, Opcode::Phi);
+        return true;
     });
     passes.add(pass_infos[6], [&](machine::Function& f) {
         if (!options.machine_combine || !eliminate_redundant_extensions(f)) return false;
