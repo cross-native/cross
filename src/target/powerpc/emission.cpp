@@ -26,7 +26,7 @@ private:
         if (op == "bl" || op == "bctrl" || op == "mtlr") writes.insert(link_register);
         else if (op == "cror" || op == "stwcx.") writes.insert(flags);
         else if (op == "creqv" || op == "crxor") writes.insert(65);
-        else if (op == "mtctr") writes.insert(ctr);
+        else if (op == "mtctr" || op == "bdnz" || op == "bdz") writes.insert(ctr);
         else if (op == "stwu" || op == "stwux") writes.insert(stack_pointer);
         else if (!op.starts_with("st") && !op.starts_with('b') && !op.starts_with("tw") && sep != text.npos) {
             const auto name = text.substr(sep + 2, text.find(',') - sep - 2);
@@ -97,6 +97,10 @@ private:
         }
         case Opcode::Bc: {
             const auto test = immediate_at(i, 0);
+            if (i.uses.front() == hard(ctr)) {
+                line(std::string(test & 4 ? "bdnz " : "bdz ") + branch_target(i.operands[1]));
+                return;
+            }
             line(std::string(test & 4 ? "bc 4," : "bc 12,") + std::to_string(test & 3) + "," +
                  branch_target(i.operands[1]));
             return;

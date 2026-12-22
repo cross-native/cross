@@ -83,6 +83,7 @@ private:
 
     void branch(Instruction& i, bool inverted) override {
         i.opcode = Opcode::Bc;
+        if (i.uses.front() == hard(ctr)) i.clobbers = {hard(ctr)};
         if (inverted) std::get<machine::ImmediateOperand>(i.operands[0]).value ^= 4;
     }
     void trap(Instruction& i) override { i.opcode = Opcode::Trap; }

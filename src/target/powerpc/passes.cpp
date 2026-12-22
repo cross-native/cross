@@ -272,9 +272,172 @@ void expand_table(machine::Function& f, const hir::Module& module, std::size_t a
     block->instructions.push_back(std::move(dispatch));
 }
 
+// The two inputs of a loop-carried word and the add which steps it.
+struct Induction {
+    machine::Instruction* phi;
+    machine::Instruction* add;
+    machine::Register first, current, next;
+    unsigned step;
+};
+
+std::vector<Induction> inductions(machine::Block& header, machine::Block& latch) {
+    std::vector<Induction> result;
+    for (auto& phi : header.instructions) {
+        if (phi.opcode != Opcode::Phi || phi.uses.size() != 2 || phi.defs.front().mode.bits != 32) continue;
+        const unsigned back = std::get<machine::BlockOperand>(phi.operands.front()).target == latch.id ? 0 : 1;
+        const auto current = phi.defs.front(), next = phi.uses[back];
+        for (auto& add : latch.instructions) {
+            if (add.opcode != Opcode::Addi || add.defs.front() != next || add.uses.front() != current ||
+                !std::holds_alternative<machine::ImmediateOperand>(add.operands[1])) continue;
+            result.push_back({&phi, &add, phi.uses[1 - back], current, next, imm(add, 1)});
+        }
+    }
+    return result;
+}
+
+// A top-tested loop executes its test once more than its body. Counting
+// tests, modulo 2^32, handles both zero trips and a full turn of CTR.
+bool count_loops(machine::Function& f, bool speed) {
+    using I = machine::Instruction;
+    const auto headers = native::innermost_loop_headers(f);
+    const auto depths = native::loop_depths(f);
+    std::vector<bool> unsafe(f.blocks.size());
+    std::vector<unsigned> uses(f.virtual_registers.size());
+    std::vector<const I*> def(uses.size());
+    std::vector<machine::BlockId> origin(uses.size());
+    const auto virt = [](auto r) { return r.kind == machine::RegisterKind::Virtual; };
+    for (const auto& block : f.blocks) {
+        const auto loop = headers[block.id.value];
+        if (loop) for (auto to : block.successors)
+            if (depths[to.value] > depths[block.id.value]) unsafe[*loop] = true;
+        for (const auto& i : block.instructions) {
+            for (auto r : i.uses) if (virt(r)) ++uses[r.id];
+            for (auto r : i.defs) if (virt(r)) {
+                def[r.id] = &i;
+                origin[r.id] = block.id;
+            }
+            if (loop && (i.kind == InstructionKind::Call || i.kind == InstructionKind::IndirectBranch ||
+                         i.opcode == Opcode::Mtctr || i.opcode == Opcode::Builtin))
+                unsafe[*loop] = true;
+        }
+    }
+    const auto constant = [&](auto r) -> std::optional<unsigned> {
+        const auto* i = def[r.id];
+        if (i && i->opcode == Opcode::MovImmediate) return imm(*i, 0);
+        return {};
+    };
+    std::vector<std::vector<I>> setup(f.blocks.size());
+    bool changed = false;
+    for (auto& header : f.blocks) {
+        const auto h = header.id.value;
+        if (headers[h] != h || unsafe[h] || header.predecessors.size() != 2) continue;
+        auto entry = header.predecessors[0], back = header.predecessors[1];
+        if (headers[entry.value] == h) std::swap(entry, back);
+        if (headers[back.value] != h || headers[entry.value] == h || !setup[entry.value].empty()) continue;
+        // A conditional edge from another loop can itself be a CTR latch.
+        if (depths[entry.value] >= depths[h]) continue;
+        auto& latch = f.blocks[back.value];
+        auto& pre = f.blocks[entry.value];
+        if (pre.instructions.back().kind != InstructionKind::Branch &&
+            pre.instructions.back().kind != InstructionKind::ConditionalBranch) continue;
+        const bool top = latch.instructions.back().kind == InstructionKind::Branch;
+        auto& code = top ? header.instructions : latch.instructions;
+        if (code.size() < 2 || code.back().kind != InstructionKind::ConditionalBranch) continue;
+        auto& branch = code.back();
+        auto& cmp = code[code.size() - 2];
+        if (cmp.opcode != Opcode::Cmpwi && cmp.opcode != Opcode::Cmplwi &&
+            cmp.opcode != Opcode::Cmpw && cmp.opcode != Opcode::Cmplw) continue;
+        const auto test = imm(branch, 0);
+        if ((test & 3) != 2) continue;
+        const auto ne = std::get<machine::BlockOperand>(branch.operands[test == 6 ? 1 : 2]).target;
+        const auto eq = std::get<machine::BlockOperand>(branch.operands[test == 6 ? 2 : 1]).target;
+        if (headers[eq.value] == h) continue;
+        if (top ? headers[ne.value] != h : ne != header.id) continue;
+        for (const auto& iv : inductions(header, latch)) {
+            if (cmp.uses.front() != (top ? iv.current : iv.next) || !virt(iv.first)) continue;
+            const bool dedicated = uses[iv.current.id] == 1U + top && uses[iv.next.id] == 1U + !top;
+            if (!speed && (!dedicated || iv.step != ~0U)) continue;
+            const auto first = constant(iv.first);
+            std::optional<unsigned> trips;
+            auto source = iv.first;
+            unsigned shift = 0;
+            if (cmp.uses.size() == 1) {
+                const auto end = imm(cmp, 1);
+                if (iv.step == ~0U && end == 0) {
+                    if (first) trips = *first;
+                } else if (first && iv.step && !((end - *first) % iv.step)) {
+                    trips = (end - *first) / iv.step;
+                } else continue;
+            } else {
+                const auto bound = cmp.uses[1];
+                if (!virt(bound) || !iv.step || headers[origin[bound.id].value] == h) continue;
+                const auto* limit = def[bound.id];
+                if (!limit) continue;
+                // Only use a distance known to be an exact multiple of
+                // the stride. Rounding a misaligned limit could invent an exit.
+                std::optional<unsigned> distance;
+                if (limit->opcode == Opcode::Addi && limit->uses[0] == iv.first &&
+                    std::holds_alternative<machine::ImmediateOperand>(limit->operands[1]))
+                    distance = imm(*limit, 1);
+                else if (first && constant(bound)) distance = *constant(bound) - *first;
+                if (distance && *distance && !(*distance % iv.step)) trips = *distance / iv.step;
+                else if (first == 0 && std::has_single_bit(iv.step) && limit->opcode == Opcode::Rlwinm &&
+                         !(rotate_mask(*limit) & (iv.step - 1)) && top) {
+                    source = bound;
+                    shift = static_cast<unsigned>(std::countr_zero(iv.step));
+                } else continue;
+            }
+            if (!top && iv.step != ~0U && (!trips || !*trips)) continue;
+            auto& init = setup[entry.value];
+            const auto make = [&](Opcode op, machine::Register dst, std::vector<machine::Register> inputs,
+                                  std::vector<machine::Operand> operands) {
+                auto& i = init.emplace_back();
+                i.location = cmp.location;
+                i.opcode = op;
+                i.defs = {dst};
+                i.uses = std::move(inputs);
+                i.operands = std::move(operands);
+            };
+            if (trips) {
+                source = native::clone_register(f, iv.current);
+                make(Opcode::MovImmediate, source, {}, {immediate_operand(*trips + top)});
+            } else {
+                if (shift) {
+                    const auto tmp = native::clone_register(f, iv.current);
+                    make(Opcode::Rlwinm, tmp, {source}, {register_operand(source), immediate_operand(32 - shift),
+                         immediate_operand(shift), immediate_operand(31)});
+                    source = tmp;
+                }
+                if (top) {
+                    const auto tmp = native::clone_register(f, iv.current);
+                    make(Opcode::Addi, tmp, {source}, {register_operand(source), immediate_operand(1)});
+                    source = tmp;
+                }
+            }
+            make(Opcode::Mtctr, hard(ctr), {source}, {register_operand(source)});
+            branch.uses = {hard(ctr)};
+            cmp = {};
+            if (dedicated) {
+                *iv.phi = {};
+                *iv.add = {};
+            }
+            changed = true;
+            break;
+        }
+    }
+    if (changed) for (auto& block : f.blocks) {
+        auto& code = block.instructions;
+        std::erase_if(code, [](const I& i) { return i.kind == InstructionKind::Target && i.opcode.empty(); });
+        auto& init = setup[block.id.value];
+        if (!init.empty())
+            code.insert(code.end() - 1, std::make_move_iterator(init.begin()), std::make_move_iterator(init.end()));
+    }
+    return changed;
+}
+
 enum class Pass {
     PropagateCopies, EliminateRedundantExpressions, EliminateRedundantLoads, EliminateDeadDefinitions, FormJumpTables,
-    FoldFields, EliminateRedundantExtensions, HoistConstants, RotatePhis
+    FoldFields, EliminateRedundantExtensions, HoistConstants, RotatePhis, CountLoops
 };
 using Stage = native::MachineStage;
 constexpr native::MachinePassInfo pass_infos[] = {
@@ -287,6 +450,7 @@ constexpr native::MachinePassInfo pass_infos[] = {
     {Pass::EliminateRedundantExtensions, Stage::Canonicalization, "eliminate-redundant-extensions"},
     {Pass::HoistConstants, Stage::ControlFlow, "hoist-loop-constants"},
     {Pass::RotatePhis, Stage::ControlFlow, "copy-rotating-phis"},
+    {Pass::CountLoops, Stage::ControlFlow, "count-loops"},
 };
 
 } // namespace
@@ -351,6 +515,10 @@ void optimize_selected(native::FunctionLowering& lowering) {
         return i.opcode == Opcode::MovImmediate || i.opcode == Opcode::Lis;
     };
     const auto phi = [](const machine::Instruction& i) { return i.opcode == Opcode::Phi; };
+    passes.add(pass_infos[9], [&](machine::Function& f) {
+        return options.machine_combine && options.register_allocation && !lowering.entity.naked &&
+               count_loops(f, options.optimize_for == OptimizationGoal::Speed);
+    });
     passes.add(pass_infos[7], [&](machine::Function& f) {
         if (!options.move_loop_invariants || !options.register_allocation) return false;
         native::LoopConstantPolicy policy;
