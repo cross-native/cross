@@ -3,6 +3,7 @@
 #include "target/aarch64/linker.hpp"
 
 #include "linker/linker.hpp"
+#include "linker/thunks.hpp"
 #include "target/aarch64/elf.hpp"
 
 #include <algorithm>
@@ -389,15 +390,12 @@ private:
 
     // GNU ld's stub section of a group of code sections, placed after the
     // group's last section.
-    struct Stub {
-        InputSection* after{};
-        InputSection* section{};
+    struct Stub : linker::ThunkSection {
         std::vector<Veneer> veneers;
         std::map<Destination, std::size_t> index;
         std::map<Destination, std::size_t> pads;
     };
 
-    void group_sections(std::span<OutputSection* const> outputs);
     // The address a veneer branches to.
     [[nodiscard]] static std::uint64_t veneer_target(const linker::ContextFactory& context, const Veneer& veneer) {
         if (veneer.pad_group && veneer.pad_group->section && veneer.pad_group->section->output) {
@@ -412,8 +410,8 @@ private:
                                                               const assembler::Relocation& relocation) const {
         const auto& section = context.section();
         const auto group = groups_.find(&section);
-        if (group == groups_.end() || !group->second->section) return std::nullopt;
-        const auto& stub = *group->second;
+        if (!group || !group->section) return std::nullopt;
+        const auto& stub = *group;
         const auto found = stub.index.find(destination(section, relocation));
         if (found == stub.index.end()) return std::nullopt;
         return context.merged(*stub.section, stub.veneers[found->second].offset);
@@ -424,48 +422,12 @@ private:
     std::map<Destination, std::size_t> got_index_;
     bool bti_{};
     void set_gnu_features(std::uint32_t bits) override { bti_ = (bits & 1) != 0; }
-    bool grouped_{};
-    std::vector<std::unique_ptr<Stub>> stubs_;
-    std::unordered_map<const InputSection*, Stub*> groups_;
+    linker::ThunkGroups<Stub> groups_;
 };
-
-void Aarch64Linker::group_sections(std::span<OutputSection* const> outputs) {
-    // GNU ld's group_sections: the code sections of an output section whose
-    // ends lie within the group size of the first one's start share the
-    // stub section after the last of them, as do the sections that end
-    // within the group size after that.
-    for (auto* output : outputs) {
-        std::vector<InputSection*> code;
-        for (auto* section : output->sections) {
-            if ((section->flags & elf::shf_execinstr) != 0) code.push_back(section);
-        }
-        std::size_t head = 0;
-        while (head < code.size()) {
-            const auto start = code[head]->offset;
-            auto last = head;
-            while (last + 1 < code.size() && code[last + 1]->offset + code[last + 1]->size - start < stub_group_size) {
-                ++last;
-            }
-            auto stub = std::make_unique<Stub>();
-            stub->after = code[last];
-            for (auto index = head; index <= last; ++index) groups_[code[index]] = stub.get();
-            const auto stubs_start = code[last]->offset + code[last]->size;
-            auto next = last + 1;
-            while (next < code.size() && code[next]->offset + code[next]->size - stubs_start < stub_group_size) {
-                groups_[code[next++]] = stub.get();
-            }
-            stubs_.push_back(std::move(stub));
-            head = next;
-        }
-    }
-}
 
 bool Aarch64Linker::add_thunks(std::span<OutputSection* const> outputs, const linker::ContextFactory& context,
                                const linker::Insert& insert) {
-    if (!grouped_) {
-        group_sections(outputs);
-        grouped_ = true;
-    }
+    groups_.group(outputs, stub_group_size);
     bool changed = false;
     // A veneer for each B or BL target that its branch does not reach, in
     // the branch's group; veneers stay once created.
@@ -473,8 +435,8 @@ bool Aarch64Linker::add_thunks(std::span<OutputSection* const> outputs, const li
         for (auto* section : output->sections) {
             if (section->relocations.empty()) continue;
             const auto group = groups_.find(section);
-            if (group == groups_.end()) continue;
-            auto& stub = *group->second;
+            if (!group) continue;
+            auto& stub = *group;
             const auto view = context(*section);
             const auto& file = *section->file;
             for (const auto& relocation : section->relocations) {
@@ -514,11 +476,11 @@ bool Aarch64Linker::add_thunks(std::span<OutputSection* const> outputs, const li
                     if (insn != 0xd503245f && insn != 0xd503249f && insn != 0xd50324df &&
                         insn != 0xd503233f && insn != 0xd503237f) {
                         const auto target_group = groups_.find(home);
-                        if (target_group == groups_.end()) {
+                        if (!target_group) {
                             view->error(relocation.offset, "cannot place BTI landing pad near '" + name + "'");
                             return false;
                         }
-                        auto& far = *target_group->second;
+                        auto& far = *target_group;
                         auto [it, first] = far.pads.emplace(key, far.veneers.size());
                         if (first) {
                             Veneer pad{section, index, key.addend, "__" + name + "_bti_veneer"};
@@ -538,24 +500,9 @@ bool Aarch64Linker::add_thunks(std::span<OutputSection* const> outputs, const li
     // Each veneer takes the adrp form while its target lies within 4 GiB of
     // pages, else the long form; the section starts with a branch over the
     // veneers and a nop (GNU ld), and veneers are eight-byte aligned.
-    for (auto& stub : stubs_) {
-        if (stub->veneers.empty()) continue;
-        if (!stub->section) {
-            auto section = std::make_unique<InputSection>();
-            section->file = stub->after->file;
-            section->name = stub->after->name + ".stub";
-            section->flags = elf::shf_alloc | elf::shf_execinstr;
-            section->alignment = 8;
-            stub->section = section.get();
-            insert(*stub->after, std::move(section));
-            changed = true;
-        }
-        // Before its first layout, the section follows its group.
-        const auto base = stub->section->output
-                              ? context(*stub->section)->place(0)
-                              : (context(*stub->after)->place(stub->after->size) + 7) & ~std::uint64_t{7};
+    return groups_.place(context, insert, 8, [&](Stub& stub, std::uint64_t base) {
         std::uint64_t offset = 8;
-        for (auto& veneer : stub->veneers) {
+        for (auto& veneer : stub.veneers) {
             if (!veneer.landing_pad && !veneer.long_form && !page_reaches(veneer_target(context, veneer), base + offset)) {
                 veneer.long_form = true;
                 changed = true;
@@ -563,13 +510,8 @@ bool Aarch64Linker::add_thunks(std::span<OutputSection* const> outputs, const li
             veneer.offset = offset;
             offset += veneer.landing_pad ? 8 : veneer.long_form ? veneer_slot_long : veneer_slot_adrp;
         }
-        if (stub->section->size != offset) {
-            stub->section->size = offset;
-            stub->section->data.assign(offset, 0);
-            changed = true;
-        }
-    }
-    return changed;
+        return offset;
+    }) || changed;
 }
 
 void Aarch64Linker::fill_sections(std::span<InputSection* const> /*sections*/, const linker::ContextFactory& context) {
@@ -599,7 +541,7 @@ void Aarch64Linker::fill_sections(std::span<InputSection* const> /*sections*/, c
             }
         }
     }
-    for (auto& stub : stubs_) {
+    for (auto& stub : groups_.stubs) {
         if (!stub->section) continue;
         auto& section = *stub->section;
         auto& data = section.data;

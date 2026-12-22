@@ -3,10 +3,12 @@
 #include "target/powerpc/linker.hpp"
 
 #include "linker/linker.hpp"
+#include "linker/thunks.hpp"
 #include "target/powerpc/elf.hpp"
 
 #include <algorithm>
 #include <cstdio>
+#include <map>
 #include <memory>
 #include <string>
 #include <utility>
@@ -66,6 +68,53 @@ struct SmallData {
 constexpr SmallData small_data[]{{".sdata", ".sbss", "_SDA_BASE_", 13}, {".sdata2", ".sbss2", "_SDA2_BASE_", 2}};
 constexpr std::uint64_t small_data_bias = 0x8000;
 
+std::int64_t distance(std::uint64_t to, std::uint64_t from) {
+    return static_cast<std::int32_t>(static_cast<std::uint32_t>(to - from));
+}
+
+bool branch24(std::uint32_t type) {
+    return type == r_ppc_rel24 || type == r_ppc_pltrel24 || type == r_ppc_local24pc;
+}
+
+bool reaches(std::int64_t delta) {
+    return delta >= -(1 << 25) && delta < (1 << 25);
+}
+
+// PLTREL24's addend locates the caller's GOT pointer, not the callee.
+std::int64_t branch_addend(const assembler::Relocation& relocation) {
+    return relocation.type == r_ppc_pltrel24 ? 0 : relocation.addend;
+}
+
+struct Destination {
+    const void* symbol;
+    std::uint32_t index;
+    std::int64_t addend;
+    auto operator<=>(const Destination&) const = default;
+};
+
+Destination destination(const InputSection& section, const assembler::Relocation& relocation) {
+    const auto index = relocation.symbol.value;
+    const auto& file = *section.file;
+    if (index < file.symbols.size() && file.symbols[index].global)
+        return {file.symbols[index].global, 0, branch_addend(relocation)};
+    return {&file, index, branch_addend(relocation)};
+}
+
+std::uint64_t branch_target(const linker::RelocationContext& view, const assembler::Relocation& relocation) {
+    const auto symbol = view.symbol(relocation.symbol.value);
+    const auto addend = static_cast<std::uint64_t>(branch_addend(relocation));
+    return symbol.merge ? view.merged(*symbol.merge, addend) : symbol.value + addend;
+}
+
+struct Stub : linker::ThunkSection {
+    struct Veneer {
+        InputSection* caller;
+        assembler::Relocation relocation;
+    };
+    std::vector<Veneer> veneers;
+    std::map<Destination, std::uint64_t> offsets;
+};
+
 class PowerPcLinker final : public linker::Target {
 public:
     bool add_object(const InputFile& file, Diagnostics& diagnostics) override {
@@ -89,6 +138,46 @@ public:
         return {};
     }
     void relocate(const linker::RelocationContext& context, std::span<std::uint8_t> bytes) const override;
+    bool add_thunks(std::span<OutputSection* const> outputs, const linker::ContextFactory& context,
+                    const linker::Insert& insert) override {
+        // Leave one MiB of the branch range for the stubs themselves.
+        groups_.group(outputs, 31U << 20);
+        for (auto* output : outputs) for (auto* section : output->sections) {
+            auto* stub = groups_.find(section);
+            if (!stub || section->relocations.empty()) continue;
+            const auto view = context(*section);
+            for (const auto& relocation : section->relocations) {
+                if (!branch24(relocation.type)) continue;
+                const auto symbol = view->symbol(relocation.symbol.value);
+                if (symbol.undefined || symbol.removed) continue;
+                const auto delta = distance(branch_target(*view, relocation), view->place(relocation.offset));
+                if (reaches(delta) || (delta & 3)) continue;
+                if (stub->offsets.emplace(destination(*section, relocation), 4 + 16 * stub->veneers.size()).second)
+                    stub->veneers.push_back({section, relocation});
+            }
+        }
+        return groups_.place(context, insert, 4, [](const Stub& stub, std::uint64_t) {
+            return 4 + 16 * stub.veneers.size();
+        });
+    }
+
+    void fill_sections(std::span<InputSection* const>, const linker::ContextFactory& context) override {
+        for (const auto& stub : groups_.stubs) {
+            if (!stub->section) continue;
+            auto& data = stub->section->data;
+            // Fallthrough skips the group. bctr preserves the caller's LR.
+            write_bytes(data, 0, 0x48000000 | data.size(), 4);
+            std::uint64_t at = 4;
+            for (const auto& veneer : stub->veneers) {
+                const auto target = branch_target(*context(*veneer.caller), veneer.relocation);
+                write_bytes(data, at, 0x3d800000 | (((target + 0x8000) >> 16) & 0xffff), 4); // lis r12,ha
+                write_bytes(data, at + 4, 0x398c0000 | (target & 0xffff), 4); // addi r12,r12,l
+                write_bytes(data, at + 8, 0x7d8903a6, 4); // mtctr r12
+                write_bytes(data, at + 12, 0x4e800420, 4); // bctr
+                at += 16;
+            }
+        }
+    }
 
     // An empty section at the start of each small data area that a
     // relocation or a reference to its base uses, which places the base.
@@ -137,6 +226,7 @@ public:
     bool store_addend(std::uint32_t, std::int64_t, std::span<std::uint8_t>) const override { return false; }
 
 private:
+    linker::ThunkGroups<Stub> groups_;
     InputSection* areas_[std::size(small_data)]{};
 };
 
@@ -179,9 +269,6 @@ void PowerPcLinker::relocate(const linker::RelocationContext& context, std::span
         // Addresses have 32 bits, so sums and differences wrap there.
         const auto s_a = (symbol.removed || symbol.undefined ? a
                           : symbol.merge ? context.merged(*symbol.merge, a) : symbol.value + a) & 0xffffffffU;
-        const auto distance = [](std::uint64_t to, std::uint64_t from) {
-            return std::int64_t{static_cast<std::int32_t>(static_cast<std::uint32_t>(to - from))};
-        };
         const auto in_range = [&](std::int64_t value, std::int64_t low, std::int64_t high) {
             if (value >= low && value <= high) return true;
             context.error(offset, what + " out of range: " + std::to_string(value) + " is not in [" + std::to_string(low) +
@@ -241,12 +328,16 @@ void PowerPcLinker::relocate(const linker::RelocationContext& context, std::span
             context.pc_relative(offset);
             // A branch to an undefined weak symbol goes to the next
             // instruction.
-            // A static program calls the function itself: the addend of a
-            // call through the procedure linkage table only says where the
-            // caller's register points into its global offset table.
-            const auto value = symbol.undefined ? 4 : distance(type == r_ppc_pltrel24 ? symbol.value : s_a, p);
-            if (type == r_ppc_rel24 || type == r_ppc_pltrel24 || type == r_ppc_local24pc) branch(value, 0x03fffffcU, 26);
-            else branch(value, 0xfffcU, 16);
+            auto value = symbol.undefined ? 4 : distance(type == r_ppc_pltrel24 ? symbol.value : s_a, p);
+            if (branch24(type)) {
+                if (!reaches(value) && !(value & 3)) {
+                    if (const auto* stub = groups_.find(&section)) {
+                        const auto it = stub->offsets.find(destination(section, relocation));
+                        if (it != stub->offsets.end()) value = distance(context.merged(*stub->section, it->second), p);
+                    }
+                }
+                branch(value, 0x03fffffcU, 26);
+            } else branch(value, 0xfffcU, 16);
             break;
         }
         case r_ppc_rel32:

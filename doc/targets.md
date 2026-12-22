@@ -2029,6 +2029,12 @@ calling such code set `r13` to `_SDA_BASE_` and `r2` to `_SDA2_BASE_`;
 keep each area within 32 KiB on either side of its base. A naked function
 that binds either selected register uses full addresses throughout.
 
+`b` and `bl` reach 32 MiB in either direction, less one instruction
+forward. For more distant targets `ld` inserts a nearby thunk that loads
+the address in `r12`, copies it to `ctr` and jumps with `bctr`, preserving
+the return address. Handwritten callers must allow for those clobbers.
+Conditional branches still have to reach their targets directly.
+
 `-march=CPU` selects the processor: `generic`, `601`, `603`, `603e`, `604`,
 `604e`, `740`, `750`, `g3`, `750cl`, `gekko` (Nintendo GameCube), `broadway`
 (Wii), or `espresso` (Wii U). Its features are `hard-float`, `fp-graphics`

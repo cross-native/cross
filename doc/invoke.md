@@ -2827,8 +2827,9 @@ the small data relocations `SDAREL16`, `EMB_SDA2REL`, and `EMB_SDA21`. The last
 one chooses the base register by the section of its symbol: `r13` for `.sdata`
 and `.sbss`, `r2` for `.sdata2` and `.sbss2`. `_SDA_BASE_` and `_SDA2_BASE_`
 lie 32 KiB past the start of `.sdata` and `.sdata2`; `ld` defines each when an
-object uses its area, unless an input or the script does. A branch that does
-not reach its target is an error.
+object uses its area, unless an input or the script does. `ld` inserts
+range-extension thunks for `REL24`, `PLTREL24` and `LOCAL24PC`. A conditional
+branch that does not reach its target is an error.
 
 **AArch64.** `ld` applies `R_AARCH64_ABS64`, `ABS32`, `ABS16`, `PREL64`,
 `PREL32`, `PREL16`, `ADR_PREL_LO21`, `ADR_PREL_PG_HI21` and its `_NC` form,

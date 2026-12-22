@@ -75,9 +75,9 @@ for number, (title, text) in enumerate(ASSEMBLER.items()):
 
 START = "\t.globl _start\n_start:\n"
 LINKER = {
-    "far": (START + "\tbl far\n\t.section .far, \"ax\"\nfar:\tblr\n",
+    "far": (START + "\tbeq far\n\t.section .far, \"ax\"\nfar:\tblr\n",
             "SECTIONS { .text 0x10000 : { *(.text) } .far 0x4000000 : { *(.far) } }",
-            ["R_PPC_REL24 against '.far' out of range: 67043328 is not in [-33554432, 33554428]"]),
+            ["R_PPC_REL14 against '.far' out of range: 67043328 is not in [-32768, 32764]"]),
     "unaligned": (START + "\tb elsewhere\n", "elsewhere = 0x10002; SECTIONS { .text 0x10000 : { *(.text) } }",
                   ["R_PPC_REL24 against 'elsewhere': 0x2 is not a multiple of 4"]),
     "plain": (START + "\tlwz 3, value@sda21(0)\n\t.data\nvalue:\t.long 1\n", None,
