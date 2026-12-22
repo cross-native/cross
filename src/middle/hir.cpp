@@ -10,6 +10,7 @@
 #include "target/subtarget.hpp"
 
 #include <algorithm>
+#include <array>
 #include <cstdint>
 #include <limits>
 #include <map>
@@ -97,6 +98,14 @@ std::string model_entity_name(std::string_view qualified_name, const FreshIdenti
     return result;
 }
 
+// Adds `base`, or the first free name `base.N`, to `names`; returns N or 0.
+std::uint32_t first_free_name(std::unordered_set<std::string>& names, const std::string& base) {
+    std::uint32_t ordinal = 0;
+    auto name = base;
+    while (!names.insert(name).second) name = base + '.' + std::to_string(++ordinal);
+    return ordinal;
+}
+
 // The internal symbol of a compilation-group entity. A named group's symbols
 // carry its name, so several groups in one object keep them apart.
 std::string group_symbol(const CompilerOptions& options, std::string_view name) {
@@ -148,6 +157,19 @@ const Attribute* object_attribute(const ObjectDecl& object, std::string_view nam
         if (attribute.name == name) return &attribute;
     }
     return nullptr;
+}
+
+// Whether a mangling's `local` rule names the entity: a definition or
+// declaration that is not global and has no explicit name.
+template <typename Entity>
+bool named_by_local_rule(const Entity& entity) {
+    const auto* declaration = entity.definition ? entity.definition
+        : entity.declarations.empty() ? nullptr : entity.declarations.back();
+    if (entity.linkage == Linkage::Global || entity.weakref_target || !declaration) return false;
+    if constexpr (requires { declaration->attribute("link_name"); })
+        return decode_attribute_string(declaration->attribute("link_name")).empty();
+    else
+        return decode_attribute_string(object_attribute(*declaration, "link_name")).empty();
 }
 
 std::string resolved_link_name(const ObjectDecl& object,
@@ -309,7 +331,7 @@ public:
         finish_symbol_indirections();
         co_await finish_patch_sink_indices_async();
         if (resource_failed()) co_return std::move(module_);
-        number_repeated_local_names();
+        number_local_names();
         diagnose_symbol_collisions();
         co_return std::move(module_);
     }
@@ -2886,65 +2908,32 @@ private:
         }
     }
 
-    // A mangling's `local` rule may give local definitions of several source
-    // units, or a local and another definition, one name: in module order,
-    // each repeat takes the first free `.N` suffix, as C compilers number
-    // repeated local statics.
-    void number_repeated_local_names() {
+    // Repeated local names in link symbols and in the source names that the
+    // object records.
+    void number_local_names() {
         const auto* mangling = model_registry().find_mangling(options_.mangling);
         const bool number_links = mangling && mangling->local;
-        const auto ruled = [](const auto& entity, const auto* declaration, bool named) {
-            return entity.linkage != Linkage::Global && !entity.weakref_target &&
-                   declaration && !named;
-        };
-        const auto function_ruled = [&](const Function& function) {
-            const auto* declaration = function.definition ? function.definition
-                : function.declarations.empty() ? nullptr : function.declarations.back();
-            return ruled(function, declaration, declaration &&
-                !decode_attribute_string(declaration->attribute("link_name")).empty());
-        };
-        const auto object_ruled = [&](const Object& object) {
-            const auto* declaration = object.definition ? object.definition
-                : object.declarations.empty() ? nullptr : object.declarations.back();
-            return ruled(object, declaration, declaration &&
-                !decode_attribute_string(object_attribute(*declaration, "link_name")).empty());
-        };
-        std::unordered_set<std::string> links, sources;
+        std::unordered_set<std::string> sources;
         const auto source_spelling = [](const auto& entity) -> const std::string& {
             return entity.linker_source_name.empty() ? entity.source_name : entity.linker_source_name;
         };
-        const auto reserve = [&](const auto& entity) {
-            if (number_links) links.insert(entity.link_symbol);
-            sources.insert(source_spelling(entity));
-        };
         for (const auto& function : module_.functions)
-            if (!function_ruled(function)) reserve(function);
+            if (!named_by_local_rule(function)) sources.insert(source_spelling(function));
         for (const auto& object : module_.objects)
-            if (!object_ruled(object)) reserve(object);
+            if (!named_by_local_rule(object)) sources.insert(source_spelling(object));
         for (const auto& label : module_.labels) {
             if (!label.is_global) continue;
-            if (number_links) links.insert(label.link_symbol);
             sources.insert(label.linker_source_name.empty() ? label.qualified_name : label.linker_source_name);
         }
         // The source key gets the same disambiguation an unmangled
         // local link name would get in this compilation group.
-        const auto number = [](auto& names, const std::string& base) {
-            unsigned ordinal = 0;
-            auto name = base;
-            while (!names.insert(name).second) name = base + '.' + std::to_string(++ordinal);
-            return ordinal;
-        };
-        const auto number_entity = [&](auto& entity) {
-            const auto& spelling = source_spelling(entity);
-            const auto source_ordinal = number(sources, spelling);
-            if (source_ordinal) entity.linker_source_name = spelling + '.' + std::to_string(source_ordinal);
-            if (number_links) {
-                const auto ordinal = number(links, entity.link_symbol);
-                if (ordinal) entity.link_symbol += '.' + std::to_string(ordinal);
-            }
+        const auto number_source = [&](auto& entity) {
+            const auto spelling = source_spelling(entity);
+            if (const auto ordinal = first_free_name(sources, spelling))
+                entity.linker_source_name = spelling + '.' + std::to_string(ordinal);
         };
         for (auto& function : module_.functions) {
-            const bool local = function_ruled(function);
+            const bool local = named_by_local_rule(function);
             if (!options_.profile_sample_use.empty()) {
                 // The file component depends on linkage after whole-program internalization.
                 std::string_view name = function.link_symbol;
@@ -2952,10 +2941,11 @@ private:
                     name = sample::local_symbol(name);
                 function.line_identity = sample::escape_token(name);
             }
-            if (local) number_entity(function);
+            if (local) number_source(function);
         }
         for (auto& object : module_.objects)
-            if (object_ruled(object)) number_entity(object);
+            if (named_by_local_rule(object)) number_source(object);
+        number_repeated_local_names(std::array{&module_}, options_);
     }
 
     void diagnose_symbol_collisions() {
@@ -4428,6 +4418,45 @@ std::optional<std::uint64_t> layout_size(const Module& module, const TypePtr& ty
     if (!alignment) return {};
     const auto storage = requested_storage({*size, *alignment}, type->alignment);
     return storage ? std::optional{storage->size} : std::nullopt;
+}
+
+void number_repeated_local_names(std::span<Module* const> modules, const CompilerOptions& options) {
+    const auto* mangling = model_registry().find_mangling(options.mangling);
+    if (!mangling || !mangling->local) return;
+    std::unordered_set<std::string> names;
+    for (const auto* module : modules) {
+        for (const auto& function : module->functions)
+            if (!named_by_local_rule(function)) names.insert(function.link_symbol);
+        for (const auto& object : module->objects)
+            if (!named_by_local_rule(object)) names.insert(object.link_symbol);
+        for (const auto& label : module->labels)
+            if (label.is_global) names.insert(label.link_symbol);
+    }
+    for (auto* module : modules) {
+        std::unordered_map<std::string, std::string> renamed;
+        const auto number = [&](auto& entity) {
+            if (!named_by_local_rule(entity)) return;
+            auto name = entity.link_symbol;
+            // Numbering the module alone may have added a suffix.
+            if (entity.link_ordinal) name.resize(name.rfind('.'));
+            entity.link_ordinal = first_free_name(names, name);
+            if (entity.link_ordinal) name += '.' + std::to_string(entity.link_ordinal);
+            if (name == entity.link_symbol) return;
+            renamed.emplace(entity.link_symbol, name);
+            entity.link_symbol = std::move(name);
+        };
+        for (auto& function : module->functions) number(function);
+        for (auto& object : module->objects) number(object);
+        // Within one module an alias names the definition that keeps the name.
+        if (modules.size() == 1) continue;
+        const auto follow = [&](auto& entity) {
+            if (!entity.alias_target) return;
+            if (const auto found = renamed.find(*entity.alias_target); found != renamed.end())
+                entity.alias_target = found->second;
+        };
+        for (auto& function : module->functions) follow(function);
+        for (auto& object : module->objects) follow(object);
+    }
 }
 
 unsigned pointer_bits(const Module& module, std::uint32_t address_space) {

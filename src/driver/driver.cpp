@@ -2862,7 +2862,15 @@ int run_cc(int argc, char** argv, Diagnostics& diagnostics, CompilerOptions& opt
 
     for (auto& group : groups)
         if (!analyze(*group)) return 1;
-    if (groups.size() > 1 && !check_group_symbols(groups, diagnostics)) return 1;
+    if (groups.size() > 1) {
+        // Groups with an output of their own keep the names they would have alone.
+        if (modules.empty()) {
+            std::vector<hir::Module*> joined;
+            for (auto& group : groups) joined.push_back(&*group->hir);
+            hir::number_repeated_local_names(joined, options);
+        }
+        if (!check_group_symbols(groups, diagnostics)) return 1;
+    }
     // $::eval items run in command-line order of their units, then in
     // source order.
     std::unordered_map<std::string_view, std::size_t> positions;

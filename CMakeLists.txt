@@ -20967,6 +20967,14 @@ if(BUILD_TESTING)
         LABELS "check.codegen;arch.mips;backend.native;feature.groups;feature.driver"
         SKIP_RETURN_CODE 77)
     foreach(arch IN ITEMS x86_64 aarch64 mips)
+        add_test(NAME cross_group_local_names_${arch}
+            COMMAND "${Python3_EXECUTABLE}" -B "${CMAKE_SOURCE_DIR}/test/language/groups/local_names.py"
+                    $<TARGET_FILE:cross_cc> $<TARGET_FILE:cross_as> $<TARGET_FILE:cross_ld> "${arch}"
+                    "${CMAKE_CURRENT_BINARY_DIR}/group-local-names/${arch}")
+        set_tests_properties(cross_group_local_names_${arch} PROPERTIES
+            LABELS "check.runtime;arch.${arch};backend.native;feature.groups;feature.linkage;feature.model;feature.calls")
+    endforeach()
+    foreach(arch IN ITEMS x86_64 aarch64 mips)
         add_test(NAME cross_whole_program_${arch}
             COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/test/language/groups/whole_program.py"
                     $<TARGET_FILE:cross_cc> $<TARGET_FILE:cross_as> $<TARGET_FILE:cross_ld>

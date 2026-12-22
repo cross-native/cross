@@ -17,6 +17,7 @@
 #include <mutex>
 #include <optional>
 #include <set>
+#include <span>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -283,6 +284,8 @@ struct Function {
     // A compiler specialization of this function, emitted right after it.
     std::optional<FunctionId> clone_of;
     std::string link_symbol;
+    // The `.N` suffix of `link_symbol`; see number_repeated_local_names.
+    std::uint32_t link_ordinal{};
     // Recorded before local numbering and inherited by specializations.
     std::string line_identity{};
     Linkage linkage{Linkage::Group};
@@ -376,6 +379,7 @@ struct Object {
     // Command-line position of the source unit.
     std::uint32_t unit_index{};
     std::string link_symbol;
+    std::uint32_t link_ordinal{};
     Linkage linkage{Linkage::Group};
     TypeId type;
     std::optional<std::string> section;
@@ -665,6 +669,11 @@ bool stabilize_label_address(Module& module, LabelId label,
 // The assembler-local symbol of a label that is not global.
 [[nodiscard]] std::string local_label_symbol(const Module& module, const Label& label,
                                              std::string_view prefix = ".L");
+// A mangling's `local` rule may give local definitions of several source
+// units, or a local and another definition, one name: in the order of the
+// modules that one output joins, each repeat takes the first free `.N`
+// suffix, as C compilers number repeated local statics.
+void number_repeated_local_names(std::span<Module* const> modules, const CompilerOptions& options);
 // Whether `left` is emitted before `right`: by unit and definition, each
 // clone right after the function it specializes.
 [[nodiscard]] bool emitted_before(const Module& module, FunctionId left, FunctionId right);
