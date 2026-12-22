@@ -66,3 +66,19 @@
         selected ^= flag;
     return selected + x;
 }
+
+// The mask needs no instruction after the shift. Its variable must not
+// appear in the shared register before the shift has run.
+[[noinline]] global u32 masked(in u32 a, in u32 b, in u32 c) {
+    u64 A = ((u64)a << 32) | (u64)(b ^ 0x9e3779b9u32);
+    u64 B = ((u64)c << 29) ^ (u64)b ^ 0x0123456789abcdefu64;
+    u64 spread = (u64)((i64)(0u64 - (c != 0u64 - A ? 1u64 : 0u64)) >> (a < 21u32 ? 11u32 : 12u32));
+    u32 low = (u32)(B >> 11);
+    u32 field = b >> 10 & 0x3fffffu32;
+    u32 rounds = (u32)(spread >> 21) & 7u32;
+    while (rounds != 0u32) {
+        field = (u32)((i32)(u32)B >> 18) & 0x1fffffffu32;
+        rounds = rounds - 1u32;
+    }
+    return low ^ field ^ (u32)(spread ^ (spread >> 32));
+}

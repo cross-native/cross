@@ -19793,6 +19793,9 @@ private:
             subtarget_.latency(Instruction::Leaq) <= subtarget_.latency(Instruction::Addq) +
                                                      subtarget_.latency(Instruction::Movq);
         std::optional<std::vector<unsigned>> capture_reads;
+        // Without its definition a result would look live from the entry on.
+        // Variables that hold it hold the value it equals instead.
+        std::unordered_map<std::uint32_t, std::optional<machine::Register>> equal;
         for (auto& block : current_.blocks) {
             for (std::size_t i = 1; capture_sums && i < block.instructions.size(); ++i) {
                 const auto& copy = block.instructions[i - 1];
@@ -19816,7 +19819,7 @@ private:
                 if ((*capture_reads)[value.id] == 1)
                     current_.virtual_register_assignments[value.id] = machine::PhysicalRegisterId{incoming.id};
             }
-            std::erase_if(block.instructions, [&](const machine::Instruction& value) {
+            const auto redundant = [&](const machine::Instruction& value) {
                 if (value.defs.size() != 1 || value.uses.size() != 1 ||
                     value.uses.front().kind == machine::RegisterKind::Physical) return false;
                 const auto result = value.defs.front();
@@ -19832,7 +19835,29 @@ private:
                 const auto* mask = std::get_if<machine::ImmediateOperand>(&value.operands[1]);
                 return mask && mask->value == proof->second.bits && register_unit(current_, input) &&
                        same_storage(current_, result, input);
+            };
+            std::erase_if(block.instructions, [&](const machine::Instruction& value) {
+                if (!redundant(value)) return false;
+                if (!current_.debug_states.empty() && value.defs.front().kind == machine::RegisterKind::Virtual &&
+                    !equal.emplace(value.defs.front().id, value.uses.front()).second)
+                    equal[value.defs.front().id].reset();
+                return true;
             });
+        }
+        if (equal.empty()) return;
+        // A result that another definition writes too keeps its name.
+        for (const auto& block : current_.blocks)
+            for (const auto& instruction : block.instructions)
+                for (const auto def : instruction.defs)
+                    if (def.kind == machine::RegisterKind::Virtual) equal.erase(def.id);
+        for (auto& state : current_.debug_states) {
+            for (auto& binding : state) {
+                while (binding.value && binding.value->kind == machine::RegisterKind::Virtual) {
+                    const auto same = equal.find(binding.value->id);
+                    if (same == equal.end() || !same->second || same->second->mode != binding.value->mode) break;
+                    binding.value = same->second;
+                }
+            }
         }
     }
 

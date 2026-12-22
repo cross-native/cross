@@ -99,6 +99,12 @@ if arch == "x86_64":
     selected = variable(info, "selected")
     assert at(selected, pc) == ["DW_OP_reg0 RAX"], selected
 
+    _, (reg, following) = instruction(text, "masked", r"shrl\s+\$0xa, %e(\w+)\n\s*([0-9a-f]+):")
+    field = variable(info, "field")
+    starts = [int(lo, 16) for lo in re.findall(r"\[(0x\w+), ", field)]
+    assert min(starts) == int(following, 16), field
+    assert at(field, min(starts)) == [f"DW_OP_reg4 R{reg.upper()}"], field
+
 if arch == "aarch64":
     text, info = compile_case(arch, "-O1", edges)
     arg = variable(info, "arg")
