@@ -8144,7 +8144,9 @@ private:
         // in the AST; translation-only source may run in another expansion.
         case_value_(node, *value);
         if (!evaluation_only(function_))
-            replace_eval_value(node.expression, EvalValue{value->value, builtin_type(value->type)});
+            // An enumerator keeps its type for -Wenum-conversion.
+            replace_eval_value(node.expression, EvalValue{value->value,
+                label && !label->nominal_name.empty() && label->builtin == value->type ? label : builtin_type(value->type)});
     }
 
     bool direct_goto(const Expr& target) {
@@ -21879,7 +21881,7 @@ public:
 private:
     static bool conversions(const Diagnostics& diagnostics) {
         return diagnostics.enabled(Warning::Conversion) || diagnostics.enabled(Warning::SignConversion) ||
-            diagnostics.enabled(Warning::FloatConversion);
+            diagnostics.enabled(Warning::FloatConversion) || diagnostics.enabled(Warning::EnumConversion);
     }
 
     TypePtr type(const Expr& expression, bool decay = true) {
@@ -22140,6 +22142,8 @@ private:
             co_return;
         }
         const auto source_type = type(value);
+        if (diagnostics_.enabled(Warning::EnumConversion) && enumeration(destination))
+            co_await enumeration_async(value, destination);
         const auto source = arithmetic(source_type);
         const auto target = arithmetic(destination);
         if (!source || !target || (!target->floating && target->integer.is_bool) ||
@@ -22208,6 +22212,72 @@ private:
         if (!exact)
             warn(Warning::FloatConversion, location, "conversion from '" + from + "' to '" + to +
                 "' changes the value of a constant");
+    }
+
+    // --- -Wenum-conversion ---
+
+    static bool enumeration(const TypePtr& type) {
+        return type && type->kind == Type::Kind::Builtin && !type->nominal_name.empty();
+    }
+
+    // Whether `expression` has the enumeration type `wanted`, or starts from
+    // a value of it: `first + index`, `flags | bit`, `flags & ~bit`.
+    bool belongs(const Expr& expression, const TypePtr& wanted) {
+        const auto* node = &expression;
+        while (true) {
+            if (const auto own = type(*node); enumeration(own)) return own->nominal_key() == wanted->nominal_key();
+            const bool from_left = node->kind == Expr::Kind::Parenthesized ||
+                (node->kind == Expr::Kind::Unary && node->text == "~") ||
+                (node->kind == Expr::Kind::Binary && (node->text == "+" || node->text == "-" || node->text == "|" ||
+                 node->text == "&" || node->text == "^"));
+            if (!from_left || !node->left) return false;
+            node = node->left.get();
+        }
+    }
+
+    // Whether `expression` may stand for a value of `wanted`. Zero may: it
+    // means none in most enumerations.
+    EvaluationTask<bool> stands_for_async(const Expr& expression, const TypePtr& wanted) {
+        if (belongs(expression, wanted)) co_return true;
+        if (enumeration(type(expression))) co_return false;
+        const auto constant = co_await constant_async(expression);
+        co_return constant && !constant->floating && !constant->truthy();
+    }
+
+    // Reports the parts of `value` that make a value of another type an
+    // enumerator without a cast.
+    EvaluationTask<void> enumeration_async(const Expr& value, const TypePtr& wanted) {
+        const auto* node = &value;
+        while (node->kind == Expr::Kind::Parenthesized && node->left) node = node->left.get();
+        if (node->kind == Expr::Kind::Conditional && node->right && node->third) {
+            co_await enumeration_async(*node->right, wanted);
+            co_await enumeration_async(*node->third, wanted);
+            co_return;
+        }
+        if (co_await stands_for_async(*node, wanted)) co_return;
+        const auto own = type(*node);
+        if (!arithmetic(own)) co_return;
+        warn(Warning::EnumConversion, node->location, "implicit conversion from " + operand_name(own) + " to " +
+            operand_name(wanted));
+    }
+
+    static std::string operand_name(const TypePtr& type) {
+        return "'" + type_name(callable_parameter_type(type, ParameterMode::In)) + "'";
+    }
+
+    // A variable of enumeration type compares with values of its type. An
+    // enumerator may also name the bound or the value of an integer.
+    EvaluationTask<void> enumeration_comparison_async(const Expr& left, const Expr& right, SourceLocation location) {
+        const auto left_type = type(left), right_type = type(right);
+        for (const auto& [wanted, own, other] : {std::tuple{left_type, &left, &right}, std::tuple{right_type, &right, &left}}) {
+            if (!enumeration(wanted)) continue;
+            const auto other_type = type(*other);
+            if (!enumeration(other_type) && co_await constant_async(*own)) continue;
+            if (!arithmetic(other_type) || co_await stands_for_async(*other, wanted)) continue;
+            warn(Warning::EnumConversion, location, "comparison of " + operand_name(wanted) + " with " +
+                operand_name(other_type));
+            co_return;
+        }
     }
 
     // --- Explicit casts ---
@@ -22295,10 +22365,13 @@ private:
     }
 
     EvaluationTask<void> comparison_async(const Expr& node) {
-        if (!diagnostics_.enabled(Warning::SignCompare) || !node.left || !node.right) co_return;
+        if (!node.left || !node.right) co_return;
         const auto& operation = node.text;
         if (operation != "<" && operation != "<=" && operation != ">" && operation != ">=" &&
             operation != "==" && operation != "!=") co_return;
+        if (diagnostics_.enabled(Warning::EnumConversion))
+            co_await enumeration_comparison_async(*node.left, *node.right, node.location);
+        if (!diagnostics_.enabled(Warning::SignCompare)) co_return;
         const auto left_type = type(*node.left);
         const auto right_type = type(*node.right);
         const auto left = arithmetic(left_type);
@@ -22584,10 +22657,18 @@ private:
                 if (const auto value = co_await constant_async(*selector)) end_->constant(*selector, *value);
             }
         }
+        if (node.kind == Statement::Kind::Case && node.expression && !selectors_.empty() &&
+            enumeration(selectors_.back()) && !(co_await stands_for_async(*node.expression, selectors_.back())))
+            warn(Warning::EnumConversion, node.expression->location, "case value of type " +
+                operand_name(type(*node.expression)) + " for " + operand_name(selectors_.back()));
+        const bool selects = node.kind == Statement::Kind::Switch && node.condition &&
+            diagnostics_.enabled(Warning::EnumConversion);
+        if (selects) selectors_.push_back(type(*node.condition));
         for (const auto& increment : node.increments) co_await expression_async(*increment);
         for (const auto& child : node.statements) co_await statement_async(*child);
         if (node.first && node.kind != Statement::Kind::For) co_await statement_async(*node.first);
         if (node.second) co_await statement_async(*node.second);
+        if (selects) selectors_.pop_back();
         if (scoped) types_.local_types.resize(saved);
         forget();
     }
@@ -22596,6 +22677,8 @@ private:
     Diagnostics& diagnostics_;
     const FunctionDecl& function_;
     CheckerEvaluators& checkers_;
+    // The types that the enclosing switches select on.
+    std::vector<TypePtr> selectors_;
     std::uint64_t resources_{program_.evaluation_resource_errors};
     bool library_{};
     bool has_null_proofs_{};

@@ -18,6 +18,8 @@ std::span<const WarningInfo, warning_count> warning_table() {
         {"conversion", false,
          "implicit integer conversions that may change a value"},
         {"cpp", true, "#warning directives"},
+        {"enum-conversion", false,
+         "implicit conversions to an enumeration, and comparisons of one, with a number or another enumeration"},
         {"float-conversion", false,
          "implicit conversions that lose floating precision"},
         {"format", false, "arguments that do not match a call's format string"},

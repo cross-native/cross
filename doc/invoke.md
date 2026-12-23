@@ -840,6 +840,7 @@ keeps that setting whatever groups it also enables, wherever they appear, so
 | `-Wconversion` | none | An implicit integer conversion that may change a value: in an initializer, an assignment, an argument, or a `return`. |
 | `-Wsign-conversion` | `-Wconversion` | An implicit integer conversion that may change the sign of a value. |
 | `-Wfloat-conversion` | `-Wconversion` | An implicit conversion from a floating type to an integer or to a narrower floating type. |
+| `-Wenum-conversion` | none | A number or a value of another enumeration where an enumeration is expected: in an initializer, an assignment, an argument, a `return`, a `case` label, or a comparison with a variable of enumeration type. A cast, a constant zero, and `+`, `-`, `\|`, `&` or `^` with a value of the enumeration on the left are accepted. An enumerator may be compared with an integer. |
 
 For `-Wcast-function-type`, a cast to `void (*)()` may erase the signature if
 both types use the same ABI, are nonvariadic, and use automatic locations,

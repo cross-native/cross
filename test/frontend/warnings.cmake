@@ -499,6 +499,66 @@ endif()
 # -Wall and -Wextra do not enable -Wconversion; the locals are unused.
 expect_clean(conversion_default "${conversion}" -Wall -Wextra -Wno-unused-variable)
 
+# --- -Wenum-conversion ---
+
+set(enum_conversion [=[
+typedef enum Res [[underlying(i32)]] { RES_NONE, RES_A = 5, RES_B } Res;
+typedef enum Kind { KIND_A, KIND_B } Kind;
+struct Row { Res res; Kind kind : 4; u8 raw; };
+static const Res table[] = { RES_A, 6, 0 };
+static const struct Row row = { .res = 8, .kind = RES_A };
+static Res plain(void) { return 5; }
+global i32 bad(Res r, Kind k, i32 n) {
+    r = n;
+    r = n + RES_A;
+    r = n ? RES_A : 9;
+    if (r == 6 || r == k || r < n) return plain();
+    switch (r) {
+    case 6: return 1;
+    case KIND_B: return 2;
+    }
+    return bad(7, r, 0);
+}
+global i32 good(Res r, Kind k, i32 n, struct Row* p) {
+    r = r + 1;
+    r = RES_A + n;
+    r = n ? RES_A : 0;
+    r = (Res)n;
+    r += 2;
+    r++;
+    p->kind = k & ~KIND_B;
+    p->raw = KIND_B;
+    for (i32 i = RES_A; i < RES_B; i++) n += i;
+    if (n == RES_A || p->raw == KIND_A || r > RES_A || r == 0 || (r & 3) == 1) n++;
+    switch (r) { case RES_A: case 0: n++; }
+    switch (n) { case RES_A: case 3: n++; }
+    return good(RES_B, k, r, p) + table[n] + row.res;
+}
+]=])
+expect(enum_conversion "${enum_conversion}"
+    "enum_conversion.x:4:37: warning: implicit conversion from 'i32' to 'enum Res' \\[-Wenum-conversion\\]"
+    -Wenum-conversion)
+foreach(expected IN ITEMS
+        "5:40: warning: implicit conversion from 'i32' to 'enum Res'"
+        "5:51: warning: implicit conversion from 'enum Res' to 'enum Kind'"
+        "6:33: warning: implicit conversion from 'i32' to 'enum Res'"
+        "8:9: warning: implicit conversion from 'i32' to 'enum Res'"
+        "9:11: warning: implicit conversion from 'i32' to 'enum Res'"
+        "10:21: warning: implicit conversion from 'i32' to 'enum Res'"
+        "11:11: warning: comparison of 'enum Res' with 'i32'"
+        "11:21: warning: comparison of 'enum Res' with 'enum Kind'"
+        "11:31: warning: comparison of 'enum Res' with 'i32'"
+        "13:10: warning: case value of type 'i32' for 'enum Res'"
+        "14:10: warning: case value of type 'enum Kind' for 'enum Res'"
+        "16:16: warning: implicit conversion from 'i32' to 'enum Res'"
+        "16:19: warning: implicit conversion from 'enum Res' to 'enum Kind'")
+    if(NOT err MATCHES "enum_conversion.x:${expected}")
+        message(FATAL_ERROR "enum_conversion: missing '${expected}'\n${err}")
+    endif()
+endforeach()
+expect_count(enum_conversion 14)
+expect_clean(enum_conversion_default "${enum_conversion}" -Wall -Wextra)
+
 # --- Groups, -Werror, -w, and unknown options ---
 
 expect_clean(order_independent "${unused_local}" -Wno-unused-variable -Wall)
