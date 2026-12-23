@@ -1793,14 +1793,14 @@ translation-time Cross code. Preprocessing does not execute asset transforms.
 ### Includes
 
 Quoted includes search the including directory, then explicit `-I`/`-isystem`;
-angle includes search only explicit directories. Inclusion is textual and
+angle includes search only explicit directories. An operand in another form is
+macro-expanded first and must then have one of the two. Inclusion is textual and
 tracked as a dependency. As in C, the directives of a skipped group are
 examined only to track conditional nesting, so an `#include` there opens no
 file. A file whose `#pragma once` has been processed in an active group is
 not included again. Includes nest at most 200 files deep; a deeper nest, such
 as an include cycle that no guard ends, is diagnosed.
-There are no implicit include directories, macro-expanded include operands,
-or deferred unresolved includes.
+There are no implicit include directories or deferred unresolved includes.
 
 ### User macros
 
@@ -1941,7 +1941,6 @@ Because there are no implicit system directories, `-MM` is equivalent to
 ### Restrictions
 
 - identifiers and namespace components use portable ASCII identifier spelling;
-- macro-expanded include operands are not resolved;
 - macro output is parsed as Cross only after preprocessing and cannot introduce
   new preprocessing directives into the completed directive stream;
 - Cross syntax in a branch disabled by a macro-dependent condition may be

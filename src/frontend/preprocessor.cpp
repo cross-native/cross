@@ -1164,10 +1164,14 @@ std::string Preprocessor::expand_macros(std::vector<PreprocessingLine> lines) {
         }
         if (command.name == "include") {
             auto operand = command.operand;
-            const bool quoted = operand.size() >= 2 && operand.front() == '"' && operand.back() == '"';
-            const bool angled = operand.size() >= 2 && operand.front() == '<' && operand.back() == '>';
-            if (!quoted && !angled) {
-                diagnostics_.error(location, "include operand must be a literal path");
+            const auto enclosed = [&](char open, char close) {
+                return operand.size() >= 2 && operand.front() == open && operand.back() == close;
+            };
+            if (!enclosed('"', '"') && !enclosed('<', '>')) operand = trim(expand_operand(false));
+            const bool quoted = enclosed('"', '"');
+            if (!quoted && !enclosed('<', '>')) {
+                diagnostics_.error(location, "include operand must be a path in quotes or angle brackets, or a macro"
+                                             " that expands to one");
                 continue;
             }
             operand = operand.substr(1, operand.size() - 2);

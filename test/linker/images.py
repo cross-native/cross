@@ -494,6 +494,7 @@ error('image app (.v = 0) { text { absent:*(.text) }; }', "unknown group 'absent
 error('image app (.v = 0) { .v = size(absent:*(.text)); text { *:*(*) }; }', "unknown group 'absent'")
 error('image app (.v = 0) { [[align(3)]] text { *:*(*) }; }', 'alignment must be a nonzero power of two')
 error('image app (.v = 0) { text { *:*(*) }; assert(0, "too large"); }', 'too large')
+error('image app (.v = 0) { text { *:*(*) }; assert(0, "app" ": too "\n "large"); }', 'app: too large')
 error('image app (.v = later) { text { *:*(*) }; } later = 4;', "name 'later' used before its definition")
 error('image app (.v = app.text.v) { text { *:*(*) }; }', 'used before its definition')
 error('image app (.v = 0) {} image app (.v = 4) {}', "duplicate image 'app'")

@@ -2112,7 +2112,8 @@ below for the common selection rules.
 The other statements, also allowed outside images except counter assignments,
 are `NAME = EXPRESSION;`, `global NAME = EXPRESSION;`,
 `hidden NAME = EXPRESSION;`, and
-`assert(EXPRESSION, "message");`. Plain assignments define script values;
+`assert(EXPRESSION, "message");`, where adjacent strings form one message.
+Plain assignments define script values;
 `global` also defines a symbol visible to objects and in the ELF symbol
 table. `hidden` defines a symbol usable by objects in the same link, listed
 in the map and bound locally in the ELF. An importing scope receives only

@@ -334,6 +334,7 @@ private:
             result.message = required_word("an assertion message");
         } else {
             result.message = std::move(*message);
+            while (auto more = quoted()) result.message += *more;
         }
         if (!expect(")")) return std::nullopt;
         if (image_) {
@@ -1452,7 +1453,11 @@ private:
         std::string value;
         while (pos_ < text_.size()) {
             const char c = text_[pos_++];
-            if (c == '"') return value;
+            if (c == '"') {
+                if (peek() != '"') return value;
+                ++pos_;
+                continue;
+            }
             if (c != '\\' || !escapes) {
                 value += c;
                 continue;

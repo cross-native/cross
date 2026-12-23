@@ -24,7 +24,7 @@ file(WRITE "${source}"
     "#define TAKE 1\n#if TAKE\n#include \"asset # $.h\"\n"
     "#else\n#include \"inactive.h\"\n#endif\n"
     "#include \"asset # $.h\"\n#include <shared.h>\n"
-    "#include <system.h>\n"
+    "#define HEADER(name) <name.h>\n#define SYSTEM HEADER(system)\n#include SYSTEM // both\n"
     "global i32 answer = ASSET_VALUE + SHARED_VALUE + SYSTEM_VALUE;\n")
 file(WRITE "${local_dir}/second.x" "global i32 second = 2;\n")
 set(search -I "${user_dir}" -isystem "${system_dir}")
@@ -52,6 +52,13 @@ foreach(tool CPP CC)
         message(FATAL_ERROR "${tool} -MM differs from explicit-directory -M\n${mm}\n${err}")
     endif()
 endforeach()
+
+file(WRITE "${local_dir}/wrong.x" "#define PART part\n#include PART\n")
+execute_process(COMMAND "${CPP}" "${local_dir}/wrong.x" -o "${OUTPUT}.wrong"
+    RESULT_VARIABLE status OUTPUT_VARIABLE out ERROR_VARIABLE err)
+if(status EQUAL 0 OR NOT err MATCHES "wrong[.]x:2:[0-9]+: error: include operand must be a path in quotes")
+    message(FATAL_ERROR "a macro without a path was included\n${out}\n${err}")
+endif()
 
 execute_process(COMMAND "${CPP}" -MD ${search} "${source}"
     -o "${OUTPUT}.i" -MF "${OUTPUT}.d"
