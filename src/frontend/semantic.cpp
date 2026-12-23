@@ -10107,7 +10107,9 @@ public:
             const auto functions = program_.function_index.invocation_specializations(program_);
             if (index == functions.size()) break;
             const auto* function = functions[index];
-            if (!function->body || !generic_definitions_validated_.insert(function).second) continue;
+            auto* valid = program_.validated_definitions;
+            if (!function->body || (valid && valid->contains(function)) ||
+                !generic_definitions_validated_.insert(function).second) continue;
             const auto result = co_await isolated_source_probe_async<bool>(nullptr, true,
                 [&](Evaluator& probe) -> EvaluationTask<std::optional<bool>> {
                     const bool meta = evaluation_only(*function);
@@ -10122,6 +10124,9 @@ public:
                     co_return true;
                 });
             if (!result) co_return false;
+            if (!valid) continue;
+            valid->insert(function);
+            generic_definitions_validated_.erase(function);
         }
         co_return true;
     }
@@ -22749,6 +22754,13 @@ EvaluationTask<bool> expand_evaluation_impl_async(Program& program, Diagnostics&
     // Initializers spell lifted strings, compound literals, and adapters
     // here; the passes after this one erase functions and fold initializers.
     EvaluationPhase phase{program};
+    // Each instance is validated once for all the evaluators below.
+    struct ValidDefinitions {
+        Program& program;
+        std::unordered_set<const FunctionDecl*> functions;
+        std::unordered_set<const FunctionDecl*>* previous{std::exchange(program.validated_definitions, &functions)};
+        ~ValidDefinitions() { program.validated_definitions = previous; }
+    } valid_definitions{program, {}};
     const auto epoch = program.evaluation_resource_errors;
     const auto stopped = [&] { return program.invalid_constant_address_context || program.evaluation_resource_errors != epoch; };
     const bool typed_warnings = TypedWarnings::wanted(program, diagnostics);

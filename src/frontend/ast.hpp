@@ -985,6 +985,8 @@ struct Program {
     // A private record view ends reuse for the rest of that pass.
     std::optional<std::uint64_t> constant_address_layout_revision;
     bool invalid_constant_address_context{};
+    // The generic instances with valid bodies, for the evaluators of one pass.
+    std::unordered_set<const FunctionDecl*>* validated_definitions{};
     // Arrays whose omitted bound became known since the shared context was
     // built. It takes their types without being built again.
     std::vector<const ObjectDecl*> completed_arrays;

@@ -134,6 +134,16 @@ compile(deep_array_object -O0 "[[eval_only]] static uptr deep_array() {\n\
     u8 value${dimensions};\n    *((u8 *)&value) = 7u8;\n    return (uptr)*((u8 *)&value);\n}\n\
 $::static_assert($::eval(deep_array()) == 7uptr, \"deep array object\");\n")
 
+# The evaluators of one pass share the generic instances whose bodies they
+# have validated.
+set(generic_callers "")
+foreach(index RANGE 0 499)
+    string(APPEND generic_callers "[[eval_only]] static i32 call${index}(i32 x) { return twice::<${index}>(x); }\n\
+global const i32 table${index}[] = { call${index}(${index}) };\n")
+endforeach()
+compile(generic_validation -O0
+    "[[eval_only]] static i32 twice<i32 N>(i32 x) { return x * 2 + N; }\n${generic_callers}")
+
 # Interning the layers of a deep array for an initializer plan finds each
 # type by hash instead of scanning every interned type.
 string(REPEAT "[1]" 3600 dimensions)
