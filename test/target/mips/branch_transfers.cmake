@@ -95,9 +95,9 @@ endforeach()
 
 # The R3000 needs a gap on the edge that resumes just after a copied
 # compare or zero transfer. The original instruction supplies the same
-# gap on the ordinary entry.
+# gap on the ordinary entry. A better block order leaves no such edge.
 execute_process(
-    COMMAND "${CC}" -S -mprofile=r3000-o32 -O2 "${SOURCE}"
+    COMMAND "${CC}" -S -mprofile=r3000-o32 -O2 -fno-reorder-blocks "${SOURCE}"
             -o "${OUTPUT}-r3000.s"
     RESULT_VARIABLE status ERROR_VARIABLE errors)
 if(NOT status EQUAL 0)

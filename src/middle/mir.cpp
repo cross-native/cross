@@ -9616,10 +9616,6 @@ bool verify_function(const ManagedFunction& function, const hir::Module& hir_mod
     }
     std::unordered_set<std::uint32_t> label_ids;
     std::unordered_set<std::uint32_t> label_blocks;
-    const auto& source_function = hir_module.function(function.source);
-    if (function.labels.size() != source_function.labels.size()) {
-        fail(function.location, "local-label map does not cover HIR labels");
-    }
     for (const auto& binding : function.labels) {
         if (binding.label.value >= hir_module.labels.size() ||
             hir_module.labels[binding.label.value].owner != function.source ||
@@ -9628,6 +9624,10 @@ bool verify_function(const ManagedFunction& function, const hir::Module& hir_mod
             !label_blocks.insert(binding.block.value).second) {
             fail(function.location, "invalid local-label map");
         }
+    }
+    for (const auto id : hir_module.function(function.source).labels) {
+        if (computed_goto_target(hir_module.label(id)) && !label_ids.contains(id.value))
+            fail(function.location, "local-label map misses a computed goto target");
     }
     std::vector<unsigned> effect_definition_count(function.effects.size());
     for (std::size_t index = 0; index < function.effects.size(); ++index) {
@@ -10937,6 +10937,10 @@ void narrow_indirect_branches(ManagedFunction& function,
             terminator.value.reset();
         }
     }
+    // Any other label is an ordinary branch target from here on.
+    std::erase_if(function.labels, [&](const ManagedLabel& label) {
+        return !computed_goto_target(hir_module.label(label.label));
+    });
 }
 
 } // namespace
