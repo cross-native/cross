@@ -138,7 +138,7 @@ void print_help() {
   --model=FILE            load a Cross model file, for its CPUs
   --temporal-profile=FILE  weigh cache conflicts using a temporal relationship graph
   --cache-map=FILE        give the sections the places in FILE, a cache map
-  --cache-trace=FORMAT:FILE
+  --cache-trace=FORMAT:FILE[,images=NAME:...]
                           place code and data to avoid the cache misses of a
                           line or run capture of the image that the cache map
                           describes; repeat for each capture
@@ -178,6 +178,21 @@ const TargetInfo* linker_target(std::uint16_t machine) {
         if (target->elf_machine == machine && target->linker) return target;
     }
     return nullptr;
+}
+
+// FILE[,images=NAME:NAME...]
+linker::CaptureFile capture_file(std::string_view text) {
+    constexpr std::string_view option = ",images=";
+    linker::CaptureFile result;
+    const auto at = text.rfind(option);
+    result.path = text.substr(0, at);
+    if (at == std::string_view::npos) return result;
+    for (auto names = text.substr(at + option.size()); !names.empty();) {
+        const auto end = std::min(names.find(':'), names.size());
+        if (end) result.images.emplace_back(names.substr(0, end));
+        names.remove_prefix(std::min(end + 1, names.size()));
+    }
+    return result;
 }
 
 bool lookup_cache(std::uint16_t machine, const std::string& text, CacheKind kind,
@@ -333,7 +348,7 @@ public:
                     if (!failed_) diagnostics_.command_error("--cache-trace expects line:FILE or run:FILE");
                     return false;
                 }
-                options.cache_traces.push_back({value->substr(colon + 1), format == "run"});
+                options.cache_traces.push_back({capture_file(value->substr(colon + 1)), format == "run"});
             } else if ((value = take(argument, "--print-section-order", {}))) {
                 options.section_order = *value;
             } else if (argument == "--section-order-range-conflicts" ||

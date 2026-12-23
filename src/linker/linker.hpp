@@ -448,6 +448,17 @@ struct StableSectionOrder {
     explicit operator bool() const { return seed || report || slack || reserve || padding; }
 };
 
+// What was measured on a running image. Of the images that share
+// addresses, `images` names those in memory at the time.
+struct CaptureFile {
+    std::filesystem::path path;
+    std::vector<std::string> images;
+
+    // Whether `section` belongs to one of the images: it has the image's
+    // name, or that name, a dot and its own.
+    [[nodiscard]] bool names(std::string_view section) const;
+};
+
 struct Options {
     std::string shipped_formats;
     std::string windows_layout;
@@ -530,8 +541,7 @@ struct Options {
     std::optional<std::filesystem::path> print_cache_map;
     std::optional<std::uint64_t> cache_trace_slack;
     bool verbose{};
-    struct CacheTrace {
-        std::filesystem::path path;
+    struct CacheTrace : CaptureFile {
         bool runs{};
     };
     std::vector<CacheTrace> cache_traces;

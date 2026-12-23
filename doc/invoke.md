@@ -1551,7 +1551,7 @@ symbol with non-default visibility.
 | `--temporal-profile=FILE` | Order hot code using the measured reuse between functions or pieces of functions. See [Linking](#linking). |
 | `--print-cache-map=FILE` | Write the place of every input section to FILE. See cache placement under [Linking](#linking). |
 | `--cache-map=FILE` | Give the input sections the places in FILE. With `--cache-trace`, FILE is the map of the captured image. |
-| `--cache-trace=FORMAT:FILE` | Place code and data to avoid the cache misses of a `line` or `run` capture. Repeat it for each capture. |
+| `--cache-trace=FORMAT:FILE[,images=NAME:...]` | Place code and data to avoid the cache misses of a `line` or `run` capture. Repeat it for each capture. |
 | `--cache-trace-slack=BYTES` | Let each reordered input description grow by up to BYTES. Zero keeps its size. |
 | `--verbose` | Report the cache misses of each capture before and after placement. |
 | `--profile-link=NAME` | Apply profile, order and cache map options to the named image link scope. Required with cache maps in a script with link scopes. |
@@ -1777,11 +1777,19 @@ Sections move only within the input description that collects them. Sections
 of `KEEP` and sorted descriptions, `SUBALIGN` outputs and overlay statements
 keep their order, and so does a link that needs branch veneers. With captures,
 the entry point and symbols that other link scopes import keep their
-addresses. Images that share addresses count at their captured places and keep
-their order, because a capture does not say which of them was loaded. A
+addresses. A
 description may grow by 1/128 of its size, at least one cache line and at most
 4096 bytes, so that gaps can separate sections; `--cache-trace-slack=BYTES`
-sets another limit. The options apply to static final links.
+sets another limit; if the script leaves no room, `ld` places without it. The
+options apply to static final links.
+
+Overlays share addresses, and a capture does not show which of them was in
+memory. Name them after the file, as in
+`--cache-trace=line:scene1.bin,images=main:level1`. A name stands for the output
+section with that name and for those whose name continues it after a dot, as
+the sections of an image do. An output section that no name covers was not
+there if its inputs share addresses with a named one. Where no name decides,
+sections at shared addresses keep their order.
 
 A map is a text file. The first line is `cache-map 1`. A section has its
 address, size, code fingerprint (zero for data), visits and number in

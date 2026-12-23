@@ -463,6 +463,12 @@ bool reorders(const InputSection& section) {
 
 } // namespace
 
+bool CaptureFile::names(std::string_view section) const {
+    return std::ranges::any_of(images, [&](const std::string& image) {
+        return section.starts_with(image) && (section.size() == image.size() || section[image.size()] == '.');
+    });
+}
+
 bool Link::write_cache_map() {
     const auto& path = *options_.print_cache_map;
     if (const auto destination = file_identity(path)) {
@@ -638,19 +644,20 @@ bool Link::keep_places(const CacheMap& map, std::span<const std::optional<CacheG
 // Orders sections by replaying the traces of the link that wrote the map.
 bool Link::place_for_caches(const CacheMap& map, std::span<const std::optional<CacheGeometry>, 2> caches,
                             bool has_thunks) {
-    std::vector<CapturePiece> pieces;
     std::vector<Address> addresses;
     std::unordered_map<const InputSection*, std::uint32_t> ids;
     std::vector<std::pair<const OutputSection*, std::uint32_t>> outputs;
     std::vector<std::pair<const Symbol*, std::uint32_t>> markers;
-    std::vector<CapturePiece> ranges;
-    std::map<Address, std::uint32_t> anchors;
+    std::vector<CapturePiece> ranges, sections;
+    std::vector<const NamedPlace*> range_places;
+    std::map<Address, std::uint32_t> symbols;
     for (const auto& output : map.outputs) {
         const auto start = captured(output.address);
         if (output.size > captured_memory - start) continue;
         const auto it = std::ranges::find(outputs_, output.name, &OutputSection::name);
         const auto id = static_cast<std::uint32_t>(addresses.size());
         ranges.push_back({start, start + output.size, id});
+        range_places.push_back(&output);
         if (it != outputs_.end()) outputs.emplace_back(it->get(), id);
         addresses.push_back(it == outputs_.end() ? output.address : (*it)->address);
     }
@@ -658,7 +665,7 @@ bool Link::place_for_caches(const CacheMap& map, std::span<const std::optional<C
         const auto* symbol = find(marker.name);
         if (!symbol || !symbol->script) continue;
         const auto id = static_cast<std::uint32_t>(addresses.size());
-        anchors[captured(marker.address)] = id;
+        symbols[captured(marker.address)] = id;
         markers.emplace_back(symbol, id);
         addresses.push_back(symbol->value);
     }
@@ -670,12 +677,12 @@ bool Link::place_for_caches(const CacheMap& map, std::span<const std::optional<C
         const auto* section = map.found[i];
         if (!section || section->size != place.size || fingerprint(*section) != place.hash) {
             changed = true;
-            pieces.push_back({start, start + place.size, none});
+            sections.push_back({start, start + place.size, none});
             continue;
         }
         const auto id = static_cast<std::uint32_t>(addresses.size());
         ids.emplace(section, id);
-        pieces.push_back({start, start + place.size, id});
+        sections.push_back({start, start + place.size, id});
         addresses.push_back(address(*section));
     }
     std::vector<const InputSection*> unknown;
@@ -684,57 +691,92 @@ bool Link::place_for_caches(const CacheMap& map, std::span<const std::optional<C
     });
     if (changed || !unknown.empty())
         diagnostics_.command_note("missing, ambiguous or changed sections keep their layout positions");
+    std::vector<const InputSection*> section_of(addresses.size());
+    for (const auto& [section, id] : ids) section_of[id] = section;
 
-    // No image selector is present in a capture. Leave overlapping outputs at their captured addresses.
-    std::ranges::sort(ranges, {}, &CapturePiece::start);
-    std::vector<CapturePiece> overlays;
-    Address high = 0;
-    for (const auto& range : ranges) {
-        if (range.start < high) {
-            const auto end = std::min(high, range.end);
-            if (!overlays.empty() && overlays.back().end >= range.start)
-                overlays.back().end = std::max(overlays.back().end, end);
-            else overlays.push_back({range.start, end, none});
+    // Pairs of output sections whose inputs share addresses.
+    std::unordered_map<std::string_view, std::size_t> range_of;
+    for (std::size_t i = 0; i < ranges.size(); ++i) range_of.emplace(range_places[i]->name, i);
+    std::set<std::pair<std::size_t, std::size_t>> clashes;
+    std::ranges::sort(sections, {}, &CapturePiece::start);
+    for (std::size_t i = 0; i < sections.size(); ++i) {
+        if (sections[i].id == none) continue;
+        const auto a = range_of.find(section_of[sections[i].id]->output->name);
+        for (std::size_t j = i + 1; j < sections.size() && sections[j].start < sections[i].end; ++j) {
+            if (sections[j].id == none) continue;
+            const auto b = range_of.find(section_of[sections[j].id]->output->name);
+            if (a == range_of.end() || b == range_of.end() || a == b) continue;
+            clashes.insert({a->second, b->second});
+            clashes.insert({b->second, a->second});
         }
-        high = std::max(high, range.end);
-        if (auto [it, added] = anchors.try_emplace(range.start, range.id); !added && it->second == none)
-            it->second = range.id;
-        anchors.try_emplace(range.end, none);
     }
-    if (!overlays.empty() && options_.verbose)
-        diagnostics_.command_note("overlapping images replay at fixed addresses");
-    const auto overlaps = [&](Address start, Address end) {
-        auto it = std::ranges::upper_bound(overlays, start, {}, &CapturePiece::end);
-        return it != overlays.end() && it->start < end;
+
+    // What a capture found at its addresses. The images it names were there,
+    // and nothing whose inputs share their addresses. Where only others
+    // share addresses, those stay as captured.
+    std::vector<bool> mapped(addresses.size());
+    const auto view = [&](const CaptureFile& capture) {
+        std::vector<bool> absent(ranges.size());
+        std::vector<CapturePiece> unclear;
+        for (std::size_t a = 0; a < ranges.size(); ++a) {
+            for (std::size_t b = 0; b < a; ++b) {
+                const auto start = std::max(ranges[a].start, ranges[b].start), end = std::min(ranges[a].end, ranges[b].end);
+                if (start >= end) continue;
+                const bool has_a = capture.names(range_places[a]->name), has_b = capture.names(range_places[b]->name);
+                if (!has_a && !has_b) unclear.push_back({start, end, none});
+                else if (has_a != has_b && clashes.contains({a, b})) absent[has_a ? b : a] = true;
+            }
+        }
+        const auto overlaps = [&](Address start, Address end) {
+            return std::ranges::any_of(unclear, [&](const auto& range) { return range.start < end && start < range.end; });
+        };
+        auto anchors = symbols;
+        std::vector<CapturePiece> present;
+        std::unordered_set<std::string_view> gone;
+        for (std::size_t i = 0; i < ranges.size(); ++i) {
+            if (absent[i]) {
+                gone.insert(range_places[i]->name);
+                continue;
+            }
+            present.push_back(ranges[i]);
+            if (auto [it, added] = anchors.try_emplace(ranges[i].start, ranges[i].id); !added && it->second == none)
+                it->second = ranges[i].id;
+            anchors.try_emplace(ranges[i].end, none);
+        }
+        std::ranges::sort(present, {}, &CapturePiece::start);
+        std::vector<CapturePiece> pieces;
+        for (const auto& section : sections) {
+            if (overlaps(section.start, section.end) ||
+                (section.id != none && gone.contains(section_of[section.id]->output->name))) continue;
+            pieces.push_back(section);
+            if (section.id != none) mapped[section.id] = true;
+        }
+        // Known sections last: they take precedence.
+        std::ranges::sort(pieces, {}, [](const CapturePiece& piece) { return std::pair(piece.id != none, piece.start); });
+        // A script reservation extends from its symbol to the next symbol or input.
+        for (const auto& piece : pieces) {
+            anchors.erase(anchors.upper_bound(piece.start), anchors.lower_bound(piece.end));
+            anchors[piece.start] = piece.id;
+            anchors.try_emplace(piece.end, none);
+        }
+        pieces.clear();
+        auto range = present.begin();
+        CapturePiece enclosing{};
+        for (auto it = anchors.begin(); it != anchors.end() && std::next(it) != anchors.end(); ++it) {
+            while (range != present.end() && range->start <= it->first) {
+                if (range->end > enclosing.end) enclosing = *range;
+                ++range;
+            }
+            const auto end = std::next(it)->first;
+            if (overlaps(it->first, end)) continue;
+            if (it->second != none) pieces.push_back({it->first, end, it->second});
+            else if (end <= enclosing.end) {
+                // Unnamed reservations follow the containing output.
+                pieces.push_back({it->first, end, enclosing.id, it->first - enclosing.start});
+            }
+        }
+        return pieces;
     };
-    std::erase_if(pieces, [&](auto piece) { return overlaps(piece.start, piece.end); });
-    std::erase_if(ids, [&](auto pair) {
-        const auto start = captured(addresses[pair.second]);
-        return overlaps(start, start + pair.first->size);
-    });
-    std::ranges::sort(pieces, {}, &CapturePiece::start);
-    // A script reservation extends from its symbol to the next symbol or input.
-    for (const auto piece : pieces) {
-        anchors.erase(anchors.upper_bound(piece.start), anchors.lower_bound(piece.end));
-        anchors[piece.start] = piece.id;
-        anchors.try_emplace(piece.end, none);
-    }
-    pieces.clear();
-    auto range = ranges.begin();
-    CapturePiece enclosing{};
-    for (auto it = anchors.begin(); it != anchors.end() && std::next(it) != anchors.end(); ++it) {
-        while (range != ranges.end() && range->start <= it->first) {
-            if (range->end > enclosing.end) enclosing = *range;
-            ++range;
-        }
-        const auto end = std::next(it)->first;
-        if (overlaps(it->first, end)) continue;
-        if (it->second != none) pieces.push_back({it->first, end, it->second});
-        else if (end <= enclosing.end) {
-            // Unnamed reservations follow the containing output.
-            pieces.push_back({it->first, end, enclosing.id, it->first - enclosing.start});
-        }
-    }
 
     std::unordered_set<const InputSection*> pinned(source_roots_.begin(), source_roots_.end());
     std::vector<std::pair<const Symbol*, Address>> exported_values;
@@ -762,14 +804,44 @@ bool Link::place_for_caches(const CacheMap& map, std::span<const std::optional<C
         Address base;
         Address growth;
     };
-    std::array<std::unique_ptr<Replay>, 2> replays;
-    for (bool data : {true, false})
-        if (caches[data]) replays[data] = std::make_unique<Replay>(*caches[data], pieces, data);
-    for (const auto& trace : options_.cache_traces)
-        if (!Replay::read(trace, diagnostics_, replays[0].get(), replays[1].get())) return false;
+    // The captures that name the same images.
+    struct Scene {
+        std::vector<CapturePiece> pieces;
+        std::array<std::unique_ptr<Replay>, 2> replays;
+        std::vector<std::size_t> captures;
+    };
+    std::map<std::vector<std::string>, Scene> scenes;
+    for (std::size_t i = 0; i < options_.cache_traces.size(); ++i) {
+        const auto& trace = options_.cache_traces[i];
+        for (const auto& image : trace.images) {
+            const CaptureFile one{{}, {image}};
+            if (std::ranges::any_of(range_places, [&](const auto* output) { return one.names(output->name); })) continue;
+            diagnostics_.command_error("no output of an image '" + image + "' in the cache map");
+            return false;
+        }
+        const auto [it, added] = scenes.try_emplace(trace.images);
+        auto& scene = it->second;
+        if (added) {
+            scene.pieces = view(trace);
+            for (bool data : {true, false})
+                if (caches[data]) scene.replays[data] = std::make_unique<Replay>(*caches[data], scene.pieces, data);
+        }
+        scene.captures.push_back(i);
+        if (!Replay::read(trace, diagnostics_, scene.replays[0].get(), scene.replays[1].get())) return false;
+    }
+    std::erase_if(ids, [&](const auto& pair) { return !mapped[pair.second]; });
     std::vector<std::uint64_t> visits(addresses.size());
-    for (const auto& replay : replays) if (replay) replay->count_visits(visits);
+    for (const auto& [images, scene] : scenes)
+        for (const auto& replay : scene.replays) if (replay) replay->count_visits(visits);
     for (const auto& [section, id] : ids) cache_visits_[section] = visits[id];
+    const auto score = [&](bool data, std::span<const Address> places) {
+        std::vector<std::uint64_t> result(options_.cache_traces.size());
+        for (const auto& [images, scene] : scenes) {
+            const auto misses = scene.replays[data]->score(places);
+            for (std::size_t i = 0; i < misses.size(); ++i) result[scene.captures[i]] = misses[i];
+        }
+        return result;
+    };
     std::array<std::vector<std::uint64_t>, 2> before, after;
     // A description can collect both code and data. Undo only the runs
     // belonging to the rejected cache.
@@ -793,9 +865,9 @@ bool Link::place_for_caches(const CacheMap& map, std::span<const std::optional<C
         return layout() && build_segments();
     };
     for (bool data : {true, false})
-        if (replays[data]) before[data] = replays[data]->score(addresses);
-    for (bool data : {true, false}) {
-        if (!caches[data] || !total(before[data]) || has_thunks) continue;
+        if (caches[data]) before[data] = score(data, addresses);
+    // Places the inputs of one cache, and returns whether the layout is valid.
+    const auto place = [&](bool data, bool room) {
         const auto& model = *caches[data];
         std::vector<Run> runs;
         std::vector<cache::Unit> units;
@@ -825,7 +897,7 @@ bool Link::place_for_caches(const CacheMap& map, std::span<const std::optional<C
                         const bool grows = down ? runs.empty() || runs.back().placement != placement.get() : !shift;
                         if (i == item.sections.size() && !begin && grows) {
                             const auto part = (end - start) / 128;
-                            growth = options_.cache_trace_slack.value_or(
+                            growth = options_.cache_trace_slack.value_or(!room ? 0 :
                                 std::clamp<Address>(part - part % model.line, model.line, 4096));
                             if (down) {
                                 if (growth > base) growth = 0;
@@ -853,13 +925,15 @@ bool Link::place_for_caches(const CacheMap& map, std::span<const std::optional<C
         if (!units.empty()) {
             const cache::Geometry geometry{model.line, static_cast<std::uint32_t>(model.size / model.line / model.ways),
                                            static_cast<std::uint32_t>(model.ways)};
+            std::vector<cache::Window> windows;
+            for (const auto& [images, scene] : scenes)
+                std::ranges::move(scene.replays[data]->sample(addresses, unit_ids), std::back_inserter(windows));
             auto trial = addresses;
-            const auto score = [&](std::span<const Address> positions) {
+            const auto positions = cache::place(geometry, regions, units, windows, [&](std::span<const Address> places) {
                 for (std::size_t id = 0; id < trial.size(); ++id)
-                    if (unit_ids[id] != none) trial[id] = positions[unit_ids[id]];
-                return total(replays[data]->score(trial));
-            };
-            const auto positions = cache::place(geometry, regions, units, replays[data]->sample(addresses, unit_ids), score);
+                    if (unit_ids[id] != none) trial[id] = places[unit_ids[id]];
+                return total(score(data, trial));
+            });
             for (std::size_t r = 0; r < runs.size(); ++r) {
                 auto& run = runs[r];
                 auto& item = *run.item;
@@ -886,20 +960,27 @@ bool Link::place_for_caches(const CacheMap& map, std::span<const std::optional<C
                     " inputs in " + order.front()->output->name + " with " + std::to_string(run.growth) + " bytes slack");
             }
         }
-        if (!saved[data].empty()) {
-            const bool valid = diagnostics_.probe([&] {
-                if (!layout() || !build_segments() || !check_cross_references()) return false;
-                for (const auto& [section, old] : fixed_addresses)
-                    if (address(*section) != old) return false;
-                for (const auto& [symbol, old] : exported_values)
-                    if (symbol->value != old) return false;
-                return write_contents() && (!options_.fatal_warnings || !diagnostics_.warnings());
-            });
-            if (!valid) {
-                if (options_.verbose) diagnostics_.command_note("cache placement failed layout checks");
-                if (!restore(data)) return false;
-            }
+        if (saved[data].empty()) return true;
+        const bool valid = diagnostics_.probe([&] {
+            if (!layout() || !build_segments() || !check_cross_references()) return false;
+            for (const auto& [section, old] : fixed_addresses)
+                if (address(*section) != old) return false;
+            for (const auto& [symbol, old] : exported_values)
+                if (symbol->value != old) return false;
+            return write_contents() && (!options_.fatal_warnings || !diagnostics_.warnings());
+        });
+        if (!valid && options_.verbose)
+            diagnostics_.command_note(std::string("cache placement ") + (room ? "with" : "without") + " slack failed layout checks");
+        return valid;
+    };
+    for (bool data : {true, false}) {
+        if (!caches[data] || !total(before[data]) || has_thunks) continue;
+        // A script can leave no room to grow.
+        for (bool room : {true, false}) {
+            const bool valid = place(data, room);
+            if (!valid && !restore(data)) return false;
             refresh();
+            if (valid || options_.cache_trace_slack) break;
         }
     }
     // Moving code can move data too. Score the final addresses again
@@ -907,8 +988,8 @@ bool Link::place_for_caches(const CacheMap& map, std::span<const std::optional<C
     while (true) {
         bool again = false;
         for (bool data : {true, false}) {
-            if (!replays[data]) continue;
-            after[data] = saved[0].empty() && saved[1].empty() ? before[data] : replays[data]->score(addresses);
+            if (!caches[data]) continue;
+            after[data] = saved[0].empty() && saved[1].empty() ? before[data] : score(data, addresses);
             if (saved[data].empty() || total(after[data]) < total(before[data])) continue;
             if (!restore(data)) return false;
             refresh();
@@ -919,7 +1000,7 @@ bool Link::place_for_caches(const CacheMap& map, std::span<const std::optional<C
     }
     if (!options_.verbose) return true;
     for (bool data : {true, false}) {
-        if (!replays[data]) continue;
+        if (!caches[data]) continue;
         const auto report = [&](std::string name, Address old, Address now) {
             diagnostics_.command_note(name + " (" + std::to_string(old) + " -> " + std::to_string(now) + " misses)");
         };

@@ -258,6 +258,32 @@ for name in ("mapped.map", "first"):
 link("mapped.x", "mapped-placed", "--cache-map=mapped.map.gz", trace1 + ".gz")
 assert positions("mapped-placed.map")[".text.flex.hot"] == segment + hot + 32
 
+# Images that share an address: a capture names the one it had in memory,
+# and each is placed by its own captures.
+write("overlays.s", (".set noreorder\n" if mips else "") + "".join(
+    section(f"{image}.{part}", nop, f"{image}_{part}") for image in ("one", "two") for part in ("a", "b")))
+run(assembler, "-target", f"{target}-unknown-elf", *flags, "-o", "overlays.o", "overlays.s")
+write("overlays.x", """image main (.v = 0x1000) { text { *(.text.anchor) }; rest { *input.o(.text.*) }; }
+image one (.v = 0x2000) { text { *(.text.one.*) }; }
+image two (.v = 0x2000) { text { *(.text.two.*) }; }
+""")
+def overlays(name, *extra):
+    stderr = link("overlays.x", name, "overlays.o", *extra)
+    return {key[6:]: at for key, at in positions(name + ".map").items() if key[6:].startswith(("one", "two"))}, stderr
+
+
+start, _ = overlays("shared")
+assert start == {"one.a": 0x2000, "one.b": 0x2020, "two.a": 0x2000, "two.b": 0x2020}, start
+scenes = [steps("scene1", [0x1000, 0x2000] * 40), steps("scene2", [0x1000, 0x2020] * 40)]
+assert overlays("unnamed", "--cache-map=shared.map", *scenes)[0] == start
+placed, stderr = overlays("named", "--cache-map=shared.map", scenes[0] + ",images=main:one", scenes[1] + ",images=two")
+assert placed == start | {"one.a": 0x2020, "one.b": 0x2000}, placed
+assert "instruction cache (82 -> 4 misses)" in stderr and "scene1 (80 -> 2 misses)" in stderr, stderr
+# Without `images`, or with the wrong image, the second scene would conflict.
+placed, stderr = overlays("wrong", "--cache-map=shared.map", scenes[0] + ",images=two")
+assert placed == start | {"two.a": 0x2020, "two.b": 0x2000}, placed
+link("overlays.x", "typo", "overlays.o", "--cache-map=shared.map", scenes[0] + ",images=three", error="image 'three'")
+
 # Later builds, in other directories too, keep the places. A section that
 # grew moves aside only when a visited one follows it, a visited section
 # without room takes the same sets in another period, and new ones fill gaps.
