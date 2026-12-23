@@ -17997,6 +17997,8 @@ if(BUILD_TESTING)
         endforeach()
     endforeach()
 
+    add_native_matrix_runtime(memory_programs memory-programs middle "middle;feature.optimization;feature.register-allocation")
+    add_native_matrix_runtime(memory_programs memory-programs middle "middle;feature.optimization;feature.register-allocation" -O1)
     add_native_matrix_runtime(shift_count shift-count middle "middle;feature.optimization;feature.loop")
     add_native_matrix_runtime(shift_count shift-count middle "middle;feature.optimization;feature.loop" -fno-tree-loop-distribute-patterns)
     add_native_matrix_runtime(zero_scan zero-scan middle "middle;feature.optimization;feature.loop")

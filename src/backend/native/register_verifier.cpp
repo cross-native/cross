@@ -7,6 +7,7 @@
 #include <numeric>
 #include <set>
 #include <tuple>
+#include <unordered_map>
 
 namespace cross::native {
 namespace {
@@ -82,13 +83,56 @@ bool verify_allocation(const machine::Function& function, const RegisterFile& fi
         }
         return id;
     };
+    if (policy.constraints) for (const auto& block : function.blocks) for (const auto& instruction : block.instructions) {
+        if (policy.constraints(instruction).same_bits && instruction.defs.size() == 1 && instruction.uses.size() == 1 &&
+            instruction.defs[0].kind == RegisterKind::Virtual && instruction.uses[0].kind == RegisterKind::Virtual) {
+            groups[group(instruction.defs[0].id)] = group(instruction.uses[0].id);
+        }
+    }
     // A PHI that carries one value through a loop is another name for it.
     // Joining one such PHI can expose a self-edge in the next.
     std::vector<const machine::Instruction*> phis;
-    for (const auto& block : function.blocks) for (const auto& instruction : block.instructions)
-        if (is_phi(instruction) && instruction.defs.size() == 1 &&
-            instruction.defs.front().kind == RegisterKind::Virtual)
+    // Two PHIs of a block with one register are one value when every edge
+    // brings both the same one, as a value and its wider view.
+    std::vector<std::pair<const machine::Instruction*, const machine::Instruction*>> views;
+    for (const auto& block : function.blocks) {
+        std::unordered_map<std::uint32_t, std::vector<const machine::Instruction*>> colors;
+        for (const auto& instruction : block.instructions) {
+            if (!is_phi(instruction) || instruction.defs.size() != 1 ||
+                instruction.defs.front().kind != RegisterKind::Virtual) continue;
             phis.push_back(&instruction);
+            const auto id = instruction.defs.front().id;
+            if (id >= function.virtual_register_assignments.size() || !function.virtual_register_assignments[id]) continue;
+            auto& same = colors[function.virtual_register_assignments[id]->value];
+            for (const auto* other : same) views.emplace_back(other, &instruction);
+            same.push_back(&instruction);
+        }
+    }
+    const auto joined = [&](std::uint32_t a, std::uint32_t b) { return std::minmax({group(a), group(b)}); };
+    // Assumes every pair and drops those with an edge that tells them apart.
+    const auto equal_views = [&] {
+        auto equal = views;
+        std::erase_if(equal, [&](const auto& pair) { return group(pair.first->defs.front().id) == group(pair.second->defs.front().id); });
+        for (std::size_t count = 0; count != equal.size();) {
+            count = equal.size();
+            std::set<std::pair<std::uint32_t, std::uint32_t>> assumed;
+            for (const auto& [a, b] : equal) assumed.insert(joined(a->defs.front().id, b->defs.front().id));
+            std::erase_if(equal, [&](const auto& pair) {
+                const auto& [a, b] = pair;
+                for (std::size_t i = 0; i + 1 < a->operands.size(); i += 2) {
+                    const auto from = std::ranges::find(b->operands, a->operands[i]);
+                    if (from == b->operands.end() || from + 1 == b->operands.end()) return true;
+                    const auto* left = std::get_if<machine::RegisterOperand>(&a->operands[i + 1]);
+                    const auto* right = std::get_if<machine::RegisterOperand>(&*(from + 1));
+                    if (!left || !right || left->value.kind != RegisterKind::Virtual || right->value.kind != RegisterKind::Virtual) return true;
+                    const auto inputs = joined(left->value.id, right->value.id);
+                    if (inputs.first != inputs.second && !assumed.contains(inputs)) return true;
+                }
+                return false;
+            });
+        }
+        return equal;
+    };
     bool changed;
     do {
         changed = false;
@@ -107,13 +151,11 @@ bool verify_allocation(const machine::Function& function, const RegisterFile& fi
                 changed = true;
             }
         }
-    } while (changed);
-    if (policy.constraints) for (const auto& block : function.blocks) for (const auto& instruction : block.instructions) {
-        if (policy.constraints(instruction).same_bits && instruction.defs.size() == 1 && instruction.uses.size() == 1 &&
-            instruction.defs[0].kind == RegisterKind::Virtual && instruction.uses[0].kind == RegisterKind::Virtual) {
-            groups[group(instruction.defs[0].id)] = group(instruction.uses[0].id);
+        for (const auto& [a, b] : equal_views()) {
+            groups[group(a->defs.front().id)] = group(b->defs.front().id);
+            changed = true;
         }
-    }
+    } while (changed);
     const auto physical_candidate = [&](Register reg) {
         if (policy.physical_span) return policy.physical_span(reg);
         RegisterCandidate result{static_cast<std::uint16_t>(reg.id)};
