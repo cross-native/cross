@@ -28930,9 +28930,6 @@ bool reduce_affine_address_inductions(
                 for (const auto id : values) {
                     if (id.value >= function.values.size()) continue;
                     const auto& load = function.values[id.value];
-                    if (load.is_volatile_access) {
-                        continue;
-                    }
                     std::optional<ValueId> base;
                     std::optional<ValueId> index;
                     auto address_id = id;

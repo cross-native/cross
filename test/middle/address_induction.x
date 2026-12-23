@@ -312,6 +312,16 @@ u32 sum(in u32 k, in u32 n) {
     return result;
 }
 
+// A device's words are written once each, in order.
+[[noinline]] global void device_fill(in volatile u32 *words, in u32 value) {
+    for (u32 i = 0u32; i < 64u32; ++i) words[i] = value ^ i;
+}
+[[noinline]] global u32 device_sum(in const volatile struct r12 *records, in u32 n) {
+    u32 sum = 0u32;
+    for (u32 i = 0u32; i < n; ++i) sum += records[i].x;
+    return sum;
+}
+
 static u32 far_elements[24580];
 
 global u32 test_entry() {
@@ -465,6 +475,10 @@ global u32 test_entry() {
     if (negative_scale(a12) != 784u32 || down_two(a12) != 2032u32 || up_two(a12) != 735u32) return 6u32;
     if (wrapping(scalars, (u8)opaque(254u32)) != 778u32) return 7u32;
     if (signed_from(scalars + 128u32, -(i32)opaque(128u32), -(i32)opaque(1u32)) != sum(0u32, 127u32)) return 8u32;
+    device_fill(output, opaque(5u32));
+    for (u32 i = 0u32; i < 64u32; ++i) if (output[i] != (i ^ 5u32)) return 31u32;
+    if (device_sum(a12, opaque(0u32)) != 0u32 || device_sum(a12, opaque(255u32)) != constant_u8(a12) + a12[254].x)
+        return 32u32;
     return 0u32;
 }
 global u32 test_main() { return test_entry(); }
