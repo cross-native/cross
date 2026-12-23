@@ -288,7 +288,9 @@ bool narrow_single_use_integer_loads(ManagedFunction& function,
                 wide_address = load.operands.front();
             }
 
-            const auto narrow_pointer = hir_module.pointer_to(truncate.type);
+            // A conversion for a volatile destination names the qualified type.
+            const auto narrow_type = hir_module.unqualified(truncate.type);
+            const auto narrow_pointer = hir_module.pointer_to(narrow_type);
             ManagedValue reinterpret;
             reinterpret.id = {
                 static_cast<std::uint32_t>(function.values.size())};
@@ -337,7 +339,7 @@ bool narrow_single_use_integer_loads(ManagedFunction& function,
 
             auto& replacement = function.values[load_id.value];
             replacement.kind = ValueKind::PointerLoad;
-            replacement.type = truncate.type;
+            replacement.type = narrow_type;
             replacement.operands = {narrow_address};
             if (replacement.access_offset) *replacement.access_offset += byte_offset;
             if (replacement.memory_alignment != 0 && byte_offset != 0) {
