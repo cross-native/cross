@@ -18061,6 +18061,13 @@ if(BUILD_TESTING)
                 $<TARGET_FILE:cross_cc> "${CMAKE_SOURCE_DIR}/test/middle/loop_edge_probes.x")
     set_tests_properties(cross_loop_edge_codegen PROPERTIES
         LABELS "check.codegen;middle;backend.native;arch.mips;isa.vr4300;feature.optimization;opt.O2")
+    add_test(NAME cross_mips_opened_lines_codegen
+        COMMAND "${CMAKE_COMMAND}"
+                -DCC=$<TARGET_FILE:cross_cc> -DSOURCE=${CMAKE_SOURCE_DIR}/test/target/mips/opened_lines.x
+                -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/mips-opened-lines
+                -P "${CMAKE_SOURCE_DIR}/test/target/mips/opened_lines.cmake")
+    set_tests_properties(cross_mips_opened_lines_codegen PROPERTIES
+        LABELS "check.compile;arch.mips;backend.native;isa.vr4300;endian.big;feature.instructions;feature.optimization;opt.O2")
     add_test(NAME cross_mips_merged_copies_codegen
         COMMAND "${CMAKE_COMMAND}"
                 -DCC=$<TARGET_FILE:cross_cc> -DSOURCE=${CMAKE_SOURCE_DIR}/test/middle/merged_copies.x

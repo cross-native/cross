@@ -21396,13 +21396,16 @@ private:
     // whose code it changes.
     bool latency_pass(machine::Function& function,
                       const std::vector<bool>& blocks = {}) {
-        ordered_stores_ = !has_hazard_forms(function);
+        placed_stores_ = placed_store_blocks(function);
+        const bool ordered = std::ranges::none_of(placed_stores_, [](bool placed) { return placed; });
+        ordered_stores_ = ordered;
         latency_schedules_ = true;
         latency_gain_ = 0;
         latency_blocks_ = blocks;
         latency_changed_.assign(function.blocks.size(), false);
         const auto waiting = release_condition_registers(function);
         const bool latency = schedule_regions(function) || !waiting.empty();
+        ordered_stores_ = ordered;
         bind_adjacent_conditions(function, waiting);
         ordered_stores_ = false;
         latency_schedules_ = false;
@@ -21416,27 +21419,38 @@ private:
             (index >= latency_blocks_.size() || !latency_blocks_[index]);
     }
 
-    // Whether a function has registry forms with hazard facts. A store's
-    // pending data-cache write is such a form's hazard event, which the
-    // hazard model times from the store's position, so the function's
-    // stores keep their places.
-    bool has_hazard_forms(const machine::Function& function) const {
+    // Whether a block has registry forms with hazard facts.
+    bool has_hazard_forms(const machine::Block& block) const {
         return std::any_of(
-            function.blocks.begin(), function.blocks.end(),
-            [&](const machine::Block& block) {
-                return std::any_of(
-                    block.instructions.begin(), block.instructions.end(),
-                    [&](const machine::Instruction& value) {
-                        if (decode_opcode(value.opcode) != Opcode::Machine) {
-                            return false;
-                        }
-                        const auto& form = subtarget_.target().instructions.at(
-                            std::get<machine::ImmediateOperand>(
-                                value.operands.front()).value);
-                        return !form.hazard_uses.empty() ||
-                               !form.hazard_writes.empty();
-                    });
+            block.instructions.begin(), block.instructions.end(),
+            [&](const machine::Instruction& value) {
+                if (decode_opcode(value.opcode) != Opcode::Machine) {
+                    return false;
+                }
+                const auto& form = subtarget_.target().instructions.at(
+                    std::get<machine::ImmediateOperand>(
+                        value.operands.front()).value);
+                return !form.hazard_uses.empty() ||
+                       !form.hazard_writes.empty();
             });
+    }
+
+    bool has_hazard_forms(const machine::Function& function) const {
+        return std::any_of(function.blocks.begin(), function.blocks.end(),
+                           [&](const auto& block) { return has_hazard_forms(block); });
+    }
+
+    // The blocks whose stores keep their places. A store's pending data-cache
+    // write is a hazard event of such a form, so a store that moved towards
+    // one in its block or the next would cost NOPs.
+    std::vector<bool> placed_store_blocks(const machine::Function& function) const {
+        std::vector<bool> result(function.blocks.size());
+        for (const auto& block : function.blocks) {
+            if (!has_hazard_forms(block)) continue;
+            result[block.id.value] = true;
+            for (const auto from : block.predecessors) result[from.value] = true;
+        }
+        return result;
     }
 
     // Price the extra reads when ABI lowering transfers an uncolored
@@ -21967,6 +21981,7 @@ private:
                     &block - function.blocks.data()))) {
                 continue;
             }
+            if (latency_schedules_) ordered_stores_ = !placed_stores_[block.id.value];
             std::vector<std::pair<std::size_t, std::size_t>> regions;
             std::size_t begin{};
             while (begin < block.instructions.size()) {
@@ -22410,7 +22425,7 @@ private:
             naked_) {
             return false;
         }
-        const bool ordered_stores = !has_hazard_forms(function);
+        const auto placed = placed_store_blocks(function);
         std::optional<RenameState> renaming;
         if (!bound && options_.rename_registers) renaming.emplace(rename_state(function));
         bool changed = false;
@@ -22420,6 +22435,7 @@ private:
                 renaming->block.reset();
                 renaming->last_reads.reset();
             }
+            const bool ordered_stores = !placed[block.id.value];
             const auto barrier = [&](std::size_t at) {
                 return (bound && bound->pinned[block.id.value][at]) ||
                     allocated_barrier(function, code[at], ordered_stores, bound != nullptr);
@@ -27942,6 +27958,7 @@ private:
     // Speed-goal load-latency schedules; see schedule_instructions.
     bool latency_schedules_{};
     bool ordered_stores_{};
+    std::vector<bool> placed_stores_;
     // The blocks whose regions the latency pass may reorder (all when
     // empty), and those whose code it changed, by block id.
     std::vector<bool> latency_blocks_;

@@ -1,0 +1,66 @@
+# Copyright (C) 2026 Cross contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
+
+# A cache operation that leaves undefined bytes keeps the values known before
+# it and lets loads leave its loop, keeps the accesses on either side of it,
+# and does not hold back the stores of other blocks.
+cmake_minimum_required(VERSION 3.20)
+
+foreach(required CC SOURCE OUTPUT)
+    if(NOT DEFINED ${required} OR "${${required}}" STREQUAL "")
+        message(FATAL_ERROR "${required} must be defined")
+    endif()
+endforeach()
+get_filename_component(directory "${OUTPUT}" DIRECTORY)
+file(MAKE_DIRECTORY "${directory}")
+execute_process(COMMAND "${CC}" -S -O2 -mprofile=vr4300-o32 "${SOURCE}" -o "${OUTPUT}.s"
+    RESULT_VARIABLE status ERROR_VARIABLE errors)
+if(NOT status EQUAL 0)
+    message(FATAL_ERROR "compilation failed\n${errors}")
+endif()
+file(READ "${OUTPUT}.s" assembly)
+
+function(body name variable)
+    string(FIND "${assembly}" "\n${name}:\n" begin)
+    string(FIND "${assembly}" "\n.end ${name}\n" end)
+    if(begin EQUAL -1 OR end EQUAL -1)
+        message(FATAL_ERROR "no assembly for ${name}\n${assembly}")
+    endif()
+    math(EXPR length "${end} - ${begin}")
+    string(SUBSTRING "${assembly}" ${begin} ${length} text)
+    set(${variable} "${text}\n" PARENT_SCOPE)
+endfunction()
+
+foreach(case "open_line;1" "invalidate_line;2")
+    list(GET case 0 name)
+    list(GET case 1 expected)
+    body(${name} text)
+    string(REGEX MATCHALL "\tlw\t" loads "${text}")
+    list(LENGTH loads count)
+    if(NOT count EQUAL expected)
+        message(FATAL_ERROR "${name}: ${count} loads, expected ${expected}\n${text}")
+    endif()
+endforeach()
+body(open_lines text)
+if(NOT text MATCHES "\tlw\t.*\n[.]L[^\n]*:\n.*\tcache\t13," OR text MATCHES "\tcache\t13,.*\tlw\t")
+    message(FATAL_ERROR "open_lines: the load stays in the loop\n${text}")
+endif()
+body(read_first text)
+if(NOT text MATCHES "\tlw\t[^\n]*,0[(].*\tcache\t13,.*\tsw\t[^\n]*,4[(]")
+    message(FATAL_ERROR "read_first: accesses moved across the operation\n${text}")
+endif()
+body(write_both text)
+if(NOT text MATCHES "\tsw\t[^\n]*,0[(].*\tcache\t13,.*\tsw\t[^\n]*,0[(]")
+    message(FATAL_ERROR "write_both: a store is missing\n${text}")
+endif()
+
+# From the loop's first instruction on, both conversions are the same code.
+foreach(name convert_plain convert_opened)
+    body(${name} text)
+    string(FIND "${text}" "\tlwc1\t" begin)
+    string(SUBSTRING "${text}" ${begin} -1 text)
+    string(REGEX REPLACE "[.]L[^ \t\n]*" "L" ${name} "${text}")
+endforeach()
+if(NOT convert_plain STREQUAL convert_opened)
+    message(FATAL_ERROR "opened lines change the schedule of a later loop\n${convert_plain}\n${convert_opened}")
+endif()
