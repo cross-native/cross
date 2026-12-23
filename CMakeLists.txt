@@ -18090,6 +18090,13 @@ if(BUILD_TESTING)
                 -P "${CMAKE_SOURCE_DIR}/test/target/mips/exact_signs.cmake")
     set_tests_properties(cross_mips_exact_signs_codegen PROPERTIES
         LABELS "check.compile;arch.mips;backend.native;isa.vr4300;feature.floating;feature.model;opt.O2")
+    add_test(NAME cross_mips_region_exits_codegen
+        COMMAND "${CMAKE_COMMAND}"
+                -DCC=$<TARGET_FILE:cross_cc> -DSOURCE=${CMAKE_SOURCE_DIR}/test/target/mips/region_exits.x
+                -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/mips-region-exits
+                -P "${CMAKE_SOURCE_DIR}/test/target/mips/region_exits.cmake")
+    set_tests_properties(cross_mips_region_exits_codegen PROPERTIES
+        LABELS "check.compile;arch.mips;backend.native;isa.vr4300;feature.delay_slots;feature.register-allocation;opt.O2")
     add_test(NAME cross_mips_held_constants_codegen
         COMMAND "${CMAKE_COMMAND}"
                 -DCC=$<TARGET_FILE:cross_cc> -DSOURCE=${CMAKE_SOURCE_DIR}/test/middle/held_constants.x

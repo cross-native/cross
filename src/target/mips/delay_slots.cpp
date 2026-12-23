@@ -123,8 +123,9 @@ const machine::Instruction* FunctionPlanner::result_copy(const machine::Block& b
 const machine::Instruction* FunctionPlanner::inlined_return(
     const machine::Function& function, machine::BlockId predecessor,
     machine::BlockId successor, bool candidate) const {
-    if (!options_.delayed_branch || !direct_return() ||
-        function.frame.begins_at(successor)) {
+    // A block that ends a frame's region has released the frame.
+    if (!options_.delayed_branch || function.frame.begins_at(successor) ||
+        (!direct_return() && !function.frame.ends_at(predecessor))) {
         return nullptr;
     }
     const auto* block = find_block(function, successor);
@@ -982,6 +983,10 @@ bool FunctionPlanner::can_fill_delay_slot(const machine::Function& function,
     const bool frame_save = movable_frame_save(candidate) &&
         (terminator.kind == machine::InstructionKind::Branch ||
          terminator.kind == machine::InstructionKind::ConditionalBranch);
+    // The release of a frame whose region ends in front of the branch.
+    const bool release = adjacent && candidate.opcode == Opcode::FrameAdjust &&
+        in_frame_region(candidate, machine::FrameRegion::BodyRestore) &&
+        std::in_range<std::int16_t>(candidate.frame_effect->stack_delta);
     // Both edges of a direct integer test can use the floating zero
     // already computed before it. The transfer must need no padding
     // at either successor.
@@ -997,7 +1002,8 @@ bool FunctionPlanner::can_fill_delay_slot(const machine::Function& function,
          candidate.opcode == Opcode::AddGotOfst) &&
         candidate.defs.front().kind == machine::RegisterKind::Virtual &&
         assigned_gpr(function, candidate.defs.front()).value_or("ra") != "ra";
-    if (!materialization && !floating_zero && !single_delay_slot_instruction(function, candidate, adjacent) &&
+    if (!materialization && !floating_zero && !release &&
+        !single_delay_slot_instruction(function, candidate, adjacent) &&
         (!slot_store(function, candidate) ||
          trapping_branch(terminator)) &&
         (!frame_save || trapping_branch(terminator))) {
@@ -1390,15 +1396,18 @@ std::optional<std::pair<std::size_t, std::int64_t>> FunctionPlanner::scan_delay_
         return (value.kind == machine::InstructionKind::Copy && emits_nothing(function, value)) ||
             (value.opcode == Opcode::Reinterpret && no_output_prefix(function, value));
     };
-    bool adjacent = limit == sequence.size() && hir_.function(function.source).naked &&
+    bool adjacent = limit == sequence.size();
+    const bool naked_jump = hir_.function(function.source).naked &&
         terminator.kind == machine::InstructionKind::IndirectBranch;
     for (std::size_t candidate_index = limit; candidate_index-- > 0;) {
         const auto& candidate = *sequence[candidate_index];
         if (silent(candidate)) continue;
         // A bound destination makes the copy observable. Only move it
-        // over the jump itself, after checking the target register.
+        // over the jump itself, after checking the target register. The
+        // release of a frame moves over nothing else either.
         const bool last = std::exchange(adjacent, false) &&
-            candidate.kind == machine::InstructionKind::Copy;
+            (naked_jump ? candidate.kind == machine::InstructionKind::Copy
+                        : in_frame_region(candidate, machine::FrameRegion::BodyRestore));
         // An operation that may trap is still the last one before the
         // slot unless the branch's own comparison may trap; nothing
         // earlier passes it. A store passes no memory access.
@@ -3058,7 +3067,7 @@ void FunctionPlanner::fill_jump_slots(machine::Function& function, BlockTransfer
     const auto can_enter = [&](machine::BlockId id, machine::BlockId to) {
         const auto& target = layout.block(to);
         return to != id && to != function.entry && !function.frame.begins_at(to) &&
-            plan_.framed[to.value] == plan_.framed[id.value] &&
+            plan_.framed[to.value] == (plan_.framed[id.value] && !function.frame.ends_at(id)) &&
             !function.blocks[to.value].instructions.empty() && !target.forwarded_or_returned &&
             !target.advance_slot_before &&
             !(target.resume && target.resume->elide_original);
