@@ -31497,6 +31497,8 @@ struct CompletePeel {
     // An extent with several exits decides the final backedge, even if
     // either successor of the last header can still leave the loop.
     bool keep_last_test{};
+    // Operations that the copies keep beyond the loop's own.
+    std::size_t growth{};
 };
 
 void peel_single_iteration_remainders(
@@ -31833,7 +31835,7 @@ void unroll_loops(ManagedFunction& function,
                   const CompilerOptions& options,
                   const Subtarget& subtarget,
                   const LoopForest& forest, const DominatorTree& dom,
-                  std::span<const sample::BlockCount> counts) {
+                  std::span<const sample::BlockCount> counts, std::uint64_t growth_threshold) {
     const auto& loops = forest.canonical_loops();
     if (options.unroll_factor < 2 || loops.empty()) return;
     const bool native_vectors =
@@ -31847,6 +31849,8 @@ void unroll_loops(ManagedFunction& function,
         const auto pattern =
             find_unrollable_loop(function, hir_module, loop, definitions);
         if (!pattern || pattern->body_values.empty() || pattern->body_values.size() > 48) continue;
+        if (!counts.empty() && std::max(counts[pattern->body.value].executions,
+                                        counts[loop.preheader.value].executions) < growth_threshold) continue;
         // Earlier clones can introduce new predecessors on this path.
         std::optional<DominatorTree> updated;
         if (function.blocks.size() != initial_blocks) updated.emplace(function);
@@ -32780,6 +32784,7 @@ std::optional<CompletePeel> plan_complete_peel(
     const auto scan_times = price_more_passes ? std::max(times, limit) : times;
     const auto fits = [&] {
         const auto copies = std::uint64_t{peel.backedges} + 1U;
+        peel.growth = peel.backedges * size;
         if (!(specialize && folds && !peel.bounded && peel.early.empty()) &&
             copies * size <= limit && (!calls || copies == 1)) return true;
         const auto [kept, before_discounts, setup, pays_for_setup] = kept_operations(
@@ -32790,6 +32795,7 @@ std::optional<CompletePeel> plan_complete_peel(
         // both sides. The target budget also pays for literal setup.
         if (calls && kept - setup > size - views + subtarget.target().cost_model.branch_words) return false;
         peel.discounted = before_discounts > limit;
+        peel.growth = kept - std::min(kept, size);
         const auto passes = peel.backedges + (peel.exiting != loop.header);
         return (passes <= times && kept <= limit) || (price_stores && pays_for_setup);
     };
@@ -32828,6 +32834,7 @@ std::optional<CompletePeel> plan_complete_peel(
         peel.backedges = *passes - 1U;
         peel.bounded = true;
         peel.dedicate_exit = exit.predecessors.size() != 1;
+        peel.growth = peel.backedges * size;
         if ((extent || !peel.early.empty()) && !fits()) return std::nullopt;
         return peel;
     }
@@ -33969,10 +33976,24 @@ bool peel_loops_completely(ManagedFunction& function, const ManagedModule& manag
                            const VectorWidthEntry* width,
                            ScalarPeelPhase phase, std::uint64_t growth_entry_threshold) {
     bool changed = false;
+    const auto fetch = loop_instruction_budget(subtarget, options).fetch;
     while (true) {
         const DominatorTree dominators(function);
         const LoopForest forest(function, dominators);
         auto definitions = value_definition_blocks(function);
+        // Copies beyond a cache line cost a loop that the profile rarely
+        // enters more to fetch than they save. A block whose source lines
+        // the profile does not know has no count of its own.
+        std::optional<std::vector<sample::BlockCount>> counts;
+        const auto rarely_entered = [&](const CanonicalLoop& loop) {
+            if (!counts) {
+                auto sampling = function;
+                assign_discriminators(sampling);
+                counts = sample_block_counts(managed, sampling, hir_module);
+            }
+            return counts->empty() || std::max((*counts)[loop.preheader.value].executions,
+                                               (*counts)[loop.header.value].executions) < growth_entry_threshold;
+        };
         const auto& loops = forest.canonical_loops();
         DominatingEdgeIndex edges;
         std::optional<PeelLayout> batch;
@@ -34006,6 +34027,11 @@ bool peel_loops_completely(ManagedFunction& function, const ManagedModule& manag
                 peel->backedges <= packed_peel_lanes(function, hir_module, loop, *width);
             if ((phase == ScalarPeelPhase::BeforePacking && deferred) ||
                 (phase == ScalarPeelPhase::AfterPacking && !deferred)) {
+                if (batch) break;
+                continue;
+            }
+            if (managed.sample_profile && growth_entry_threshold && peel->early.empty() &&
+                peel->growth > fetch && (batch || rarely_entered(loop))) {
                 if (batch) break;
                 continue;
             }
@@ -42100,7 +42126,8 @@ void optimize_after_inlining(ManagedModule& module, hir::Module& hir_context,
         options.optimize_for == OptimizationGoal::Speed &&
         options.floating_environment.behavior == floating::ExceptionBehavior::Ignore
         ? slp_width(subtarget) : nullptr;
-    const auto growth_entry_threshold = options.peel_loops && options.optimize_for == OptimizationGoal::Speed
+    const auto growth_entry_threshold =
+        (options.peel_loops || options.unroll_loops) && options.optimize_for == OptimizationGoal::Speed
         ? sample_working_set_count(module, 990) : 0;
     const auto peel = [&, pack_peels](ManagedFunction& function, ScalarPeelPhase phase) {
         if (!peel_loops_completely(
@@ -42170,13 +42197,14 @@ void optimize_after_inlining(ManagedModule& module, hir::Module& hir_context,
     if (options.unroll_loops) {
         pipeline.add(
             PassId::LoopUnrolling,
-            [&](ManagedFunction& function,
+            [&, growth_entry_threshold](ManagedFunction& function,
                 FunctionAnalysisManager& analyses) {
                 const auto& forest = analyses.loops();
                 if (!forest.canonical_loops().empty()) {
                     const auto& dominators = analyses.dominators();
                     const auto counts = sample_block_counts(module, function, hir_module);
-                    unroll_loops(function, hir_module, options, subtarget, forest, dominators, counts);
+                    unroll_loops(function, hir_module, options, subtarget, forest, dominators, counts,
+                                 growth_entry_threshold);
                 }
                 return PassResult::changed_cfg();
             });

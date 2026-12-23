@@ -18016,6 +18016,21 @@ if(BUILD_TESTING)
         set_tests_properties(cross_negated_factors_codegen_${negated_arch} PROPERTIES
             LABELS "check.codegen;arch.${negated_arch};backend.native;middle;feature.floating;opt.O2")
     endforeach()
+    foreach(peel_case IN ITEMS
+            "x86_64|-target\\;x86_64-unknown-linux-gnu" "aarch64|-mprofile=aarch64-elf"
+            "mips|-mprofile=vr4300-o32" "powerpc|-mprofile=powerpc-eabi")
+        string(REPLACE "|" ";" peel_case "${peel_case}")
+        list(GET peel_case 0 peel_arch)
+        list(SUBLIST peel_case 1 -1 peel_target)
+        add_test(NAME cross_peel_profile_${peel_arch}
+            COMMAND "${CMAKE_COMMAND}" -DCC=$<TARGET_FILE:cross_cc> "-DTARGET=${peel_target}"
+                    -DSOURCE=${CMAKE_SOURCE_DIR}/test/middle/peel_profile.x
+                    -DPROFILE=${CMAKE_SOURCE_DIR}/test/middle/peel_profile.prof
+                    -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/peel-profile-${peel_arch}
+                    -P "${CMAKE_SOURCE_DIR}/test/middle/peel_profile.cmake")
+        set_tests_properties(cross_peel_profile_${peel_arch} PROPERTIES
+            LABELS "check.codegen;arch.${peel_arch};backend.native;middle;feature.loop;feature.profile;opt.O2")
+    endforeach()
     add_native_matrix_runtime(held_constants held-constants middle "middle;feature.optimization;feature.register-allocation")
     add_native_matrix_runtime(held_constants held-constants middle "middle;feature.optimization;feature.register-allocation" -Os)
     add_native_matrix_runtime(merged_copies merged-copies middle "middle;feature.optimization;feature.register-allocation")
