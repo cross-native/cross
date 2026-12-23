@@ -968,7 +968,15 @@ void FunctionPlanner::wrap_components(machine::Function& function) {
             ? 0 : kept_register_bits(hir_, subtarget_, options_, function, reg);
     };
     rules.is_phi = phi_instruction;
+    // A call that becomes a jump has no place for restores after it.
+    std::unordered_set<const machine::Instruction*> tails;
+    for (const auto& block : function.blocks)
+        for (std::size_t at = 0; at + 1 < block.instructions.size(); ++at)
+            if (const auto& call = block.instructions[at]; call.kind == machine::InstructionKind::Call &&
+                can_emit_tail_call(function, call, block.instructions[at + 1])) tails.insert(&call);
+    rules.is_tail = [&](const machine::Instruction& call) { return tails.contains(&call); };
     (void)native::wrap_components_separately(function, size, rules);
+    rules.is_tail = {};
     // Moving an adjustment out of a return delay slot can cost a word
     // even when there is still only one copy of the epilogue.
     if (size && !release6(subtarget_)) return;

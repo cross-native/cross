@@ -163,6 +163,9 @@ bool FunctionPlanner::names_at(const machine::Instruction& instruction) {
 
 bool FunctionPlanner::may_take_at(const machine::Function& function,
                                   const machine::Instruction& instruction) const {
+    if (const auto& frame = instruction.frame_effect)
+        return !std::in_range<std::int16_t>(frame->stack_delta) ||
+            std::ranges::any_of(frame->transfers, [](const auto& transfer) { return !std::in_range<std::int16_t>(transfer.offset); });
     return !no_output_prefix(function, instruction) && !single_delay_slot_instruction(function, instruction) &&
         !slot_store(function, instruction);
 }

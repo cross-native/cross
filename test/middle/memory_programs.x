@@ -5,10 +5,17 @@
 
 struct Item { i64 first; i64 second; i16 parts[7]; u32 count; u32 flags : 29; i16 last; };
 struct Pair { i64 value; u32 rest[5]; };
+struct Image { i64 words[3]; i8 head[5]; u32 rest; u8 tail[16]; i8 ends[3]; };
 
 static struct Item items[7] = { { 5, 6, { 1, 2, 3 }, 7, 8, 9 }, { 15, 16, { 11, 12, 13 }, 17, 18, 19 } };
 static struct Pair pairs[3][2] = { { { 3, { 1, 2 } } }, { { 4, { 3 } } }, { { -0x100000007i64, { 5 } } } };
 static volatile u32 observed;
+static struct Image images[7];
+static i8 marks[16] = { 1, 2, 3, 4, 5, 6, 7, 8 };
+static i64 longs[20] = { 9, 8, 7, 6, 5 };
+static u32 selector = 1;
+static u32 toggle;
+static const i16 deltas[16] = { 3, 1, 4, 1, 5, 9, 2, 6, 5, 3, 5, 8, 9, 7, 9, 3 };
 static i8 step = 2;
 static i32 sums[33];
 static i32 table[33] = { 9, 8, 7, 6, 5, 4, 3, 2, 1 };
@@ -80,6 +87,18 @@ static struct Item more[7];
     return a ^ (u32)parts[7];
 }
 
+// The only call is a tail call, and just the loop needs preserved registers.
+[[noinline]] static u32 fill_images(u32 n, u32 x, i64 y) {
+    if (n == 0) return x;
+    for (u8 i = 0; i < 8; i += 3) {
+        images[0] = (struct Image){ .words = { (i64)1 }, .head = { (i8)(observed + 1) }, .rest = (u32)(y % 7),
+            .tail = { (u8)deltas[13 - i], (u8)(longs[16 - i] ^ i), (u8)x, 1, (u8)((u32)i << (observed & 31)),
+                (u8)((toggle != 1) ? i : y), (u8)y, (u8)x, (u8)(longs[1] + 7), (u8)(marks[i] ^ selector), 1, (u8)x,
+                (u8)(u16)y, (u8)x, 1, (u8)((u64)x * (u64)y) },
+            .ends = { (i8)longs[selector & 15], (i8)x, (i8)y } };
+    }
+    return fill_images(n - 1, (u32)deltas[n], (i64)n);
+}
 global i32 test_entry() {
     if (narrow_store(1) != (0xfffffff9 ^ 0x400)) return 1;
     if (copy_items(0, 1) != 0) return 2;
@@ -87,6 +106,8 @@ global i32 test_entry() {
     if (two_widths(2) != 0 || two_widths(5) != 63) return 4;
     if (nested_widths(3, 4, 1) != 44) return 5;
     if (many_streams(1, 2, 3) != 4294825877) return 6;
+    if (fill_images(4, 5, 1) != 1) return 7;
+    if (images[0].tail[0] != 6 || images[0].tail[12] != 2 || images[0].tail[15] != 8 || images[0].ends[0] != 8) return 8;
     return 0;
 }
 global u32 test_main() { return (u32)test_entry(); }
