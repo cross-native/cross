@@ -23,6 +23,27 @@ static u8 bytes[8] = { 1, 197, 1, 217, 2, 1, 2, 76 };
 static i8 guards[12];
 static struct Item more[7];
 
+static u32 mix(u32 x, i32 y) { return x * 31 + (u32)y; }
+static u32 (*const mixers[4])(u32, i32) = { mix, mix, mix, mix };
+[[noinline]] static u32 through(u32 at, u32 x, i32 y) { return mixers[at & 3](x, y); }
+// A value and its low byte stay in one register across a call.
+[[noinline]] global u32 narrowed_copy(u32 a, u32 b) {
+    i32 words[16] = { 0 };
+    bool set[16] = { 0 };
+    u8 low = (u8)observed;
+    switch (a & 15) {
+    case 0:
+        b ^= through(1, (u32)sums[0], 11);
+        i16 one = 1;
+        switch (observed) {
+        case 255:
+            set[one + 2] = 1;
+            low &= (u8)one;
+        }
+    }
+    return low ^ (u32)words[5] ^ set[3];
+}
+
 // The low half of a doubleword goes to a volatile word.
 [[noinline]] global u32 narrow_store(u32 row) {
     observed = pairs[2][0].value;
@@ -107,6 +128,10 @@ global i32 test_entry() {
     if (nested_widths(3, 4, 1) != 44) return 5;
     if (many_streams(1, 2, 3) != 4294825877) return 6;
     if (fill_images(4, 5, 1) != 1) return 7;
+    observed = 0x1ff;
+    if (narrowed_copy(1, 2) != 0xff) return 9;
+    observed = 255;
+    if (narrowed_copy(16, 2) != 0) return 10;
     if (images[0].tail[0] != 6 || images[0].tail[12] != 2 || images[0].tail[15] != 8 || images[0].ends[0] != 8) return 8;
     return 0;
 }

@@ -359,9 +359,12 @@ bool verify_allocation(const machine::Function& function, const RegisterFile& fi
                                                                       function.virtual_registers[id]);
                         const bool copied_source = instruction.kind == machine::InstructionKind::Copy &&
                             instruction.uses.size() == 1 && instruction.uses.front() == value;
-                        const bool split_reload = instruction.kind == machine::InstructionKind::Copy && instruction.may_load &&
-                            !instruction.operands.empty() && std::holds_alternative<machine::StackSlotOperand>(instruction.operands.front()) &&
-                            function.stack_slots[std::get<machine::StackSlotOperand>(instruction.operands.front()).slot.value].spill_for == machine::VirtualRegisterId{static_cast<std::uint32_t>(id)};
+                        // A reload restores its value and what shares its storage.
+                        const auto* home = instruction.kind == machine::InstructionKind::Copy && instruction.may_load &&
+                            !instruction.operands.empty() ? std::get_if<machine::StackSlotOperand>(&instruction.operands.front()) : nullptr;
+                        const auto restored = home ? function.stack_slots[home->slot.value].spill_for : std::nullopt;
+                        const bool split_reload = restored && (restored->value == id ||
+                            (def.mode.bits >= value.mode.bits && same_storage_value(restored->value, static_cast<std::uint32_t>(id))));
                         if (copied_source || split_reload || !overlap(def, value)) return;
                         // A saved value may use an unobserved physical call
                         // result's unit. The call-split check below verifies
@@ -400,9 +403,12 @@ bool verify_allocation(const machine::Function& function, const RegisterFile& fi
                             std::find(instruction.live_across_call.begin(),
                                       instruction.live_across_call.end(), reg) == instruction.live_across_call.end()) {
                             fail(instruction.location, "call-clobbered live value is not split");
-                        } else if (!preservation.preserves(*color, reg.mode.bits)) {
-                            const auto owner = first_home[id]
-                                ? function.stack_slots.begin() + static_cast<std::ptrdiff_t>(*first_home[id])
+                        } else if (!preservation.preserves(*color, reg.mode.bits) &&
+                                   std::ranges::none_of(instruction.live_across_call, [&](Register saved) {
+                            // The home of a value that shares this one's storage serves both.
+                            if (!same_storage_value(saved.id, reg.id)) return false;
+                            const auto owner = first_home[saved.id]
+                                ? function.stack_slots.begin() + static_cast<std::ptrdiff_t>(*first_home[saved.id])
                                 : function.stack_slots.end();
                             bool stored = false, reloaded = false;
                             if (owner != function.stack_slots.end() && !owner->elided && owner->size * 8U >= reg.mode.bits) {
@@ -428,7 +434,9 @@ bool verify_allocation(const machine::Function& function, const RegisterFile& fi
                                     if (std::find(code.uses.begin(), code.uses.end(), reg) != code.uses.end() || code.kind == machine::InstructionKind::Call) break;
                                 }
                             }
-                            if (!stored || !reloaded) fail(instruction.location, "call split has no matching store and reload");
+                            return stored && reloaded;
+                        })) {
+                            fail(instruction.location, "call split has no matching store and reload");
                         }
                     } else {
                         for (auto clobber : instruction.clobbers) {

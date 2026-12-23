@@ -2564,7 +2564,17 @@ void Allocator::materialize_splits() {
         for (auto instruction : block.instructions) {
             for (auto def : instruction.defs) if (virtual_reg(def)) valid_homes.erase(def.id);
             if (instruction.kind != InstructionKind::Call) { code.push_back(std::move(instruction)); continue; }
-            const auto values = instruction.live_across_call;
+            // Values that share a register hold the same bits. The widest one
+            // is saved and reloaded for all of them.
+            std::vector<Register> values;
+            for (auto value : instruction.live_across_call) {
+                const auto shared = std::find_if(values.begin(), values.end(), [&](Register other) {
+                    return function_.virtual_register_assignments[other.id] ==
+                           function_.virtual_register_assignments[value.id];
+                });
+                if (shared == values.end()) values.push_back(value);
+                else if (shared->mode.bits < value.mode.bits) *shared = value;
+            }
             for (auto value : values) {
                 const auto physical = Register::physical_register(*function_.virtual_register_assignments[value.id], value.mode);
                 if (valid_homes.insert(value.id).second) code.push_back(access(false, physical, value, instruction));
