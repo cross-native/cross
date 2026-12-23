@@ -353,3 +353,30 @@ foreach(pair "hero;heavy" "base_ops;copied_ops")
         message(FATAL_ERROR "lifted_identity: ${copy} names ${${copy}_target}, not ${${base}_target}")
     endif()
 endforeach()
+
+# A read of an element or a member takes a union's active member and a
+# function's pointer as any other member.
+accept(element_members [=[
+typedef enum First [[underlying(i32)]] { FIRST = 5 } First;
+typedef enum Second [[underlying(i32)]] { SECOND = 6 } Second;
+struct Row { i32 flags; union { First first; Second second; }; i32 length; };
+static const struct Row rows[2] = { { 1, { FIRST }, 7 }, { 2, { .second = SECOND }, 8 } };
+[[eval_only]] static i32 sum() {
+    i32 total = 0;
+    for (i32 i = 0; i < 2; i++) total += rows[i].flags + rows[i].length;
+    struct Row copy = rows[1];
+    copy = rows[0];
+    return total + copy.length + (i32)copy.first;
+}
+$::static_assert(sum() == 30, "union members");
+struct Step { void (*run)(); i32 count; };
+static void one() {}
+static void two() {}
+static const struct Step steps[2] = { { one, 5 }, { two, 6 } };
+static void (*const plain[2])() = { one, two };
+[[eval_only]] static bool addressed() {
+    void (*const *place)() = &steps[1].run;
+    return *place == two && *&steps[0].run == one && *&plain[1] == two && *&steps[1].count == 6;
+}
+$::static_assert(addressed(), "function members");
+]=])

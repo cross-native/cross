@@ -551,6 +551,8 @@ bool compatible_static_pointee(hir::Module& module, hir::TypeId source,
             break;
         case Type::Kind::Record:
             return from.kind == hir::Type::Kind::Record && from.nominal_key() == to->nominal_key();
+        case Type::Kind::Function:
+            return from.kind == hir::Type::Kind::Function && source == module.intern_type(to);
         default:
             return false;
         }

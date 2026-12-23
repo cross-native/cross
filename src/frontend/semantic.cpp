@@ -14896,7 +14896,8 @@ private:
                 object.offset - *index <= *size &&
                 object.length <= *size - (object.offset - *index) &&
                 (co_await meta_record_subobject_async(base.type->pointee, object.offset - *index,
-                                      object.type, object.length));
+                                      object.type, object.length, false,
+                                      base.extra().meta_pointer->mutable_buffer.get(), object.offset));
             if (declared_record && contained && object.type->kind == Type::Kind::Record)
                 *declared_record = true;
             if (!contained && !containing) {
