@@ -169,6 +169,13 @@ Register FunctionSelector::general(Register from) {
     return to;
 }
 
+std::vector<Register> FunctionSelector::split_bits(Register from) {
+    if (!floating_register(from) || from.mode.bits <= word_bits_) return {general(from)};
+    const auto low = new_register(word_bits_), high = new_register(word_bits_);
+    split_pair(low, high, from);
+    return big_endian_ ? std::vector{high, low} : std::vector{low, high};
+}
+
 Instruction FunctionSelector::target(machine::TargetOpcodeId opcode) const {
     Instruction result;
     result.kind = machine::InstructionKind::Target;
@@ -1059,6 +1066,14 @@ std::optional<Register> FunctionSelector::piece_of(const std::vector<Register>& 
 
 void FunctionSelector::compose(const std::vector<Register>& targets,
                                const std::vector<std::pair<Register, const ValuePiece*>>& parts) {
+    // An f64 that the ABI passes in two word registers.
+    if (word_bits_ == 32 && targets.size() == 1 && floating_register(targets.front()) && targets.front().mode.bits == 64 &&
+        std::ranges::none_of(parts, [this](const auto& part) { return floating_register(part.first); })) {
+        const auto low = new_register(32), high = new_register(32);
+        compose(big_endian_ ? std::vector{high, low} : std::vector{low, high}, parts);
+        join_pair(targets.front(), low, high);
+        return;
+    }
     // A vector from pieces: each the lane of its width at its offset.
     if (targets.size() == 1 && floating_register(targets.front()) &&
         targets.front().mode.bits == facts_.vector_bits && facts_.vector_bits > word_bits_) {
@@ -2340,11 +2355,10 @@ void FunctionSelector::lower_call(const mir::ManagedValue& item) {
             if (!held(found->second)) return;
             parts = chunks(found->second);
         } else if (argument.value) {
+            if (argument_pieces(assignment).empty()) continue;
             parts = chunks(*argument.value);
-            // A floating value that the ABI splits travels as its bits.
-            if (assignment.pieces.size() != 1 && !is_vector(hir_, argument.type)) {
-                parts.front() = general(parts.front());
-            }
+            if (assignment.pieces.size() != 1 && parts.size() == 1 && !is_vector(hir_, argument.type))
+                parts = split_bits(parts.front());
         } else if (argument.cell) {
             const auto address = new_register(word_bits_);
             auto instruction = target(facts_.stack_address);
@@ -2962,11 +2976,8 @@ void FunctionSelector::lower_terminator(const mir::ManagedTerminator& terminator
                 return;
             }
             auto parts = chunks(*terminator.value);
-            // A floating value that the ABI splits travels as its bits.
-            if (layout_->results.front().pieces.size() != 1 &&
-                !is_vector(hir_, value(*terminator.value).type)) {
-                parts.front() = general(parts.front());
-            }
+            if (layout_->results.front().pieces.size() != 1 && parts.size() == 1 &&
+                !is_vector(hir_, value(*terminator.value).type)) parts = split_bits(parts.front());
             std::vector<std::pair<Register, std::uint32_t>> placed;
             for (const auto& piece : layout_->results.front().pieces) {
                 if (piece.location.kind != LocationKind::Register) {

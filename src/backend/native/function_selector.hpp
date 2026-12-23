@@ -255,6 +255,8 @@ protected:
     [[nodiscard]] bool floating_register(Register value) const;
     // `from` in a general register: itself, or its bits moved there.
     Register general(Register from);
+    // The bits of a floating value that the ABI splits, in word registers.
+    std::vector<Register> split_bits(Register from);
     [[nodiscard]] Instruction target(machine::TargetOpcodeId opcode) const;
     Instruction& emit(Instruction instruction);
     // An instruction that defines `to` from registers and immediates. The
