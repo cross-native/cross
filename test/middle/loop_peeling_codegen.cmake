@@ -281,6 +281,15 @@ foreach(target IN LISTS native_${TEST_ARCH})
     endforeach()
 endforeach()
 
+# The three tests of `number_flags` do not grow it, and a conversion between
+# an enumeration and its integer type is not an operation in `name_flags`.
+if(TEST_ARCH STREQUAL "mips")
+    foreach(function number_flags name_flags)
+        compile(mips-${function} -O2 ${mips})
+        expect_count(mips-${function} "${mips_call}" 3)
+    endforeach()
+endif()
+
 # Exit at either comparison in any copy. The induction selects a u16 and
 # scales it. Only the writable array remains in the specialized body.
 set(mipsel -target mipsel-unknown-elf -march=vr4300 -mabi=o32)

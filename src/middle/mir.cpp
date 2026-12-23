@@ -32627,7 +32627,9 @@ std::optional<CompletePeel> plan_complete_peel(
     std::size_t size = 0;
     // A call costs a pass more than the loop's control, so a loop that makes
     // one is peeled only when its copies keep no more than the loop does.
+    // The loop's branch counts, and conversions that change no bits do not.
     bool calls = false;
+    std::size_t views = 0;
     bool stores = false;
     CompletePeel peel{loop.header, loop.preheader, latch, {}, {}, {}, 0, false, false, {}};
     bool floating_work = false;
@@ -32668,6 +32670,7 @@ std::optional<CompletePeel> plan_complete_peel(
             case ValueKind::PointerStore: stores = true; ++size; break;
             default: ++size;
             }
+            if (free_peel_cast(function, hir_module, value)) ++views;
         }
     }
     if (!exit_edge) return std::nullopt;
@@ -32700,7 +32703,7 @@ std::optional<CompletePeel> plan_complete_peel(
             specialize && nested && !peel.bounded && peel.early.empty());
         // The no-growth test for calls compares MIR operations on
         // both sides. The target budget also pays for literal setup.
-        if (calls && kept - setup > size) return false;
+        if (calls && kept - setup > size - views + subtarget.target().cost_model.branch_words) return false;
         peel.discounted = before_discounts > limit;
         const auto passes = peel.backedges + (peel.exiting != loop.header);
         return (passes <= times && kept <= limit) || (price_stores && pays_for_setup);

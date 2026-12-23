@@ -203,7 +203,7 @@ foreach(variant shifted ambiguous)
         set(expected_cold_calls 2)
     endif()
     set(assembly "${OUTPUT}.inline-${variant}.s")
-    compile(inline-${variant} -S -O2 -mprofile=vr4300-o32 -fno-unroll-loops
+    compile(inline-${variant} -S -O2 -mprofile=vr4300-o32 -fno-unroll-loops -fno-peel-loops
             "-fprofile-sample-use=${profile}" --print-machine-after=selection -o "${assembly}")
     string(REGEX MATCH "\nfunction profiled_inline_gap\n[^#]*" body "${machine}")
     if(NOT body MATCHES "\nbb3 [^\n]* count 0\n")

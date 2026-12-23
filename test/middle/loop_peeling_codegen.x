@@ -221,4 +221,24 @@ global u32 observed(in u32 base) {
     return total;
 }
 
+typedef enum Flag [[underlying(i32)]] { FLAG_NONE, FLAG_FIRST = 0x10a, FLAG_LAST = 0x10c } Flag;
+global i32 test_number(in i32 number);
+global i32 test_name(in Flag name);
+
+// Three tests keep no more than their loop, whether the callee names its
+// parameter's type or takes a number.
+global i32 number_flags(void) {
+    i32 found = 0;
+    for (i32 i = 0; i < 3; i++)
+        if (test_number(FLAG_FIRST + i)) found |= 1 << i;
+    return found;
+}
+
+global i32 name_flags(void) {
+    i32 found = 0;
+    for (i32 i = 0; i < 3; i++)
+        if (test_name(FLAG_FIRST + i)) found |= 1 << i;
+    return found;
+}
+
 #include "peel_exit_values.xh"

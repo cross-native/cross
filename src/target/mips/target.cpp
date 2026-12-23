@@ -849,6 +849,7 @@ TargetInfo make_target(ByteOrder order, std::vector<TriplePrefix> prefixes) {
     };
     result.cost_model.integer_reload_latency = integer_reload_latency;
     result.cost_model.scalar_conversion_instructions = mips::scalar_conversion_instructions;
+    result.cost_model.branch_words = 2;
     // Allocate the frame, save and restore the link, release the frame, and return.
     result.cost_model.inline_nonleaf_overhead = 5;
     // %gp_rel offsets are relative to _gp, which $gp holds.

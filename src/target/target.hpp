@@ -1037,6 +1037,8 @@ struct TargetCostModel {
     std::optional<InstructionCostId> bit_test_branch{};
     // Cost of transferring control on a computed condition.
     std::optional<InstructionCostId> conditional_branch{};
+    // The instruction words of a conditional branch, with its delay slot.
+    unsigned branch_words{1};
     std::optional<InstructionCostId> multiply_add{};
     std::optional<InstructionCostId> multiply_subtract{};
     unsigned (*scalar_conversion_instructions)(const Subtarget&, mir::CastOperation,
