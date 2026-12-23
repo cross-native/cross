@@ -115,6 +115,11 @@ assert (root / "direct.map").read_text() == (root / "refined.map").read_text()
 # With a line of extra space nothing has to share the sets of the hot input.
 stderr = link("layout.x", "roomy", *traces, "--cache-trace-slack=32")
 assert "instruction cache (82 -> 4 misses)" in stderr, stderr
+# Where the script has no room for it, the inputs move without extra space.
+write("cramped.x", layout + 'assert(app.flex.size <= 0x40, "no room");\n')
+stderr = link("cramped.x", "cramped", *traces, "--cache-trace-slack=32")
+assert "with slack failed" in stderr and "instruction cache (82 -> 18 misses)" in stderr, stderr
+assert positions("cramped.map") == expected
 
 # An extra way eliminates the repeated conflict. A heavier secondary
 # trace also vetoes the move, independently of the capture order.

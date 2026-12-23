@@ -910,7 +910,7 @@ bool Link::place_for_caches(const CacheMap& map, std::span<const std::optional<C
                         const bool grows = down ? runs.empty() || runs.back().placement != placement.get() : !shift;
                         if (i == item.sections.size() && !begin && grows) {
                             const auto part = (end - start) / 128;
-                            growth = options_.cache_trace_slack.value_or(!room ? 0 :
+                            growth = !room ? 0 : options_.cache_trace_slack.value_or(
                                 std::clamp<Address>(part - part % model.line, model.line, 4096));
                             if (down) {
                                 if (growth > base) growth = 0;
@@ -993,7 +993,7 @@ bool Link::place_for_caches(const CacheMap& map, std::span<const std::optional<C
             const bool valid = place(data, room);
             if (!valid && !restore(data)) return false;
             refresh();
-            if (valid || options_.cache_trace_slack) break;
+            if (valid || options_.cache_trace_slack == 0) break;
         }
     }
     // Moving code can move data too. Score the final addresses again
