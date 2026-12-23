@@ -2052,6 +2052,12 @@ local; depend on emitted object addresses; or use any host service other than
 the declared `$::embed` file read and, in an evaluation item, `$::io::write`
 (see “Evaluation items and output”).
 
+A *translation-time string* is a pointer to `u8` that translation-time
+evaluation reads as text. A pointer into a string literal, however the program
+obtained it, stands for the rest of that literal without its terminating
+zero. A pointer into any other object stands for the bytes before the first
+zero.
+
 Translation-time evaluation compares addresses by what the program fixes,
 never by emitted addresses. Pointers into one object, its one-past position
 included, compare by their positions under `==`, `!=`, `<`, `<=`, `>`, and
@@ -2134,10 +2140,9 @@ produces runs at its invocation's position. An item whose evaluation fails is an
 later items do not run.
 
 `$::io::write(name, bytes)` has type `void`. Each argument is a
-translation-time string or `$::meta::bytes`; a string's terminating zero is
-not part of its contents. It appends the bytes, unchanged, to the output
-`name`: `"-"` is standard output, and any other name is an output that the
-command declares (see “`cc`: Cross compiler driver”); writing to an
+translation-time string or `$::meta::bytes`. It appends the bytes, unchanged,
+to the output `name`: `"-"` is standard output, and any other name is an output
+that the command declares (see “`cc`: Cross compiler driver”); writing to an
 undeclared name is an error.
 
 An evaluation item reports diagnostics with `$::meta::error`,
@@ -2648,8 +2653,7 @@ The `$::meta` sequence operations are:
 `len`, `at`, `slice`, and `concat` are exact-type overloads shared with
 `$::meta::tokens`; no mixed tokens/bytes operation is implicit. `==` and `!=`
 compare `$::meta::bytes` by contents with another `$::meta::bytes` or with a
-translation-time string, whose terminating zero is not part of its contents;
-they apply to no other meta value. File length,
+translation-time string; they apply to no other meta value. File length,
 capacity, and materialized size must fit target `uptr`; length and capacity
 queries return target `uptr`, and a count that does not fit is an
 error, not a wrapped value. An index is a nonnegative integer within the

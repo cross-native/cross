@@ -11070,12 +11070,9 @@ private:
         const bool group = one->delimiter != TokenDelimiter::None;
         if (name == "$::meta::is_kind") {
             auto kind = (co_await this->expression_async(*expression.arguments[1]));
-            if (!kind || !kind->extra().string || kind->extra().offset >= kind->extra().string->size()) {
-                fail(expression.location, name + " requires a translation-time kind string");
-                co_return std::nullopt;
-            }
-            const auto written = std::string_view(*kind->extra().string).substr(kind->extra().offset,
-                kind->extra().string->size() - kind->extra().offset - 1);
+            const auto text = co_await text_async(kind, expression.location, name + " requires a translation-time kind string");
+            if (!text) co_return std::nullopt;
+            const std::string_view written = *text;
             bool matches{};
             if (written == "group") matches = group;
             else {
@@ -11145,12 +11142,10 @@ private:
         }
         auto selector = (co_await this->expression_async(*expression.arguments[0]));
         auto contents = (co_await this->expression_async(*expression.arguments[1]));
-        if (!selector || !selector->extra().string || selector->extra().offset >= selector->extra().string->size() || !contents) {
-            fail(expression.location, name + " requires a translation-time selector string and contents");
-            co_return std::nullopt;
-        }
-        const auto written = std::string_view(*selector->extra().string).substr(selector->extra().offset,
-            selector->extra().string->size() - selector->extra().offset - 1);
+        const auto selected = co_await text_async(contents ? selector : std::nullopt, expression.location,
+            name + " requires a translation-time selector string and contents");
+        if (!selected) co_return std::nullopt;
+        const std::string_view written = *selected;
         const auto invocation = token_origin(macro_context_->invocation);
         SyntaxSpan span{invocation.span, invocation.last_span()};
         if (expression.arguments.size() == 3) {
@@ -11167,18 +11162,12 @@ private:
                 fail(expression.arguments[0]->location, "$::meta::token requires a lexical leaf kind");
                 co_return std::nullopt;
             }
-            if ((!contents->extra().string && !contents->extra().bytes) ||
-                (contents->extra().string && contents->extra().offset >= contents->extra().string->size())) {
-                fail(expression.arguments[1]->location, "$::meta::token text must be a translation-time string or bytes");
-                co_return std::nullopt;
-            }
-            const auto text = contents->extra().bytes
-                ? std::string_view(*contents->extra().bytes).substr(contents->extra().byte_offset, contents->extra().byte_length)
-                : std::string_view(*contents->extra().string).substr(contents->extra().offset,
-                    contents->extra().string->size() - contents->extra().offset - 1);
-            auto result = parse_tokens(text, expression.arguments[1]->location, expression, name);
+            const auto text = co_await text_async(contents, expression.arguments[1]->location,
+                "$::meta::token text must be a translation-time string or bytes");
+            if (!text) co_return std::nullopt;
+            auto result = parse_tokens(*text, expression.arguments[1]->location, expression, name);
             if (!result) co_return std::nullopt;
-            if (result->size() != 1 || result->front().kind != *kind || result->front().text != text) {
+            if (result->size() != 1 || result->front().kind != *kind || result->front().text != *text) {
                 fail(expression.arguments[1]->location,
                      "$::meta::token text must spell exactly one leaf of the requested kind, without trivia");
                 co_return std::nullopt;
@@ -16657,23 +16646,15 @@ private:
             co_return co_await vector_binary_values_async(operation, *left, *right, expression.location);
         }
         if ((operation == "==" || operation == "!=") &&
-            (left->extra().bytes || left->extra().string)) {
+            (left->extra().bytes || left->pointer())) {
             const auto right_type = expression_type(rhs);
             if (left->extra().bytes || (right_type && right_type->kind == Type::Kind::Bytes)) {
                 auto right = (co_await this->expression_async(rhs));
                 if (!right) co_return std::nullopt;
-                const auto contents = [](const EvalValue& value) -> std::optional<std::string_view> {
-                    if (value.extra().bytes)
-                        return std::string_view(*value.extra().bytes).substr(value.extra().byte_offset, value.extra().byte_length);
-                    if (!value.extra().string || value.extra().offset > value.extra().string->size()) return std::nullopt;
-                    const auto text = std::string_view(*value.extra().string).substr(value.extra().offset);
-                    return text.substr(0, text.find('\0'));
-                };
-                const auto a = contents(*left), b = contents(*right);
-                if (!a || !b) {
-                    fail(expression.location, "bytes compare only with bytes or a string");
-                    co_return std::nullopt;
-                }
+                const std::string mismatch = "bytes compare only with bytes or a string";
+                const auto a = co_await text_async(left, expression.location, mismatch);
+                const auto b = co_await text_async(right, expression.location, mismatch);
+                if (!a || !b) co_return std::nullopt;
                 const bool equal = *a == *b;
                 co_return EvalValue{UInt128{operation == "==" ? equal : !equal},
                                     builtin_type(BuiltinType::Bool)};
@@ -17358,23 +17339,51 @@ private:
         co_return PreparedCall{function, std::move(arguments), expression.location};
     }
 
-    static std::optional<std::string_view> meta_text(const EvalValue& value) {
-        const auto& data = value.extra();
-        if (data.bytes)
-            return std::string_view(*data.bytes).substr(data.byte_offset, data.byte_length);
-        if (data.string && data.offset < data.string->size())
-            return std::string_view(*data.string).substr(data.offset, data.string->size() - data.offset - 1);
-        return std::nullopt;
+    // The contents of a string or `$::meta::bytes`, or an error saying `message`.
+    // A literal contributes all of its bytes, whatever pointer leads to it, and
+    // other storage those up to its first zero.
+    EvaluationTask<std::optional<std::string>> text_async(const std::optional<EvalValue>& value,
+                                                          SourceLocation location, std::string message) {
+        const auto reject = [&] {
+            fail(location, std::move(message));
+            return std::optional<std::string>{};
+        };
+        if (!value) co_return reject();
+        const auto& data = value->extra();
+        if (data.bytes) co_return data.bytes->substr(data.byte_offset, data.byte_length);
+        const auto literal = [&](const std::string& bytes, std::size_t offset) {
+            return offset < bytes.size() ? std::optional(bytes.substr(offset, bytes.size() - offset - 1)) : reject();
+        };
+        if (data.string) co_return literal(*data.string, data.offset);
+        if (!value->type || value->type->kind != Type::Kind::Pointer || !value->type->pointee ||
+            value->type->pointee->kind != Type::Kind::Builtin || value->type->pointee->builtin != BuiltinType::U8)
+            co_return reject();
+        auto pointer = value;
+        if (data.address) {
+            const auto* object = data.address->object;
+            const auto storage = object && object->literal ? string_literal_storage(*object->initializer) : nullptr;
+            if (storage) co_return literal(storage->bytes, static_cast<std::size_t>(data.address->addend));
+            pointer = co_await constant_pointer_async(*value, location);
+        }
+        if (!pointer || !pointer->extra().meta_pointer) co_return reject();
+        std::string text;
+        while (true) {
+            const auto byte = co_await read_meta_pointer_async(*pointer, location);
+            if (!byte || !step(location)) co_return std::nullopt;
+            if (byte->integer == UInt128{}) co_return text;
+            text.push_back(static_cast<char>(byte->integer.low));
+            pointer = co_await meta_pointer_offset_async(*pointer, EvalValue{UInt128{1}, builtin_type(BuiltinType::Uptr)},
+                                                         false, location);
+            if (!pointer) co_return std::nullopt;
+        }
     }
 
     EvaluationTask<std::optional<EvalValue>> file_span_async(const Expr& expression) {
         const auto path = co_await expression_async(*expression.arguments[0]);
         if (!path) co_return std::nullopt;
-        const auto text = meta_text(*path);
-        if (!text) {
-            fail(expression.arguments[0]->location, "$::meta::span requires a string or bytes path");
-            co_return std::nullopt;
-        }
+        const auto text = co_await text_async(path, expression.arguments[0]->location,
+                                              "$::meta::span requires a string or bytes path");
+        if (!text) co_return std::nullopt;
         // Line 0 names the whole file, which has no column.
         SourceLocation position;
         for (std::size_t index = 1; index <= 2; ++index) {
@@ -17416,13 +17425,10 @@ private:
         for (std::size_t at = 0; at < 2; ++at) {
             const auto value = co_await this->expression_async(*expression.arguments[at]);
             if (!value) co_return std::nullopt;
-            const auto text = meta_text(*value);
-            if (!text) {
-                fail(expression.arguments[at]->location,
-                     "$::io::write requires a translation-time string or $::meta::bytes");
-                co_return std::nullopt;
-            }
-            parts[at] = *text;
+            auto text = co_await text_async(value, expression.arguments[at]->location,
+                                            "$::io::write requires a translation-time string or $::meta::bytes");
+            if (!text) co_return std::nullopt;
+            parts[at] = std::move(*text);
         }
         if (!charge_meta_bytes(parts[1].size(), expression.location)) co_return std::nullopt;
         std::string error = "translation-time output is unavailable";
@@ -17677,12 +17683,9 @@ private:
             value.edit().syntax_node = node.children[static_cast<std::size_t>(argument->integer.low)];
             co_return value;
         }
-        if (!argument->extra().string || argument->extra().offset >= argument->extra().string->size()) {
-            fail(expression.location, name + " requires a translation-time string");
-            co_return std::nullopt;
-        }
-        const auto written = std::string_view(*argument->extra().string).substr(argument->extra().offset,
-            argument->extra().string->size() - argument->extra().offset - 1);
+        const auto text = co_await text_async(argument, expression.location, name + " requires a translation-time string");
+        if (!text) co_return std::nullopt;
+        const std::string_view written = *text;
         if (name == "$::meta::is_extension") {
             const auto resolved = syntax_resolve_entity(node, written, diagnostics_,
                 expression.arguments[1]->location);
@@ -17800,14 +17803,11 @@ private:
             co_return EvalValue{UInt128{call->variadic ? 1U : 0U}, builtin_type(BuiltinType::Bool)};
         if (name == "$::meta::abi_type") {
             auto selector = co_await this->expression_async(*expression.arguments[1]);
-            if (!selector || !selector->extra().string || selector->extra().offset >= selector->extra().string->size()) {
-                fail(expression.arguments[1]->location, name + " requires a translation-time type-name string");
-                co_return std::nullopt;
-            }
-            const auto type_name = std::string_view(*selector->extra().string).substr(selector->extra().offset,
-                selector->extra().string->size() - selector->extra().offset - 1);
+            const auto type_name = co_await text_async(selector, expression.arguments[1]->location,
+                name + " requires a translation-time type-name string");
+            if (!type_name) co_return std::nullopt;
             const auto kind = program_.abi_named_type
-                ? program_.abi_named_type(call->abi, type_name) : std::nullopt;
+                ? program_.abi_named_type(call->abi, *type_name) : std::nullopt;
             co_return reflected(builtin_type(kind.value_or(BuiltinType::Void)));
         }
         const bool parameter = name == "$::meta::parameter_type";
@@ -17915,12 +17915,10 @@ private:
         }
         if (name == "$::meta::is_type_kind") {
             auto selector = co_await this->expression_async(*expression.arguments[1]);
-            if (!selector || !selector->extra().string || selector->extra().offset >= selector->extra().string->size()) {
-                fail(expression.arguments[1]->location, name + " requires a translation-time kind string");
-                co_return std::nullopt;
-            }
-            const auto written = std::string_view(*selector->extra().string).substr(selector->extra().offset,
-                selector->extra().string->size() - selector->extra().offset - 1);
+            const auto text = co_await text_async(selector, expression.arguments[1]->location,
+                name + " requires a translation-time kind string");
+            if (!text) co_return std::nullopt;
+            const std::string_view written = *text;
             static constexpr std::string_view kinds[] = {"void", "bool", "integer", "floating",
                 "pointer", "array", "struct", "union", "enum", "vector", "function", "label"};
             if (std::find(std::begin(kinds), std::end(kinds), written) == std::end(kinds)) {
@@ -18086,12 +18084,10 @@ private:
             if (!span) co_return std::nullopt;
             auto message = (co_await this->expression_async(*expression.arguments[1]));
             if (!message) co_return std::nullopt;
-            const auto contents = meta_text(*message);
-            if (!span->extra().syntax_span || !contents) {
-                fail(expression.location, "syntax diagnostic requires a span and string message");
-                co_return std::nullopt;
-            }
-            const auto text = *contents;
+            const auto contents = co_await text_async(span->extra().syntax_span ? message : std::nullopt,
+                expression.location, "syntax diagnostic requires a span and string message");
+            if (!contents) co_return std::nullopt;
+            const std::string_view text = *contents;
             if (!charge_meta_bytes(32 + text.size(), expression.location)) co_return std::nullopt;
             if (name == "$::syntax::error" || name == "$::meta::error") {
                 fail(span->extra().syntax_span->first, std::string(text));
@@ -18149,16 +18145,9 @@ private:
                 co_return token_value(std::move(output), expression.location);
             }
             auto field = (co_await this->expression_async(*expression.arguments[1]));
-            if (!field || !field->extra().string) {
-                fail(expression.location, "syntax field must be a translation-time string");
-                co_return std::nullopt;
-            }
-            if (field->extra().offset >= field->extra().string->size()) {
-                fail(expression.location, "syntax field string pointer is out of bounds");
-                co_return std::nullopt;
-            }
-            const auto written = std::string_view(*field->extra().string).substr(field->extra().offset,
-                field->extra().string->size() - field->extra().offset - 1);
+            const auto text = co_await text_async(field, expression.location, "syntax field must be a translation-time string");
+            if (!text) co_return std::nullopt;
+            const std::string_view written = *text;
             if (name == "$::syntax::is_variant") {
                 if (!match->extra().syntax_match->variant ||
                     std::find(match->extra().syntax_match->variant_labels.begin(),
@@ -18254,12 +18243,10 @@ private:
             }
             const auto& argument = *expression.arguments.front();
             auto value = (co_await this->expression_async(argument));
-            if (!value || !value->extra().string || value->extra().offset >= value->extra().string->size()) {
-                fail(argument.location, "$::meta::gensym requires a translation-time string prefix");
-                co_return std::nullopt;
-            }
-            const auto written = std::string_view(*value->extra().string).substr(value->extra().offset,
-                value->extra().string->size() - value->extra().offset - 1);
+            const auto text = co_await text_async(value, argument.location,
+                "$::meta::gensym requires a translation-time string prefix");
+            if (!text) co_return std::nullopt;
+            const std::string_view written = *text;
             // Any string is accepted: each character that cannot appear in an
             // identifier, including a whole UTF-8 sequence, becomes `_`.
             std::string prefix;
@@ -18300,13 +18287,11 @@ private:
                 auto category = (co_await this->expression_async(*expression.arguments[0]));
                 auto input = (co_await this->expression_async(*expression.arguments[1]));
                 auto context = (co_await this->expression_async(*expression.arguments[2]));
-                if (!category || !category->extra().string || category->extra().offset >= category->extra().string->size() ||
-                    !input || !input->extra().tokens || !context || !context->extra().syntax_context) {
-                    fail(expression.location, "$::meta::parse requires a category string, tokens, and context");
-                    co_return std::nullopt;
-                }
-                const auto written = std::string_view(*category->extra().string).substr(category->extra().offset,
-                    category->extra().string->size() - category->extra().offset - 1);
+                const bool complete = input && input->extra().tokens && context && context->extra().syntax_context;
+                const auto text = co_await text_async(complete ? category : std::nullopt, expression.location,
+                    "$::meta::parse requires a category string, tokens, and context");
+                if (!text) co_return std::nullopt;
+                const std::string_view written = *text;
                 const auto selected = syntax_parse_category(written);
                 if (!selected) {
                     fail(expression.arguments[0]->location, "invalid public syntax parse category: '" + std::string(written) + "'");
@@ -18338,18 +18323,10 @@ private:
             }
             const auto& argument = *expression.arguments.front();
             auto value = (co_await this->expression_async(argument));
-            if (!value || (!value->extra().string && !value->extra().bytes)) {
-                fail(argument.location, "$::meta::parse requires a translation-time string or bytes");
-                co_return std::nullopt;
-            }
-            if (value->extra().string && value->extra().offset >= value->extra().string->size()) {
-                fail(argument.location, "$::meta::parse string pointer is out of bounds");
-                co_return std::nullopt;
-            }
-            const auto text = value->extra().bytes
-                ? std::string_view(*value->extra().bytes).substr(value->extra().byte_offset, value->extra().byte_length)
-                : std::string_view(*value->extra().string).substr(value->extra().offset, value->extra().string->size() - value->extra().offset - 1);
-            auto part = parse_tokens(text, argument.location, expression);
+            const auto text = co_await text_async(value, argument.location,
+                "$::meta::parse requires a translation-time string or bytes");
+            if (!text) co_return std::nullopt;
+            auto part = parse_tokens(*text, argument.location, expression);
             if (!part) co_return std::nullopt;
             co_return token_value(std::move(*part), expression.location, true);
         }

@@ -92,6 +92,35 @@ $::eval($::io::write("-", sum() == 8858 ? "c" : "bad"));
 ]=])
 run(table_strings 0 "abc" "${OUTPUT}/table_strings.x")
 
+# A string is a literal, whatever pointer leads to it, or the bytes before the
+# first zero of other storage.
+file(WRITE "${OUTPUT}/strings.x" [=[
+static const u8 *pick(u32 i) { if (i == 1) return "one\n"; return "two\n"; }
+static const u8 *const names[2] = { "three\n", "four\n" };
+static const u8 padded[16] = "five\n";
+[[eval_only]] static void run() {
+    $::io::write("-", pick(1));
+    $::io::write("-", pick(2) + 1);
+    $::io::write("-", names[1]);
+    $::io::write("-", padded);
+    u8 local[8] = "six\n";
+    local[0] = padded[0];
+    $::io::write("-", local);
+    const $::meta::bytes tail = $::embed("tail.txt");
+    $::io::write("-", tail == pick(3) && names[0] != tail && tail == "two\n" ? "equal\n" : "bad\n");
+}
+$::eval(run());
+]=])
+file(WRITE "${OUTPUT}/tail.txt" "two\n")
+run(strings 0 "one\nwo\nfour\nfive\nfix\nequal\n" "${OUTPUT}/strings.x")
+file(WRITE "${OUTPUT}/open_string.x" [=[
+static const u8 open[2] = { 65, 66 };
+[[eval_only]] static void run() { $::io::write("-", open); }
+$::eval(run());
+]=])
+run(open_string 1 "" "${OUTPUT}/open_string.x")
+expect_error(open_string "open_string.x:2:53: error: meta pointer read is outside its view")
+
 # Tables of calls whose addresses need arrays that earlier tables completed.
 file(WRITE "${OUTPUT}/step_tables.x" [=[
 typedef struct Step { const void *place; i32 a; i32 b; } Step;
