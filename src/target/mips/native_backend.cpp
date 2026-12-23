@@ -11750,6 +11750,10 @@ private:
                 }
                 return true;
             }
+            // An expansion may write its scratches before it reads.
+            if (std::ranges::any_of(instruction.clobbers, [&](auto reg) {
+                    return overlaps(reg, stored.value);
+                })) return false;
             const auto constraints = allocation_constraints(function, instruction);
             for (const auto& [def, input] : constraints.distinct) {
                 if (input == use && storage(def) == color) return false;
