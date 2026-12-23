@@ -258,7 +258,7 @@ Without `-S`, `-c`, `-E`, or `-o FILE`, `cc` analyzes its inputs, runs their
 `$::eval` items ([language.md](language.md#scripts-and-generated-files)), and
 writes nothing else; the exit status is nonzero when an error occurs. A
 script writes with `$::io::write`: the output `"-"` is standard output, and
-`-o NAME=FILE` declares any other output `NAME`. A declared output receives
+`-o NAME=FILE` declares any other output `NAME`, an identifier. A declared output receives
 the bytes written to its name, in order, when the command succeeds, and is
 written even when nothing writes to it; writing to an undeclared name is an
 error. Declared outputs work the same with `-S` and `-c`, and `-MD` names them
@@ -1519,6 +1519,7 @@ symbol with non-default visibility.
 | --- | --- |
 | `-o FILE` | Write the executable, usually ELF. A single top-level image with a format definition selects that format. The default file is `a.out` unless named outputs are given. |
 | `-o NAME=FILE` | Write the named image, output block or link scope. Repeat for several files. |
+| `--dependency-file=FILE` | Write a make rule to FILE: the files that the link writes with `-o` depend on every file that it read, such as inputs, scripts and the headers they include, models, profiles and cache maps. Each of these also gets an empty rule, so that make does not stop when one disappears. |
 | `NAME=FILE` | Read FILE in compilation group NAME when it has no `.cross.groups` table. |
 | `-D NAME[=VALUE]`, `-DNAME[=VALUE]` | Define a script preprocessor macro, with value 1 when omitted. |
 | `-U NAME`, `-UNAME` | Remove a script preprocessor macro. `-D` and `-U` apply in command-line order. |
@@ -2169,6 +2170,8 @@ The other statements, also allowed outside images except counter assignments,
 are `NAME = EXPRESSION;`, `global NAME = EXPRESSION;`,
 `hidden NAME = EXPRESSION;`, and
 `assert(EXPRESSION, "message");`, where adjacent strings form one message.
+A name can be qualified, as in `global net::buffer_end = .v;`, which is the link
+name `net::buffer_end`, and any link name can be written in double quotes.
 Plain assignments define script values;
 `global` also defines a symbol visible to objects and in the ELF symbol
 table. `hidden` defines a symbol usable by objects in the same link, listed

@@ -1183,16 +1183,6 @@ std::vector<const SourceFile*> split_source_units(
     return result;
 }
 
-std::string make_escape(std::string_view spelling) {
-    std::string result;
-    for (const char ch : spelling) {
-        if (ch == ' ' || ch == '#' || ch == ':') result += '\\';
-        if (ch == '$') result += '$';
-        result += ch;
-    }
-    return result;
-}
-
 using ModuleOutputs = std::map<std::string, std::filesystem::path, std::less<>>;
 
 bool serializer(EmitKind kind) {
@@ -1889,8 +1879,11 @@ int run_cc(int argc, char** argv, Diagnostics& diagnostics, CompilerOptions& opt
         }
         if (std::none_of(options.named_outputs.begin(), options.named_outputs.end(),
                          [&](const auto& output) { return output.first == name; })) {
-            error = "output '" + std::string(name) + "' is not declared; declare it with -o " +
-                    std::string(name) + "=FILE";
+            const bool identifier = !name.empty() && !std::isdigit(static_cast<unsigned char>(name.front())) &&
+                std::ranges::all_of(name, [](unsigned char ch) { return std::isalnum(ch) || ch == '_'; });
+            error = "output '" + std::string(name) + "' is not declared; " +
+                (identifier ? "declare it with -o " + std::string(name) + "=FILE"
+                            : "name it with an identifier NAME and declare that with -o NAME=FILE");
             return false;
         }
         written[std::string(name)] += bytes;

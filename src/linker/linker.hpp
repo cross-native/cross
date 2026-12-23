@@ -473,6 +473,8 @@ struct Options {
     std::filesystem::path output;
     bool executable_output{true};
     std::vector<std::pair<std::string, std::filesystem::path>> image_outputs;
+    // `--dependency-file`: receives every file that the link reads.
+    std::shared_ptr<std::vector<std::filesystem::path>> dependencies;
     // The driver supplies the in-process script preprocessor.
     std::function<const SourceFile*(const std::filesystem::path&, SourceManager&, Diagnostics&,
                                     std::optional<std::string>)> process_script;

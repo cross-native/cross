@@ -389,6 +389,9 @@ public:
 // file system allows: one spelling for each file.
 std::string path_identity(const std::filesystem::path& path);
 
+// A path as a make rule spells it.
+std::string make_escape(std::string_view spelling);
+
 class SourceManager {
 public:
     SourceManager() = default;
@@ -397,6 +400,8 @@ public:
     void retain_files(SourceManager& worker);
 
     SourceFile* load(const std::filesystem::path& path, std::string& error);
+    // Every file that this manager opened, once, in order.
+    [[nodiscard]] const std::vector<std::filesystem::path>& loaded_paths() const { return loaded_paths_; }
     // path_identity and the regular-file test, each asked of the file system
     // once per path: lookups dominate preprocessing on slow file systems.
     const std::string& identity(const std::filesystem::path& path);
@@ -419,6 +424,7 @@ private:
     // The first load of each file by identity: a header included again
     // gets its own SourceFile without opening the file again.
     std::unordered_map<std::string, const SourceFile*> loaded_;
+    std::vector<std::filesystem::path> loaded_paths_;
     std::uint64_t next_expansion_{};
     SourceManager* snapshots_{};
     std::mutex snapshot_mutex_;

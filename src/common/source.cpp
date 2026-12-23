@@ -195,6 +195,16 @@ bool SourceManager::regular_file(const std::filesystem::path& path) {
     return entry->second;
 }
 
+std::string make_escape(std::string_view spelling) {
+    std::string result;
+    for (const char ch : spelling) {
+        if (ch == ' ' || ch == '#' || ch == ':') result += '\\';
+        if (ch == '$') result += '$';
+        result += ch;
+    }
+    return result;
+}
+
 SourceFile* SourceManager::load(const std::filesystem::path& path,
                                 std::string& error) {
     const auto& key = identity(path);
@@ -226,6 +236,7 @@ SourceFile* SourceManager::load(const std::filesystem::path& path,
     }
     auto* file = store(std::make_unique<SourceFile>(path, buffer.str()));
     loaded_.emplace(key, file);
+    loaded_paths_.push_back(path);
     return file;
 }
 

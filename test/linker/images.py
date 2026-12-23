@@ -478,6 +478,29 @@ assert selected.symbols['ov2_fn'] == base
 assert selected.symbols['app_fn'] >= base + selected.sections['selected.text'][5]
 
 
+# Definitions take qualified and quoted link names, at every level.
+(root / 'part').mkdir(exist_ok=True)
+(root / 'part' / 'limits.x').write_text('#define LIMIT 0x40\n')
+(root / 'scopes.ld').write_text("""#include <limits.x>
+sys::limit = LIMIT;
+global sys::module::start = 0x100 + sys::limit;
+image tiny (.v = sys::module::start) {
+    a { hidden sys::inside = .; *(.a) sys::count = . - sys::inside; };
+    [[noload]] rest { *:*(*) };
+    global "sys::module::end" = .v;
+    global plain = sys::count ? sys::module::start : 0;
+}
+""")
+run(args.linker, '-I', 'part', '-T', 'scopes.ld', 'tiny=' + small, '-o', 'scopes.elf', '-o', 'tiny=scopes.bin',
+    '--dependency-file=scopes.d')
+symbols = Elf(root / 'scopes.elf').symbols
+assert symbols['sys::module::start'] == symbols['plain'] == symbols['sys::inside'] == 0x140, symbols
+assert symbols['sys::module::end'] > 0x140, symbols
+rule, *empty = (root / 'scopes.d').read_text().splitlines()
+targets, inputs = (part.split() for part in rule.split(': '))
+assert targets == ['scopes.elf', 'scopes.bin'], rule
+assert set(inputs) == {small, 'scopes.ld', 'part/limits.x'}, rule
+assert sorted(empty) == sorted(name + ':' for name in inputs), empty
 
 
 def error(text, expected, *options):
@@ -490,6 +513,9 @@ error('image app (.v = 0) { [[end_at(16)]] a { . += (. & 1) + 1; }; all { *:*(*)
       'end_at placement did not converge')
 error('image app (.v = 0) { [[end_at(app.a.size)]] a { *:*(*) }; }', 'used before its definition')
 error('image app (.v = 0) {}', 'allocated input section is not placed')
+error('image app (.v = 0) { a::b { *:*(*) }; }', 'expected an assignment')
+error('image app (.v = 0) { all { *:*(*) }; } a::b { }', 'expected an assignment or image')
+error('image app (.v = 0) { all { *:*(*) }; } a:: b = 1;', 'expected an assignment or image')
 error('image app (.v = 0) { text { absent:*(.text) }; }', "unknown group 'absent'")
 error('image app (.v = 0) { .v = size(absent:*(.text)); text { *:*(*) }; }', "unknown group 'absent'")
 error('image app (.v = 0) { [[align(3)]] text { *:*(*) }; }', 'alignment must be a nonzero power of two')

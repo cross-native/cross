@@ -155,6 +155,8 @@ public:
     Link(const Options& options, TargetLookup lookup, Diagnostics& diagnostics)
         : options_(options), lookup_(lookup), diagnostics_(diagnostics) {}
     bool run(std::span<const std::string> scope_definitions = {});
+    // Records the scripts and the files that options name.
+    void depend_on_scripts();
 
     // Relocation support.
     [[nodiscard]] SymbolValue symbol_value(const InputFile& file, std::uint32_t index) const;
@@ -333,6 +335,10 @@ private:
     bool place_for_caches(const CacheMap& map, std::span<const std::optional<CacheGeometry>, 2> caches,
                           bool has_thunks);
     bool write_cache_map();
+
+    void depend(const std::filesystem::path& path) {
+        if (options_.dependencies) options_.dependencies->push_back(path);
+    }
 
     // Placement and addresses (layout.cpp).
     bool place_sections();

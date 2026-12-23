@@ -659,6 +659,7 @@ struct Link::OutputState {
             }
         }
         if (!child->run(definitions)) return false;
+        child->depend_on_scripts();
         scopes.emplace(scope.name, std::move(child));
         return true;
     }

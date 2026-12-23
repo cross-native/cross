@@ -254,8 +254,15 @@ private:
         if (auto text = quoted()) return text;
         if (!symbol_start(peek())) return std::nullopt;
         const auto start = pos_;
-        while (pos_ < text_.size() && symbol_char(text_[pos_])) ++pos_;
+        while (pos_ < text_.size() && (symbol_char(text_[pos_]) || (image_ && scope_operator()))) ++pos_;
         return text_.substr(start, pos_ - start);
+    }
+
+    // Whether `::` joins two names here; passes its first colon.
+    bool scope_operator() {
+        if (text_.compare(pos_, 2, "::") != 0 || pos_ + 2 >= text_.size() || !image_name_start(text_[pos_ + 2])) return false;
+        ++pos_;
+        return true;
     }
 
     std::optional<std::string> assignment_operator() {
@@ -1420,6 +1427,22 @@ private:
         return text_.substr(start, pos_ - start);
     }
 
+    // The name of a section or a value, or the quoted or qualified link name
+    // of a symbol, which only an assignment can define.
+    std::string image_definition(bool& symbol) {
+        if (auto text = quoted()) {
+            symbol = true;
+            return *text;
+        }
+        auto name = image_identifier();
+        while (!failed_ && scope_operator()) {
+            ++pos_;
+            symbol = true;
+            name += "::" + image_identifier();
+        }
+        return name;
+    }
+
     bool output_format(Image::Format& format, Image* image = nullptr) {
         if (!expect("(")) return false;
         const auto name = image_identifier();
@@ -1940,9 +1963,10 @@ private:
             const bool attributes = !defines_symbol && peek() == '[';
             if (attributes && !image_section_attributes(section, keep, start)) return false;
             std::string name;
+            bool link_name = false;
             if (consume(".v")) name = ".v";
             else if (consume(".p")) name = ".p";
-            else name = image_identifier();
+            else name = image_definition(link_name);
             if (failed_) return false;
             if (!attributes && consume("=")) {
                 if ((name == ".v" || name == ".p") && (image.empty() || defines_symbol)) {
@@ -1960,7 +1984,10 @@ private:
                 script_.commands.push_back(std::move(assignment));
                 continue;
             }
-            if (defines_symbol || image.empty()) { error(start, "expected an assignment or image"); return false; }
+            if (defines_symbol || link_name || image.empty()) {
+                error(start, image.empty() ? "expected an assignment or image" : "expected an assignment");
+                return false;
+            }
             section.name = image + "." + name;
             if (!expect("{") || !image_section_items(section, keep) || !expect(";")) return false;
             script_.commands.push_back(std::move(section));

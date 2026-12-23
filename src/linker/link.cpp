@@ -457,6 +457,7 @@ bool Link::read_input_symbols(const script::SymbolTable& table,
             }))) continue;
         auto bytes = read_file(input.name, diagnostics_);
         if (!bytes) return false;
+        depend(input.name);
         auto file = is_coff(*bytes) ? read_coff(*bytes, input.name, {}, nullptr, diagnostics_)
             : read_object(*bytes, input.name, {}, ElfRead::Symbols, BlockProfiles::Ignore, 0, diagnostics_);
         if (!file) return false;
@@ -720,6 +721,7 @@ bool Link::read_inputs(const std::set<std::string_view>& scopes) {
             ok = false;
             continue;
         }
+        depend(path);
         if ((request.input.kind == Input::Kind::File || request.input.kind == Input::Kind::Library) &&
             !is_elf(*bytes) && !is_archive(*bytes) && !is_coff(*bytes)) {
             // A file that is neither an object nor an archive is an
@@ -1367,6 +1369,13 @@ bool Link::check_cross_references() {
     return ok;
 }
 
+void Link::depend_on_scripts() {
+    for (const auto& path : sources_.loaded_paths()) depend(path);
+    for (const auto& path : {options_.version_script, options_.sample_profile, options_.temporal_profile, options_.cache_map,
+                             options_.stable_order.seed}) if (path) depend(*path);
+    for (const auto& capture : options_.cache_traces) depend(capture.path);
+}
+
 bool Link::run(std::span<const std::string> scope_definitions) {
     const bool refine = !options_.cache_traces.empty();
     const bool mapped = options_.cache_map || options_.print_cache_map;
@@ -1755,7 +1764,9 @@ bool Link::run(std::span<const std::string> scope_definitions) {
 
 bool link(const Options& options, TargetLookup lookup, Diagnostics& diagnostics) {
     Link session(options, lookup, diagnostics);
-    return session.run();
+    if (!session.run()) return false;
+    session.depend_on_scripts();
+    return true;
 }
 
 } // namespace cross::linker

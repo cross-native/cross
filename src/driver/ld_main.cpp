@@ -13,9 +13,11 @@
 #include <array>
 #include <charconv>
 #include <cstdlib>
+#include <fstream>
 #include <iostream>
 #include <limits>
 #include <optional>
+#include <set>
 #include <string>
 #include <string_view>
 
@@ -137,6 +139,7 @@ void print_help() {
   --print-sample-profile ELF --sample-counts=FILE[,images=NAME:...] ...
                           print the probe sample profile that the execution
                           counts of one or more runs of the image give
+  --dependency-file=FILE  write a make rule with the files that the link reads
   -march=CPU              use the caches of CPU's model
   --model=FILE            load a Cross model file, for its CPUs
   --temporal-profile=FILE  weigh cache conflicts using a temporal relationship graph
@@ -451,6 +454,9 @@ public:
                     }
                     options.image_outputs.emplace_back(value->substr(0, equals), value->substr(equals + 1));
                 }
+            } else if ((value = take(argument, "--dependency-file", {}))) {
+                dependency_file = *value;
+                options.dependencies = std::make_shared<std::vector<std::filesystem::path>>();
             } else if ((value = take(argument, "--include-path", "-I", true))) {
                 include_paths_.emplace_back(*value);
             } else if ((value = take(argument, {}, "-D", true))) {
@@ -520,6 +526,7 @@ public:
         }
         options.executable_output = plain_output_ || (options.image_outputs.empty() && options.link_maps.empty());
         if (!models_.empty() && !model_registry().load_files(models_, diagnostics_)) return false;
+        if (options.dependencies) *options.dependencies = models_;
         if (!cpu_.empty()) {
             options.instruction_cache = [cpu = cpu_](std::uint16_t machine, std::optional<linker::CacheGeometry>& cache,
                                                      Diagnostics& diagnostics) {
@@ -544,6 +551,10 @@ public:
         };
         return true;
     }
+
+private:
+public:
+    std::optional<std::filesystem::path> dependency_file;
 
 private:
     // The value of `name=VALUE` or `name VALUE` (long), or of `-xVALUE` or
@@ -677,6 +688,30 @@ private:
     std::vector<std::filesystem::path> models_;
 };
 
+// A make rule for the files that the link wrote, with every file it read,
+// and an empty rule for each of these in case it disappears.
+bool write_dependencies(const std::filesystem::path& path, const linker::Options& options, Diagnostics& diagnostics) {
+    std::ofstream out(path);
+    if (options.executable_output) out << make_escape(options.output.generic_string());
+    for (const char* separator = options.executable_output ? " " : ""; const auto& [name, file] : options.image_outputs) {
+        out << separator << make_escape(file.generic_string());
+        separator = " ";
+    }
+    out << ':';
+    std::set<std::filesystem::path> seen;
+    std::string rules;
+    for (const auto& file : *options.dependencies) {
+        if (!seen.insert(file.lexically_normal()).second) continue;
+        const auto name = make_escape(file.generic_string());
+        out << ' ' << name;
+        rules += name + ":\n";
+    }
+    out << '\n' << rules;
+    if (out.flush()) return true;
+    diagnostics.command_error("cannot write '" + path.string() + "'");
+    return false;
+}
+
 int link_main(int argc, char** argv) {
     Diagnostics diagnostics(std::cerr, "ld");
     if (argc > 1 && std::string_view(argv[1]) == "--dump-sample-probes") {
@@ -725,7 +760,8 @@ int link_main(int argc, char** argv) {
         diagnostics.command_error("no input files");
         return 1;
     }
-    return linker::link(options, &lookup, diagnostics) ? 0 : 1;
+    if (!linker::link(options, &lookup, diagnostics)) return 1;
+    return !command.dependency_file || write_dependencies(*command.dependency_file, options, diagnostics) ? 0 : 1;
 }
 
 } // namespace

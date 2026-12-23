@@ -182,6 +182,7 @@ bool Link::read_shared_dependencies() {
                 continue;
             }
             missing.erase(name);
+            depend(found->path);
             if (const auto previous = loaded.find(found->name); previous != loaded.end()) {
                 loaded.try_emplace(name, previous->second);
                 promote(parent, *previous->second);
