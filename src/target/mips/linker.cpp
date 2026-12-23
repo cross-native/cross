@@ -1515,6 +1515,14 @@ void MipsLinker::relocate(const linker::RelocationContext& context,
     const bool dead_code = !section.alloc() || section.name == ".eh_frame";
     const auto tombstone = context.tombstone();
     const bool wide = output_.elf64;
+    // Code that forms addresses from four parts also uses %hi and %lo.
+    const bool whole_addresses = std::ranges::any_of(relocations, [](const auto& relocation) {
+        const auto names = [&](std::uint32_t type) {
+            return (relocation.type & 0xffU) == type || (relocation.type >> 8U & 0xffU) == type ||
+                (relocation.type >> 16U & 0xffU) == type;
+        };
+        return names(r_mips_higher) || names(r_mips_highest);
+    });
     for (std::size_t index = 0; index < relocations.size(); ++index) {
         const auto& relocation = relocations[index];
         const auto type = relocation.type & 0xffU;
@@ -1825,6 +1833,13 @@ void MipsLinker::relocate(const linker::RelocationContext& context,
             replace(high16(value), 0xffffU);
             break;
         case r_mips_hi16:
+            if (wide && !whole_addresses && !symbol.undefined &&
+                (signed_value < -0x80008000LL || signed_value > 0x7fff7fffLL)) {
+                context.error(offset, relocation_name(store_type) + " cannot form the address of '" + name + "' (" +
+                                          hex(value) + ") with %lo alone; link below 2 GiB or compile with -mcmodel=large");
+                continue;
+            }
+            [[fallthrough]];
         case r_mips_got_hi16:
         case r_mips_call_hi16:
         case r_mips_tls_tprel_hi16:

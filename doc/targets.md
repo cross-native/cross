@@ -1038,7 +1038,9 @@ and FPXX objects but not with 64-bit-FPR ones; `-mfpxx` keeps MIPS32 code
 FPXX.
 With 64-bit addresses, symbol addresses use two instructions by default, so
 symbols must lie in the low 2 GB or in the sign-extended KSEG0/KSEG1 range
-unless `-mcmodel=large` is given; for the same reason a jump table holds
+unless `-mcmodel=large` is given; `ld` reports one that does not. Its default
+ELF64 layout starts at 0x120000000, so a link without `-mcmodel=large` needs a
+script or `-Ttext`. For the same reason a jump table holds
 the addresses of its blocks as words, which `lw` sign-extends, and as
 doublewords only under `-mcmodel=large`. Assembly output names general registers by
 number (`$8`) under these ABIs and under ABIs whose `elf_abi_tag` is

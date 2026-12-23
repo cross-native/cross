@@ -142,6 +142,25 @@ link_error(abi "eabi[.]o: ABI 'eabi32' is incompatible with ABI 'o32' of [^\n]*m
 assemble(soft "-target mips-unknown-elf -msoft-float" ".text\n.globl s\ns:\njr $31\nnop\n")
 run_checked("fp" "${LD}" -Ttext=0x80010000 "${OUTPUT}/main.o" "${OUTPUT}/soft.o" -o "${OUTPUT}/fp.elf")
 expect("fp" "${run_stderr}" "ld: warning: [^\n]*soft[.]o: floating-point ABI '-msoft-float' is incompatible with '-mdouble-float' of [^\n]*main[.]o")
+# %hi and %lo reach a sign-extended word. Four parts reach everything.
+assemble(high "-target mips64-unknown-elf -mabi=64" ".text\nlui $2, %hi(place)\ndaddiu $2, $2, %lo(place)\n")
+assemble(parts "-target mips64-unknown-elf -mabi=64" [=[.text
+lui $2, %highest(place)
+daddiu $2, $2, %higher(place)
+dsll $2, $2, 16
+daddiu $2, $2, %hi(place)
+dsll $2, $2, 16
+daddiu $2, $2, %lo(place)
+]=])
+link_error(high "high[.]o:[(][.]text[+]0x0[)]: R_MIPS_HI16 cannot form the address of 'place' [(]0x120000000[)]"
+           -Ttext=0x10000000 --defsym place=0x120000000 "${OUTPUT}/high.o")
+foreach(link IN ITEMS "high|0x7fff7fff" "high|0xffffffff80001000" "parts|0x120000000")
+    string(REPLACE "|" ";" link "${link}")
+    list(GET link 0 object)
+    list(GET link 1 place)
+    run_checked(reach "${LD}" -Ttext=0x10000000 -e 0x10000000 --defsym place=${place} "${OUTPUT}/${object}.o" -o "${OUTPUT}/reach.elf")
+endforeach()
+
 assemble(wide "-target mips64-unknown-elf -mabi=64" ".text\n.globl w\nw:\njr $31\nnop\n")
 link_error(class "wide[.]o: ELF64 big-endian machine 8 is incompatible with the ELF32 big-endian machine 8 output"
            "${OUTPUT}/main.o" "${OUTPUT}/wide.o")
