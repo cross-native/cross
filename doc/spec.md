@@ -986,9 +986,11 @@ before or after rounding is target-defined. Which NaNs are signaling, the NaN
 that an invalid operation produces, and the NaN that an operation or
 conversion with a NaN operand produces are target-defined, except that an
 operation with more than one NaN operand may produce the NaN that the target's
-rule gives for another order of those operands, and a multiplication or
+rule gives for another order of those operands, a multiplication or
 division by one, an addition of negative zero, or a subtraction of positive
-zero may produce its NaN operand unchanged; translation-time evaluation uses
+zero may produce its NaN operand unchanged, and a NaN that comes from a
+negated operand may keep the sign it had before the negation;
+translation-time evaluation uses
 the target's rules. Where a target's FPU may trap on a NaN operand or
 leaves the result to the implementation, translation-time evaluation does not
 evaluate the operation, so a mandatory evaluation of it is diagnosed. Machine operations that change x87 precision,

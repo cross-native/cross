@@ -36,9 +36,10 @@ global u32 test_entry() {
     if (b32(root) != b32($::sqrt(f32_of(s2)))) return 6u32;
     if (b64(widened) != b64((f64)f32_of(s1))) return 7u32;
     if (b32(narrowed) != b32((f32)f64_of(q64))) return 8u32;
-    // The optimizer folds an invalid operation and an operation on its
-    // negated NaN.
-    if (b32(-(0.0f32 / 0.0f32) + 1.0f32) != b32(-(zero / zero) + one)) return 9u32;
+    // The optimizer folds an invalid operation, its negation, and an
+    // operation on its NaN.
+    if (b32(-(0.0f32 / 0.0f32)) != b32(-(zero / zero)) ||
+        b32(0.0f32 / 0.0f32 + 1.0f32) != b32(zero / zero + one)) return 9u32;
     if (b32(quiet_signaling) != 0xffc00004u32 || b32(difference) != 0xffc00002u32)
         return 10u32;
     return 0u32;

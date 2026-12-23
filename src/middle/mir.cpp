@@ -18727,6 +18727,84 @@ bool fold_floating_identities(ManagedFunction& function, const hir::Module& modu
     return true;
 }
 
+// A negation leaves the factors of a product or quotient and the operands
+// of a sum: -x * -y is x * y, a + -p is a - p, and a + -x * y is a - x * y.
+// Each result and exception is that of the source operation; only a NaN may
+// keep the sign that its operand had before the negation.
+bool fold_floating_signs(ManagedFunction& function, const hir::Module& module) {
+    const auto floating = [&](const ManagedValue& value) {
+        return floating_type(module, value.type) || vector_floating_type(module, value.type);
+    };
+    const auto negation = [&](const ManagedValue& value) {
+        return value.kind == ValueKind::Unary && value.unary == UnaryOperation::Negate && floating(value);
+    };
+    if (std::ranges::none_of(function.values, negation)) return false;
+    const UseLists uses(function);
+    std::unordered_set<std::uint32_t> flipped;
+    bool changed = false;
+    // A conversion between qualified types of one format.
+    const auto copied = [&](const ManagedValue& value) {
+        if (value.kind != ValueKind::Cast || value.cast != CastOperation::Reinterpret) return false;
+        const auto& source = function.values[value.operands.front().value];
+        return floating(value) && floating(source) && type_bits(module, value.type) == type_bits(module, source.type);
+    };
+    const auto negated = [&](ValueId operand) -> std::optional<ValueId> {
+        while (copied(function.values[operand.value])) operand = function.values[operand.value].operands.front();
+        const auto& value = function.values[operand.value];
+        return negation(value) ? std::optional(value.operands.front()) : std::nullopt;
+    };
+    const auto positive = [&](ValueId& operand) {
+        const auto source = negated(operand);
+        if (source) operand = *source;
+        changed |= source.has_value();
+        return source.has_value();
+    };
+    // The value whose negation `operand` is, once its only user takes the
+    // negation over.
+    const auto opposite = [&](ValueId& operand) {
+        if (positive(operand)) return true;
+        std::vector<ValueId> path{operand};
+        while (copied(function.values[path.back().value]))
+            path.push_back(function.values[path.back().value].operands.front());
+        auto& product = function.values[path.back().value];
+        if (product.kind != ValueKind::Binary ||
+            (product.binary != BinaryOperation::Multiply && product.binary != BinaryOperation::SignedDivide) ||
+            std::ranges::any_of(path, [&](ValueId id) { return uses.uses(id).size() != 1; }) ||
+            !(positive(product.operands[0]) || positive(product.operands[1]))) return false;
+        for (const auto id : path) flipped.insert(id.value);
+        return true;
+    };
+    for (const auto& block : function.blocks) {
+        for (const auto id : block.values) {
+            auto& value = function.values[id.value];
+            if (value.kind != ValueKind::Binary || !floating(value)) continue;
+            auto& left = value.operands[0];
+            auto& right = value.operands[1];
+            switch (value.binary) {
+            case BinaryOperation::Multiply:
+            case BinaryOperation::SignedDivide:
+                if (negated(left) && negated(right)) (void)(positive(left) && positive(right));
+                break;
+            case BinaryOperation::Add:
+                if (opposite(right)) {
+                    value.binary = BinaryOperation::Subtract;
+                } else if (opposite(left)) {
+                    std::swap(left, right);
+                    value.binary = BinaryOperation::Subtract;
+                }
+                break;
+            case BinaryOperation::Subtract:
+                if (opposite(right)) value.binary = BinaryOperation::Add;
+                break;
+            default: break;
+            }
+        }
+    }
+    if (!flipped.empty())
+        discard_debug_values(function, [&](ValueId id) { return flipped.contains(id.value); });
+    return changed;
+}
+
 void simplify_floating_math(ManagedFunction& function,
                             const hir::Module& hir_module,
                             const CompilerOptions& options,
@@ -42491,8 +42569,10 @@ void optimize_after_inlining(ManagedModule& module, hir::Module& hir_context,
             PassId::FloatingSimplification,
             [&](ManagedFunction& function, FunctionAnalysisManager&) {
                 const auto encoding = subtarget.nan_encoding();
-                if (options.tree_ccp)
+                if (options.tree_ccp) {
+                    (void)fold_floating_signs(function, hir_module);
                     fold_floating_identities(function, hir_module, options.floating_environment, encoding);
+                }
                 if (options.finite_math_only || !options.signed_zeros)
                     simplify_floating_math(function, hir_module, options, encoding);
                 return PassResult::changed_values();

@@ -547,7 +547,8 @@ left operand of `+` and `*`. At run time, multiplication or division by
 one, addition of negative zero, and subtraction of positive zero may
 instead return the NaN operand unchanged, even a signaling NaN, when the
 floating environment and exception behavior allow the operation to be
-omitted ([invoke.md](invoke.md)).
+omitted ([invoke.md](invoke.md)), and a NaN from a negated operand may keep
+the sign it had before the negation, as `a + -b` may be computed as `a - b`.
 Under a flush profile, x87 arithmetic and
 narrowing conversions replace denormal results with signed zero and raise
 underflow and inexact. MXCSR.FTZ controls the SSE instructions.
@@ -691,7 +692,8 @@ signaling NaN operand, otherwise the first NaN operand, quieted, with its
 sign and the leading bits of its payload. Compile-time evaluation follows
 the selected encoding. With either encoding, multiplication or division
 by one, addition of negative zero, and subtraction of positive zero may
-return a NaN operand unchanged at run time. Under `maytrap` or `strict`,
+return a NaN operand unchanged at run time, and a NaN from a negated operand
+may keep the sign it had before the negation. Under `maytrap` or `strict`,
 the compiler keeps the operation if it may trap, including the unmaskable
 exception for a quiet NaN in the legacy encoding.
 
@@ -1881,7 +1883,8 @@ Compile-time evaluation produces the same NaNs. At run time, multiplication
 or division by one, addition of negative zero, and subtraction of positive
 zero may return the NaN operand unchanged, even a signaling NaN, when the
 floating environment and exception behavior allow the operation to be
-omitted ([invoke.md](invoke.md)). Unary `-`, `$::fabs`, and
+omitted ([invoke.md](invoke.md)), and a NaN from a negated operand may keep
+the sign it had before the negation. Unary `-`, `$::fabs`, and
 `$::copysign` change only the sign bit (`fneg`, `fabs`, and for
 `$::copysign` a `tst` of the sign and `fcsel`), and `$::sqrt` on hardware
 `f32` and `f64` is `fsqrt`.

@@ -18006,6 +18006,16 @@ if(BUILD_TESTING)
     add_native_matrix_runtime(floating_pressure floating-pressure middle "middle;feature.floating;feature.register-allocation")
     add_native_matrix_runtime(constant_merges constant-merges middle "middle;feature.floating;feature.optimization" -Os)
     add_native_matrix_runtime(exact_signs exact-signs middle "middle;feature.floating")
+    add_native_matrix_runtime(negated_factors negated-factors middle "middle;feature.floating")
+    foreach(negated_arch IN ITEMS x86_64 aarch64 mips powerpc)
+        add_test(NAME cross_negated_factors_codegen_${negated_arch}
+            COMMAND "${CMAKE_COMMAND}" -DCC=$<TARGET_FILE:cross_cc>
+                    -DSOURCE=${CMAKE_SOURCE_DIR}/test/middle/negated_factors.x -DARCH=${negated_arch}
+                    -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/negated-factors-${negated_arch}
+                    -P "${CMAKE_SOURCE_DIR}/test/middle/negated_factors.cmake")
+        set_tests_properties(cross_negated_factors_codegen_${negated_arch} PROPERTIES
+            LABELS "check.codegen;arch.${negated_arch};backend.native;middle;feature.floating;opt.O2")
+    endforeach()
     add_native_matrix_runtime(merged_copies merged-copies middle "middle;feature.optimization;feature.register-allocation")
     add_native_matrix_runtime(shift_count shift-count middle "middle;feature.optimization;feature.loop")
     add_native_matrix_runtime(shift_count shift-count middle "middle;feature.optimization;feature.loop" -fno-tree-loop-distribute-patterns)

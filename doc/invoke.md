@@ -448,6 +448,11 @@ They require no fast-math options. Under `maytrap` or `strict`, an
 operation that may trap stays. When the profile flushes denormal results,
 the replacement requires a denormal-operand trap and `ignore`, since
 a copy would otherwise preserve a subnormal that arithmetic flushes.
+It also drops the negations of two factors, as in `-x * -y`, and lets a
+sum or difference take over the negation of an operand, or of a factor
+of a product or quotient that nothing else reads: `a + -b` is `a - b`,
+and `a + -x * y` is `a - x * y`. The results have the same values, signs
+of zero, and exceptions.
 
 With `-ftree-pre` under a speed goal, when a branch or conditional
 expression supplies such an identity operand on one path, the compiler
