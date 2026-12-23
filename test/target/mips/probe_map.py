@@ -119,6 +119,11 @@ assert replay(rows) == expected.read_text()
 assert {row["path"].split(",")[0] for row in rows if row["path"]} == {"2", "3"}
 assert any(row["mark"] == "slot" for row in rows)
 assert any(row["copy"] == "2" for row in rows)
+def profile(name, *counts):
+    return run(ld, "--print-sample-profile", f"{name}.elf", *(f"--sample-counts={each}" for each in counts)).stdout
+
+
+assert profile("capture", inputs / "probe_map.pcs") == replay(rows, fingerprints=True)
 link("stripped", "--strip-all", object_name="capture")
 assert dump("stripped") == rows
 
@@ -129,6 +134,33 @@ compile_object("no-slots", source, capture, "-fno-delayed-branch")
 link("no-slots")
 assert all(row["mark"] == "anchor" for row in dump("no-slots"))
 assert {row["checksum"] for row in dump("no-slots")} == {row["checksum"] for row in rows}
+
+# Two images share an address. A run names the one that it had in memory.
+renamed = output / "second.x"
+renamed.write_text(source.read_text().replace("probe", "other"))
+compile_object("first", source, capture)
+compile_object("second", renamed, capture)
+(output / "images.x").write_text("".join(
+    f"image {name} (.v = 0x80001000) {{ text {{ *{name}.o(.text .text.*) }}; data {{ *{name}.o(.data* .sdata* .rodata* .bss* .sbss*) }}; }}\n"
+    for name in ("first", "second")))
+run(ld, "-m", "elf32btsmip", "-e", "probe_entry", "-T", "images.x", "first.o", "second.o", "-o", "images.elf")
+starts = {row["root"]: int(row["pc"], 16) for row in dump("images") if row["kind"] == "root"}
+assert starts["probe_entry"] == starts["other_entry"]
+(output / "run.txt").write_text(f"# address count\n\n{starts['probe_entry']:#x} 3\n{starts['other_entry']:x} 4 9\n")
+heads = {name: [line for line in profile("images", f"run.txt,images={name}").splitlines() if line[0] != " "]
+         for name in ("first", "second", "first:second.text")}
+first, second = (f"{name}:7:7" for name in ("probe_entry", "other_entry"))
+assert first in heads["first"] and second not in heads["first"], heads
+assert second in heads["second"] and first not in heads["second"], heads
+assert {first, second} <= set(heads["first:second.text"]), heads
+assert profile("images", "run.txt") == ""
+assert "other_entry:14:14" in profile("images", "run.txt,images=second", "run.txt,images=second").splitlines()
+for arguments, message in (((), "expects one linked ELF image"),
+                           (("--sample-counts=run.txt,images=third",), "no code of an image 'third'"),
+                           ((f"--sample-counts={source}",), "line 1: expected an address and a count")):
+    failed = subprocess.run((str(ld), "--print-sample-profile", "images.elf", *arguments), cwd=output, text=True,
+                            capture_output=True)
+    assert failed.returncode and message in failed.stderr, failed
 
 compile_object("overlay", source, capture, module="another-image")
 link("overlay")

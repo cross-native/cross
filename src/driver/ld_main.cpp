@@ -134,6 +134,9 @@ void print_help() {
                           of FILE, a sample profile, for the instruction cache
   --dump-sample-probes ELF
                           print a linked ELF image's sample probe map
+  --print-sample-profile ELF --sample-counts=FILE[,images=NAME:...] ...
+                          print the probe sample profile that the execution
+                          counts of one or more runs of the image give
   -march=CPU              use the caches of CPU's model
   --model=FILE            load a Cross model file, for its CPUs
   --temporal-profile=FILE  weigh cache conflicts using a temporal relationship graph
@@ -682,6 +685,21 @@ int link_main(int argc, char** argv) {
             return 1;
         }
         return linker::dump_sample_probes(argv[2], std::cout, diagnostics) ? 0 : 1;
+    }
+    if (argc > 1 && std::string_view(argv[1]) == "--print-sample-profile") {
+        constexpr std::string_view option = "--sample-counts=";
+        std::vector<linker::CaptureFile> counts;
+        for (int i = 3; i < argc; ++i) {
+            const std::string_view argument = argv[i];
+            if (!argument.starts_with(option)) break;
+            counts.push_back(capture_file(argument.substr(option.size())));
+        }
+        if (argc < 4 || counts.size() != static_cast<std::size_t>(argc) - 3) {
+            diagnostics.command_error("--print-sample-profile expects one linked ELF image and "
+                                      "--sample-counts=FILE for each run");
+            return 1;
+        }
+        return linker::print_sample_profile(argv[2], counts, std::cout, diagnostics) ? 0 : 1;
     }
     linker::Options options;
     using namespace std::string_view_literals;

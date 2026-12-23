@@ -127,6 +127,7 @@ add_library(cross_linker
     src/linker/cache_order.cpp
     src/linker/cache_placement.cpp
     src/linker/input.cpp
+    src/linker/probe_profile.cpp
     src/linker/image_output.cpp
     src/linker/layout.cpp
     src/linker/link.cpp

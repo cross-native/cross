@@ -691,10 +691,25 @@ attribution, pass a file containing only line records.
 
 Build the capture with `-fprofile-sample-capture`, keeping the same code
 generation flags as the executable to be measured. Keep `-g` to collect
-line records from the same build. Use `ld --dump-sample-probes ELF` for
-each resident or overlay ELF, then join the anchors to execution counts
-collected from that image. The [ELF map and dump
-format](targets.md#elf-sample-probe-map) define how to group copies.
+line records from the same build. `ld` writes the profile from how often
+each instruction ran, which an emulator or a simulator can count:
+
+```sh
+ld --print-sample-profile app.elf --sample-counts=run1.txt \
+    --sample-counts=run2.txt > app.prof
+```
+
+A line of the counts has a hexadecimal address, a decimal count and any
+further fields, which are ignored, as are empty lines and lines that begin
+with `#`. The file may be compressed with zstd or gzip. Counts of several runs
+add up. If an ELF file contains overlays that share addresses, name those that
+were in memory after the file, `run1.txt,images=main:level1`, as for [cache
+placement](#linking); without a name, code at shared addresses gets no counts.
+A probe of a function that ran counts zero if its instruction did not run.
+
+To write a profile with other tools, use `ld --dump-sample-probes ELF` for
+each resident or overlay ELF and join the anchors to the counts. The [ELF map
+and dump format](targets.md#elf-sample-probe-map) define how to group copies.
 
 ## Debugging information
 
@@ -1547,6 +1562,7 @@ symbol with non-default visibility.
 | `-nostdlib` | Omit native system directories from the search for indirect shared libraries. |
 | `--sample-profile=FILE` | Order hot code by the line or probe sample profile FILE ([Linking](#linking), code order). |
 | `--dump-sample-probes ELF` | Print the versioned probe map of one linked ELF image to standard output. Give this command the linked resident image or overlay ELF. |
+| `--print-sample-profile ELF --sample-counts=FILE[,images=NAME:...]` | Print the [probe sample profile](#probe-sample-text) that execution counts of ELF give. Repeat `--sample-counts` for each run. |
 | `-march=CPU`, `--model=FILE` | The CPU whose instruction cache the order follows: a `cpu` model entry of the inputs' architecture, spelled as for `cc`, from the shipped models or a model file of your own. |
 | `--temporal-profile=FILE` | Order hot code using the measured reuse between functions or pieces of functions. See [Linking](#linking). |
 | `--print-cache-map=FILE` | Write the place of every input section to FILE. See cache placement under [Linking](#linking). |

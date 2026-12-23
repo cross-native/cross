@@ -985,76 +985,38 @@ std::unique_ptr<InputFile> read_object(std::span<const std::uint8_t> bytes, std:
     return file;
 }
 
-bool dump_sample_probes(const std::filesystem::path& path, std::ostream& out,
-                        Diagnostics& diagnostics) {
-    std::ifstream stream(path, std::ios::binary);
-    if (!stream) {
-        diagnostics.command_error("cannot read '" + path.string() + "'");
-        return false;
-    }
-    std::vector<std::uint8_t> bytes((std::istreambuf_iterator<char>(stream)), {});
+std::unique_ptr<InputFile> read_probe_image(const std::filesystem::path& path, std::vector<ProbeSite>& sites,
+                                            Diagnostics& diagnostics) {
+    const auto text = read_input_file(path, "linked image", diagnostics);
+    if (!text) return nullptr;
+    const std::vector<std::uint8_t> bytes(text->begin(), text->end());
     auto file = read_object(bytes, path.string(), {}, ElfRead::Any, BlockProfiles::Ignore, 0, diagnostics);
-    if (!file) return false;
+    if (!file) return nullptr;
     const Reader header(bytes, file->object.big_endian);
     if (header.u16(16) != 2 && header.u16(16) != 3) {
-        diagnostics.command_error("sample probe dump requires a linked ELF image");
-        return false;
+        diagnostics.command_error("sample probes require a linked ELF image");
+        return nullptr;
     }
-    std::vector<std::pair<std::uint64_t, std::uint64_t>> executable;
-    for (const auto& section : file->sections) {
-        if (section && section->alloc() && (section->flags & elf::shf_execinstr) != 0)
-            executable.emplace_back(section->input_address, section->size);
-    }
-
-    using Probe = std::tuple<std::string, std::string, std::uint64_t, std::string,
-                             sample::ProbeKind, std::uint32_t, std::string>;
-    struct Place { std::uint32_t flags{}, size{}, fingerprint{}; };
-    std::map<Probe, std::map<std::uint64_t, Place>> groups;
     bool mapped = false;
     for (const auto& section : file->sections) {
         if (!section || section->name != sample::probe_map_section) continue;
         mapped = true;
         if (section->alloc() || !section->relocations.empty() ||
-            !read_probe_anchors(*file, *section, [&](std::uint64_t, std::uint64_t pc, sample::ProbeAnchor entry) {
+            !read_probe_anchors(*file, *section, [&](std::uint64_t, std::uint64_t pc, sample::ProbeAnchor anchor) {
                 // A discarded text section can leave a debug relocation tombstone.
-                if (!std::ranges::any_of(executable, [&](const auto& range) {
-                        return pc >= range.first && pc - range.first < range.second &&
-                               entry.size <= range.second - (pc - range.first);
-                    })) return;
-                std::ostringstream inline_path;
-                for (const auto& frame : entry.path) {
-                    if (inline_path.tellp() != 0) inline_path << ';';
-                    inline_path << frame.call << ',' << frame.function.name << ','
-                                << frame.function.identity << ',' << frame.function.checksum;
-                }
-                auto& place = groups[{std::move(entry.root.name), std::move(entry.root.identity),
-                    entry.root.checksum, inline_path.str(), entry.kind, entry.probe, std::move(entry.target)}][pc];
-                place = {place.flags | entry.flags, entry.size, entry.fingerprint};
+                if (std::ranges::any_of(file->sections, [&](const auto& code) {
+                        return code && code->alloc() && (code->flags & elf::shf_execinstr) &&
+                               pc - code->input_address < code->size &&
+                               anchor.size <= code->size - (pc - code->input_address);
+                    })) sites.push_back({pc, std::move(anchor)});
             })) {
             diagnostics.command_error("invalid sample probe map in '" + file->path + "'");
-            return false;
+            return nullptr;
         }
     }
-    if (!mapped) {
-        diagnostics.command_error("no sample probe map in '" + file->path + "'");
-        return false;
-    }
-    out << "# cross sample probes v2\n"
-           "root\tidentity\tchecksum\tpath\tkind\tprobe\tpc\tsize\tcopy\tmark\ttarget\tfingerprint\n";
-    constexpr std::array kinds{"root", "cold", "block", "call", "inline-call"};
-    for (const auto& [probe, copies] : groups) {
-        const auto& [name, identity, checksum, path, kind, id, target] = probe;
-        unsigned copy = 0;
-        for (const auto& [pc, place] : copies) {
-            out << name << '\t' << identity << '\t' << checksum << '\t' << path << '\t'
-                << kinds[static_cast<unsigned>(kind)] << '\t' << id << "\t0x" << std::hex
-                << pc << std::dec << '\t' << place.size << '\t' << ++copy << '\t'
-                << (place.flags & sample::probe_anchor_slot ? "slot" : "anchor") << '\t' << target << '\t';
-            if (place.fingerprint) out << place.fingerprint;
-            out << '\n';
-        }
-    }
-    return static_cast<bool>(out);
+    if (mapped) return file;
+    diagnostics.command_error("no sample probe map in '" + file->path + "'");
+    return nullptr;
 }
 
 std::optional<Archive> read_archive(std::vector<std::uint8_t> bytes, std::string path,

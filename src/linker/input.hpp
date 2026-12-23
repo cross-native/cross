@@ -53,8 +53,22 @@ enum class ElfRead { Relocatable, Any, Symbols };
 
 enum class BlockProfiles { Ignore, Read, Preserve };
 
+struct ProbeSite {
+    std::uint64_t address{};
+    sample::ProbeAnchor anchor;
+};
+
+// Reads a linked image and the anchors of its sample probe map. Null after
+// a diagnostic.
+[[nodiscard]] std::unique_ptr<InputFile> read_probe_image(const std::filesystem::path& path,
+                                                          std::vector<ProbeSite>& sites, Diagnostics& diagnostics);
+
+// The probe map as a table (probe_profile.cpp).
 [[nodiscard]] bool dump_sample_probes(const std::filesystem::path& path,
                                       std::ostream& out, Diagnostics& diagnostics);
+// The probe sample profile that execution counts of the image give.
+[[nodiscard]] bool print_sample_profile(const std::filesystem::path& path, std::span<const CaptureFile> counts,
+                                        std::ostream& out, Diagnostics& diagnostics);
 
 // Reads an ELF file. Symbols mode reads the symbol table and section names
 // and flags, without contents or relocations. Null after a diagnostic.
