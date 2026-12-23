@@ -1420,6 +1420,7 @@ std::optional<std::pair<std::size_t, std::int64_t>> FunctionPlanner::scan_delay_
             continue;
         }
         bool legal = true;
+        const bool at = names_at(candidate);
         std::int64_t displacement{};
         for (std::size_t between = candidate_index + 1;
              between < sequence.size() && legal; ++between) {
@@ -1443,7 +1444,7 @@ std::optional<std::pair<std::size_t, std::int64_t>> FunctionPlanner::scan_delay_
                 }
             }
             legal = (!barrier(crossed) || prologue_save(crossed)) &&
-                !(store && crossed.may_load) &&
+                !(store && crossed.may_load) && !(at && may_take_at(function, crossed)) &&
                 std::none_of(candidate.defs.begin(), candidate.defs.end(),
                              [&](machine::Register definition) {
                                  return conflicts(definition,
@@ -3383,8 +3384,10 @@ bool FunctionPlanner::fill_common_branch_slots(machine::Function& function,
             !first->clobbers.empty() || !assigned_gpr(function, first->defs.front())) continue;
         const auto reads = register_units(subtarget_, function, first->uses);
         const auto writes = register_units(subtarget_, function, first->defs);
+        const bool at = names_at(*first);
         if (std::ranges::any_of(arm.instructions, [&](const auto& op) {
                 return op.kind == Kind::Call || op.opcode == Opcode::Machine || op.frame_effect ||
+                    (at && may_take_at(function, op)) ||
                     (register_units(subtarget_, function, op.uses) & writes).any() ||
                     (register_units(subtarget_, function, op.defs) & (reads | writes)).any() ||
                     (register_units(subtarget_, function, op.clobbers) & (reads | writes)).any();

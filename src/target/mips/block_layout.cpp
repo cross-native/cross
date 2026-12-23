@@ -153,6 +153,20 @@ bool FunctionPlanner::forwardable_arm(const machine::Function& function, machine
     return single_delay_slot_instruction(function, block->instructions.front());
 }
 
+bool FunctionPlanner::names_at(const machine::Instruction& instruction) {
+    return std::ranges::any_of(std::array{&instruction.defs, &instruction.uses, &instruction.clobbers}, [](const auto* registers) {
+        return std::ranges::any_of(*registers, [](machine::Register reg) {
+            return reg.kind == machine::RegisterKind::Physical && reg.id == 1;
+        });
+    });
+}
+
+bool FunctionPlanner::may_take_at(const machine::Function& function,
+                                  const machine::Instruction& instruction) const {
+    return !no_output_prefix(function, instruction) && !single_delay_slot_instruction(function, instruction) &&
+        !slot_store(function, instruction);
+}
+
 // Whether `instructions[candidate]` may run before the operations from
 // `first` up to it: it reads no register they write and writes none
 // they read or write, a load passes nothing that may trap, and removing
@@ -197,8 +211,7 @@ bool FunctionPlanner::may_lead(const machine::Function& function,
     // naming them in Machine IR. A frame result can also write the
     // very slot from which a prospective donor reloads.
     PhysicalSet scratches{std::uint64_t{0x3f} << fpr_physical_base};
-    // A selected order test can name $at even in an ordinary target scan.
-    if (speculative || order_test(value)) scratches.set(1);
+    scratches.set(1);
     const bool touches_scratch = ((reads | writes) & scratches).any();
     for (auto passed = first; passed < candidate; ++passed) {
         const auto& other = instructions[passed];
