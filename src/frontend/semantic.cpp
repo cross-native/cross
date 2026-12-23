@@ -2176,6 +2176,9 @@ bool deduce_generic_arguments(const FunctionDecl& generic,
 }
 
 void lift_static_locals(Program& program, FunctionDecl& function);
+void complete_listed_array(const TypePtr& type, const Expr* initializer, const FunctionDecl* owner,
+                           Program& program, const GenericExpansionState& state);
+void complete_listed_arrays(Program& program, const GenericExpansionState& state, std::size_t first);
 void lift_pointer_argument_strings(Program& program, std::unique_ptr<Expr>& expression,
                                    const FunctionDecl* caller);
 EvaluationTask<void> prepare_generic_inferred_array_async(VariableDecl& declaration, const FunctionDecl& caller,
@@ -2864,6 +2867,9 @@ EvaluationTask<void> rewrite_generic_statement_async(
         if (statement.declaration->initializer) {
             co_await rewrite_generic_expr_async(statement.declaration->initializer, caller,
                                  program, diagnostics, state, mangling);
+            if (!statement.declaration->dynamic_array_bound)
+                complete_listed_array(statement.declaration->type, statement.declaration->initializer.get(),
+                                      caller, program, state);
         }
     }
     if (statement.expression) {
@@ -2972,8 +2978,11 @@ EvaluationTask<void> rewrite_generic_function_async(FunctionDecl& function, Prog
     // for source validation and reached sandbox checks; lifting them would force
     // invocation-dependent initializers outside the expansion that owns them.
     state.record_owners.erase(&function);
-    if (function.body && !state.expansion_evaluation && !evaluation_only(function))
+    if (function.body && !state.expansion_evaluation && !evaluation_only(function)) {
+        const auto first = program.objects.size();
         lift_static_locals(program, function);
+        complete_listed_arrays(program, state, first);
+    }
     // Function attributes contain required expressions too. Rewrite after
     // generic substitution, before evaluating alignment, and detach the shared
     // expression so declarations/instances cannot mutate one another's tree.
@@ -3524,6 +3533,7 @@ bool expand_generics(Program& program, Diagnostics& diagnostics,
                 co_await rewrite_generic_expr_async(initializer, nullptr, program, diagnostics, state, mangling);
             })) return false;
     materialize_enumerators(program, diagnostics);
+    complete_listed_arrays(program, state, 0);
     for (const auto& requirement : program.required_types) {
         FunctionDecl context;
         context.source_namespace = requirement.source_namespace;
@@ -5134,6 +5144,57 @@ std::optional<EvalValue> parse_integer_value(const Expr& expression, unsigned ad
         else return std::nullopt;
     }
     return EvalValue{*parsed, builtin_type(type)};
+}
+
+// Gives an array the bound of its brace list where no entry needs evaluation,
+// so that generic calls, which come first, deduce from a complete type.
+void complete_listed_array(const TypePtr& type, const Expr* initializer, const FunctionDecl* owner,
+                           Program& program, const GenericExpansionState& state) {
+    if (!type || type->kind != Type::Kind::Array || type->lanes || type->array_bound || !initializer) return;
+    const auto* list = unbrace_initializer(*initializer, type).value;
+    if (!list) return;
+    const bool bytes = type->element->kind == Type::Kind::Builtin && type->element->builtin == BuiltinType::U8;
+    if (list->kind == Expr::Kind::String && bytes)
+        if (const auto text = list->string_value.empty() ? decode_string_literal(list->text)
+                                                        : std::optional<std::string>(list->string_value))
+            type->lanes = static_cast<std::uint32_t>(text->size() + 1);
+    if (list->kind != Expr::Kind::AggregateInitializer) return;
+    std::uint64_t cursor{};
+    std::uint64_t count{};
+    for (const auto& entry : list->initializer_entries) {
+        if (!entry.value) return;
+        if (!entry.designators.empty()) {
+            const auto& designator = entry.designators.front();
+            const auto* index = designator.index ? designator.final_index() : nullptr;
+            while (index && index->kind == Expr::Kind::Parenthesized) index = index->left.get();
+            const auto value = index && index->kind == Expr::Kind::Integer
+                ? parse_integer_value(*index, program.address_bits) : std::nullopt;
+            if (!value || value->integer.high) return;
+            cursor = value->integer.low;
+        } else if (!count && entry.value->kind != Expr::Kind::AggregateInitializer &&
+                   (bytes || entry.value->kind != Expr::Kind::String)) {
+            // A first value of an array type is the base of the list. A call
+            // has none; a generic one has no type yet.
+            const auto value = infer_generic_actual(*entry.value, owner, program, state, false);
+            if (value ? !is_scalar(value) && !is_vector(value) && value->kind != Type::Kind::Record &&
+                            value->kind != Type::Kind::Function
+                      : bytes || entry.value->kind != Expr::Kind::Call) return;
+        }
+        if (cursor >= std::numeric_limits<std::uint32_t>::max()) return;
+        count = std::max(count, ++cursor);
+    }
+    type->lanes = static_cast<std::uint32_t>(count);
+}
+
+void complete_listed_arrays(Program& program, const GenericExpansionState& state, std::size_t first) {
+    for (auto index = first; index < program.objects.size(); ++index) {
+        const auto& object = *program.objects[index];
+        FunctionDecl context;
+        context.source_namespace = namespace_prefix(object.name);
+        context.source_unit = object.source_unit;
+        const auto* owner = object_lexical_function(program, object);
+        complete_listed_array(object.type, object.initializer.get(), owner ? owner : &context, program, state);
+    }
 }
 
 // Every context that reads a literal, evaluated or not, rejects one that
