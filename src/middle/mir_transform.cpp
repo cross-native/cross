@@ -363,20 +363,31 @@ unsigned leading_zeros(UInt128 value, unsigned bits) {
 }
 
 // How many high bits of a scalar integer value are known to be zero. A phi
-// that depends on itself counts as having none.
+// that depends on itself counts as having none, and so does a value that the
+// budget of visited values does not reach.
 unsigned known_leading_zeros(const ManagedFunction& function,
                              const hir::Module& hir_module, ValueId id,
                              std::unordered_set<std::uint32_t>& phis,
-                             unsigned depth = 0) {
+                             unsigned& budget, unsigned depth = 0) {
     const auto& value = function.values[id.value];
     const auto bits = scalar_integer_bits(hir_module, value.type);
-    if (bits == 0 || depth > 12) return 0;
+    if (bits == 0 || depth > 12 || budget == 0) return 0;
+    --budget;
     const auto zeros = [&](ValueId source) {
         return known_leading_zeros(function, hir_module, source, phis,
-                                   depth + 1);
+                                   budget, depth + 1);
     };
     const auto operand = [&](std::size_t index) {
         return zeros(value.operands[index]);
+    };
+    // In this order, since both draw on the budget.
+    const auto least = [&](std::size_t left, std::size_t right) {
+        const auto first = operand(left);
+        return first == 0 ? 0U : std::min(first, operand(right));
+    };
+    const auto most = [&](std::size_t left, std::size_t right) {
+        const auto first = operand(left);
+        return std::max(first, operand(right));
     };
     const auto constant = [&](std::size_t index) -> std::optional<UInt128> {
         const auto& source = function.values[value.operands[index].value];
@@ -406,12 +417,12 @@ unsigned known_leading_zeros(const ManagedFunction& function,
         }
         return 0;
     }
-    case ValueKind::Select: return std::min(operand(1), operand(2));
+    case ValueKind::Select: return least(1, 2);
     case ValueKind::Phi: {
         if (!phis.insert(id.value).second) return 0;
         unsigned result = bits;
         for (const auto& incoming : value.incoming) {
-            result = std::min(result, zeros(incoming.value));
+            if (result != 0) result = std::min(result, zeros(incoming.value));
         }
         phis.erase(id.value);
         return result;
@@ -419,9 +430,9 @@ unsigned known_leading_zeros(const ManagedFunction& function,
     case ValueKind::Binary:
         if (value.binary >= BinaryOperation::Equal) return bits - 1U;
         switch (value.binary) {
-        case BinaryOperation::BitAnd: return std::max(operand(0), operand(1));
+        case BinaryOperation::BitAnd: return most(0, 1);
         case BinaryOperation::BitOr:
-        case BinaryOperation::BitXor: return std::min(operand(0), operand(1));
+        case BinaryOperation::BitXor: return least(0, 1);
         case BinaryOperation::ShiftRightLogical: {
             const auto amount = constant(1);
             return amount && *amount < UInt128{bits}
@@ -436,13 +447,14 @@ unsigned known_leading_zeros(const ManagedFunction& function,
                                             leading_zeros(*divisor, bits))
                        : operand(0);
         }
-        case BinaryOperation::UnsignedRemainder:
-            return std::max(operand(0), operand(1));
+        case BinaryOperation::UnsignedRemainder: return most(0, 1);
         default: return 0;
         }
     default: return 0;
     }
 }
+
+constexpr unsigned leading_zero_budget = 256;
 
 // A value whose top bit is clear converts to floating the same as a signed
 // integer, which every target converts directly.
@@ -450,12 +462,10 @@ bool convert_nonnegative_integers_signed(ManagedFunction& function,
                                          const hir::Module& hir_module) {
     bool changed = false;
     for (auto& value : function.values) {
-        std::unordered_set<std::uint32_t> phis;
         if (value.kind != ValueKind::Cast ||
             value.cast != CastOperation::UnsignedIntegerToFloat ||
             value.operands.size() != 1 ||
-            known_leading_zeros(function, hir_module, value.operands[0],
-                                phis) == 0) {
+            mir::known_leading_zeros(function, hir_module, value.operands[0]) == 0) {
             continue;
         }
         value.cast = CastOperation::SignedIntegerToFloat;
@@ -2156,7 +2166,8 @@ void rewrite_recorded_use(ManagedFunction& function, const ValueUse& use,
 unsigned known_leading_zeros(const ManagedFunction& function,
                              const hir::Module& hir_module, ValueId value) {
     std::unordered_set<std::uint32_t> phis;
-    return known_leading_zeros(function, hir_module, value, phis);
+    auto budget = leading_zero_budget;
+    return known_leading_zeros(function, hir_module, value, phis, budget);
 }
 
 std::optional<RotateMatch> match_rotate(const ManagedFunction& function,
