@@ -331,6 +331,7 @@ private:
     bool order_sections(std::function<bool()>& finish);
     // The placement of sections for the caches (cache_order.cpp).
     bool apply_cache_map(bool has_thunks);
+    CacheMap cache_map() const;
     bool keep_places(const CacheMap& map, std::span<const std::optional<CacheGeometry>, 2> caches);
     bool place_for_caches(const CacheMap& map, std::span<const std::optional<CacheGeometry>, 2> caches,
                           bool has_thunks);

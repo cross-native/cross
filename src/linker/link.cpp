@@ -1377,18 +1377,14 @@ void Link::depend_on_scripts() {
 }
 
 bool Link::run(std::span<const std::string> scope_definitions) {
-    const bool refine = !options_.cache_traces.empty();
-    const bool mapped = options_.cache_map || options_.print_cache_map;
-    if (refine && !options_.cache_map) {
-        diagnostics_.command_error("--cache-trace requires --cache-map");
-        return false;
-    }
+    const bool placed = options_.cache_map || !options_.cache_traces.empty();
+    const bool mapped = placed || options_.print_cache_map;
     if (mapped && (options_.relocatable || options_.shared || options_.pie)) {
         diagnostics_.command_error("cache maps require a static final link");
         return false;
     }
-    if (options_.cache_map && options_.section_order) {
-        diagnostics_.command_error("--cache-map cannot be combined with --print-section-order");
+    if (placed && options_.section_order) {
+        diagnostics_.command_error("cache placement cannot be combined with --print-section-order");
         return false;
     }
     if (options_.binary_output && options_.relocatable) {
@@ -1728,7 +1724,7 @@ bool Link::run(std::span<const std::string> scope_definitions) {
     // TLS relaxation rewrites input bytes and fixups. Fingerprint and
     // validate the same form in both the capture and the replay link.
     if (replay_layout) finish_tls();
-    if (options_.cache_map && !options_.profile_link &&
+    if (placed && !options_.profile_link &&
         (diagnostics_.errors() || !apply_cache_map(has_thunks))) return false;
     if (!check_cross_references()) return false;
     target_->finish_sections(gp());

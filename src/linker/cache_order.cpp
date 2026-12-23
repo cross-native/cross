@@ -469,6 +469,24 @@ bool CaptureFile::names(std::string_view section) const {
     });
 }
 
+// The places of this link.
+CacheMap Link::cache_map() const {
+    CacheMap map;
+    for (const auto& output : outputs_)
+        if (output->alloc() && output->size) map.outputs.push_back({output->address, output->size, output->name});
+    for (const auto& symbol : symbols_)
+        if (symbol.script && symbol.defined() && symbol.output && symbol.output->alloc())
+            map.symbols.push_back({symbol.value, 0, symbol.name});
+    each_section(files_, [&](InputSection& section, std::uint32_t copy) {
+        if (!section.size) return;
+        const auto visits = cache_visits_.find(&section);
+        map.sections.push_back({address(section), section.size, fingerprint(section),
+            visits == cache_visits_.end() ? 0 : visits->second, copy, section.file->name(), section.name});
+        map.found.push_back(&section);
+    });
+    return map;
+}
+
 bool Link::write_cache_map() {
     const auto& path = *options_.print_cache_map;
     if (const auto destination = file_identity(path)) {
@@ -478,30 +496,23 @@ bool Link::write_cache_map() {
             return false;
         }
     }
+    const auto map = cache_map();
     std::ofstream out(path);
     out << "cache-map 1\n" << std::hex;
-    for (const auto& output : outputs_) {
-        if (output->alloc() && output->size)
-            out << "@ " << output->address << ' ' << output->size << ' ' << std::quoted(output->name) << '\n';
-    }
-    for (const auto& symbol : symbols_) {
-        if (symbol.script && symbol.defined() && symbol.output && symbol.output->alloc())
-            out << "= " << symbol.value << ' ' << std::quoted(symbol.name) << '\n';
-    }
-    each_section(files_, [&](const InputSection& section, std::uint32_t copy) {
-        if (!section.size) return;
-        const auto visits = cache_visits_.find(&section);
-        out << address(section) << ' ' << section.size << ' ' << fingerprint(section) << ' '
-            << (visits == cache_visits_.end() ? 0 : visits->second) << ' ' << copy << ' '
-            << std::quoted(section.file->name()) << ' ' << std::quoted(section.name) << '\n';
-    });
+    for (const auto& output : map.outputs)
+        out << "@ " << output.address << ' ' << output.size << ' ' << std::quoted(output.name) << '\n';
+    for (const auto& symbol : map.symbols) out << "= " << symbol.address << ' ' << std::quoted(symbol.name) << '\n';
+    for (const auto& place : map.sections)
+        out << place.address << ' ' << place.size << ' ' << place.hash << ' ' << place.visits << ' ' << place.copy << ' '
+            << std::quoted(place.file) << ' ' << std::quoted(place.name) << '\n';
     if (out.flush()) return true;
     diagnostics_.command_error("cannot write cache map '" + path.string() + "'");
     return false;
 }
 
 bool Link::apply_cache_map(bool has_thunks) {
-    auto map = read_cache_map(*options_.cache_map, diagnostics_);
+    // Without a map, the captures come from this link without them.
+    auto map = options_.cache_map ? read_cache_map(*options_.cache_map, diagnostics_) : std::optional(cache_map());
     if (!map) return false;
     std::array<std::optional<CacheGeometry>, 2> caches;
     for (unsigned kind = 0; kind < 2; ++kind) {
@@ -512,6 +523,8 @@ bool Link::apply_cache_map(bool has_thunks) {
             cache->replacement == CacheGeometry::Replacement::Unknown) || cache->size / cache->line > (1U << 20)))
             cache.reset();
     }
+
+    if (!options_.cache_map) return place_for_caches(*map, caches, has_thunks);
 
     // A build in another directory names the same files, and an ambiguous
     // name finds nothing.
@@ -716,15 +729,15 @@ bool Link::place_for_caches(const CacheMap& map, std::span<const std::optional<C
     // share addresses, those stay as captured.
     std::vector<bool> mapped(addresses.size());
     const auto view = [&](const CaptureFile& capture) {
-        std::vector<bool> absent(ranges.size());
+        std::vector<bool> named(ranges.size()), absent(ranges.size());
+        for (std::size_t i = 0; i < ranges.size(); ++i) named[i] = capture.names(range_places[i]->name);
+        for (const auto& [a, b] : clashes) if (named[a] && !named[b]) absent[b] = true;
         std::vector<CapturePiece> unclear;
         for (std::size_t a = 0; a < ranges.size(); ++a) {
             for (std::size_t b = 0; b < a; ++b) {
+                if (named[a] || named[b] || absent[a] || absent[b]) continue;
                 const auto start = std::max(ranges[a].start, ranges[b].start), end = std::min(ranges[a].end, ranges[b].end);
-                if (start >= end) continue;
-                const bool has_a = capture.names(range_places[a]->name), has_b = capture.names(range_places[b]->name);
-                if (!has_a && !has_b) unclear.push_back({start, end, none});
-                else if (has_a != has_b && clashes.contains({a, b})) absent[has_a ? b : a] = true;
+                if (start < end) unclear.push_back({start, end, none});
             }
         }
         const auto overlaps = [&](Address start, Address end) {

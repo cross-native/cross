@@ -1569,7 +1569,7 @@ symbol with non-default visibility.
 | `--temporal-profile=FILE` | Order hot code using the measured reuse between functions or pieces of functions. See [Linking](#linking). |
 | `--print-cache-map=FILE` | Write the place of every input section to FILE. See cache placement under [Linking](#linking). |
 | `--cache-map=FILE` | Give the input sections the places in FILE. With `--cache-trace`, FILE is the map of the captured image. |
-| `--cache-trace=FORMAT:FILE[,images=NAME:...]` | Place code and data to avoid the cache misses of a `line` or `run` capture. Repeat it for each capture. |
+| `--cache-trace=FORMAT:FILE[,images=NAME:...]` | Place code and data to avoid the cache misses of a `line` or `run` capture. Repeat it for each capture. Without `--cache-map`, the captured image is the one that this link writes without captures. |
 | `--cache-trace-slack=BYTES` | Let each reordered input description grow by up to BYTES. Zero keeps its size. |
 | `--verbose` | Report the cache misses of each capture before and after placement. |
 | `--profile-link=NAME` | Apply profile, order and cache map options to the named image link scope. Required with cache maps in a script with link scopes. |
@@ -1779,6 +1779,10 @@ captures. A cache whose misses do not fall keeps its order. `--verbose` reports
 the counts before and after. Capture each uninterrupted stretch of the program
 in a file of its own. Code that the captures never ran counts as unused, so they
 should cover what matters; check the result with other work.
+
+The map tells `ld` which sections changed since the capture. If none did, the
+second link needs no map: without `--cache-map`, `ld` takes the captures for
+those of the image that the same command writes without them.
 
 The third link finds a section by its file, its name and its number among the
 equally named sections of the file. A file that is not among the inputs
