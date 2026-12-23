@@ -112,6 +112,10 @@ endif()
 expect_loop(mips rare_store "${mips_load}" 3 "the bound stayed in the loop past a rare store")
 expect_loop(mips_no_pre rare_store "${mips_load}" 4 "-fno-tree-pre kept the bound in a register")
 expect_loop(mips inner_writes "${mips_load}" 4 "the bound stayed in the loop past an inner write")
+function_body(mips inner_writes body)
+if(NOT body MATCHES "\n\tblezl?\t\\$a2,")
+    message(FATAL_ERROR "the inner loop's entry test left the outer loop\n${body}")
+endif()
 expect_loop(mips read_twice "${mips_load}" 2 "the bound's reads stayed in the loop")
 
 # A read that only the body makes, through a pointer that a loop that runs

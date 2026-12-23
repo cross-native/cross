@@ -23191,6 +23191,49 @@ bool rematerializable_invariant(const ManagedFunction& function, ValueId id) {
     return false;
 }
 
+// Whether a branch makes this comparison as cheaply as it would test the
+// comparison's stored result.
+bool branch_compares(const ManagedFunction& function, const hir::Module& module, const Subtarget& subtarget,
+                     const ManagedValue& value) {
+    if (value.kind != ValueKind::Binary || !is_comparison(value.binary) ||
+        !integer_type(module, function.values[value.operands[0].value].type)) return false;
+    const bool equality = value.binary == BinaryOperation::Equal || value.binary == BinaryOperation::NotEqual;
+    const bool rises = value.binary == BinaryOperation::SignedLess ||
+                       value.binary == BinaryOperation::SignedGreaterEqual;
+    const bool falls = value.binary == BinaryOperation::SignedGreater ||
+                       value.binary == BinaryOperation::SignedLessEqual;
+    const auto zero = [&](unsigned side) {
+        return folded_integer_constant(function, module, value.operands[side]) == UInt128{};
+    };
+    const auto& costs = subtarget.target().cost_model;
+    if (costs.equality_branch) return equality || ((rises || falls) && (zero(0) || zero(1)));
+    if (costs.cheaper_zero_branch) return (equality && (zero(0) || zero(1))) || (rises ? zero(1) : falls && zero(0));
+    return true;
+}
+
+// Whether only branches read this value and need no copy of it: they make
+// the comparison themselves, or test the bits that it masks.
+bool tested_in_place(const ManagedFunction& function, const hir::Module& module, const Subtarget& subtarget,
+                     const UseLists& uses, ValueId id) {
+    const auto& value = function.values[id.value];
+    if (branch_compares(function, module, subtarget, value))
+        return std::ranges::all_of(uses.uses(id), [](const ValueUse& use) { return use.kind == UseKind::Terminator; });
+    if (value.kind != ValueKind::Binary || value.binary != BinaryOperation::BitAnd) return false;
+    const auto mask = folded_integer_constant(function, module, value.operands[1]);
+    const auto& costs = subtarget.target().cost_model;
+    if (!mask || mask->high != 0 ||
+        !((costs.immediate_mask_test && costs.immediate_mask_test(type_bits(module, value.type), mask->low)) ||
+          (costs.bit_test_branch && std::has_single_bit(mask->low)))) return false;
+    return std::ranges::all_of(uses.uses(id), [&](const ValueUse& use) {
+        if (!use.user) return false;
+        const auto& test = function.values[use.user->value];
+        return test.kind == ValueKind::Binary &&
+               (test.binary == BinaryOperation::Equal || test.binary == BinaryOperation::NotEqual) &&
+               folded_integer_constant(function, module, test.operands[1]) == UInt128{} &&
+               tested_in_place(function, module, subtarget, uses, test.id);
+    });
+}
+
 // Whether computing an invariant again in each pass costs more than
 // reloading it from the frame: a multiply, a select, a bit operation, a
 // floating literal, which a general register forms and transfers, or an
@@ -23682,6 +23725,8 @@ bool move_loop_invariants(ManagedFunction& function,
             if (loads.contains(id.value)) {
                 optional_roots.push_back(id);
             } else if (safely_loop_invariant(value, function, hir_module, subtarget)) {
+                if (!uses) uses.emplace(function);
+                if (tested_in_place(function, hir_module, subtarget, *uses, id)) continue;
                 (costlier_than_reload(value, hir_module, subtarget) ? roots : optional_roots)
                     .push_back(id);
             }
