@@ -2088,7 +2088,7 @@ bool Link::order_sections(std::function<bool()>& finish) {
                     if (!record && matched(part)) record = profile->stale_probe(part.function);
                     if (!record) {
                         if (profile->probes.contains(part.function.identity)) {
-                            diagnostics_.warning({}, "stale sample probe record for " + part.function.identity +
+                            diagnostics_.command_note("stale sample probe record for " + part.function.identity +
                                 " in " + file->name() + " (expected checksum " +
                                 std::to_string(part.function.checksum) + ")");
                         }

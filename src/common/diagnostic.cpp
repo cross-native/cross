@@ -32,7 +32,7 @@ std::span<const WarningInfo, warning_count> warning_table() {
         {"naked-tail-clobbers", true, "naked tail jumps to a callee that may change a preserved register"},
         {"namespace-shadow", false, "namespace members that hide a top-level name at its use"},
         {"pointer-to-int-cast", false, "explicit pointer casts to integers other than uptr or iptr"},
-        {"profile-mismatch", true, "notes about stale sample line records"},
+        {"profile-mismatch", true, "notes about stale sample profile records"},
         {"return-type", false, "control reaching the end of a non-void function"},
         {"sign-compare", false,
          "comparisons of integers of different signedness"},

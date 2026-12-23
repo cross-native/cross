@@ -191,6 +191,10 @@ result = compile_object("changed-root", edited, use)
 assert "stale sample probe record for probe_entry (expected checksum" in result.stderr
 result = link("changed-root", f"--sample-profile={expected}")
 assert "stale sample probe record for probe_entry in changed-root.o" in result.stderr
+# A stale record is a note, for -Werror too.
+result = compile_object("changed-root", edited, use, "-Werror")
+assert "note: stale sample probe record for probe_entry" in result.stderr and "warning:" not in result.stderr
+assert "stale sample probe" not in compile_object("changed-root", edited, use, "-Wno-profile-mismatch").stderr
 
 # With fingerprints the same changes, and a block that moves every later
 # probe, keep their counts, for the linker too.

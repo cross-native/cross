@@ -283,6 +283,10 @@ void validate_sample_probes(const ManagedModule& module, Diagnostics& diagnostic
     if (!profile || profile->probes.empty()) return;
     const auto available = probe_descriptors(module);
     unsigned matched = 0, stale = 0, inline_matched = 0, inline_stale = 0;
+    const auto note = [&](const std::string& message) {
+        if (diagnostics.enabled(Warning::ProfileMismatch))
+            diagnostics.command_note("stale sample probe record for " + message + " [-Wprofile-mismatch]");
+    };
     const auto check = [&](auto&& self, const sample::Record& record, const std::string& path) -> void {
         for (const auto& child : record.inlined) {
             const auto found = available.find(child.identity);
@@ -293,8 +297,8 @@ void validate_sample_probes(const ManagedModule& module, Diagnostics& diagnostic
                 self(self, child, frame);
             } else if (!record.inline_probe(child.site.offset, *found->second)) {
                 ++inline_stale;
-                diagnostics.warning({}, "stale sample probe record for " + frame + " (expected checksum " +
-                    std::to_string(found->second->checksum) + ", got " + std::to_string(child.checksum) + ")");
+                note(frame + " (expected checksum " + std::to_string(found->second->checksum) + ", got " +
+                     std::to_string(child.checksum) + ")");
             }
         }
     };
@@ -304,8 +308,7 @@ void validate_sample_probes(const ManagedModule& module, Diagnostics& diagnostic
             check(check, *record, std::string(identity));
         } else if (profile->probes.contains(identity)) {
             ++stale;
-            diagnostics.warning({}, "stale sample probe record for " + std::string(identity) +
-                " (expected checksum " + std::to_string(descriptor->checksum) + ")");
+            note(std::string(identity) + " (expected checksum " + std::to_string(descriptor->checksum) + ")");
         }
     }
     if (verbose) {

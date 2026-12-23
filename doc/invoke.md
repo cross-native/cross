@@ -669,8 +669,9 @@ still there. A block is recognized by its fingerprint, which describes the
 block's own operations, a call by its callee, and a changed block by its
 position between recognized neighbors. Of several records Cross takes
 the one with the largest total. A record without fingerprints, or whose
-recognized probes hold less than half of its counts, is reported as stale
-and not used. CFG flow supplies the counts of new blocks.
+recognized probes hold less than half of its counts, is stale: `cc` and `ld`
+ignore it with a note (`-Wno-profile-mismatch` silences that of `cc`). CFG
+flow supplies the counts of new blocks.
 
 When a probe count
 covers several MIR blocks, counts measured independently at those blocks
@@ -817,7 +818,7 @@ keeps that setting whatever groups it also enables, wherever they appear, so
 | --- | --- | --- |
 | `-Waddress-of-packed-member` | default | Taking the address of a packed member that may be under-aligned. |
 | `-Waligned-typedef-size` | default | A typedef's requested alignment increases its size beyond its record's size; put `[[aligned(...)]]` after the record's tag to align the record itself. |
-| `-Wprofile-mismatch` | default | Notes about ignored stale [sample line records](#sample-profiles). These remain notes under `-Werror`. |
+| `-Wprofile-mismatch` | default | Notes about ignored stale line and probe records of a [sample profile](#sample-profiles). These remain notes under `-Werror`. |
 | `-Wcpp` | default | `#warning` directives. |
 | `-Wnaked-tail-clobbers` | default | A naked `[[musttail]]` jumps to a returning callee whose interface or declared clobbers allow it to change a register the caller promises to keep. |
 | `-Wunreachable-code` | default | A statement after one that cannot complete normally, in the same block with no label between them: `return`, `goto`, `break`, `continue`, a call of a `[[noreturn]]` function, `$::unreachable`, or `$::trap`, a target instruction whose every form jumps, returns, or traps (such as MIPS `$::_jr` and `$::_eret`), an `if` whose branches all end so, a `switch` with its own `default` label whose last statement ends so and that no `break` leaves, or a loop whose condition is a constant true that no `break` leaves. The first statement of each such run is reported, with a note at the statement that ends control; empty statements, static assertions, and declarations that initialize no automatic object are not. |
