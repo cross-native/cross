@@ -24292,7 +24292,17 @@ ContinuationTask<bool> run_eval_item_async(Program& program, std::size_t index,
     Diagnostics& diagnostics, LayoutQuery size_of, LayoutQuery align_of) {
     const auto& item = program.eval_items[index];
     const auto errors = diagnostics.errors();
-    Evaluator evaluator(program, diagnostics, nullptr, item.source_namespace, &size_of, &align_of);
+    // A record of a translation-only function has no layout in the program
+    // that was built.
+    const auto complete = [](const LayoutQuery& built, const LayoutQuery& source) {
+        return LayoutQuery([&built, &source](const TypePtr& type) -> ContinuationTask<std::optional<std::uint64_t>> {
+            if (const auto known = co_await built.async(type); known || !source) co_return known;
+            co_return co_await source.async(type);
+        });
+    };
+    const auto size = complete(size_of, program.evaluation_size_of);
+    const auto alignment = complete(align_of, program.evaluation_align_of);
+    Evaluator evaluator(program, diagnostics, nullptr, item.source_namespace, &size, &alignment);
     evaluator.allow_effects();
     if (!(co_await evaluator.required_item_async(*item.expression))) evaluator.diagnose(item.location);
     co_return diagnostics.errors() == errors;

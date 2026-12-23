@@ -66,6 +66,32 @@ run(address_limit 1 "" -feval-step-limit=97 "${OUTPUT}/address_steps.x")
 expect_error(address_limit "instruction budget exceeded 97")
 run(address_steps 0 "ok" -feval-step-limit=98 "${OUTPUT}/address_steps.x")
 
+# Items read through pointers that lie in constant tables, before and after
+# one that completes a record of its own.
+file(WRITE "${OUTPUT}/table_strings.x" [=[
+typedef struct Row { const u8 *name; const i32 *value; } Row;
+static const i32 values[] = { 3, 5 };
+static const Row rows[] = { { "one", &values[0] }, { "three", &values[1] } };
+[[eval_only]] static u32 sum() {
+    u32 total = 0;
+    for (u32 i = 0; i < 2; ++i) {
+        for (const u8 *p = rows[i].name; *p; ++p) total += *p;
+        total += *rows[i].value * 1000;
+    }
+    return total;
+}
+$::eval($::io::write("-", sum() == 8858 ? "a" : "bad"));
+[[eval_only]] static u32 own() {
+    struct Pair { const u8 *text; u8 length; } pair = { rows[1].name, 5 };
+    u32 total = 0;
+    for (u8 i = 0; i < pair.length; ++i) total += pair.text[i];
+    return total;
+}
+$::eval($::io::write("-", own() == 536 ? "b" : "bad"));
+$::eval($::io::write("-", sum() == 8858 ? "c" : "bad"));
+]=])
+run(table_strings 0 "abc" "${OUTPUT}/table_strings.x")
+
 # A declared output receives the bytes of each write in order; an output
 # that nothing writes is still written, empty.
 run(outputs 0 "stdout\n" "${SOURCE_DIR}/outputs.x"

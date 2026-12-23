@@ -1535,7 +1535,7 @@ ContinuationTask<bool> normalize_generic_pointer_async(Program& program, std::un
     if (program.invalid_constant_address_context) co_return false;
     std::shared_ptr<hir::Module> retained;
     std::optional<hir::Module> temporary;
-    if (cache && revision && cache->revision == revision && cache->module.use_count() == 1) {
+    if (cache && revision && cache->module && cache->revision == revision && cache->module.use_count() == 1) {
         retained = cache->module;
         for (const auto& literal : cache->proofs.literals)
             if (!(co_await evaluate_target_integer_constant_async(program, *literal, diagnostics, {}, {})))

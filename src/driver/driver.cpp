@@ -2897,9 +2897,18 @@ int run_cc(int argc, char** argv, Diagnostics& diagnostics, CompilerOptions& opt
     }
     std::stable_sort(items.begin(), items.end(),
                      [](const Item& left, const Item& right) { return left.position < right.position; });
-    for (const auto& item : items)
-        if (!run_eval_item(item.group->program, item.index, diagnostics,
-                           item.group->size_of, item.group->align_of)) return 1;
+    for (const auto& item : items) {
+        // The declarations are final now, so the items share one view of
+        // the addresses, unless one of them completed a record of its own.
+        auto& group = *item.group;
+        auto& revision = group.program.constant_address_layout_revision;
+        if (!revision) {
+            group.constant_addresses.module.reset();
+            revision = 0;
+        }
+        if (!run_eval_item(group.program, item.index, diagnostics, group.size_of, group.align_of)) return 1;
+    }
+    for (auto& group : groups) group->program.constant_address_layout_revision.reset();
     const auto finish_warning_checks = [&] {
         diagnostics.defer_warning_errors(false);
         if (diagnostics.failed()) return false;
