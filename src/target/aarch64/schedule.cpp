@@ -303,36 +303,6 @@ void apply_names(std::span<Bundle> code, std::span<const Op> ops) {
     }
 }
 
-// Resolved variable locations precede final word selection. A binding in
-// a register written here might now describe a different reaching value.
-// Keep other locations and resume the original states after the run.
-void restrict_locations(machine::Function& function, std::span<Bundle> code) {
-    Mask writes = 0;
-    for (auto bundle : code)
-        for (auto def : bundle.back().defs) writes |= unit(def.id);
-    for (auto bundle : code) {
-        bundle.front().debug_continuation = false;
-        for (auto& word : bundle) {
-            if (!word.debug_state) continue;
-            auto values = function.debug_states[word.debug_state - 1];
-            const auto removed = std::erase_if(values, [&](const machine::DebugValue& value) {
-                if (!value.value) return false;
-                auto reg = *value.value;
-                if (reg.kind == machine::RegisterKind::Virtual) {
-                    const auto& assignments = function.virtual_register_assignments;
-                    if (reg.id >= assignments.size() || !assignments[reg.id]) return true;
-                    reg.id = assignments[reg.id]->value;
-                }
-                return reg.id < frame_pointer && (unit(reg.id) & writes);
-            });
-            if (removed) {
-                function.debug_states.push_back(std::move(values));
-                word.debug_state = static_cast<std::uint32_t>(function.debug_states.size());
-            }
-        }
-    }
-}
-
 void schedule_run(machine::Function& function, std::span<Bundle> code,
                   std::span<Op> ops, Costs costs, bool rename,
                   std::vector<Word>& scratch) {
@@ -358,7 +328,7 @@ void schedule_run(machine::Function& function, std::span<Bundle> code,
         }
     }
     if (best.score.cycles == original.cycles) return;
-    if (!function.debug_states.empty()) restrict_locations(function, code);
+    if (!function.debug_states.empty()) native::restrict_locations(function, code);
     scratch.clear();
     scratch.reserve(count);
     for (unsigned i = 0; i < count; ++i)
@@ -432,7 +402,8 @@ void schedule_counter(machine::Function& function, machine::Block& tail, Costs c
     const auto next = plan(costs, ops.first(count), count, Order::Original).score;
     if (!next.no_worse(old)) return;
 
-    if (!function.debug_states.empty()) restrict_locations(function, words.subspan(after, update + 1 - after));
+    if (!function.debug_states.empty())
+        native::restrict_locations(function, words.subspan(after, update + 1 - after));
     // Advancing the counter can push a flag user into the next
     // issue-width group, counting from the loop head. Keep the chain
     // together on a tie if an independent store can pair either way.

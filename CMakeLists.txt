@@ -16372,7 +16372,7 @@ if(BUILD_TESTING)
                 "${CMAKE_CURRENT_BINARY_DIR}/debug-invariance-load-delays")
     set_tests_properties(cross_debug_invariance_mips_load_delays PROPERTIES SKIP_RETURN_CODE 77
         LABELS "check.compile;arch.mips;isa.r3000;abi.o32;backend.native;feature.debug;feature.optimization;opt.O2;opt.O3")
-    foreach(arch x86_64 aarch64 mips)
+    foreach(arch x86_64 aarch64 mips powerpc)
         add_test(NAME cross_debug_invariance_${arch}
             COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/test/backend/native/debug_invariance.py"
                     $<TARGET_FILE:cross_cc> ${arch} "${CMAKE_CURRENT_BINARY_DIR}/debug-invariance-${arch}")

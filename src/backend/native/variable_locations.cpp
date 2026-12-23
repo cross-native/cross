@@ -986,6 +986,33 @@ void settle_resolved_locations(machine::Function& function) {
     function.debug_states = std::move(states);
 }
 
+void restrict_locations(machine::Function& function, std::span<const std::span<machine::Instruction>> run) {
+    std::vector<std::uint32_t> writes;
+    for (const auto words : run)
+        for (const auto* list : {&words.back().defs, &words.back().clobbers})
+            for (const auto reg : *list) writes.push_back(reg.id);
+    const auto written = [&](const machine::DebugValue& value) {
+        if (!value.value) return false;
+        auto id = value.value->id;
+        if (value.value->kind == machine::RegisterKind::Virtual) {
+            const auto& assignments = function.virtual_register_assignments;
+            if (id >= assignments.size() || !assignments[id]) return true;
+            id = assignments[id]->value;
+        }
+        return std::ranges::find(writes, id) != writes.end();
+    };
+    for (const auto words : run) {
+        words.front().debug_continuation = false;
+        for (auto& word : words) {
+            if (!word.debug_state) continue;
+            auto values = function.debug_states[word.debug_state - 1];
+            if (!std::erase_if(values, written)) continue;
+            function.debug_states.push_back(std::move(values));
+            word.debug_state = static_cast<std::uint32_t>(function.debug_states.size());
+        }
+    }
+}
+
 const VariableLocations::State& VariableLocations::writing(machine::BlockId block,
                                                            std::size_t index) const {
     const auto found = blocks_.find(block.value);

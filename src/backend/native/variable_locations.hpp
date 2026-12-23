@@ -161,4 +161,10 @@ private:
 // writes after its location there began.
 void settle_resolved_locations(machine::Function& function);
 
+// Once locations are resolved, a word that a scheduler moves within RUN can
+// describe a register where another value is in it. Removes the locations in
+// registers that the run writes. Each element of RUN is a word behind the
+// debug anchors that move with it.
+void restrict_locations(machine::Function& function, std::span<const std::span<machine::Instruction>> run);
+
 } // namespace cross::native

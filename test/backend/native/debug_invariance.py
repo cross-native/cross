@@ -93,7 +93,6 @@ def check_locations(cc, arch, flags, tests, directory):
         registers = [int(reg) for reg in re.findall(r"DW_OP_reg(\d+)", tied["inserted"])]
         assert len(registers) == 2 and registers[0] == 4 and 16 <= registers[1] <= 23, tied["inserted"]
         return
-
     values = variables(source, [*flags, "-O2"])
     # These intermediates no longer exist or have a different value.
     missing = {
@@ -122,20 +121,21 @@ def check_locations(cc, arch, flags, tests, directory):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("cc")
-    parser.add_argument("arch", choices=("mips", "aarch64", "x86_64"))
+    parser.add_argument("arch", choices=("mips", "aarch64", "x86_64", "powerpc"))
     parser.add_argument("directory", type=Path)
     args = parser.parse_args()
     flags = {
         "mips": ["-mprofile=vr4300-o32"],
         "aarch64": ["-target", "aarch64-none-elf"],
         "x86_64": ["-target", "x86_64-unknown-linux-gnu", "-mabi=sysv_abi"],
+        "powerpc": ["-mprofile=powerpc-eabi"],
     }[args.arch]
     tests = Path(__file__).resolve().parents[2]
     cases = ["middle/load_pre.x", "middle/load_pre_edges.x", "middle/load_pre_room.x",
              "middle/span_limit.x", "middle/guarded_read.x", "middle/unroll_pressure.x",
              "backend/native/debug_info_inline_values.x", "backend/native/debug_invariance.x",
              "backend/native/shrink_wrap/cold_calls.x"]
-    if args.arch != "mips":
+    if args.arch in ("aarch64", "x86_64"):
         cases.extend(("middle/vector_maps.x", "middle/packed_bytes.x", "target/aarch64/codegen/vector_narrow.x"))
     cases.extend({
         "mips": ["backend/native/shrink_wrap/mips.x"],
@@ -149,6 +149,9 @@ def main():
                    "backend/native/debug_info_copies.x", "backend/machine/loop_constants.x",
                    "target/x86_64/integer_forms.x",
                    "target/x86_64/float_extrema.x"],
+        "powerpc": ["middle/loop_shapes.x", "middle/address_rows.x", "middle/wide_division_policy.x",
+                    "backend/machine/red_zone.x", "backend/machine/loop_constants.x",
+                    "target/powerpc/codegen/memory.x"],
     }[args.arch])
     variants = [(name, flags) for name in cases]
     variants.append(("backend/native/shrink_wrap/cold_calls.x", [*flags, "-fno-ipa-ra", "-fno-eval-calls"]))
@@ -180,7 +183,8 @@ def main():
                         delta = difflib.diff_bytes(difflib.unified_diff, left, right, b"plain", b"debug")
                         raise SystemExit(f"{args.arch} -{opt} {name}: {kind}\n" +
                                          b"".join(delta).decode(errors="replace"))
-        check_locations(args.cc, args.arch, flags, tests, directory)
+        if args.arch != "powerpc":
+            check_locations(args.cc, args.arch, flags, tests, directory)
 
 
 if __name__ == "__main__":

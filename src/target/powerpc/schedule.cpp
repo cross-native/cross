@@ -4,6 +4,7 @@
 
 #include "backend/native/list_schedule.hpp"
 #include "backend/native/machine_liveness.hpp"
+#include "backend/native/variable_locations.hpp"
 #include "target/powerpc/machine.hpp"
 #include "target/subtarget.hpp"
 
@@ -15,6 +16,8 @@ namespace cross::powerpc {
 namespace {
 
 using Word = machine::Instruction;
+// A word behind the debug anchors that move with it.
+using Bundle = std::span<Word>;
 using Pressure = native::SchedulePressure<2>;
 using Mask = Pressure::Mask;
 using Graph = native::ScheduleGraph;
@@ -37,7 +40,7 @@ struct Op {
 
 Op describe(const Word& i, Costs costs) {
     if (i.kind != machine::InstructionKind::Target || i.has_side_effects || i.is_volatile_access ||
-        i.frame_effect || i.local_program || i.patch || i.debug_state) return {Stop};
+        i.frame_effect || i.local_program || i.patch) return {Stop};
     const auto op = decode_opcode(i.opcode);
     if (memory(op) || reversed_memory(op)) return {Memory, costs[i.may_store ? Store : Load], 1, false, i.may_store};
     if (op == Opcode::Mtctr) return {System, costs[ToCounter], 1, true};
@@ -103,7 +106,7 @@ struct Pipeline {
 // Before allocation, overlap long independent paths only if the extra
 // live temporaries fit. Afterwards all register aliases (including CR
 // and CA) are ordinary storage dependencies.
-bool reorder(std::span<Word> code, const Subtarget& cpu, const Word* end,
+bool reorder(std::span<const Bundle> code, const Subtarget& cpu, const Word* end,
              const machine::Function* f = nullptr, const native::LiveSet* live = nullptr,
              Pressure::Counts scratch = {}) {
     if (code.size() < 2) return false;
@@ -123,7 +126,8 @@ bool reorder(std::span<Word> code, const Subtarget& cpu, const Word* end,
     Pipeline original;
     for (unsigned n = 0; n < count; ++n) {
         auto& op = ops[n];
-        op = describe(code[n], costs);
+        const auto& word = code[n].back();
+        op = describe(word, costs);
         const auto collect = [&](const auto& regs, Mask& mask) {
             for (auto r : regs) {
                 if (f && data_register(r)) continue;
@@ -134,8 +138,8 @@ bool reorder(std::span<Word> code, const Subtarget& cpu, const Word* end,
             }
             return true;
         };
-        if (!collect(code[n].uses, op.reads) || !collect(code[n].defs, op.writes) ||
-            !collect(code[n].clobbers, op.writes)) return false;
+        if (!collect(word.uses, op.reads) || !collect(word.defs, op.writes) ||
+            !collect(word.clobbers, op.writes)) return false;
         original.issue(op, width, costs, control);
     }
     if (live) {
@@ -167,8 +171,8 @@ bool reorder(std::span<Word> code, const Subtarget& cpu, const Word* end,
         return false;
     std::vector<Word> sorted;
     sorted.reserve(count);
-    for (unsigned n = 0; n < count; ++n) sorted.push_back(std::move(code[order[n]]));
-    std::move(sorted.begin(), sorted.end(), code.begin());
+    for (unsigned n = 0; n < count; ++n) std::ranges::move(code[order[n]], std::back_inserter(sorted));
+    std::ranges::move(sorted, code.front().begin());
     return true;
 }
 
@@ -192,10 +196,12 @@ bool schedule_values(native::FunctionLowering& lowering) {
     for (auto& block : f.blocks) {
         const auto& edges = live.blocks[live.index(block.id)];
         auto code = std::span(block.instructions);
+        std::vector<Bundle> words;
+        for (auto& word : code) words.emplace_back(&word, 1);
         std::size_t count = 0;
         native::LiveSet out;
         const auto flush = [&](std::size_t first) {
-            changed |= reorder(code.subspan(first, count), cpu, nullptr, &f, &out, scratch);
+            changed |= reorder(std::span(words).subspan(first, count), cpu, nullptr, &f, &out, scratch);
             count = 0;
         };
         native::walk_liveness(block, edges, identity, phi, [&](std::size_t n, const auto&, const auto& after) {
@@ -221,15 +227,28 @@ bool schedule_values(native::FunctionLowering& lowering) {
 
 void schedule_words(machine::Function& f, const Subtarget& cpu) {
     if (cpu.schedule().empty() || cpu.issue_width() < 2) return;
+    const bool debug = !f.debug_states.empty();
     for (auto& block : f.blocks) {
-        auto code = std::span(block.instructions);
-        std::size_t first = 0;
-        for (std::size_t n = 0; n <= code.size(); ++n) {
-            const bool stop = n == code.size() || describe(code[n], cpu.schedule()).unit == Stop;
-            if (!stop && n - first < Graph::capacity) continue;
-            reorder(code.subspan(first, n - first), cpu, n == code.size() ? nullptr : &code[n]);
-            first = n + stop;
+        const auto code = std::span(block.instructions);
+        if (debug) {
+            const auto states = native::held_states(f, block);
+            for (std::size_t n = 0; n < code.size(); ++n) code[n].debug_state = states[n];
         }
+        std::vector<Bundle> run;
+        const auto flush = [&](const Word* end) {
+            if (reorder(run, cpu, end) && debug) native::restrict_locations(f, run);
+            run.clear();
+        };
+        std::size_t first = 0;
+        for (std::size_t n = 0; n < code.size(); ++n) {
+            const auto op = decode_opcode(code[n].opcode);
+            if ((op == Opcode::DebugAnchor || op == Opcode::DebugExit) && n + 1 < code.size()) continue;
+            const bool stop = describe(code[n], cpu.schedule()).unit == Stop;
+            if (stop || run.size() == Graph::capacity) flush(&code[n]);
+            if (!stop) run.push_back(code.subspan(first, n + 1 - first));
+            first = n + 1;
+        }
+        flush(nullptr);
     }
 }
 
