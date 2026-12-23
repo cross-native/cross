@@ -3056,7 +3056,7 @@ void FunctionPlanner::fill_jump_slots(machine::Function& function, BlockTransfer
             plan_.framed[to.value] == plan_.framed[id.value] &&
             !function.blocks[to.value].instructions.empty() && !target.forwarded_or_returned &&
             !target.advance_slot_before &&
-            !(target.resume && (target.resume->forward || target.resume->elide_original));
+            !(target.resume && target.resume->elide_original);
     };
     std::vector<machine::BlockId> resumed;
     const auto prepare_resume = [&](machine::BlockId to, BlockPlan& target, std::size_t first) {
