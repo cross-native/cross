@@ -3822,7 +3822,9 @@ void FunctionPlanner::plan_block_slots(machine::Function& function,
 }
 
 // An annulled copy from a single-entry bridge can build the literal itself.
-// Drop the earlier word only if the copy is the sole read of its definition.
+// Drop the earlier word only if the copy is the sole read of its definition
+// and nothing past it reads the register: an edge into a PHI that shares the
+// register of its value has no copy to name the definition.
 void FunctionPlanner::fold_likely_slot_constants(machine::Function& function,
                                                   BlockTransfers& layout) const {
     if (!options_.delayed_branch || !selects_branch_likely()) return;
@@ -3868,6 +3870,13 @@ void FunctionPlanner::fold_likely_slot_constants(machine::Function& function,
         const auto touches_color = [&](const auto& regs) {
             return (register_units(subtarget_, function, regs) & color).any();
         };
+        const auto live = [&](machine::BlockId from, machine::BlockId to) {
+            return (live_on_edge(function, from, to) & color).any();
+        };
+        if (live(edge->successor, *edge->forward) ||
+            std::ranges::any_of(function.blocks[id.value].successors, [&](auto to) {
+                return to != *plan.taken_edge && live(id, to);
+            })) continue;
         if (touches_color(exit.uses) || touches_color(plan.primary->word.uses) ||
             std::ranges::any_of(plan.before_exit, [&](const auto& op) {
                 return touches_color(op.uses) || touches_color(op.defs) || touches_color(op.clobbers);
