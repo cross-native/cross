@@ -3562,9 +3562,11 @@ bool duplicate_tail_returns(
             result.uses = {*incoming};
         }
         // SSA identity, rather than an allocated register coincidence, must
-        // prove that the edge returns exactly what the call produces.
-        if (result.uses != (copied ? capture.defs : code[call].defs)) continue;
-        if (copied) {
+        // prove that the edge returns exactly what the call produces. A
+        // function without a result drops it, and nothing else reads it.
+        const bool dropped = result.uses.empty();
+        if (!dropped && result.uses != (copied ? capture.defs : code[call].defs)) continue;
+        if (copied && !dropped) {
             result.uses = capture.uses;
             for (auto& operand : result.operands) {
                 if (auto* reg = std::get_if<machine::RegisterOperand>(&operand);

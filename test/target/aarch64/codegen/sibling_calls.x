@@ -50,6 +50,10 @@ global u64 earlier_escape(in u64 a) {
 
 global u64 kept_call(in u64 a) { return kept(a); }
 
+global u64 counted;
+global u64 count(in u64 n) { return counted += n; }
+global void dropped_call(in u64 n) { count(n); }
+
 global u64 choose(in bool side, in u64 x) {
     return side ? kept(x) : plus(x, 5u64);
 }

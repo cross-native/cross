@@ -951,6 +951,7 @@ private:
     void prepare_tail_returns(machine::Function& function);
     bool explicit_unwind() const;
     bool pinned_frame(const machine::Function& function) const;
+    std::vector<bool> frame_uses(machine::Function& function);
     void materialize_frame(machine::Function& function);
     bool large_code_model() const;
     bool far_calls() const;

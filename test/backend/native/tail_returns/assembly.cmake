@@ -19,7 +19,8 @@ foreach(mode optimize-sibling-calls no-optimize-sibling-calls)
         COMMAND_ERROR_IS_FATAL ANY)
     file(READ "${OUTPUT}-${mode}.s" assembly)
     foreach(pair "guarded_notice,record_notice" "guarded_value,scale_code"
-                 "ignored_value,scale_code" "crowded_value,sum_codes")
+                 "ignored_value,scale_code" "crowded_value,sum_codes"
+                 "guarded_drop,store_code" "dropped_record,record_code")
         string(REPLACE "," ";" pair "${pair}")
         list(GET pair 0 caller)
         list(GET pair 1 callee)

@@ -1736,7 +1736,9 @@ std::optional<mir::ValueId> FunctionSelector::returned_call(const mir::ManagedBl
         [&](mir::ValueId id) { return value(id).kind != mir::ValueKind::LifetimeEnd; });
     if (last == block.values.rend() || value(*last).kind != mir::ValueKind::Call) return {};
     const auto& end = block.terminator;
-    const auto result = has_result(value(*last)) ? std::optional(*last) : std::nullopt;
+    // A function without a result drops the call's.
+    const auto result = has_result(value(*last)) && !is_void(hir_, hir_.function(source_->source).result_type)
+        ? std::optional(*last) : std::nullopt;
     if (end.kind == mir::TerminatorKind::Return)
         return end.value == result ? std::optional(*last) : std::nullopt;
     if (end.kind != mir::TerminatorKind::Branch || end.successors.size() != 1) return {};
@@ -2833,7 +2835,12 @@ std::string_view FunctionSelector::tail_layout_failure(const hir::FunctionSignat
         ? layout.call.outgoing_area_size : 0;
     if (const auto failure = tail_stack_failure(*abi_, layout_->call, popped_bytes_, abi, layout.call, popped);
         !failure.empty()) return failure;
-    if (hir_.function(source_->source).result_type != signature.result_type ||
+    const auto returned = hir_.function(source_->source).result_type;
+    // A caller without a result drops one in registers.
+    if (is_void(hir_, returned) && std::ranges::none_of(layout.results, [](const auto& result) {
+            return result.indirect || result.stack_size != 0;
+        })) return {};
+    if (returned != signature.result_type ||
         !compatible_tail_results(layout_->results, layout.results,
             [&](std::string_view a, std::string_view b) { return same_register(a, b); },
             [&](const ValuePiece& a, const ValuePiece& b) { return same_channel(a, b); }))

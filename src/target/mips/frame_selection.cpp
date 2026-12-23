@@ -16,6 +16,9 @@ std::uint32_t align_up(std::uint32_t value, std::uint32_t alignment) {
 
 void FunctionPlanner::prepare_tail_returns(machine::Function& function) {
     if (!options_.optimize_sibling_calls || hir_.function(function.source).naked) return;
+    // A copy of an epilogue with more than the return address outweighs the
+    // jump to the shared one.
+    if (options_.optimize_for != OptimizationGoal::Speed && !function.callee_saved_registers.empty()) return;
     plan_.dynamic_stack = has_dynamic_stack(function);
     plan_.active_signature = classify_entity(
         hir_.function(function.source), function.location, {}, true);
@@ -52,9 +55,20 @@ bool FunctionPlanner::pinned_frame(const machine::Function& function) const {
 
 // Argument transfers get their physical base in select_boundary_locations,
 // after placement. Tail sharing may put a stack argument in a predecessor
-// of its call, so the call alone cannot pin the outgoing area.
-static std::vector<bool> frame_uses(const machine::Function& function) {
-    auto needs = machine::frame_blocks(function, phi_instruction);
+// of its call, so the call alone cannot pin the outgoing area. A call that
+// becomes a jump needs no frame.
+std::vector<bool> FunctionPlanner::frame_uses(machine::Function& function) {
+    std::vector<machine::Instruction*> tails;
+    for (auto& block : function.blocks) {
+        for (std::size_t at = 0; at + 1 < block.instructions.size(); ++at) {
+            auto& call = block.instructions[at];
+            if (call.kind == machine::InstructionKind::Call && !call.tail_transfer &&
+                can_emit_tail_call(function, call, block.instructions[at + 1])) tails.push_back(&call);
+        }
+    }
+    for (auto* call : tails) call->tail_transfer = true;
+    auto needs = machine::frame_blocks(function, phi_instruction, true);
+    for (auto* call : tails) call->tail_transfer = false;
     for (const auto& block : function.blocks) {
         for (const auto& value : block.instructions) {
             if (value.opcode == Opcode::OutgoingStore || value.opcode == Opcode::OutgoingLoad ||
@@ -1524,12 +1538,19 @@ bool FunctionPlanner::can_emit_tail_call(const machine::Function& function,
         }
     }
 
-    const bool caller_void = is_void(hir_, caller.result_type);
-    const bool callee_void = is_void(hir_, callee.result_type);
-    if (caller_void != callee_void) return false;
-    if (caller_void) {
-        return call.defs.empty() && result.uses.empty();
+    // A caller without a result drops the callee's, whose registers it may
+    // change like those of any other call.
+    if (is_void(hir_, caller.result_type)) {
+        return result.uses.empty() &&
+            std::ranges::all_of(call.defs, [&](machine::Register def) {
+                const auto physical = storage_id(function, def);
+                return physical && caller_changes(*physical);
+            }) &&
+            std::ranges::none_of(signature->layout.results, [](const auto& assignment) {
+                return assignment.indirect || assignment.stack_size != 0;
+            });
     }
+    if (is_void(hir_, callee.result_type)) return false;
     // The return reads the call's result, or the result register a
     // copy left it in.
     const auto& result_type = hir_.type(caller.result_type);

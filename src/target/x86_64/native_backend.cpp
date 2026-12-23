@@ -25846,11 +25846,21 @@ std::string_view tail_call_failure(
     }
     const bool caller_void = is_void(module, caller.result_type);
     const bool callee_void = is_void(module, callee.result_type);
-    if (caller_void != callee_void) return "caller and callee results differ";
     if (caller_void) {
-        if (!call.defs.empty() || !result.uses.empty()) {
-            return "a void tail transfer carries a result";
-        }
+        if (!result.uses.empty()) return "a void tail transfer carries a result";
+        // The caller drops a result in ordinary registers. An x87 result
+        // would stay on the register stack.
+        const auto* dropped = callee_void ? nullptr
+            : callee_plan && callee_plan->result ? &*callee_plan->result
+            : callee_stable && !callee_stable->results.empty() ? &callee_stable->results.front() : nullptr;
+        if (!callee_void && (!dropped || !*dropped || dropped->indirect || dropped->stack_size != 0 ||
+                !std::ranges::all_of(dropped->pieces, [](const auto& piece) {
+                    const auto* view = piece.location.kind == LocationKind::Register
+                        ? find_register_view(piece.location.reg) : nullptr;
+                    return view && view->register_class != RegisterClass::x87;
+                }))) return "the caller cannot drop the callee's result";
+    } else if (callee_void) {
+        return "caller and callee results differ";
     } else {
         if (caller.result_type != callee.result_type ||
             call.defs.size() != 1 || result.uses.size() != 1 || !forwarded) {
