@@ -3661,6 +3661,25 @@ machine::Register clone_register(machine::Function& function, const machine::Reg
     return machine::Register::virtual_register(id, like.mode);
 }
 
+void widen_integer_registers(machine::Function& function) {
+    const auto widen = [&](machine::Register& reg) {
+        if (reg.kind == machine::RegisterKind::Virtual && reg.mode.bits < 32 &&
+            function.virtual_register_classes[reg.id] == machine::VirtualRegisterClass::Integer) reg.mode = machine::i32;
+    };
+    for (auto& block : function.blocks) for (auto& instruction : block.instructions) {
+        for (auto* registers : {&instruction.defs, &instruction.uses, &instruction.clobbers, &instruction.live_across_call})
+            for (auto& reg : *registers) widen(reg);
+        for (auto& operand : instruction.operands)
+            if (auto* reg = std::get_if<machine::RegisterOperand>(&operand)) widen(reg->value);
+    }
+    for (auto& state : function.debug_states) for (auto& value : state) if (value.value) widen(*value.value);
+    for (std::uint32_t id = 0; id < function.virtual_registers.size(); ++id) {
+        auto reg = machine::Register::virtual_register({id}, function.virtual_registers[id]);
+        widen(reg);
+        function.virtual_registers[id] = reg.mode;
+    }
+}
+
 bool propagate_word_copies(machine::Function& function, machine::TargetOpcodeId phi) {
     std::vector<unsigned> definitions(function.virtual_registers.size());
     for (const auto& block : function.blocks) {
@@ -3704,16 +3723,17 @@ bool propagate_word_copies(machine::Function& function, machine::TargetOpcodeId 
     bool changed = false;
     for (auto& block : function.blocks) {
         for (auto& instruction : block.instructions) {
-            const bool joins = instruction.opcode == phi;
+            // Phis and tied operands have the mode of their result.
+            const bool exact = instruction.opcode == phi || !instruction.ties.empty();
             for (auto& use : instruction.uses) {
-                const auto resolved = resolve(use, joins);
+                const auto resolved = resolve(use, exact);
                 changed = changed || resolved != use;
                 use = resolved;
             }
             for (auto& live : instruction.live_across_call) live = resolve(live, false);
             for (auto& operand : instruction.operands) {
                 if (auto* reg = std::get_if<machine::RegisterOperand>(&operand)) {
-                    reg->value = resolve(reg->value, joins);
+                    reg->value = resolve(reg->value, exact);
                 }
             }
             for (const auto* registers : {&instruction.uses, &instruction.live_across_call}) {

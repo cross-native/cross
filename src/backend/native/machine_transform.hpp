@@ -243,6 +243,10 @@ propagate_virtual_register_copies(machine::Function& function,
 // and a copy that something still reads stays.
 bool propagate_word_copies(machine::Function& function, machine::TargetOpcodeId phi);
 
+// Makes every narrower integer register a word, for a target whose readers
+// rely on the bits above a narrow value: its frame home then keeps them.
+void widen_integer_registers(machine::Function& function);
+
 [[nodiscard]] bool share_phi_views(machine::Function& function,
                                    const MachineInstructionPredicate& is_phi,
                                    const MachineInstructionPredicate& is_view);

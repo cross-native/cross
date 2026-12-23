@@ -71,6 +71,7 @@ protected:
         const auto& options = lowering.options;
         auto& file = lowering.file;
         optimize_selected(lowering);
+        native::widen_integer_registers(function);
         if (needs_fp(function)) file.reserved.insert(frame_pointer);
         native::AllocationPolicy policy;
         policy.enabled = options.register_allocation || entity.naked;
