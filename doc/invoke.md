@@ -1755,11 +1755,12 @@ ld -march=vr4300 -T app.x --cache-map=captured.map \
 ld -march=vr4300 -T app.x --cache-map=placed.map -o app.elf app.o
 ```
 
-The second link takes longer than the others and more memory. It counts the
-misses of the complete captures before and after. A cache whose misses do not
-fall keeps its order, and `--verbose` reports the counts. Capture each
-uninterrupted stretch of the program in a file of its own, and check the
-result with work that the captures do not contain.
+The second link takes longer than the others and more memory. It searches for
+an order several times and keeps the one with the fewest misses in the complete
+captures. A cache whose misses do not fall keeps its order. `--verbose` reports
+the counts before and after. Capture each uninterrupted stretch of the program
+in a file of its own. Code that the captures never ran counts as unused, so they
+should cover what matters; check the result with other work.
 
 The third link finds a section by its file, its name and its number among the
 equally named sections of the file. A file that is not among the inputs
@@ -1778,10 +1779,9 @@ keep their order, and so does a link that needs branch veneers. With captures,
 the entry point and symbols that other link scopes import keep their
 addresses. Images that share addresses count at their captured places and keep
 their order, because a capture does not say which of them was loaded. A
-description of code, or one in an `end_at` output, may grow by 1/128 of its
-size, at most 4096 bytes, so that gaps can separate sections;
-`--cache-trace-slack=BYTES` sets another limit for all. The options apply to
-static final links.
+description may grow by 1/128 of its size, at least one cache line and at most
+4096 bytes, so that gaps can separate sections; `--cache-trace-slack=BYTES`
+sets another limit. The options apply to static final links.
 
 A map is a text file. The first line is `cache-map 1`. A section has its
 address, size, code fingerprint (zero for data), visits and number in

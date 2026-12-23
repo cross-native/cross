@@ -87,7 +87,7 @@ layout = '''image app (.v = 0x1000) {
 }
 '''
 write("layout.x", layout)
-base = [linker, "--verbose", "--model=cpus.xm", "-march=small-direct", "-e", "anchor"]
+base = [linker, "--verbose", "--model=cpus.xm", "-march=small-direct", "-e", "anchor", "--cache-trace-slack=0"]
 def link(script, name, *extra, error=None):
     return run(*base, "-T", script, *extra, f"--print-cache-map={name}.map",
                "-o", f"{name}.elf", "input.o", error=error)
@@ -106,6 +106,9 @@ expected = original | {".text.flex.hot": hot + 32, ".text.flex.spare": hot}
 assert positions("refined.map") == expected
 link("layout.x", "repeat", *traces)
 assert (root / "repeat.elf").read_bytes() == (root / "refined.elf").read_bytes()
+# With a line of extra space nothing has to share the sets of the hot input.
+stderr = link("layout.x", "roomy", *traces, "--cache-trace-slack=32")
+assert "instruction cache (82 -> 4 misses)" in stderr, stderr
 
 # An extra way eliminates the repeated conflict. A heavier secondary
 # trace also vetoes the move, independently of the capture order.

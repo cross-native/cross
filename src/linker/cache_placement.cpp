@@ -6,6 +6,7 @@
 #include <limits>
 #include <map>
 #include <numeric>
+#include <optional>
 #include <random>
 #include <tuple>
 
@@ -31,9 +32,10 @@ struct Block {
 
 struct Space {
     Address base{};
-    std::vector<unsigned char> occupied;
+    // How many lines blocks may take, and the block on each of them now.
+    Id room{};
+    std::vector<Id> lines;
     std::vector<Id> cold;
-    bool failed{};
 };
 
 struct Relation {
@@ -55,10 +57,11 @@ public:
           owner_(units.size(), fixed), heat_(units.size()), nearby_(units.size()), costs_(g.sets),
           counts_(g.sets) {}
 
-    std::vector<Address> run(std::span<const Window> windows);
+    std::vector<Address> run(std::span<const Window> windows, const Score& score);
 
 private:
     void measure(std::span<const Window> windows);
+    void drop_rare();
     void pack(Id region, const std::vector<Id>& order);
     void build(std::span<const Window> windows);
     void compact();
@@ -66,9 +69,14 @@ private:
     void price(Id block);
     void put(Id block, Id position);
     double choose(Id block);
-    void chain(Id region, std::vector<Id>& order);
-    void search();
-    bool fill(Id region, std::vector<Address>& result);
+    [[nodiscard]] bool large(Id block) const { return blocks_[block].length > g_.sets * g_.ways / 16; }
+    [[nodiscard]] bool chained(std::size_t large_blocks) const;
+    void chain(Id region, std::uint32_t seed);
+    bool make_room(Id block);
+    void arrange(Id region, std::uint32_t seed);
+    void improve();
+    [[nodiscard]] std::optional<Address> overflow(Id region, std::vector<Address>& result) const;
+    bool tighten(Id region, Address excess);
 
     Geometry g_;
     std::span<const Region> regions_;
@@ -79,6 +87,8 @@ private:
     std::vector<double> heat_;
     std::vector<std::map<Id, double>> nearby_;
     std::vector<Block> blocks_;
+    // The blocks of each region: large ones first, then by heat per byte.
+    std::vector<std::vector<Id>> order_;
     std::vector<Id> block_of_, set_;
     std::vector<std::vector<Relation>> edges_;
     std::vector<Reuse> reuses_;
@@ -105,6 +115,20 @@ void Placement::measure(std::span<const Window> windows) {
             recent.push_back(i);
         }
     }
+}
+
+// Units that share the last thousandth of the visits only fill gaps.
+void Placement::drop_rare() {
+    auto sorted = heat_;
+    std::ranges::sort(sorted);
+    auto spent = std::accumulate(sorted.begin(), sorted.end(), 0.0) / 1000;
+    double rare = 0;
+    for (const auto heat : sorted) {
+        if (heat > spent) break;
+        spent -= heat;
+        rare = heat;
+    }
+    for (auto& heat : heat_) if (heat <= rare) heat = 0;
 }
 
 void Placement::pack(Id region, const std::vector<Id>& order) {
@@ -193,10 +217,10 @@ void Placement::pack(Id region, const std::vector<Id>& order) {
             tail -= tail % u.alignment;
         }
         if (tail >= space.base && needed <= (tail - space.base) / g_.line) {
-            auto room = (tail - space.base) / g_.line;
+            const auto room = (tail - space.base) / g_.line;
             const auto spare = std::min<Address>(g_.sets * 2, (bounds.end - tail) / (g_.line * 4) + 1);
-            room = std::min({room + spare, needed + g_.sets * 3, (bounds.end - space.base) / g_.line});
-            space.occupied.resize(static_cast<std::size_t>(room));
+            space.room = static_cast<Id>(
+                std::min({room + spare, needed + g_.sets * 3, (bounds.end - space.base) / g_.line}));
             return;
         }
         count -= std::max<std::ptrdiff_t>(1, count / 8);
@@ -234,6 +258,9 @@ void Placement::build(std::span<const Window> windows) {
     incident_.resize(blocks_.size());
     for (Id i = 0; i < g_.sets; ++i) set_.push_back(i);
     std::size_t pending = 0;
+    // A line can outlast as many others as the cache holds when none of
+    // them shares its set.
+    const std::size_t reach = std::size_t{g_.sets} * g_.ways * 3 / 2;
     for (const auto& window : windows) {
         // Fixed lines keep distinct identities in history. Only the set
         // matters once a relation is recorded.
@@ -250,7 +277,7 @@ void Placement::build(std::span<const Window> windows) {
             if (!recent.empty() && line == recent.front()) continue;
             auto pos = std::ranges::find(recent, line);
             if (pos == recent.end()) {
-                if (recent.size() == g_.sets * g_.ways) recent.pop_back();
+                if (recent.size() == reach) recent.pop_back();
                 recent.insert(recent.begin(), line);
                 continue;
             }
@@ -333,15 +360,15 @@ void Placement::put(Id block, Id position) {
     auto& b = blocks_[block];
     auto& space = spaces_[b.region];
     const auto start = position == fixed ? b.position : position;
-    std::fill_n(space.occupied.begin() + start, b.length, position != fixed);
-    auto set = static_cast<Id>((space.base / g_.line + start) % g_.sets);
+    std::fill_n(space.lines.begin() + start, b.length, position == fixed ? fixed : block);
+    const auto set = static_cast<Id>((space.base / g_.line + start) % g_.sets);
     for (Id i = 0; i < b.length; ++i) set_[b.first + i] = position == fixed ? fixed : (set + i) % g_.sets;
     b.position = position;
 }
 
 double Placement::choose(Id block) {
     auto& b = blocks_[block];
-    auto& space = spaces_[b.region];
+    const auto& space = spaces_[b.region];
     const auto old = b.position;
     if (old != fixed) put(block, fixed);
     price(block);
@@ -350,8 +377,8 @@ double Placement::choose(Id block) {
     double score = old == fixed ? std::numeric_limits<double>::infinity() : costs_[(phase + old) % g_.sets];
     const auto before = score;
     Id free = 0;
-    for (Id i = 0; i < space.occupied.size(); ++i) {
-        free = space.occupied[i] ? 0 : free + 1;
+    for (Id i = 0; i < space.lines.size(); ++i) {
+        free = space.lines[i] != fixed ? 0 : free + 1;
         if (free < b.length) continue;
         const Id start = i + 1 - b.length;
         if (b.alignment > g_.line && (space.base + start * g_.line) % b.alignment) continue;
@@ -366,13 +393,25 @@ double Placement::choose(Id block) {
     return before - score;
 }
 
-// Price relative starts once, then vary both the order of the large
-// blocks and the gaps left between them for the smaller ones.
-void Placement::chain(Id region, std::vector<Id>& order) {
-    if (order.empty()) return;
+bool Placement::chained(std::size_t large_blocks) const {
+    return large_blocks && g_.ways == 1 && large_blocks * large_blocks * g_.sets <= 4000000;
+}
+
+// Orders the large blocks from the end of the region down, with gaps that
+// the smaller ones can use. The cost of every distance between two of them
+// is known, so that many orders can be tried: a worse one is accepted too,
+// but less and less so.
+void Placement::chain(Id region, std::uint32_t seed) {
+    std::vector<Id> order;
+    std::ranges::copy_if(order_[region], std::back_inserter(order), [&](Id b) { return large(b); });
+    if (!chained(order.size())) {
+        for (auto b : order) choose(b);
+        return;
+    }
     const auto& space = spaces_[region];
-    const auto size = static_cast<Id>(space.occupied.size());
+    const auto size = static_cast<Id>(space.lines.size());
     const auto n = order.size();
+    const auto sets = g_.sets;
     std::ranges::stable_sort(order, std::greater{}, [&](Id b) { return blocks_[b].length; });
     Id remaining = size;
     std::vector<Id> index(blocks_.size(), fixed);
@@ -380,16 +419,13 @@ void Placement::chain(Id region, std::vector<Id>& order) {
         index[order[i]] = i;
         remaining -= blocks_[order[i]].length;
     }
-    const auto sets = g_.sets;
-    if (g_.ways > 1 || n * n * sets > 4000000) {
-        for (auto b : order) choose(b);
-        return;
-    }
-    std::vector<std::vector<double>> cost(n * n, std::vector<double>(sets));
+    // The cost of block k at each set, and of k that far behind each j < k.
+    std::vector<std::vector<float>> cost(n * n);
     for (Id k = 0; k < n; ++k) {
         const auto& b = blocks_[order[k]];
         price(order[k]);
-        cost[k * n + k] = costs_;
+        cost[k * n + k].assign(costs_.begin(), costs_.end());
+        for (Id j = 0; j < k; ++j) cost[k * n + j].resize(sets);
         for (Id i = 0; i < b.length; ++i) {
             for (auto [peer, weight] : edges_[b.first + i]) {
                 if (peer >= block_of_.size()) continue;
@@ -401,82 +437,168 @@ void Placement::chain(Id region, std::vector<Id>& order) {
             }
         }
     }
+    struct Chain {
+        std::vector<Id> sequence;
+        std::vector<Id> gaps;
+    };
+    constexpr auto impossible = std::numeric_limits<double>::infinity();
     std::vector<Id> position(n), offsets(n);
-    const auto evaluate = [&](const std::vector<Id>& sequence, const std::vector<Id>& gaps) {
+    const auto evaluate = [&](const Chain& chain) {
         auto at = size;
         double score = 0;
         for (Id i = 0; i < n; ++i) {
-            const auto k = sequence[i];
+            const auto k = chain.sequence[i];
             const auto& b = blocks_[order[k]];
-            const auto length = b.length + gaps[i];
-            if (length > at) return std::numeric_limits<double>::infinity();
+            const auto length = b.length + chain.gaps[i];
+            if (length > at) return impossible;
             at -= length;
             if (b.alignment > g_.line) {
                 const auto pad = (space.base / g_.line + at) % (b.alignment / g_.line);
-                if (pad > at) return std::numeric_limits<double>::infinity();
+                if (pad > at) return impossible;
                 at -= static_cast<Id>(pad);
             }
             position[k] = at;
             offsets[k] = static_cast<Id>((space.base / g_.line + at) % sets);
             score += cost[k * n + k][offsets[k]];
         }
-        if (at < remaining / 3) return std::numeric_limits<double>::infinity();
+        if (at < remaining / 3) return impossible;
         for (Id k = 1; k < n; ++k)
             for (Id j = 0; j < k; ++j)
                 score += cost[k * n + j][(offsets[k] + sets - offsets[j]) % sets];
         return score;
     };
-    std::vector<Id> sequence(n), gaps(n);
-    std::iota(sequence.begin(), sequence.end(), 0U);
-    auto best = evaluate(sequence, gaps);
-    std::minstd_rand random(42);
-    const auto trials = std::min<std::size_t>(6000, 8000000 / (n * n));
-    for (std::size_t trial = 0; trial < trials; ++trial) {
+    Chain chain{std::vector<Id>(n), std::vector<Id>(n)};
+    std::iota(chain.sequence.begin(), chain.sequence.end(), 0U);
+    auto current = evaluate(chain);
+    if (current == impossible) return;
+    auto best = chain;
+    auto least = current;
+    std::minstd_rand random(seed + 1);
+    // Simulated annealing. A series stands in for exp(), whose last digit
+    // depends on the host's library.
+    const auto trials = std::min<std::size_t>(200000, 300000000 / (n * n));
+    const auto accept = [&](double change, double temperature) {
+        const auto x = change / temperature;
+        const auto chance = static_cast<double>(random()) / static_cast<double>(std::minstd_rand::max());
+        return chance * (1 + x * (1 + x * (0.5 + x / 6))) < 1;
+    };
+    auto temperature = current / 25;
+    const auto cooling = 1 - 7 / static_cast<double>(trials);
+    for (std::size_t trial = 0; trial < trials; ++trial, temperature *= cooling) {
         const auto a = random() % n, b = random() % n;
-        const auto old = gaps[a];
-        const bool move_gap = random() % 3 == 0;
-        if (move_gap) gaps[a] = static_cast<Id>(random() % (std::min(remaining, sets) + 1));
-        else std::swap(sequence[a], sequence[b]);
-        const auto score = evaluate(sequence, gaps);
-        if (score < best) best = score;
-        else if (move_gap) gaps[a] = old;
-        else std::swap(sequence[a], sequence[b]);
+        auto next = chain;
+        switch (random() % 4) {
+        case 0: next.gaps[a] = static_cast<Id>(random() % (std::min(remaining, sets) + 1)); break;
+        case 1: std::swap(next.sequence[a], next.sequence[b]); break;
+        case 2: {
+            const auto moved = next.sequence[a];
+            next.sequence.erase(next.sequence.begin() + static_cast<std::ptrdiff_t>(a));
+            next.sequence.insert(next.sequence.begin() + static_cast<std::ptrdiff_t>(b), moved);
+            break;
+        }
+        default: {
+            const auto moved = std::min<Id>(next.gaps[a], 1 + random() % 32);
+            next.gaps[a] -= moved;
+            next.gaps[b] += moved;
+        }
+        }
+        const auto score = evaluate(next);
+        if (score > current && (score == impossible || !accept(score - current, temperature))) continue;
+        chain = std::move(next);
+        current = score;
+        if (score < least) {
+            least = score;
+            best = chain;
+        }
     }
-    if (evaluate(sequence, gaps) < std::numeric_limits<double>::infinity())
-        for (Id i = 0; i < n; ++i) put(order[i], position[i]);
+    evaluate(best);
+    for (Id i = 0; i < n; ++i) put(order[i], position[i]);
 }
 
-void Placement::search() {
-    std::vector<Id> order(blocks_.size());
-    std::iota(order.begin(), order.end(), 0U);
-    const auto large = [&](Id b) { return blocks_[b].length > g_.sets * g_.ways / 16; };
+// Moves the fewest lines of small blocks out of the way of one that finds
+// no free place.
+bool Placement::make_room(Id block) {
+    const auto length = blocks_[block].length;
+    const auto alignment = blocks_[block].alignment;
+    const auto& space = spaces_[blocks_[block].region];
+    Id best = fixed, least = fixed;
+    for (Id start = 0; start + length <= space.lines.size(); ++start) {
+        if (alignment > g_.line && (space.base + start * g_.line) % alignment) continue;
+        Id moved = 0;
+        for (Id i = start; i < start + length && moved < least; ++i) {
+            const auto b = space.lines[i];
+            if (b == fixed || (i > start && b == space.lines[i - 1])) continue;
+            moved = large(b) ? fixed : moved + blocks_[b].length;
+        }
+        if (moved < least) {
+            least = moved;
+            best = start;
+        }
+    }
+    if (best == fixed) return false;
+    std::vector<Id> moved;
+    for (Id i = best; i < best + length; ++i) {
+        const auto b = space.lines[i];
+        if (b == fixed) continue;
+        put(b, fixed);
+        moved.push_back(b);
+    }
+    put(block, best);
+    std::ranges::stable_sort(moved, std::greater{}, [&](Id b) { return blocks_[b].length; });
+    return std::ranges::all_of(moved, [&](Id b) {
+        choose(b);
+        return blocks_[b].position != fixed;
+    });
+}
+
+// Gives every block of a region a place. In a room without any spare
+// lines, they stand in a row.
+void Placement::arrange(Id region, std::uint32_t seed) {
+    auto& space = spaces_[region];
+    for (auto b : order_[region]) {
+        if (blocks_[b].position != fixed) put(b, fixed);
+    }
+    space.lines.assign(space.room, fixed);
+    chain(region, seed);
+    if (std::ranges::all_of(order_[region], [&](Id b) {
+            if (blocks_[b].position == fixed) choose(b);
+            return blocks_[b].position != fixed || make_room(b);
+        })) return;
+    for (auto b : order_[region]) if (blocks_[b].position != fixed) put(b, fixed);
+    Id at = 0;
+    for (auto b : order_[region]) {
+        put(b, at);
+        at += blocks_[b].length;
+    }
+}
+
+// Takes each block out and puts it back at its cheapest place until that
+// gains nothing more.
+void Placement::improve() {
+    std::vector<Id> order;
+    for (const auto& blocks : order_) order.insert(order.end(), blocks.begin(), blocks.end());
     std::ranges::stable_sort(order, std::greater{}, [&](Id b) {
         return std::pair(large(b), blocks_[b].heat / static_cast<double>(blocks_[b].size));
     });
-    std::vector<std::vector<Id>> big(spaces_.size());
-    for (auto b : order) if (large(b)) big[blocks_[b].region].push_back(b);
-    for (Id r = 0; r < spaces_.size(); ++r) chain(r, big[r]);
-    for (auto b : order) {
-        if (blocks_[b].position == fixed) choose(b);
-        if (blocks_[b].position == fixed) spaces_[blocks_[b].region].failed = true;
-    }
     double threshold = 0;
     for (unsigned pass = 0; pass < 8; ++pass) {
         double gain = 0;
-        for (auto b : order) if (blocks_[b].position != fixed) gain += choose(b);
+        for (auto b : order) gain += choose(b);
         if (gain <= threshold) break;
         if (!pass) threshold = gain * 0.01;
         std::ranges::reverse(order);
     }
 }
 
-bool Placement::fill(Id region, std::vector<Address>& result) {
+// Writes the addresses of a region's units. Units outside of blocks fill
+// the gaps, large ones first, and the rest follows in input order. Returns
+// by how much this exceeds the region, or nothing if it fits.
+std::optional<Address> Placement::overflow(Id region, std::vector<Address>& result) const {
     const auto& space = spaces_[region];
-    if (space.failed || space.occupied.empty()) return false;
     std::vector<Region> gaps;
     Address at = regions_[region].start;
-    for (std::size_t i = 0; i < space.occupied.size(); ++i) {
-        if (!space.occupied[i]) continue;
+    for (std::size_t i = 0; i < space.lines.size(); ++i) {
+        if (space.lines[i] == fixed) continue;
         const auto next = space.base + i * g_.line;
         if (at < next) gaps.push_back({at, next});
         at = next + g_.line;
@@ -484,56 +606,97 @@ bool Placement::fill(Id region, std::vector<Address>& result) {
     std::vector<Id> tail;
     for (auto i : space.cold) {
         const auto& unit = units_[i];
-        auto it = std::ranges::find_if(gaps, [&](const Region& gap) {
+        const auto it = std::ranges::find_if(gaps, [&](const Region& gap) {
             return align(gap.start, unit.alignment) + unit.size <= gap.end;
         });
-        if (it == gaps.end()) tail.push_back(i);
-        else {
-            result[i] = align(it->start, unit.alignment);
-            it->start = result[i] + unit.size;
+        if (it == gaps.end()) {
+            tail.push_back(i);
+            continue;
         }
+        result[i] = align(it->start, unit.alignment);
+        it->start = result[i] + unit.size;
     }
     std::ranges::sort(tail);
     for (auto i : tail) {
         result[i] = align(at, units_[i].alignment);
         at = result[i] + units_[i].size;
     }
-    if (at > regions_[region].end) return false;
-    for (const auto& b : blocks_) {
-        if (b.region != region) continue;
-        for (auto i : b.members) result[i] = space.base + b.position * g_.line + offsets_[i];
-    }
+    for (auto b : order_[region])
+        for (auto i : blocks_[b].members) result[i] = space.base + blocks_[b].position * g_.line + offsets_[i];
+    if (at <= regions_[region].end) return std::nullopt;
+    return at - regions_[region].end;
+}
+
+// Gives the blocks of a region fewer lines after it exceeded its end, and
+// returns whether there were any to take.
+bool Placement::tighten(Id region, Address excess) {
+    auto& space = spaces_[region];
+    auto spare = space.room;
+    for (auto b : order_[region]) spare -= blocks_[b].length;
+    if (!spare) return false;
+    space.room -= static_cast<Id>(std::min<Address>(spare, std::max<Address>(excess / g_.line + 1, spare / 4)));
     return true;
 }
 
-std::vector<Address> Placement::run(std::span<const Window> windows) {
+std::vector<Address> Placement::run(std::span<const Window> windows, const Score& score) {
     measure(windows);
+    drop_rare();
     std::vector<std::vector<Id>> groups(regions_.size());
-    std::vector<Address> result(units_.size());
-    for (Id i = 0; i < units_.size(); ++i) groups[units_[i].region].push_back(i);
+    std::vector<Address> best;
+    for (Id i = 0; i < units_.size(); ++i) {
+        groups[units_[i].region].push_back(i);
+        best.push_back(units_[i].address);
+    }
     for (Id r = 0; r < regions_.size(); ++r) {
         std::ranges::stable_sort(groups[r], std::greater{}, [&](Id i) {
             return heat_[i] / static_cast<double>(units_[i].size);
         });
         pack(r, groups[r]);
     }
-    if (blocks_.empty()) {
-        for (Id i = 0; i < units_.size(); ++i) result[i] = units_[i].address;
-        return result;
-    }
+    if (blocks_.empty()) return best;
     build(windows);
-    search();
-    for (Id r = 0; r < regions_.size(); ++r)
-        if (!fill(r, result))
-            for (auto i : groups[r]) result[i] = units_[i].address;
-    return result;
+    order_.resize(regions_.size());
+    for (Id b = 0; b < blocks_.size(); ++b) order_[blocks_[b].region].push_back(b);
+    bool varies = false;
+    for (auto& order : order_) {
+        std::ranges::stable_sort(order, std::greater{}, [&](Id b) {
+            return std::pair(large(b), blocks_[b].heat / static_cast<double>(blocks_[b].size));
+        });
+        varies |= chained(static_cast<std::size_t>(std::ranges::count_if(order, [&](Id b) { return large(b); })));
+    }
+    const auto start = best;
+    auto least = score(best);
+    std::uint32_t seed = 0;
+    for (unsigned found = 0; found < (varies ? 8U : 1U);) {
+        for (auto& block : blocks_) if (block.position != fixed) put(static_cast<Id>(&block - blocks_.data()), fixed);
+        for (Id r = 0; r < regions_.size(); ++r) if (!order_[r].empty()) arrange(r, seed);
+        ++seed;
+        improve();
+        auto result = start;
+        bool fits = true;
+        for (Id r = 0; r < regions_.size(); ++r) {
+            const auto excess = order_[r].empty() ? std::nullopt : overflow(r, result);
+            if (!excess) continue;
+            // Even a row of blocks can leave too little for the alignment
+            // of the other units.
+            if (tighten(r, *excess)) fits = false;
+            else for (auto i : groups[r]) result[i] = start[i];
+        }
+        if (!fits) continue;
+        ++found;
+        if (const auto misses = score(result); misses < least) {
+            least = misses;
+            best = std::move(result);
+        }
+    }
+    return best;
 }
 
 } // namespace
 
 std::vector<Address> place(Geometry geometry, std::span<const Region> regions, std::span<const Unit> units,
-                           std::span<const Window> windows) {
-    return Placement(geometry, regions, units).run(windows);
+                           std::span<const Window> windows, const Score& score) {
+    return Placement(geometry, regions, units).run(windows, score);
 }
 
 std::vector<Address> keep(Region region, bool down, Address period, std::span<const KeptUnit> units) {

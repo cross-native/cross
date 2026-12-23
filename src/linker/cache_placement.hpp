@@ -3,6 +3,7 @@
 #pragma once
 
 #include <cstdint>
+#include <functional>
 #include <span>
 #include <vector>
 
@@ -40,9 +41,12 @@ struct Window {
     double weight{1};
 };
 
+// The misses with the units at these addresses.
+using Score = std::function<std::uint64_t(std::span<const Address>)>;
+
 // One address per unit, in input order. The ends of the regions are exclusive.
 std::vector<Address> place(Geometry geometry, std::span<const Region> regions, std::span<const Unit> units,
-                           std::span<const Window> windows);
+                           std::span<const Window> windows, const Score& score);
 
 constexpr Address nowhere = UINT64_MAX;
 

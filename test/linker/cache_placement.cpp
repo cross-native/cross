@@ -10,7 +10,7 @@ using namespace cross::linker::cache;
 
 namespace {
 
-unsigned misses(Geometry g, const Window& trace, const std::vector<Address>& positions) {
+unsigned misses(Geometry g, const Window& trace, std::span<const Address> positions) {
     std::vector<std::vector<Address>> sets(g.sets);
     unsigned score = 0;
     for (auto [offset, unit] : trace.visits) {
@@ -44,8 +44,9 @@ bool exhaustive(unsigned ways) {
         }
     }
     const auto windows = std::span(&trace, 1);
-    auto actual = place(g, regions, units, windows);
-    if (place(g, regions, units, windows) != actual) return false;
+    const auto count = [&](std::span<const Address> positions) { return misses(g, trace, positions); };
+    auto actual = place(g, regions, units, windows, count);
+    if (place(g, regions, units, windows, count) != actual) return false;
     const auto score = misses(g, trace, actual);
     std::ranges::sort(actual);
     if (actual != layout) return false;
@@ -59,7 +60,8 @@ bool sharing() {
     const std::array units{Unit{0, 8, 8, 0}, Unit{8, 16, 8, 0}, Unit{24, 8, 4, 0}, Unit{48, 16, 16, 1},
                            Unit{64, 16, 16, 1}};
     const std::array windows{Window{{{0, 0}, {0, 2}, {0, 0}, {0, 2}, {0, 3}, {112, fixed}, {0, 3}}}};
-    const auto p = place({16, 4, 1}, regions, units, windows);
+    const Geometry g{16, 4, 1};
+    const auto p = place(g, regions, units, windows, [&](auto positions) { return misses(g, windows[0], positions); });
     return p[0] / 16 == p[2] / 16 && p[0] != p[2] && p[1] / 16 != p[0] / 16 && p[3] == 64 && p[4] == 48;
 }
 

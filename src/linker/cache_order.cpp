@@ -199,10 +199,10 @@ bool Replay::read(const Options::CacheTrace& file, Diagnostics& diagnostics, Rep
         std::uint32_t record{none};
         std::uint32_t event{};
     };
-    std::vector<Decoded> recent(65536);
+    std::vector<Decoded> recent(std::size_t{1} << 20);
     const auto visit = [&](Replay* replay, Trace& trace, std::uint32_t at_byte, unsigned length) {
         if (!replay) return;
-        auto& entry = recent[(record * 2654435769U) >> 16];
+        auto& entry = recent[(record * 2654435769U) >> 12];
         if (entry.record != record) entry = {record, replay->fetch(at_byte, length)};
         trace.events.push_back(entry.event);
     };
@@ -353,7 +353,7 @@ std::vector<cache::Window> Replay::sample(std::span<const Address> addresses,
                                           std::span<const std::uint32_t> units) const {
     std::vector<cache::Window> result;
     // A data record can name two separate units.
-    const std::size_t windows = cache_.ways > 1 ? 4 : data_ ? 24 : 48;
+    const std::size_t windows = cache_.ways > 1 ? 4 : data_ ? 96 : 192;
     constexpr std::size_t length = 8192;
     for (const auto& trace : traces_) {
         const auto n = trace.events.size();
@@ -820,14 +820,13 @@ bool Link::place_for_caches(const CacheMap& map, std::span<const std::optional<C
                         auto start = captured(address(*item.sections[begin])) + shift;
                         auto end = captured(address(*last)) + last->size + shift;
                         Address growth = 0;
-                        // Keep forward data ranges tight so that following code
-                        // retains its phase. An end_at output grows downwards,
-                        // which moves all of it.
+                        // Room for the gaps between sections. An end_at output
+                        // grows downwards, which moves all of it.
                         const bool grows = down ? runs.empty() || runs.back().placement != placement.get() : !shift;
                         if (i == item.sections.size() && !begin && grows) {
-                            const auto limit = data && !down ? 0 : std::min<Address>(4096, (end - start) / 128);
-                            growth = options_.cache_trace_slack.value_or(limit);
-                            if (!options_.cache_trace_slack) growth -= growth % model.line;
+                            const auto part = (end - start) / 128;
+                            growth = options_.cache_trace_slack.value_or(
+                                std::clamp<Address>(part - part % model.line, model.line, 4096));
                             if (down) {
                                 if (growth > base) growth = 0;
                                 base -= growth;
@@ -854,7 +853,13 @@ bool Link::place_for_caches(const CacheMap& map, std::span<const std::optional<C
         if (!units.empty()) {
             const cache::Geometry geometry{model.line, static_cast<std::uint32_t>(model.size / model.line / model.ways),
                                            static_cast<std::uint32_t>(model.ways)};
-            const auto positions = cache::place(geometry, regions, units, replays[data]->sample(addresses, unit_ids));
+            auto trial = addresses;
+            const auto score = [&](std::span<const Address> positions) {
+                for (std::size_t id = 0; id < trial.size(); ++id)
+                    if (unit_ids[id] != none) trial[id] = positions[unit_ids[id]];
+                return total(replays[data]->score(trial));
+            };
+            const auto positions = cache::place(geometry, regions, units, replays[data]->sample(addresses, unit_ids), score);
             for (std::size_t r = 0; r < runs.size(); ++r) {
                 auto& run = runs[r];
                 auto& item = *run.item;
