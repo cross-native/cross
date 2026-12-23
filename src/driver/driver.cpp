@@ -2645,7 +2645,7 @@ int run_cc(int argc, char** argv, Diagnostics& diagnostics, CompilerOptions& opt
             for (const auto& symbol : sizes) bytes += symbol.bytes;
             return bytes;
         };
-        const auto measure = [&](std::uint64_t budget) -> std::optional<Observation> {
+        const auto measure = [&](std::uint64_t budget, bool last = false) -> std::optional<Observation> {
             Observation result;
             {
                 CompilationGroup trial;
@@ -2655,7 +2655,8 @@ int run_cc(int argc, char** argv, Diagnostics& diagnostics, CompilerOptions& opt
                 std::ostringstream listing;
                 trial.options.listing = &listing;
                 Diagnostics pending(diagnostics, result.messages);
-                fit_cache->trial(budget);
+                fit_cache->trial(budget, false, last);
+                if (last) native_cache->close();
                 if (!generate(trial, group.program, result.assembly, pending, result.sizes,
                               result.bodies, &result.usage, &*fit_cache))
                     return std::nullopt;
@@ -2836,7 +2837,8 @@ int run_cc(int argc, char** argv, Diagnostics& diagnostics, CompilerOptions& opt
         };
         if (!seed && !sample->usage.growing_sites && budget == requested)
             return publish(std::move(*sample));
-        auto best = measure(0);
+        // A seed almost always fits, and then nothing follows the floor.
+        auto best = measure(0, seed.has_value());
         if (!best) {
             if (seed) {
                 diagnostics.command_error("cannot measure zero allowance for -finline-group-seed");

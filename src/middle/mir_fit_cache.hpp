@@ -21,7 +21,8 @@ public:
              const std::shared_ptr<const sample::Profile>& profile);
     ~FitCache();
 
-    void trial(std::uint64_t allowance, bool probe = false);
+    // The `last` trial takes the results it finds and keeps none of its own.
+    void trial(std::uint64_t allowance, bool probe = false, bool last = false);
 
     struct OriginalInlinePrices {
         std::optional<std::size_t> body;

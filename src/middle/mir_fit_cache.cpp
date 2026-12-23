@@ -365,20 +365,26 @@ struct FitCache::State {
         std::string bytes;
         std::vector<const SourceFile*> files;
     };
+    // Two independent hashes name a key, which can be larger than its result.
+    using Identity = std::pair<std::uint64_t, std::uint64_t>;
+    struct IdentityHash {
+        std::size_t operator()(const Identity& id) const { return static_cast<std::size_t>(id.first); }
+    };
     struct Shard {
         std::mutex mutex;
-        std::unordered_map<std::string, Result> entries;
+        std::unordered_map<Identity, Result, IdentityHash> entries;
     };
     std::array<Shard, 64> shards;
     incremental::DiskCache disk;
     incremental::DiskCache::Namespace directory;
     std::unordered_map<std::string, incremental::DiskCache::Namespace> disk_layouts;
     std::unordered_map<std::string, std::size_t> layouts;
-    // Bound optimization state retained by the fitter, including the key.
+    // Bound optimization state retained by the fitter.
     std::atomic<std::size_t> retained{};
     std::ofstream stats;
     std::uint64_t allowance{};
     bool probe{};
+    bool last{};
     bool verify{};
     std::unordered_set<std::size_t> groups;
 
@@ -412,9 +418,10 @@ FitCache::FitCache(const CompilerOptions& options, const Subtarget& target,
 
 FitCache::~FitCache() = default;
 
-void FitCache::trial(std::uint64_t allowance, bool probe) {
+void FitCache::trial(std::uint64_t allowance, bool probe, bool last) {
     state_->allowance = allowance;
     state_->probe = probe;
+    state_->last = last;
 }
 
 FitCache::Observation::Observation(FitCache& cache, std::string_view phase,
@@ -495,13 +502,16 @@ bool FitCache::run(const Passes& inputs, ManagedModule& module, unsigned jobs, b
         if (measure) fingerprints[index] = std::hash<std::string_view>{}(portable.bytes) ^
                                            stable_layout;
 
-        const auto hash = std::hash<std::string_view>{}(key.bytes);
-        auto& shard = state.shards[hash % state.shards.size()];
+        const State::Identity identity{std::hash<std::string_view>{}(key.bytes), incremental::digest(key.bytes)};
+        auto& shard = state.shards[identity.first % state.shards.size()];
         const State::Result* memory = nullptr;
+        decltype(shard.entries)::node_type taken;
         if (cacheable) {
             std::lock_guard lock(shard.mutex);
-            if (auto found = shard.entries.find(key.bytes); found != shard.entries.end())
+            if (auto found = shard.entries.find(identity); found != shard.entries.end()) {
                 memory = &found->second;
+                if (state.last) taken = shard.entries.extract(found);
+            }
         }
         std::optional<incremental::DiskCache::Record> record;
         std::optional<ManagedFunction> previous;
@@ -537,15 +547,14 @@ bool FitCache::run(const Passes& inputs, ManagedModule& module, unsigned jobs, b
 
         const auto remember = [&](const std::string& bytes,
                                   const std::vector<const SourceFile*>& files) {
-            const auto charge = key.bytes.size() + bytes.size() + files.size() * sizeof(const SourceFile*);
+            const auto charge = bytes.size() + files.size() * sizeof(const SourceFile*);
             constexpr std::size_t limit = 384 * 1024 * 1024;
-            if (state.retained.load(std::memory_order_relaxed) + charge > limit) return;
-            // Keep the encoded records at their written size. KeyWriter's
-            // spare capacity belongs to the current function job.
-            std::string stored_key(key.bytes);
+            if (state.last || state.retained.load(std::memory_order_relaxed) + charge > limit) return;
+            // Keep the encoded record at its written size. KeyWriter's spare
+            // capacity belongs to the current function job.
             State::Result stored{bytes, files};
             std::lock_guard lock(shard.mutex);
-            if (shard.entries.try_emplace(std::move(stored_key), std::move(stored)).second)
+            if (shard.entries.try_emplace(identity, std::move(stored)).second)
                 state.retained.fetch_add(charge, std::memory_order_relaxed);
         };
         const auto save = [&](bool result) {

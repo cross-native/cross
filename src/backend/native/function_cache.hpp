@@ -79,6 +79,11 @@ bool cacheable_functions(const TargetBackend&, const mir::ManagedModule&, const 
 // Each trial opens its exact native context before launching workers. Records
 // stay immutable and their addresses stay stable through the last trial.
 class FitFunctionCache {
+public:
+    // The last trial keeps no results of its own.
+    void close() { available_ = 0; }
+
+private:
     friend class FunctionCache;
     using Records = std::map<std::string, std::string, std::less<>>;
     Records* open(std::string_view context);
