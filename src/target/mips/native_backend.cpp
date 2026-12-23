@@ -19293,15 +19293,12 @@ private:
         if (options_.optimize_for == OptimizationGoal::Size ||
             options_.optimize_for == OptimizationGoal::MinimumSize) {
             survey();
-            for (auto& block : function.blocks) {
-                std::size_t phis = 0;
-                while (phis < block.instructions.size() &&
-                       phi_instruction(block.instructions[phis])) {
-                    ++phis;
-                }
-                std::vector<machine::Instruction> transfers;
-                for (std::size_t index = 0; index < phis; ++index) {
-                    auto& phi = block.instructions[index];
+            // Each block's transfers, which go behind its PHIs last: the
+            // survey's positions hold until then.
+            std::vector<std::vector<machine::Instruction>> transfers(function.blocks.size());
+            for (std::size_t block = 0; block < function.blocks.size(); ++block) {
+                for (auto& phi : function.blocks[block].instructions) {
+                    if (!phi_instruction(phi)) break;
                     if (phi.defs.size() != 1 || !floating(phi.defs.front()) ||
                         !whole(phi.defs.front()) || phi.uses.empty()) {
                         continue;
@@ -19359,14 +19356,15 @@ private:
                     transfer.uses = {merged};
                     transfer.defs = {phi.defs.front()};
                     phi.defs = {merged};
-                    transfers.push_back(std::move(transfer));
+                    transfers[block].push_back(std::move(transfer));
                     changed = true;
                 }
-                block.instructions.insert(
-                    block.instructions.begin() +
-                        static_cast<std::ptrdiff_t>(phis),
-                    std::make_move_iterator(transfers.begin()),
-                    std::make_move_iterator(transfers.end()));
+            }
+            for (std::size_t block = 0; block < function.blocks.size(); ++block) {
+                auto& instructions = function.blocks[block].instructions;
+                instructions.insert(std::ranges::find_if_not(instructions, phi_instruction),
+                                    std::make_move_iterator(transfers[block].begin()),
+                                    std::make_move_iterator(transfers[block].end()));
             }
         }
 
