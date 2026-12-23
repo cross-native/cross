@@ -96,7 +96,7 @@ struct Object {
     unsigned size{};
     unsigned alignment{1};
     // A lifted string literal, excluding its implicit terminator.
-    std::optional<std::string_view> string_literal;
+    std::optional<std::string> string_literal;
     std::optional<hir::FunctionId> string_function;
     bool read_only{};
     // Whole-program analysis proved that no execution can change the initializer.

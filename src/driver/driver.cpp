@@ -2204,6 +2204,21 @@ int run_cc(int argc, char** argv, Diagnostics& diagnostics, CompilerOptions& opt
                                            std::move(managed_mir)});
         return true;
     };
+    // The last step that needs a group's syntax trees, but for the scopes of
+    // function bodies that debugging information describes and the errors
+    // about functions that were not lowered.
+    const auto settle = [&](CompilationGroup& group) {
+        mir::prepare_sample_lines(group.lowered->managed, *group.hir, group.options, diagnostics);
+        auto& program = group.program;
+        for (auto& object : program.objects) object->initializer.reset();
+        if (group.options.debug_info) return;
+        std::unordered_set<const FunctionDecl*> kept;
+        for (const auto& function : group.hir->functions)
+            if (function.ownership == hir::BodyOwnership::ManagedAst) kept.insert(function.definition);
+        for (auto* functions : {&program.functions, &program.evaluation_definitions, &program.expansion_definitions})
+            for (auto& function : *functions)
+                if (!kept.contains(function.get())) function->body.reset();
+    };
     // Optimize and emit one group's code and data.
     struct InlineBody {
         std::string name;
@@ -2937,13 +2952,13 @@ int run_cc(int argc, char** argv, Diagnostics& diagnostics, CompilerOptions& opt
             if (!lower(*group)) return 1;
         if (diagnostics.failed()) return 1;
         internalize_whole_program(groups, exports);
+        for (auto& group : groups) settle(*group);
     }
     std::vector<std::string> module_text;
     for (std::size_t index = 0; index < groups.size(); ++index) {
         if (!options.whole_program && !lower(*groups[index])) return 1;
         if (diagnostics.failed()) continue;
-        auto& group = *groups[index];
-        mir::prepare_sample_lines(group.lowered->managed, *group.hir, group.options, diagnostics);
+        if (!options.whole_program) settle(*groups[index]);
         GroupAssembly output;
         if (!emit_group(*groups[index], output)) return 1;
         groups[index]->hir.reset();
