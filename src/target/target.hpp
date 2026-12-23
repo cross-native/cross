@@ -1015,6 +1015,10 @@ struct TargetCostModel {
     bool indexed_double_literal_select{};
     // A register-zero branch saves the comparison needed for an arbitrary bound.
     bool cheaper_zero_branch{};
+    // Branches on the equality of two registers without a comparison.
+    bool equality_branch{};
+    // A register of its own counts the passes of a loop without calls.
+    bool count_register{};
     // Can test an integer against this immediate mask without a temporary.
     bool (*immediate_mask_test)(unsigned bits, std::uint64_t mask){};
     // Can store this integer without forming it in a register?

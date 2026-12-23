@@ -60,6 +60,12 @@ canonicalize_bitwise_operations(ManagedFunction& function,
 BlockId insert_edge_block(ManagedFunction& function, BlockId from, BlockId to);
 
 [[nodiscard]] bool eliminate_forwarding_blocks(ManagedFunction& function);
+// Gives each loop the shape that the loop passes look for: one backedge,
+// and steps of its counters in the body, not beside the test. Eliminating
+// forwarding blocks takes the joined backedges apart again.
+[[nodiscard]] bool canonicalize_loops(ManagedFunction& function, const hir::Module& module,
+                                      const Subtarget& subtarget, const floating::Environment& environment,
+                                      const LoopForest& forest, const DominatorTree& dominators);
 // Merges each block into its predecessor when that is the block's only
 // predecessor and the block its only successor.
 [[nodiscard]] bool merge_block_chains(ManagedFunction& function, bool test_only = false,

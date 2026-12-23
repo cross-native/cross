@@ -4,11 +4,14 @@
 #include "middle/mir_transform.hpp"
 
 #include "middle/mir_analysis.hpp"
+#include "target/subtarget.hpp"
+#include "target/target.hpp"
 
 #include <algorithm>
 #include <cassert>
 #include <limits>
 #include <numeric>
+#include <ranges>
 #include <optional>
 #include <set>
 #include <unordered_map>
@@ -1503,8 +1506,9 @@ bool rotate_one_guarded_loop(ManagedFunction& function,
     const bool continue_on_true =
         loop.blocks.contains(header_snapshot.terminator.successors[0].value);
     const bool entered = !reload && !first_test &&
-        first_test_continues(function, hir_module, dominators, preheader_id, header_id,
-                             condition_id, !continue_on_true, &edges);
+        (header_snapshot.entered ||
+         first_test_continues(function, hir_module, dominators, preheader_id, header_id,
+                              condition_id, !continue_on_true, &edges));
     if (entered) {
         first_test = continue_on_true ? UInt128{1} : UInt128{};
         specializes = true;
@@ -2579,6 +2583,211 @@ bool eliminate_forwarding_blocks(ManagedFunction& function) {
     if (ForwardingSweep(function).run(std::numeric_limits<std::size_t>::max()) != 0)
         prune_unreachable_blocks(function);
     return true;
+}
+
+namespace {
+
+// Whether the header tests a counter that each of several latches steps
+// alike, with a plain branch back.
+bool shares_counter(const ManagedFunction& function, const NaturalLoop& loop) {
+    const auto& test = function.blocks[loop.header.value].terminator;
+    if (loop.latches.size() < 2 || test.kind != TerminatorKind::ConditionalBranch) return false;
+    const auto latch = [&](BlockId block) { return std::ranges::find(loop.latches, block) != loop.latches.end(); };
+    if (!std::ranges::all_of(loop.latches, [&](BlockId block) {
+            const auto& branch = function.blocks[block.value].terminator;
+            return branch.kind != TerminatorKind::IndirectBranch &&
+                   std::ranges::count(branch.successors, loop.header) == 1;
+        })) return false;
+    return std::ranges::any_of(function.values[test.value->value].operands, [&](ValueId id) {
+        const auto& counter = function.values[id.value];
+        if (counter.kind != ValueKind::Phi) return false;
+        std::optional<ValueId> next;
+        for (const auto& incoming : counter.incoming) {
+            if (!latch(incoming.predecessor)) continue;
+            if (next && *next != incoming.value) return false;
+            next = incoming.value;
+        }
+        return next.has_value();
+    });
+}
+
+// Joins the loop's latches in a block that branches to the header. Values
+// that differ between them meet in its phis.
+void join_latches(ManagedFunction& function, const NaturalLoop& loop) {
+    const auto header = loop.header;
+    const auto joins = [&](BlockId block) { return std::ranges::find(loop.latches, block) != loop.latches.end(); };
+    const BlockId id{static_cast<std::uint32_t>(function.blocks.size())};
+    ManagedBlock join;
+    join.id = id;
+    join.location = function.blocks[loop.latches.front().value].terminator.location;
+    ManagedEffect effect;
+    effect.id = EffectId{static_cast<std::uint32_t>(function.effects.size())};
+    effect.location = join.location;
+    effect.kind = EffectKind::Phi;
+    auto& incoming_effects = function.effects[function.blocks[header.value].effect.value].incoming;
+    for (const auto& incoming : incoming_effects)
+        if (joins(incoming.predecessor)) effect.incoming.push_back(incoming);
+    std::erase_if(incoming_effects, [&](const EffectIncoming& incoming) { return joins(incoming.predecessor); });
+    incoming_effects.push_back({id, effect.id});
+    for (const auto value : function.blocks[header.value].values) {
+        if (function.values[value.value].kind != ValueKind::Phi) continue;
+        auto merged = function.values[value.value];
+        std::erase_if(merged.incoming, [&](const PhiIncoming& incoming) { return !joins(incoming.predecessor); });
+        auto carried = merged.incoming.front().value;
+        if (!std::ranges::all_of(merged.incoming, [&](const PhiIncoming& incoming) {
+                return incoming.value == carried;
+            })) {
+            carried = merged.id = ValueId{static_cast<std::uint32_t>(function.values.size())};
+            join.values.push_back(carried);
+            function.values.push_back(std::move(merged));
+        }
+        auto& incoming = function.values[value.value].incoming;
+        std::erase_if(incoming, [&](const PhiIncoming& from) { return joins(from.predecessor); });
+        incoming.push_back({id, carried});
+    }
+    auto& entries = function.blocks[header.value].predecessors;
+    std::ranges::copy_if(entries, std::back_inserter(join.predecessors), joins);
+    std::erase_if(entries, joins);
+    entries.push_back(id);
+    for (const auto latch : loop.latches)
+        std::ranges::replace(function.blocks[latch.value].terminator.successors, header, id);
+    join.effect = effect.id;
+    join.terminator = {TerminatorKind::Branch, join.location, std::nullopt, {header}, effect.id};
+    function.effects.push_back(std::move(effect));
+    function.blocks.push_back(std::move(join));
+}
+
+// `while (n-- > 0)` steps its counter beside the test, which reads the old
+// value, so both stay live. Steps that only the passes read, and code after
+// the test that a copy can serve, move into the body, to its end if only
+// the next pass reads them. BEFORE_USES moves those that the body reads too.
+bool sink_header_steps(ManagedFunction& function, const hir::Module& module,
+                       const floating::Environment& environment, const NaturalLoop& loop,
+                       const DominatorTree& dominators, const UseLists& uses, bool before_uses) {
+    const auto header = loop.header;
+    const auto& test = function.blocks[header.value].terminator;
+    if (test.kind != TerminatorKind::ConditionalBranch || test.successors[0] == test.successors[1]) return false;
+    const bool first = loop.blocks.contains(test.successors[0].value);
+    const auto body = test.successors[first ? 0 : 1];
+    const auto exit = test.successors[first ? 1 : 0];
+    const auto entered_from_test = [&](BlockId block) {
+        return function.blocks[block.value].predecessors.size() == 1 &&
+               std::ranges::none_of(function.labels, [&](const ManagedLabel& label) { return label.block == block; });
+    };
+    if (body == header || !loop.blocks.contains(body.value) || loop.blocks.contains(exit.value) ||
+        !entered_from_test(body)) return false;
+    const auto fixed = [&](ValueId id) {
+        const auto block = uses.definition_block(id);
+        return function.values[id.value].kind == ValueKind::ConstantInteger ||
+               !block || !loop.blocks.contains(block->value);
+    };
+    const auto carried = [&](ValueId id) {
+        return function.values[id.value].kind == ValueKind::Phi && uses.definition_block(id) == header;
+    };
+    std::vector<std::pair<ValueId, bool>> steps;
+    std::vector<std::pair<ValueId, ValueUse>> copied;
+    for (const auto id : function.blocks[header.value].values) {
+        const auto& value = function.values[id.value];
+        if (value.kind != ValueKind::Binary || scalar_integer_bits(module, value.type) == 0 ||
+            (value.binary != BinaryOperation::Add && value.binary != BinaryOperation::Subtract) ||
+            !carried(value.operands[0]) || !fixed(value.operands[1]) ||
+            traps_in_place(value, function, module, environment)) continue;
+        std::vector<ValueUse> after;
+        bool read = false;
+        const bool moves = std::ranges::all_of(uses.uses(id), [&](const ValueUse& use) {
+            if (dominators.dominates(body, use.block)) {
+                read |= use.kind != UseKind::PhiIncoming || uses.definition_block(*use.user) != header;
+                return true;
+            }
+            if (!entered_from_test(exit) || !dominators.dominates(exit, use.block)) return false;
+            after.push_back(use);
+            return true;
+        });
+        // Several latches share no end.
+        read |= loop.latches.size() != 1;
+        if (!moves || (read && !before_uses)) continue;
+        steps.emplace_back(id, read);
+        for (const auto& use : after) copied.emplace_back(id, use);
+    }
+    if (steps.empty()) return false;
+    const auto place = [&](BlockId block, ValueId id) {
+        auto& values = function.blocks[block.value].values;
+        const auto at = std::ranges::find_if(values, [&](ValueId other) {
+            return function.values[other.value].kind != ValueKind::Phi;
+        });
+        values.insert(at, id);
+    };
+    for (const auto& [id, read] : steps | std::views::reverse) {
+        std::erase(function.blocks[header.value].values, id);
+        if (read) place(body, id);
+        else function.blocks[loop.latches.front().value].values.push_back(id);
+        std::optional<ValueId> copy;
+        for (const auto& [step, use] : copied) {
+            if (step != id) continue;
+            if (!copy) {
+                auto value = function.values[id.value];
+                copy = value.id = ValueId{static_cast<std::uint32_t>(function.values.size())};
+                function.values.push_back(std::move(value));
+                place(exit, *copy);
+            }
+            switch (use.kind) {
+            case UseKind::Operand: function.values[use.user->value].operands[use.index] = *copy; break;
+            case UseKind::CallArgument: function.values[use.user->value].call_arguments[use.index].value = copy; break;
+            case UseKind::PhiIncoming: function.values[use.user->value].incoming[use.index].value = *copy; break;
+            case UseKind::Terminator: function.blocks[use.block.value].terminator.value = copy; break;
+            }
+        }
+        // The variable takes the step on both sides of the test. No register
+        // holds it in the body before the step.
+        const auto rebind = [&](const DebugBinding& source, BlockId block, std::optional<ValueId> value) {
+            auto binding = source;
+            binding.block = block;
+            binding.value = value;
+            binding.after.clear();
+            if (value) binding.after.push_back(*value);
+            binding.before.clear();
+            function.debug_bindings.push_back(std::move(binding));
+        };
+        for (std::size_t index = 0, count = function.debug_bindings.size(); index < count; ++index) {
+            const auto binding = function.debug_bindings[index];
+            if (binding.value != id || binding.block != header) continue;
+            rebind(binding, exit, copy);
+            if (!read) rebind(binding, loop.latches.front(), id);
+            auto& moved = function.debug_bindings[index];
+            moved.block = body;
+            moved.before.clear();
+            moved.after.clear();
+            if (read) moved.after.push_back(id);
+            else moved.value.reset();
+        }
+    }
+    return true;
+}
+
+} // namespace
+
+bool canonicalize_loops(ManagedFunction& function, const hir::Module& module, const Subtarget& subtarget,
+                        const floating::Environment& environment, const LoopForest& forest,
+                        const DominatorTree& dominators) {
+    bool changed = false;
+    // Where arithmetic sets flags, one instruction can step a counter and
+    // test its old value, unless a branch on zero needs no flags.
+    const auto& costs = subtarget.target().cost_model;
+    const bool fused = !costs.equality_branch && !costs.count_register;
+    std::optional<UseLists> uses;
+    if (!fused || costs.cheaper_zero_branch) for (const auto& loop : forest.loops()) {
+        if (!uses) uses.emplace(function);
+        if (!sink_header_steps(function, module, environment, loop, dominators, *uses, !fused)) continue;
+        uses.reset();
+        changed = true;
+    }
+    for (const auto& loop : forest.loops()) {
+        if (!shares_counter(function, loop)) continue;
+        join_latches(function, loop);
+        changed = true;
+    }
+    if (changed) refresh_debug_bindings(function);
+    return changed;
 }
 
 bool merge_block_chains(ManagedFunction& function, bool test_only,

@@ -496,6 +496,8 @@ struct ManagedBlock {
     std::vector<ProbeOrigin> probes{};
     // The output vectorizer has already priced copies of this loop.
     bool copies_priced{};
+    // As the header of a loop whose first test continues on every entry.
+    bool entered{};
 };
 
 struct ManagedLabel {

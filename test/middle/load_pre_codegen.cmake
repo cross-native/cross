@@ -107,10 +107,11 @@ endif()
 
 # A store that only some passes make, through a pointer that may hold the
 # bound, and a write in an inner loop, which the outer bound's read follows
-# where the inner loop ends; a bound read twice in each pass.
+# where the inner loop ends (twice: the branch past that loop reads it in its
+# slot); a bound read twice in each pass.
 expect_loop(mips rare_store "${mips_load}" 3 "the bound stayed in the loop past a rare store")
 expect_loop(mips_no_pre rare_store "${mips_load}" 4 "-fno-tree-pre kept the bound in a register")
-expect_loop(mips inner_writes "${mips_load}" 3 "the bound stayed in the loop past an inner write")
+expect_loop(mips inner_writes "${mips_load}" 4 "the bound stayed in the loop past an inner write")
 expect_loop(mips read_twice "${mips_load}" 2 "the bound's reads stayed in the loop")
 
 # A read that only the body makes, through a pointer that a loop that runs
@@ -170,19 +171,20 @@ foreach(calls 1 10000)
     endif()
 endforeach()
 
-# A clean rejection can take its induction step in an annulled branch slot.
-# Follow the slot only on the taken arm. Every dirty continuation must
-# reload the preserved bound pointer before the next test.
+# A clean rejection can take its induction step in an annulled branch slot,
+# as long as it is the only one. Follow the slot only on the taken arm.
+# Every dirty continuation must reload the preserved bound pointer before
+# the next test.
 set(SOURCE "${test_dir}/load_pre_edges.x")
-compile(rejection -O2 -mprofile=vr4300-o32)
-compile(rejection_disabled -O2 -mprofile=vr4300-o32 -fno-tree-pre)
+compile(rejection -O2 -mprofile=vr4300-o32 -fno-ivopts)
+compile(rejection_disabled -O2 -mprofile=vr4300-o32 -fno-ivopts -fno-tree-pre)
 assembly_loop("${OUTPUT}-rejection.s" "\"edge_scan::scan\"" mips unused rejection carry)
 assembly_loop("${OUTPUT}-rejection_disabled.s" "\"edge_scan::scan\"" mips unused rejection reload)
 
 # Price GOT loads and call-clobbered $gp with the rest of the loop.
-compile(rejection_pic -O2 -mprofile=vr4300-o32 -fPIC -mshared -g)
+compile(rejection_pic -O2 -mprofile=vr4300-o32 -fno-ivopts -fPIC -mshared -g)
 assembly_loop("${OUTPUT}-rejection_pic.s" "\"edge_scan::scan\"" mips unused rejection carry)
-compile(rejection_probes -O2 -mprofile=vr4300-o32 -fprofile-sample-capture)
+compile(rejection_probes -O2 -mprofile=vr4300-o32 -fno-ivopts -fprofile-sample-capture)
 assembly_loop("${OUTPUT}-rejection_probes.s" "\"edge_scan::scan\"" mips unused rejection reload)
 
 set(SOURCE "${test_dir}/guarded_read.x")

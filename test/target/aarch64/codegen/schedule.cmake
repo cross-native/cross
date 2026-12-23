@@ -115,7 +115,7 @@ if(NOT scaled_off MATCHES "\tlsrv [^\n]+\n\tmul " OR
 endif()
 if(NOT dot_generic MATCHES "\tldp " OR
    NOT dot_generic MATCHES "\tldr [^\n]+x1, [^\n]+uxtw #2[^\n]+\n\tldr [^\n]+x0, [^\n]+uxtw #2[^\n]+\n\tadd [^\n]+, #1\n" OR
-   NOT skip_generic MATCHES "\tadd [^\n]+, #1\n\tcmp " OR
+   NOT skip_generic MATCHES "\tadd [^\n]+, #4\n\tcmp " OR
    NOT dot_on STREQUAL dot_generic OR NOT dot_dual STREQUAL dot_generic OR
    NOT dot_noextra MATCHES "\tadd [^\n]+, #1\n\tcmp " OR
    NOT dot_a57 MATCHES "\tadd [^\n]+, #1\n\tcmp " OR

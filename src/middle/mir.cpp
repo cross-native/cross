@@ -22404,6 +22404,15 @@ bool hoist_successor_expressions(ManagedFunction& function, const hir::Module& h
                !traps_where_speculated(value, function, hir_module, environment) &&
                shared_across_blocks(function, hir_module, subtarget, value);
     };
+    // Whether BRANCH tests the counter that VALUE steps. The old value dies
+    // at the test, so a step before it would keep both.
+    const auto steps_tested = [&](const ManagedValue& value, const ManagedBlock& branch) {
+        if (value.kind != ValueKind::Binary || !branch.terminator.value ||
+            (value.binary != BinaryOperation::Add && value.binary != BinaryOperation::Subtract)) return false;
+        const auto counter = value.operands[0];
+        return function.values[counter.value].kind == ValueKind::Phi && defined[counter.value] == branch.id &&
+               std::ranges::count(function.values[branch.terminator.value->value].operands, counter) != 0;
+    };
     // Whether `value` of block `at` reads only values the branch has.
     const auto ready = [&](const ManagedValue& value, BlockId at) {
         return std::all_of(value.operands.begin(), value.operands.end(), [&](ValueId operand) {
@@ -22462,7 +22471,7 @@ bool hoist_successor_expressions(ManagedFunction& function, const hir::Module& h
         const auto candidates = function.blocks[first.value].values;
         for (const auto id : candidates) {
             const auto value = function.values[id.value];
-            if (!hoistable(value) || !ready(value, first)) continue;
+            if (!hoistable(value) || !ready(value, first) || steps_tested(value, function.blocks[index])) continue;
             const auto key = redundant_expression_key(function, hir_module, value);
             if (!key) continue;
             const bool everywhere = std::all_of(
@@ -23278,6 +23287,8 @@ std::optional<BlockId> guard_loop_entry(ManagedFunction& function,
             return std::nullopt;
         }
         switch (value.kind) {
+        case ValueKind::ConstantInteger:
+        case ValueKind::ConstantFloating:
         case ValueKind::Unary:
         case ValueKind::Binary:
         case ValueKind::Cast:
@@ -26514,17 +26525,91 @@ bool select_unit_induction_exits(
     return changed;
 }
 
-// An unsigned induction that only counts passes (its header tests it for
-// equality with an invariant bound, and nothing else reads it or its
-// update) counts the remaining passes down to zero instead: `i != bound`
-// with `i = phi(start, i + step)` becomes `r != 0` with `r = phi(bound -
+// A counter that steps by one leaves its loop exactly at the bound, unless
+// the loop starts past it and runs no pass. Behind a test of its own for
+// that, the loop can test for equality, on which some targets branch without
+// a comparison and which a count register can take over.
+bool test_counters_for_equality(ManagedFunction& function, const hir::Module& hir_module,
+                                const Subtarget& subtarget, const CompilerOptions& options,
+                                const LoopForest& forest) {
+    const auto& costs = subtarget.target().cost_model;
+    if (!costs.equality_branch && !costs.count_register) return false;
+    auto loops = forest.canonical_loops();
+    std::ranges::stable_sort(loops, {}, [](const CanonicalLoop& loop) { return loop.blocks.size(); });
+    auto definitions = value_definition_blocks(function);
+    DominatorTree dominators(function);
+    bool changed = false;
+    for (const auto& loop : loops) {
+        const auto test = function.blocks[loop.header.value].terminator;
+        if (test.kind != TerminatorKind::ConditionalBranch || !test.value ||
+            !loop.blocks.contains(test.successors[0].value) || loop.blocks.contains(test.successors[1].value))
+            continue;
+        const auto condition = function.values[test.value->value];
+        if (condition.kind != ValueKind::Binary) continue;
+        const bool less = condition.binary == BinaryOperation::SignedLess ||
+                          condition.binary == BinaryOperation::UnsignedLess;
+        if (!less && condition.binary != BinaryOperation::SignedGreater &&
+            condition.binary != BinaryOperation::UnsignedGreater) continue;
+        const unsigned side = definitions[condition.operands[0].value] == loop.header &&
+                              function.values[condition.operands[0].value].kind == ValueKind::Phi ? 0 : 1;
+        const bool rises = less == (side == 0);
+        const auto bound = condition.operands[1 - side];
+        const auto counter = function.values[condition.operands[side].value];
+        const bool constant = function.values[bound.value].kind == ValueKind::ConstantInteger;
+        if (counter.kind != ValueKind::Phi || definitions[counter.id.value] != loop.header ||
+            counter.incoming.size() != 2 || !integer_type(hir_module, counter.type) ||
+            (!constant && definitions[bound.value] && loop.blocks.contains(definitions[bound.value]->value)))
+            continue;
+        const auto& carried = counter.incoming[counter.incoming[0].predecessor == loop.preheader ? 1 : 0];
+        const auto& step = function.values[carried.value.value];
+        if (step.kind != ValueKind::Binary || step.operands[0] != counter.id ||
+            (step.binary != BinaryOperation::Add && step.binary != BinaryOperation::Subtract)) continue;
+        const auto stride = folded_integer_constant(function, hir_module, step.operands[1]);
+        const auto minus_one = mask_to(bit_not(UInt128{}), type_bits(hir_module, counter.type));
+        if (!stride || *stride != (rises == (step.binary == BinaryOperation::Add) ? UInt128{1} : minus_one)) continue;
+        // A constant other than zero takes a register for the comparison.
+        if (constant && !costs.count_register) continue;
+        if (!first_test_continues(function, hir_module, dominators, loop.preheader, loop.header, *test.value, false)) {
+            if (options.optimize_for != OptimizationGoal::Speed || !options.tree_loop_rotate) continue;
+            const auto added = [&](BlockId block, BlockId from, BlockId to) {
+                for (auto& outer : loops)
+                    if (outer.blocks.contains(from.value) && outer.blocks.contains(to.value))
+                        outer.blocks.insert(block.value);
+                dominators = DominatorTree(function);
+                changed = true;
+            };
+            // An earlier test may leave for the same exit.
+            if (function.blocks[test.successors[1].value].predecessors.size() > 1)
+                added(insert_edge_block(function, loop.header, test.successors[1]), loop.header, test.successors[1]);
+            const auto entry = guard_loop_entry(function, hir_module, options.floating_environment, loop, dominators);
+            if (!entry) continue;
+            added(*entry, loop.preheader, loop.header);
+            definitions = value_definition_blocks(function);
+        }
+        auto equality = condition;
+        equality.id = ValueId{static_cast<std::uint32_t>(function.values.size())};
+        equality.binary = BinaryOperation::NotEqual;
+        auto& header = function.blocks[loop.header.value];
+        header.values.push_back(equality.id);
+        header.terminator.value = equality.id;
+        header.entered = true;
+        function.values.push_back(std::move(equality));
+        definitions.push_back(loop.header);
+        changed = true;
+    }
+    return changed;
+}
+
+// An induction that only counts passes (its header tests it for equality
+// with an invariant bound, and nothing else reads it or its update) counts
+// the remaining passes down to zero instead: `i != bound` with `i =
+// phi(start, i + step)` becomes `r != 0` with an unsigned `r = phi(bound -
 // start, r - step)`. Equality holds modulo the type's range, so wrapping
 // changes nothing; the loop then keeps one value fewer live when the bound
 // has no other reader, and the test needs no bound register.
 bool count_passes_down(ManagedFunction& function,
                        const hir::Module& hir_module,
-                       std::span<const CanonicalLoop> loops,
-                       bool invalidate_index_bindings, bool zero_branch) {
+                       std::span<const CanonicalLoop> loops, bool zero_branch) {
     const auto definition_blocks = value_definition_blocks(function);
     // Parameters belong to no block.
     const auto invariant = [&](const CanonicalLoop& loop, ValueId id) {
@@ -26581,7 +26666,7 @@ bool count_passes_down(ManagedFunction& function,
         const auto induction_id = condition.operands[*side];
         const auto bound_id = condition.operands[1 - *side];
         const auto& induction = function.values[induction_id.value];
-        if (!unsigned_integer_type(hir_module, induction.type) ||
+        if (!integer_type(hir_module, induction.type) || type_bits(hir_module, induction.type) > 64 ||
             induction.incoming.size() != 2 || !invariant(loop, bound_id) ||
             function.values[bound_id.value].type != induction.type) {
             continue;
@@ -26675,11 +26760,13 @@ bool count_passes_down(ManagedFunction& function,
         // The remaining count starts at `bound - start` in the preheader. A
         // constant may be defined in any block, so constants are copied
         // there, a difference of two folded.
-        const auto type = induction.type;
+        const auto bits = type_bits(hir_module, induction.type);
+        const auto type = unsigned_integer_type(hir_module, induction.type) ? induction.type
+            : *hir_module.builtin(bits == 8 ? BuiltinType::U8 : bits == 16 ? BuiltinType::U16
+                                  : bits == 32 ? BuiltinType::U32 : BuiltinType::U64);
         const auto location = induction.location;
         const auto inline_site = induction.inline_site;
         const auto counts_up = update.binary == BinaryOperation::Add;
-        const auto bits = type_bits(hir_module, type);
         const auto start_constant = constant_of(*start);
         auto& preheader = function.blocks[loop.preheader.value].values;
         const auto materialize = [&](UInt128 integer) {
@@ -26692,50 +26779,62 @@ bool count_passes_down(ManagedFunction& function,
             preheader.push_back(id);
             return id;
         };
-        const auto& initial = function.values[start->value];
+        // The value as an operand of the count.
+        const auto operand = [&](ValueId id) {
+            if (function.values[id.value].type == type) return id;
+            if (const auto constant = constant_of(id)) return materialize(*constant);
+            auto view = make_cast(function, hir_module, type, CastOperation::Reinterpret, id);
+            view.location = location;
+            view.inline_site = inline_site;
+            const auto cast = append(std::move(view));
+            preheader.push_back(cast);
+            return cast;
+        };
+        const auto initial = function.values[start->value];
         ValueId remaining;
         // A zero test can keep the opposite induction. Reversing such a
         // count again cancels its existing unsigned negation.
         if (zero_branch && bound_constant == UInt128{} &&
             initial.kind == ValueKind::Binary && initial.binary == BinaryOperation::Subtract &&
             constant_of(initial.operands[0]) == UInt128{}) {
-            remaining = initial.operands[1];
+            remaining = operand(initial.operands[1]);
         } else if (bound_constant && start_constant) {
             remaining =
                 materialize(subtract(*bound_constant, *start_constant));
         } else if (start_constant && *start_constant == UInt128{}) {
-            remaining = bound_id;
+            remaining = operand(bound_id);
         } else {
+            const auto end = bound_constant ? materialize(*bound_constant) : operand(bound_id);
+            const auto begin = start_constant ? materialize(*start_constant) : operand(*start);
             ManagedValue difference;
             difference.location = location;
             difference.inline_site = inline_site;
             difference.type = type;
             difference.kind = ValueKind::Binary;
             difference.binary = BinaryOperation::Subtract;
-            difference.operands = {
-                bound_constant ? materialize(*bound_constant) : bound_id,
-                start_constant ? materialize(*start_constant) : *start};
+            difference.operands = {end, begin};
             remaining = append(std::move(difference));
             preheader.push_back(remaining);
         }
         const auto zero_id = materialize(UInt128{});
+        const auto stride = operand(step_id);
+        function.values[induction_id.value].type = type;
         for (auto& incoming : function.values[induction_id.value].incoming) {
             if (incoming.predecessor == loop.preheader) {
                 incoming.value = remaining;
             }
         }
         auto& step = function.values[update_id->value];
+        step.type = type;
         step.binary =
             counts_up ? BinaryOperation::Subtract : BinaryOperation::Add;
-        step.operands = {induction_id, step_id};
+        step.operands = {induction_id, stride};
         function.values[condition_id.value].operands = {induction_id, zero_id};
-        if (invalidate_index_bindings) {
-            // The same SSA ids now denote the remaining count, so they
-            // can no longer describe the source index or its update.
-            for (auto& binding : function.debug_bindings) {
-                if (binding.value == induction_id || binding.value == update_id) {
-                    binding.value.reset();
-                }
+        // The same SSA ids now denote the remaining count, so they can no
+        // longer describe the source index or its update.
+        for (auto& binding : function.debug_bindings) {
+            if (binding.value == induction_id || binding.value == update_id) {
+                binding.value.reset();
             }
         }
         uses.reset();
@@ -27102,6 +27201,9 @@ bool reduce_affine_address_inductions(
         std::optional<ValueId> origin;
         // The pointer's value on entry.
         ValueId start{};
+        // Some passes leave the pointer unread. It pays for its step only in
+        // the register of the index or of a static object's address.
+        bool needs_place{};
     };
     // An index `phi * scale + offset`, optionally relative to the bound or
     // to an addend fixed before the loop. Such an origin has the width of
@@ -27570,7 +27672,7 @@ bool reduce_affine_address_inductions(
     const auto index_recurrences_fit_size =
         [&](ValueId index_phi_id, ValueId update_id, bool tests_update,
             const CanonicalLoop& loop, BlockId latch, const std::vector<Group>& groups,
-            const std::vector<bool>& selected) {
+            const std::vector<bool>& selected, bool guards_end, bool counted) {
             const bool shared =
                 options.tree_reassoc && options.risc_cisc_balance <= 50U;
             // Scales and whether they multiply an element size that is no
@@ -27584,9 +27686,20 @@ bool reduce_affine_address_inductions(
                 if (!selected[index]) continue;
                 const auto& group = groups[index];
                 ++chosen;
-                if (group.element_size * static_cast<std::uint64_t>(std::abs(group.scale)) > 1U) {
-                    scales[group.element_size * static_cast<std::uint64_t>(std::abs(group.scale))] |=
-                        !std::has_single_bit(group.element_size);
+                // The accesses may scale and add an index for nothing.
+                const auto bytes = group.element_size * static_cast<std::uint64_t>(std::abs(group.scale));
+                const bool absorbed = target.cost_model.indexed_address && !group.origin &&
+                    std::ranges::all_of(group.accesses, [&](const Access& access) {
+                        const auto& memory = function.values[access.load.value];
+                        const auto type = memory.kind == ValueKind::PointerStore
+                            ? function.values[memory.operands[1].value].type : memory.type;
+                        return access.element_offset == 0 && !access.member &&
+                               target.cost_model.indexed_address(subtarget, bytes, static_cast<unsigned>(
+                                   storage_size(hir_module, type, target))) == 0;
+                    });
+                if (absorbed) continue;
+                if (bytes > 1U) {
+                    scales[bytes] |= !std::has_single_bit(group.element_size);
                 }
                 std::unordered_set<std::int64_t> offsets;
                 for (const auto& access : group.accesses) {
@@ -27624,6 +27737,8 @@ bool reduce_affine_address_inductions(
             const auto bound = counting_bound(index_phi_id, update_id, tests_update, loop,
                                               latch, groups, selected);
             const bool counts = bound.has_value();
+            const bool constant_end = counts && (counted || function.values[bound->value].kind ==
+                                                                ValueKind::ConstantInteger);
             std::size_t scaling = 0;
             for (const auto& [bytes, multiply] : scales) {
                 scaling += multiply ? multiply_instructions(bytes) : 1U;
@@ -27632,25 +27747,20 @@ bool reduce_affine_address_inductions(
             std::size_t after = 2U * chosen + lows;
             const auto start = phi_value_from(function.values[index_phi_id.value], loop.preheader);
             const bool nonzero = !start || integer_constant(*start) != 0;
-            bool guarded = nonzero;
             for (std::size_t index = 0; index < groups.size(); ++index) {
                 if (!selected[index]) continue;
                 const auto& group = groups[index];
                 if (nonzero) after += 1U + (group.element_size > 1 ? 1U : 0U);
                 if (group.origin) after += nonzero ? 1U : 1U + (group.element_size > 1 ? 1U : 0U);
                 if (group.anchor != 0) ++after;
-                guarded = guarded || group.scale < 0 || group.anchor != 0;
             }
-            if (guarded) after += chosen + 1U;
+            if (counts && guards_end && !counted) after += 2U;
 
             std::size_t before_pass = scaling + adds;
             if (counts) {
                 before += 2U;
                 ++before_pass;
-                after += function.values[bound->value].kind ==
-                                 ValueKind::ConstantInteger
-                             ? 1U
-                             : 2U;
+                after += constant_end ? 1U : 2U;
             }
             // A recurrence that does not take the index's place holds one
             // more register across the loop, and so does the end address of
@@ -27659,9 +27769,7 @@ bool reduce_affine_address_inductions(
             // instructions the recurrences save in each pass buy the
             // preset's growth (-fsize-loop-growth) in instructions each,
             // counting a register a recurrence adds as an instruction.
-            const bool same_registers =
-                counts && function.values[bound->value].kind ==
-                              ValueKind::ConstantInteger;
+            const bool same_registers = counts && constant_end;
             const auto added = after + (counts ? 0U : chosen);
             // A row's start costs what one pass spends on its address, and
             // rows are often short, as in the tail of a copy.
@@ -28400,6 +28508,19 @@ bool reduce_affine_address_inductions(
             const auto end = bounds ? integer_constant(bounds->bound) : std::nullopt;
             bool guaranteed_entry = entered || (start && end &&
                 (step_elements > 0 ? *start < *end : *start > *end));
+            // An ordering test also stops a loop that starts past its bound.
+            // Unequal addresses would not.
+            const auto may_pass_bound = [&] {
+                return bounds && !guaranteed_entry && bounds->comparison != BinaryOperation::NotEqual &&
+                       !(unsigned_integer_type(hir_module, index_type) && (step_elements > 0 ? start == 0 : end == 0));
+            };
+            // No address ends a loop whose passes a register counts.
+            const bool counted = target.cost_model.count_register &&
+                loop_call_abis(function, hir_module, target, loop.blocks).empty();
+            // A branch around an empty loop costs no more than the test that
+            // rotation repeats there, and skips the setup.
+            const bool guards_entry = !edge_entry && bounds && !tests_update && single_exit &&
+                options.tree_loop_rotate && options.optimize_for == OptimizationGoal::Speed;
             // For an unsigned zero-to-bound walk, bound - 1 - i traverses
             // exactly the same index range in reverse. Use the one-past
             // address as its start so even the last update is in bounds.
@@ -28763,9 +28884,13 @@ bool reduce_affine_address_inductions(
                             element_size, *offset * static_cast<std::int64_t>(element_size))) {
                         const auto& extension = function.values[index->value];
                         const auto definition = definition_blocks[index->value];
+                        // The next index stays live anyway where the header
+                        // forms it, and the old one dies at the test.
+                        const bool formed = latch != loop.header && definition_blocks[update_id.value] == loop.header &&
+                            extension.operands.size() == 1 && extension.operands.front() == update_id;
                         // When the latch tests the updated counter, even the
                         // last visit to the header uses the proven body range.
-                        if (extension.kind == ValueKind::Cast &&
+                        if (!formed && extension.kind == ValueKind::Cast &&
                             extension.cast == CastOperation::ZeroExtend &&
                             unsigned_integer_type(hir_module, index_type) &&
                             exact_affine(*affine,
@@ -28824,15 +28949,23 @@ bool reduce_affine_address_inductions(
                 changed = true;
             }
 
+            const auto formed_base = [&](const Group& group) {
+                auto base = group.base;
+                while (function.values[base.value].kind == ValueKind::Cast &&
+                       function.values[base.value].cast == CastOperation::Reinterpret &&
+                       function.values[base.value].operands.size() == 1) base = function.values[base.value].operands[0];
+                const auto kind = function.values[base.value].kind;
+                return kind == ValueKind::GlobalAddress || kind == ValueKind::SlotAddress;
+            };
             std::erase_if(groups, [&](Group& group) {
                 const auto delta = step_elements * group.scale;
+                const bool always_read = std::ranges::any_of(group.accesses, [&](const Access& access) {
+                    return dominators.dominates(access.block, latch);
+                });
+                group.needs_place = !always_read && !formed_base(group);
                 if (!edge_entry && original && group.scale > 0 && !group.origin &&
-                    std::all_of(group.accesses.begin(), group.accesses.end(),
-                                [](const Access& access) { return access.element_offset >= 0; })) {
-                    if (std::any_of(group.accesses.begin(), group.accesses.end(),
-                                    [&](const Access& access) { return dominators.dominates(access.block, latch); }))
-                        return false;
-                }
+                    std::ranges::all_of(group.accesses, [](const Access& access) { return access.element_offset >= 0; }))
+                    return false;
                 if (edge_entry || !bounds || !single_exit) {
                     // A header load witnesses the initial address and the next
                     // address on every backedge. With a bounded header test,
@@ -28887,11 +29020,10 @@ bool reduce_affine_address_inductions(
                 std::optional<std::int64_t> low;
                 std::optional<std::int64_t> high;
                 for (const auto& access : group.accesses) {
-                    if (!dominators.dominates(access.block, latch)) continue;
+                    if (always_read && !dominators.dominates(access.block, latch)) continue;
                     low = low ? std::min(*low, access.element_offset) : access.element_offset;
                     high = high ? std::max(*high, access.element_offset) : access.element_offset;
                 }
-                if (!low) return true;
                 if (group.reflected) {
                     // The top lane witnesses the one-past start. The other
                     // lanes stay in [0, length) and the last update is valid.
@@ -28905,9 +29037,6 @@ bool reduce_affine_address_inductions(
                 // the object only where they access it, so the last update
                 // may step out.
                 group.anchor = delta < 0 ? *high + 1 : *low;
-                // The guard of a loop that may be empty is too long there.
-                if (!guaranteed_entry && options.optimize_for != OptimizationGoal::Speed &&
-                    (group.origin || std::abs(delta) != 1)) return true;
                 return std::any_of(group.accesses.begin(), group.accesses.end(), [&](const Access& access) {
                     return static_cast<std::uint64_t>(std::abs(access.element_offset - group.anchor)) >
                            32767U / group.element_size;
@@ -28947,8 +29076,8 @@ bool reduce_affine_address_inductions(
             }
             if (std::none_of(selected.begin(), selected.end(), [](bool take) { return take; })) continue;
             // Price setup once per entry and savings once per pass. Bounds
-            // on the distance, including a masked distance, cap how much a
-            // short loop can repay even if every possible pass runs.
+            // on the distance, including a masked distance, limit how much
+            // a short loop can repay.
             std::vector<std::pair<ValueId, ValueId>> equalities;
             for (const auto& exited : exit_indices) {
                 if (function.blocks[exited.exit.value].predecessors.size() == 1 &&
@@ -28956,7 +29085,7 @@ bool reduce_affine_address_inductions(
                     equalities.emplace_back(exited.index, exited.bound);
                 }
             }
-            std::optional<std::uint64_t> maximum_passes;
+            std::optional<std::uint64_t> likely_passes;
             if (bounds) {
                 const auto distance = unsigned_difference_upper_bound(
                     function, hir_module, dominators,
@@ -28964,7 +29093,16 @@ bool reduce_affine_address_inductions(
                     step_elements > 0 ? initial_id : bounds->bound, equalities);
                 if (distance) {
                     const auto step = static_cast<std::uint64_t>(std::abs(step_elements));
-                    maximum_passes = *distance / step + (*distance % step != 0);
+                    likely_passes = *distance / step + (*distance % step != 0);
+                    // A count that is only bounded may be any below the bound.
+                    const auto fixed = [&](ValueId id) {
+                        if (integer_constant(id)) return true;
+                        const auto range = unsigned_bounds_on_entry(function, hir_module, dominators,
+                                                                    loop.preheader, id);
+                        return range && range->first == range->second;
+                    };
+                    if (!fixed(initial_id) || !fixed(bounds->bound))
+                        likely_passes = *likely_passes / 2 + *likely_passes % 2;
                 }
             }
             // A register offset may absorb the whole address. Starting at
@@ -29108,13 +29246,19 @@ bool reduce_affine_address_inductions(
             const auto profitable_setup = [&](const std::vector<bool>& choices) {
                 const auto bound = counting_bound(index_phi_id, update_id, tests_update, loop,
                                                    latch, groups, choices, base_endpoint);
+                for (std::size_t index = 0; index < groups.size(); ++index)
+                    if (choices[index] && groups[index].needs_place && !bound) return false;
                 const bool shared = options.tree_reassoc && options.risc_cisc_balance <= 50U;
                 std::unordered_set<std::uint64_t> scales;
+                // A scale that another group keeps indexing with is not saved.
+                for (std::size_t index = 0; index < groups.size(); ++index) {
+                    if (!choices[index])
+                        scales.insert(groups[index].element_size * static_cast<std::uint64_t>(std::abs(groups[index].scale)));
+                }
                 std::unordered_set<std::uint32_t> origins;
                 std::int64_t saving = bound ? 100 : 0;
                 std::uint64_t setup = 0;
                 bool extended = false;
-                bool guarded = false;
                 const auto endpoint_cost = [&](const Group& group, ValueId index) {
                     const bool origin = group.origin && index == initial_id;
                     if (const auto c = integer_constant(index)) {
@@ -29206,18 +29350,14 @@ bool reduce_affine_address_inductions(
                     if (group.scale < 0) saving += 100;
                     if (group.origin && origins.insert(group.origin->value).second) saving += risc_weight;
                     if (!writeback) saving -= 100;
-                    extended = extended || (indexed_exit && addressing);
+                    extended = extended || (indexed_exit && addressing) || group.needs_place;
                     if (!new_shape) continue;
                     extended = true;
                     if (group.start_address) continue;
-                    const bool guard = !group.header_access && !guaranteed_entry &&
-                        !base_on_empty_walk(group);
-                    setup += 100U * ((group.reflected ? 1U : endpoint_cost(group, initial_id)) +
-                                      (guard ? select : 0U));
-                    guarded = guarded || guard;
+                    setup += 100U * (group.reflected ? 1U : endpoint_cost(group, initial_id));
                 }
                 if (!extended) return true;
-                if (bound) {
+                if (bound && !counted) {
                     for (std::size_t index = 0; index < groups.size(); ++index) {
                         const auto& group = groups[index];
                         if (!choices[index] || !exit_group(group, original && end.has_value()) ||
@@ -29226,14 +29366,14 @@ bool reduce_affine_address_inductions(
                             continue;
                         }
                         if (!group.reflected || !reverse_ends_at_base) {
-                            setup += 100U * (endpoint_cost(group, *bound) + (guarded ? select : 0U));
+                            setup += 100U * (endpoint_cost(group, *bound) +
+                                             (may_pass_bound() && !guards_entry ? select + 1U : 0U));
                         }
                         break;
                     }
                 }
-                if (guarded) setup += 100;
-                return saving > 0 && (!maximum_passes ||
-                    *maximum_passes > setup / static_cast<std::uint64_t>(saving));
+                return saving > 0 && (!likely_passes ||
+                    *likely_passes > setup / static_cast<std::uint64_t>(saving));
             };
             const auto filter_setup = [&] {
                 if (profitable_setup(selected)) return;
@@ -29253,7 +29393,7 @@ bool reduce_affine_address_inductions(
                 options.optimize_for == OptimizationGoal::MinimumSize) {
                 const auto all = selected;
                 if (!index_recurrences_fit_size(index_phi_id, update_id, tests_update,
-                                                loop, latch, groups, all)) {
+                                                loop, latch, groups, all, may_pass_bound(), counted)) {
                     // A group with several accesses still shares one
                     // recurrence among them, unless the base it starts from
                     // must be formed before the loop; another takes one
@@ -29272,7 +29412,7 @@ bool reduce_affine_address_inductions(
                         alone[index] = true;
                         selected[index] = index_recurrences_fit_size(
                             index_phi_id, update_id, tests_update, loop, latch, groups,
-                            alone);
+                            alone, may_pass_bound(), counted);
                     }
                 }
             }
@@ -29337,41 +29477,36 @@ bool reduce_affine_address_inductions(
 
             filter_setup();
             if (std::none_of(selected.begin(), selected.end(), [](bool take) { return take; })) continue;
-            // A single guard can replace the selects for several
-            // streams and skip address formation on an empty range.
-            const auto pays_for_guard = [&] {
-                unsigned starts = 0;
-                for (std::size_t i = 0; i < groups.size(); ++i) {
-                    const auto& group = groups[i];
-                    if (selected[i] && !group.header_access && !group.start_address &&
-                        !base_on_empty_walk(group)) ++starts;
+            bool computes_start = false;
+            for (std::size_t i = 0; i < groups.size(); ++i) {
+                const auto& group = groups[i];
+                computes_start |= selected[i] && !group.header_access && !group.start_address &&
+                    (!original || group.scale < 0 || group.anchor != 0 || group.origin);
+            }
+            if (guards_entry && !guaranteed_entry &&
+                (computes_start || (may_pass_bound() &&
+                                    counting_bound(index_phi_id, update_id, tests_update, loop,
+                                                   latch, groups, selected, base_endpoint)))) {
+                const auto added = [&](BlockId block, BlockId from, BlockId to) {
+                    for (auto& outer : loops)
+                        if (outer.blocks.contains(from.value) && outer.blocks.contains(to.value))
+                            outer.blocks.insert(block.value);
+                };
+                // An earlier test may leave for the same exit.
+                const auto& leaving = function.blocks[loop.header.value].terminator.successors;
+                const auto exit = loop.blocks.contains(leaving[0].value) ? leaving[1] : leaving[0];
+                if (function.blocks[exit.value].predecessors.size() > 1) {
+                    added(insert_edge_block(function, loop.header, exit), loop.header, exit);
+                    dominators = DominatorTree(function);
                 }
-                const auto branch = target.cost_model.conditional_branch;
-                const auto issue = branch ? subtarget.instruction_cost(*branch).issue : 1U;
-                const auto select = subtarget.select_cost({hir_module.address_bits, false, false});
-                return starts > 1 && starts * select.value_or(3U) > issue;
-            };
-            // An unknown origin needs a guard in any case.
-            bool unknown = false;
-            for (std::size_t i = 0; i < groups.size(); ++i)
-                unknown |= selected[i] && groups[i].origin;
-            if (!edge_entry && !guaranteed_entry && bounds &&
-                !tests_update && single_exit && options.tree_loop_rotate &&
-                options.optimize_for == OptimizationGoal::Speed &&
-                (unknown || (!start && !end && maximum_passes && unsigned_integer_type(hir_module, index_type) &&
-                    pays_for_guard() &&
-                    counting_bound(index_phi_id, update_id, tests_update, loop,
-                                   latch, groups, selected, base_endpoint)))) {
                 const auto guard = guard_loop_entry(function, hir_module, options.floating_environment,
                                                     loop, dominators);
                 if (guard) {
                     entry = *guard;
-                    for (auto& outer : loops) {
-                        if (outer.blocks.contains(loop.preheader.value) && outer.blocks.contains(loop.header.value))
-                            outer.blocks.insert(entry.value);
-                    }
+                    added(entry, loop.preheader, loop.header);
                     loop.preheader = entry;
                     guaranteed_entry = true;
+                    function.blocks[loop.header.value].entered = true;
                     definition_blocks = value_definition_blocks(function);
                     dominators = DominatorTree(function);
                 }
@@ -29446,14 +29581,15 @@ bool reduce_affine_address_inductions(
                 return combine(BinaryOperation::Add, value, amount);
             };
             std::optional<ValueId> entry_test;
-            const auto endpoint = [&](const Group& group, ValueId index, bool guard) {
-                if (guaranteed_entry || base_on_empty_walk(group)) guard = false;
+            const auto endpoint = [&](const Group& group, ValueId index) {
                 ValueId offset;
-                // With an unknown origin only the passes lead to the end.
-                const bool from_start = group.origin && index != initial_id;
+                // With an unknown origin only the passes lead to the end, as
+                // they do where an empty loop has to end at its start.
+                const bool guard = index != initial_id && may_pass_bound();
+                const bool from_start = index != initial_id && (group.origin || guard);
                 if (from_start) {
                     const auto last = integer_constant(index);
-                    if (start && last) offset = preconstant((*last - *start) * group.scale);
+                    if (start && last) offset = preconstant(guard ? 0 : (*last - *start) * group.scale);
                     else {
                         offset = view(index);
                         if (start != 0) {
@@ -29486,8 +29622,7 @@ bool reduce_affine_address_inductions(
                     offset = start == 0 && group.anchor == 0
                         ? origin : combine(BinaryOperation::Add, origin, offset);
                 }
-                if (guard && start && end) offset = preconstant(0);
-                else if (guard) {
+                if (guard && !(start && end)) {
                     if (!entry_test) {
                         auto test = function.values[function.blocks[loop.header.value]
                                                         .terminator.value->value];
@@ -29531,7 +29666,7 @@ bool reduce_affine_address_inductions(
 
                 const bool extended = !original || group.scale < 0 || group.anchor != 0 || group.origin;
                 const auto start_pointer = group.start_address ? *group.start_address : extended
-                    ? endpoint(group, initial_id, !group.header_access) : group.preheader_base;
+                    ? endpoint(group, initial_id) : group.preheader_base;
                 group.start = start_pointer;
                 const auto step_index = preconstant(step_elements * group.scale);
                 ManagedValue pointer_next;
@@ -29642,11 +29777,7 @@ bool reduce_affine_address_inductions(
                         rewrite_addresses(block, true);
                     }
                 }
-                const bool exact_start = !extended || group.start_address ||
-                    group.header_access || guaranteed_entry || base_on_empty_walk(group);
-                // An entry guard can substitute the base for the address
-                // of the starting index on a zero-trip execution.
-                if (exact_start && !exit_blocks) {
+                if (!exit_blocks) {
                     exit_blocks.emplace();
                     for (const auto block : loop.blocks) {
                         for (const auto successor : function.blocks[block].terminator.successors) {
@@ -29658,9 +29789,7 @@ bool reduce_affine_address_inductions(
                         }
                     }
                 }
-                if (exact_start) {
-                    for (const auto block : *exit_blocks) rewrite_addresses(block.value, false);
-                }
+                for (const auto block : *exit_blocks) rewrite_addresses(block.value, false);
                 if (exit_group(group, original && end.has_value() && single_exit) &&
                     (!base_endpoint || base_on_empty_walk(group)) &&
                     std::any_of(group.accesses.begin(), group.accesses.end(),
@@ -29721,12 +29850,19 @@ bool reduce_affine_address_inductions(
             }
             const bool equality = comparison == BinaryOperation::Equal ||
                                   comparison == BinaryOperation::NotEqual;
+            header.entered = guaranteed_entry;
+            if (counted) {
+                // The count needs an exact end.
+                if (bounds && !may_pass_bound())
+                    function.values[condition_id.value].binary = BinaryOperation::NotEqual;
+                continue;
+            }
             const bool extended = !original || group->scale < 0 ||
                                   group->anchor != 0 || group->origin || !equality;
             // Relational tests reach this endpoint exactly after an entered
-            // loop; selecting zero for both endpoints preserves zero trips.
+            // loop; one that is not entered starts there.
             if (extended && !bounds) continue;
-            const auto end_id = endpoint(*group, *bound, extended);
+            const auto end_id = endpoint(*group, *bound);
             auto& condition = function.values[condition_id.value];
             if (extended) condition.binary = BinaryOperation::NotEqual;
             condition.operands = {pointer_id, end_id};
@@ -41603,6 +41739,14 @@ void optimize_after_inlining(ManagedModule& module, hir::Module& hir_context,
                     ? PassResult::changed_cfg()
                     : PassResult::unchanged();
             });
+        pipeline.add(
+            PassId::LoopCanonicalization,
+            [&](ManagedFunction& function, FunctionAnalysisManager& analyses) {
+                return canonicalize_loops(function, hir_module, subtarget, options.floating_environment,
+                                          analyses.loops(), analyses.dominators())
+                    ? PassResult::changed_cfg()
+                    : PassResult::unchanged();
+            });
     }
     if (options.tree_fre) {
         pipeline.add(
@@ -42146,11 +42290,18 @@ void optimize_after_inlining(ManagedModule& module, hir::Module& hir_context,
         // only counts passes.
         pipeline.add(
             PassId::UnitInductionExitSelection,
+            [&](ManagedFunction& function, FunctionAnalysisManager& analyses) {
+                const auto blocks = function.blocks.size();
+                if (!test_counters_for_equality(function, hir_module, subtarget, options, analyses.loops()))
+                    return PassResult::unchanged();
+                return function.blocks.size() != blocks ? PassResult::changed_cfg() : PassResult::changed_values();
+            });
+        pipeline.add(
+            PassId::UnitInductionExitSelection,
             [&](ManagedFunction& function,
                 FunctionAnalysisManager& analyses) {
                 return count_passes_down(
                            function, hir_module, analyses.loops().canonical_loops(),
-                           preferred_vector_bits(subtarget, options, false, 32) != 0,
                            native && options.compare_branch_fusion && subtarget.target().cost_model.cheaper_zero_branch)
                     ? PassResult::changed_values()
                     : PassResult::unchanged();

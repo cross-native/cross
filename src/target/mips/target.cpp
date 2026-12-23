@@ -833,6 +833,7 @@ TargetInfo make_target(ByteOrder order, std::vector<TriplePrefix> prefixes) {
     };
     // The models give the instruction table.
     result.instruction_model = &instruction_model;
+    result.cost_model.equality_branch = true;
     result.cost_model.register_pressure = register_pressure;
     result.cost_model.memory_access = memory_access_instructions;
     result.cost_model.immediate_store = [](unsigned, std::uint64_t value) { return value == 0; };

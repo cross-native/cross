@@ -23,6 +23,7 @@ enum class PassId : std::uint8_t {
     BranchThreading,
     ForwardingBlockElimination,
     TailMerging,
+    LoopCanonicalization,
     ConditionalReplacement,
     IfConversion,
     RangeTestCombining,

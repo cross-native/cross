@@ -407,70 +407,72 @@ bool count_loops(machine::Function& f, bool speed) {
         const auto eq = std::get<machine::BlockOperand>(branch.operands[test == 6 ? 2 : 1]).target;
         if (headers[eq.value] == h) continue;
         if (top ? headers[ne.value] != h : ne != header.id) continue;
-        // The comparison that lets the loop start only where START, zero if
-        // FROM_ZERO, differs from END.
-        const auto guard = [&](machine::Register start, machine::Register end, bool from_zero) -> I* {
+        // The comparison that lets the loop start only where A differs from B,
+        // or from zero.
+        const auto guard = [&](machine::Register a, std::optional<machine::Register> b) -> I* {
             auto& before = pre.instructions;
             if (before.size() < 2 || before.back().kind != InstructionKind::ConditionalBranch) return nullptr;
             auto& test = before[before.size() - 2];
             const auto condition = imm(before.back(), 0);
-            if ((condition & 3) != 2 ||
-                std::get<machine::BlockOperand>(before.back().operands[condition == 6 ? 1 : 2]).target != header.id)
-                return nullptr;
             const bool same = test.opcode == Opcode::Cmpw || test.opcode == Opcode::Cmplw
-                ? test.uses[0] == start && test.uses[1] == end
-                : (test.opcode == Opcode::Cmpwi || test.opcode == Opcode::Cmplwi) && from_zero &&
-                  test.uses[0] == end && imm(test, 1) == 0;
-            return same ? &test : nullptr;
+                ? b && test.uses[0] == a && test.uses[1] == *b
+                : (test.opcode == Opcode::Cmpwi || test.opcode == Opcode::Cmplwi) && !b &&
+                  test.uses[0] == a && imm(test, 1) == 0;
+            return same && (condition & 3) == 2 &&
+                   std::get<machine::BlockOperand>(before.back().operands[condition == 6 ? 1 : 2]).target == header.id
+                ? &test : nullptr;
         };
         for (const auto& iv : inductions(header, latch)) {
-            if (cmp.uses.front() != (top ? iv.current : iv.next) || !virt(iv.first)) continue;
+            if (cmp.uses.front() != (top ? iv.current : iv.next) || !virt(iv.first) || !iv.step) continue;
             const bool dedicated = uses[iv.current.id] == 1U + top && uses[iv.next.id] == 1U + !top;
             if (!speed && (!dedicated || iv.step != ~0U)) continue;
+            const bool down = iv.step >> 31;
+            const auto step = down ? 0U - iv.step : iv.step;
             const auto first = constant(iv.first);
-            std::optional<unsigned> trips;
-            auto source = iv.first;
+            // What the passes cross, a number or a register's value.
+            std::optional<unsigned> distance;
             std::optional<machine::Register> span;
             I* entered = nullptr;
-            unsigned shift = 0;
             if (cmp.uses.size() == 1) {
                 const auto end = imm(cmp, 1);
-                if (iv.step == ~0U && end == 0) {
-                    if (first) trips = *first;
-                } else if (first && iv.step && !((end - *first) % iv.step)) {
-                    trips = (end - *first) / iv.step;
-                } else continue;
+                if (first) distance = end - *first;
+                else if (down && end == 0) {
+                    span = iv.first;
+                    entered = top ? nullptr : guard(iv.first, {});
+                }
             } else {
                 const auto bound = cmp.uses[1];
-                if (!virt(bound) || !iv.step || headers[origin[bound.id].value] == h) continue;
+                if (!virt(bound) || headers[origin[bound.id].value] == h) continue;
                 const auto* limit = def[bound.id];
-                if (!limit) continue;
-                // Only use a distance known to be an exact multiple of
-                // the stride. Rounding a misaligned limit could invent an exit.
-                std::optional<unsigned> distance;
-                if (limit->opcode == Opcode::Addi && limit->uses[0] == iv.first &&
+                const auto* far = down ? def[iv.first.id] : limit;
+                const auto near = down ? bound : iv.first;
+                if (limit && limit->opcode == Opcode::Addi && limit->uses[0] == iv.first &&
                     std::holds_alternative<machine::ImmediateOperand>(limit->operands[1]))
                     distance = imm(*limit, 1);
                 else if (first && constant(bound)) distance = *constant(bound) - *first;
-                if (distance && *distance && !(*distance % iv.step)) trips = *distance / iv.step;
-                else {
-                    // The distance from zero, or between two addresses.
-                    const bool down = iv.step >> 31;
-                    const auto step = down ? 0U - iv.step : iv.step;
-                    const auto* far = down ? def[iv.first.id] : limit;
-                    const auto near = down ? bound : iv.first;
-                    if (first == 0 && !down) span = bound;
-                    if (far && far->opcode == Opcode::Add)
-                        for (const auto side : {0U, 1U}) if (far->uses[side] == near) span = far->uses[1 - side];
-                    if (!span || !virt(*span) || !std::has_single_bit(step)) continue;
-                    const auto* scaled = def[span->id];
-                    if (step > 1 && (!scaled || scaled->opcode != Opcode::Rlwinm || rotate_mask(*scaled) & (step - 1)))
-                        continue;
-                    if (!top && !(entered = guard(iv.first, bound, first == 0))) continue;
-                    shift = static_cast<unsigned>(std::countr_zero(step));
-                }
+                else if (first == 0 && !down) {
+                    span = bound;
+                    entered = top ? nullptr : guard(bound, {});
+                } else if (far && far->opcode == Opcode::Add)
+                    for (const auto side : {0U, 1U}) if (far->uses[side] == near) span = far->uses[1 - side];
+                if (span && !top && !entered) entered = guard(iv.first, bound);
             }
-            if (!top && !span && iv.step != ~0U && (!trips || !*trips)) continue;
+            // Only use a distance known to be an exact multiple of the
+            // stride. Rounding a misaligned limit could invent an exit.
+            unsigned trips = 0, shift = 0;
+            if (distance) {
+                const auto crossed = down ? 0U - *distance : *distance;
+                if (crossed % step) continue;
+                trips = crossed / step;
+            } else {
+                if (!span || !virt(*span) || !std::has_single_bit(step)) continue;
+                const auto* scaled = def[span->id];
+                if (step > 1 && (!scaled || scaled->opcode != Opcode::Rlwinm || rotate_mask(*scaled) & (step - 1)))
+                    continue;
+                shift = static_cast<unsigned>(std::countr_zero(step));
+            }
+            // From zero, CTR and a unit count both take a full turn.
+            if (!top && step > 1 && (span ? !entered : !trips)) continue;
             auto& init = setup[entry.value];
             const auto make = [&](Opcode op, machine::Register dst, std::vector<machine::Register> inputs,
                                   std::vector<machine::Operand> operands) {
@@ -481,11 +483,12 @@ bool count_loops(machine::Function& f, bool speed) {
                 i.uses = std::move(inputs);
                 i.operands = std::move(operands);
             };
-            if (trips) {
+            auto source = iv.first;
+            if (distance) {
                 source = native::clone_register(f, iv.current);
-                make(Opcode::MovImmediate, source, {}, {immediate_operand(*trips + top)});
+                make(Opcode::MovImmediate, source, {}, {immediate_operand(trips + top)});
             } else {
-                if (span) source = *span;
+                source = *span;
                 if (shift) {
                     const auto& scaled = *def[span->id];
                     const auto tmp = native::clone_register(f, iv.current);
@@ -662,11 +665,29 @@ bool rebase_updates(machine::Function& f) {
         }
         changed = true;
     }
+    if (setup.empty()) return changed;
+    // A sum formed for the pointer alone takes the bias.
+    std::vector<machine::Instruction*> sums(f.virtual_registers.size());
+    for (auto& block : f.blocks) for (auto& i : block.instructions)
+        if (i.opcode == Opcode::Addi && std::holds_alternative<machine::ImmediateOperand>(i.operands[1]))
+            sums[i.defs[0].id] = &i;
+    std::erase_if(setup, [&](auto& item) {
+        auto& add = item.second;
+        const auto from = add.uses[0].id;
+        auto* sum = sums[from];
+        const auto total = sum ? static_cast<std::int32_t>(imm(*sum, 1) + imm(add, 1)) : 0;
+        if (!sum || uses[from] != 1 || !fits(total)) return false;
+        sum->defs = add.defs;
+        sum->operands[1] = immediate_operand(static_cast<std::uint64_t>(total), true);
+        if (!total) native::replace_with_copy(*sum);
+        biased[from] = true;
+        return true;
+    });
     for (auto& [entry, add] : setup) {
         auto& code = f.blocks[entry.value].instructions;
         code.insert(code.end() - 1, std::move(add));
     }
-    if (!setup.empty()) native::discard_debug_values(f, biased);
+    native::discard_debug_values(f, biased);
     return changed;
 }
 

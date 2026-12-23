@@ -20,9 +20,9 @@ if(body MATCHES "\n\tb\t" OR
 endif()
 
 string(REGEX MATCH "\nmeasure_samples:[^#]*[.]size measure_samples," body "${assembly}")
-if(NOT body MATCHES "\n\tblez\t[^\n]+\n\tmtc1\t[$]zero,")
-    message(FATAL_ERROR "The signed entry test should issue the floating initializer\n${body}")
+if(NOT body MATCHES "\n\tmtc1\t[$]zero,[^\n]+\n\tblezl\t[^\n]+\n\tswc1\t")
+    message(FATAL_ERROR "The signed entry test should store the floating initializer\n${body}")
 endif()
-if(NOT body MATCHES "\n\tslt\t[^\n]+\n\tbne\t[^\n]+\n\taddiu\t[^\n]+\n\tb\t[^\n]+\n\tswc1\t")
+if(NOT body MATCHES "\n\tbne\t[^\n]+\n\taddiu\t[^\n]+\n\tb\t[^\n]+\n\tswc1\t")
     message(FATAL_ERROR "The latch should advance the pointer and leave the store in the exit slot\n${body}")
 endif()

@@ -94,6 +94,31 @@
     for (u32 i = 0u32; i < n; ++i) if (from[i] != 0u32) to[3u32 * i + 1u32] = from[i];
 }
 
+// A signed loop that runs no pass may start past its end.
+[[noinline]] global i32 signed_sum(in const i32 *from, i32 n) {
+    i32 sum = 0;
+    for (i32 i = 0; i < n; ++i) sum += from[i];
+    return sum;
+}
+
+[[noinline]] global i32 signed_between(in const i32 *from, i32 first, i32 n) {
+    i32 sum = 0;
+    for (i32 i = first; i < n; ++i) sum = sum * 3 + from[i];
+    return sum;
+}
+
+[[noinline]] global i32 signed_pairs(i32 *to, in const i32 *from, i32 n) {
+    i32 i = 1;
+    for (; i < n; ++i) to[i] = from[i - 1] - from[i];
+    return i;
+}
+
+[[noinline]] global i32 signed_down(in const i32 *from, i32 n) {
+    i32 sum = 0;
+    for (i32 i = n; i > 0; i -= 2) sum = sum * 3 + from[i];
+    return sum;
+}
+
 global volatile u32 far = 0x40000000u32;
 
 // The same sum with indices no loop computes.
@@ -140,6 +165,17 @@ global u32 test_entry() {
     spread(other, table, 21u32);
     for (u32 i = 0u32; i < 64u32; ++i)
         if (other[i] != (i % 3u32 == 1u32 && i != 16u32 ? table[i / 3u32] : 1u32)) return 15;
+    const i32 far_away = (i32)far;
+    i32 differences[8] = {9, 9, 9, 9, 9, 9, 9, 9};
+    if (signed_sum(order, 6) != 14 || signed_sum(order, 0) != 0 || signed_sum(order, -far_away) != 0) return 16;
+    if (signed_between(order, 2, 5) != 24 || signed_between(order, 3, 3) != 0 || signed_between(order, 4, -5) != 0 ||
+        signed_between(order, far_away, -far_away) != 0) return 17;
+    if (signed_pairs(differences, order, 4) != 4 || signed_pairs(differences, order, 1) != 1 ||
+        signed_pairs(differences, order, -far_away) != 1) return 18;
+    if (differences[0] != 9 || differences[1] != -5 || differences[2] != -2 || differences[3] != -5 ||
+        differences[4] != 9) return 19;
+    if (signed_down(order, 5) != 94 || signed_down(order, 4) != 27 || signed_down(order, 0) != 0 ||
+        signed_down(order, -far_away) != 0) return 20;
     return 0;
 }
 global u32 test_main() { return test_entry(); }

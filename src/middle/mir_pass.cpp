@@ -27,6 +27,7 @@ std::string_view pass_name(PassId pass) {
     case PassId::ForwardingBlockElimination:
         return "forwarding-block-elimination";
     case PassId::TailMerging: return "tail-merging";
+    case PassId::LoopCanonicalization: return "loop-canonicalization";
     case PassId::ConditionalReplacement: return "conditional-replacement";
     case PassId::IfConversion: return "if-conversion";
     case PassId::RangeTestCombining: return "range-test-combining";
