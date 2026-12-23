@@ -18105,6 +18105,25 @@ if(BUILD_TESTING)
                 -P "${CMAKE_SOURCE_DIR}/test/target/mips/exact_signs.cmake")
     set_tests_properties(cross_mips_exact_signs_codegen PROPERTIES
         LABELS "check.compile;arch.mips;backend.native;isa.vr4300;feature.floating;feature.model;opt.O2")
+    foreach(kept_level O0 O2 Os)
+        add_test(NAME cross_mips_kept_fpu_${kept_level}
+            COMMAND "${CMAKE_COMMAND}" -DCC=$<TARGET_FILE:cross_cc>
+                    -DSOURCE=${CMAKE_SOURCE_DIR}/test/target/mips/kept_fpu.x
+                    -DSTARTUP=${CMAKE_SOURCE_DIR}/test/support/mips_entry_start.s -DEXPECTED=P
+                    "-DCC_FLAGS=-${kept_level};-fno-eval-calls;--model=${CMAKE_SOURCE_DIR}/test/target/mips/kept_fpu.xm"
+                    -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/mips-kept-fpu-${kept_level}
+                    -P "${CMAKE_SOURCE_DIR}/test/language/semantics/mips.cmake")
+        set_tests_properties(cross_mips_kept_fpu_${kept_level} PROPERTIES
+            LABELS "check.runtime;arch.mips;backend.native;feature.abi;feature.floating;profile.custom;isa.vr4300;isa.r3000;endian.big;endian.little;opt.${kept_level}"
+            SKIP_REGULAR_EXPRESSION "skipping MIPS")
+    endforeach()
+    add_test(NAME cross_mips_kept_fpu_codegen
+        COMMAND "${CMAKE_COMMAND}"
+                -DCC=$<TARGET_FILE:cross_cc> -DSOURCE=${CMAKE_SOURCE_DIR}/test/target/mips/kept_fpu.x
+                -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/mips-kept-fpu
+                -P "${CMAKE_SOURCE_DIR}/test/target/mips/kept_fpu.cmake")
+    set_tests_properties(cross_mips_kept_fpu_codegen PROPERTIES
+        LABELS "check.compile;arch.mips;backend.native;isa.vr4300;feature.abi;feature.floating;profile.custom;opt.O2")
     add_test(NAME cross_mips_region_exits_codegen
         COMMAND "${CMAKE_COMMAND}"
                 -DCC=$<TARGET_FILE:cross_cc> -DSOURCE=${CMAKE_SOURCE_DIR}/test/target/mips/region_exits.x

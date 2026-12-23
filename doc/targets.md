@@ -1345,6 +1345,22 @@ aligns the stack as the function's ABI requires. On return it keeps every
 register outside the function's clobbers and interface. A call to a
 `[[noreturn]]` function has no such preservation obligation.
 
+An exception entry can run ordinary code. It saves the registers that the
+ABI lets a call change, sets `$sp`, puts a label of its own in `$ra`, and
+jumps to the function, which returns to the label:
+
+```text
+    ra = exception_entry::resume;
+    goto handle_interrupt;
+resume:
+```
+
+The function saves the registers that its ABI preserves. An ABI entry that
+inherits the profile's and leaves the floating registers out of
+`call_clobbers` ([models.md](models.md)) makes a function with `[[abi(...)]]`
+save also those that the functions it calls may change, and none where none
+of them uses the FPU, so the entry need not save them.
+
 `[[musttail]] return f(a);` in a naked function is `j f`: each argument must
 already be in the register where `f` receives it, and `f` must return in the
 naked function's result register. A naked function whose endpoints are all

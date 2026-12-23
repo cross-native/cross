@@ -27208,6 +27208,19 @@ private:
             std::move(summary), private_kept_bits(function), static_cast<std::uint16_t>(result_width_)};
     }
 
+    // Whether the function may write a floating register other than through
+    // its calls: it has floating values, or an expansion stages through F0,
+    // F2, or F4.
+    static bool uses_floating_registers(const machine::Function& function) {
+        return std::ranges::find(function.virtual_register_classes, machine::VirtualRegisterClass::Floating) !=
+                function.virtual_register_classes.end() ||
+            std::ranges::any_of(function.blocks, [](const auto& block) {
+                return std::ranges::any_of(block.instructions, [](const auto& value) {
+                    return written_floating_scratches(value) != 0;
+                });
+            });
+    }
+
     // The registers that a function changes for its callers. Omitting
     // call effects counts only actual local definitions, so a value
     // read directly from a call's result register is not a local write.
@@ -27244,9 +27257,9 @@ private:
         // to callers and keeps the summary sound without duplicating every
         // target expansion's internal sequence here.
         for (unsigned slot = 0; slot < 4; ++slot) append(staging_gpr(function, slot));
-        for (const auto name : {"at", "ra", "f0", "f2", "f4"}) {
-            append_name(name);
-        }
+        for (const auto name : {"at", "ra"}) append_name(name);
+        if (uses_floating_registers(function))
+            for (const auto name : {"f0", "f2", "f4"}) append_name(name);
         if (release6(subtarget_)) append_name(release6_condition_fpr(subtarget_));
         if (pic_ != PicModel::None && hir_.address_bits > 32) append_name("t9");
         if (include_calls) {
