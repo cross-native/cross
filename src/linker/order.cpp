@@ -363,7 +363,7 @@ struct TemporalGraph {
 // often as the lesser of their samples per line.
 class Placer {
 public:
-    Placer(const std::vector<Node>& nodes, const Affinities& affinity, const InstructionCache& cache,
+    Placer(const std::vector<Node>& nodes, const Affinities& affinity, const CacheGeometry& cache,
            std::uint64_t start, const TemporalGraph* temporal)
         : nodes_(nodes), line_(cache.line), ways_(cache.ways),
           sets_(std::max<std::uint64_t>(cache.size / (cache.line * cache.ways), 1)), occupants_(sets_),
@@ -1153,7 +1153,7 @@ void initial_slots(StableRange& range, std::vector<StableSlot>& slots, const std
 
 bool advance_range(StableRange& range, const StableRange& seed, const std::vector<Node>& nodes,
                    std::span<const std::size_t> used, std::uint64_t origin, std::uint64_t limit,
-                   const std::optional<InstructionCache>& cache, double peak_samples,
+                   const std::optional<CacheGeometry>& cache, double peak_samples,
                    const TemporalGraph* temporal, const Placer* placer, bool price_ranges) {
     if (seed.anchor) {
         const auto start = seed.anchor->start(origin + range.base, origin + limit);
@@ -1310,7 +1310,7 @@ double growth_price(double byte_price, std::uint64_t line, std::uint64_t bytes, 
 
 bool update_slots(StableRange& range, const StableRange& seed, std::vector<StableSlot>& slots,
                   const std::vector<Node>& nodes, std::span<const Edge> recorded, std::span<const Edge> edges,
-                  std::uint64_t origin, std::uint64_t limit, const std::optional<InstructionCache>& cache,
+                  std::uint64_t origin, std::uint64_t limit, const std::optional<CacheGeometry>& cache,
                   const TemporalGraph* temporal, std::optional<Placer> placer, double peak_samples, double byte_price,
                   const StableSectionOrder& options, std::span<const StableRange* const> later,
                   bool profile_changed, OrderUpdate& update) {
@@ -1768,7 +1768,7 @@ void install(OrderedRange& r) {
 // Reopen the local append after the seed update. The other sections now
 // have real slots, including any bodies that occupied the vacated home.
 void alternatives(OrderedRange& source, OrderedRange& last, OrderUpdate::Append append,
-                  const InstructionCache& cache, std::uint64_t limit, const std::function<void()>& trial) {
+                  const CacheGeometry& cache, std::uint64_t limit, const std::function<void()>& trial) {
     const auto [i, end, next_start] = append;
     const auto& prior = *source.update.seed;
     const auto& old = prior.slots[source.update.match[i]];
@@ -1895,7 +1895,7 @@ bool replace_order_file(const std::filesystem::path& path, const std::string& co
 }
 
 bool finish_section_order(const Link& link, std::vector<OrderedRange>& ranges,
-                          const std::optional<InstructionCache>& cache, const TemporalGraph* temporal,
+                          const std::optional<CacheGeometry>& cache, const TemporalGraph* temporal,
                           const std::unordered_map<const InputSection*, Counts>& counts, const Options& options,
                           bool images, Diagnostics& diagnostics, std::string fragment,
                           std::string report, std::string_view removed) {
@@ -2061,7 +2061,7 @@ bool Link::order_sections(std::function<bool()>& finish) {
         ? sample::read(*options_.sample_profile, diagnostics_, sample::LineMatching::LinkName)
         : sample::Profile{};
     if (!profile) return false;
-    std::optional<InstructionCache> cache;
+    std::optional<CacheGeometry> cache;
     if (options_.instruction_cache && !options_.instruction_cache(object_.machine, cache, diagnostics_)) return false;
     // The counts of each code section, those of the functions it defines,
     // and the sections that define each function name.

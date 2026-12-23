@@ -62,6 +62,8 @@ struct Placement {
     bool created{};
     bool emitted{};
     bool generates{};
+    // Where an `end_at` output ends.
+    std::optional<std::uint64_t> end_at;
     const script::Image* format{};
     // An assignment to a symbol, which keeps an empty section's address,
     // and what keeps an empty section (GNU ld's SEC_KEEP and early sizing):
@@ -146,6 +148,8 @@ struct Segment {
 [[nodiscard]] bool matches(const script::InputPattern& pattern, const InputSection& section);
 [[nodiscard]] bool supports_runtime_linking(std::uint16_t machine);
 
+struct CacheMap;
+
 class Link {
 public:
     Link(const Options& options, TargetLookup lookup, Diagnostics& diagnostics)
@@ -192,6 +196,8 @@ private:
     void resolve_externs();
     bool require_archive_sources(const Archive& archive);
     std::unordered_set<InputSection*> source_roots_;
+    // How often the traces of a cache map visited each section.
+    std::unordered_map<const InputSection*, std::uint64_t> cache_visits_;
 
     bool check_cross_references();
     bool add_file(std::unique_ptr<InputFile> file);
@@ -321,8 +327,12 @@ private:
 
     // The order of hot code for the instruction cache (order.cpp).
     bool order_sections(std::function<bool()>& finish);
-    bool refine_icache_order(bool has_thunks);
-    bool write_icache_map();
+    // The placement of sections for the caches (cache_order.cpp).
+    bool apply_cache_map(bool has_thunks);
+    bool keep_places(const CacheMap& map, std::span<const std::optional<CacheGeometry>, 2> caches);
+    bool place_for_caches(const CacheMap& map, std::span<const std::optional<CacheGeometry>, 2> caches,
+                          bool has_thunks);
+    bool write_cache_map();
 
     // Placement and addresses (layout.cpp).
     bool place_sections();

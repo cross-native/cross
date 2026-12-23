@@ -1368,18 +1368,18 @@ bool Link::check_cross_references() {
 }
 
 bool Link::run(std::span<const std::string> scope_definitions) {
-    const bool refine = !options_.icache_traces.empty();
-    if (refine != options_.icache_map.has_value()) {
-        diagnostics_.command_error("--icache-map and --icache-trace require each other");
+    const bool refine = !options_.cache_traces.empty();
+    const bool mapped = options_.cache_map || options_.print_cache_map;
+    if (refine && !options_.cache_map) {
+        diagnostics_.command_error("--cache-trace requires --cache-map");
         return false;
     }
-    if ((refine || options_.print_icache_map) &&
-        (options_.relocatable || options_.shared || options_.pie)) {
-        diagnostics_.command_error("instruction cache traces require a static final link");
+    if (mapped && (options_.relocatable || options_.shared || options_.pie)) {
+        diagnostics_.command_error("cache maps require a static final link");
         return false;
     }
-    if (refine && options_.section_order) {
-        diagnostics_.command_error("--icache-trace cannot be combined with --print-section-order");
+    if (options_.cache_map && options_.section_order) {
+        diagnostics_.command_error("--cache-map cannot be combined with --print-section-order");
         return false;
     }
     if (options_.binary_output && options_.relocatable) {
@@ -1480,8 +1480,8 @@ bool Link::run(std::span<const std::string> scope_definitions) {
         diagnostics_.command_error("unknown --profile-link scope '" + *options_.profile_link + "'");
         return false;
     }
-    if (!scopes.empty() && !options_.profile_link && (refine || options_.print_icache_map)) {
-        diagnostics_.command_error("instruction cache traces with link scopes require --profile-link");
+    if (!scopes.empty() && !options_.profile_link && mapped) {
+        diagnostics_.command_error("cache maps with link scopes require --profile-link");
         return false;
     }
     if (!options_.link_maps.empty() && scopes.empty()) {
@@ -1524,8 +1524,8 @@ bool Link::run(std::span<const std::string> scope_definitions) {
         return false;
     }
     if (runtime_linkage()) {
-        if (refine || options_.print_icache_map) {
-            diagnostics_.command_error("instruction cache traces require a static final link");
+        if (mapped) {
+            diagnostics_.command_error("cache maps require a static final link");
             return false;
         }
         if (!supports_runtime_linking(object_.machine) || !object_.elf64 || object_.big_endian) {
@@ -1715,19 +1715,19 @@ bool Link::run(std::span<const std::string> scope_definitions) {
             return false;
         }
     }
-    const bool replay_layout = !options_.profile_link && (refine || options_.print_icache_map);
+    const bool replay_layout = !options_.profile_link && mapped;
     // TLS relaxation rewrites input bytes and fixups. Fingerprint and
     // validate the same form in both the capture and the replay link.
     if (replay_layout) finish_tls();
-    if (refine && !options_.profile_link &&
-        (diagnostics_.errors() || !refine_icache_order(has_thunks))) return false;
+    if (options_.cache_map && !options_.profile_link &&
+        (diagnostics_.errors() || !apply_cache_map(has_thunks))) return false;
     if (!check_cross_references()) return false;
     target_->finish_sections(gp());
     assign_offsets();
     if (!replay_layout) finish_tls();
     if (diagnostics_.errors() || !write_contents() ||
         (options_.fatal_warnings && diagnostics_.warnings())) return false;
-    if (options_.print_icache_map && !options_.profile_link && !write_icache_map()) return false;
+    if (options_.print_cache_map && !options_.profile_link && !write_cache_map()) return false;
     if (scoped_) return !finish_section_order || finish_section_order();
     if (script_.images && options_.executable_output && !options_.binary_output) {
         const script::Image* only = nullptr;

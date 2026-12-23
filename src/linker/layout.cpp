@@ -1524,6 +1524,7 @@ void Link::lay_out_section(Placement& placement, bool final) {
             const auto value = evaluate(*statement->end_at);
             if (!value) return;
             ceiling = value->value;
+            placement.end_at = ceiling;
         }
         fixed = mask(align_up(dot_, statement_alignment));
         physical_ = mask(align_up(physical_, statement_alignment));

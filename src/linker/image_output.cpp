@@ -621,9 +621,9 @@ struct Link::OutputState {
                 options.temporal_profile.reset();
                 options.section_order.reset();
                 options.stable_order = {};
-                options.icache_map.reset();
-                options.print_icache_map.reset();
-                options.icache_traces.clear();
+                options.cache_map.reset();
+                options.print_cache_map.reset();
+                options.cache_traces.clear();
             }
             options.profile_link.reset();
         }
@@ -642,7 +642,7 @@ struct Link::OutputState {
         }
         auto child = std::make_unique<Link>(options, link.lookup_, link.diagnostics_);
         child->scoped_ = true;
-        if (!options.icache_traces.empty()) {
+        if (!options.cache_traces.empty()) {
             child->exports_to_scope_ = std::ranges::any_of(link.script_.commands, [&](const auto& command) {
                 const auto* consumer = std::get_if<script::LinkScope>(&command);
                 return consumer && std::ranges::find(consumer->imports, scope.name) != consumer->imports.end();

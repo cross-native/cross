@@ -1549,10 +1549,12 @@ symbol with non-default visibility.
 | `--dump-sample-probes ELF` | Print the versioned probe map of one linked ELF image to standard output. Give this command the linked resident image or overlay ELF. |
 | `-march=CPU`, `--model=FILE` | The CPU whose instruction cache the order follows: a `cpu` model entry of the inputs' architecture, spelled as for `cc`, from the shipped models or a model file of your own. |
 | `--temporal-profile=FILE` | Order hot code using the measured reuse between functions or pieces of functions. See [Linking](#linking). |
-| `--print-icache-map=FILE` | Save input code section identities and run addresses for instruction-cache replay. |
-| `--icache-map=FILE` | Read the section map saved with the captured image. |
-| `--icache-trace=FORMAT:FILE` | Refine whole-section placement using a `line` or `run` fetch capture. Repeat for independent training windows. |
-| `--profile-link=NAME` | Apply profile and order options to the named image link scope. Required with instruction-cache trace options in a script with link scopes. |
+| `--print-cache-map=FILE` | Write the place of every input section to FILE. See cache placement under [Linking](#linking). |
+| `--cache-map=FILE` | Give the input sections the places in FILE. With `--cache-trace`, FILE is the map of the captured image. |
+| `--cache-trace=FORMAT:FILE` | Place code and data to avoid the cache misses of a `line` or `run` capture. Repeat it for each capture. |
+| `--cache-trace-slack=BYTES` | Let each reordered input description grow by up to BYTES. Zero keeps its size. |
+| `--verbose` | Report the cache misses of each capture before and after placement. |
+| `--profile-link=NAME` | Apply profile, order and cache map options to the named image link scope. Required with cache maps in a script with link scopes. |
 | `--print-section-order=FILE` | Write the order to FILE as input section descriptions with a comment giving the cache interference score when cache facts are available. |
 | `--section-order-seed=FILE` | Preserve slots from a previous stable or ordinary order fragment. Omit to compute a fresh order. |
 | `--section-order-slack=BYTES` | Reserve this many bytes after each newly placed hot cluster. The default is zero. |
@@ -1664,7 +1666,7 @@ FILE as empty, so linking with the same script regenerates the order.
 ```
 
 Section ordering applies to final links. `--print-section-order` requires
-a sample or temporal profile.
+a sample profile or a temporal profile.
 
 **Temporal profiles.** Pass `--temporal-profile=FILE` to use measured
 instruction reuse when placing code. Use it with `--sample-profile=FILE`
@@ -1737,56 +1739,72 @@ their call chains. Uncovered pairs use
 the ordinary cache model. The same section order can be written with
 `--print-section-order` and included in a linker script.
 
-**Instruction-cache trace replay.** Link the capture image with
-`--print-icache-map=FILE`. Run it to capture cached instruction fetches.
-Relink the same objects with the saved map and repeat `--icache-trace` for
-each training window. The starting layout is the order from the script,
-or the result of applying `--sample-profile` or `--temporal-profile`
-to that script. Use independent workloads to check the refined image.
+**Cache placement.** `ld` can place code and data so that what runs
+together does not share cache sets. It takes the misses from captures of
+the running program, made by an emulator or a simulator, and the cache
+sizes from the `cpu` model of `-march`. Three kinds of link take part:
 
 ```sh
-ld -march=vr4300 -T app.x --print-icache-map=app.icmap -o app.elf app.o
-ld -march=vr4300 -T app.x --icache-map=app.icmap \
-    --icache-trace=line:scene1.bin --icache-trace=line:scene2.bin \
-    -o refined.elf app.o
+# 1. The program as it is, with the place of every input section.
+ld -march=vr4300 -T app.x --print-cache-map=captured.map -o app.elf app.o
+# 2. The same input with captures of that image: a placed image and its map.
+ld -march=vr4300 -T app.x --cache-map=captured.map \
+    --cache-trace=line:scene1.bin --cache-trace=line:scene2.bin \
+    --print-cache-map=placed.map -o app.elf app.o
+# 3. Every later link needs only the placed map.
+ld -march=vr4300 -T app.x --cache-map=placed.map -o app.elf app.o
 ```
 
-The capture formats use little-endian words and four-byte instruction
-addresses. The `line` format stores a fetch span in a 32-bit word with
-bits 31–30 zero. Bits 27–29 and 24–26 give the first and last word within
-the 32-byte capture line. The low 24 bits give its line index. Data
-records are skipped. A frame marker (bits 25–31 all one) consumes a
-following word. An instruction-cache operation (bits 31–30 both one,
-bits 25–29 below eight) starts a fresh cache history. The `run` format
-stores two words per record. The first is a cached-segment PC with its
-high three bits equal to four. Its low 29 bits give the capture address.
-The second word gives the instruction count in its low half and the
-number of repetitions in its high half. Other segment records are skipped.
-Feed each uninterrupted window as a separate file.
+The second link takes longer than the others and more memory. It counts the
+misses of the complete captures before and after. A cache whose misses do not
+fall keeps its order, and `--verbose` reports the counts. Capture each
+uninterrupted stretch of the program in a file of its own, and check the
+result with work that the captures do not contain.
 
-The map starts with `icache-map 1 BIAS`, followed by records with the
-hexadecimal run address, byte size, input fingerprint and section index,
-then the quoted input file and section names. Set the hexadecimal
-`BIAS` to the difference between the linked addresses and the capture
-addresses if the capture uses a physical alias. For example,
-`80000000` maps the N64 cached segment to its physical addresses. The
-bias must be a multiple of the target cache line size. Mapped sections
-must have disjoint addresses and match the capture's original input
-identities, bytes and relocation recipes. Fetches outside mapped
-sections still compete for cache sets at their captured addresses.
+The third link finds a section by its file, its name and its number among the
+equally named sections of the file. A file that is not among the inputs
+matches the input with the same name in another directory, so builds with
+different output directories can share a map. A section whose old place is
+free keeps it. When sections grew, those that the captures visited stay
+first, and the others make room. A visited section without room for itself
+takes a place with the same cache sets, and new sections fill gaps. If the
+start of a description moved by more than the size of a cache way, its
+sections move by whole ways and so keep their sets. The same input gives the
+same image as the second link.
 
-Replay uses the cache geometry and replacement policy from `-march`.
-It supports direct-mapped and set-associative caches with LRU or
-least-recently-filled replacement. It tries whole-section moves inside
-unsorted input descriptions and keeps their size and surrounding addresses.
-Sorted descriptions, KEEP, reserved slots and explicit section
-boundaries constrain the search. Entry points and symbols exported to
-other link scopes keep their addresses. Links that use branch veneers
-retain their starting order. Each accepted move reduces the sum of
-misses across the supplied traces and passes layout and relocation checks.
-Replay applies to static final links and runs in the linker invocation
-that emits the refined image. `--print-section-order` writes the
-preceding profile order and cannot be used in the same invocation.
+Sections move only within the input description that collects them. Sections
+of `KEEP` and sorted descriptions, `SUBALIGN` outputs and overlay statements
+keep their order, and so does a link that needs branch veneers. With captures,
+the entry point and symbols that other link scopes import keep their
+addresses. Images that share addresses count at their captured places and keep
+their order, because a capture does not say which of them was loaded. A
+description of code, or one in an `end_at` output, may grow by 1/128 of its
+size, at most 4096 bytes, so that gaps can separate sections;
+`--cache-trace-slack=BYTES` sets another limit for all. The options apply to
+static final links.
+
+A map is a text file. The first line is `cache-map 1`. A section has its
+address, size, code fingerprint (zero for data), visits and number in
+hexadecimal, then its file and name in double quotes. Lines that start with `@`
+give the address, size and name of an output section, and lines that start
+with `=` the address and name of a script symbol. Maps and captures may be
+compressed with zstd or gzip.
+
+A capture consists of little-endian 32-bit words. It records physical
+addresses below 512 MiB; the linker compares them with the low 29 bits of the
+linked addresses, so an image may run in any segment that maps this memory.
+In the `line` format, bits 31–30 give the kind of a word:
+
+| Bits 31–30 | Meaning |
+| --- | --- |
+| 0 | Fetches from one 32-byte line: bits 23–0 are the address divided by 32, bits 29–27 and 26–24 the first and the last word. |
+| 1 or 2 | Data reads, or accesses with at least one write, in one 16-byte line: bits 21–0 are the address divided by 16, bits 29–26 and 25–22 the first and the last byte. |
+| 3 | If bits 31–25 are all ones, a frame boundary, whose next word is skipped. Otherwise a MIPS `CACHE` instruction with the operation in bits 29–25 and the address divided by 16 in bits 21–0. |
+
+The `run` format has two words per record and holds only fetches: the address
+of the first instruction in the MIPS segment `kseg0`, then the number of
+instructions in the low half and of repetitions in the high half. Records of
+other segments are skipped.
 
 **Stable code order.** Pass any of `--section-order-seed`,
 `--section-order-slack`, `--section-order-reserve`, or `--section-order-report` with

@@ -423,8 +423,8 @@ struct Input {
     bool copy_needed{};
 };
 
-// The geometry of the cache that holds a CPU's instructions.
-struct InstructionCache {
+// The geometry of a level-one cache.
+struct CacheGeometry {
     std::uint64_t size{};
     std::uint64_t line{};
     std::uint64_t ways{};
@@ -432,9 +432,9 @@ struct InstructionCache {
     bool unified{};
 };
 
-// Finds the instruction cache of the selected CPU for an ELF machine:
-// nullopt when the CPU's model gives none; false after a diagnostic.
-using CacheLookup = std::function<bool(std::uint16_t machine, std::optional<InstructionCache>& cache,
+// Finds a cache of the selected CPU for an ELF machine: nullopt when the
+// CPU's model gives none; false after a diagnostic.
+using CacheLookup = std::function<bool(std::uint16_t machine, std::optional<CacheGeometry>& cache,
                                        Diagnostics& diagnostics)>;
 
 struct StableSectionOrder {
@@ -524,17 +524,22 @@ struct Options {
     // `-march` CPU, which the order follows (unset without -march).
     std::optional<std::filesystem::path> sample_profile;
     std::optional<std::filesystem::path> temporal_profile;
-    std::optional<std::filesystem::path> icache_map;
-    std::optional<std::filesystem::path> print_icache_map;
+    // The places of the input sections in an earlier link, which this one
+    // keeps, or improves with captures of that link's image.
+    std::optional<std::filesystem::path> cache_map;
+    std::optional<std::filesystem::path> print_cache_map;
+    std::optional<std::uint64_t> cache_trace_slack;
+    bool verbose{};
     struct CacheTrace {
         std::filesystem::path path;
         bool runs{};
     };
-    std::vector<CacheTrace> icache_traces;
+    std::vector<CacheTrace> cache_traces;
     std::optional<std::string> profile_link;
     std::optional<std::filesystem::path> section_order;
     StableSectionOrder stable_order;
     CacheLookup instruction_cache;
+    CacheLookup data_cache;
 };
 
 // Finds the target of an ELF machine number.

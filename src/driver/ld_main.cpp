@@ -134,13 +134,18 @@ void print_help() {
                           of FILE, a sample profile, for the instruction cache
   --dump-sample-probes ELF
                           print a linked ELF image's sample probe map
-  -march=CPU              follow the instruction cache of CPU's model
+  -march=CPU              use the caches of CPU's model
   --model=FILE            load a Cross model file, for its CPUs
   --temporal-profile=FILE  weigh cache conflicts using a temporal relationship graph
-  --icache-map=FILE       read the section map of the captured image
-  --icache-trace=FORMAT:FILE
-                          refine code placement using a line or run capture; repeat for each scene
-  --print-icache-map=FILE write a section map for subsequent trace replay
+  --cache-map=FILE        give the sections the places in FILE, a cache map
+  --cache-trace=FORMAT:FILE
+                          place code and data to avoid the cache misses of a
+                          line or run capture of the image that the cache map
+                          describes; repeat for each capture
+  --cache-trace-slack=BYTES
+                          let a reordered input description grow by up to BYTES
+  --print-cache-map=FILE  write the place of every input section
+  --verbose               report the cache misses of each capture
   --profile-link=NAME     apply profile options to one named image link
   --print-section-order=FILE
                           write that order as input section descriptions
@@ -175,10 +180,8 @@ const TargetInfo* linker_target(std::uint16_t machine) {
     return nullptr;
 }
 
-// The level-1 instruction cache of the -march CPU, or its level-1 unified
-// cache.
-bool instruction_cache(std::uint16_t machine, const std::string& text, std::optional<linker::InstructionCache>& cache,
-                       Diagnostics& diagnostics) {
+bool lookup_cache(std::uint16_t machine, const std::string& text, CacheKind kind,
+                  std::optional<linker::CacheGeometry>& cache, Diagnostics& diagnostics) {
     const auto* target = linker_target(machine);
     if (!target) return true;
     std::string error;
@@ -193,17 +196,18 @@ bool instruction_cache(std::uint16_t machine, const std::string& text, std::opti
     const auto resolved = registry.resolve_cpu(*target, *registry.find_cpu(target->architecture, selection->cpu));
     const CpuCache* found = nullptr;
     for (const auto& candidate : resolved.caches) {
-        if (candidate.level != 1 || candidate.kind == CacheKind::Data) continue;
-        if (!found || candidate.kind == CacheKind::Instruction) found = &candidate;
+        if (candidate.level != 1) continue;
+        if (candidate.kind == kind) found = &candidate;
+        if (!found && candidate.kind == CacheKind::Unified && kind == CacheKind::Instruction) found = &candidate;
     }
     if (found) {
         const auto ways = found->fully_associative ? found->size / found->line : found->ways;
-        using Replacement = linker::InstructionCache::Replacement;
+        using Replacement = linker::CacheGeometry::Replacement;
         auto replacement = Replacement::Unknown;
         if (found->replacement == CacheReplacement::Lru) replacement = Replacement::Lru;
         if (found->replacement == CacheReplacement::Fifo || found->replacement == CacheReplacement::Lrf)
             replacement = Replacement::Fifo;
-        cache = linker::InstructionCache{found->size, found->line, ways, replacement, found->kind == CacheKind::Unified};
+        cache = linker::CacheGeometry{found->size, found->line, ways, replacement, found->kind == CacheKind::Unified};
     }
     return true;
 }
@@ -307,21 +311,29 @@ public:
                 options.sample_profile = *value;
             } else if ((value = take(argument, "--temporal-profile", {}))) {
                 options.temporal_profile = *value;
-            } else if ((value = take(argument, "--icache-map", {}))) {
-                options.icache_map = *value;
-            } else if ((value = take(argument, "--print-icache-map", {}))) {
-                options.print_icache_map = *value;
+            } else if (argument == "--verbose") {
+                options.verbose = true;
+            } else if ((value = take(argument, "--cache-map", {}))) {
+                options.cache_map = *value;
+            } else if ((value = take(argument, "--print-cache-map", {}))) {
+                options.print_cache_map = *value;
             } else if ((value = take(argument, "--profile-link", {}))) {
                 options.profile_link = *value;
-            } else if ((value = take(argument, "--icache-trace", {}))) {
+            } else if ((value = take(argument, "--cache-trace-slack", {}))) {
+                options.cache_trace_slack = parse_number(*value);
+                if (!options.cache_trace_slack || value->starts_with('-')) {
+                    diagnostics_.command_error("--cache-trace-slack expects a nonnegative byte count");
+                    return false;
+                }
+            } else if ((value = take(argument, "--cache-trace", {}))) {
                 const auto colon = value->find(':');
                 const auto format = value->substr(0, colon);
                 if (colon == std::string::npos || colon + 1 == value->size() ||
                     (format != "line" && format != "run")) {
-                    if (!failed_) diagnostics_.command_error("--icache-trace expects line:FILE or run:FILE");
+                    if (!failed_) diagnostics_.command_error("--cache-trace expects line:FILE or run:FILE");
                     return false;
                 }
-                options.icache_traces.push_back({value->substr(colon + 1), format == "run"});
+                options.cache_traces.push_back({value->substr(colon + 1), format == "run"});
             } else if ((value = take(argument, "--print-section-order", {}))) {
                 options.section_order = *value;
             } else if (argument == "--section-order-range-conflicts" ||
@@ -491,9 +503,13 @@ public:
         options.executable_output = plain_output_ || (options.image_outputs.empty() && options.link_maps.empty());
         if (!models_.empty() && !model_registry().load_files(models_, diagnostics_)) return false;
         if (!cpu_.empty()) {
-            options.instruction_cache = [cpu = cpu_](std::uint16_t machine, std::optional<linker::InstructionCache>& cache,
+            options.instruction_cache = [cpu = cpu_](std::uint16_t machine, std::optional<linker::CacheGeometry>& cache,
                                                      Diagnostics& diagnostics) {
-                return instruction_cache(machine, cpu, cache, diagnostics);
+                return lookup_cache(machine, cpu, CacheKind::Instruction, cache, diagnostics);
+            };
+            options.data_cache = [cpu = cpu_](std::uint16_t machine, std::optional<linker::CacheGeometry>& cache,
+                                             Diagnostics& diagnostics) {
+                return lookup_cache(machine, cpu, CacheKind::Data, cache, diagnostics);
             };
         }
         options.process_script = [macros = macros_, includes = include_paths_](

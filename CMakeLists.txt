@@ -124,7 +124,8 @@ add_library(cross_linker
     src/linker/shared.cpp
     src/linker/shared_dependencies.cpp
     src/linker/eh_frame.cpp
-    src/linker/icache_order.cpp
+    src/linker/cache_order.cpp
+    src/linker/cache_placement.cpp
     src/linker/input.cpp
     src/linker/image_output.cpp
     src/linker/layout.cpp
@@ -1443,6 +1444,12 @@ if(BUILD_TESTING)
     add_executable(cross_options_test test/common/options_test.cpp)
     target_link_libraries(cross_options_test PRIVATE cross_targets)
     cross_component(cross_options_test)
+
+    add_executable(cross_cache_placement_test test/linker/cache_placement.cpp src/linker/cache_placement.cpp)
+    cross_component(cross_cache_placement_test)
+    add_test(NAME cross_cache_placement COMMAND $<TARGET_FILE:cross_cache_placement_test>)
+    set_tests_properties(cross_cache_placement PROPERTIES
+        LABELS "check.unit;arch.independent;feature.linker;feature.cache_placement")
 
     add_executable(cross_integer_semantics_test test/common/integer_semantics_test.cpp)
     cross_component(cross_integer_semantics_test)
@@ -3648,12 +3655,12 @@ if(BUILD_TESTING)
     find_program(CROSS_IMAGE_TEST_PYTHON NAMES python3 python)
     if(CROSS_IMAGE_TEST_PYTHON)
         foreach(image_target mips aarch64)
-            add_test(NAME cross_${image_target}_linker_icache_order
-                COMMAND "${CROSS_IMAGE_TEST_PYTHON}" "${CMAKE_SOURCE_DIR}/test/linker/icache_order.py"
+            add_test(NAME cross_${image_target}_linker_cache_placement
+                COMMAND "${CROSS_IMAGE_TEST_PYTHON}" "${CMAKE_SOURCE_DIR}/test/linker/cache_placement.py"
                     ${image_target} $<TARGET_FILE:cross_as> $<TARGET_FILE:cross_ld>
                     "${CMAKE_CURRENT_BINARY_DIR}/image-linker/${image_target}-icache")
-            set_tests_properties(cross_${image_target}_linker_icache_order PROPERTIES
-                LABELS "feature.linker;feature.images;feature.icache_order;arch.${image_target};check.compile;diagnostics")
+            set_tests_properties(cross_${image_target}_linker_cache_placement PROPERTIES
+                LABELS "feature.linker;feature.images;feature.cache_placement;arch.${image_target};check.compile;diagnostics")
             add_test(NAME cross_${image_target}_linker_images
                 COMMAND "${CROSS_IMAGE_TEST_PYTHON}" "${CMAKE_SOURCE_DIR}/test/linker/images.py"
                     --assembler $<TARGET_FILE:cross_as> --linker $<TARGET_FILE:cross_ld>
