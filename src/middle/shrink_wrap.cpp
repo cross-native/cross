@@ -647,6 +647,12 @@ bool split_entry_parameters(Function& function,
     const auto below = [&](std::uint32_t block) {
         return block < owner.size() && owner[block] == *calls;
     };
+    const auto only_below = [&](mir::BlockId origin) {
+        return std::ranges::none_of(function.blocks, [&](const Block& block) {
+            return !below(block.id.value) &&
+                   std::ranges::find(block.origins, origin) != block.origins.end();
+        });
+    };
 
     std::vector<Register> parameters;
     for (const auto& instruction : head.instructions) {
@@ -776,6 +782,13 @@ bool split_entry_parameters(Function& function,
                         rename(reg->value);
                     }
                 }
+            }
+        }
+        // A debugger finds the parameter's variables there in the copy.
+        for (std::size_t state = 0; state < function.debug_origins.size(); ++state) {
+            if (!only_below(function.debug_origins[state])) continue;
+            for (auto& binding : function.debug_states[state]) {
+                if (binding.value && names(*binding.value, parameter.id)) binding.value = copy;
             }
         }
         auto& top = function.blocks[*calls].instructions;

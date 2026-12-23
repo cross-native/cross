@@ -2875,6 +2875,9 @@ bool sink_code(ManagedFunction& function, const hir::Module& hir_module,
         }
     };
     std::vector<bool> moved(function.values.size());
+    std::vector<std::vector<ValueId>> original;
+    if (!function.debug_bindings.empty())
+        for (const auto& block : function.blocks) original.push_back(block.values);
     bool changed = false;
     for (const auto from : order) {
         if (dominators.children(from).empty()) continue;
@@ -2932,20 +2935,42 @@ bool sink_code(ManagedFunction& function, const hir::Module& hir_module,
             changed = true;
         }
     }
-    // A variable bound to a moved value keeps it only where the value now
-    // runs first: in a block it dominates, or in its block after the values
-    // that stayed there, which follow every moved one.
+    // A binding stays behind the nearest value before it that did not move.
     for (auto& binding : function.debug_bindings) {
+        if (binding.after.empty() || !moved[binding.after.front().value]) continue;
+        const auto& values = original[binding.block.value];
+        auto at = std::ranges::find(values, binding.after.front());
+        if (at == values.end()) continue;
+        while (at != values.begin() && moved[at->value]) --at;
+        binding.after.clear();
+        binding.before.clear();
+        if (!moved[at->value]) binding.after.push_back(*at);
+    }
+    // A variable bound to a moved value keeps it where the value now runs
+    // first: in a block it dominates, or in its block after the values that
+    // stayed there, which follow every moved one. Otherwise the binding
+    // follows the value, unless the variable may change on the way.
+    std::vector<std::vector<std::size_t>> bindings(function.debug_variables.size());
+    for (std::size_t index = 0; index < function.debug_bindings.size(); ++index)
+        bindings[function.debug_bindings[index].variable.value].push_back(index);
+    const auto before = function.debug_bindings;
+    for (std::size_t index = 0; index < before.size(); ++index) {
+        const auto& binding = before[index];
         if (!binding.value || !moved[binding.value->value]) continue;
         const auto at = *block_of[binding.value->value];
-        const bool after = at == binding.block &&
-            std::any_of(binding.after.begin(), binding.after.end(), [&](ValueId id) {
-                return block_of[id.value] == at && !moved[id.value] &&
-                       function.values[id.value].kind != ValueKind::Phi;
+        if (at == binding.block ? !binding.after.empty() &&
+                                      function.values[binding.after.front().value].kind != ValueKind::Phi
+                                : dominators.dominates(at, binding.block)) continue;
+        const bool follows = dominators.dominates(binding.block, at) && std::ranges::all_of(
+            bindings[binding.variable.value], [&](std::size_t other) {
+                const auto block = before[other].block;
+                if (before[other].value == binding.value) return true;
+                if (block == binding.block) return other < index;
+                return at == binding.block || dominators.dominates(block, binding.block) ||
+                       (block != at && dominators.dominates(at, block));
             });
-        if (!after && (at == binding.block || !dominators.dominates(at, binding.block))) {
-            binding.value.reset();
-        }
+        if (follows) function.debug_bindings[index] = {binding.variable, binding.value, at, {*binding.value}, {}};
+        else function.debug_bindings[index].value.reset();
     }
     return changed;
 }
