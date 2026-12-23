@@ -2074,16 +2074,18 @@ bool Link::order_sections(std::function<bool()>& finish) {
         if (probed) {
             for (const auto& section : file->sections) {
                 if (!section || !code(*section)) continue;
-                if (section->probe_parts.empty() || !std::ranges::all_of(section->probe_parts,
-                        [&](const auto& part) {
-                            return part.profile_signature == profile->probe_signature &&
-                                   profile->find_probe(part.function);
-                        })) section->block_profile.clear();
+                // The compiler signs what it matched, also by fingerprints.
+                const auto matched = [&](const auto& part) {
+                    return part.profile_signature == profile->probe_signature;
+                };
+                if (section->probe_parts.empty() || !std::ranges::all_of(section->probe_parts, matched))
+                    section->block_profile.clear();
                 for (const auto& part : section->probe_parts) {
                     if (part.cold) continue;
                     if (!counted.emplace(section.get(), part.function.identity).second) continue;
                     functions[part.function.identity].push_back(section.get());
                     const auto* record = profile->find_probe(part.function);
+                    if (!record && matched(part)) record = profile->stale_probe(part.function);
                     if (!record) {
                         if (profile->probes.contains(part.function.identity)) {
                             diagnostics_.warning({}, "stale sample probe record for " + part.function.identity +

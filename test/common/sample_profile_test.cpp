@@ -282,7 +282,10 @@ int main() {
                 "missing probe identity") && ok;
     ok = expect(rejects("f:1:1\n 1.0: 1\n !CrossProbeVersion: 1\n"
                         " !CrossFunctionId: f\n !CFGChecksum: 3\n", "test.prof:1"),
-                "probe key with a discriminator") && ok;
+                "probe key with a zero fingerprint") && ok;
+    ok = expect(rejects("f:1:1\n 1.5: g:1\n  1: 1\n  !CrossFunctionId: g\n  !CFGChecksum: 4\n"
+                        " !CrossProbeVersion: 1\n !CrossFunctionId: f\n !CFGChecksum: 3\n", "test.prof:1"),
+                "an inlined call with a fingerprint") && ok;
     ok = expect(rejects("f:1:1\n !CrossProbeVersion: 1\n !CrossFunctionId: f\n"
                         " !CFGChecksum: 3\n !CFGChecksum: 4\n", "test.prof:1"),
                 "conflicting probe checksums") && ok;
@@ -364,6 +367,36 @@ int main() {
         ok = expect(sample::conserve_block_counts(0, cfg, samples) ==
                         std::vector<std::uint64_t>{UINT64_MAX, UINT64_MAX, UINT64_MAX, 0},
                     "flow handles full-width samples and excludes unreachable cycles") && ok;
+    }
+    {
+        // Since the capture the function lost a block and a call after the
+        // first block, and the code of a later block changed.
+        const auto parsed = parse("f:400:10\n 1.11: 10\n 2.22: 0\n 3: 10 log:10\n 4.44: 90\n 5: 90 g:90\n"
+                                  " 6.66: 30\n 7.77: 60\n 8: h:55\n  1.101: 55\n  2.102: 5\n"
+                                  "  !CrossFunctionId: h\n  !CFGChecksum: 5\n"
+                                  " !CrossProbeVersion: 1\n !CrossFunctionId: f\n !CFGChecksum: 3\n");
+        const auto call = [](std::string_view callee) {
+            return sample::ProbeShape::Probe{sample::call_fingerprint(callee), true};
+        };
+        const sample::ProbeShape f{{"f", "f", 4, true}, {{11}, {44}, call("g"), {67}, {77}, call("h")}};
+        sample::ProbeShape h{{"h", "h", 5, true}, {{101}, {102}}};
+        const sample::ProbeShapes shapes{{"f", &f}, {"h", &h}};
+        const auto* stale = parsed.profile ? parsed.profile->stale_probe(f.function) : nullptr;
+        const auto now = stale ? sample::match_probes(*stale, f, shapes) : std::nullopt;
+        ok = expect(now && now->checksum == 4 && now->lines == std::map<sample::Key, std::uint64_t>{
+                        {{1, 0}, 10}, {{2, 0}, 90}, {{3, 0}, 90}, {{4, 0}, 30}, {{5, 0}, 60}} &&
+                        now->calls.size() == 1 && now->calls.at({3, 0}).at("g") == 90 && now->inlined.size() == 1 &&
+                        now->inlined[0].site == sample::Key{6, 0} && now->inlined[0].count({2, 0}) == 5,
+                    "the probes of a changed function keep their counts") && ok;
+        // The inlined function changed too: a new block runs first.
+        h = {{"h", "h", 6, true}, {{100}, {101}, {102}}};
+        const auto both = stale ? sample::match_probes(*stale, f, shapes) : std::nullopt;
+        ok = expect(both && both->inlined.size() == 1 && both->inlined[0].checksum == 6 &&
+                        !both->inlined[0].count({1, 0}) && both->inlined[0].count({2, 0}) == 55,
+                    "the probes of a changed inlined function keep their counts") && ok;
+        const sample::ProbeShape other{{"f", "f", 9, true}, {{1}, {2}, {44}}};
+        ok = expect(stale && !sample::match_probes(*stale, other, shapes),
+                    "a function that kept less than half of its counts stays stale") && ok;
     }
     return ok ? 0 : 1;
 }

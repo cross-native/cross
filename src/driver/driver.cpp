@@ -2205,6 +2205,7 @@ int run_cc(int argc, char** argv, Diagnostics& diagnostics, CompilerOptions& opt
         if (group_options.profile_sample_capture || (sample_profile && !sample_profile->probes.empty()))
             mir::assign_sample_probes(managed_mir, hir_module, *subtarget, group_options);
         managed_mir.sample_profile = sample_profile;
+        mir::match_stale_probes(managed_mir);
         mir::validate_sample_probes(managed_mir, diagnostics, group_options.verbose);
         group.lowered.emplace(LoweredGroup{std::move(data_module), std::move(raw_mir),
                                            std::move(managed_mir)});

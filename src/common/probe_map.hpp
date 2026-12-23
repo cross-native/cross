@@ -11,6 +11,7 @@
 namespace cross::sample {
 
 inline constexpr std::uint32_t probe_version = 1;
+inline constexpr std::uint32_t probe_map_version = 2;
 inline constexpr std::string_view probe_map_section = ".debug_cross_probes";
 inline constexpr std::string_view probe_identity_section = ".debug_cross_probe_identity";
 
@@ -40,6 +41,7 @@ struct ProbeAnchor {
     std::string target;
     std::uint32_t flags{};
     std::uint32_t size{};
+    std::uint32_t fingerprint{};
 };
 
 struct ProbePart {

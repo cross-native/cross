@@ -228,8 +228,8 @@ order. Address fields use the ELF class width.
 
 | Fields in order | Contents |
 | --- | --- |
-| Six `u32` | Version 1, record size including padding, kind, probe ID, flags, inline depth. |
-| ELF address, `u64`, `u32` | Anchor PC, root CFG checksum, extent in bytes. |
+| Six `u32` | Version 2, record size including padding, kind, probe ID, flags, inline depth. |
+| ELF address, `u64`, two `u32` | Anchor PC, root CFG checksum, extent in bytes, fingerprint of the block or call. |
 | Three NUL-terminated strings | Root symbol, root logical ID, call target logical ID or an empty string. |
 | Inline frames, outermost first | `u32` parent call probe, `u64` callee CFG checksum, NUL-terminated callee symbol and logical ID. |
 | Padding | Zero bytes to the next eight-byte boundary. |
@@ -237,7 +237,7 @@ order. Address fields use the ELF class width.
 Kinds 0 and 1 describe the root and its cold part, using probe ID zero
 and the extent of that part. Kinds 2, 3 and 4 are block, call and inlined
 call anchors with a positive ID and zero extent. Flag bit 0 marks a
-path-specific delay-slot anchor. Other flag bits are zero in version 1.
+path-specific delay-slot anchor. Other flag bits are zero in version 2.
 Strings use the token escaping in [Probe sample text](invoke.md#probe-sample-text).
 An inlined-call anchor abbreviates the corresponding inline entry for
 inspection. Its count is also represented by the inline frame's block
@@ -251,10 +251,10 @@ or is empty. This section and the estimated block profile are dropped
 from final links.
 
 `ld --dump-sample-probes ELF` prints a tab-separated table headed by
-`# cross sample probes v1`, followed by the following column names.
+`# cross sample probes v2`, followed by the following column names.
 
 ```text
-root identity checksum path kind probe pc size copy mark target
+root identity checksum path kind probe pc size copy mark target fingerprint
 ```
 
 `path` is empty at the root. Each frame is
@@ -264,7 +264,9 @@ with a `0x` prefix. `size` gives the byte extent for root and cold ranges.
 The dump collapses repeated rows for the same logical probe and PC.
 `copy` numbers distinct representatives by PC starting at 1, and `mark`
 is `anchor` or `slot`. `target` is empty when the map has no direct
-callee identity.
+callee identity. `fingerprint` is empty for root and cold ranges. Add a
+block's to its key in a profile (`ID.FINGERPRINT`), so that its count
+survives changes elsewhere in the function.
 
 Join anchors to per-PC execution counts from the same image. Sum the
 distinct copies of a probe. Use only the branch's executed slot count

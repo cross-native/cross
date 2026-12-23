@@ -34,7 +34,7 @@ def link(name, *flags, entry="probe_entry", object_name=None):
 
 def dump(name):
     rows = run(ld, "--dump-sample-probes", f"{name}.elf").stdout.splitlines()
-    assert rows[0] == "# cross sample probes v1"
+    assert rows[0] == "# cross sample probes v2"
     return list(csv.DictReader(rows[1:], delimiter="\t"))
 
 
@@ -62,7 +62,7 @@ def sections(name):
     return result
 
 
-def replay(rows):
+def replay(rows, fingerprints=False):
     pcs = {}
     for row in (inputs / "probe_map.pcs").read_text().splitlines():
         pc, count, *_ = row.split()
@@ -85,7 +85,7 @@ def replay(rows):
                 "name": name, "identity": identity, "checksum": checksum,
             })
         counts = context.setdefault("counts", collections.Counter())
-        counts[int(row["probe"]), row["target"]] += pcs[pc]
+        counts[int(row["probe"]), row["target"], row["fingerprint"] if row["kind"] == "block" else ""] += pcs[pc]
 
     def emit(name, record, indent="", call=None):
         if call is None:
@@ -93,8 +93,9 @@ def replay(rows):
         else:
             yield f'{indent}{call}: {name}:{sum(record["counts"].values())}'
         body = indent + " "
-        for (probe, target), count in sorted(record.get("counts", {}).items()):
-            yield f"{body}{probe}: {count}" + (f" {target}:{count}" if target else "")
+        for (probe, target, code), count in sorted(record.get("counts", {}).items()):
+            key = f"{probe}.{code}" if fingerprints and code else probe
+            yield f"{body}{key}: {count}" + (f" {target}:{count}" if target else "")
         for site, child in sorted(record.get("children", {}).items()):
             yield from emit(child["name"], child, body, site)
         if call is None:
@@ -158,6 +159,19 @@ result = compile_object("changed-root", edited, use)
 assert "stale sample probe record for probe_entry (expected checksum" in result.stderr
 result = link("changed-root", f"--sample-profile={expected}")
 assert "stale sample probe record for probe_entry in changed-root.o" in result.stderr
+
+# With fingerprints the same changes, and a block that moves every later
+# probe, keep their counts, for the linker too.
+prints = output / "prints.prof"
+prints.write_text(replay(rows, fingerprints=True))
+edited.write_text(edited.read_text().replace(
+    "    const u32 first", "    if (value == 0u32) probe_sink = 5u32;\n    const u32 first"))
+result = compile_object("matched", edited, f"-fprofile-sample-use={prints}", "-v")
+assert "stale sample probe record" not in result.stderr
+assert "2 matched roots, 0 stale roots, 2 matched inline records, 0 stale inline records" in result.stderr
+result = link("matched", f"--sample-profile={prints}", "--print-section-order=matched.ld")
+assert "stale sample probe record" not in result.stderr
+assert (output / "matched.ld").read_text().count("probe_entry") == order.count("probe_entry")
 
 stale = output / "stale.prof"
 stale.write_text("\n".join(line.split(":")[0] + ": 0" if "!CFGChecksum" in line else line

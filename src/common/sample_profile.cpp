@@ -307,6 +307,125 @@ const Record* Profile::find_probe(const ProbeFunction& function) const {
     return found == variants->second.end() ? nullptr : &found->second;
 }
 
+const Record* Profile::stale_probe(const ProbeFunction& function) const {
+    if (!function.defined) return nullptr;
+    const auto variants = probes.find(function.identity);
+    if (variants == probes.end() || variants->second.contains(function.checksum)) return nullptr;
+    const Record* result = nullptr;
+    for (const auto& [checksum, record] : variants->second)
+        if (!record.fingerprints.empty() && (!result || record.total > result->total)) result = &record;
+    return result;
+}
+
+std::uint32_t call_fingerprint(std::string_view identity) {
+    std::uint32_t hash = 2166136261U;
+    for (const char c : identity) hash = (hash ^ static_cast<unsigned char>(c)) * 16777619U;
+    return hash ? hash : 1;
+}
+
+namespace {
+
+using Probe = ProbeShape::Probe;
+using ProbeIds = std::map<std::uint32_t, std::uint32_t>;
+
+// The ID in NOW of each ID in WAS that has the same probe. Both are in ID order.
+ProbeIds common_probes(const std::vector<std::pair<std::uint32_t, Probe>>& was, const std::vector<Probe>& now) {
+    ProbeIds ids;
+    std::size_t first = 0, last_was = was.size(), last_now = now.size();
+    const auto keep = [&](std::size_t a, std::size_t b) {
+        ids.emplace(was[a].first, static_cast<std::uint32_t>(b + 1));
+    };
+    for (; first < last_was && first < last_now && was[first].second == now[first]; ++first) keep(first, first);
+    for (; last_was > first && last_now > first && was[last_was - 1].second == now[last_now - 1]; --last_was, --last_now)
+        keep(last_was - 1, last_now - 1);
+    const auto rows = last_was - first, columns = last_now - first;
+    if (constexpr std::size_t limit = 1U << 24; rows && columns && columns <= limit / rows) {
+        // The length of the longest common subsequence from each pair on.
+        std::vector<std::uint32_t> length((rows + 1) * (columns + 1));
+        const auto at = [&](std::size_t a, std::size_t b) -> std::uint32_t& { return length[a * (columns + 1) + b]; };
+        for (auto a = rows; a-- > 0;) for (auto b = columns; b-- > 0;)
+            at(a, b) = was[first + a].second == now[first + b] ? at(a + 1, b + 1) + 1 : std::max(at(a + 1, b), at(a, b + 1));
+        for (std::size_t a = 0, b = 0; a < rows && b < columns;) {
+            if (was[first + a].second == now[first + b]) keep(first + a++, first + b++);
+            else if (at(a + 1, b) >= at(a, b + 1)) ++a;
+            else ++b;
+        }
+    }
+    // A block that moved past another one is still recognized if it is unique.
+    std::set<std::uint32_t> taken;
+    for (const auto& [from, to] : ids) taken.insert(to);
+    std::map<Probe, std::pair<std::vector<std::uint32_t>, std::vector<std::uint32_t>>> left;
+    for (const auto& [id, probe] : was) if (!ids.contains(id)) left[probe].first.push_back(id);
+    for (std::size_t b = 0; b < now.size(); ++b)
+        if (const auto id = static_cast<std::uint32_t>(b + 1); !taken.contains(id)) left[now[b]].second.push_back(id);
+    for (const auto& [probe, sides] : left)
+        if (sides.first.size() == 1 && sides.second.size() == 1) ids.emplace(sides.first.front(), sides.second.front());
+    // Changed blocks between two neighbours that match, as many as there were.
+    taken.clear();
+    for (const auto& [from, to] : ids) taken.insert(to);
+    ProbeIds changed;
+    std::pair<std::uint32_t, std::uint32_t> before{};
+    for (const auto& next : ids) {
+        const auto shift = std::int64_t{next.second} - next.first;
+        if (shift == std::int64_t{before.second} - before.first) {
+            for (auto at = std::ranges::upper_bound(was, before.first, {}, &std::pair<std::uint32_t, Probe>::first);
+                 at != was.end() && at->first < next.first; ++at) {
+                const auto to = static_cast<std::uint32_t>(at->first + shift);
+                if (!taken.contains(to) && at->second.call == now[to - 1].call) changed.emplace(at->first, to);
+            }
+        }
+        before = next;
+    }
+    ids.merge(changed);
+    return ids;
+}
+
+} // namespace
+
+std::optional<Record> match_probes(const Record& record, const ProbeShape& shape, const ProbeShapes& shapes) {
+    ProbeIds ids;
+    const bool stale = record.checksum != shape.function.checksum;
+    if (stale) {
+        std::map<std::uint32_t, Probe> probes;
+        for (const auto& [id, fingerprint] : record.fingerprints) probes[id] = {fingerprint, false};
+        // Several targets are those of an indirect call.
+        for (const auto& [key, targets] : record.calls)
+            if (targets.size() == 1) probes[key.offset] = {call_fingerprint(targets.begin()->first), true};
+        for (const auto& child : record.inlined) probes[child.site.offset] = {call_fingerprint(child.identity), true};
+        ids = common_probes({probes.begin(), probes.end()}, shape.probes);
+    }
+    const auto now = [&](Key key) -> std::optional<Key> {
+        if (!stale) return key;
+        const auto id = ids.find(key.offset);
+        return id == ids.end() ? std::nullopt : std::optional(Key{id->second, 0});
+    };
+    auto result = record;
+    result.checksum = shape.function.checksum;
+    result.lines.clear();
+    result.calls.clear();
+    result.inlined.clear();
+    UInt128 counted{}, kept{};
+    for (const auto& [key, count] : record.lines) {
+        counted = cross::add(counted, UInt128{count});
+        if (const auto at = now(key)) {
+            kept = cross::add(kept, UInt128{count});
+            result.lines.emplace(*at, count);
+        }
+    }
+    if (cross::add(kept, kept) < counted) return std::nullopt;
+    for (const auto& [key, targets] : record.calls)
+        if (const auto at = now(key)) result.calls.emplace(*at, targets);
+    for (const auto& child : record.inlined) {
+        const auto at = now(child.site);
+        const auto callee = shapes.find(child.identity);
+        auto inlined = callee == shapes.end() ? std::optional(child) : match_probes(child, *callee->second, shapes);
+        if (!at || !inlined) continue;
+        inlined->site = *at;
+        result.inlined.push_back(std::move(*inlined));
+    }
+    return result;
+}
+
 namespace {
 
 void collect_counts(const Record& record, std::vector<std::uint64_t>& counts) {
@@ -376,7 +495,7 @@ struct Occurrence {
     unsigned identity_line{};
     bool checksum_seen{};
     bool bad_checksum{};
-    bool dotted{};
+    bool zero_fingerprint{};
 };
 
 bool merge(Record& to, Record from) {
@@ -386,6 +505,7 @@ bool merge(Record& to, Record from) {
     for (const auto& [key, targets] : from.calls)
         for (const auto& [name, count] : targets)
             if (!add(to.calls[key][name], count)) return false;
+    to.fingerprints.merge(from.fingerprints);
     for (auto& child : from.inlined) {
         const auto found = std::ranges::find_if(to.inlined, [&](const Record& old) {
             if (child.site != old.site) return false;
@@ -428,6 +548,7 @@ std::uint64_t probe_signature(const Profile& profile) {
             number(key.offset);
             number(count);
         }
+        for (const auto& [id, fingerprint] : record.fingerprints) number(fingerprint);
         number(record.calls.size());
         for (const auto& [key, targets] : record.calls) {
             number(key.offset);
@@ -568,7 +689,6 @@ std::optional<Profile> parse(std::string_view text, std::string_view path,
         }
         const auto position = rest.substr(0, colon);
         const auto dot = position.find('.');
-        occurrence.dotted |= dot != std::string_view::npos;
         const auto offset = number<std::uint32_t>(position.substr(0, dot));
         const auto discriminator = dot == std::string_view::npos
             ? std::optional<std::uint32_t>(0)
@@ -577,6 +697,7 @@ std::optional<Profile> parse(std::string_view text, std::string_view path,
             fail("expected a line offset and an optional '.DISCRIMINATOR'");
             continue;
         }
+        occurrence.zero_fingerprint |= dot != std::string_view::npos && !*discriminator;
         const Key key{*offset, *discriminator};
         std::vector<std::string_view> items;
         for (auto remaining = rest.substr(colon + 2);;) {
@@ -631,9 +752,19 @@ std::optional<Profile> parse(std::string_view text, std::string_view path,
         if (probed) {
             if (record.identity.empty() || !item.checksum || item.bad_checksum)
                 fail("a probe record requires one function identity and CFG checksum");
-            if (item.dotted || record.lines.contains({0, 0}) ||
-                std::ranges::any_of(item.children, [](const auto& child) { return !child.record.site.offset; }))
-                fail("probe keys are positive integers without discriminators");
+            decltype(record.lines) counts;
+            for (const auto& [key, count] : record.lines) {
+                if (key.discriminator) record.fingerprints.emplace(key.offset, key.discriminator);
+                if (!add(counts[{key.offset, 0}], count)) fail("a count overflows 64 bits");
+            }
+            record.lines = std::move(counts);
+            decltype(record.calls) targets;
+            for (auto& [key, named] : record.calls) targets[{key.offset, 0}].merge(named);
+            record.calls = std::move(targets);
+            if (item.zero_fingerprint || record.lines.contains({0, 0}) ||
+                std::ranges::any_of(item.children, [](const auto& child) {
+                    return !child.record.site.offset || child.record.site.discriminator;
+                })) fail("probe keys are positive integers, a block's with an optional positive '.FINGERPRINT'");
             if (!probe_token(record.name) ||
                 std::ranges::any_of(record.calls, [](const auto& line) {
                     return std::ranges::any_of(line.second, [](const auto& target) {

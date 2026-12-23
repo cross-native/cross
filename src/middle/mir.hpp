@@ -567,6 +567,8 @@ struct ManagedModule {
     // The counts of -fprofile-sample-use, which sample_block_counts reads.
     std::shared_ptr<const sample::Profile> sample_profile;
     std::vector<sample::ProbeFunction> probe_functions;
+    // The fingerprints of each function's probes, by probe ID less one.
+    std::vector<std::vector<std::uint32_t>> probe_fingerprints;
     FitCache* fit_cache{}; // Borrowed from the driver for size observations.
     bool allow_constant_store_packs{};
     bool has_constant_store_packs{};

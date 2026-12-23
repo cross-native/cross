@@ -69,6 +69,7 @@ void assign_sample_probes(ManagedModule& module, const hir::Module& hir_module,
                sample::escape_token(sample::local_symbol(entity.link_symbol));
     };
     module.probe_functions.resize(hir_module.functions.size());
+    module.probe_fingerprints.resize(hir_module.functions.size());
     for (const auto& function : hir_module.functions) {
         module.probe_functions[function.id.value] = {
             sample::escape_token(function.link_symbol), identity(function), 0, false};
@@ -178,11 +179,80 @@ void assign_sample_probes(ManagedModule& module, const hir::Module& hir_module,
             }
             cfg.add(0); // End of the block's ordered call probes.
         }
+        // What each block does by itself: its operations with the operands
+        // that it computes, without numbers that depend on other blocks.
+        auto& fingerprints = module.probe_fingerprints[function.source.value];
+        fingerprints.resize(next_probe);
+        for (const auto id : order) {
+            const auto& block = function.blocks[id.value];
+            ProbeHash hash;
+            std::unordered_map<std::uint32_t, std::uint32_t> numbers;
+            for (const auto value : block.values) {
+                const auto& op = function.values[value.value];
+                numbers.emplace(value.value, static_cast<std::uint32_t>(numbers.size() + 1));
+                hash.add(static_cast<unsigned>(op.kind));
+                hash.add(type_name(op.type));
+                hash.add(static_cast<unsigned>(op.unary));
+                hash.add(static_cast<unsigned>(op.binary));
+                hash.add(static_cast<unsigned>(op.cast));
+                hash.add(static_cast<unsigned>(op.intrinsic));
+                hash.add(static_cast<unsigned>(op.atomic));
+                hash.add(op.integer);
+                hash.add(op.integer_high);
+                hash.add(op.parameter_index);
+                hash.add(op.is_volatile_access);
+                hash.add(op.callee ? module.probe_functions[op.callee->value].identity : "");
+                hash.add(op.object ? identity(hir_module.object(*op.object)) : "");
+                for (const auto operand : op.operands) {
+                    const auto own = numbers.find(operand.value);
+                    hash.add(own == numbers.end() ? 0 : own->second);
+                }
+                if (op.call_probe)
+                    fingerprints[op.call_probe - 1] = sample::call_fingerprint(
+                        op.callee ? module.probe_functions[op.callee->value].identity : "");
+            }
+            hash.add(static_cast<unsigned>(block.terminator.kind));
+            hash.add(block.terminator.successors.size());
+            const auto own = static_cast<std::uint32_t>(hash.value() ^ hash.value() >> 32);
+            fingerprints[block.probes.front().id - 1] = own ? own : 1;
+        }
         body.add(cfg.value());
         auto& descriptor = module.probe_functions[function.source.value];
         descriptor.checksum = body.value();
         descriptor.defined = true;
     }
+}
+
+void match_stale_probes(ManagedModule& module) {
+    const auto* profile = module.sample_profile.get();
+    if (!profile || profile->probes.empty()) return;
+    std::vector<sample::ProbeShape> functions;
+    functions.reserve(module.functions.size());
+    sample::ProbeShapes shapes;
+    for (const auto& function : module.functions) {
+        auto& shape = functions.emplace_back(module.probe_functions[function.source.value]);
+        for (const auto fingerprint : module.probe_fingerprints[function.source.value])
+            shape.probes.push_back({fingerprint, false});
+        for (const auto& block : function.blocks) for (const auto id : block.values)
+            if (const auto call = function.values[id.value].call_probe) shape.probes[call - 1].call = true;
+        shapes.emplace(shape.function.identity, &shape);
+    }
+    const auto stale = [&](auto&& self, const sample::Record& record) -> bool {
+        const auto shape = shapes.find(record.identity);
+        return shape != shapes.end() && (record.checksum != shape->second->function.checksum ||
+               std::ranges::any_of(record.inlined, [&](const auto& child) { return self(self, child); }));
+    };
+    std::shared_ptr<sample::Profile> matched;
+    for (const auto& shape : functions) {
+        const auto* record = profile->find_probe(shape.function);
+        if (!record) record = profile->stale_probe(shape.function);
+        if (!record || record->fingerprints.empty() || !stale(stale, *record)) continue;
+        auto current = sample::match_probes(*record, shape, shapes);
+        if (!current) continue;
+        if (!matched) matched = std::make_shared<sample::Profile>(*profile);
+        matched->probes.at(shape.function.identity).insert_or_assign(shape.function.checksum, std::move(*current));
+    }
+    if (matched) module.sample_profile = std::move(matched);
 }
 
 const sample::Record* sample_record(const ManagedModule& module, const ManagedFunction& function,

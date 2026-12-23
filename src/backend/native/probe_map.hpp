@@ -18,7 +18,8 @@ class ProbeMap {
 public:
     ProbeMap(const mir::ManagedModule& module, const mir::ManagedFunction& function,
              std::string prefix, unsigned width, bool capture)
-        : functions_(module.probe_functions), sites_(function.inline_sites),
+        : functions_(module.probe_functions), fingerprints_(module.probe_fingerprints),
+          sites_(function.inline_sites), source_(function.source),
           root_(functions_[function.source.value]), prefix_(std::move(prefix)),
           width_(width), capture_(capture),
           identify_(module.sample_profile && !module.sample_profile->probes.empty()) {
@@ -46,8 +47,8 @@ public:
         for (const auto& origin : origins) {
             auto path = inline_path(origin.site);
             if (!path) continue;
-            anchors_.push_back({label, origin.kind, origin.id,
-                                slot ? sample::probe_anchor_slot : 0, std::move(*path), {}});
+            anchors_.push_back({label, origin.kind, origin.id, slot ? sample::probe_anchor_slot : 0,
+                                std::move(*path), {}, {}, fingerprint(origin.site, origin.id)});
         }
         if (anchors_.size() != before) code << label << ":\n";
     }
@@ -61,7 +62,8 @@ public:
         code << label << ":\n";
         const auto target = callee && callee->value < functions_.size()
             ? functions_[callee->value].identity : std::string{};
-        anchors_.push_back({label, sample::ProbeKind::Call, id, 0, std::move(*path), target});
+        anchors_.push_back({label, sample::ProbeKind::Call, id, 0, std::move(*path), target, {},
+                            fingerprint(site, id)});
     }
 
     void emit(std::ostream& out) const {
@@ -82,12 +84,13 @@ private:
                 anchor.kind != sample::ProbeKind::Cold) continue;
             const auto start = prefix_ + (identity_only ? ".identity." : ".record.") + std::to_string(index);
             const auto end = start + ".end";
-            out << start << ":\n.4byte " << sample::probe_version << ',' << end << '-' << start
+            out << start << ":\n.4byte " << sample::probe_map_version << ',' << end << '-' << start
                 << ',' << static_cast<unsigned>(anchor.kind) << ',' << anchor.id << ','
                 << anchor.flags << ',' << anchor.path.size() << "\n." << width_ << "byte "
                 << anchor.label << "\n.8byte " << root_.checksum << "\n.4byte ";
-            if (anchor.end.empty()) out << "0\n";
-            else out << anchor.end << '-' << anchor.label << '\n';
+            if (anchor.end.empty()) out << '0';
+            else out << anchor.end << '-' << anchor.label;
+            out << ',' << anchor.fingerprint << '\n';
             string(out, root_.name);
             string(out, root_.identity);
             string(out, identity_only ? signature_ : anchor.target);
@@ -109,6 +112,7 @@ private:
         std::vector<sample::ProbeFrame> path{};
         std::string target{};
         std::string end{};
+        std::uint32_t fingerprint{};
     };
 
     static void string(std::ostream& out, std::string_view value) {
@@ -117,6 +121,10 @@ private:
     }
 
     std::string next_label() const { return prefix_ + '.' + std::to_string(anchors_.size()); }
+
+    std::uint32_t fingerprint(std::optional<mir::InlineSiteId> site, std::uint32_t id) const {
+        return fingerprints_[(site ? sites_[site->value].callee : source_).value][id - 1];
+    }
 
     std::optional<std::vector<sample::ProbeFrame>> inline_path(
         std::optional<mir::InlineSiteId> site) const {
@@ -132,7 +140,9 @@ private:
     }
 
     std::span<const sample::ProbeFunction> functions_;
+    std::span<const std::vector<std::uint32_t>> fingerprints_;
     std::span<const mir::InlineSite> sites_;
+    hir::FunctionId source_;
     const sample::ProbeFunction& root_;
     std::string prefix_;
     unsigned width_;

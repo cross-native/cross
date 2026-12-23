@@ -349,11 +349,11 @@ void read_block_profile(InputFile& file, const InputSection& metadata, std::uint
 template<class Visit>
 bool read_probe_anchors(const InputFile& file, const InputSection& section, Visit visit) {
     const auto width = file.object.elf64 ? 8U : 4U;
-    const auto header = probe_pc + width + 12;
+    const auto header = probe_pc + width + 16;
     const auto bytes = std::span(section.data);
     Reader in(bytes, file.object.big_endian);
     for (std::uint64_t at = 0; at < bytes.size();) {
-        if (!in.contains(at, header) || in.u32(at) != sample::probe_version) return false;
+        if (!in.contains(at, header) || in.u32(at) != sample::probe_map_version) return false;
         const auto size = in.u32(at + 4);
         const auto kind = in.u32(at + 8);
         const auto id = in.u32(at + 12);
@@ -381,7 +381,7 @@ bool read_probe_anchors(const InputFile& file, const InputSection& section, Visi
         sample::ProbeAnchor entry{static_cast<sample::ProbeKind>(kind), static_cast<std::uint32_t>(id),
             {std::move(*name), std::move(*identity), in.u64(at + probe_pc + width), true},
             {}, std::move(*target), static_cast<std::uint32_t>(flags),
-            static_cast<std::uint32_t>(extent)};
+            static_cast<std::uint32_t>(extent), static_cast<std::uint32_t>(in.u32(at + probe_pc + width + 12))};
         for (std::uint64_t n = 0; n < depth; ++n) {
             if (end - cursor < 12) return false;
             const auto call = in.u32(cursor);
@@ -1008,7 +1008,8 @@ bool dump_sample_probes(const std::filesystem::path& path, std::ostream& out,
 
     using Probe = std::tuple<std::string, std::string, std::uint64_t, std::string,
                              sample::ProbeKind, std::uint32_t, std::string>;
-    std::map<Probe, std::map<std::uint64_t, std::pair<std::uint32_t, std::uint32_t>>> groups;
+    struct Place { std::uint32_t flags{}, size{}, fingerprint{}; };
+    std::map<Probe, std::map<std::uint64_t, Place>> groups;
     bool mapped = false;
     for (const auto& section : file->sections) {
         if (!section || section->name != sample::probe_map_section) continue;
@@ -1026,10 +1027,9 @@ bool dump_sample_probes(const std::filesystem::path& path, std::ostream& out,
                     inline_path << frame.call << ',' << frame.function.name << ','
                                 << frame.function.identity << ',' << frame.function.checksum;
                 }
-                auto& [flags, size] = groups[{std::move(entry.root.name), std::move(entry.root.identity),
+                auto& place = groups[{std::move(entry.root.name), std::move(entry.root.identity),
                     entry.root.checksum, inline_path.str(), entry.kind, entry.probe, std::move(entry.target)}][pc];
-                flags |= entry.flags;
-                size = entry.size;
+                place = {place.flags | entry.flags, entry.size, entry.fingerprint};
             })) {
             diagnostics.command_error("invalid sample probe map in '" + file->path + "'");
             return false;
@@ -1039,18 +1039,19 @@ bool dump_sample_probes(const std::filesystem::path& path, std::ostream& out,
         diagnostics.command_error("no sample probe map in '" + file->path + "'");
         return false;
     }
-    out << "# cross sample probes v1\n"
-           "root\tidentity\tchecksum\tpath\tkind\tprobe\tpc\tsize\tcopy\tmark\ttarget\n";
+    out << "# cross sample probes v2\n"
+           "root\tidentity\tchecksum\tpath\tkind\tprobe\tpc\tsize\tcopy\tmark\ttarget\tfingerprint\n";
     constexpr std::array kinds{"root", "cold", "block", "call", "inline-call"};
     for (const auto& [probe, copies] : groups) {
         const auto& [name, identity, checksum, path, kind, id, target] = probe;
         unsigned copy = 0;
-        for (const auto& [pc, description] : copies) {
-            const auto [flags, size] = description;
+        for (const auto& [pc, place] : copies) {
             out << name << '\t' << identity << '\t' << checksum << '\t' << path << '\t'
                 << kinds[static_cast<unsigned>(kind)] << '\t' << id << "\t0x" << std::hex
-                << pc << std::dec << '\t' << size << '\t' << ++copy << '\t'
-                << (flags & sample::probe_anchor_slot ? "slot" : "anchor") << '\t' << target << '\n';
+                << pc << std::dec << '\t' << place.size << '\t' << ++copy << '\t'
+                << (place.flags & sample::probe_anchor_slot ? "slot" : "anchor") << '\t' << target << '\t';
+            if (place.fingerprint) out << place.fingerprint;
+            out << '\n';
         }
     }
     return static_cast<bool>(out);

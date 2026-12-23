@@ -16,6 +16,9 @@ namespace cross::mir {
 
 void assign_sample_probes(ManagedModule& module, const hir::Module& hir_module,
                           const Subtarget& subtarget, const CompilerOptions& options);
+// Gives functions that changed since the capture the counts of the probes
+// whose code is still the same.
+void match_stale_probes(ManagedModule& module);
 // Complete line IDs after internalization and discard stale line records.
 void prepare_sample_lines(ManagedModule& module, hir::Module& hir_module,
                           const CompilerOptions& options, Diagnostics& diagnostics);

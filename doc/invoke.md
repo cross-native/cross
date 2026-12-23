@@ -615,11 +615,11 @@ The version applies to the whole tree under a function header.
 
 ```text
 update:50300:12000
- 1: 12000
- 4: 300
+ 1.564951817: 12000
+ 4.3916446811: 300
  7: helper:8000
-  1: 8000
-  2: 250
+  1.28190477: 8000
+  2.901882364: 250
   !CrossFunctionId: @driver.x/helper
   !CFGChecksum: 178945021154988
  9: 5000 reserve:5000
@@ -628,8 +628,10 @@ update:50300:12000
  !CFGChecksum: 157147195521107
 ```
 
-Each numeric body key is a positive probe ID without a discriminator.
-Blocks and calls share one ID space per function. Cross numbers the
+Each body key is a positive probe ID. A block's key may add a dot and the
+block's fingerprint, a positive 32-bit integer that `ld
+--dump-sample-probes` prints. Blocks and calls share one ID space per
+function. Cross numbers the
 canonical managed MIR before inlining, starting at the entry and visiting
 blocks breadth first in terminator successor order. Each block takes one
 ID followed by its calls in instruction order. An inline record's key
@@ -658,8 +660,19 @@ underscore and hyphen as `%HH` using uppercase hex.
 
 Repeated roots add counts only when their IDs and checksums match. Inline
 records also require the same parent record and call probe. Different
-checksums remain separate variants. Cross reports stale matching IDs and
-uses available validated observations and CFG flow. When a probe count
+checksums remain separate variants.
+
+A function that changed since the capture, such as the release version of
+a function measured in a debug build, has another checksum. If its record
+has fingerprints, Cross uses the counts of the blocks and calls that are
+still there. A block is recognized by its fingerprint, which describes the
+block's own operations, a call by its callee, and a changed block by its
+position between recognized neighbors. Of several records Cross takes
+the one with the largest total. A record without fingerprints, or whose
+recognized probes hold less than half of its counts, is reported as stale
+and not used. CFG flow supplies the counts of new blocks.
+
+When a probe count
 covers several MIR blocks, counts measured independently at those blocks
 or at their straight-line neighbors account for their shares first.
 The remaining count is divided among the other copies.
