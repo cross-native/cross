@@ -538,6 +538,7 @@ const auto& public_tree_rules() {
         };
         const auto id = TreeRule(K::Identifier);
         const auto string = token_kind(TokenKind::String);
+        const auto strings = sequence({string, repeated(string)});
         const auto attrs = repeated(reference(P::AttributeSpecifier));
         const auto suffix = choice({reference(P::ArraySuffix), reference(P::FunctionSuffix)});
         const auto qualified = sequence({id, repeated(sequence({terminal("::"), id}))});
@@ -599,8 +600,8 @@ const auto& public_tree_rules() {
             reference(P::DeclarationSpecifiers), optional(choice({reference(P::Declarator),
                 reference(P::AbstractDeclarator)})), optional(reference(P::Location)), attrs}));
         set(P::ParameterMode, terminals({"in", "out", "inout"}));
-        set(P::Location, string); set(P::ObjectLocation, string);
-        set(P::ResultLocation, sequence({terminal("->"), string}));
+        set(P::Location, strings); set(P::ObjectLocation, strings);
+        set(P::ResultLocation, sequence({terminal("->"), strings}));
         set(P::GenericParameterList, sequence({terminal("<"), reference(P::GenericParameter),
             repeated(sequence({terminal(","), reference(P::GenericParameter)})), terminal(">")}));
         set(P::GenericParameter, choice({id, sequence({reference(P::TypeName), id})}));
@@ -659,7 +660,7 @@ const auto& public_tree_rules() {
             sequence({terminal("goto"), reference(P::AssignmentExpression), terminal(";")})}));
         set(P::ExpressionStatement, sequence({optional(reference(P::Expression)), terminal(";")}));
         set(P::StaticAssertDeclaration, sequence({terminal("$::static_assert"), terminal("("),
-            reference(P::ConstantExpression), terminal(","), string, terminal(")"), terminal(";")}));
+            reference(P::ConstantExpression), terminal(","), strings, terminal(")"), terminal(";")}));
         set(P::ForInitializer, choice({sequence({}), expressions, reference(P::DeclarationWithoutFinalSemicolon)}));
         const auto braced = sequence({terminal("{"), optional(sequence({reference(P::InitializerEntry),
             repeated(sequence({terminal(","), reference(P::InitializerEntry)})), optional(terminal(","))})),
@@ -717,7 +718,7 @@ const auto& public_tree_rules() {
         set(P::GenericArgument, choice({reference(P::TypeName), reference(P::ConstantExpression)}));
         set(P::BuiltinName, token_kind(TokenKind::BuiltinName));
         set(P::Literal, choice({token_kind(TokenKind::Integer), token_kind(TokenKind::Floating),
-            token_kind(TokenKind::Character), sequence({string, repeated(string)})}));
+            token_kind(TokenKind::Character), strings}));
         set(P::EmbedExpression, sequence({terminal("$::embed"), terminal("("), string, terminal(")")}));
         set(P::QuoteExpression, sequence({terminal("$::quote"), terminal("{"), reference(P::BalancedTokens), terminal("}")}));
         return result;

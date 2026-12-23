@@ -181,6 +181,13 @@ private:
     };
     EvaluationTask<bool> consume_async(std::string_view spelling);
     EvaluationTask<std::optional<Token>> consume_kind_async(TokenKind kind);
+    // Adjacent string literals form one. Without a value, `location` is the
+    // place of the first invalid one.
+    struct StringLiteral {
+        SourceLocation location;
+        std::optional<std::string> value;
+    };
+    EvaluationTask<std::optional<StringLiteral>> consume_string_async();
     EvaluationTask<bool> expect_async(std::string_view spelling, std::string_view context = {});
     void error_here(std::string message);
     EvaluationTask<void> error_here_async(std::string message);

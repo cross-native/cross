@@ -1014,6 +1014,11 @@ do not by themselves require that feature.
 | Character | One character/escape, type `u32`; multicharacter is invalid. |
 | UTF-8 string | `const u8[N]`, including zero terminator; adjacent strings concatenate. |
 
+Adjacent string literals also form one where the grammar calls for a
+`string_literal`, as in an attribute, a location or the message of
+`$::static_assert`. The escapes of each are decoded first. `$::embed`,
+`#require` and the clauses of a `syntax` declaration take one token.
+
 A string literal designates a constant array object. Whether distinct string
 literals share storage, including one whose contents end another's, is
 unspecified.

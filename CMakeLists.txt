@@ -859,6 +859,13 @@ if(BUILD_TESTING)
                      -P "${CMAKE_SOURCE_DIR}/test/frontend/block_assertions.cmake")
     set_tests_properties(cross_block_assertion_checks PROPERTIES
         LABELS "check.compile;arch.x86_64;frontend;feature.assertions")
+    add_test(NAME cross_adjacent_strings
+             COMMAND "${CMAKE_COMMAND}"
+                     -DCC=$<TARGET_FILE:cross_cc>
+                     -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/adjacent-strings
+                     -P "${CMAKE_SOURCE_DIR}/test/frontend/adjacent_strings.cmake")
+    set_tests_properties(cross_adjacent_strings PROPERTIES
+        LABELS "check.compile;arch.x86_64;frontend;feature.syntax")
     foreach(mode native custom mips mipsel mips64 mips64el)
         add_test(NAME cross_meta_assertions_${mode}
                  COMMAND "${CMAKE_COMMAND}"

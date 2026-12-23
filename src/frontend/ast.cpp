@@ -1378,11 +1378,18 @@ bool proven_null_pointer_cast(const Expr& expression) {
     return operand && operand->evaluated_integer && operand->evaluated_integer->value == UInt128{};
 }
 
-std::optional<std::string> decode_string_literal(std::string_view text) {
-    if (text.size() < 2 || text.front() != '"' || text.back() != '"') return std::nullopt;
+namespace {
+
+// Joins adjacent literals, as attribute arguments keep their tokens.
+std::optional<std::string> decode_quoted(std::string_view text, char quote) {
+    if (text.size() < 2 || text.front() != quote || text.back() != quote) return std::nullopt;
     std::string result;
     for (std::size_t i = 1; i + 1 < text.size(); ++i) {
         char ch = text[i];
+        if (ch == quote) {
+            if (text[++i] != quote || i + 1 == text.size()) return std::nullopt;
+            continue;
+        }
         if (ch != '\\') {
             result.push_back(ch);
             continue;
@@ -1428,11 +1435,14 @@ std::optional<std::string> decode_string_literal(std::string_view text) {
     return result;
 }
 
+} // namespace
+
+std::optional<std::string> decode_string_literal(std::string_view text) {
+    return decode_quoted(text, '"');
+}
+
 std::optional<std::uint32_t> decode_character_literal(std::string_view text) {
-    if (text.size() < 3 || text.front() != '\'' || text.back() != '\'') return std::nullopt;
-    auto quoted = std::string(text);
-    quoted.front() = quoted.back() = '"';
-    const auto decoded = decode_string_literal(quoted);
+    const auto decoded = decode_quoted(text, '\'');
     if (!decoded || decoded->size() != 1) return std::nullopt;
     return static_cast<unsigned char>(decoded->front());
 }

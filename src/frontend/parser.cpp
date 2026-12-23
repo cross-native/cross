@@ -322,6 +322,17 @@ EvaluationTask<std::optional<Token>> Parser::consume_kind_async(TokenKind kind) 
     co_return tokens_[index_++];
 }
 
+EvaluationTask<std::optional<Parser::StringLiteral>> Parser::consume_string_async() {
+    std::optional<StringLiteral> result;
+    while (const auto token = co_await consume_kind_async(TokenKind::String)) {
+        if (!result) result = {token->location, ""};
+        if (!result->value) continue;
+        if (const auto decoded = decode_string_literal(token->text)) *result->value += *decoded;
+        else result = {token->location, {}};
+    }
+    co_return result;
+}
+
 EvaluationTask<bool> Parser::expect_async(std::string_view spelling, std::string_view context) {
     if ((co_await consume_async(spelling))) co_return true;
     std::string message = "expected '" + std::string(spelling) + "'";
@@ -2438,10 +2449,9 @@ EvaluationTask<std::vector<Attribute>> Parser::parse_attributes_impl_async(bool 
                                                          nullptr, &name_location);
                         if (!binding_name) (co_await error_here_async("expected variadic state binding name"));
                         std::optional<std::string> state;
-                        if ((co_await current_async()).kind == TokenKind::String) {
-                            state = decode_string_literal((co_await current_async()).text);
-                            if (!state) (co_await error_here_async("invalid variadic state-name string"));
-                            ++index_;
+                        if (auto literal = co_await consume_string_async()) {
+                            state = std::move(literal->value);
+                            if (!state) diagnostics_.error(literal->location, "invalid variadic state-name string");
                         } else (co_await error_here_async("expected variadic state-name string"));
                         std::string spelling;
                         for (auto at = start; at < index_; ++at) spelling += tokens_[at].text;
@@ -4922,13 +4932,12 @@ EvaluationTask<TypePtr> Parser::parse_declarator_async(TypePtr base, std::option
         if ((co_await current_async()).is("->")) {
             ProductionScope result_location(*this, SyntaxProduction::ResultLocation);
             (co_await consume_async("->"));
-            const auto location_token = (co_await consume_kind_async(TokenKind::String));
-            if (!location_token) {
+            const auto literal = co_await consume_string_async();
+            if (!literal) {
                 (co_await error_here_async("expected result location string after '->'"));
             } else {
-                base->function->result_location = decode_string_literal(location_token->text);
-                if (!base->function->result_location)
-                    diagnostics_.error(location_token->location, "invalid result location string");
+                base->function->result_location = literal->value;
+                if (!literal->value) diagnostics_.error(literal->location, "invalid result location string");
             }
         }
         // In a grouped declarator the attributes follow this function
@@ -6972,14 +6981,11 @@ EvaluationTask<bool> Parser::parse_static_assertion_async(Statement* block_state
     (co_await expect_async("("));
     auto condition = co_await parse_constant_expression_async();
     (co_await expect_async(","));
-    const auto message_token = (co_await consume_kind_async(TokenKind::String));
-    if (!message_token) (co_await error_here_async("expected diagnostic string in $::static_assert"));
+    const auto literal = co_await consume_string_async();
+    if (!literal) (co_await error_here_async("expected diagnostic string in $::static_assert"));
     (co_await expect_async(")"));
     (co_await expect_async(";"));
-    const auto message = message_token
-                             ? decode_string_literal(message_token->text)
-                                   .value_or("static assertion failed")
-                             : std::string("static assertion failed");
+    const auto message = literal && literal->value ? *literal->value : std::string("static assertion failed");
     if (!condition) co_return false;
     // Retain block ownership through parsing and generic substitution. Semantic
     // preparation lifts ordinary assertions into the type-only worklist, while
@@ -7119,9 +7125,9 @@ EvaluationTask<ParameterDecl> Parser::parse_parameter_async(unsigned ordinal) {
     apply_callable_attributes(parameter.type, attributes);
     if ((co_await current_async()).kind == TokenKind::String) {
         ProductionScope location_production(*this, SyntaxProduction::Location);
-        const auto location = (co_await consume_kind_async(TokenKind::String));
-        parameter.location_name = decode_string_literal(location->text);
-        if (!parameter.location_name) diagnostics_.error(location->location, "invalid location string");
+        const auto literal = co_await consume_string_async();
+        parameter.location_name = literal->value;
+        if (!literal->value) diagnostics_.error(literal->location, "invalid location string");
     }
     auto trailing = co_await parse_attributes_async();
     validate_parameter_attributes(trailing);
@@ -7173,16 +7179,12 @@ Parser::parse_function_async(std::size_t header_first, SourceLocation location, 
         (co_await expect_async(")"));
     }
     if ((co_await consume_async("->"))) {
-        const auto location_token = (co_await consume_kind_async(TokenKind::String));
-        if (!location_token)
+        const auto literal = co_await consume_string_async();
+        if (!literal)
             (co_await error_here_async("expected result location string after '->'"));
         else {
-            function->result_location =
-                decode_string_literal(location_token->text);
-            if (!function->result_location) {
-                diagnostics_.error(location_token->location,
-                                   "invalid result location string");
-            }
+            function->result_location = literal->value;
+            if (!literal->value) diagnostics_.error(literal->location, "invalid result location string");
         }
     }
     auto trailing = co_await parse_attributes_async();
@@ -7514,10 +7516,9 @@ Parser::parse_local_declaration_async(std::vector<Attribute> attributes,
         }
         if ((co_await current_async()).kind == TokenKind::String) {
             ProductionScope location_production(*this, SyntaxProduction::ObjectLocation);
-            const auto location_token = (co_await consume_kind_async(TokenKind::String));
-            declaration.location_name = decode_string_literal(location_token->text);
-            if (!declaration.location_name)
-                diagnostics_.error(location_token->location, "invalid location string");
+            const auto literal = co_await consume_string_async();
+            declaration.location_name = literal->value;
+            if (!literal->value) diagnostics_.error(literal->location, "invalid location string");
         }
         declaration.attributes = attributes;
         auto trailing = co_await parse_attributes_async();
@@ -9161,16 +9162,9 @@ Parser::ExpressionTask Parser::parse_primary_async() {
     else if (item.kind == TokenKind::Floating) result->kind = Expr::Kind::Floating;
     else if (item.kind == TokenKind::String) {
         result->kind = Expr::Kind::String;
-        while ((co_await current_async()).kind == TokenKind::String) {
-            const auto decoded = decode_string_literal((co_await current_async()).text);
-            if (!decoded) {
-                diagnostics_.error((co_await current_async()).location,
-                                   "invalid UTF-8 string literal");
-            } else {
-                result->string_value += *decoded;
-            }
-            ++index_;
-        }
+        auto literal = co_await consume_string_async();
+        if (literal->value) result->string_value = std::move(*literal->value);
+        else diagnostics_.error(literal->location, "invalid UTF-8 string literal");
         co_return result;
     }
     else if (item.kind == TokenKind::Character) result->kind = Expr::Kind::Character;
