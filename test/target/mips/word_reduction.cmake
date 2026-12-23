@@ -67,13 +67,14 @@ function(check_index name expect)
 endfunction()
 
 check_index(stride 0)
-check_index(stride-disabled 1 -fno-combine-addresses)
+check_index(stride-pointer 0 -fno-combine-addresses)
+check_index(stride-disabled 1 -fno-ivopts -fno-combine-addresses)
 
 function(check_pointer arch cpu suffix expect)
     execute_process(
         COMMAND "${CC}" -S -O2 -fno-eval-calls -fno-unroll-loops
                 -target ${arch}-unknown-elf -march=${cpu} -mabi=o32
-                --print-machine-after=reduce-fp-indices ${ARGN} "${SOURCE}"
+                --print-machine-after=form-hilo-reductions ${ARGN} "${SOURCE}"
                 -o "${OUTPUT}-${arch}-${cpu}-${suffix}.s"
         RESULT_VARIABLE status ERROR_VARIABLE machine)
     if(NOT status EQUAL 0)
@@ -113,8 +114,8 @@ endfunction()
 foreach(arch mips mipsel)
     foreach(cpu r3000 vr4300 mips32r2)
         check_pointer(${arch} ${cpu} pointer 1)
-        check_pointer(${arch} ${cpu} disabled 0 -fno-combine-addresses)
-        check_pointer(${arch} ${cpu} size 0 -Os)
+        check_pointer(${arch} ${cpu} disabled 0 -fno-ivopts)
+        check_pointer(${arch} ${cpu} size 1 -Os)
         check_halfword_phi(${arch} ${cpu} folded 0)
         check_halfword_phi(${arch} ${cpu} disabled 1 -fno-machine-combine)
     endforeach()
