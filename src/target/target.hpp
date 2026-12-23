@@ -432,6 +432,13 @@ struct HazardFact {
     std::string stage_name{};
 };
 
+// Whether a fact applies: always, or while immediate operand `operand` has one
+// of `values`.
+struct OperandCondition {
+    std::optional<unsigned> operand{};
+    std::vector<std::uint64_t> values{};
+};
+
 using HazardStages = std::unordered_map<std::string, unsigned>;
 
 // Classes of instructions that implicitly use or write hazard resources.
@@ -567,6 +574,8 @@ struct InstructionEntry {
     // effect beyond its operands. It is never merged, removed, or reordered
     // across another effect.
     bool volatile_effect{};
+    // When the form's only effect on memory is to leave undefined contents.
+    std::optional<OperandCondition> undefines_memory{};
     // Scheduling facts for resources the hardware does not interlock.
     std::vector<HazardFact> hazard_writes{};
     std::vector<HazardFact> hazard_uses{};

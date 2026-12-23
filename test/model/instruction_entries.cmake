@@ -279,6 +279,33 @@ instruction "frob" {
     keeps = ["rs"];
 }
 ]=])
+expect_rejected(undefines 6 "'undefines' names 'memory', which is not a resource that the form writes" [=[
+instruction "frob" {
+    architecture = "mips";
+    operands = ["op:uimm5", "address:mem"];
+    encoding = "110011 address.base:5 op:5 address.offset:16";
+    reads = ["memory"];
+    undefines = ["memory"];
+}
+]=])
+expect_rejected(undefines-condition 6 "'undefines' condition must be 'if OPERAND=V[|]V'" [=[
+instruction "frob" {
+    architecture = "mips";
+    operands = ["op:uimm5", "address:mem"];
+    encoding = "110011 address.base:5 op:5 address.offset:16";
+    writes = ["memory"];
+    undefines = ["memory if op=x"];
+}
+]=])
+expect_rejected(undefines-operand 6 "'address' is not an immediate operand" [=[
+instruction "frob" {
+    architecture = "mips";
+    operands = ["op:uimm5", "address:mem"];
+    encoding = "110011 address.base:5 op:5 address.offset:16";
+    writes = ["memory"];
+    undefines = ["memory if address=1"];
+}
+]=])
 expect_rejected(condition-operands 8 "condition 'less-than' does not compare the form's 1 register operands" [=[
 instruction "frob" {
     architecture = "mips";

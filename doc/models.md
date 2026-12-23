@@ -1586,6 +1586,7 @@ instruction "addu" {
 | `likely` | bool | `false` | A `branch` whose delay slot executes only when it is taken. |
 | `privileged` | bool | `false` | The form executes only in a privileged mode. |
 | `volatile` | bool | `false` | Every execution is observable: the compiler does not merge, remove, or reorder the form across another effect. |
+| `undefines` | list | `[]` | Resources in `writes` that the form does not read and leaves with undefined contents ([Effects](#effects)). |
 | `hazard_uses`, `hazard_writes` | list | `[]` | Pipeline facts of resources that the hardware does not interlock ([Effects](#effects)). |
 | `latency`, `issue` | integer | `1` | The default costs, from 0 and from 1 to 65535, that `cpu` entries replace. |
 | `constraints` | list | `[]` | Relations that operands keep, immediates by value and general registers by number, such as `"pos+size <= 32"` or `"rt-rs > 0"`: a sum of operands and integers compared with an integer by `<=`, `<`, `>=`, `>`, `==`, or `!=`. |
@@ -1681,6 +1682,15 @@ the entry of a built-in names. A register operand in `keeps` is one that
 destination of a conditional move or of a load that merges into its
 register: its built-in reads it, and the assembler's reordering, as GNU as
 does, does not count that as a read.
+
+`undefines` lists resources that the form writes, does not read, and leaves
+with undefined contents, as a cache operation does that claims a line for
+data to come. An item followed by ` if OPERAND=V|V...` holds only while that
+immediate operand has one of those values. Where a form undefines `memory`, a
+load after it may give the value that its location had before: the compiler
+reuses values that it read or stored before the form, and moves later loads
+before it. Accesses before the form stay before it, and later stores stay
+after it.
 
 `control` makes the form a control transfer: `jump` transfers
 unconditionally, calls included, and `branch` conditionally; `exit` leaves

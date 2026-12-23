@@ -7432,6 +7432,15 @@ private:
         return reg && reg->reads_zero;
     }
 
+    static bool undefines_memory(const InstructionEntry& form, const Expr& expression) {
+        if (!form.undefines_memory) return false;
+        const auto& [operand, values] = *form.undefines_memory;
+        if (!operand) return true;
+        const auto& argument = expression.arguments[*operand]->evaluated_integer;
+        return argument && !argument->value.high &&
+            std::ranges::find(values, argument->value.low) != values.end();
+    }
+
     ContinuationTask<std::optional<ValueId>> lower_machine_instruction_async(
         const Expr& expression) {
         const auto& name = expression.left->text;
@@ -7537,6 +7546,7 @@ private:
                 ? add_value(ValueKind::MachineInstruction, result_type, expression.location)
                 : add_effectful(ValueKind::MachineInstruction, result_type, expression.location);
             current_.values[result->value].instruction_form = instruction_form_id(target_, *form);
+            current_.values[result->value].undefines_memory = undefines_memory(*form, expression);
             current_.values[result->value].integer = zero_inputs;
             current_.values[result->value].operands = std::move(operands);
         }

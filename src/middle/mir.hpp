@@ -352,6 +352,9 @@ struct ManagedValue {
     // have separate SSA values/control paths but must agree on cell metadata.
     std::uint32_t patch_id{};
     bool is_volatile_access{};
+    // A machine instruction only leaves undefined contents in memory: a load
+    // after it may still yield what its location held before.
+    bool undefines_memory{};
     // Loop pressure was priced with this value at its use.
     bool keep_in_loop{};
     // An inline trap introduced by a checked array subscript.

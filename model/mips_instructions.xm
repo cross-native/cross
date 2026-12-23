@@ -1993,6 +1993,7 @@ instruction "cache" {
     writes = ["memory", "cp0"];
     privileged = true;
     volatile = true;
+    undefines = ["memory if op=13"];
     hazard_uses = ["tlb@translate:4", "dcache.line@cache-line:3",
                    "cp0.26@store-tag:255 if op=8|9", "cp0.28@store-tag:255 if op=8|9",
                    "cp0.29@store-tag:255 if op=8|9"];
@@ -5323,6 +5324,7 @@ instruction "cache/r6" {
     writes = ["memory", "cp0"];
     privileged = true;
     volatile = true;
+    undefines = ["memory if op=13"];
     hazard_uses = ["tlb@translate:4", "dcache.line@cache-line:3",
                    "cp0.26@store-tag:255 if op=8|9", "cp0.28@store-tag:255 if op=8|9",
                    "cp0.29@store-tag:255 if op=8|9"];

@@ -284,6 +284,7 @@ struct ModelInstruction {
     bool likely{};
     bool privileged{};
     bool volatile_effect{};
+    std::optional<OperandCondition> undefines_memory;
     // HazardFact::resource refers to `hazard_resources`.
     std::vector<std::string> hazard_resources;
     std::vector<HazardFact> hazard_uses;

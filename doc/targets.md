@@ -1194,7 +1194,10 @@ Random, Cause, the FCSR flags, and the cycle counter change without a write,
 and so are Release 6's `auipc` and `aluipc`, whose results depend on where
 they are. An exception handler that a trap, `syscall`, or `break` enters from
 managed code must preserve every register. Floating-point operations are not
-ordered against `$::_ctc1` or `$::_cfc1`.
+ordered against `$::_ctc1` or `$::_cfc1`. `$::_cache(13, *p)`, Create Dirty
+Exclusive on the data cache, leaves undefined bytes in the line of `*p` and
+reads no memory, so a load after it may use a value that was read or stored
+before it.
 
 `$::_mult`, `$::_div`, `$::_madd`, `$::_mthi`, and the others that write `hi`
 and `lo` leave their results there for `$::_mfhi` and `$::_mflo`. Compiled

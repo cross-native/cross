@@ -92,7 +92,7 @@ std::string_view control_name(InstructionControlEffect control) {
 constexpr std::string_view instruction_properties[] = {
     "forms", "architecture", "mnemonic", "operands", "encoding", "features", "excludes",
     "reads", "writes", "keeps", "distinct", "hazards", "control", "condition", "delay_slot",
-    "likely", "privileged", "volatile", "hazard_uses", "hazard_writes", "latency",
+    "likely", "privileged", "volatile", "undefines", "hazard_uses", "hazard_writes", "latency",
     "issue", "builtin", "alias", "macro", "expands", "otherwise", "constraints", "operation",
     "requires", "lock", "stack_delta", "x87_stack_delta", "x87_stack_reset",
     "mask", "zeroing", "broadcast", "broadcast_count", "rounding",
@@ -1039,6 +1039,47 @@ public:
         return !reader_.failed();
     }
 
+    // `undefines`: resources that the form writes, of which only memory has a
+    // meaning for the compiler.
+    bool undefines() {
+        const auto line = reader_.line("undefines");
+        for (const auto& item : reader_.list("undefines")) {
+            const auto condition = item.find(" if ");
+            const auto name = item.substr(0, condition);
+            if (std::ranges::none_of(entry_.writes, [&](const ModelEffect& effect) {
+                    return effect.kind == ModelEffect::Kind::Resource && effect.name == name;
+                })) {
+                return fail(line, "'undefines' names '" + name + "', which is not a resource that the form writes");
+            }
+            OperandCondition when;
+            if (condition != std::string::npos &&
+                !operand_condition(std::string_view(item).substr(condition + 4), line,
+                                   "'undefines' condition", when)) return false;
+            if (name != "memory") continue;
+            if (entry_.undefines_memory) return fail(line, "model property 'undefines' lists 'memory' twice");
+            entry_.undefines_memory = std::move(when);
+        }
+        return !reader_.failed();
+    }
+
+    // `OPERAND=V|V...` of an ` if ` clause.
+    bool operand_condition(std::string_view text, unsigned line, const std::string& what,
+                           OperandCondition& result) {
+        const auto malformed = [&] { return fail(line, what + " must be 'if OPERAND=V|V'"); };
+        const auto equals = text.find('=');
+        if (equals == std::string_view::npos) return malformed();
+        result.operand = immediate_operand(text.substr(0, equals), line);
+        if (!result.operand) return false;
+        for (auto rest = text.substr(equals + 1);;) {
+            const auto bar = rest.find('|');
+            const auto value = integer_text(rest.substr(0, bar));
+            if (!value || *value < 0) return malformed();
+            result.values.push_back(static_cast<std::uint64_t>(*value));
+            if (bar == std::string_view::npos) return true;
+            rest.remove_prefix(bar + 1);
+        }
+    }
+
     bool distinct() {
         const auto* property = reader_.find("distinct");
         if (!property) return true;
@@ -1104,32 +1145,12 @@ public:
                     head = head.substr(0, open);
                 }
                 if (!resource_name(head)) return fail(line, "invalid hazard fact '" + item + "'");
-                std::optional<unsigned> when;
-                std::vector<std::uint64_t> values;
-                if (condition != std::string::npos) {
-                    const std::string_view rest(item.data() + condition + 4);
-                    const auto equals = rest.find('=');
-                    if (equals == std::string_view::npos) {
-                        return fail(line, "hazard fact condition must be 'if OPERAND=V|V'");
-                    }
-                    when = immediate_operand(rest.substr(0, equals), line);
-                    if (!when) return false;
-                    std::size_t start = equals + 1;
-                    while (start <= rest.size()) {
-                        const auto bar = rest.find('|', start);
-                        const auto value = integer_text(rest.substr(
-                            start, bar == std::string_view::npos ? std::string_view::npos
-                                                                 : bar - start));
-                        if (!value || *value < 0) {
-                            return fail(line, "hazard fact condition must be 'if OPERAND=V|V'");
-                        }
-                        values.push_back(static_cast<std::uint64_t>(*value));
-                        if (bar == std::string_view::npos) break;
-                        start = bar + 1;
-                    }
-                }
-                parsed.emplace_back(std::string(head), static_cast<unsigned>(*stage), operand, when,
-                                    std::move(values), writes, std::move(stage_name));
+                OperandCondition when;
+                if (condition != std::string::npos &&
+                    !operand_condition(std::string_view(item).substr(condition + 4), line,
+                                       "hazard fact condition", when)) return false;
+                parsed.emplace_back(std::string(head), static_cast<unsigned>(*stage), operand, when.operand,
+                                    std::move(when.values), writes, std::move(stage_name));
             }
         }
         for (const auto& item : parsed) {
@@ -1726,6 +1747,12 @@ void add_builtin_forms(const TargetInfo& target, std::string_view name,
                 form.operation = entry.operation;
                 form.privileged = entry.privileged;
                 form.volatile_effect = entry.volatile_effect;
+                form.undefines_memory = entry.undefines_memory;
+                if (form.undefines_memory && form.undefines_memory->operand) {
+                    const auto position = positions[*form.undefines_memory->operand];
+                    if (position) form.undefines_memory->operand = position;
+                    else form.undefines_memory.reset();
+                }
                 // Hazard facts name the built-in's operands; a form that
                 // leaves out an operand they name has none.
                 bool facts = true;
@@ -2262,7 +2289,7 @@ std::optional<ModelInstruction> make_instruction(std::string name, unsigned line
     if (entry.architecture == "x86-64") {
         entry.x86.emplace();
         for (const auto property : InstructionProperties{
-                 "condition", "delay_slot", "likely", "hazards", "hazard_uses", "hazard_writes",
+                 "condition", "delay_slot", "likely", "hazards", "undefines", "hazard_uses", "hazard_writes",
                  "distinct", "constraints", "macro", "expands", "otherwise"}) {
             if (reader.find(property)) {
                 reader.fail(reader.line(property), "'" + std::string(property.name()) +
@@ -2382,7 +2409,7 @@ std::optional<ModelInstruction> make_instruction(std::string name, unsigned line
     if (!encoded) {
         for (const auto property : InstructionProperties{
                  "encoding", "reads", "writes", "keeps", "distinct", "hazards", "control", "condition",
-                 "delay_slot", "likely", "privileged", "volatile", "hazard_uses", "hazard_writes",
+                 "delay_slot", "likely", "privileged", "volatile", "undefines", "hazard_uses", "hazard_writes",
                  "builtin", "constraints", "operation"}) {
             if (reader.find(property)) {
                 reader.fail(reader.line(property),
@@ -2409,7 +2436,7 @@ std::optional<ModelInstruction> make_instruction(std::string name, unsigned line
     }
     if (!maker.features("features", entry.features) || !maker.features("excludes", entry.excludes) ||
         !maker.effects("reads", entry.reads) || !maker.effects("writes", entry.writes) ||
-        !maker.keeps() || !maker.distinct()) {
+        !maker.keeps() || !maker.undefines() || !maker.distinct()) {
         return std::nullopt;
     }
     for (const auto& hazard : reader.list("hazards")) {

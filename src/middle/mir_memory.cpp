@@ -1957,7 +1957,7 @@ bool forward_memory_values(ManagedFunction& function,
                     }
                     state.assign(kept.rbegin(), kept.rend());
                 }
-            } else {
+            } else if (!value.undefines_memory) {
                 // Atomics, volatile accesses, machine instructions, and the
                 // other effects may change any memory.
                 state.clear();
@@ -2140,7 +2140,7 @@ bool forward_memory_values(ManagedFunction& function,
                     })) {
                     served.push_back(value_id);
                 }
-                if (!load_kind(value.kind) || !access) writers.push_back(value_id);
+                if ((!load_kind(value.kind) || !access) && !value.undefines_memory) writers.push_back(value_id);
             }
             for (const auto load : served) {
                 const auto access = *accesses[load.value];
@@ -2425,6 +2425,7 @@ std::unordered_map<std::uint32_t, LoadPlacement> invariant_loop_loads(
             // Atomics, volatile accesses, machine instructions, and the
             // other effects may write any memory a pointer reaches; a call
             // what its callee's effects allow.
+            if (value.undefines_memory) continue;
             if (!access && value.kind == ValueKind::Call) {
                 calls.push_back(id);
             } else if (!access) {
@@ -2611,7 +2612,7 @@ std::optional<LoadPlacement> loop_load_placement(
     const auto traps = [&](ValueId id) {
         const auto& value = function.values[id.value];
         if (traps_in_place(value, function, hir_module, environment)) return true;
-        if (!value.effect_input && !value.effect_output) return false;
+        if ((!value.effect_input && !value.effect_output) || value.undefines_memory) return false;
         if ((value.kind == ValueKind::LifetimeStart ||
              value.kind == ValueKind::LifetimeEnd) && value.slot) {
             return false;
