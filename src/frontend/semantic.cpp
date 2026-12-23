@@ -19207,6 +19207,20 @@ EvaluationTask<bool> evaluate_enumerations_async(Program& program, Diagnostics& 
     // references: a layout query can instantiate further records and enums.
     const auto last = through ? std::min(program.enumerations.size(), through->declaration + 1)
                               : program.enumerations.size();
+    // A name declared twice names no enumerator, so an initializer that uses
+    // it would only report an unresolved name.
+    for (auto index = first; index < last; ++index) {
+        const auto& enumeration = program.enumerations[index];
+        const auto owner = enumeration.nominal_identity;
+        if (enumeration.local || enumeration.repeated || (owner && owner->generic_owner)) continue;
+        for (const auto& enumerator : enumeration.enumerators) {
+            const auto [declared, inserted] = names.try_emplace(enumerator.name, enumerator.location);
+            if (inserted) continue;
+            diagnostics.error(enumerator.location, "enumerator '" + enumerator.name + "' is declared more than once");
+            diagnostics.note(declared->second, "the other declaration is here");
+        }
+    }
+    if (diagnostics.errors() != errors) co_return false;
     for (auto index = first; index < last; ++index) {
         const auto owner = program.enumerations[index].nominal_identity;
         if (owner && owner->generic_owner) continue;
@@ -19228,17 +19242,6 @@ EvaluationTask<bool> evaluate_enumerations_async(Program& program, Diagnostics& 
             }
             const auto location = program.enumerations[index].enumerators[item].location;
             const auto underlying = program.enumerations[index].underlying;
-            if (!program.enumerations[index].local && !program.enumerations[index].repeated) {
-                const auto [declared, inserted] =
-                    names.try_emplace(program.enumerations[index].enumerators[item].name, location);
-                if (!inserted) {
-                    diagnostics.error(location,
-                                      "enumerator '" + program.enumerations[index].enumerators[item].name +
-                                          "' is declared more than once");
-                    diagnostics.note(declared->second, "the other declaration is here");
-                    continue;
-                }
-            }
             std::optional<EvalValue> value;
             if (const auto known = program.enumerations[index].enumerators[item].value) {
                 value = EvalValue{known->value, clone_type(type)};

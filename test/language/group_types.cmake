@@ -107,6 +107,8 @@ reject(enumeration_differs "enumeration 'E' is defined differently in another so
     "enum E { A0, A1 };\n" "enum E { A0, A1, A2 };\n")
 reject(enumerator_conflict "enumerator 'K0' is declared more than once"
     "enum { K0, K1 };\n" "enum { K0, K2 };\n")
+reject(used_enumerator_conflict "enumerator 'K0' is declared more than once"
+    "enum { K0, K1 = K0 + 2 };\n" "enum { K2, K0 };\n")
 file(WRITE "${OUTPUT}/same_unit.x" "struct P { i32 x; };\nstruct P { i32 x; };\n")
 execute_process(COMMAND "${CC}" -S "${OUTPUT}/same_unit.x" -o "${OUTPUT}/same_unit.s"
     RESULT_VARIABLE status OUTPUT_VARIABLE out ERROR_VARIABLE err)
