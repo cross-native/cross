@@ -1315,8 +1315,9 @@ lvalues has no acquired effective type; for a later non-modifying access its
 effective type is the lvalue type used for that access. An lvalue access must
 otherwise use a compatible type, the corresponding signed or unsigned type,
 an aggregate containing such a type, or an `i8` or `u8` type. The byte types
-may inspect or modify any object representation. A type in a declared byte
-order is compatible with the same type in any other order for these rules.
+may inspect or modify any object representation. For these rules an
+enumeration type stands for its underlying integer type, and a type in a
+declared byte order is compatible with the same type in any other order.
 
 An object definition with `[[storage]]` provides raw storage with no declared
 effective type, so its bytes acquire effective types by the rules above.
