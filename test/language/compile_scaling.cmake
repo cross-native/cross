@@ -223,3 +223,13 @@ compile(computed_table_readers -O2 "static const u32 scale = 2u32;\n\
 static u32 twice(in u32 x) { return x * 2u32; }\n\
 static const u32 table[1024] = { ${computed_entries}};\n\
 static u32 pick<u32 N>() { return N; }\n${readers}${generic_readers}")
+
+# A macro can look up every name that is visible where it is declared or used.
+# The declarations of a file share those names instead of copying them, so a
+# file with thousands of names and one macro stays within the default budgets.
+set(names "[[macro]] static $::meta::tokens empty(in $::meta::tokens input) { return $::quote { }; }\n")
+foreach(index RANGE 0 3999)
+    string(APPEND names "enum E${index} { NAME_${index} = ${index} };\n\
+global i32 add_${index}(in i32 x) { return x + NAME_${index}; }\n")
+endforeach()
+compile(macro_names -O0 "${names}")

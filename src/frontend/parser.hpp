@@ -4,6 +4,7 @@
 
 #include "frontend/ast.hpp"
 #include "frontend/lexer.hpp"
+#include "frontend/name_table.hpp"
 #include "frontend/syntax.hpp"
 #include "frontend/evaluation_task.hpp"
 
@@ -512,7 +513,7 @@ private:
     };
     // Only generic functions need parameter-kind vectors. Ordinary function
     // names share the value classifier instead of duplicating every snapshot.
-    std::unordered_map<std::string, GenericFunction> known_functions_;
+    NameTable<GenericFunction> known_functions_;
     void remember_function(const FunctionDecl& function);
     const GenericSignature* known_generic_parameters(const Expr& name) const;
     enum class OrdinaryNameKind { Object, Function };
@@ -521,13 +522,16 @@ private:
         ValueBinding binding;
         bool operator==(const OrdinaryName&) const = default;
     };
-    struct OrdinaryNames {
-        std::unordered_map<std::string, OrdinaryName> entries;
-        std::uint64_t storage{32};
-    };
-    // Context snapshots share this immutable view. Declarations detach before
-    // mutation; snapshot work is constant while retained storage stays charged.
-    std::shared_ptr<OrdinaryNames> known_ordinary_values_ = std::make_shared<OrdinaryNames>();
+    NameTable<OrdinaryName> known_ordinary_values_;
+    // The bytes that an entry adds to a retained context.
+    static std::uint64_t entry_storage(const std::string& name, const GenericFunction& function);
+    static std::uint64_t entry_storage(const std::string& name, const OrdinaryName& value);
+    static std::uint64_t entry_storage(const std::string& name, const AliasDefinitionPtr& alias);
+    template<class Value>
+    static void remember(NameTable<Value>& table, const std::string& name, Value value) {
+        const auto storage = entry_storage(name, value);
+        table.set(name, std::move(value), storage);
+    }
     void remember_ordinary_name(std::string_view name, OrdinaryNameKind kind,
                                 SourceLocation location = {}, ValueBinding binding = {});
     ValueBinding nonlocal_value_binding(std::string_view name, SourceLocation location,
@@ -783,7 +787,7 @@ private:
         std::shared_ptr<const CapturedTypeErrors> errors{};
         bool operator==(const EnumTag&) const = default;
     };
-    std::unordered_map<std::string, EnumTag> enum_types_;
+    NameTable<EnumTag> enum_types_;
     std::vector<EnumDecl> pending_enumerations_;
     std::vector<RecordDecl> pending_records_;
     struct RecordTag {
@@ -820,9 +824,11 @@ private:
             parser.generic_tag_owner_ = std::move(owner);
         }
     };
-    std::unordered_map<std::string, RecordTag> record_types_;
+    NameTable<RecordTag> record_types_;
+    static std::uint64_t entry_storage(const std::string& name, const EnumTag& tag);
+    static std::uint64_t entry_storage(const std::string& name, const RecordTag& tag);
     struct TagState {
-        std::unordered_map<std::string, RecordTag> records;
+        NameTable<RecordTag> records;
         NameMap<LocalTag> local;
         NameMap<ValueBinding> values;
         std::size_t depth{};
@@ -832,7 +838,7 @@ private:
     bool transfer_spliced_tags(Parser& child,
         const TagState& before,
         SourceLocation location);
-    std::unordered_map<std::string, AliasDefinitionPtr> type_aliases_;
+    NameTable<AliasDefinitionPtr> type_aliases_;
     struct DeclaredAlias {
         std::string name;
         AliasDefinitionPtr definition;
@@ -895,8 +901,8 @@ private:
     std::size_t scope_imports{};
     std::vector<TokenIdentity> import_declarations;
     std::vector<std::string> generic_types;
-    std::unordered_map<std::string, Parser::GenericFunction> functions;
-    std::shared_ptr<Parser::OrdinaryNames> ordinary_values;
+    NameTable<Parser::GenericFunction> functions;
+    NameTable<Parser::OrdinaryName> ordinary_values;
     std::vector<NameMap<ValueBinding>> values;
     std::vector<Parser::PrototypeScope> prototypes;
     std::vector<NameMap<AliasDefinitionPtr>> local_aliases;
@@ -911,9 +917,9 @@ private:
     // parsed with it. Scope provenance retains its original marks/stream.
     std::shared_ptr<const FragmentNamespaceLookup> fragment_context;
     std::size_t scope_event_base{};
-    std::unordered_map<std::string, AliasDefinitionPtr> aliases;
-    std::unordered_map<std::string, Parser::EnumTag> enumerations;
-    std::unordered_map<std::string, Parser::RecordTag> records;
+    NameTable<AliasDefinitionPtr> aliases;
+    NameTable<Parser::EnumTag> enumerations;
+    NameTable<Parser::RecordTag> records;
     std::vector<ParameterDecl> parameters;
     std::vector<GenericParameter> generic_parameters;
     std::vector<Attribute::VariadicBinding> variadic_bindings;

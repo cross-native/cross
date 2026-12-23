@@ -448,7 +448,9 @@ TypePtr Parser::declare_retained_implicit_tag(std::string_view name, SourceLocat
     if (scope.block.source_unit) {
         type->nominal_identity = std::make_shared<const NominalTypeIdentity>(NominalTypeIdentity{
             origin.identity, source_unit, ++*nominal_occurrence_, scope.generic_owner, {}, scope.function_scope});
-    } else record_types_.try_emplace(type->nominal_name, RecordTag{is_union, false});
+    } else if (!record_types_.contains(type->nominal_name)) {
+        remember(record_types_, type->nominal_name, RecordTag{is_union, false});
+    }
     forward_tags_->storage += storage;
     forward_tags_->scopes[scope].emplace(key, copy_type(type));
     return type;
@@ -1020,9 +1022,7 @@ bool syntax_environment_same_lookup(const SyntaxParseEnvironment& left, const Sy
     // classifier tables and fragment provenance, never the lexical/header state.
     if (left.aliases != right.aliases || left.functions != right.functions ||
         left.records != right.records || left.enumerations != right.enumerations) return false;
-    if (left.ordinary_values != right.ordinary_values &&
-        (!left.ordinary_values || !right.ordinary_values ||
-         left.ordinary_values->entries != right.ordinary_values->entries)) return false;
+    if (left.ordinary_values != right.ordinary_values) return false;
     if (left.fragment_context == right.fragment_context) return true;
     if (!left.fragment_context || !right.fragment_context ||
         left.fragment_context->key != right.fragment_context->key ||
@@ -1046,6 +1046,27 @@ std::optional<SyntaxEntityId> syntax_resolve_entity(
         name, node.context->name_space, location, diagnostics);
 }
 
+std::uint64_t Parser::entry_storage(const std::string& name, const GenericFunction& function) {
+    return 160 + name.size() + function.parameters.size() * 8 + value_binding_storage(function.binding, {});
+}
+
+std::uint64_t Parser::entry_storage(const std::string& name, const OrdinaryName& value) {
+    return 128 + name.size() + value_binding_storage(value.binding, {});
+}
+
+std::uint64_t Parser::entry_storage(const std::string& name, const AliasDefinitionPtr& alias) {
+    return 32 + name.size() + alias->storage();
+}
+
+std::uint64_t Parser::entry_storage(const std::string& name, const EnumTag& tag) {
+    std::uint64_t storage = 64 + name.size();
+    if (tag.errors)
+        for (const auto& error : *tag.errors) storage += 96 + error.message.size();
+    return storage;
+}
+
+std::uint64_t Parser::entry_storage(const std::string& name, const RecordTag&) { return 48 + name.size(); }
+
 std::shared_ptr<const SyntaxParseEnvironment> Parser::snapshot_environment(
     std::shared_ptr<const FragmentNamespaceLookup> fragment_context) const {
     const auto execution = syntax_ ? syntax_->execution() : nullptr;
@@ -1062,11 +1083,9 @@ std::shared_ptr<const SyntaxParseEnvironment> Parser::snapshot_environment(
     const auto name = [&](std::string_view text) { add(32); add(text.size()); };
     const auto type = [&](const TypePtr& root) { type_storage(root, add, name, over_budget, maximum); };
     for (const auto& entry : active_generic_types_) name(entry);
-    for (const auto& [entry, function] : known_functions_) {
-        name(entry); add(128 + function.parameters.size() * 8);
-        add(value_binding_storage(function.binding, {}));
-    }
-    add(known_ordinary_values_->storage);
+    // Copies of the name tables share their entries.
+    add(known_functions_.storage() + known_ordinary_values_.storage() + type_aliases_.storage() +
+        enum_types_.storage() + record_types_.storage());
     for (const auto& scope : local_scopes_) {
         add(32);
         for (const auto& [entry, binding] : scope) {
@@ -1099,13 +1118,6 @@ std::shared_ptr<const SyntaxParseEnvironment> Parser::snapshot_environment(
         for (const auto& entry : ambiguity.ordinary) name(entry.spelling);
         for (const auto& entry : ambiguity.tags) name(entry.spelling);
     }
-    for (const auto& [entry, value] : type_aliases_) { name(entry); add(value->storage()); }
-    for (const auto& [entry, value] : enum_types_) {
-        name(entry); add(32);
-        if (value.errors)
-            for (const auto& error : *value.errors) { add(64); name(error.message); }
-    }
-    for (const auto& [entry, value] : record_types_) { (void)value; name(entry); add(16); }
     if (syntax_) {
         for (const auto& scope : syntax_->imports()) {
             add(32);
@@ -1216,8 +1228,7 @@ std::shared_ptr<const SyntaxParseEnvironment> Parser::refine_namespace_environme
                 });
             if (same) return cached;
         }
-    if (execution && !execution->work(location, retained.functions.size() + retained.aliases.size() +
-            retained.records.size() + retained.enumerations.size() + retained.values.size() + 1)) return {};
+    if (execution && !execution->work(location, retained.values.size() + 1)) return {};
     auto result = std::make_shared<SyntaxParseEnvironment>(retained);
     result->fragment_context = std::move(lookup);
     auto storage = syntax_environment_storage(*result);
@@ -1237,63 +1248,34 @@ std::shared_ptr<const SyntaxParseEnvironment> Parser::refine_namespace_environme
     // Only declarations reachable through this fragment's namespace view can
     // enrich its context. Copying all current maps would expose destination
     // declarations to a context that never contained them.
+    const auto copy_entry = [&](const auto& from, auto& to, const std::string& name) {
+        const auto* found = from.find(name);
+        if (!found || to.contains(name)) return true;
+        const auto storage = entry_storage(name, *found);
+        if (!charge(storage)) return false;
+        to.set(name, *found, storage);
+        return true;
+    };
     const auto copy_name = [&](const std::string& name, FragmentNameDomain domain) {
         if (!work()) return false;
         if (domain != FragmentNameDomain::Tag) {
-            if (const auto found = type_aliases_.find(name);
-                found != type_aliases_.end() && !result->aliases.contains(name)) {
-                if (!charge(32 + name.size() + found->second->storage())) return false;
-                result->aliases.emplace(name, found->second);
-            }
-            if (const auto found = known_functions_.find(name);
-                found != known_functions_.end() && !result->functions.contains(name)) {
-                if (!charge(160 + name.size() + found->second.parameters.size() * 8 +
-                        value_binding_storage(found->second.binding, {}))) return false;
-                result->functions.emplace(name, found->second);
-            }
-            if (const auto found = known_ordinary_values_->entries.find(name);
-                found != known_ordinary_values_->entries.end() &&
-                (!result->ordinary_values || !result->ordinary_values->entries.contains(name))) {
-                const auto amount = 128 + name.size();
-                if (!charge(amount)) return false;
-                if (!result->ordinary_values) result->ordinary_values = std::make_shared<OrdinaryNames>();
-                if (!result->ordinary_values.unique()) {
-                    if (!work(result->ordinary_values->entries.size() + 1)) return false;
-                    result->ordinary_values = std::make_shared<OrdinaryNames>(*result->ordinary_values);
-                }
-                result->ordinary_values->entries.emplace(name, found->second);
-                result->ordinary_values->storage += amount;
-            }
+            if (!copy_entry(type_aliases_, result->aliases, name) ||
+                !copy_entry(known_functions_, result->functions, name) ||
+                !copy_entry(known_ordinary_values_, result->ordinary_values, name)) return false;
         }
-        if (domain != FragmentNameDomain::Ordinary) {
-            if (const auto found = record_types_.find(name);
-                found != record_types_.end() && !result->records.contains(name)) {
-                if (!charge(48 + name.size())) return false;
-                result->records.emplace(name, found->second);
-            }
-            if (const auto found = enum_types_.find(name);
-                found != enum_types_.end() && !result->enumerations.contains(name)) {
-                auto amount = 64 + name.size();
-                if (found->second.errors)
-                    for (const auto& error : *found->second.errors) amount += 96 + error.message.size();
-                if (!charge(amount)) return false;
-                result->enumerations.emplace(name, found->second);
-            }
-        }
-        return true;
+        return domain == FragmentNameDomain::Ordinary ||
+            (copy_entry(record_types_, result->records, name) && copy_entry(enum_types_, result->enumerations, name));
     };
     const auto copy_namespace = [&](const std::string& prefix) {
-        const auto copy_map = [&](const auto& map) {
-            for (const auto& [name, value] : map) {
-                (void)value;
-                if (!work()) return false;
-                if (name.starts_with(prefix) && std::string_view(name).substr(prefix.size()).starts_with("::") &&
-                    !copy_name(name, FragmentNameDomain::Namespace)) return false;
-            }
-            return true;
+        const auto copy_table = [&](const auto& table) {
+            return table.each([&](const std::string& name, const auto&) {
+                return work() && (!name.starts_with(prefix) ||
+                    !std::string_view(name).substr(prefix.size()).starts_with("::") ||
+                    copy_name(name, FragmentNameDomain::Namespace));
+            });
         };
-        return copy_map(type_aliases_) && copy_map(known_functions_) && copy_map(known_ordinary_values_->entries) &&
-            copy_map(record_types_) && copy_map(enum_types_);
+        return copy_table(type_aliases_) && copy_table(known_functions_) && copy_table(known_ordinary_values_) &&
+            copy_table(record_types_) && copy_table(enum_types_);
     };
     for (const auto& scope : result->fragment_context->scopes) {
         const auto copy_domain = [&](const auto& names, FragmentNameDomain domain) {
@@ -1452,8 +1434,7 @@ void Parser::restore_environment(const SyntaxParseEnvironment& environment,
     current_scope_imports_ = environment.scope_imports;
     active_generic_types_ = environment.generic_types;
     known_functions_ = environment.functions;
-    known_ordinary_values_ = environment.ordinary_values
-        ? environment.ordinary_values : std::make_shared<OrdinaryNames>();
+    known_ordinary_values_ = environment.ordinary_values;
     local_scopes_ = environment.values;
     prototype_scopes_ = environment.prototypes;
     local_type_scopes_ = environment.local_aliases;

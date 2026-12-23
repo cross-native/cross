@@ -228,7 +228,7 @@ public:
     std::vector<Token> prepare(const SourceFile& source);
     bool validate_functions();
     ContinuationTask<bool> validate_functions_async();
-    void publish_declarations(const Program& program,
+    void publish_declarations(Program& program,
         std::span<const RecordDecl> pending_records = {},
         std::span<const EnumDecl> pending_enumerations = {});
     const FunctionDecl* define_function(const std::vector<Token>& tokens, std::size_t& index, std::string_view name_space,

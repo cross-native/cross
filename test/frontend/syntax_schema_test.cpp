@@ -17,27 +17,21 @@ struct SyntaxParseEnvironmentTestAccess {
         return environment.header_bindings;
     }
     static void alias(SyntaxParseEnvironment& environment, std::string name, TypePtr type) {
-        environment.aliases.emplace(std::move(name),
-            std::make_shared<const AliasDefinition>(type, 224));
+        environment.aliases.add(name, std::make_shared<const AliasDefinition>(type, 224), 0);
     }
     static void function(SyntaxParseEnvironment& environment, std::string name) {
-        auto table = environment.ordinary_values
-            ? std::make_shared<decltype(environment.ordinary_values)::element_type>(*environment.ordinary_values)
-            : std::make_shared<decltype(environment.ordinary_values)::element_type>();
-        table->storage += 128 + name.size();
-        using Entry = decltype(table->entries)::mapped_type;
-        table->entries.emplace(std::move(name), Entry{decltype(Entry::kind)::Function, {}});
-        environment.ordinary_values = std::move(table);
+        using Entry = std::remove_cvref_t<decltype(*environment.ordinary_values.find(name))>;
+        environment.ordinary_values.add(name, Entry{decltype(Entry::kind)::Function, {}}, 128 + name.size());
     }
     static void generic(SyntaxParseEnvironment& environment, bool value, ValueBinding binding = {}) {
-        environment.functions["generic"] = {{value ? ValuePlacementIdentity::GenericParameterKind::Value
-            : ValuePlacementIdentity::GenericParameterKind::Type}, std::move(binding)};
+        environment.functions.set("generic", {{value ? ValuePlacementIdentity::GenericParameterKind::Value
+            : ValuePlacementIdentity::GenericParameterKind::Type}, std::move(binding)}, 0);
     }
     static void record(SyntaxParseEnvironment& environment, bool complete) {
-        environment.records["Record"] = {false, complete};
+        environment.records.set("Record", {false, complete}, 0);
     }
     static void enumeration(SyntaxParseEnvironment& environment, BuiltinType underlying) {
-        environment.enumerations["Enum"] = {underlying, {}};
+        environment.enumerations.set("Enum", {underlying, {}}, 0);
     }
     static void fragment(SyntaxParseEnvironment& environment, std::shared_ptr<const FragmentNamespaceLookup> lookup) {
         environment.fragment_context = std::move(lookup);

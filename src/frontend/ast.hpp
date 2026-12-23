@@ -1100,6 +1100,8 @@ struct Program {
     // snapshots are not ordinary callable symbols and never enter runtime HIR.
     std::vector<std::unique_ptr<FunctionDecl>> expansion_definitions;
     std::vector<std::unique_ptr<ObjectDecl>> objects;
+    // How many declarations a unit has made known to its macros.
+    struct Published { std::size_t functions{}, objects{}, records{}, enumerations{}; } published{};
     mutable FunctionSourceIndex function_index;
     mutable SourceNameIndex<FunctionDecl> evaluation_definition_index;
     mutable SourceNameIndex<ObjectDecl> object_index;

@@ -491,20 +491,24 @@ std::vector<Token> SyntaxExecution::prepare(const SourceFile& source) {
     return Lexer(source, diagnostics_).lex();
 }
 
-void SyntaxExecution::publish_declarations(const Program& program,
+void SyntaxExecution::publish_declarations(Program& program,
     std::span<const RecordDecl> pending_records, std::span<const EnumDecl> pending_enumerations) {
     const auto published = [&] {
         return declarations_.functions.size() + declarations_.objects.size() +
             declarations_.records.size() + declarations_.enumerations.size();
     };
     const auto before = published();
-    for (const auto& function : program.functions)
+    // A program only grows while it is parsed.
+    const auto fresh = [](const auto& declarations, std::size_t& known) {
+        return std::span(declarations).subspan(std::exchange(known, declarations.size()));
+    };
+    for (const auto& function : fresh(program.functions, program.published.functions))
         if (published_functions_.insert(function.get()).second) {
             declarations_.published_constant_name(function->name);
             if (function->attribute("operator")) declarations_.published_constant_name("operator");
             declarations_.functions.push_back(copy_evaluation_declaration(*function));
         }
-    for (const auto& object : program.objects)
+    for (const auto& object : fresh(program.objects, program.published.objects))
         if (published_objects_.insert(object.get()).second) {
             declarations_.published_constant_name(object->name);
             declarations_.objects.push_back(copy_evaluation_declaration(*object));
@@ -516,7 +520,7 @@ void SyntaxExecution::publish_declarations(const Program& program,
         declarations_.published_constant_name(record.name);
         declarations_.records.push_back(copy_evaluation_declaration(record));
     };
-    for (const auto& record : program.records) publish_record(record);
+    for (const auto& record : fresh(program.records, program.published.records)) publish_record(record);
     for (const auto& record : pending_records) publish_record(record);
     const auto publish_enumeration = [&](const EnumDecl& enumeration) {
         if (published_enumerations_.insert(enumeration.nominal_key()).second) {
@@ -525,7 +529,8 @@ void SyntaxExecution::publish_declarations(const Program& program,
             declarations_.enumerations.push_back(copy_evaluation_declaration(enumeration));
         }
     };
-    for (const auto& enumeration : program.enumerations) publish_enumeration(enumeration);
+    for (const auto& enumeration : fresh(program.enumerations, program.published.enumerations))
+        publish_enumeration(enumeration);
     for (const auto& enumeration : pending_enumerations) publish_enumeration(enumeration);
     // Private values and incomplete generic instances still use the whole
     // publication phase. Shared initializers also track individual names.

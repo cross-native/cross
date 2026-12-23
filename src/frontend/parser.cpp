@@ -513,7 +513,8 @@ EvaluationTask<std::optional<SyntaxExecution::Output>> Parser::expand_at_positio
     auto execution = syntax_->execution();
     // Definitions read so far, such as block-scope records, are complete
     // where the expansion runs.
-    execution->publish_declarations(Program{}, pending_records_, pending_enumerations_);
+    Program none;
+    execution->publish_declarations(none, pending_records_, pending_enumerations_);
     if (macro_start()) {
         auto name = co_await parse_qualified_name_async(SyntaxProduction::QualifiedName, true);
         ++index_; // '!'
@@ -2181,31 +2182,32 @@ bool Parser::transfer_spliced_tags(
             else transferred_enumerators.emplace(key, enumerator.binding);
         }
     }
-    for (const auto& [name, tag] : child.record_types_) {
-        const auto prior = prior_records.find(name);
-        if (prior != prior_records.end() &&
-            prior->second.is_union == tag.is_union &&
-            prior->second.complete == tag.complete) continue;
+    const auto changed = [&](const std::string& name, const RecordTag& tag) {
+        const auto* prior = prior_records.find(name);
+        return !prior || prior->is_union != tag.is_union || prior->complete != tag.complete;
+    };
+    child.record_types_.each([&](const std::string& name, const RecordTag& tag) {
+        if (!changed(name, tag)) return true;
         if (enum_types_.contains(name))
             diagnostics_.error(location,
                 "spliced record tag '" + name + "' conflicts with a destination enumeration");
-        const auto destination = record_types_.find(name);
-        if (destination == record_types_.end()) continue;
-        if (destination->second.is_union != tag.is_union)
+        const auto* destination = record_types_.find(name);
+        if (!destination) return true;
+        if (destination->is_union != tag.is_union)
             diagnostics_.error(location,
                 "spliced record tag '" + name + "' conflicts with the destination record kind");
-        else if (tag.complete && destination->second.complete)
+        else if (tag.complete && destination->complete)
             diagnostics_.error(location,
                 "spliced record tag '" + name + "' duplicates a destination definition");
-    }
+        return true;
+    });
     for (const auto& enumeration : child.pending_enumerations_) {
         if (enumeration.local || enumeration.name.empty()) continue;
         if (record_types_.contains(enumeration.name))
             diagnostics_.error(location,
                 "spliced enumeration '" + enumeration.name + "' conflicts with a destination record");
-        if (const auto destination = enum_types_.find(enumeration.name);
-            destination != enum_types_.end() &&
-            destination->second.underlying != enumeration.underlying)
+        if (const auto* destination = enum_types_.find(enumeration.name);
+            destination && destination->underlying != enumeration.underlying)
             diagnostics_.error(location,
                 "spliced enumeration '" + enumeration.name +
                 "' conflicts with the destination underlying type");
@@ -2230,20 +2232,20 @@ bool Parser::transfer_spliced_tags(
             std::any_of(child.pending_enumerations_.begin(), child.pending_enumerations_.end(),
                 [&](const auto& enumeration) { return enumeration.name.empty() && enumeration.nominal_key() == binding->type; }))
             tag_rebindings_[key] = binding;
-    for (const auto& [name, tag] : child.record_types_) {
-        const auto prior = prior_records.find(name);
-        if (prior != prior_records.end() &&
-            prior->second.is_union == tag.is_union &&
-            prior->second.complete == tag.complete) continue;
-        auto [destination, inserted] = record_types_.emplace(name, tag);
-        if (!inserted && tag.complete) destination->second.complete = true;
-    }
+    child.record_types_.each([&](const std::string& name, const RecordTag& tag) {
+        if (!changed(name, tag)) return true;
+        const auto* destination = record_types_.find(name);
+        auto merged = destination ? *destination : tag;
+        merged.complete |= tag.complete;
+        remember(record_types_, name, std::move(merged));
+        return true;
+    });
     for (auto& record : child.pending_records_)
         pending_records_.push_back(std::move(record));
     for (auto& enumeration : child.pending_enumerations_) {
         if (!enumeration.local) {
             if (!enumeration.name.empty())
-                enum_types_[enumeration.name] = {enumeration.underlying, enumeration.captured_type_errors};
+                remember(enum_types_, enumeration.name, EnumTag{enumeration.underlying, enumeration.captured_type_errors});
             for (const auto& enumerator : enumeration.enumerators)
                 remember_ordinary_name(enumerator.name, OrdinaryNameKind::Object,
                     enumerator.location, enumerator.binding);
@@ -2947,8 +2949,8 @@ void Parser::transfer_alias_rebindings(const Parser& child, const AliasDefinitio
 
 AliasDefinitionPtr Parser::resolve_type_alias(std::string_view name, std::string* selected) const {
     if (name.starts_with("::")) {
-        const auto found = type_aliases_.find(std::string(name.substr(2)));
-        return found == type_aliases_.end() ? AliasDefinitionPtr{} : found->second;
+        const auto* found = type_aliases_.find(std::string(name.substr(2)));
+        return found ? *found : AliasDefinitionPtr{};
     }
     if (const auto binding = bound_type_alias(name)) return binding;
     const auto origin = token_origin(current().location);
@@ -2985,10 +2987,10 @@ AliasDefinitionPtr Parser::resolve_type_alias(std::string_view name, std::string
         }
     }
     const auto find = [&](const std::string& candidate) -> AliasDefinitionPtr {
-        const auto found = type_aliases_.find(candidate);
-        if (found == type_aliases_.end()) return {};
+        const auto* found = type_aliases_.find(candidate);
+        if (!found) return {};
         if (selected) *selected = candidate;
-        return found->second;
+        return *found;
     };
     if (const auto introduced = fragment_name(name, current().location, FragmentNameDomain::Ordinary))
         return find(introduced->destination);
@@ -3000,7 +3002,7 @@ AliasDefinitionPtr Parser::resolve_type_alias(std::string_view name, std::string
     use.context = &lookup;
     for (const auto& candidate : namespace_candidates(use)) {
         if (const auto type = find(candidate)) return type;
-        if (known_ordinary_values_->entries.contains(candidate)) return {};
+        if (known_ordinary_values_.contains(candidate)) return {};
     }
     return {};
 }
@@ -3229,11 +3231,10 @@ void Parser::import_carried(const std::shared_ptr<const CarriedDefinitions>& car
 TypePtr Parser::resolve_tag_type(std::string_view name, const Token& token) const {
     if (name.starts_with("::")) {
         const std::string global(name.substr(2));
-        if (const auto found = record_types_.find(global); found != record_types_.end())
-            return record_type(global, found->second.is_union);
-        if (const auto found = enum_types_.find(global); found != enum_types_.end()) {
-            auto type = enum_type(global, found->second.underlying);
-            type->captured_tag_errors = found->second.errors;
+        if (const auto* found = record_types_.find(global)) return record_type(global, found->is_union);
+        if (const auto* found = enum_types_.find(global)) {
+            auto type = enum_type(global, found->underlying);
+            type->captured_tag_errors = found->errors;
             return type;
         }
         return {};
@@ -3279,11 +3280,11 @@ TypePtr Parser::resolve_tag_type(std::string_view name, const Token& token) cons
     if (const auto introduced = fragment_name(name, location, FragmentNameDomain::Tag))
         candidates = {introduced->destination};
     for (const auto& candidate : candidates) {
-        if (const auto found = record_types_.find(candidate); found != record_types_.end())
-            return rebind_tag_types(record_type(candidate, found->second.is_union));
-        if (const auto found = enum_types_.find(candidate); found != enum_types_.end()) {
-            auto type = enum_type(candidate, found->second.underlying);
-            type->captured_tag_errors = found->second.errors;
+        if (const auto* found = record_types_.find(candidate))
+            return rebind_tag_types(record_type(candidate, found->is_union));
+        if (const auto* found = enum_types_.find(candidate)) {
+            auto type = enum_type(candidate, found->underlying);
+            type->captured_tag_errors = found->errors;
             return rebind_tag_types(std::move(type));
         }
     }
@@ -3305,8 +3306,8 @@ void Parser::warn_tag_shadow(std::string_view name, const TypePtr& type, SourceL
 const Parser::GenericSignature* Parser::tag_generic_signature(const TypePtr& type, SourceLocation use) const {
     if (!type || type->kind != Type::Kind::Record) return nullptr;
     if (!type->nominal_identity) {
-        const auto found = record_types_.find(type->nominal_name);
-        return found == record_types_.end() ? nullptr : &found->second.generic;
+        const auto* found = record_types_.find(type->nominal_name);
+        return found ? &found->generic : nullptr;
     }
     const NameKey name(type->nominal_name, use);
     for (auto scope = local_tag_scopes_.rbegin(); scope != local_tag_scopes_.rend(); ++scope) {
@@ -3932,20 +3933,21 @@ EvaluationTask<TypePtr> Parser::parse_type_async(bool record_specifiers,
                         declaration.repeated = repeated_group_definition(is_union ? "union" : "struct",
                             declaration.name, keyword_index, *end, declaration.attributes, location,
                             declaration.nominal_identity);
-                    auto [tag, inserted] = record_types_.emplace(
-                        declaration.name, RecordTag{is_union, true, signature});
-                    if (!inserted && tag->second.is_union != is_union) {
+                    const auto* known = record_types_.find(declaration.name);
+                    auto tag = known ? *known : RecordTag{is_union, false, signature};
+                    if (tag.is_union != is_union) {
                         diagnostics_.error(location, "record tag '" + declaration.name +
                             "' was previously declared with the other record kind");
-                    } else if (!inserted && tag->second.generic != signature) {
+                    } else if (tag.generic != signature) {
                         diagnostics_.error(location, "record tag '" + declaration.name + "' was previously declared " +
-                            (tag->second.generic.empty() ? "without generic parameters"
+                            (tag.generic.empty() ? "without generic parameters"
                              : signature.empty() ? "with generic parameters" : "with a different generic parameter list"));
-                    } else if (!inserted && tag->second.complete) {
+                    } else if (tag.complete) {
                         diagnostics_.error(location,
                             "duplicate definition of record '" + declaration.name + "'");
                     }
-                    tag->second.complete = true;
+                    tag.complete = true;
+                    remember(record_types_, declaration.name, std::move(tag));
                 }
                 remember_tag_binding(name ? name_index : keyword_index,
                     name ? *name : is_union ? "union" : "struct", record_type(declaration), true);
@@ -3991,7 +3993,7 @@ EvaluationTask<TypePtr> Parser::parse_type_async(bool record_specifiers,
                         ? origin.context->name_space : active_namespace_;
                     const auto canonical = name->find("::") == std::string::npos
                         ? join_namespace(name_space, *name) : *name;
-                    record_types_.emplace(canonical, RecordTag{is_union, false});
+                    if (!record_types_.contains(canonical)) remember(record_types_, canonical, RecordTag{is_union, false});
                     type = record_type(canonical, is_union);
                     declares_tag = true;
                 } else if (type->kind != Type::Kind::Record) {
@@ -4091,12 +4093,13 @@ EvaluationTask<TypePtr> Parser::parse_type_async(bool record_specifiers,
                         declaration.repeated = repeated_group_definition("enum", declaration.name,
                             keyword_index, *end, declaration.attributes, location, declaration.nominal_identity);
                 if (name && !local_tag) {
-                    const auto found = enum_types_.find(declaration.name);
-                    if (found != enum_types_.end() && found->second.underlying != declaration.underlying) {
+                    const auto* found = enum_types_.find(declaration.name);
+                    if (found && found->underlying != declaration.underlying) {
                         diagnostics_.error(location, "enumeration '" + declaration.name +
                             "' redeclared with a different underlying type");
                     } else {
-                        enum_types_[declaration.name] = {declaration.underlying, declaration.captured_type_errors};
+                        remember(enum_types_, declaration.name,
+                                 EnumTag{declaration.underlying, declaration.captured_type_errors});
                     }
                 }
                 type = enum_type(declaration);
@@ -4600,29 +4603,22 @@ void Parser::remember_ordinary_name(std::string_view name, OrdinaryNameKind kind
     if (location.valid() && !active_namespace_.empty() && name.starts_with(active_namespace_ + "::"))
         remember_fragment_name(name.substr(active_namespace_.size() + 2), name, location,
             FragmentNameDomain::Ordinary, binding);
-    if (known_ordinary_values_->entries.contains(std::string(name))) return;
+    if (known_ordinary_values_.contains(std::string(name))) return;
     if (!location.valid()) location = std::as_const(*this).current().location;
     const auto execution = syntax_ ? syntax_->execution() : nullptr;
-    if (execution && !execution->work(location,
-            known_ordinary_values_.unique() ? 1 : known_ordinary_values_->entries.size() + 1)) {
+    if (execution && !execution->work(location)) {
         public_tree_failed_ = true;
         return;
     }
-    if (!known_ordinary_values_.unique())
-        known_ordinary_values_ = std::make_shared<OrdinaryNames>(*known_ordinary_values_);
-    known_ordinary_values_->entries.emplace(name, OrdinaryName{kind, binding});
-    known_ordinary_values_->storage += 128 + name.size();
-    known_ordinary_values_->storage += value_binding_storage(binding, {});
+    remember(known_ordinary_values_, std::string(name), OrdinaryName{kind, binding});
 }
 
 const ValueBinding* Parser::destination_value_binding(const std::string& name) const {
     if (declaration_destination_)
         if (const auto* binding = declaration_destination_->destination_value_binding(name))
             return binding;
-    if (const auto found = known_ordinary_values_->entries.find(name);
-        found != known_ordinary_values_->entries.end()) return &found->second.binding;
-    if (const auto found = known_functions_.find(name); found != known_functions_.end())
-        return &found->second.binding;
+    if (const auto* found = known_ordinary_values_.find(name)) return &found->binding;
+    if (const auto* found = known_functions_.find(name)) return &found->binding;
     return nullptr;
 }
 
@@ -4693,16 +4689,13 @@ ValueBinding Parser::nonlocal_value_binding(std::string_view name, SourceLocatio
     const auto origin = token_origin(location);
     const auto* captured = origin.value_context_captured && origin.context
         ? origin.context->parse_environment.get() : nullptr;
-    const auto& values = captured && captured->ordinary_values
-        ? captured->ordinary_values->entries : known_ordinary_values_->entries;
+    const auto& values = captured ? captured->ordinary_values : known_ordinary_values_;
     const auto& functions = captured ? captured->functions : known_functions_;
     NameUse use(name, location);
     use.context = &context;
     for (const auto& candidate : namespace_candidates(use)) {
-        if (const auto found = values.find(candidate); found != values.end())
-            return found->second.binding;
-        if (const auto found = functions.find(candidate); found != functions.end())
-            return found->second.binding;
+        if (const auto* found = values.find(candidate)) return found->binding;
+        if (const auto* found = functions.find(candidate)) return found->binding;
     }
     return {};
 }
@@ -4715,7 +4708,8 @@ void Parser::remember_function(const FunctionDecl& function) {
     GenericSignature signature;
     for (const auto& parameter : function.generic_parameters)
         signature.push_back(parameter.value_type ? GenericParameterKind::Value : GenericParameterKind::Type);
-    known_functions_.try_emplace(function.name, GenericFunction{std::move(signature), function.binding});
+    if (!known_functions_.contains(function.name))
+        remember(known_functions_, function.name, GenericFunction{std::move(signature), function.binding});
 }
 
 const Parser::GenericSignature* Parser::known_generic_parameters(const Expr& expression) const {
@@ -4740,9 +4734,9 @@ const Parser::GenericSignature* Parser::known_generic_parameters(const Expr& exp
             if (scope->contains(NameKey(name.text, name.location))) return nullptr;
     for (const auto& candidate : namespace_candidates(
              NameUse{name}, active_namespace_, active_imports_)) {
-        if (known_ordinary_values_->entries.contains(candidate)) return nullptr;
-        if (const auto found = known_functions_.find(candidate);
-            found != known_functions_.end() && !found->second.parameters.empty()) return &found->second.parameters;
+        if (known_ordinary_values_.contains(candidate)) return nullptr;
+        if (const auto* found = known_functions_.find(candidate); found && !found->parameters.empty())
+            return &found->parameters;
     }
     return nullptr;
 }
@@ -5302,7 +5296,6 @@ AliasDefinitionPtr Parser::register_typedef(SourceLocation location, std::string
         }
         return true;
     };
-    auto& aliases = type_aliases_;
     if (!binds_at_file_scope()) {
         const NameKey key(name, location);
         if (local_scopes_.back().contains(key)) {
@@ -5317,13 +5310,13 @@ AliasDefinitionPtr Parser::register_typedef(SourceLocation location, std::string
         }
         local[key] = definition;
     } else {
-        const auto found = aliases.find(name);
-        if (found != aliases.end() && !compatible(found->second)) {
+        const auto* found = type_aliases_.find(name);
+        if (found && !compatible(*found)) {
             diagnostics_.error(location,
                                "typedef '" + name + "' redeclared with a different type");
             return {};
         }
-        aliases[name] = definition;
+        remember(type_aliases_, name, definition);
     }
     TypeRequirement requirement{type, compatible_with, location, active_namespace_, name};
     if (std::any_of(attributes.begin(), attributes.end(),
@@ -5395,9 +5388,8 @@ EvaluationTask<void> Parser::parse_external_node_splice_async(
                 "structured declaration splice cannot contain a function definition");
     for (const auto& alias : child->declared_aliases_) {
         if (alias.scope_depth != 0) continue;
-        if (const auto found = type_aliases_.find(alias.name);
-            found != type_aliases_.end() &&
-            !same_type(found->second->instantiate(), alias.definition->instantiate()))
+        if (const auto* found = type_aliases_.find(alias.name);
+            found && !same_type((*found)->instantiate(), alias.definition->instantiate()))
             diagnostics_.error(item.location,
                 "spliced typedef '" + alias.name + "' has a different destination type");
     }
@@ -5405,8 +5397,8 @@ EvaluationTask<void> Parser::parse_external_node_splice_async(
         if (record_types_.contains(enumeration.name))
             diagnostics_.error(item.location,
                 "spliced enumeration '" + enumeration.name + "' conflicts with a destination record");
-        if (const auto found = enum_types_.find(enumeration.name);
-            found != enum_types_.end() && found->second.underlying != enumeration.underlying)
+        if (const auto* found = enum_types_.find(enumeration.name);
+            found && found->underlying != enumeration.underlying)
             diagnostics_.error(item.location,
                 "spliced enumeration '" + enumeration.name +
                 "' conflicts with the destination underlying type");
@@ -5432,14 +5424,14 @@ EvaluationTask<void> Parser::parse_external_node_splice_async(
             value_rebindings_[key] = binding;
     for (const auto& alias : child->declared_aliases_)
         if (alias.scope_depth == 0) {
-            type_aliases_.try_emplace(alias.name, alias.definition);
+            if (!type_aliases_.contains(alias.name)) remember(type_aliases_, alias.name, alias.definition);
             transfer_alias_rebindings(*child, alias.definition);
         }
     for (const auto& function : parsed.functions) remember_function(*function);
     for (const auto& object : parsed.objects)
         remember_ordinary_name(object->name, OrdinaryNameKind::Object, object->location, object->binding);
     for (const auto& enumeration : parsed.enumerations) {
-        enum_types_[enumeration.name] = {enumeration.underlying, enumeration.captured_type_errors};
+        remember(enum_types_, enumeration.name, EnumTag{enumeration.underlying, enumeration.captured_type_errors});
         for (const auto& enumerator : enumeration.enumerators)
             remember_ordinary_name(enumerator.name, OrdinaryNameKind::Object,
                 enumerator.location, enumerator.binding);
@@ -6506,13 +6498,12 @@ EvaluationTask<std::optional<std::string>> Parser::global_label_owner_async(std:
     const auto* captured = origin.value_context_captured && origin.context
         ? origin.context->parse_environment.get() : nullptr;
     const auto& functions = captured ? captured->functions : known_functions_;
-    const auto& values = captured && captured->ordinary_values
-        ? captured->ordinary_values->entries : known_ordinary_values_->entries;
+    const auto& values = captured ? captured->ordinary_values : known_ordinary_values_;
     const auto& aliases = captured ? captured->aliases : type_aliases_;
     for (const auto& candidate : namespace_candidates(use)) {
         if (functions.contains(candidate)) co_return candidate;
-        if (const auto found = values.find(candidate); found != values.end())
-            co_return found->second.kind == OrdinaryNameKind::Function ? std::optional(candidate) : std::nullopt;
+        if (const auto* found = values.find(candidate))
+            co_return found->kind == OrdinaryNameKind::Function ? std::optional(candidate) : std::nullopt;
         if (aliases.contains(candidate)) co_return {};
     }
     co_return {};
@@ -6610,13 +6601,13 @@ EvaluationTask<void> Parser::parse_enum_declaration_async(Program& program,
     declaration.name = *name;
     declaration.underlying = underlying;
     declaration.attributes = std::move(attributes);
-    const auto found = enum_types_.find(*name);
-    if (found != enum_types_.end() && found->second.underlying != underlying) {
+    const auto* found = enum_types_.find(*name);
+    if (found && found->underlying != underlying) {
         diagnostics_.error(location,
                            "enumeration '" + *name +
                                "' redeclared with a different underlying type");
     } else {
-        enum_types_[*name] = {underlying, declaration.captured_type_errors};
+        remember(enum_types_, *name, EnumTag{underlying, declaration.captured_type_errors});
     }
     if ((co_await current_async()).is("{"))
         if (const auto end = brace_group_end(index_))
@@ -6783,18 +6774,19 @@ EvaluationTask<void> Parser::parse_record_declaration_async(
     GenericSignature signature;
     for (const auto& parameter : declaration.generic_parameters)
         signature.push_back(parameter.value_type ? GenericParameterKind::Value : GenericParameterKind::Type);
-    auto [tag, inserted] = record_types_.emplace(
-        *name, RecordTag{is_union, false, signature});
+    const auto* known = record_types_.find(*name);
+    auto tag = known ? *known : RecordTag{is_union, false, signature};
+    if (!known) remember(record_types_, *name, tag);
     if (enum_types_.contains(*name))
         diagnostics_.error(location, "tag '" + *name +
             "' was previously declared as an enumeration");
-    if (!inserted && tag->second.is_union != is_union) {
+    if (tag.is_union != is_union) {
         diagnostics_.error(
             location, "record tag '" + *name +
                           "' was previously declared with the other record kind");
-    } else if (!inserted && tag->second.generic != signature) {
+    } else if (tag.generic != signature) {
         diagnostics_.error(location, "record tag '" + *name + "' was previously declared " +
-            (tag->second.generic.empty() ? "without generic parameters"
+            (tag.generic.empty() ? "without generic parameters"
              : signature.empty() ? "with generic parameters" : "with a different generic parameter list"));
     }
 
@@ -6813,11 +6805,12 @@ EvaluationTask<void> Parser::parse_record_declaration_async(
                 keyword_index, *end, declaration.attributes, location, declaration.nominal_identity);
     if ((co_await consume_async("{"))) {
         declaration.complete = true;
-        if (!inserted && tag->second.complete) {
+        if (tag.complete) {
             diagnostics_.error(location,
                                "duplicate definition of record '" + *name + "'");
         }
-        tag->second.complete = true;
+        tag.complete = true;
+        remember(record_types_, *name, std::move(tag));
         GenericRecordFrame generic_record(*this, declaration);
         co_await parse_record_members_async(declaration);
     }

@@ -21,7 +21,7 @@ struct ProvenanceOwnershipTestAccess {
     }
     static std::shared_ptr<const SyntaxContext> alias_context(const TypePtr& type) {
         auto environment = std::make_shared<SyntaxParseEnvironment>();
-        environment->aliases.emplace("retained", std::make_shared<AliasDefinition>(type, 224));
+        environment->aliases.add("retained", std::make_shared<AliasDefinition>(type, 224), 0);
         auto context = std::make_shared<SyntaxContext>();
         context->parse_environment = std::move(environment);
         return context;
