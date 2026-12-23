@@ -9622,7 +9622,7 @@ public:
         if (count && count <= std::numeric_limits<std::uint32_t>::max() &&
             fits_unsigned(UInt128{count}, program_.address_bits)) {
             type->lanes = static_cast<std::uint32_t>(count);
-            program_.change_constant_address_layout();
+            program_.completed_arrays.push_back(object);
         }
     }
 
@@ -23082,7 +23082,7 @@ EvaluationTask<bool> expand_evaluation_impl_async(Program& program, Diagnostics&
                 } else {
                     if (object->type->lanes == 0) {
                         object->type->lanes = static_cast<std::uint32_t>(bytes->size());
-                        program.change_constant_address_layout();
+                        program.completed_arrays.push_back(object);
                     }
                     auto replacement = std::make_unique<Expr>();
                     replacement->kind = Expr::Kind::ByteSequence;
@@ -23160,7 +23160,7 @@ EvaluationTask<bool> expand_evaluation_impl_async(Program& program, Diagnostics&
                                           object->initializer.get(),
                                           diagnostics);
             if (object->type && object->type->lanes != previous_lanes)
-                program.change_constant_address_layout();
+                program.completed_arrays.push_back(object);
             if (object->type && object->type->kind == Type::Kind::Array &&
                 object->type->lanes == 0)
                 diagnostics.error(object->initializer->location,

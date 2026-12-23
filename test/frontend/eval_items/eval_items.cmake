@@ -92,6 +92,25 @@ $::eval($::io::write("-", sum() == 8858 ? "c" : "bad"));
 ]=])
 run(table_strings 0 "abc" "${OUTPUT}/table_strings.x")
 
+# Tables of calls whose addresses need arrays that earlier tables completed.
+file(WRITE "${OUTPUT}/step_tables.x" [=[
+typedef struct Step { const void *place; i32 a; i32 b; } Step;
+[[eval_only]] static Step wait(i32 n) { return (Step){ .a = n }; }
+[[eval_only]] static Step at(const void *place, i32 n) { return (Step){ .place = place, .a = n }; }
+static const u8 name[] = "steps";
+const Step first[];
+global const Step first[] = { wait(1), wait(2), wait(3) };
+global const Step second[] = { at(&first[2], 4), at(&first + 1, (i32)sizeof(first)), at(&name + 1, 6) };
+global const Step third[] = { at(&second + 1, (i32)sizeof(second)) };
+]=])
+execute_process(COMMAND "${CC}" -target x86_64-unknown-linux-gnu -S -o - "${OUTPUT}/step_tables.x"
+    RESULT_VARIABLE status OUTPUT_VARIABLE assembly ERROR_VARIABLE errors)
+foreach(expected "first[+]32\n[^\n]*byte 4," "first[+]48\n[^\n]*byte 48," "name[+]6\n[^\n]*byte 6," "second[+]48\n[^\n]*byte 48,")
+    if(NOT status EQUAL 0 OR NOT assembly MATCHES "${expected}")
+        message(FATAL_ERROR "step_tables: missing ${expected}\n${errors}\n${assembly}")
+    endif()
+endforeach()
+
 # A declared output receives the bytes of each write in order; an output
 # that nothing writes is still written, empty.
 run(outputs 0 "stdout\n" "${SOURCE_DIR}/outputs.x"

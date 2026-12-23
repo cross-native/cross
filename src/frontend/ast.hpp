@@ -985,6 +985,9 @@ struct Program {
     // A private record view ends reuse for the rest of that pass.
     std::optional<std::uint64_t> constant_address_layout_revision;
     bool invalid_constant_address_context{};
+    // Arrays whose omitted bound became known since the shared context was
+    // built. It takes their types without being built again.
+    std::vector<const ObjectDecl*> completed_arrays;
     void change_constant_address_layout() {
         if (constant_address_layout_revision) ++*constant_address_layout_revision;
     }

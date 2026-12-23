@@ -1537,11 +1537,15 @@ ContinuationTask<bool> normalize_generic_pointer_async(Program& program, std::un
     std::optional<hir::Module> temporary;
     if (cache && revision && cache->module && cache->revision == revision && cache->module.use_count() == 1) {
         retained = cache->module;
+        for (const auto* object : std::exchange(program.completed_arrays, {}))
+            if (const auto found = retained->object_ids.find(object); found != retained->object_ids.end())
+                retained->objects[found->second.value].type = retained->intern_type(object->type);
         for (const auto& literal : cache->proofs.literals)
             if (!(co_await evaluate_target_integer_constant_async(program, *literal, diagnostics, {}, {})))
                 co_return false;
     } else {
         hir::ConstantContextProofs proofs;
+        auto completed = cache && revision ? std::exchange(program.completed_arrays, {}) : std::vector<const ObjectDecl*>{};
         // Declaration errors in a settled group belong to the group, even when
         // the particular address expression is being tried speculatively.
         auto& sink = cache && revision && cache->diagnostics ? *cache->diagnostics : diagnostics;
@@ -1560,6 +1564,8 @@ ContinuationTask<bool> normalize_generic_pointer_async(Program& program, std::un
             cache->module = retained;
             cache->proofs = std::move(proofs);
             cache->revision = revision;
+        } else {
+            program.completed_arrays.insert(program.completed_arrays.begin(), completed.begin(), completed.end());
         }
     }
     if (diagnostics.errors() != initial_errors || program.evaluation_resource_errors != initial_resources) co_return false;
