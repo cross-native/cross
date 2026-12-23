@@ -27345,7 +27345,13 @@ private:
         for (const auto& name : entity.clobbers) if (auto id = physical_register_id(name)) own.preserved_bits[id->value] = 0;
         if (naked_) std::fill(own.preserved_bits.begin(), own.preserved_bits.end(), 0);
         native::AllocationVerification verification;
-        verification.constraints = [&](const machine::Instruction& instruction) { return allocation_constraints(function, instruction); };
+        verification.constraints = [&](const machine::Instruction& instruction) {
+            auto result = allocation_constraints(function, instruction);
+            // A value that lives in the other bank keeps its bits on the way there and back.
+            if (instruction.kind == machine::InstructionKind::Target && bank_transfer(decode_opcode(instruction.opcode)))
+                result.same_bits = true;
+            return result;
+        };
         verification.physical_span = [&](machine::Register reg) {
             const bool pair = reg.id >= fpr_physical_base && reg.id < fcc0.value &&
                 reg.id % 2U == 0 && occupies_fpr_pair(subtarget_, reg.mode.bits);

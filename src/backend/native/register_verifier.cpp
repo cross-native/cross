@@ -311,7 +311,8 @@ bool verify_allocation(const machine::Function& function, const RegisterFile& fi
                         const auto color = virtual_colors[id] ? virtual_colors[id] : home_colors[id];
                         if (color) file.each_unit(*color, [&](unsigned unit) {
                             if (occupied[unit] && !same_storage_value(*occupied[unit], static_cast<std::uint32_t>(id))) {
-                                fail(instruction.location, "live values share storage");
+                                fail(instruction.location, "live values %" + std::to_string(*occupied[unit]) + " and %" +
+                                    std::to_string(id) + " share storage");
                             }
                             occupied[unit] = static_cast<std::uint32_t>(id);
                         });
