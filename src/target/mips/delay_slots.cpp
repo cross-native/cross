@@ -2867,8 +2867,12 @@ void FunctionPlanner::plan_successor_delay_slots(const machine::Function& functi
     // When every incoming edge executes the same target instruction in
     // its delay slot, no ordinary entry can reach the original copy.
     // Remove that copy rather than trading one NOP for duplicated code.
+    // An edge that skips a forwarded block enters at the original copy.
+    std::unordered_set<std::uint32_t> entered;
+    for (const auto& [edge, entry] : slots.edges)
+        if (entry.forward) entered.insert(entry.forward->value);
     for (auto& [target, entry] : slots.resume) {
-        if (entry.fused_compare || entry.successor.value != target ||
+        if (entry.fused_compare || entry.successor.value != target || entered.contains(target) ||
             successor_zero_transfer(
                 function, function.blocks[target].instructions[entry.instruction]) ||
             entry.successor == function.entry ||
@@ -3183,10 +3187,14 @@ void FunctionPlanner::fill_jump_slots(machine::Function& function, BlockTransfer
         from.branch_slot = BranchSlot::Successor;
         from.edges.push_back(*target.resume);
     }
+    std::unordered_set<std::uint32_t> entered;
+    for (const auto& block : layout.blocks)
+        for (const auto& edge : block.edges)
+            if (edge.forward) entered.insert(edge.forward->value);
     for (const auto id : resumed) {
         auto& resume = *layout.blocks[id.value].resume;
         const auto& incoming = function.blocks[id.value].predecessors;
-        resume.elide_original = !incoming.empty() && !labeled_block(function, id) &&
+        resume.elide_original = !incoming.empty() && !labeled_block(function, id) && !entered.contains(id.value) &&
             std::ranges::all_of(incoming, [&](auto source) {
                 const auto* edge = layout.edge(source, id);
                 return edge && edge->successor == id && edge->instruction == resume.instruction;
