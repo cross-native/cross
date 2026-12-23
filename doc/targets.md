@@ -1011,6 +1011,9 @@ registry instructions retain their separate allocation constraints. Allocation
 retries with fewer scratch colors when an integer spill needs those scratches.
 Floating spills use floating scratches, memory, or an allocated home register
 in the other bank and do not require this retry.
+Outside `-mabicalls` code, `-fmachine-cse` then drops a constant, or the
+address of an object, that a register still holds on every path to each place
+that reads it.
 
 From `-O1` (`-fspill-to-registers`), a value that gets no register of its
 own bank lives in a free register of the other bank instead of a frame

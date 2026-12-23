@@ -173,6 +173,7 @@ enum class LoweringPass : std::uint16_t {
     CopyRotatingPhis,
     SplitSignExtensions,
     FoldUndemandedBits,
+    ReuseHeldConstants,
     EliminateIdentityCopies,
     FoldExtendedShifts,
     FormJumpTables,
@@ -25597,6 +25598,24 @@ private:
                 const bool ties = !diagnostics_.errors() && resolve_registry_ties(function);
                 const auto conversions = !naked_ && split_unsigned_conversions(function);
                 return describe_constant_temporaries(function) || conversions || calls || ties;
+            });
+        passes.add(
+            {{LoweringPass::ReuseHeldConstants},
+             Stage::RegisterAllocation, "reuse-held-constants"},
+            [this](machine::Function& function) {
+                if (!options_.machine_cse || !options_.register_allocation || naked_ ||
+                    pic_ != PicModel::None) return false;
+                return native::reuse_held_constants(function, {
+                    [](const machine::Instruction& value) {
+                        const auto opcode = decode_opcode(value.opcode);
+                        return opcode == Opcode::Constant || opcode == Opcode::Fconstant ||
+                               opcode == Opcode::GlobalAddress || opcode == Opcode::GlobalHigh ||
+                               opcode == Opcode::StackAddress;
+                    },
+                    phi_instruction,
+                    [&](machine::Register reg, const auto& visit) {
+                        allocated_register_units(subtarget_, function, reg, true, visit);
+                    }});
             });
         passes.add(
             {{LoweringPass::EliminateIdentityCopies},

@@ -60,6 +60,23 @@ struct SpillForwardingPolicy {
     std::function<bool(const machine::Instruction&, machine::Register)> touches;
 };
 
+// What a target tells the reuse of held constants, after allocation: which
+// instructions form a constant from no register, which are PHIs, and the
+// physical units of a register, virtual or physical. An instruction's defs
+// and clobbers name every register it writes.
+struct HeldConstantPolicy {
+    MachineInstructionPredicate is_constant;
+    MachineInstructionPredicate is_phi;
+    std::function<void(machine::Register, const std::function<void(std::size_t)>&)> units;
+};
+
+// Drops a constant that another one formed before on every path, when a
+// register keeps that one at each place that reads the dropped one: late
+// rematerialization and the constants of comparisons and floating operands
+// often repeat what a register still holds. No assignment changes, and no
+// reader that needed no move gets one.
+[[nodiscard]] bool reuse_held_constants(machine::Function& function, const HeldConstantPolicy& policy);
+
 // Replace reloads by allocated copies when the same stored value survives
 // on every incoming path. No register assignment or frame access is added.
 [[nodiscard]] bool forward_spill_loads(

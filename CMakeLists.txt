@@ -18016,6 +18016,8 @@ if(BUILD_TESTING)
         set_tests_properties(cross_negated_factors_codegen_${negated_arch} PROPERTIES
             LABELS "check.codegen;arch.${negated_arch};backend.native;middle;feature.floating;opt.O2")
     endforeach()
+    add_native_matrix_runtime(held_constants held-constants middle "middle;feature.optimization;feature.register-allocation")
+    add_native_matrix_runtime(held_constants held-constants middle "middle;feature.optimization;feature.register-allocation" -Os)
     add_native_matrix_runtime(merged_copies merged-copies middle "middle;feature.optimization;feature.register-allocation")
     add_native_matrix_runtime(shift_count shift-count middle "middle;feature.optimization;feature.loop")
     add_native_matrix_runtime(shift_count shift-count middle "middle;feature.optimization;feature.loop" -fno-tree-loop-distribute-patterns)
@@ -18088,6 +18090,13 @@ if(BUILD_TESTING)
                 -P "${CMAKE_SOURCE_DIR}/test/target/mips/exact_signs.cmake")
     set_tests_properties(cross_mips_exact_signs_codegen PROPERTIES
         LABELS "check.compile;arch.mips;backend.native;isa.vr4300;feature.floating;feature.model;opt.O2")
+    add_test(NAME cross_mips_held_constants_codegen
+        COMMAND "${CMAKE_COMMAND}"
+                -DCC=$<TARGET_FILE:cross_cc> -DSOURCE=${CMAKE_SOURCE_DIR}/test/middle/held_constants.x
+                -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/mips-held-constants
+                -P "${CMAKE_SOURCE_DIR}/test/target/mips/held_constants.cmake")
+    set_tests_properties(cross_mips_held_constants_codegen PROPERTIES
+        LABELS "check.compile;arch.mips;backend.native;isa.vr4300;feature.optimization;feature.register-allocation;opt.O2")
     add_test(NAME cross_mips_opened_lines_codegen
         COMMAND "${CMAKE_COMMAND}"
                 -DCC=$<TARGET_FILE:cross_cc> -DSOURCE=${CMAKE_SOURCE_DIR}/test/target/mips/opened_lines.x

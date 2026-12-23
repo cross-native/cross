@@ -9,8 +9,9 @@ foreach(mode O2 Os Oz no-slots)
     else()
         set(flags -${mode})
     endif()
+    # The second test of transfer_zero forms its own zero.
     execute_process(
-        COMMAND "${CC}" -S -mprofile=vr4300-o32 ${flags} "${SOURCE}"
+        COMMAND "${CC}" -S -mprofile=vr4300-o32 ${flags} -fno-machine-cse "${SOURCE}"
                 -o "${OUTPUT}-${mode}.s"
         RESULT_VARIABLE status ERROR_VARIABLE errors)
     if(NOT status EQUAL 0)
@@ -97,8 +98,8 @@ endforeach()
 # compare or zero transfer. The original instruction supplies the same
 # gap on the ordinary entry. A better block order leaves no such edge.
 execute_process(
-    COMMAND "${CC}" -S -mprofile=r3000-o32 -O2 -fno-reorder-blocks "${SOURCE}"
-            -o "${OUTPUT}-r3000.s"
+    COMMAND "${CC}" -S -mprofile=r3000-o32 -O2 -fno-reorder-blocks -fno-machine-cse
+            "${SOURCE}" -o "${OUTPUT}-r3000.s"
     RESULT_VARIABLE status ERROR_VARIABLE errors)
 if(NOT status EQUAL 0)
     message(FATAL_ERROR "R3000 compilation failed\n${errors}")

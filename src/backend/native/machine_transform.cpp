@@ -3248,6 +3248,173 @@ bool eliminate_redundant_expressions(
     return eliminate_redundancy(function, eligible, false);
 }
 
+bool reuse_held_constants(machine::Function& function, const HeldConstantPolicy& policy) {
+    struct Constant {
+        machine::Register value;
+        std::vector<std::size_t> units;
+        std::size_t group{};
+    };
+    const auto occupied = [&](machine::Register reg) {
+        std::vector<std::size_t> units;
+        policy.units(reg, [&](std::size_t unit) { units.push_back(unit); });
+        std::ranges::sort(units);
+        return units;
+    };
+    std::unordered_map<const machine::Instruction*, std::size_t, SelectedExpressionHash,
+                       SelectedExpressionEqual> groups;
+    std::vector<Constant> found;
+    std::vector<std::size_t> sizes;
+    for (const auto& block : function.blocks) {
+        for (const auto& code : block.instructions) {
+            if (!structurally_pure_single_definition(code) || !code.uses.empty() || !policy.is_constant(code)) continue;
+            auto units = occupied(code.defs.front());
+            if (units.empty()) continue;
+            const auto group = groups.try_emplace(&code, groups.size()).first->second;
+            if (group == sizes.size()) sizes.push_back(0);
+            ++sizes[group];
+            found.push_back({code.defs.front(), std::move(units), group});
+        }
+    }
+    std::erase_if(found, [&](const Constant& constant) { return sizes[constant.group] < 2; });
+    if (found.empty()) return false;
+    const auto& constants = found;
+    const auto count = constants.size();
+    std::unordered_map<std::uint32_t, std::size_t> owner;
+    std::unordered_map<std::size_t, std::vector<std::size_t>> holders;
+    std::vector<DenseSet> members(sizes.size(), DenseSet(count));
+    DenseSet all(count);
+    for (std::size_t i = 0; i < count; ++i) {
+        owner.emplace(constants[i].value.id, i);
+        for (const auto unit : constants[i].units) holders[unit].push_back(i);
+        members[constants[i].group].insert(i);
+        all.insert(i);
+    }
+    const auto tracked = [&](machine::Register reg) -> std::optional<std::size_t> {
+        if (reg.kind != machine::RegisterKind::Virtual) return std::nullopt;
+        const auto at = owner.find(reg.id);
+        return at == owner.end() ? std::nullopt : std::optional(at->second);
+    };
+    const auto same_place = [&](std::size_t a, std::size_t b) {
+        return constants[a].group == constants[b].group && constants[a].units == constants[b].units;
+    };
+    const auto each_holder = [&](machine::Register reg, const auto& visit) {
+        policy.units(reg, [&](std::size_t unit) {
+            if (const auto at = holders.find(unit); at != holders.end()) for (const auto i : at->second) visit(i);
+        });
+    };
+    // The constants whose registers `code` changes. Forming one again in
+    // its own register does not change it.
+    const auto each_change = [&](const machine::Instruction& code, const auto& visit) {
+        const auto own = code.defs.size() == 1 ? tracked(code.defs.front()) : std::nullopt;
+        const auto change = [&](std::size_t i) { if (!own || !same_place(i, *own)) visit(i); };
+        for (const auto def : code.defs) each_holder(def, change);
+        for (const auto clobber : code.clobbers) each_holder(clobber, change);
+        for (const auto view : code.call_preserved_views)
+            each_holder(view, [&](std::size_t i) { if (constants[i].value.mode.bits > view.mode.bits) visit(i); });
+        return own;
+    };
+    const auto advance = [&](const machine::Instruction& code, DenseSet& held) {
+        const auto own = each_change(code, [&](std::size_t i) { held.erase(i); });
+        if (own) held.insert(*own);
+    };
+    std::vector<DenseSet> out(function.blocks.size(), all);
+    const auto on_entry = [&](const machine::Block& block) {
+        if (block.id == function.entry || block.predecessors.empty() ||
+            std::ranges::any_of(function.labels, [&](const auto& label) { return label.block == block.id; }))
+            return DenseSet(count);
+        auto held = all;
+        for (const auto from : block.predecessors) held.intersect(out[from.value]);
+        return held;
+    };
+    for (bool changed = true; changed;) {
+        changed = false;
+        for (const auto& block : function.blocks) {
+            auto held = on_entry(block);
+            for (const auto& code : block.instructions) advance(code, held);
+            if (held == out[block.id.value]) continue;
+            out[block.id.value] = std::move(held);
+            changed = true;
+        }
+    }
+
+    // What could stand in for each constant: held where it is formed and
+    // at each reader, which must not change it first.
+    std::vector<DenseSet> stand_ins;
+    for (const auto& constant : constants) stand_ins.push_back(members[constant.group]);
+    const auto keep_place = [&](std::size_t i) {
+        stand_ins[i].each([&](std::size_t other) { if (!same_place(i, other)) stand_ins[i].erase(other); });
+    };
+    for (const auto& block : function.blocks) {
+        auto held = on_entry(block);
+        for (const auto& code : block.instructions) {
+            const bool phi = policy.is_phi(code);
+            const bool places = phi || code.kind == machine::InstructionKind::Copy;
+            const auto placed = places && code.defs.size() == 1 ? occupied(code.defs.front())
+                                                                : std::vector<std::size_t>{};
+            if (phi) {
+                for (std::size_t i = 0; i + 1 < code.operands.size(); i += 2) {
+                    const auto* from = std::get_if<machine::BlockOperand>(&code.operands[i]);
+                    const auto* value = std::get_if<machine::RegisterOperand>(&code.operands[i + 1]);
+                    if (const auto read = from && value ? tracked(value->value) : std::nullopt) {
+                        stand_ins[*read].intersect(out[from->target.value]);
+                        if (constants[*read].units == placed) keep_place(*read);
+                    }
+                }
+            } else {
+                std::optional<DenseSet> usable;
+                const auto read = [&](machine::Register reg) {
+                    if (reg.kind == machine::RegisterKind::Physical) {
+                        each_holder(reg, [&](std::size_t i) { if (held.contains(i)) keep_place(i); });
+                        return;
+                    }
+                    const auto i = tracked(reg);
+                    if (!i) return;
+                    if (!usable) {
+                        usable = held;
+                        (void)each_change(code, [&](std::size_t changed) { usable->erase(changed); });
+                    }
+                    stand_ins[*i].each([&](std::size_t other) {
+                        if (!(same_place(*i, other) ? held : *usable).contains(other)) stand_ins[*i].erase(other);
+                    });
+                    if (constants[*i].units == placed) keep_place(*i);
+                };
+                for (const auto use : code.uses) read(use);
+                for (const auto live : code.live_across_call) read(live);
+                for (const auto& operand : code.operands)
+                    if (const auto* reg = std::get_if<machine::RegisterOperand>(&operand)) read(reg->value);
+                if (const auto own = code.defs.size() == 1 ? tracked(code.defs.front()) : std::nullopt)
+                    stand_ins[*own].intersect(held);
+            }
+            advance(code, held);
+        }
+    }
+    ReplacementMap replacements;
+    std::unordered_set<std::uint32_t> removed;
+    std::vector<bool> kept(count);
+    for (std::size_t i = 0; i < count; ++i) {
+        if (kept[i]) continue;
+        std::optional<std::size_t> best;
+        stand_ins[i].each([&](std::size_t other) {
+            if (other != i && !removed.contains(constants[other].value.id) &&
+                (!best || (same_place(i, other) && !same_place(i, *best)))) best = other;
+        });
+        if (!best) continue;
+        kept[*best] = true;
+        replacements[constants[i].value.id] = constants[*best].value;
+        removed.insert(constants[i].value.id);
+    }
+    if (removed.empty()) return false;
+    apply_replacements(function, replacements);
+    for (auto& block : function.blocks) {
+        for (auto& code : block.instructions) {
+            auto& live = code.live_across_call;
+            for (auto at = live.begin(); at != live.end();)
+                at = std::find(live.begin(), at, *at) == at ? at + 1 : live.erase(at);
+        }
+    }
+    return erase_replaced_definitions(function, removed, policy.is_constant);
+}
+
 bool eliminate_redundant_loads(machine::Function& function,
                                const MachineInstructionPredicate& is_eligible) {
     const auto eligible = [&](const machine::Instruction& instruction) {
