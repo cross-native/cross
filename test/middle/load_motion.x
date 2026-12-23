@@ -231,7 +231,7 @@ global struct fspan fspan_values;
 }
 
 // Live integer accumulators also occupy the registers that could home
-// floating spills. Moving the weight by hand makes the loop spill.
+// floating spills.
 [[noinline]] global f32 weight_at_spill_limit(in const f32 *x, in const u32 *y,
                                             in u32 count, in const f32 *weight) {
     f32 f0 = 0.0f32, f1 = 1.0f32, f2 = 2.0f32, f3 = 3.0f32;
@@ -243,13 +243,8 @@ global struct fspan fspan_values;
     u32 acc8 = 8, acc9 = 9, acc10 = 10, acc11 = 11;
     u32 acc12 = 12, acc13 = 13, acc14 = 14, acc15 = 15;
     u32 acc16 = 16, acc17 = 17;
-#ifdef TEST_FORCE_HOIST
-    const f32 factor = *weight;
-#endif
     for (u32 i = 0; i < count; ++i) {
-#ifndef TEST_FORCE_HOIST
         const f32 factor = *weight;
-#endif
         f0 += x[i * 13 + 0] * factor;
         f1 += x[i * 13 + 1] * factor;
         f2 += x[i * 13 + 2] * factor;

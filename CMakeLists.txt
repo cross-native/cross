@@ -18003,6 +18003,7 @@ if(BUILD_TESTING)
     add_native_matrix_runtime(shared_case_update shared-case-update middle "middle;feature.optimization;feature.branch")
     add_native_matrix_runtime(likely_slot_constant likely-slot-constant middle "middle;feature.optimization;feature.branch" -O1)
     add_native_matrix_runtime(scratch_operand scratch-operand middle "middle;feature.optimization;feature.register-allocation" -Os)
+    add_native_matrix_runtime(floating_pressure floating-pressure middle "middle;feature.floating;feature.register-allocation")
     add_native_matrix_runtime(merged_copies merged-copies middle "middle;feature.optimization;feature.register-allocation")
     add_native_matrix_runtime(shift_count shift-count middle "middle;feature.optimization;feature.loop")
     add_native_matrix_runtime(shift_count shift-count middle "middle;feature.optimization;feature.loop" -fno-tree-loop-distribute-patterns)
@@ -18061,6 +18062,13 @@ if(BUILD_TESTING)
                 $<TARGET_FILE:cross_cc> "${CMAKE_SOURCE_DIR}/test/middle/loop_edge_probes.x")
     set_tests_properties(cross_loop_edge_codegen PROPERTIES
         LABELS "check.codegen;middle;backend.native;arch.mips;isa.vr4300;feature.optimization;opt.O2")
+    add_test(NAME cross_mips_floating_scratches_codegen
+        COMMAND "${CMAKE_COMMAND}"
+                -DCC=$<TARGET_FILE:cross_cc> -DSOURCE=${CMAKE_SOURCE_DIR}/test/target/mips/floating_scratches.x
+                -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/mips-floating-scratches
+                -P "${CMAKE_SOURCE_DIR}/test/target/mips/floating_scratches.cmake")
+    set_tests_properties(cross_mips_floating_scratches_codegen PROPERTIES
+        LABELS "check.compile;arch.mips;backend.native;isa.vr4300;isa.r3000;feature.floating;feature.register-allocation;opt.O2")
     add_test(NAME cross_mips_opened_lines_codegen
         COMMAND "${CMAKE_COMMAND}"
                 -DCC=$<TARGET_FILE:cross_cc> -DSOURCE=${CMAKE_SOURCE_DIR}/test/target/mips/opened_lines.x

@@ -16,12 +16,12 @@ global f64 home_wide[128];
 global f64 home_wide_factors[4];
 global u32 home_words[64];
 
-// Three entry parameters stay invariant while each row's eight
+// Three entry parameters stay invariant while each row's ten
 // differences and their products fill the floating registers.
 [[noinline, runtime_only]] global f32 scaled_rows(in f32 k0, in f32 k1, in f32 k2, in i32 rows) {
     f32 total = 0.0f32;
     for (i32 r = 0; r < rows; ++r) {
-        i32 at = r * 16;
+        i32 at = r * 20;
         f32 d0 = home_samples[at] - home_samples[at + 1];
         f32 d1 = home_samples[at + 2] - home_samples[at + 3];
         f32 d2 = home_samples[at + 4] - home_samples[at + 5];
@@ -30,10 +30,12 @@ global u32 home_words[64];
         f32 d5 = home_samples[at + 10] - home_samples[at + 11];
         f32 d6 = home_samples[at + 12] - home_samples[at + 13];
         f32 d7 = home_samples[at + 14] - home_samples[at + 15];
+        f32 d8 = home_samples[at + 16] - home_samples[at + 17];
+        f32 d9 = home_samples[at + 18] - home_samples[at + 19];
         f32 term = 0.0f32;
-        if (k0 != 0.0f32) term += k0 * ((d0 * d1 + d2 * d3) + d4 * d5);
-        if (k1 != 0.0f32) term += k1 * ((d2 * d5 + d0 * d7) + d1 * d6);
-        if (k2 != 0.0f32) term += k2 * ((d4 * d7 + d3 * d6) + d0 * d2);
+        if (k0 != 0.0f32) term += k0 * ((d0 * d1 + d2 * d3) + (d4 * d5 + d8 * d9));
+        if (k1 != 0.0f32) term += k1 * ((d2 * d5 + d0 * d7) + (d1 * d6 + d3 * d8));
+        if (k2 != 0.0f32) term += k2 * ((d4 * d7 + d3 * d6) + (d0 * d2 + d1 * d9));
         total += term;
     }
     return total;
@@ -130,7 +132,7 @@ global u32 home_words[64];
     f64 k2 = home_wide_factors[2];
     f64 total = 0.0;
     for (i32 r = 0; r < rows; ++r) {
-        i32 at = r * 16;
+        i32 at = r * 20;
         f64 d0 = home_wide[at] - home_wide[at + 1];
         f64 d1 = home_wide[at + 2] - home_wide[at + 3];
         f64 d2 = home_wide[at + 4] - home_wide[at + 5];
@@ -139,10 +141,12 @@ global u32 home_words[64];
         f64 d5 = home_wide[at + 10] - home_wide[at + 11];
         f64 d6 = home_wide[at + 12] - home_wide[at + 13];
         f64 d7 = home_wide[at + 14] - home_wide[at + 15];
+        f64 d8 = home_wide[at + 16] - home_wide[at + 17];
+        f64 d9 = home_wide[at + 18] - home_wide[at + 19];
         f64 term = 0.0;
-        if (k0 != 0.0) term += k0 * ((d0 * d1 + d2 * d3) + d4 * d5);
-        if (k1 != 0.0) term += k1 * ((d2 * d5 + d0 * d7) + d1 * d6);
-        if (k2 != 0.0) term += k2 * ((d4 * d7 + d3 * d6) + d0 * d2);
+        if (k0 != 0.0) term += k0 * ((d0 * d1 + d2 * d3) + (d4 * d5 + d8 * d9));
+        if (k1 != 0.0) term += k1 * ((d2 * d5 + d0 * d7) + (d1 * d6 + d3 * d8));
+        if (k2 != 0.0) term += k2 * ((d4 * d7 + d3 * d6) + (d0 * d2 + d1 * d9));
         total += term;
     }
     return total;
@@ -269,7 +273,7 @@ global u32 home_words[64];
     f32 k2 = home_factors[5];
     f32 total = 0.0f32;
     for (i32 r = 0; r < rows; ++r) {
-        i32 at = r * 16;
+        i32 at = r * 20;
         f32 d0 = home_samples[at] - home_samples[at + 1];
         f32 d1 = home_samples[at + 2] - home_samples[at + 3];
         f32 d2 = home_samples[at + 4] - home_samples[at + 5];
@@ -278,10 +282,12 @@ global u32 home_words[64];
         f32 d5 = home_samples[at + 10] - home_samples[at + 11];
         f32 d6 = home_samples[at + 12] - home_samples[at + 13];
         f32 d7 = home_samples[at + 14] - home_samples[at + 15];
+        f32 d8 = home_samples[at + 16] - home_samples[at + 17];
+        f32 d9 = home_samples[at + 18] - home_samples[at + 19];
         f32 term = 0.0f32;
-        if (k0 != 0.0f32) term += k0 * ((d0 * d1 + d2 * d3) + d4 * d5);
-        if (k1 != 0.0f32) term += k1 * ((d2 * d5 + d0 * d7) + d1 * d6);
-        if (k2 != 0.0f32) term += k2 * ((d4 * d7 + d3 * d6) + d0 * d2);
+        if (k0 != 0.0f32) term += k0 * ((d0 * d1 + d2 * d3) + (d4 * d5 + d8 * d9));
+        if (k1 != 0.0f32) term += k1 * ((d2 * d5 + d0 * d7) + (d1 * d6 + d3 * d8));
+        if (k2 != 0.0f32) term += k2 * ((d4 * d7 + d3 * d6) + (d0 * d2 + d1 * d9));
         total += term;
     }
     return total;
@@ -318,14 +324,14 @@ global u32 home_words[64];
     home_wide_factors[3] = 0.0;
     for (u32 i = 0u32; i < 64u32; ++i) home_words[i] = i * 2654435761u32 + 12345u32;
     u32 errors = 0u32;
-    if (scaled_rows(home_factors[0], home_factors[1], home_factors[2], 6) != -495.0f32) ++errors;
+    if (scaled_rows(home_factors[0], home_factors[1], home_factors[2], 6) != -88.0f32) ++errors;
     if (last_row(6) != 451.0f32) ++errors;
     if (carried(6) != 735.0f32) ++errors;
     if (across_calls(5) != -180.0f32) ++errors;
-    if (wide_rows(7) != -1173.0) ++errors;
+    if (wide_rows(6) != -1203.0) ++errors;
     if (wide_many(5) != -123.0) ++errors;
     if (word_mix(9u32) != 0xbbc7670bu32) ++errors;
-    if (keeps_words(6) != -93.0f32) ++errors;
+    if (keeps_words(6) != 310.0f32) ++errors;
     return errors;
 }
 

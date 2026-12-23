@@ -2360,11 +2360,35 @@ machine::Instruction interface_call(const mir::ManagedValue& value) {
     return call;
 }
 
-unsigned layout_scratch_mask(const ManagedSignatureLayout& layout, const ScratchNames& names) {
+// The register that carries all of a direct result, if one does.
+std::optional<std::string_view> result_register(const ManagedSignatureLayout& layout) {
+    if (layout.results.size() != 1 || layout.results.front().pieces.size() != 1) return std::nullopt;
+    const auto& location = layout.results.front().pieces.front().location;
+    if (location.kind != LocationKind::Register || !layout.results.front().indirect_result_reg.empty())
+        return std::nullopt;
+    return location.reg;
+}
+
+// The registers of `names` that carry a value across the boundary, apart
+// from `result`.
+unsigned layout_scratch_mask(const ManagedSignatureLayout& layout, const ScratchNames& names,
+                             std::optional<std::string_view> result = {}) {
+    const auto passed = [&](std::string_view name) {
+        const auto in = [&](const auto& pieces) {
+            return std::ranges::any_of(pieces, [&](const ValuePiece& piece) {
+                return piece.location.kind == LocationKind::Register && piece.location.reg == name;
+            });
+        };
+        return std::ranges::any_of(layout.call.implicit_register_values, [&](const auto& value) {
+                   return value.reg == name;
+               }) || std::ranges::any_of(layout.call.arguments, [&](const auto& argument) {
+                   return in(argument.pieces) || in(argument.shadows);
+               });
+    };
     unsigned mask = 0;
     for (unsigned i = 0; i < names.size(); ++i) {
         const auto name = names[i];
-        if (interface_uses_gpr(layout, name))
+        if (interface_uses_gpr(layout, name) && !(result == name && !passed(name)))
             mask |= 1U << i;
     }
     return mask;
@@ -2372,12 +2396,12 @@ unsigned layout_scratch_mask(const ManagedSignatureLayout& layout, const Scratch
 
 unsigned own_scratch_mask(const hir::Module& module, const hir::Function& entity,
                           const Subtarget& subtarget, const CompilerOptions& options,
-                          const ScratchNames& names = scratch_register_names) {
+                          const ScratchNames& names = scratch_register_names, bool results = true) {
     const auto* abi = managed_abi_model(module, entity, subtarget, options);
     const auto layout = abi ? classify_managed_interface(module, entity, subtarget, *abi)
                             : std::nullopt;
     if (!layout) return 15U;
-    auto mask = layout_scratch_mask(*layout, names);
+    auto mask = layout_scratch_mask(*layout, names, results ? std::nullopt : result_register(*layout));
     // Unnamed incoming arguments have no fixed types. Their register-save
     // and home banks can carry any remaining argument channel.
     if (entity.variadic) for (const auto& bank : abi->banks) {
@@ -2395,10 +2419,10 @@ unsigned own_scratch_mask(const hir::Module& module, const hir::Function& entity
 
 unsigned call_scratch_mask(const hir::Module& module, const Subtarget& subtarget,
                            const CompilerOptions& options, const machine::Instruction& call,
-                           const ScratchNames& names = scratch_register_names) {
+                           const ScratchNames& names = scratch_register_names, bool results = true) {
     const auto site = classify_call_site(module, subtarget, options, call);
     if (!site) return 15U;
-    auto mask = layout_scratch_mask(site->second, names);
+    auto mask = layout_scratch_mask(site->second, names, results ? std::nullopt : result_register(site->second));
     if (call.direct_callee) {
         // A sibling call's stack arguments may need an address above the
         // frame's signed displacement range.
@@ -8227,13 +8251,15 @@ private:
         return integer_colors;
     }
 
-    // F0/F2/F4 remain reserved for conversion, comparison, and ABI
-    // temporaries, and on Release 6 F1 for comparison results outside FPXX
-    // code (release6_condition_fpr). Even registers
-    // hold FR=0 doubles and the singles of FPUs without odd
-    // single-precision registers; odd ones hold values in the functions
-    // that odd_fpr_colors_ permits, except that the odd halves of the FR=0
-    // reserved pairs stay free. Volatile registers come first.
+    // F0/F2/F4 are the temporaries of conversions, comparisons, and ABI
+    // transport. During allocation they are colors too, unless a boundary of
+    // the function carries a value in them (floating_scratch_channels). On
+    // Release 6, F1 stays reserved for comparison results outside FPXX code
+    // (release6_condition_fpr). Even registers hold FR=0 doubles and the
+    // singles of FPUs without odd single-precision registers; odd ones hold
+    // values in the functions that odd_fpr_colors_ permits, except that the
+    // odd halves of the FR=0 reserved pairs stay free. Volatile registers
+    // come first.
     std::vector<machine::PhysicalRegisterId> allocatable_fprs() const {
         std::vector<machine::PhysicalRegisterId> floating_colors;
         const auto add_colors = [&](unsigned first, unsigned last,
@@ -8246,6 +8272,8 @@ private:
         };
         add_colors(6, 19, 1);
         if (!paired_fprs(subtarget_)) add_colors(release6(subtarget_) ? 3 : 1, 5, 2);
+        for (unsigned slot = 0; slot < 3; ++slot)
+            if (floating_scratch_channels_ & (1U << slot)) floating_colors.push_back(floating_scratch(slot));
         add_colors(20, 31, 1);
         const auto& abi = *abi_model(current_.abi);
         if (!hir_.function(current_.source).dynamic_registers) {
@@ -8458,6 +8486,66 @@ private:
             }
         }
         return mask;
+    }
+
+    static machine::PhysicalRegisterId floating_scratch(unsigned slot) {
+        return {fpr_physical_base + 2 * slot};
+    }
+
+    // The slots of F0, F2, and F4 that may hold values: those in which
+    // neither the function's interface nor one of its calls passes a value,
+    // apart from a result that is one register.
+    unsigned floating_scratch_channels(const machine::Function& function) const {
+        if (!options_.register_allocation || naked_ || !colorable_floating(subtarget_, 32)) return 0;
+        static constexpr ScratchNames names{"f0", "f2", "f4", ""};
+        auto mask = own_scratch_mask(hir_, hir_.function(function.source), subtarget_, options_, names, false);
+        for (const auto& block : function.blocks) for (const auto& value : block.instructions) {
+            if (value.kind == machine::InstructionKind::Call)
+                mask |= call_scratch_mask(hir_, subtarget_, options_, value, names, false);
+        }
+        for (unsigned slot = 0; slot < 3; ++slot) {
+            const auto scratch = floating_scratch(slot);
+            if (hard_units_.test(scratch.value) ||
+                (release6(subtarget_) && fpr_name(scratch) == release6_condition_fpr(subtarget_)))
+                mask |= 1U << slot;
+        }
+        return ~mask & 7U;
+    }
+
+    // The slots of F0, F2, and F4 that the expansion of `value` writes
+    // (word selection, split_materialization, and the transfer plans).
+    static unsigned written_floating_scratches(const machine::Instruction& value) {
+        const bool zero_test = decode_opcode(value.condition_predicate) == Opcode::Fiszero;
+        if (value.kind == machine::InstructionKind::ConditionalBranch) return zero_test ? 2U : 0U;
+        if (value.kind != machine::InstructionKind::Target) return 0;
+        if (value.patch) return 7U;
+        const auto opcode = decode_opcode(value.opcode);
+        if (opcode >= Opcode::AtomicLoad && opcode <= Opcode::AtomicFetchUpdate) return 1U;
+        switch (opcode) {
+        case Opcode::Fptosi:
+        case Opcode::Fiszero: return 2U;
+        case Opcode::Fptoui: return 6U;
+        case Opcode::Uitofp: return 7U;
+        case Opcode::Select:
+        case Opcode::Fselect:
+        case Opcode::FloatCondition: return zero_test ? 2U : 0U;
+        default: return 0;
+        }
+    }
+
+    void select_floating_scratches(machine::Function& function) const {
+        for (auto& block : function.blocks) for (auto& value : block.instructions) {
+            const auto written = written_floating_scratches(value) & floating_scratch_channels_;
+            for (unsigned slot = 0; slot < 3; ++slot) {
+                if (!(written & (1U << slot))) continue;
+                const auto id = floating_scratch(slot).value;
+                if (std::ranges::none_of(value.clobbers, [&](auto reg) {
+                        return reg.kind == machine::RegisterKind::Physical && reg.id == id;
+                    }))
+                    value.clobbers.push_back(machine::Register::physical_register({id},
+                        colorable_floating(subtarget_, 64) ? machine::i64 : machine::i32));
+            }
+        }
     }
 
     // Only classified transport reserves scratch colors at a boundary.
@@ -9494,18 +9582,32 @@ private:
         }
         // Argument setup and result capture use the scratches independently
         // of the callee's own clobbers, including in exact private summaries.
+        std::vector<std::uint32_t> call_scratches;
         for (unsigned slot = 0; slot < scratch_register_names.size(); ++slot) {
             if (slot < 2U ? !low_scratch_colors_ : !scratch_colors_) continue;
-            if ((scratch_channels_ & (1U << slot)) == 0) continue;
-            const auto scratch = staging_gpr(function, slot).value;
-            for (const auto& call : problem.calls) {
-                const auto& instruction = function.blocks[call.block].instructions[call.instruction];
+            if (scratch_channels_ & (1U << slot)) call_scratches.push_back(staging_gpr(function, slot).value);
+        }
+        for (unsigned slot = 0; slot < 3; ++slot)
+            if (floating_scratch_channels_ & (1U << slot)) call_scratches.push_back(floating_scratch(slot).value);
+        for (const auto& call : problem.calls) {
+            const auto& instruction = function.blocks[call.block].instructions[call.instruction];
+            // One floating result is read from its register right after the
+            // call, where no scratch is in use.
+            const auto site = floating_scratch_channels_ && instruction.defs.size() == 1
+                ? classify_call_site(hir_, subtarget_, options_, instruction) : std::nullopt;
+            const auto result = site ? result_register(site->second) : std::nullopt;
+            const auto from = result ? physical_register_id(*result) : std::nullopt;
+            const bool direct = from && from->value >= fpr_physical_base;
+            for (const auto scratch : call_scratches) {
                 for (const auto* registers : {&instruction.uses, &instruction.defs}) {
+                    if (direct && registers == &instruction.defs && scratch >= fpr_physical_base) continue;
                     for (const auto& value : *registers) if (const auto id = virtual_id(value)) {
                         problem.values[*id].forbidden.insert(scratch);
                     }
                 }
             }
+        }
+        for (const auto scratch : call_scratches) {
             for (auto& value : problem.values) if (!value.calls.empty()) {
                 value.forbidden.insert(scratch);
             }
@@ -11779,14 +11881,18 @@ private:
             (void)native::eliminate_dead_definitions(function, {}, true);
         }
         native::place_implicit_defs(function, phi_instruction);
-        if (!scratch_colors_eligible(function)) return allocate_registers(function);
-        scratch_colors_ = true;
-        low_scratch_colors_ = low_scratch_colors_eligible(function);
-        select_scratch_clobbers(function, false);
-        if (low_scratch_colors_) select_scratch_clobbers(function, true);
+        floating_scratch_channels_ = floating_scratch_channels(function);
+        select_floating_scratches(function);
+        if (scratch_colors_eligible(function)) {
+            scratch_colors_ = true;
+            low_scratch_colors_ = low_scratch_colors_eligible(function);
+            select_scratch_clobbers(function, false);
+            if (low_scratch_colors_) select_scratch_clobbers(function, true);
+        }
         const auto changed = allocate_registers(function);
         scratch_colors_ = false;
         low_scratch_colors_ = false;
+        floating_scratch_channels_ = 0;
         return changed;
     }
 
@@ -27949,6 +28055,7 @@ private:
     mutable unsigned scratch_channels_{};
     bool scratch_colors_{};
     bool low_scratch_colors_{};
+    unsigned floating_scratch_channels_{};
     // The function's values may take odd FPRs (permits_odd_fpr_colors).
     bool odd_fpr_colors_{};
     // Instructions that the instruction being selected needs before it,

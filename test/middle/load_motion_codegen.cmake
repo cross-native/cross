@@ -145,10 +145,3 @@ expect_loop(mips_pressure weight_at_spill_limit "\tlwc1\t[^\n]*,0\\(\\$a3\\)" 1
             "the weight left a loop whose register bank is full")
 expect_loop(mips_pressure weight_at_spill_limit "\\(\\$sp\\)" 0
             "loop-invariant motion caused a spill")
-compile(mips_forced_hoist -O2 -mprofile=vr4300-o32 -mfix4300 -ffp-contract=off
-        -fno-tree-pre -fno-unroll-loops -fno-peel-loops -DTEST_FORCE_HOIST)
-function_body(mips_forced_hoist weight_at_spill_limit forced_body)
-assembly_loop("${OUTPUT}-mips_forced_hoist.s" weight_at_spill_limit mips forced_loop)
-if(NOT forced_loop MATCHES "\\(\\$sp\\)")
-    message(FATAL_ERROR "the forced hoist should spill in the loop\n${forced_loop}")
-endif()
