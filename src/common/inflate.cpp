@@ -225,7 +225,16 @@ std::optional<std::string> read_input_file(const std::filesystem::path& path, st
         diagnostics.command_error("cannot read " + std::string(what) + " '" + path.string() + "'");
         return std::nullopt;
     }
-    std::string text(std::istreambuf_iterator<char>(stream), {});
+    // Few large reads: a network file system answers each of them slowly.
+    std::string text;
+    for (std::size_t size = 0, block = std::size_t{1} << 20;; block = size) {
+        text.resize(size + block);
+        stream.read(text.data() + size, static_cast<std::streamsize>(block));
+        size += static_cast<std::size_t>(stream.gcount());
+        if (stream) continue;
+        text.resize(size);
+        break;
+    }
     const std::span bytes(reinterpret_cast<const std::uint8_t*>(text.data()), text.size());
     const auto starts = [&](std::initializer_list<std::uint8_t> magic) {
         return bytes.size() >= magic.size() && std::equal(magic.begin(), magic.end(), bytes.begin());
