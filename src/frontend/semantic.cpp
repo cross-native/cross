@@ -5233,6 +5233,20 @@ bool invalid_layout_query_type(const TypePtr& type, const Program& program,
     return false;
 }
 
+// The enumeration that an expression names a value of for -Wenum-conversion:
+// its own type, or that of the left operand of `+`, `-`, `|`, `&` or `^`.
+template<class TypeOf>
+TypePtr named_enumeration(const Expr& expression, const TypeOf& type_of) {
+    for (const auto* node = &expression;; node = node->left.get()) {
+        if (auto own = type_of(*node); own && own->kind == Type::Kind::Builtin && !own->nominal_name.empty()) return own;
+        const bool from_left = node->kind == Expr::Kind::Parenthesized ||
+            (node->kind == Expr::Kind::Unary && node->text == "~") ||
+            (node->kind == Expr::Kind::Binary && (node->text == "+" || node->text == "-" || node->text == "|" ||
+             node->text == "&" || node->text == "^"));
+        if (!from_left || !node->left) return {};
+    }
+}
+
 template<class TypeOf>
 const char* source_layout_query_error(const Expr& node, const TypePtr& queried,
                                       const Program& program, const TypeOf& type_of) {
@@ -8174,6 +8188,7 @@ private:
             error(node.location, "case requires an integer constant expression");
             co_return;
         }
+        const auto named = named_enumeration(*node.expression, [&](const Expr& value) { return type(value); });
         // The definition/invocation timing of translation-only dependent cases
         // is still a language-design question. Preserve the existing reached
         // evaluator path; do not impose a new definition-time restriction here.
@@ -8205,9 +8220,9 @@ private:
         // in the AST; translation-only source may run in another expansion.
         case_value_(node, *value);
         if (!evaluation_only(function_))
-            // An enumerator keeps its type for -Wenum-conversion.
+            // A value of an enumeration keeps its type for -Wenum-conversion.
             replace_eval_value(node.expression, EvalValue{value->value,
-                label && !label->nominal_name.empty() && label->builtin == value->type ? label : builtin_type(value->type)});
+                named && named->builtin == value->type ? named : builtin_type(value->type)});
     }
 
     bool direct_goto(const Expr& target) {
@@ -22289,16 +22304,8 @@ private:
     // Whether `expression` has the enumeration type `wanted`, or starts from
     // a value of it: `first + index`, `flags | bit`, `flags & ~bit`.
     bool belongs(const Expr& expression, const TypePtr& wanted) {
-        const auto* node = &expression;
-        while (true) {
-            if (const auto own = type(*node); enumeration(own)) return own->nominal_key() == wanted->nominal_key();
-            const bool from_left = node->kind == Expr::Kind::Parenthesized ||
-                (node->kind == Expr::Kind::Unary && node->text == "~") ||
-                (node->kind == Expr::Kind::Binary && (node->text == "+" || node->text == "-" || node->text == "|" ||
-                 node->text == "&" || node->text == "^"));
-            if (!from_left || !node->left) return false;
-            node = node->left.get();
-        }
+        const auto own = named_enumeration(expression, [&](const Expr& node) { return type(node); });
+        return own && own->nominal_key() == wanted->nominal_key();
     }
 
     // Whether `expression` may stand for a value of `wanted`. Zero may: it

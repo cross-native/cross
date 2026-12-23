@@ -530,7 +530,7 @@ global i32 good(Res r, Kind k, i32 n, struct Row* p) {
     p->raw = KIND_B;
     for (i32 i = RES_A; i < RES_B; i++) n += i;
     if (n == RES_A || p->raw == KIND_A || r > RES_A || r == 0 || (r & 3) == 1) n++;
-    switch (r) { case RES_A: case 0: n++; }
+    switch (r) { case RES_A: case RES_A + 7: case (RES_B | 8): case 0: n++; }
     switch (n) { case RES_A: case 3: n++; }
     return good(RES_B, k, r, p) + table[n] + row.res;
 }
