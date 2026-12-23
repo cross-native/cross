@@ -12070,6 +12070,7 @@ private:
         };
         native::AllocationPolicy policy;
         policy.priority = native::AllocationPriority::Degree;
+        policy.is_phi = phi_instruction;
         bool changed = false;
         std::vector<std::uint64_t> spill_weight;
         const auto color_values = [&](bool evict) {
@@ -12168,7 +12169,21 @@ private:
             }
             return false;
         };
-        if (!naked_ && (!fully_colored() || splits_values() || preserves_values())) {
+        // The colorings leave copies between webs whose colors were each free
+        // for the other alone.
+        const auto merge_copies = [&] {
+            if (!options_.cprop_registers || naked_) return;
+            native::CallPreservation own;
+            for (std::uint32_t unit = 0; unit < file.units.size(); ++unit) {
+                const machine::PhysicalRegisterId physical{unit};
+                const auto name = unit >= fpr_physical_base ? fpr_name(physical) : gpr_name(physical);
+                own.preserved_bits.push_back(name.empty() || !function_clobbers(name) ? file.units[unit].bits : 0U);
+            }
+            native::recolor_copies(function, file, own, policy, problem, allocation_weights(function));
+        };
+        if (naked_ || (fully_colored() && !splits_values() && !preserves_values())) {
+            merge_copies();
+        } else {
             const auto weights = allocation_weights(function);
             const auto unit = allocation_unit();
             // `splits` counts what splitting a value around the calls it
@@ -12640,6 +12655,7 @@ private:
                     }
                 }
             }
+            merge_copies();
             // A split restores the final color, including one taken in
             // place of a callee save. Unlike a spill reloaded at a read,
             // a post-call load can issue ahead of its consumer. Charge

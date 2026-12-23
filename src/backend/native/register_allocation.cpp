@@ -1315,24 +1315,31 @@ static void recolor_loop_phi_copies(machine::Function& function, const RegisterF
 // removes a PHI copy without breaking an existing copy or destructive tie.
 static void coalesce_colored_copies(machine::Function& function, const RegisterFile& file,
     const CallPreservation& own, const AllocationPolicy& policy, const AllocationProblem& problem,
-    std::vector<std::optional<RegisterCandidate>>& colors) {
-    using Move = std::pair<std::uint32_t, std::uint32_t>;
+    std::vector<std::optional<RegisterCandidate>>& colors, std::span<const std::uint64_t> weights = {}) {
+    struct Move { std::uint32_t dst, src; std::uint64_t weight; };
     std::vector<Move> moves, copies;
-    const auto consider = [&](std::vector<Move>& list, Register dst, Register src) {
+    const auto consider = [&](std::vector<Move>& list, Register dst, Register src, machine::BlockId block) {
         if (virtual_reg(dst) && virtual_reg(src) && colors[dst.id] && colors[src.id] &&
-            colors[dst.id] != colors[src.id]) list.emplace_back(dst.id, src.id);
+            colors[dst.id] != colors[src.id])
+            list.push_back({dst.id, src.id, block.value < weights.size() ? weights[block.value] : 0});
     };
     for (const auto& block : function.blocks) {
         for (const auto& instruction : block.instructions) {
             if (policy.is_phi(instruction)) {
-                for (auto src : instruction.uses) consider(moves, instruction.defs.front(), src);
+                for (std::size_t i = 0; i + 1 < instruction.operands.size(); i += 2)
+                    consider(moves, instruction.defs.front(),
+                             std::get<machine::RegisterOperand>(instruction.operands[i + 1]).value,
+                             std::get<machine::BlockOperand>(instruction.operands[i]).target);
             } else if (instruction.kind == machine::InstructionKind::Copy && instruction.defs.size() == 1 &&
                        instruction.uses.size() == 1 && !instruction.may_load && !instruction.may_store &&
                        instruction.clobbers.empty()) {
-                consider(copies, instruction.defs.front(), instruction.uses.front());
+                consider(copies, instruction.defs.front(), instruction.uses.front(), block.id);
             }
         }
     }
+    // The copies that run most often choose first.
+    if (!weights.empty())
+        for (auto* list : {&moves, &copies}) std::ranges::stable_sort(*list, std::greater{}, &Move::weight);
     // Resolve the joins first. Ordinary copies may then extend a web
     // without disconnecting any of its already coalesced edges.
     moves.insert(moves.end(), copies.begin(), copies.end());
@@ -1387,7 +1394,7 @@ static void coalesce_colored_copies(machine::Function& function, const RegisterF
             function.virtual_register_assignments[id] = machine::PhysicalRegisterId{color.first};
         }
     };
-    for (const auto& [dst, src] : moves) {
+    for (const auto& [dst, src, weight] : moves) {
         if (colors[src] != colors[dst]) {
             if (fits(src, *colors[dst])) paint(src, *colors[dst]);
             else if (fits(dst, *colors[src])) paint(dst, *colors[src]);
@@ -1411,6 +1418,22 @@ static void coalesce_colored_copies(machine::Function& function, const RegisterF
         }
         join(src, dst);
     }
+}
+
+void recolor_copies(machine::Function& function, const RegisterFile& file, const CallPreservation& own,
+                    const AllocationPolicy& policy, const AllocationProblem& problem,
+                    std::span<const std::uint64_t> weights) {
+    std::vector<std::optional<RegisterCandidate>> colors(problem.values.size());
+    for (std::uint32_t id = 0; id < colors.size(); ++id) {
+        const auto assigned = function.virtual_register_assignments[id];
+        if (!assigned) continue;
+        const auto& candidates = problem.values[id].candidates;
+        const auto found = std::ranges::find_if(candidates, [&](auto candidate) {
+            return candidate.first == assigned->value;
+        });
+        if (found != candidates.end()) colors[id] = *found;
+    }
+    coalesce_colored_copies(function, file, own, policy, problem, colors, weights);
 }
 
 static LiveSet dispatch_values(const machine::Function& function, const AllocationProblem& problem) {

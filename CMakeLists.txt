@@ -18001,6 +18001,7 @@ if(BUILD_TESTING)
     add_native_matrix_runtime(memory_programs memory-programs middle "middle;feature.optimization;feature.register-allocation" -O1)
     add_native_matrix_runtime(detached_labels detached-labels middle "middle;feature.optimization;feature.branch")
     add_native_matrix_runtime(shared_case_update shared-case-update middle "middle;feature.optimization;feature.branch")
+    add_native_matrix_runtime(merged_copies merged-copies middle "middle;feature.optimization;feature.register-allocation")
     add_native_matrix_runtime(shift_count shift-count middle "middle;feature.optimization;feature.loop")
     add_native_matrix_runtime(shift_count shift-count middle "middle;feature.optimization;feature.loop" -fno-tree-loop-distribute-patterns)
     add_native_matrix_runtime(zero_scan zero-scan middle "middle;feature.optimization;feature.loop")
@@ -18058,6 +18059,13 @@ if(BUILD_TESTING)
                 $<TARGET_FILE:cross_cc> "${CMAKE_SOURCE_DIR}/test/middle/loop_edge_probes.x")
     set_tests_properties(cross_loop_edge_codegen PROPERTIES
         LABELS "check.codegen;middle;backend.native;arch.mips;isa.vr4300;feature.optimization;opt.O2")
+    add_test(NAME cross_mips_merged_copies_codegen
+        COMMAND "${CMAKE_COMMAND}"
+                -DCC=$<TARGET_FILE:cross_cc> -DSOURCE=${CMAKE_SOURCE_DIR}/test/middle/merged_copies.x
+                -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/merged-copies-codegen
+                -P "${CMAKE_SOURCE_DIR}/test/target/mips/merged_copies.cmake")
+    set_tests_properties(cross_mips_merged_copies_codegen PROPERTIES
+        LABELS "check.codegen;backend.native;arch.mips;isa.vr4300;feature.register-allocation;opt.O2;opt.Os")
     add_test(NAME cross_mips_loop_test_reload_codegen
         COMMAND "${CMAKE_COMMAND}"
                 -DCC=$<TARGET_FILE:cross_cc> -DSOURCE=${CMAKE_SOURCE_DIR}/test/middle/loop_test_reload.x
