@@ -3335,6 +3335,76 @@ private:
         }
     }
 
+    // Finds the sign operations whose operand is neither a NaN nor a
+    // denormal, for which the arithmetic NEG.fmt and ABS.fmt of a legacy FPU
+    // are exact. In an environment that traps invalid operations and
+    // denormal operands and flushes denormal results, where the function
+    // assumes that nothing traps, these are the results of arithmetic on a
+    // CPU that traps for a NaN operand, and what a relational comparison
+    // has read before.
+    void find_exact_signs(const mir::ManagedFunction& source) {
+        exact_signs_.clear();
+        const auto& environment = options_.floating_environment;
+        const auto traps = [&](floating::Exception exception) {
+            return (environment.traps & floating::exception_set(exception)) != 0;
+        };
+        if (has_native_float_sign(subtarget_, options_) || !environment.flush_denormal_results ||
+            !traps(floating::Exception::Invalid) || !traps(floating::Exception::DenormalOperand) ||
+            hir_.function(source.source).exception_behavior.value_or(environment.behavior) !=
+                floating::ExceptionBehavior::Ignore) return;
+        std::vector<std::pair<mir::BlockId, mir::ValueId>> signs;
+        for (const auto& block : source.blocks) {
+            for (const auto id : block.values) {
+                const auto& value = source.values[id.value];
+                if ((value.kind == mir::ValueKind::Unary && value.unary == mir::UnaryOperation::Negate) ||
+                    (value.kind == mir::ValueKind::Intrinsic && value.intrinsic == mir::IntrinsicOperation::Fabs)) {
+                    if (is_floating(hir_, value.type)) signs.emplace_back(block.id, id);
+                }
+            }
+        }
+        if (signs.empty()) return;
+        const auto arithmetic = [&](const mir::ManagedValue& value) {
+            return value.kind == mir::ValueKind::Binary ||
+                   (value.kind == mir::ValueKind::Intrinsic && value.intrinsic == mir::IntrinsicOperation::Sqrt) ||
+                   (value.kind == mir::ValueKind::Cast && value.cast >= mir::CastOperation::FloatExtend &&
+                    value.cast <= mir::CastOperation::UnsignedIntegerToFloat);
+        };
+        // A conversion between qualified types of one format.
+        const auto copied = [&](const mir::ManagedValue& value) {
+            return value.kind == mir::ValueKind::Cast && value.cast == mir::CastOperation::Reinterpret &&
+                   is_floating(hir_, value.type) &&
+                   is_floating(hir_, source.values[value.operands.front().value].type);
+        };
+        const mir::UseLists uses(source);
+        const mir::DominatorTree dominators(source);
+        for (const auto& [block, id] : signs) {
+            auto operand = source.values[id.value].operands.front();
+            while (copied(source.values[operand.value])) operand = source.values[operand.value].operands.front();
+            bool exact = subtarget_.has_feature(Feature::NanOperandTraps) &&
+                         arithmetic(source.values[operand.value]);
+            for (std::vector<mir::ValueId> pending{operand}; !exact && !pending.empty();) {
+                const auto read = pending.back();
+                pending.pop_back();
+                for (const auto& use : uses.uses(read)) {
+                    if (!use.user || use.kind != mir::UseKind::Operand) continue;
+                    const auto& reader = source.values[use.user->value];
+                    if (copied(reader)) pending.push_back(reader.id);
+                    if (reader.kind != mir::ValueKind::Binary ||
+                        reader.binary < mir::BinaryOperation::SignedLess) continue;
+                    const auto& values = source.blocks[block.value].values;
+                    exact = exact || (use.block == block
+                        ? std::ranges::find(values, reader.id) < std::ranges::find(values, id)
+                        : dominators.dominates(use.block, block));
+                }
+            }
+            if (exact) exact_signs_.insert(id.value);
+        }
+    }
+
+    bool native_float_sign(const mir::ManagedValue& value) const {
+        return has_native_float_sign(subtarget_, options_) || exact_signs_.contains(value.id.value);
+    }
+
     // A double's sign word reaches a GPR through the carrier cell where there
     // is neither a 64-bit GPR nor MFHC1 and FPXX code cannot name the odd
     // half of a register pair: MIPS II and MIPS32 Release 1.
@@ -3342,12 +3412,10 @@ private:
         const bool sign_operation =
             (value.kind == mir::ValueKind::Intrinsic &&
              (value.intrinsic == mir::IntrinsicOperation::Copysign ||
-              (value.intrinsic == mir::IntrinsicOperation::Fabs &&
-               !has_native_float_sign(subtarget_, options_)))) ||
+              (value.intrinsic == mir::IntrinsicOperation::Fabs && !native_float_sign(value)))) ||
             (value.kind == mir::ValueKind::Unary &&
              value.unary == mir::UnaryOperation::Negate &&
-             is_floating(hir_, value.type) &&
-             !has_native_float_sign(subtarget_, options_));
+             is_floating(hir_, value.type) && !native_float_sign(value));
         return sign_operation &&
                type_bits(hir_, value.type) == 64 &&
                subtarget_.has_feature(Feature::Mips2) &&
@@ -6783,8 +6851,7 @@ private:
             mir::floating_intrinsic_operation(value.intrinsic)) {
             auto result = target_instruction(
                 value.intrinsic == mir::IntrinsicOperation::Fabs
-                    ? (has_native_float_sign(subtarget_, options_) ? Opcode::FabsNative
-                                                                   : Opcode::Fabs)
+                    ? (native_float_sign(value) ? Opcode::FabsNative : Opcode::Fabs)
                 : value.intrinsic == mir::IntrinsicOperation::Copysign
                     ? Opcode::Fcopysign
                 : value.intrinsic == mir::IntrinsicOperation::Fmin
@@ -6851,8 +6918,7 @@ private:
                 hir_, source_->values[value.operands.front().value].type);
             const auto opcode = floating
                 ? value.unary == mir::UnaryOperation::Negate
-                      ? (has_native_float_sign(subtarget_, options_) ? Opcode::Fneg
-                                                                      : Opcode::FnegSign)
+                      ? (native_float_sign(value) ? Opcode::Fneg : Opcode::FnegSign)
                       : Opcode::Fiszero
                 : value.unary == mir::UnaryOperation::Negate
                       ? Opcode::Neg
@@ -27821,6 +27887,7 @@ private:
         hard_slots_.clear();
         hard_units_.reset();
         hard_widths_.clear();
+        find_exact_signs(source);
         create_registers(source);
         variadic_save_slot_.reset();
         create_stack_slots(source);
@@ -28099,6 +28166,7 @@ private:
     std::unordered_map<std::uint32_t, std::uint32_t> returned_channels_;
     std::unordered_map<std::uint32_t, mir::ValueId> block_cells_;
     std::unordered_set<std::uint32_t> vanishing_values_;
+    std::unordered_set<std::uint32_t> exact_signs_;
     std::unordered_set<std::uint32_t> vanishing_slots_;
     std::map<std::pair<std::uint32_t, std::size_t>, mir::ValueId> cell_inputs_;
     std::unordered_map<std::uint32_t, std::pair<std::uint32_t, std::size_t>> cell_loads_;

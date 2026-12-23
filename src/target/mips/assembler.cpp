@@ -356,8 +356,8 @@ struct Interlocks {
 
 // Features as bits by mips::Feature, the order of the target's feature
 // table.
-using FeatureBits = std::uint64_t;
-static_assert(static_cast<unsigned>(Feature::Count) <= 64);
+using FeatureBits = unsigned __int128;
+static_assert(static_cast<unsigned>(Feature::Count) <= 128);
 
 constexpr FeatureBits bit(Feature feature) {
     return FeatureBits{1} << static_cast<unsigned>(feature);

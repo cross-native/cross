@@ -726,7 +726,13 @@ feature requires the FPU to run with IEEE 754-2008 sign operations.
 On legacy FPUs, the operations change the sign bit in general registers.
 Under `-ffinite-math-only` the compiler may use the legacy arithmetic
 instructions on a CPU whose model declares `legacy-sign-denormals`, when the
-profile keeps denormals. The general-register forms preserve the payload of
+profile keeps denormals. It also uses them for an operand that cannot be a
+NaN or a denormal: under a profile that traps invalid operations and denormal
+operands and flushes denormal results, as `n64` does, and the default
+`-ffp-exception-behavior=ignore`, this is the result of arithmetic on a CPU
+whose model declares `nan-operand-traps`, as the VR4300's does, and a value
+that a relational comparison has read before.
+The general-register forms preserve the payload of
 a NaN and the magnitude of a denormal. In a naked function these forms take
 one (`$::fabs`) or two (negation and `$::copysign`) free general registers of
 its clobber contract. A double sign operation requiring a carrier cell is

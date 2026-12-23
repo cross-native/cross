@@ -61,8 +61,9 @@ if(products MATCHES "\tc\\.[a-z]+\\.s\t[^\n]*\n\tnop\n" OR
         "${products}\nwithout:\n${products_off}")
 endif()
 
-compile_function(near "${r4000}" near_zero near)
-compile_function(near-off "${r4000} ${off}" near_zero near_off)
+# Where traps are handled, the negation passes through a general register.
+compile_function(near "${r4000} -ffp-exception-behavior=maytrap" near_zero near)
+compile_function(near-off "${r4000} -ffp-exception-behavior=maytrap ${off}" near_zero near_off)
 if(near MATCHES "\tmtc1\t[^\n]*\n\tnop\n" OR
    NOT near_off MATCHES "\tmtc1\t[^\n]*\n\tnop\n")
     message(FATAL_ERROR

@@ -1789,7 +1789,9 @@ cpu "vr4300" {
     inherits = "mips3";
     features = ["mips3", "hard-float", "fp32", "paired-long-conversion",
                 "long-conversion-55-53", "llsc", "branch-likely",
-                "load-interlocks", "fpu-transfer-interlocks", "fpu-compare-interlocks"];
+                "load-interlocks", "fpu-transfer-interlocks", "fpu-compare-interlocks",
+                # A quiet NaN operand raises an unimplemented operation.
+                "nan-operand-traps"];
     # NEC VR4300 User's Manual, U10504EJ7V0UM00, 4.3, 4.6.5, and 7.5.6.
     instruction "lb" { latency = 2; }
     instruction "lbu" { latency = 2; }

@@ -227,7 +227,7 @@ if(TEST_ARCH STREQUAL "mips")
         limited-long-conversion llsc load-interlocks mips3 paired-long-conversion)
     expect_features(mips vr4300 branch-likely fp32 fpu-compare-interlocks
         fpu-transfer-interlocks hard-float llsc load-interlocks
-        long-conversion-55-53 mips3 paired-long-conversion)
+        long-conversion-55-53 mips3 nan-operand-traps paired-long-conversion)
     expect_features(mips mips4 branch-likely cond-move fp64 fpu-compare-interlocks
         fpu-transfer-interlocks hard-float limited-long-conversion llsc
         load-interlocks mips4 paired-long-conversion)

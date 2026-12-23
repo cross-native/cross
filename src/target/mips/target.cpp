@@ -476,6 +476,8 @@ const SubtargetTable subtargets{
         // CPU facts about ABS.fmt and NEG.fmt, independent of NaN encoding.
         {"abs2008", false, false, {}, {}},
         {"legacy-sign-denormals", false, false, {}, {}},
+        // Floating arithmetic traps for every NaN operand.
+        {"nan-operand-traps", false, false, {}, {}},
         // Errata workarounds, which the entries of the affected CPUs enable.
         {"fix-r4000", false, true, {"mips1"}, {}},
         {"fix-r4400", false, true, {"mips1"}, {}},
