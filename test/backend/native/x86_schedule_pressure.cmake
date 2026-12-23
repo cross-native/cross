@@ -115,8 +115,7 @@ elseif(word_count EQUAL 1)
     endif()
 endif()
 
-# Check the allocation under which the pressure loops are also executed.
-compile_body("${root}/test/backend/native/register_homes.x" scaled_rows rows
+compile_body("${SOURCE}" scaled_rows rows
              -O2 -g -ffp-contract=off -mno-avx -mabi=sysv_abi)
 string(REGEX MATCHALL "\tmovaps\t" row_copies "${rows}")
 list(LENGTH row_copies row_copy_count)
