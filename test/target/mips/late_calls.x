@@ -9,7 +9,7 @@
     return add_three(value + 1u32);
 }
 
-[[noinline]] static u32 via_register(u32 (*operation)(u32 value), u32 value) {
+[[noinline]] global u32 via_register(u32 (*operation)(u32 value), u32 value) {
     return operation(value) + 5u32;
 }
 

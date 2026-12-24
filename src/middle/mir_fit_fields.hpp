@@ -30,7 +30,7 @@ void mir_fields(Archive& archive, T&& node) {
 template<class Archive, class T> requires std::is_same_v<std::remove_cvref_t<T>, mir::ManagedValue>
 void mir_fields(Archive& archive, T&& node) {
     auto&& [id, type, kind, unary, binary, cast, intrinsic, atomic, memory_order,
-        failure_order, is_volatile_access, must_tail, undefines_memory, keep_in_loop,
+        failure_order, is_volatile_access, must_tail, bound, undefines_memory, keep_in_loop,
         array_bounds_trap, partial_update_read, copy_out_read, aggregate_initializer_store,
         parameter_address, parameter_memory, parameter_unused, parameter_fields, parameter_index,
         parameter_byte_offset, integer, integer_high, location, inline_site, operands,
@@ -38,7 +38,7 @@ void mir_fields(Archive& archive, T&& node) {
         label, object, memory_alignment, type_classes, access_record, access_offset,
         bit_field_region, lane_access, variadic_state, instruction_form, call_probe, rare] = node;
     archive(id, type, kind, unary, binary, cast, intrinsic, atomic, memory_order,
-        failure_order, is_volatile_access, must_tail, undefines_memory, keep_in_loop,
+        failure_order, is_volatile_access, must_tail, bound, undefines_memory, keep_in_loop,
         array_bounds_trap, partial_update_read, copy_out_read, aggregate_initializer_store,
         parameter_address, parameter_memory, parameter_unused, parameter_fields, parameter_index,
         parameter_byte_offset, integer, integer_high, location, inline_site, operands,

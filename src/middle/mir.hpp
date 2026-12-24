@@ -308,6 +308,9 @@ struct ManagedValue {
     // A source [[musttail]] return owns this call. Optimizers and targets must
     // preserve the call boundary and either emit a tail transfer or diagnose.
     bool must_tail{};
+    // The source calls through a pointer. A direct call found its target: an
+    // always_inline callee is then a wish that inlining may not grant.
+    bool bound{};
     // A machine instruction only leaves undefined contents in memory: a load
     // after it may still yield what its location held before.
     bool undefines_memory{};
@@ -686,9 +689,10 @@ bool specialize_surviving_calls(ManagedModule& module,
 // of the group reach, and to which each of them passes the same constant,
 // with that constant in its body, so that the body no longer reads the
 // parameter. The calls still pass it; a target's dynamic interface may
-// drop it. Returns whether a body changed.
-bool propagate_constant_arguments(ManagedModule& module,
-                                  const hir::Module& hir_module);
+// drop it. A constant is a small integer, unless `functions_only`, or a
+// function that the body calls. Returns whether a body changed.
+bool propagate_constant_arguments(ManagedModule& module, const hir::Module& hir_module,
+                                  bool functions_only = false);
 
 // Discards the managed bodies that no root reaches once no later pass adds a
 // reference, and marks their HIR functions Discarded. The roots are `global`,

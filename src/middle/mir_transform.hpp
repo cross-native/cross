@@ -646,6 +646,10 @@ public:
     [[nodiscard]] std::optional<UInt128> read(hir::ObjectId object,
                                               std::int64_t offset,
                                               unsigned bytes) const;
+    // The function whose address the `bytes` bytes at `offset` hold.
+    [[nodiscard]] std::optional<hir::FunctionId> read_function(hir::ObjectId object,
+                                                               std::int64_t offset,
+                                                               std::uint64_t bytes) const;
     // What a scalar load of `type` and `size` bytes at `offset` reads, as
     // its constant's bits; nothing for a bool whose byte is not 0 or 1.
     [[nodiscard]] std::optional<UInt128> read_scalar(
@@ -662,7 +666,7 @@ private:
 };
 
 // Replaces non-volatile scalar loads from constant offsets of such objects
-// with constants.
+// with constants and function addresses.
 [[nodiscard]] bool fold_constant_object_reads(ManagedFunction& function,
                                               const hir::Module& hir_module,
                                               const ConstantObjects& objects,
@@ -671,6 +675,13 @@ private:
                                               std::unordered_set<std::uint32_t>* folded_blocks = nullptr);
 void fold_private_object_reads(ManagedModule& module, const hir::Module& hir_module,
                                const ConstantObjects& objects, const TargetInfo& target);
+
+// Makes the calls direct whose target can only hold the address of one
+// function of the call's own type, and returns those functions. `objects`,
+// if any, resolves addresses that immutable objects hold.
+[[nodiscard]] bool has_indirect_calls(const ManagedFunction& function);
+std::vector<hir::FunctionId> bind_known_calls(ManagedFunction& function, const hir::Module& module,
+                                              const TargetInfo& target, const ConstantObjects* objects);
 
 // Shared identity-preserving cleanup used by CFG transforms after they make
 // one or more non-addressable blocks unreachable.

@@ -103,7 +103,7 @@ global u64 f() { u64 v; seed(v); return v; }
 typedef i32 (*ms_callback)(in i32) [[abi("ms_abi")]];
 static i32 add_one(in i32 value) { return value + 1i32; }
 global ms_callback braced = { add_one };
-global i32 call(in i32 v) { ms_callback local = { add_one }; return local(v); }
+global ms_callback chosen(void) { ms_callback local = { add_one }; return local; }
 ]=])
     file(READ "${OUTPUT}/adapter.s" adapter)
     string(REGEX MATCHALL "(leaq|movl)[ \t]+[^ \t\n]*add_one_ms_abi[^ \t\n]*" adapter_uses "${adapter}")

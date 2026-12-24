@@ -11228,9 +11228,10 @@ std::vector<KnownArgument> known_arguments(const ManagedFunction& caller,
     for (std::size_t index = 0; index < known.size(); ++index) {
         const auto& argument = call.call_arguments[index];
         if (!argument.value) continue;
+        const auto kind = caller.values[argument.value->value].kind;
         known[index].integer = fold(*argument.value);
         known[index].constant = known[index].integer.has_value() ||
-            caller.values[argument.value->value].kind == ValueKind::ConstantFloating;
+            kind == ValueKind::ConstantFloating || kind == ValueKind::FunctionAddress;
     }
     return known;
 }
@@ -12281,6 +12282,14 @@ std::vector<BlockId> inline_call(ManagedFunction& caller, BlockId site,
     }
     replace_effect_inputs(caller, *call.effect_output, resume);
     if (returned) replace_value_uses(caller, call_id, *returned);
+    // Until the values are compacted, analyses that sweep all of them must
+    // not see the call pass anything.
+    ManagedValue removed;
+    removed.id = call_id;
+    removed.kind = ValueKind::Undefined;
+    removed.type = call.type;
+    removed.location = call.location;
+    caller.values[call_id.value] = std::move(removed);
 
     std::vector<BlockId> added;
     for (const auto& block : callee.blocks) {
@@ -12487,6 +12496,40 @@ CallSites count_call_sites(const ManagedModule& module, const hir::Module& hir_m
     return sites;
 }
 
+void eliminate_dead_stores(ManagedFunction& function);
+
+// Makes calls direct where inlining shows what function a pointer holds.
+struct CallBinder {
+    const hir::Module& hir_module;
+    const Subtarget& subtarget;
+    const CompilerOptions& options;
+    std::optional<ConstantObjects> objects{};
+    bool enabled{};
+
+    CallBinder(const ManagedModule& module, const hir::Module& hir_module, const Subtarget& subtarget,
+               const CompilerOptions& options, const data::Module* data_module)
+        : hir_module(hir_module), subtarget(subtarget), options(options),
+          enabled(options.tree_ccp && std::ranges::any_of(module.functions, has_indirect_calls)) {
+        if (enabled && data_module) objects.emplace(hir_module, *data_module, options);
+    }
+
+    // Returns the functions that calls of `function` name from now on.
+    std::vector<hir::FunctionId> operator()(ManagedFunction& function) const {
+        if (!enabled) return {};
+        return bind_known_calls(function, hir_module, subtarget.target(), objects ? &*objects : nullptr);
+    }
+
+    // Removes what only the bound calls read: an address that remains would
+    // keep its function's body.
+    void clean(ManagedFunction& function) const {
+        if (!options.tree_dce) return;
+        remove_dead_values(function, hir_module, options.floating_environment);
+        if (!options.tree_dse) return;
+        eliminate_dead_stores(function);
+        remove_dead_values(function, hir_module, options.floating_environment);
+    }
+};
+
 struct InlineWalkBudget {
     std::optional<std::uint64_t> group;
     std::vector<std::size_t> expanded_units;
@@ -12503,6 +12546,7 @@ std::vector<std::optional<std::size_t>> inline_managed_calls(ManagedModule& modu
                           Diagnostics& diagnostics,
                           const data::Module* data_module,
                           const CallTransport& call_transport,
+                          const CallBinder& binder,
                           InlineWalkBudget& spend,
                           InlineBudgetUsage* usage,
                           std::span<const std::optional<InlineSiteId>> revisit = {},
@@ -12579,6 +12623,8 @@ std::vector<std::optional<std::size_t>> inline_managed_calls(ManagedModule& modu
         std::vector<unsigned> loop_depth;
         std::vector<std::uint64_t> visits;
         bool changed{};
+        bool indirect{};
+        bool bound{};
 
         Caller(ManagedFunction& body, std::ptrdiff_t size) : body(body), size(size) {}
     };
@@ -12675,6 +12721,7 @@ std::vector<std::optional<std::size_t>> inline_managed_calls(ManagedModule& modu
         const auto cost = !options.inline_functions || !visits(caller.source) ? 0
             : initial_costs.empty() ? body_cost(caller) : initial_costs[index];
         Caller state{caller, static_cast<std::ptrdiff_t>(cost)};
+        state.indirect = binder.enabled && has_indirect_calls(caller);
         if (!spend.expanded_units.empty()) state.expanded_units = spend.expanded_units[caller.source.value];
         return state;
     };
@@ -12719,7 +12766,7 @@ std::vector<std::optional<std::size_t>> inline_managed_calls(ManagedModule& modu
             return false;
         };
         const auto required = [&](const ManagedValue& value) {
-            if (value.kind != ValueKind::Call || !value.callee) return false;
+            if (value.kind != ValueKind::Call || !value.callee || value.bound) return false;
             const auto& entity = hir_module.function(*value.callee);
             return has_function_attribute(entity, "always_inline") ||
                    (naked && has_function_attribute(entity, "raw_inline"));
@@ -12751,6 +12798,7 @@ std::vector<std::optional<std::size_t>> inline_managed_calls(ManagedModule& modu
             return false;
         };
         const bool mandatory = required(call);
+        const bool wished = call.bound && has_function_attribute(entity, "always_inline");
         if (mandatory ? !revisit.empty() : required_only) return std::nullopt;
         const auto reject = [&](std::string_view reason, const Candidate* candidate = nullptr)
             -> std::optional<Candidate> {
@@ -12819,8 +12867,23 @@ std::vector<std::optional<std::size_t>> inline_managed_calls(ManagedModule& modu
                       (headers || sites->kept[call.callee->value] ? 0
                                                        : static_cast<std::ptrdiff_t>(cost));
         }
+        // A body that calls through a parameter gains a direct call where the
+        // argument is a known function.
+        const auto exposes_call = [&] {
+            const auto passes_function = [&](std::size_t index) {
+                return index < call.call_arguments.size() && call.call_arguments[index].value &&
+                       caller.values[call.call_arguments[index].value->value].kind == ValueKind::FunctionAddress;
+            };
+            bool any = false;
+            for (std::size_t index = 0; index < call.call_arguments.size(); ++index) any |= passes_function(index);
+            return any && std::ranges::any_of(callee->values, [&](const ManagedValue& value) {
+                if (value.kind != ValueKind::Call || !value.call_signature) return false;
+                const auto& target = callee->values[value.operands.front().value];
+                return target.kind == ValueKind::Parameter && passes_function(target.parameter_index);
+            });
+        };
         const std::size_t hint =
-            entity.definition && entity.definition->inline_hint ? 2 : 1;
+            (entity.definition && entity.definition->inline_hint) || exposes_call() ? 2 : 1;
         const auto sampled = mandatory || !module.sample_profile
             ? std::nullopt : sampled_call_count(module, caller, call, hir_module);
         const bool hot = hot_limit && hot_count && sampled && *sampled >= hot_count;
@@ -12874,6 +12937,7 @@ std::vector<std::optional<std::size_t>> inline_managed_calls(ManagedModule& modu
             if (deferred) return reject("required-caller", &candidate);
             if (leaves_recursive_requirement(*call.callee, call_id))
                 return reject("recursive-requirement", &candidate);
+            if (wished) return candidate;
             if (cold && growth > 0 && (cold_ws || overall > 0)) return reject("cold", &candidate);
             // A private body can disappear when all remaining calls expand.
             // Credit that saving against the ordinary size limit only
@@ -12923,13 +12987,17 @@ std::vector<std::optional<std::size_t>> inline_managed_calls(ManagedModule& modu
         const auto own = candidate.own;
         const bool mandatory = candidate.mandatory;
         const bool hot = candidate.hot;
+        if (state.layout.empty())
+            for (const auto& block : caller.blocks) state.layout.push_back(block.id);
         const auto call_id = caller.blocks[block_index].values[position];
         if (reporting && !mandatory) decision(caller, caller.values[call_id.value], &candidate, "taken");
         const auto* callee = find_body(*caller.values[call_id.value].callee);
-        if (state.layout.empty())
-            for (const auto& block : caller.blocks) state.layout.push_back(block.id);
         const auto added = inline_call(caller, {block_index}, position,
                                        *callee, hir_module);
+        std::vector<hir::FunctionId> bound;
+        state.indirect |= binder.enabled && has_indirect_calls(*callee);
+        if (state.indirect) bound = binder(caller);
+        state.bound |= !bound.empty();
         blockers[caller.source.value].reset();
         if (budget) {
             state.prices.clear();
@@ -12951,6 +13019,7 @@ std::vector<std::optional<std::size_t>> inline_managed_calls(ManagedModule& modu
                     if (const auto& value = callee->values[id.value];
                         value.kind == ValueKind::Call && value.callee)
                         ++sites->calls[value.callee->value];
+            for (const auto id : bound) ++sites->calls[id.value];
         }
         // Required inlining makes the body that ordinary inlining
         // starts from, as GCC's early inlining of always_inline
@@ -12968,6 +13037,7 @@ std::vector<std::optional<std::size_t>> inline_managed_calls(ManagedModule& modu
         prune_unreachable_blocks(caller);
         compact_effects(caller);
         compact_managed_values(caller);
+        if (std::exchange(state.bound, false)) binder.clean(caller);
         blockers[caller.source.value].reset();
         state.layout.clear();
         state.loop_depth.clear();
@@ -13003,7 +13073,7 @@ std::vector<std::optional<std::size_t>> inline_managed_calls(ManagedModule& modu
                            "raw_inline call to '" + callee->source_name +
                                "' could not be inlined into the naked function" +
                                reason);
-                } else if (callee && module.owns(*value.callee) &&
+                } else if (callee && !value.bound && module.owns(*value.callee) &&
                            has_function_attribute(*callee, "always_inline") &&
                            !has_function_attribute(*callee, "noinline")) {
                     report(value.location, "always_inline call to '" +
@@ -13235,7 +13305,7 @@ bool scalar_call_wrapper(const ManagedFunction& function, const hir::Module& mod
 void inline_single_call_functions(ManagedModule& module, hir::Module& hir_module,
                                   const data::Module& data_module,
                                   const Subtarget& subtarget, const CompilerOptions& options,
-                                  const std::vector<InlineSize>& original,
+                                  const CallBinder& binder, const std::vector<InlineSize>& original,
                                   std::span<std::optional<InlineSiteId>> revisit) {
     InlineReferenceCache references(hir_module.functions.size());
     auto current_sizes = original;
@@ -13362,16 +13432,19 @@ void inline_single_call_functions(ManagedModule& module, hir::Module& hir_module
                 }
                 std::vector<BlockId> layout;
                 for (const auto& block : caller.blocks) layout.push_back(block.id);
-                if (!revisit.empty() && !inline_references(*callee, references).direct_calls.empty()) {
-                    auto& first = revisit[caller.source.value];
-                    if (!first) first = InlineSiteId{static_cast<std::uint32_t>(caller.inline_sites.size())};
-                }
+                const InlineSiteId next_site{static_cast<std::uint32_t>(caller.inline_sites.size())};
+                bool new_calls = !inline_references(*callee, references).direct_calls.empty();
                 const auto added = inline_call(caller, site, position, *callee, hir_module);
+                const bool bound = binder.enabled && has_indirect_calls(caller) && !binder(caller).empty();
+                new_calls |= bound;
+                if (!revisit.empty() && new_calls && !revisit[caller.source.value])
+                    revisit[caller.source.value] = next_site;
                 layout.insert(std::find(layout.begin(), layout.end(), site) + 1, added.begin(), added.end());
                 reorder_blocks(caller, layout);
                 prune_unreachable_blocks(caller);
                 compact_effects(caller);
                 compact_managed_values(caller);
+                if (bound) binder.clean(caller);
                 changed = true;
                 references[caller.source.value].reset();
                 const auto operations = estimated_instructions(caller, hir_module, subtarget, options);
@@ -39578,6 +39651,29 @@ bool vectorize_early_exit_loops(ManagedFunction& function,
     return changed;
 }
 
+// Whether two addresses are equal, where their names settle it: those of one
+// object or function, or null and what no linker may leave undefined.
+std::optional<bool> known_address_equality(const hir::Module& module, const ManagedValue& left,
+                                           const ManagedValue& right) {
+    const auto null = [&](const ManagedValue& value) {
+        return value.kind == ValueKind::ConstantInteger && !value.integer && !value.integer_high;
+    };
+    const auto placed = [](const auto& entity) {
+        return !entity.weak && !entity.alias_target && !entity.weakref_target && !entity.fixed_address;
+    };
+    const auto defined = [&](const ManagedValue& value) {
+        return value.kind == ValueKind::FunctionAddress ? placed(module.function(*value.callee))
+            : value.kind == ValueKind::GlobalAddress ? placed(module.object(*value.object))
+            : value.kind == ValueKind::SlotAddress;
+    };
+    if (null(right) ? defined(left) : null(left) && defined(right)) return false;
+    if (left.kind != right.kind) return std::nullopt;
+    if ((left.kind == ValueKind::FunctionAddress && left.callee == right.callee) ||
+        (left.kind == ValueKind::GlobalAddress && left.object == right.object) ||
+        (left.kind == ValueKind::SlotAddress && left.slot == right.slot)) return true;
+    return std::nullopt;
+}
+
 // Folds a floating operation on constants with the evaluator that
 // translation-time evaluation uses, so that the constant is the run-time
 // value. The operation stays when the environment traps an exception it
@@ -39818,6 +39914,15 @@ bool fold_constants(ManagedFunction& function,
                    value.operands.size() == 2) {
             const auto& left = function.values[value.operands[0].value];
             const auto& right = function.values[value.operands[1].value];
+            if (value.binary == BinaryOperation::Equal || value.binary == BinaryOperation::NotEqual) {
+                if (const auto equal = known_address_equality(hir_module, left, right)) {
+                    value.integer = *equal == (value.binary == BinaryOperation::Equal);
+                    value.kind = ValueKind::ConstantInteger;
+                    value.operands.clear();
+                    changed = true;
+                    continue;
+                }
+            }
             if (left.kind != ValueKind::ConstantInteger ||
                 right.kind != ValueKind::ConstantInteger) {
                 continue;
@@ -41474,7 +41579,7 @@ std::optional<ManagedFunction> guarded_return(
 void inline_guarded_returns(ManagedModule& module, hir::Module& hir, const Subtarget& subtarget,
                             const CompilerOptions& options, Diagnostics& diagnostics,
                             const data::Module& data, const CallTransport& transport,
-                            InlineWalkBudget& spend, InlineBudgetUsage* usage) {
+                            const CallBinder& binder, InlineWalkBudget& spend, InlineBudgetUsage* usage) {
     if (spend.group && !*spend.group) return;
     const auto branch = *subtarget.target().cost_model.conditional_branch;
     std::unordered_map<std::uint32_t, ManagedFunction> headers;
@@ -41527,7 +41632,7 @@ void inline_guarded_returns(ManagedModule& module, hir::Module& hir, const Subta
             })) visit[id] = InlineSiteId{};
     }
     inline_managed_calls(module, hir, subtarget, options, diagnostics,
-                         &data, transport, spend, usage, visit, &headers);
+                         &data, transport, binder, spend, usage, visit, &headers);
 }
 
 } // namespace
@@ -41545,8 +41650,21 @@ void inline_calls(ManagedModule& module, hir::Module& hir_context,
         spend.expanded_units.resize(hir_context.functions.size());
         revisit.resize(hir_context.functions.size());
     }
+    const CallBinder binder(module, hir_context, subtarget, options, data_module);
+    if (binder.enabled) {
+        const auto bind = [&] {
+            run_jobs(module.functions.size(), options.jobs, [&](std::size_t index) {
+                auto& function = module.functions[index];
+                if (has_indirect_calls(function) && !binder(function).empty()) binder.clean(function);
+            });
+        };
+        bind();
+        // A function that is always passed the same function calls it. A
+        // body may pass its own argument on, so go down the call graph.
+        while (data_module && propagate_constant_arguments(module, hir_context, true)) bind();
+    }
     const auto prices = inline_managed_calls(module, hir_context, subtarget, options, diagnostics,
-                                             data_module, call_transport, spend, usage);
+                                             data_module, call_transport, binder, spend, usage);
     if (!data_module || (!options.print_inlining && !options.inline_functions_called_once && !partial)) return;
     // The listing and called-once growth limits both price the bodies that
     // ordinary and required inlining left.
@@ -41568,16 +41686,16 @@ void inline_calls(ManagedModule& module, hir::Module& hir_context,
     // leave the function set intact until its ABI plans have been rebuilt.
     if (options.inline_functions_called_once)
         inline_single_call_functions(module, hir_context, *data_module, subtarget, options,
-                                     original, revisit);
+                                     binder, original, revisit);
     // The ordinary walk sees calls cloned by its own splices. Called-once
     // inlining runs later, so feed just its newly exposed calls back through
     // the same evaluator with the caller's unspent budgets.
     if (std::ranges::any_of(revisit, [](const auto& site) { return site.has_value(); }))
         inline_managed_calls(module, hir_context, subtarget, options, diagnostics,
-                             data_module, call_transport, spend, usage, revisit);
+                             data_module, call_transport, binder, spend, usage, revisit);
     if (partial)
         inline_guarded_returns(module, hir_context, subtarget, options, diagnostics, *data_module,
-                               call_transport, spend, usage);
+                               call_transport, binder, spend, usage);
 }
 
 void optimize_after_inlining(ManagedModule& module, hir::Module& hir_context,
@@ -41613,6 +41731,11 @@ void optimize_after_inlining(ManagedModule& module, hir::Module& hir_context,
         constant_objects.emplace(hir_context, *data_module, options);
     if (constant_objects && options.whole_program && options.ipa_reference_addressable)
         fold_private_object_reads(module, hir_context, *constant_objects, subtarget.target());
+    const auto bind_calls = [&](ManagedFunction& function) {
+        return options.tree_ccp && has_indirect_calls(function) &&
+            !bind_known_calls(function, hir_context, subtarget.target(),
+                              constant_objects ? &*constant_objects : nullptr).empty();
+    };
     const auto propagate_constants = [&](ManagedFunction& function) {
         const auto fold = [&] {
             return fold_constants(function, hir_context, options.floating_environment,
@@ -41624,7 +41747,7 @@ void optimize_after_inlining(ManagedModule& module, hir::Module& hir_context,
             (void)fold();
             changed = true;
         }
-        return changed;
+        return bind_calls(function) || changed;
     };
     for (auto& function : module.functions) {
         if (!has_memory_intrinsics(function)) continue;
@@ -41867,6 +41990,7 @@ void optimize_after_inlining(ManagedModule& module, hir::Module& hir_context,
                                            subtarget.target(), group_effects, &room)) {
                     return PassResult::unchanged();
                 }
+                (void)bind_calls(function);
                 // Forwarded loads can make later tests identical. Number
                 // them before threading needs the shared predicate.
                 eliminate_fully_redundant_expressions(
@@ -42407,6 +42531,7 @@ void optimize_after_inlining(ManagedModule& module, hir::Module& hir_context,
                                            subtarget.target(), group_effects, &room)) {
                     return PassResult::unchanged();
                 }
+                (void)bind_calls(function);
                 eliminate_fully_redundant_expressions(
                     function, hir_module, subtarget,
                     options, byte_pointers);
@@ -43085,8 +43210,8 @@ bool small_constant(const hir::Module& hir_module, const ManagedValue& constant)
 
 } // namespace
 
-bool propagate_constant_arguments(ManagedModule& module,
-                                  const hir::Module& hir_module) {
+bool propagate_constant_arguments(ManagedModule& module, const hir::Module& hir_module,
+                                  bool functions_only) {
     // The direct calls of each function, by its caller's index.
     std::unordered_map<std::uint32_t, std::vector<std::pair<std::size_t, ValueId>>> calls;
     std::unordered_set<std::uint32_t> tail_called;
@@ -43130,10 +43255,15 @@ bool propagate_constant_arguments(ManagedModule& module,
                 incoming.parameter_fields || incoming.parameter_unused) {
                 continue;
             }
-            // The constant that every call passes. Only a small integer,
-            // which one instruction materializes where an operation does not
-            // take it as an immediate: a callee that rebuilt a wider one at
-            // each call would lose what a caller gains by hoisting it.
+            // The constant that every call passes: a function that the callee
+            // calls, or a small integer, which one instruction materializes
+            // where an operation does not take it as an immediate. A callee
+            // that rebuilt a wider one at each call would lose what a caller
+            // gains by hoisting it.
+            const bool called = std::ranges::any_of(function.values, [&](const ManagedValue& value) {
+                return value.kind == ValueKind::Call && value.call_signature && value.operands.front() == channel;
+            });
+            if (functions_only && !called) continue;
             const ManagedValue* constant = nullptr;
             bool uniform = true;
             for (const auto& [caller, call] : found->second) {
@@ -43144,9 +43274,11 @@ bool propagate_constant_arguments(ManagedModule& module,
                 const auto* passed = argument
                     ? &module.functions[caller].values[argument->value]
                     : nullptr;
-                if (!passed || passed->kind != ValueKind::ConstantInteger ||
-                    !small_constant(hir_module, *passed) || passed->type != incoming.type ||
-                    (constant && (passed->kind != constant->kind ||
+                const bool address = passed && passed->kind == ValueKind::FunctionAddress && called;
+                if (!passed || passed->type != incoming.type ||
+                    (!address && (functions_only || passed->kind != ValueKind::ConstantInteger ||
+                                  !small_constant(hir_module, *passed))) ||
+                    (constant && (passed->kind != constant->kind || passed->callee != constant->callee ||
                                   passed->integer != constant->integer ||
                                   passed->integer_high != constant->integer_high))) {
                     uniform = false;
@@ -43161,7 +43293,6 @@ bool propagate_constant_arguments(ManagedModule& module,
             value.inline_site.reset();
             value.parameter_index = 0;
             value.slot.reset();
-            value.callee.reset();
             value.label.reset();
             value.object.reset();
             value.rare = {};

@@ -3022,6 +3022,10 @@ ConstantObjects::ConstantObjects(const hir::Module& hir_module,
             }
             break;
         }
+        case data::InitializerKind::Address:
+            if (!object.address) continue;
+            image.relocations.push_back({0, object.size, *object.address});
+            break;
         case data::InitializerKind::Bytes:
         case data::InitializerKind::Aggregate:
             image.bytes = object.bytes;
@@ -3030,7 +3034,7 @@ ConstantObjects::ConstantObjects(const hir::Module& hir_module,
         default: continue;
         }
         // -fzero-init-in-data keeps all-zero objects patchable in the image.
-        if (options.zero_init_in_data &&
+        if (options.zero_init_in_data && image.relocations.empty() &&
             std::all_of(image.bytes.begin(), image.bytes.end(),
                         [](unsigned char byte) { return byte == 0; })) {
             continue;
@@ -3066,6 +3070,18 @@ std::optional<UInt128> ConstantObjects::read(hir::ObjectId object,
         else result.high |= std::uint64_t{byte} << (shift - 64U);
     }
     return result;
+}
+
+std::optional<hir::FunctionId> ConstantObjects::read_function(
+    hir::ObjectId object, std::int64_t offset, std::uint64_t bytes) const {
+    const auto found = images_.find(object.value);
+    if (found == images_.end() || offset < 0) return std::nullopt;
+    for (const auto& relocation : found->second.relocations) {
+        if (relocation.offset != static_cast<std::uint64_t>(offset) || relocation.size != bytes) continue;
+        const auto& address = relocation.address;
+        return address.kind == data::AddressKind::Function && !address.addend ? address.function : std::nullopt;
+    }
+    return std::nullopt;
 }
 
 std::optional<UInt128> ConstantObjects::read_scalar(
@@ -3109,6 +3125,7 @@ bool fold_constant_object_reads(ManagedFunction& function,
                                   type.builtin >= BuiltinType::F32 &&
                                   type.builtin <= BuiltinType::Fptr;
             std::optional<UInt128> bits;
+            std::optional<hir::FunctionId> callee;
             if (access && !access->address.index) {
                 const auto& address = access->address;
                 std::optional<hir::ObjectId> object;
@@ -3119,10 +3136,15 @@ bool fold_constant_object_reads(ManagedFunction& function,
                     if (base.kind == ValueKind::Parameter && base.parameter_index < arguments.size())
                         object = arguments[base.parameter_index];
                 }
-                if (object)
+                if (object) {
                     bits = objects.read_scalar(hir_module, load.type, *object, address.offset, access->size);
+                    if (type.kind == hir::Type::Kind::Pointer && type.pointee)
+                        callee = objects.read_function(*object, address.offset, access->size);
+                    if (callee && hir_module.type(*type.pointee).function !=
+                                      hir::call_signature(hir_module, callee, {})) callee.reset();
+                }
             }
-            if (bits) {
+            if (bits || callee) {
                 if (folded_blocks) folded_blocks->insert(block.id.value);
                 ManagedValue constant;
                 constant.id = ValueId{
@@ -3130,10 +3152,13 @@ bool fold_constant_object_reads(ManagedFunction& function,
                 constant.location = load.location;
                 constant.inline_site = load.inline_site;
                 constant.type = load.type;
-                constant.kind = floating ? ValueKind::ConstantFloating
-                                         : ValueKind::ConstantInteger;
-                constant.integer = bits->low;
-                constant.integer_high = bits->high;
+                constant.kind = callee ? ValueKind::FunctionAddress
+                    : floating ? ValueKind::ConstantFloating : ValueKind::ConstantInteger;
+                constant.callee = callee;
+                if (bits) {
+                    constant.integer = bits->low;
+                    constant.integer_high = bits->high;
+                }
                 rewritten.push_back(constant.id);
                 replacements.add(id, constant.id);
                 removed.insert(id.value);

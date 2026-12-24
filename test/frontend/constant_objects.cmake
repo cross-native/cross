@@ -214,6 +214,7 @@ global i32 use(struct entity *e) {
     partner.push(e, 1);
     return partner.harm(e, 4);
 }
+global const receiver_t *address(void) { return &partner; }
 ]=])
 file(READ "${OUTPUT}/macros.s" assembly)
 if(NOT assembly MATCHES "partner:[^:]*\\.quad[^\n]*\n[^\n]*\\.quad")
@@ -338,6 +339,7 @@ global const u8 *hero_name() { return hero.name; }
 global const u8 *heavy_name() { return heavy.name; }
 global i32 (*base_harm())(in i32 amount) { return base_ops.harm; }
 global i32 (*copied_harm())(in i32 amount) { return copied_ops.harm; }
+global const struct ops *either(in bool copied) { return copied ? &copied_ops : &base_ops; }
 ]=])
 file(READ "${OUTPUT}/lifted_identity.s" assembly)
 foreach(pair "hero;heavy" "base_ops;copied_ops")
