@@ -2617,6 +2617,15 @@ private:
                 if (canonical.definition) {
                     diagnostics_.error(source->location,
                                        "duplicate definition of object '" + source->name + "'");
+                    const auto* bare = !canonical.definition->initializer ? canonical.definition
+                        : !source->initializer ? source.get() : nullptr;
+                    if (bare)
+                        diagnostics_.note(bare->location, std::string("'") +
+                            (bare->linkage == Linkage::Static ? "static" : "global") +
+                            "' defines the object even without an initializer; without the keyword, "
+                            "this would only declare it");
+                    else
+                        diagnostics_.note(canonical.definition->location, "earlier definition is here");
                 } else {
                     canonical.definition = source.get();
                     canonical.provides_storage = object_attribute(*source, "storage") != nullptr;

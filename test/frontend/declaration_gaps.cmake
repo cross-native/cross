@@ -46,6 +46,12 @@ global void copy_seal() { const struct Sealed duplicate = seal; }
 ]=] "complete.*(type|record)")
 check(incomplete_definition "struct Sealed; static struct Sealed seal;" "object has incomplete type")
 check(double_static "static i32 counter; static i32 counter = 5;" "duplicate definition of object")
+check(double_static_note "static i32 counter;\nstatic i32 counter = 5;"
+    "double_static_note.x:1:[0-9]+: note: 'static' defines the object even without an initializer")
+check(double_global_note "global i32 counter = 5;\nglobal i32 counter;"
+    "double_global_note.x:2:[0-9]+: note: 'global' defines the object even without an initializer")
+check(double_definition_note "static i32 counter = 4;\nstatic i32 counter = 5;"
+    "double_definition_note.x:1:[0-9]+: note: earlier definition is here")
 check(incompatible_forward "u32 counter; static i32 counter = 5;" "incompatible redeclaration of object")
 check(automatic_section [=[
 global void bad_section() { [[section(".data.shelf")]] i32 value = 1; }

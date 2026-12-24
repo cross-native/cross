@@ -5990,6 +5990,8 @@ std::optional<SourceExpressionIssue> source_object_expression_error(const Expr& 
                 (destination->kind == Type::Kind::Builtin && destination->builtin == BuiltinType::Void))
                 return error(designator->kind == Expr::Kind::Binary && designator->text == "member"
                     ? "record value is not an object designator" : "assignment or update requires an object lvalue");
+            if (destination->kind == Type::Kind::Array)
+                return error("an array cannot be assigned or updated as a whole");
             if (destination->is_const)
                 return error(designator->kind == Expr::Kind::Name ? "cannot write a const cell"
                                                                 : "cannot write a const subobject");

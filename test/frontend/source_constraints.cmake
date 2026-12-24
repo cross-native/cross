@@ -98,6 +98,10 @@ reject_expression(record_cast "(struct Pair)1u32" "same nominal record type in c
 reject_expression(record_assignment "held = other()" "same nominal record type in assignment")
 reject_expression(record_update "++held" "record values do not support update or compound assignment")
 reject_expression(record_compound "held += make()" "record values do not support update or compound assignment")
+set(whole_array "an array cannot be assigned or updated as a whole")
+reject_expression(array_assignment "array = array" "${whole_array}")
+reject_expression(array_pointer_assignment "array = &held" "${whole_array}")
+reject_expression(array_update "++array" "${whole_array}")
 check(unselected_address "address-of requires an object or function lvalue"
     "$::static_assert(1u32 || (uptr)&1u32, \"unselected address\");")
 check(unselected_member "no member named 'missing'"

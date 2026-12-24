@@ -299,6 +299,17 @@ global uptr prime_count() {
 }
 ```
 
+A declaration ahead of a `static` definition is written without the keyword,
+since `static` alone already defines the object. The object stays private:
+
+```x
+const u32 weights[4];                       // declared ahead
+
+u32 weight(in u32 i) { return weights[i & 3]; }
+
+static const u32 weights[4] = {8, 4, 2, 1};
+```
+
 Types have no linkage. Each input sees the types and enumerators it declares
 or includes, and a record, union, or enumeration defined with the same tokens
 in several inputs of one command, as by a shared header, is one type; defining
