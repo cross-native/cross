@@ -86,6 +86,7 @@ function(cross_tool target)
 endfunction()
 
 add_library(cross_common
+    src/common/allocation.cpp
     src/common/builtin_type.cpp
     src/common/diagnostic.cpp
     src/common/floating_bits.cpp
@@ -1458,6 +1459,15 @@ if(BUILD_TESTING)
     add_test(NAME cross_cache_placement COMMAND $<TARGET_FILE:cross_cache_placement_test>)
     set_tests_properties(cross_cache_placement PROPERTIES
         LABELS "check.unit;arch.independent;feature.linker;feature.cache_placement")
+
+    add_executable(cross_allocation_test test/common/allocation_test.cpp)
+    target_link_libraries(cross_allocation_test PRIVATE cross_common)
+    if(NOT WIN32)
+        target_link_libraries(cross_allocation_test PRIVATE Threads::Threads)
+    endif()
+    cross_component(cross_allocation_test)
+    add_test(NAME cross_allocation COMMAND $<TARGET_FILE:cross_allocation_test>)
+    set_tests_properties(cross_allocation PROPERTIES LABELS "check.unit;arch.independent;feature.compile_time")
 
     add_executable(cross_integer_semantics_test test/common/integer_semantics_test.cpp)
     cross_component(cross_integer_semantics_test)
