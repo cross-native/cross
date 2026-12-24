@@ -18967,6 +18967,18 @@ if(BUILD_TESTING)
                     LABELS "check.runtime;check.codegen;arch.x86_64;backend.native;feature.vector;feature.abi;opt.O2")
             endforeach()
         endforeach()
+        foreach(level O1 O2 O3 Os)
+            foreach(selected_arch x86-64 x86-64-v3)
+                set(selected_test cross_x86_64_selected_addresses_${selected_arch}_${level})
+                add_test(NAME ${selected_test}
+                    COMMAND "${Python3_EXECUTABLE}"
+                            "${CMAKE_SOURCE_DIR}/test/target/x86_64/selected_addresses.py"
+                            $<TARGET_FILE:cross_cc> "${CMAKE_CXX_COMPILER}" -${level} ${selected_arch}
+                            "${CMAKE_CURRENT_BINARY_DIR}/${selected_test}")
+                set_tests_properties(${selected_test} PROPERTIES
+                    LABELS "check.runtime;check.codegen;arch.x86_64;backend.native;feature.addressing;feature.select;opt.${level}")
+            endforeach()
+        endforeach()
         foreach(indexed_abi sysv_abi ms_abi x)
             foreach(indexed_arch x86-64 x86-64-v3 x86-64-v4)
                 set(indexed_test cross_x86_64_indexed_arithmetic_${indexed_abi}_${indexed_arch})

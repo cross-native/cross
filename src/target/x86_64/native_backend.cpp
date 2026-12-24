@@ -1543,6 +1543,16 @@ enum class SymbolAddress {
 
 enum class ThreadSegment { Fs, Gs };
 
+// Whether one or two LEAs form `base + index * scale`. Other scales take a
+// shift or a multiplication, which change the flags.
+bool scaled_by_lea(std::uint64_t scale, const CompilerOptions& options, const Subtarget& subtarget) {
+    if (scale <= 8 && std::has_single_bit(scale)) return true;
+    const auto shift = std::countr_zero(scale);
+    return options.machine_combine && options.optimize_for == OptimizationGoal::Speed &&
+        shift <= 3 && (scale >> shift) <= 9 && std::has_single_bit((scale >> shift) - 1) &&
+        subtarget.latency(Instruction::Leaq) < subtarget.latency(Instruction::Imulq);
+}
+
 machine::Instruction layout_step(const machine::Instruction& source, Opcode opcode) {
     machine::Instruction selected;
     selected.opcode = opcode;
@@ -3345,9 +3355,7 @@ private:
                 // Form the odd factor in the IMUL scratch. The final LEA
                 // absorbs any power of two that fits an address scale.
                 const auto shift = std::countr_zero(scale);
-                if (options_.machine_combine && options_.optimize_for == OptimizationGoal::Speed &&
-                    shift <= 3 && (scale >> shift) <= 9 && std::has_single_bit((scale >> shift) - 1) &&
-                    subtarget_.latency(Instruction::Leaq) < subtarget_.latency(Instruction::Imulq)) {
+                if (scaled_by_lea(scale, options_, subtarget_)) {
                     lea(index, index, (scale >> shift) - 1, 0, rcx);
                     lea(base, rcx, 1ULL << shift, 0, dest);
                     store_integer(target, dest);
@@ -29723,11 +29731,21 @@ private:
             value.opcode == Opcode::LifetimeStart ||
             value.opcode == Opcode::LifetimeEnd ||
             value.opcode == Opcode::Expect ||
-            value.opcode == Opcode::IndexedAddress ||
             value.opcode == Opcode::StackAddress ||
-            value.opcode == Opcode::GlobalAddress ||
             value.opcode == Opcode::LabelAddress) {
             return true;
+        }
+        if (value.opcode == Opcode::IndexedAddress) {
+            return value.operands.size() == 4 ||
+                scaled_by_lea(std::get<machine::ImmediateOperand>(value.operands[2]).value, options_, subtarget_);
+        }
+        if (value.opcode == Opcode::GlobalAddress) {
+            // The other forms add the thread pointer or the GOT's address.
+            const auto* symbol = std::get_if<machine::SymbolOperand>(&value.operands.front());
+            const auto kind = symbol ? select_symbol_address(*symbol, false) : SymbolAddress::ElfGot;
+            return kind == SymbolAddress::Rip || kind == SymbolAddress::Absolute ||
+                kind == SymbolAddress::GotRip || kind == SymbolAddress::MachOGot ||
+                kind == SymbolAddress::ElfLocalExec;
         }
         if (options_.peephole2 && value.opcode == Opcode::MulImm &&
             value.defs.size() == 1 &&
