@@ -57,9 +57,9 @@ if(NOT valid_schedule)
     message(FATAL_ERROR "counter reload lost its separator or a filled branch slot\n${count_steps_rotated}")
 endif()
 
-# The back-edge test uses the same register the loop stored.
-set(forwarded "\n\tsw\t([$][a-z0-9]+),[^\n]*\n([^\t\n][^\n]*\n)*\tsltu\t[^,\n]*,([$][a-z0-9]+),")
-if(NOT direct_steps_rotated MATCHES "${forwarded}" OR
-        NOT CMAKE_MATCH_1 STREQUAL CMAKE_MATCH_3)
-    message(FATAL_ERROR "counter store did not feed the back-edge test\n${direct_steps_rotated}")
+# Without another access the counter stays in a register, and its one store
+# follows the loop.
+set(stored "\n\tbnel?\t[^\n]*\n\taddiu\t[^\n]*\n([^\t\n][^\n]*\n)*\tjr\t[$]ra\n\tsw\t")
+if(NOT direct_steps_rotated MATCHES "${stored}" OR direct_steps_rotated MATCHES "\tsw\t.*\tsw\t")
+    message(FATAL_ERROR "the counter's store did not leave its loop\n${direct_steps_rotated}")
 endif()

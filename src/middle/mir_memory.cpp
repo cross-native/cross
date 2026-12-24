@@ -1635,16 +1635,16 @@ struct LoopAccess {
     Access access;
 };
 
-// Moves out of `loop` each ordinary store to a slot or object at a constant
-// offset that runs before every exit of the loop and whose bytes no other
-// memory operation of the loop may access. Copies of those stores run on each
-// exit edge instead, in a block of their own: every path that leaves the loop
-// stored before, and the value of the last store remains.
+// Moves out of `loop` each ordinary store to one location that runs before
+// every exit of the loop and whose bytes no other memory operation of the
+// loop may access. Copies of those stores run on each exit edge instead, in a
+// block of their own: every path that leaves the loop stored before, and the
+// value of the last store remains.
 bool sink_stores(ManagedFunction& function, const hir::Module& hir_module,
-                 const floating::Environment& environment,
-                 const NaturalLoop& loop, const DominatorTree& dominators,
+                 const CompilerOptions& options, const NaturalLoop& loop, const DominatorTree& dominators,
                  const AccessAnalysis& analysis,
                  const std::vector<bool>& labeled) {
+    const bool size_goal = options.optimize_for != OptimizationGoal::Speed;
     std::vector<std::uint32_t> members(loop.blocks.begin(), loop.blocks.end());
     std::sort(members.begin(), members.end());
     std::vector<std::pair<BlockId, BlockId>> exits;
@@ -1661,7 +1661,7 @@ bool sink_stores(ManagedFunction& function, const hir::Module& hir_module,
             exits.push_back({BlockId{member}, successor});
         }
     }
-    if (exits.empty()) return false;
+    if (exits.empty() || (size_goal && exits.size() > 1)) return false;
 
     std::vector<LoopAccess> accesses;
     std::vector<std::uint32_t> lifetimes;
@@ -1673,7 +1673,7 @@ bool sink_stores(ManagedFunction& function, const hir::Module& hir_module,
             const auto& value = function.values[id.value];
             // A trap in place must observe the stores of earlier passes.
             if (value.kind == ValueKind::PatchValue ||
-                traps_in_place(value, function, hir_module, environment)) {
+                traps_in_place(value, function, hir_module, options.floating_environment)) {
                 return false;
             }
             if (!value.effect_input && !value.effect_output) continue;
@@ -1693,14 +1693,21 @@ bool sink_stores(ManagedFunction& function, const hir::Module& hir_module,
         }
     }
 
+    const auto varies = [&](ValueId id) {
+        return std::any_of(members.begin(), members.end(), [&](std::uint32_t member) {
+            const auto& values = function.blocks[member].values;
+            return std::find(values.begin(), values.end(), id) != values.end();
+        });
+    };
     std::vector<LoopAccess> sunk;
     for (const auto& store : accesses) {
         const auto& address = store.access.address;
         if (!store_kind(function.values[store.value.value].kind) ||
-            address.base == Address::Base::Value || address.index ||
-            (address.base == Address::Base::Slot &&
-             std::find(lifetimes.begin(), lifetimes.end(), address.id) !=
-                 lifetimes.end()) ||
+            (address.base == Address::Base::Value && varies(ValueId{address.id})) ||
+            (address.index && varies(*address.index)) ||
+            std::any_of(lifetimes.begin(), lifetimes.end(), [&](std::uint32_t slot) {
+                return analysis.may_touch(SlotId{slot}, store.access);
+            }) ||
             std::any_of(accesses.begin(), accesses.end(),
                         [&](const LoopAccess& other) {
                             // A load runs after the store in the loop's
@@ -2364,8 +2371,7 @@ bool eliminate_overwritten_stores(ManagedFunction& function,
 }
 
 bool sink_loop_stores(ManagedFunction& function, const hir::Module& hir_module,
-                      const TargetInfo& target,
-                      const floating::Environment& environment) {
+                      const TargetInfo& target, const CompilerOptions& options) {
     std::vector<bool> labeled(function.blocks.size());
     for (const auto& label : function.labels) labeled[label.block.value] = true;
     // Each sinking adds blocks, so the analyses are rebuilt before the next
@@ -2380,7 +2386,7 @@ bool sink_loop_stores(ManagedFunction& function, const hir::Module& hir_module,
         labeled.resize(function.blocks.size());
         bool sunk = false;
         for (const auto& loop : forest.loops()) {
-            if (sink_stores(function, hir_module, environment, loop,
+            if (sink_stores(function, hir_module, options, loop,
                             dominators, analysis, labeled)) {
                 sunk = true;
                 break;

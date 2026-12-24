@@ -101,9 +101,10 @@ expect_loop(mips_size span_total "${mips_load}" 2 "-Os moved other than the coun
 # which only some passes make, keep it in a register under -ftree-pre: the
 # store gives it its value, and it is read again after the call; the items
 # pointer, which the count's store cannot write, then leaves. Without
-# -ftree-pre both keep the count's read in the loop.
+# -ftree-pre the call keeps the count's read in the loop. The count's store
+# moves to the exit, behind a test, and leaves only the items pointer there.
 expect_loop(mips shrinking "${mips_load}" 2 "the count or the items pointer stayed in the loop")
-expect_loop(mips_no_pre shrinking "${mips_load}" 4 "a read was hoisted past a store to it")
+expect_loop(mips_no_pre shrinking "${mips_load}" 3 "the count stayed in memory")
 expect_loop(mips other_pointer "${mips_load}" 4 "a read was hoisted past a store that may alias it")
 expect_loop(mips with_call "${mips_load}" 3 "a read was hoisted past a call")
 assembly_loop("${OUTPUT}-mips.s" with_call mips unused bound trim after-call)

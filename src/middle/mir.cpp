@@ -23602,12 +23602,14 @@ bool costlier_than_reload(const ManagedValue& value, const hir::Module& hir_modu
 // leaves for the loop's exit when the test fails, through which the header's
 // values reach their uses after the loop in new phis. Returns the new
 // preheader, which runs only when the loop's body does. The header may hold
-// no operation with an effect, and its exit must be its own.
+// no operation with an effect other than the loads in `loaded`, whose first
+// values the preheader has, and its exit must be its own.
 std::optional<BlockId> guard_loop_entry(ManagedFunction& function,
                                         const hir::Module& hir_module,
                                         const floating::Environment& environment,
                                         const CanonicalLoop& loop,
-                                        const DominatorTree& dominators) {
+                                        const DominatorTree& dominators,
+                                        const std::unordered_map<std::uint32_t, ValueId>& loaded = {}) {
     const UseLists uses(function);
     const auto header_id = loop.header;
     const auto preheader_id = loop.preheader;
@@ -23640,6 +23642,10 @@ std::optional<BlockId> guard_loop_entry(ManagedFunction& function,
     std::unordered_set<std::uint32_t> chain;
     for (const auto id : header.values) {
         const auto& value = function.values[id.value];
+        if (const auto first = loaded.find(id.value); first != loaded.end()) {
+            entering.insert(*first);
+            continue;
+        }
         if (value.effect_input || value.effect_output) return std::nullopt;
         if (value.kind != ValueKind::Phi) continue;
         for (const auto& incoming : value.incoming) {
@@ -24387,6 +24393,21 @@ std::vector<BlockId> loop_reverse_postorder(const ManagedFunction& function,
     return order;
 }
 
+// The one block outside the loop that branches to its header: the preheader,
+// or a block whose test guards the loop.
+std::optional<BlockId> entering_block(const ManagedFunction& function, const NaturalLoop& loop,
+                                      const DominatorTree& dominators) {
+    if (loop.preheader || dominators.root(loop.header)) return loop.preheader;
+    std::optional<BlockId> entering;
+    for (const auto block : function.blocks[loop.header.value].predecessors) {
+        if (loop.blocks.contains(block.value)) continue;
+        if (entering || function.blocks[block.value].terminator.kind != TerminatorKind::ConditionalBranch)
+            return std::nullopt;
+        entering = block;
+    }
+    return entering;
+}
+
 // Holds a fixed memory location in value SSA, recording whether a store
 // executed for exits that a store does not dominate.
 bool promote_loop_stores(const ManagedModule& module, ManagedFunction& function,
@@ -24407,8 +24428,10 @@ bool promote_loop_stores(const ManagedModule& module, ManagedFunction& function,
     const auto& environment = options.floating_environment;
     const bool size_goal = options.optimize_for != OptimizationGoal::Speed;
     const auto bool_type = *hir_module.builtin(BuiltinType::Bool);
+    // Every round takes accesses out of a loop, or finds a loop that no guard
+    // can enter.
     bool changed = false;
-    std::unordered_set<std::uint32_t> done;
+    std::unordered_set<std::uint32_t> unguarded;
     for (;;) {
         const DominatorTree dominators(function);
         const LoopForest forest(function, dominators);
@@ -24422,8 +24445,9 @@ bool promote_loop_stores(const ManagedModule& module, ManagedFunction& function,
         for (const auto& label : function.labels) labeled[label.block.value] = true;
         bool promoted = false;
         for (const auto& loop : forest.loops()) {
-            if (!loop.preheader || done.contains(loop.header.value)) continue;
-            const auto preheader = *loop.preheader;
+            const auto entering = entering_block(function, loop, dominators);
+            if (!entering) continue;
+            const auto preheader = *entering;
             const auto inside = [&](BlockId block) { return loop.blocks.contains(block.value); };
             const auto reaches_entry = [&](ValueId id) {
                 const auto definition = uses.definition_block(id);
@@ -24493,9 +24517,13 @@ bool promote_loop_stores(const ManagedModule& module, ManagedFunction& function,
                 const auto& access = candidate.access;
                 const auto& address = access.address;
                 const auto& store = function.values[candidate.id.value];
-                // Exit stores run only after source stores, so the bytes
-                // need only lie in the storage; an entry load is aligned below.
-                if (!candidate.store || !faultless_access(function, hir_module, target, access, 1) ||
+                // One location for the whole loop. Exit stores run only
+                // after source stores, and an entry load only where the
+                // first pass accesses the location, so both may fault only
+                // where the source does.
+                if (!candidate.store ||
+                    (address.base == MemoryAddress::Base::Value && !reaches_entry(ValueId{address.id})) ||
+                    (address.index && !reaches_entry(*address.index)) ||
                     std::ranges::any_of(lifetimes, [&](SlotId slot) {
                         return analysis.may_touch(slot, access);
                     })) {
@@ -24526,8 +24554,9 @@ bool promote_loop_stores(const ManagedModule& module, ManagedFunction& function,
                         ? function.values[value.operands.back().value].type : value.type;
                     if (site.access == access && site_type == type &&
                         !value.partial_update_read && !value.copy_out_read) {
-                        // Any store may supply the exit store's value.
-                        if (site.store && value.memory_alignment != store.memory_alignment) {
+                        // Any store may supply the exit store's value, and
+                        // any access the entry load's validity.
+                        if (value.memory_alignment != store.memory_alignment) {
                             aliases = true;
                             break;
                         }
@@ -24619,23 +24648,21 @@ bool promote_loop_stores(const ManagedModule& module, ManagedFunction& function,
                     continue;
                 }
                 bool guard_entry = false;
+                // Every exit follows a store in a loop that is entered only to
+                // run its body.
+                const auto guard_stores = [&] {
+                    if (!guards || !top_tested || !latches_write || written[loop.header.value] ||
+                        unguarded.contains(loop.header.value)) return;
+                    written[loop.header.value] = guard_entry = true;
+                    if (count_guards()) written[loop.header.value] = guard_entry = false;
+                    else guards = 0;
+                };
+                std::unordered_map<std::uint32_t, ValueId> header_loads;
                 if (load) {
                     const auto& prototype = function.values[load->value];
                     if (!std::ranges::all_of(prototype.operands, can_form)) continue;
-                    const auto base_type = address.base == MemoryAddress::Base::Slot
-                        ? function.slots[address.id].type
-                        : hir_module.object(hir::ObjectId{address.id}).type;
-                    const auto declared_alignment = address.base == MemoryAddress::Base::Slot
-                        ? function.slots[address.id].minimum_alignment
-                        : hir_module.object(hir::ObjectId{address.id}).minimum_alignment;
-                    const auto aligned = std::max(declared_alignment,
-                                                  storage_alignment(hir_module, base_type, target));
-                    const auto required = prototype.memory_alignment
-                        ? prototype.memory_alignment : access_alignment(hir_module, type, target);
-                    if (aligned < required || static_cast<std::uint64_t>(address.offset) % required)
-                        continue;
-                    // An in-bounds load can still introduce a read on a
-                    // path that another thread is free to write. Require a
+                    // A load where the source has no access could fault, or
+                    // read what another thread is free to write. Require a
                     // source access before any exit, call, or infinite path.
                     std::vector<bool> accessed(count), stops(count);
                     for (const auto block : order) {
@@ -24671,7 +24698,15 @@ bool promote_loop_stores(const ManagedModule& module, ManagedFunction& function,
                             written[loop.header.value] = true;
                             guards = count_guards();
                         }
+                    } else {
+                        // The guard may test what the header loads.
+                        guard_stores();
+                        if (guard_entry)
+                            for (const auto id : function.blocks[loop.header.value].values)
+                                if (group.contains(id.value)) header_loads.emplace(id.value, id);
                     }
+                } else {
+                    guard_stores();
                 }
 
                 // The general forwarding pass has already run. Plan the
@@ -24810,7 +24845,7 @@ bool promote_loop_stores(const ManagedModule& module, ManagedFunction& function,
                     frequencies = block_frequencies(module, function, hir_module,
                                                     std::uint64_t{1} << 20);
                 const auto& runs = *frequencies;
-                const auto entries = runs[preheader.value];
+                const auto entries = std::min(runs[preheader.value], runs[loop.header.value]);
                 std::uint64_t removed_size = 0, added_size = entry_size;
                 UInt128 removed_body, added_body;
                 for (const auto& site : sites) {
@@ -24860,7 +24895,6 @@ bool promote_loop_stores(const ManagedModule& module, ManagedFunction& function,
                 if (!profitable) continue;
                 if (discard) {
                     remove_effectful_values(function, group);
-                    done.insert(loop.header.value);
                     changed = promoted = true;
                     break;
                 }
@@ -24884,14 +24918,7 @@ bool promote_loop_stores(const ManagedModule& module, ManagedFunction& function,
                 }
 
                 const auto store_copy = store;
-                auto entry = preheader;
-                if (guard_entry) {
-                    const CanonicalLoop canonical{loop.header, preheader, loop.blocks};
-                    const auto guard = guard_loop_entry(function, hir_module, environment,
-                                                        canonical, dominators);
-                    if (!guard) continue;
-                    entry = *guard;
-                }
+                auto entry = loop.preheader ? preheader : insert_edge_block(function, preheader, loop.header);
                 const auto append = [&](BlockId block, ManagedValue value, bool phi = false) {
                     value.id = ValueId{static_cast<std::uint32_t>(function.values.size())};
                     const auto result = value.id;
@@ -24915,13 +24942,31 @@ bool promote_loop_stores(const ManagedModule& module, ManagedFunction& function,
                     return append(entry, std::move(value));
                 };
                 State initial;
-                if (load) {
+                const auto load_entry = [&] {
                     auto prototype = function.values[load->value];
                     for (auto& operand : prototype.operands) operand = form(entry, operand);
                     initial.value = append_effectful_value(function, entry, std::move(prototype));
-                } else {
-                    initial.value = literal(type);
+                };
+                if (!header_loads.empty()) {
+                    load_entry();
+                    for (auto& [id, first] : header_loads) first = initial.value;
                 }
+                if (guard_entry) {
+                    const CanonicalLoop canonical{loop.header, entry, loop.blocks};
+                    const auto guard = guard_loop_entry(function, hir_module, environment,
+                                                        canonical, dominators, header_loads);
+                    if (!guard) {
+                        // The next round has the exits test whether a store
+                        // ran, or keeps an access that needs the guard.
+                        if (!unguarded.insert(loop.header.value).second && loop.preheader) continue;
+                        if (!header_loads.empty()) remove_effectful_values(function, {initial.value.value});
+                        changed = promoted = true;
+                        break;
+                    }
+                    entry = *guard;
+                }
+                if (load && header_loads.empty()) load_entry();
+                else if (!load) initial.value = literal(type);
                 ValueId yes{};
                 if (guards) {
                     initial.dirty = literal(bool_type);
@@ -25024,7 +25069,6 @@ bool promote_loop_stores(const ManagedModule& module, ManagedFunction& function,
                 replacements.apply(function);
                 remove_effectful_values(function, group);
                 propagate_trivial_copies(function, hir_module);
-                done.insert(loop.header.value);
                 changed = promoted = true;
                 break;
             }
@@ -42883,7 +42927,7 @@ void optimize_after_inlining(ManagedModule& module, hir::Module& hir_context,
                 const bool promoted = promote_loop_stores(module, function, hir_module,
                                                           subtarget, options, group_effects);
                 const bool sunk = sink_loop_stores(function, hir_module, subtarget.target(),
-                                                  options.floating_environment);
+                                                  options);
                 return promoted || sunk ? PassResult::changed_cfg()
                                         : PassResult::unchanged();
             });

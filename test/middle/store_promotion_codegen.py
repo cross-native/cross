@@ -14,7 +14,7 @@ TARGETS = {
 }
 ATOMIC = {"mips": r"\bsync\b", "aarch64": r"\bstlr\b", "x86_64": r"\bxchg\w*\b"}
 CASES = {
-    "top_tested": ("top_cell", False),
+    "top_tested": ("top_cell", True),
     "conditional": ("conditional_cell", True),
     "exit_pair": ("exit_cell", True),
     "pair": ("pair_cell", True),
@@ -25,6 +25,26 @@ CASES = {
     "recurrence": ("recurrence_cell", True),
     "mixed_recurrence": ("mixed_cell", False),
     "typed_load": ("type_cell", True),
+    "rotated": ("rotated_cell", True),
+}
+# The operand at an offset from a pointer; without one, any memory operand.
+OPERAND = {
+    "mips": r"\b{}\(\$(?!sp)",
+    "aarch64": r"\[x\d+, #{}\]",
+    "x86_64": r"\b{}\(%(?!rsp)",
+}
+MEMORY = {"mips": r"\d\(\$", "aarch64": r"\[x", "x86_64": r"(?m)^\s*(?!lea)\w+\s[^\n]*\(%"}
+POINTERS = {
+    "pointer_sum": (None, True),
+    "pointer_parts": (52, True),
+    "pointer_both": (None, True),
+    "pointer_last": (56, True),
+    "pointer_index": (None, True),
+    "pointer_some": (52, False),
+    "pointer_rare": (52, False),
+    "pointer_alias": (52, False),
+    "pointer_call": (52, False),
+    "pointer_moves": (52, False),
 }
 RELOAD = {
     "mips": r"(?m)^\s*lw\s+.*\bexit_cell\b",
@@ -84,6 +104,24 @@ def loop_lines(body, branch, delay_slot):
     return (lines[i] for i in sorted(members))
 
 
+def check_pointers(args):
+    flags, branch, _ = TARGETS[args.target]
+    for option in "-fmove-loop-invariants", "-fno-move-loop-invariants":
+        output = args.output / f"pointers{option}.s"
+        subprocess.run([args.cc, "-S", "-O2", "-fno-eval-calls", *flags, option, args.source, "-o", output],
+                       check=True)
+        asm = output.read_text()
+        for name, (offset, moved) in POINTERS.items():
+            moved &= option == "-fmove-loop-invariants"
+            access = OPERAND[args.target].format(offset) if offset else MEMORY[args.target]
+            body = re.search(rf"\n{name}:\n(.*?)\n\.size\s+{name},", asm, re.S)[1]
+            loop = "\n".join(loop_lines(body, branch, args.target == "mips"))
+            if not re.search(access, body) or bool(re.search(access, loop)) == moved:
+                expected = "outside" if moved else "inside"
+                raise AssertionError(f"{args.target} {option}: expected the location {expected} "
+                                     f"the loop of {name}\n{body}")
+
+
 def check(args):
     flags, branch, memory = TARGETS[args.target]
     for mode, overrides in {
@@ -141,3 +179,4 @@ if __name__ == "__main__":
     args = parser.parse_args()
     args.output.mkdir(parents=True, exist_ok=True)
     check(args)
+    check_pointers(args)

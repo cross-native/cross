@@ -2,8 +2,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 // Loops whose stores to fixed locations leave them for the loop exits, and
-// loops whose read of the location, call, store through a pointer that may
-// alias, or volatile access keeps their stores inside.
+// loops whose call, store through a pointer that may alias, or volatile
+// access keeps their stores inside.
 
 global u32 total;
 global u64 wide_total;
@@ -45,9 +45,9 @@ global u32 near_device;
     } while (k > 1u32);
 }
 
-// Each pass reads what the previous one stored, and nothing tells the
-// first pass the value, so the read and the store stay.
-[[noinline]] global void load_kept(in u32 n) {
+// Each pass reads what the previous one stored, and a load before the loop
+// supplies the first value.
+[[noinline]] global void load_carried(in u32 n) {
     for (u32 k = 0u32; k < n; ++k) accumulated = accumulated + k;
 }
 

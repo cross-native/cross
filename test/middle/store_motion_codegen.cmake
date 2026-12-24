@@ -3,9 +3,9 @@
 
 # Under -fmove-loop-invariants, stores to fixed locations leave their loops
 # for the loop exits on x86-64 and MIPS; -fno-move-loop-invariants keeps them
-# inside, and so does a read of the location, a call, a store through a
-# pointer that may alias, a volatile access, or a floating operation that may
-# raise an enabled trap in the loop under -ffp-exception-behavior=strict.
+# inside, and so does a call, a store through a pointer that may alias, a
+# volatile access, or a floating operation that may raise an enabled trap in
+# the loop under -ffp-exception-behavior=strict.
 
 cmake_minimum_required(VERSION 3.20)
 
@@ -97,7 +97,7 @@ foreach(target IN LISTS targets_${TEST_ARCH})
         expect_sunk(wide_stored wide_total)
         expect_sunk(wide_stored mean)
         expect_sunk(countdown remaining)
-        expect_kept(load_kept accumulated)
+        expect_sunk(load_carried accumulated)
         expect_kept(call_kept counted)
         expect_kept(alias_kept aliased)
         expect_kept(volatile_kept near_device)
@@ -111,6 +111,7 @@ foreach(target IN LISTS targets_${TEST_ARCH})
     expect_kept(wide_stored wide_total)
     expect_kept(wide_stored mean)
     expect_kept(countdown remaining)
+    expect_kept(load_carried accumulated)
     # A trap in place (strict) must observe the stores of the passes before
     # it; under maytrap it need not, and the store leaves.
     compile(${target}-trapping -O2 ${flags} "--model=${MODEL}"

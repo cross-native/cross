@@ -14,6 +14,11 @@ global u32 type_cell;
 global u32 values[8];
 global f32 floats[8];
 global volatile u32 volatile_cell;
+global u32 rotated_cell;
+
+// The locations behind pointers lie at the offset 52, but `last` at 56.
+struct totals { u32 parts[13]; u32 sum; u32 last; };
+global struct totals shared;
 global u32 [[atomic]] atomic_cell;
 
 [[noinline]] global void top_tested(in u32 n) {
@@ -125,6 +130,73 @@ global u32 [[atomic]] atomic_cell;
     return result;
 }
 
+[[noinline]] global void rotated(in u32 n) {
+    for (u32 i = 0u32; i < n; ++i) rotated_cell += i * 7u32;
+}
+
+// The first pass accesses the location, so the entry load is as valid.
+[[noinline]] global void pointer_sum(in struct totals *p, in u32 n) {
+    for (u32 i = 0u32; i < n; ++i) p->sum += i * i;
+}
+
+[[noinline]] global void pointer_parts(in struct totals *p, in u32 n) {
+    for (u32 i = 0u32; i < n; ++i) {
+        p->parts[i & 7u32] = i;
+        p->sum += i * i;
+    }
+}
+
+[[noinline]] global void pointer_both(in struct totals *p, in u32 n) {
+    for (u32 i = 0u32; i < n; ++i) {
+        p->sum += i;
+        p->last += i * i;
+    }
+}
+
+[[noinline]] global void pointer_last(in struct totals *p, in u32 n) {
+    for (u32 i = 0u32; i < n; ++i) {
+        p->parts[i & 7u32] = i;
+        p->last = i * 3u32;
+    }
+}
+
+// Its store stays: at the exit it would need a test.
+[[noinline]] global void pointer_some(in struct totals *p, in u32 n, in u32 mask) {
+    for (u32 i = 0u32; i < n; ++i) {
+        u32 old = p->sum;
+        if ((i & mask) != 0u32) p->sum = old * 5u32 + i;
+    }
+}
+
+[[noinline]] global void pointer_index(in u32 *p, in u32 k, in u32 n) {
+    for (u32 i = 0u32; i < n; ++i) p[k + 13u32] += i * i;
+}
+
+// No pass has to access the location.
+[[noinline]] global void pointer_rare(in struct totals *p, in u32 n, in u32 mask) {
+    for (u32 i = 0u32; i < n; ++i)
+        if ((i & mask) != 0u32) p->sum += i;
+}
+
+// The elements or the callee may read the location, or the next pass has
+// another one.
+[[noinline]] global void pointer_alias(in u32 *p, in const u32 *q, in u32 n) {
+    for (u32 i = 0u32; i < n; ++i) p[13] += q[i];
+}
+
+[[noinline]] static u32 read_shared(in u32 i) { return shared.sum ^ i; }
+
+[[noinline]] global void pointer_call(in struct totals *p, in u32 n) {
+    for (u32 i = 0u32; i < n; ++i) p->sum += read_shared(i);
+}
+
+[[noinline]] global void pointer_moves(in struct totals *p, in u32 n) {
+    for (u32 i = 0u32; i < n; ++i) {
+        p->sum += i;
+        p += p->last;
+    }
+}
+
 global u32 test_entry() {
     top_cell = 9u32;
     conditional_cell = 4u32;
@@ -171,6 +243,51 @@ global u32 test_entry() {
     exit_cell = 2u32;
     if ($::runtime(exit_pair(4u32, 0u32)) != 10u32 || exit_cell != 2u32) return 10u32;
     if ($::runtime(exit_pair(4u32, 1u32)) != 42u32 || exit_cell != 24u32) return 11u32;
+    rotated_cell = 5u32;
+    $::runtime(rotated(0u32));
+    if (rotated_cell != 5u32) return 12u32;
+    $::runtime(rotated(4u32));
+    if (rotated_cell != 47u32) return 13u32;
+    struct totals *none = 0;
+    $::runtime(pointer_sum(none, 0u32));
+    $::runtime(pointer_parts(none, 0u32));
+    $::runtime(pointer_both(none, 0u32));
+    $::runtime(pointer_last(none, 0u32));
+    $::runtime(pointer_some(none, 0u32, 1u32));
+    $::runtime(pointer_index((u32 *)none, 1u32, 0u32));
+    $::runtime(pointer_rare(none, 5u32, 0u32));
+    struct totals t[3] = {};
+    t[0].sum = 1u32;
+    $::runtime(pointer_sum(&t[0], 4u32));
+    if (t[0].sum != 15u32) return 14u32;
+    $::runtime(pointer_parts(&t[0], 10u32));
+    if (t[0].sum != 300u32 || t[0].parts[1] != 9u32) return 15u32;
+    $::runtime(pointer_last(&t[0], 4u32));
+    if (t[0].last != 9u32 || t[0].parts[3] != 3u32) return 16u32;
+    $::runtime(pointer_some(&t[0], 4u32, 0u32));
+    if (t[0].sum != 300u32) return 17u32;
+    $::runtime(pointer_some(&t[0], 4u32, 1u32));
+    if (t[0].sum != 7508u32) return 18u32;
+    $::runtime(pointer_rare(&t[0], 4u32, 2u32));
+    if (t[0].sum != 7513u32) return 19u32;
+    u32 a[16] = { [12] = 3u32, 1u32, 7u32 };
+    $::runtime(pointer_index(a, 1u32, 3u32));
+    if (a[14] != 12u32) return 20u32;
+    $::runtime(pointer_alias(a, &a[12], 3u32));
+    if (a[13] != 20u32) return 21u32;
+    t[0].sum = 0u32;
+    t[0].last = 1u32;
+    t[1].sum = 0u32;
+    t[1].last = 0u32;
+    $::runtime(pointer_moves(&t[0], 4u32));
+    if (t[0].sum != 0u32 || t[1].sum != 6u32) return 22u32;
+    t[2].sum = 5u32;
+    t[2].last = 1u32;
+    $::runtime(pointer_both(&t[2], 4u32));
+    if (t[2].sum != 11u32 || t[2].last != 15u32) return 24u32;
+    shared.sum = 1u32;
+    $::runtime(pointer_call(&shared, 3u32));
+    if (shared.sum != 12u32) return 23u32;
     return 0u32;
 }
 

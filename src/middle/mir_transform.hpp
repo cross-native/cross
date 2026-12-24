@@ -546,16 +546,17 @@ bool eliminate_overwritten_stores(ManagedFunction& function,
                                   const hir::Module& hir_module,
                                   const TargetInfo& target, const GroupEffects* effects);
 
-// Moves a non-volatile store to a slot or object at a constant offset out of
-// a natural loop when it runs before every exit and no other memory operation
-// of the loop may access its bytes; a copy runs on each exit edge instead.
+// Moves a non-volatile store to one location out of a natural loop when it
+// runs before every exit and no other memory operation of the loop may access
+// its bytes; a copy runs on each exit edge instead, under a size goal only
+// with one exit.
 // Calls, atomics, volatile accesses, machine instructions, patch values, and
-// floating operations that may raise a trap `environment` enables keep the
-// stores of their loop.
+// floating operations that may raise an enabled trap keep the stores of their
+// loop.
 [[nodiscard]] bool sink_loop_stores(ManagedFunction& function,
                                     const hir::Module& hir_module,
                                     const TargetInfo& target,
-                                    const floating::Environment& environment);
+                                    const CompilerOptions& options);
 
 // GCC's code sinking: a pure scalar or vector value, or a non-volatile load
 // of one, moves down the dominator tree toward its uses, to the start of a
