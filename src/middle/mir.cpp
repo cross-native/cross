@@ -42608,6 +42608,16 @@ void optimize_after_inlining(ManagedModule& module, hir::Module& hir_context,
                 return PassResult::changed_values();
             });
     }
+    // The copies of a store to one place overwrite each other.
+    if (options.tree_dse) {
+        pipeline.add(
+            PassId::DeadStoreElimination,
+            [&](ManagedFunction& function, FunctionAnalysisManager&) {
+                return eliminate_overwritten_stores(function, hir_module, subtarget.target(), group_effects)
+                    ? PassResult::changed_values()
+                    : PassResult::unchanged();
+            });
+    }
     // After forwarding has made peeled loads of stored constants constant
     // leaves; invariant leaves then pack once in a loop's preheader.
     if (options.tree_slp_vectorize) {

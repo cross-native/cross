@@ -54,6 +54,25 @@ struct pair { u32 first; u32 second; };
     return total;
 }
 
+// The copies of a short loop write `last` one after the other, at 16.
+struct tail { u32 cells[4]; u32 last; };
+[[noinline]] global void copies(in struct tail *p, in u32 v) {
+    for (u32 i = 0u32; i < 4u32; ++i) {
+        p->cells[i] = v + i;
+        p->last = i * v;
+    }
+}
+
+// Each copy reads what the one before stored.
+[[noinline]] global u32 read_copies(in struct tail *p, in const u32 *q, in u32 v) {
+    u32 total = 0u32;
+    for (u32 i = 0u32; i < 4u32; ++i) {
+        p->last = i * v;
+        total = total * 3u32 + *q;
+    }
+    return total;
+}
+
 global u32 test_entry() {
     if (float_bits(1.0f32) != 1065353216u32) return 1u32;
     if (float_bits(-2.5f32) != 3223322624u32) return 2u32;
@@ -61,5 +80,9 @@ global u32 test_entry() {
     if (rewritten(1.0f32, 5u32) != (1065353216u32 ^ 5u32)) return 4u32;
     if (escaped(4u32, 5u32) != 17u32) return 5u32;
     if (indexed(3u32) != 18u32) return 6u32;
+    struct tail t;
+    copies(&t, 5u32);
+    if (t.last != 15u32 || t.cells[0] != 5u32 || t.cells[3] != 8u32) return 7u32;
+    if (read_copies(&t, &t.last, 5u32) != 90u32 || t.last != 15u32) return 8u32;
     return 0u32;
 }
