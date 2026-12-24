@@ -13220,8 +13220,6 @@ void inline_single_call_functions(ManagedModule& module, hir::Module& hir_module
                                   const Subtarget& subtarget, const CompilerOptions& options,
                                   const std::vector<InlineSize>& original,
                                   std::span<std::optional<InlineSiteId>> revisit) {
-    // Remove obsolete ordinary-inline copies before counting sites. Repeat
-    // after every substitution: copying a body also copies its outgoing calls.
     InlineReferenceCache references(hir_module.functions.size());
     auto current_sizes = original;
     const auto* inline_limit = find_resolved_option(options, "f.inline-limit");
@@ -13230,14 +13228,43 @@ void inline_single_call_functions(ManagedModule& module, hir::Module& hir_module
         inline_limit && inline_limit->origin == OptionOrigin::Preset
         ? subtarget.target().cost_model.inline_nonleaf_overhead : 0U;
     std::vector<const ManagedFunction*> bodies(hir_module.functions.size());
-    for (;;) {
+    CallSites sites;
+    const auto& calls = sites.calls;
+    const auto& kept = sites.kept;
+    const auto& edges = sites.edges;
+    // The callers to try, by place in the module, and those of each function.
+    // A caller without an eligible call is tried again only after a function
+    // that it calls, or it itself, has changed.
+    std::set<std::size_t> waiting;
+    std::vector<std::vector<std::size_t>> callers(hir_module.functions.size());
+    const auto count = [&] {
+        // Remove obsolete ordinary-inline copies before counting sites.
         discard_unreferenced_functions(module, hir_module, data_module, &references);
-        const auto sites = count_call_sites(module, hir_module, data_module, &references);
-        const auto& calls = sites.calls;
-        const auto& kept = sites.kept;
-        const auto& edges = sites.edges;
+        sites = count_call_sites(module, hir_module, data_module, &references);
         std::ranges::fill(bodies, nullptr);
-        for (const auto& body : module.functions) bodies[body.source.value] = &body;
+        for (auto& places : callers) places.clear();
+        waiting.clear();
+        for (std::size_t place = 0; place < module.functions.size(); ++place) {
+            const auto id = module.functions[place].source;
+            bodies[id.value] = &module.functions[place];
+            waiting.insert(waiting.end(), place);
+            for (const auto target : edges[id.value]) callers[target.value].push_back(place);
+        }
+    };
+    // What a body refers to, all of it and what its blocks hold.
+    using References = std::array<std::vector<std::array<std::uint32_t, 2>>, 2>;
+    const auto collect = [&](const ManagedFunction& body, References& result) {
+        const auto& found = inline_references(body, references);
+        for (std::size_t part = 0; part < result.size(); ++part)
+            for (const auto id : part ? found.in_blocks : found.in_body) {
+                const auto& value = body.values[id.value];
+                if (value.callee) result[part].push_back({value.kind == ValueKind::Call ? 0U : 1U, value.callee->value});
+                if (value.label) result[part].push_back({2, value.label->value});
+                if (value.patch_sink || value.patch_initial_address) result[part].push_back({3, body.source.value});
+            }
+    };
+    count();
+    while (!waiting.empty()) {
         const auto recursive = [&](hir::FunctionId start) {
             std::vector<bool> seen(edges.size());
             std::vector<hir::FunctionId> pending{start};
@@ -13254,8 +13281,9 @@ void inline_single_call_functions(ManagedModule& module, hir::Module& hir_module
             return false;
         };
         bool changed = false;
-        for (auto& caller : module.functions) {
-            if (hir_module.function(caller.source).naked) continue;
+        const auto place = *waiting.begin();
+        auto& caller = module.functions[place];
+        if (bodies[caller.source.value] && !hir_module.function(caller.source).naked) {
             const auto& direct_calls = inline_references(caller, references).direct_calls;
             for (const auto [site, position] : direct_calls) {
                 const auto& call = caller.values[caller.blocks[site.value].values[position].value];
@@ -13308,6 +13336,13 @@ void inline_single_call_functions(ManagedModule& module, hir::Module& hir_module
                         << "\t-\t-\t" << (once ? "called-once" : "retire-wrapper")
                         << "\t-\t-\t-\t-\n";
                 }
+                References before, after;
+                collect(caller, before);
+                collect(*callee, before);
+                for (auto& part : before) {
+                    const auto removed = std::ranges::find(part, std::array{0U, target.value});
+                    if (removed != part.end()) part.erase(removed);
+                }
                 std::vector<BlockId> layout;
                 for (const auto& block : caller.blocks) layout.push_back(block.id);
                 if (!revisit.empty() && !inline_references(*callee, references).direct_calls.empty()) {
@@ -13321,17 +13356,34 @@ void inline_single_call_functions(ManagedModule& module, hir::Module& hir_module
                 compact_effects(caller);
                 compact_managed_values(caller);
                 changed = true;
-                break;
-            }
-            if (changed) {
                 references[caller.source.value].reset();
                 const auto operations = estimated_instructions(caller, hir_module, subtarget, options);
                 current_sizes[caller.source.value] = inline_size(caller, hir_module, subtarget, operations);
+                collect(caller, after);
+                for (auto* set : {&before, &after})
+                    for (auto& part : *set) std::ranges::sort(part);
+                if (!once || wrapper_overhead || before != after) {
+                    count();
+                    break;
+                }
+                // The caller took over every reference of a body that nothing
+                // names any more, so no other count changed.
+                bodies[target.value] = nullptr;
+                sites.calls[target.value] = 0;
+                auto& own = sites.edges[caller.source.value];
+                own.erase(std::ranges::find(own, target));
+                for (const auto next : std::exchange(sites.edges[target.value], {})) {
+                    own.push_back(next);
+                    callers[next.value].push_back(place);
+                }
+                for (const auto other : callers[caller.source.value])
+                    if (bodies[module.functions[other].source.value]) waiting.insert(other);
                 break;
             }
         }
-        if (!changed) break;
+        if (!changed) waiting.erase(place);
     }
+    discard_unreferenced_functions(module, hir_module, data_module, &references);
 }
 
 // A floating operation that may raise a trapped exception stays even when
