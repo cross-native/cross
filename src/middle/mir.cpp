@@ -313,8 +313,8 @@ std::optional<ParsedFloating> parse_floating(std::string text,
 
 std::optional<ParsedFloating> parse_floating(const Expr& expression,
                                              unsigned address_bits) {
-    if (expression.evaluated_floating) {
-        const auto& value = *expression.evaluated_floating;
+    if (expression.rare->evaluated_floating) {
+        const auto& value = *expression.rare->evaluated_floating;
         return ParsedFloating{value.bits.low, value.bits.high, value.type};
     }
     return parse_floating(expression.text, address_bits);
@@ -453,7 +453,7 @@ bool eligible_expression(const Expr& expression) {
     // Semantic expansion folds every offsetof query.
     case Expr::Kind::Offsetof: return false;
     case Expr::Kind::Address:
-        return expression.type && expression.evaluated_address;
+        return expression.type && expression.rare->evaluated_address;
     case Expr::Kind::Integer:
     case Expr::Kind::Floating:
     case Expr::Kind::Name:
@@ -2556,7 +2556,7 @@ private:
             memory->alignment = std::min(memory->alignment,
                                          storage_alignment(hir_, element, target_));
         }
-        co_return VectorLane{local, memory, *index, element, {expression.known_vector_lane}};
+        co_return VectorLane{local, memory, *index, element, {expression.rare->known_vector_lane}};
     }
 
     std::optional<VectorLane> lower_vector_lane(const Expr& expression,
@@ -3271,7 +3271,7 @@ private:
             initializer.kind != Expr::Kind::String || array.lanes == 0) {
             return false;
         }
-        const auto required = initializer.string_value.size() + 1;
+        const auto required = initializer.rare->string_value.size() + 1;
         if (required > array.lanes) {
             diagnostics_.error(
                 initializer.location,
@@ -3309,16 +3309,16 @@ private:
             if (store_initializer_image(base, array.lanes, slot_alignment(binding), plan,
                                         initializer.location).front()) return true;
             for (std::size_t index = 0; index < required; ++index)
-                store_byte(index, index < initializer.string_value.size()
-                    ? static_cast<std::uint8_t>(initializer.string_value[index]) : 0U);
+                store_byte(index, index < initializer.rare->string_value.size()
+                    ? static_cast<std::uint8_t>(initializer.rare->string_value[index]) : 0U);
             return true;
         }
         for (std::size_t index = 0;
-             index < initializer.string_value.size(); ++index) {
+             index < initializer.rare->string_value.size(); ++index) {
             store_byte(index, static_cast<std::uint8_t>(
-                                  initializer.string_value[index]));
+                                  initializer.rare->string_value[index]));
         }
-        store_byte(initializer.string_value.size(), 0);
+        store_byte(initializer.rare->string_value.size(), 0);
 
         if (required == array.lanes) return true;
         if (array.lanes - required <= 16) {
@@ -3789,8 +3789,8 @@ private:
             }
             const auto& type = hir_.type(item.type);
             if (type.kind == hir::Type::Kind::Array && item.expression->kind == Expr::Kind::String) {
-                std::vector<std::uint8_t> bytes(item.expression->string_value.begin(),
-                                                item.expression->string_value.end());
+                std::vector<std::uint8_t> bytes(item.expression->rare->string_value.begin(),
+                                                item.expression->rare->string_value.end());
                 bytes.push_back(0);
                 if (item.offset + bytes.size() > size) continue;
                 if (item.regions.empty()) {
@@ -3991,7 +3991,7 @@ private:
             if (!store_pointer(address, stored, item.expression->location, 1)) failed_ = true;
         };
         const auto item_size = hir::layout_size(hir_, item.type, target_).value_or(0);
-        const auto required = item.expression->string_value.size() + 1;
+        const auto required = item.expression->rare->string_value.size() + 1;
         if (required > item_size) {
             diagnostics_.error(item.expression->location,
                                "string initializer does not fit in the u8 array");
@@ -4007,10 +4007,10 @@ private:
                     return copy < region.count && at - region.offset - copy * region.stride < region.size;
                 });
         };
-        for (std::size_t at = 0; at < item.expression->string_value.size(); ++at)
+        for (std::size_t at = 0; at < item.expression->rare->string_value.size(); ++at)
             if (kept(at))
                 store_byte(item.offset + at,
-                           static_cast<std::uint8_t>(item.expression->string_value[at]));
+                           static_cast<std::uint8_t>(item.expression->rare->string_value[at]));
         if (kept(required - 1)) store_byte(item.offset + required - 1, 0);
     }
 
@@ -4237,26 +4237,26 @@ private:
         if (source.kind == Expr::Kind::String &&
             hir_.type(*array.element).kind == hir::Type::Kind::Builtin &&
             hir_.type(*array.element).builtin == BuiltinType::U8) {
-            const auto required = source.string_value.size() + 1U;
+            const auto required = source.rare->string_value.size() + 1U;
             if (!require_dynamic_array_extent(count, required,
                                               source.location) ||
                 !initialize_empty_dynamic_array(binding, source.location)) {
                 return false;
             }
             for (std::size_t index = 0;
-                 index < source.string_value.size(); ++index) {
+                 index < source.rare->string_value.size(); ++index) {
                 const auto address = indexed_address(
                     base, constant(index, uptr, source.location), byte,
                     source.location);
                 const auto value = constant(
-                    static_cast<std::uint8_t>(source.string_value[index]),
+                    static_cast<std::uint8_t>(source.rare->string_value[index]),
                     byte, source.location);
                 if (!store_pointer(address, value, source.location, 1)) {
                     return false;
                 }
             }
             const auto terminator = indexed_address(
-                base, constant(source.string_value.size(), uptr,
+                base, constant(source.rare->string_value.size(), uptr,
                                source.location),
                 byte, source.location);
             if (!store_pointer(
@@ -5236,9 +5236,9 @@ private:
                 "$::offsetof was not resolved before runtime lowering");
             co_return std::nullopt;
         case Expr::Kind::Address: {
-            if (!expression.type || !expression.evaluated_address) break;
+            if (!expression.type || !expression.rare->evaluated_address) break;
             const auto type = hir_.intern_type(expression.type);
-            const auto& address = *expression.evaluated_address;
+            const auto& address = *expression.rare->evaluated_address;
             if (address.kind == AddressConstant::Kind::Absolute) {
                 result = constant(address.absolute, type, expression.location);
                 break;

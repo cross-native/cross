@@ -246,7 +246,7 @@ int main() {
             types(types, value->type);
             self(self, value->left); self(self, value->right); self(self, value->third);
             for (const auto& argument : value->arguments) self(self, argument);
-            for (const auto& argument : value->generic_arguments) {
+            for (const auto& argument : value->rare->generic_arguments) {
                 types(types, argument.type); self(self, argument.value);
             }
         };
@@ -487,7 +487,7 @@ int main() {
             }
             const auto& owner = record.nominal_identity->generic_owner == list_program.functions[0]->generic_tag_owner
                 ? list_program.functions[0] : list_program.functions[2];
-            require(member->kind == Type::Kind::Generic && !member->generic_header_view &&
+            require(member->kind == Type::Kind::Generic && !member->rare->generic_header_view &&
                     generic_type_key(*member) == name_key(owner->generic_parameters.front()));
         }
         for (std::size_t index = 0; index < 2; ++index) {

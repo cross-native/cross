@@ -96,7 +96,7 @@ void check(unsigned bits, EvaluationByteOrder order, bool active, bool labels, b
         const auto clean = [&] {
             require(!program.evaluation_required_integer && !program.evaluation_generic_value,
                     "generic preparation retained a borrowed value service");
-            require(program.objects.back()->initializer->generic_arguments.size() == (labels ? 1U : 2U),
+            require(program.objects.back()->initializer->rare->generic_arguments.size() == (labels ? 1U : 2U),
                     "generic preparation modified the retained source");
         };
         try {

@@ -244,7 +244,7 @@ public:
         if (value == &source) list(source, type, offset, {}, 0);
         else if (value) {
             if (dynamic_outer_ && module_.type(type).lanes == 0 && value->kind == Expr::Kind::String)
-                result_.minimum_elements = value->string_value.size() + 1U;
+                result_.minimum_elements = value->rare->string_value.size() + 1U;
             item(*value, {type, offset, {}, Position{std::uint64_t{0}}, std::nullopt, 0}, 0);
         }
         finish();

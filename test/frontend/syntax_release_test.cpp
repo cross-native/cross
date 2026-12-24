@@ -284,7 +284,7 @@ int main() {
         second->array_bound = child;
         auto root = std::make_shared<Type>();
         root->array_bound = std::shared_ptr<const Expr>(first, child.get());
-        root->vector_bound = std::shared_ptr<const Expr>(second, child.get());
+        root->rare.edit().vector_bound = std::shared_ptr<const Expr>(second, child.get());
         child.reset(); first.reset(); second.reset();
         { NoAllocation guard; root.reset(); }
         require(weak.expired());

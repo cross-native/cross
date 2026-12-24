@@ -154,7 +154,7 @@ inline std::optional<RecordSourceError> record_source_error(const RecordDecl& so
             if (!member.type || (!is_integer(member.type) && member.type->kind != Type::Kind::Generic))
                 return error("bit-field base type must be bool, an integer, or an enumeration");
             if (member.type->is_atomic) return error("a bit-field cannot have atomic type");
-            if (member.type->alignment || !member.type->alignment_requests.empty())
+            if (member.type->alignment || !member.type->rare->alignment_requests.empty())
                 return error("a bit-field base type cannot request alignment");
         }
         auto type = member.type;
@@ -165,7 +165,7 @@ inline std::optional<RecordSourceError> record_source_error(const RecordDecl& so
             if (type->kind == Type::Kind::Array) {
                 if (!type->element || (!type->lanes && !type->array_bound))
                     return error("record member cannot have variable-length or incomplete array type");
-            } else if (type->scalable || !type->element || (!type->lanes && !type->vector_bound)) {
+            } else if (type->scalable || !type->element || (!type->lanes && !type->rare->vector_bound)) {
                 return error("record member cannot have scalable or incomplete vector type");
             }
             type = type->element;

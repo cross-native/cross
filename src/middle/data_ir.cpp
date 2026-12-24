@@ -657,8 +657,8 @@ ContinuationTask<std::optional<AddressValue>> address_value_async(
         result.address.label = label->id;
         co_return result;
     }
-    if (expression.kind == Expr::Kind::Address && expression.evaluated_address) {
-        const auto& source = *expression.evaluated_address;
+    if (expression.kind == Expr::Kind::Address && expression.rare->evaluated_address) {
+        const auto& source = *expression.rare->evaluated_address;
         AddressValue result;
         if (source.kind == cross::AddressConstant::Kind::Object && source.object) {
             const auto* object = module.object(*source.object);
@@ -848,10 +848,10 @@ bool lower_scalar_initializer(Object& result, const hir::Module& module,
                               const Subtarget& subtarget,
                               Diagnostics& diagnostics) {
     const auto& type = module.type(entity.type);
-    if (expression.kind == Expr::Kind::Address && expression.evaluated_address &&
-        expression.evaluated_address->kind == cross::AddressConstant::Kind::Absolute) {
+    if (expression.kind == Expr::Kind::Address && expression.rare->evaluated_address &&
+        expression.rare->evaluated_address->kind == cross::AddressConstant::Kind::Absolute) {
         result.initializer = InitializerKind::Integer;
-        result.bits = expression.evaluated_address->absolute;
+        result.bits = expression.rare->evaluated_address->absolute;
         return true;
     }
     if (type.kind == hir::Type::Kind::Builtin && type.builtin == BuiltinType::Label &&
@@ -916,7 +916,7 @@ bool lower_scalar_initializer(Object& result, const hir::Module& module,
         // An evaluated address already has the interface checked at its
         // conversion, including a reinterpretation copied from a constant.
         const bool typed_pointer = written->kind == Expr::Kind::Cast ||
-            (written->kind == Expr::Kind::Address && written->evaluated_address && written->type &&
+            (written->kind == Expr::Kind::Address && written->rare->evaluated_address && written->type &&
              written->type->kind == Type::Kind::Pointer);
         const bool reinterpreted = expected_function && typed_pointer && result.address->kind == AddressKind::Function;
         if (!reinterpreted && expected_function) {
@@ -991,7 +991,7 @@ bool lower_scalar_initializer(Object& result, const hir::Module& module,
     const Expr* source = &expression;
     while (source->kind == Expr::Kind::Parenthesized && source->left)
         source = source->left.get();
-    if ((!text && !source->evaluated_floating) ||
+    if ((!text && !source->rare->evaluated_floating) ||
         type.kind != hir::Type::Kind::Builtin) {
         diagnostics.error(
             expression.location,
@@ -1014,8 +1014,8 @@ bool lower_scalar_initializer(Object& result, const hir::Module& module,
                           "global initializer has incompatible floating type");
         return false;
     }
-    if (source->evaluated_floating) {
-        result.bits = source->evaluated_floating->bits;
+    if (source->rare->evaluated_floating) {
+        result.bits = source->rare->evaluated_floating->bits;
         return true;
     }
     const auto parsed = floating::parse(*text, format);
@@ -1068,12 +1068,12 @@ bool append_image_relocations(Object& result, const Expr& expression,
         const auto copy = region.stride ? distance / region.stride : 0;
         return copy < region.count && distance - copy * region.stride + length <= region.size;
     };
-    for (const auto& relocation : expression.object_relocations) {
+    for (const auto& relocation : expression.rare->object_relocations) {
         if (regions && std::none_of(regions->begin(), regions->end(), [&](const InitializerValueRegion& region) {
                 return inside(region, relocation.offset, relocation.length);
             })) continue;
-        if (relocation.offset > expression.string_value.size() ||
-            relocation.length > expression.string_value.size() - relocation.offset ||
+        if (relocation.offset > expression.rare->string_value.size() ||
+            relocation.length > expression.rare->string_value.size() - relocation.offset ||
             relocation.offset + offset > result.size ||
             relocation.length > result.size - relocation.offset - offset) {
             diagnostics.error(expression.location, "evaluated object relocation exceeds target storage");
@@ -1084,7 +1084,7 @@ bool append_image_relocations(Object& result, const Expr& expression,
         source.location = expression.location;
         source.type = relocation.type;
         if (const auto* address = std::get_if<cross::AddressConstant>(&relocation.address)) {
-            source.evaluated_address = *address;
+            source.rare.edit().evaluated_address = *address;
         } else {
             source.kind = Expr::Kind::Name;
             auto context = std::make_shared<NameLookupContext>();
@@ -1160,12 +1160,12 @@ bool lower_initializer(Object& result, const hir::Module& module,
     const auto& expression = *unbraced.value;
     const auto& type = module.type(entity.type);
     if (expression.kind == Expr::Kind::ByteSequence && expression.type) {
-        if (expression.string_value.size() != result.size) {
+        if (expression.rare->string_value.size() != result.size) {
             diagnostics.error(expression.location, "evaluated object representation does not match target storage");
             return false;
         }
         result.initializer = InitializerKind::Aggregate;
-        result.bytes.assign(expression.string_value.begin(), expression.string_value.end());
+        result.bytes.assign(expression.rare->string_value.begin(), expression.rare->string_value.end());
         return append_image_relocations(result, expression, 0, module, entity, subtarget, diagnostics);
     }
     // A typedef's alignment request can pad each u8 element; its byte
@@ -1183,25 +1183,25 @@ bool lower_initializer(Object& result, const hir::Module& module,
         module.type(*type.element).kind == hir::Type::Kind::Builtin &&
         module.type(*type.element).builtin == BuiltinType::U8 &&
         expression.kind == Expr::Kind::ByteSequence) {
-        if (expression.string_value.size() != type.lanes) {
+        if (expression.rare->string_value.size() != type.lanes) {
             diagnostics.error(expression.location,
                               "materialized byte count does not match the u8 array bound");
             return false;
         }
-        place_bytes(expression.string_value);
+        place_bytes(expression.rare->string_value);
         return true;
     }
     if (type.kind == hir::Type::Kind::Array && type.element &&
         module.type(*type.element).kind == hir::Type::Kind::Builtin &&
         module.type(*type.element).builtin == BuiltinType::U8 &&
         expression.kind == Expr::Kind::String) {
-        const auto required = expression.string_value.size() + 1;
+        const auto required = expression.rare->string_value.size() + 1;
         if (required > type.lanes) {
             diagnostics.error(expression.location,
                               "string initializer does not fit in the u8 array");
             return false;
         }
-        place_bytes(expression.string_value);
+        place_bytes(expression.rare->string_value);
         return true;
     }
     if (type.kind != hir::Type::Kind::Array &&
@@ -1276,7 +1276,7 @@ bool lower_initializer(Object& result, const hir::Module& module,
             // initializer to its image.
             const auto& image = *item.expression;
             if (image.kind != Expr::Kind::ByteSequence || !image.type ||
-                image.string_value.size() != *item_size) {
+                image.rare->string_value.size() != *item_size) {
                 diagnostics.error(image.location,
                     "an aggregate value in a static initializer requires a translation-time value");
                 valid = false;
@@ -1287,7 +1287,7 @@ bool lower_initializer(Object& result, const hir::Module& module,
                 for (std::uint64_t copy = 0; copy < region.count; ++copy) {
                     const auto start = region.offset + copy * region.stride;
                     const auto at = item.offset + start;
-                    const auto from = image.string_value.begin() + static_cast<std::ptrdiff_t>(start);
+                    const auto from = image.rare->string_value.begin() + static_cast<std::ptrdiff_t>(start);
                     if (!region.mask) {
                         std::copy_n(from, region.size, result.bytes.begin() + static_cast<std::ptrdiff_t>(at));
                         continue;
@@ -1304,14 +1304,14 @@ bool lower_initializer(Object& result, const hir::Module& module,
             continue;
         }
         if (item.expression->kind == Expr::Kind::ByteSequence && item.expression->type) {
-            if (item.expression->string_value.size() != *item_size) {
+            if (item.expression->rare->string_value.size() != *item_size) {
                 diagnostics.error(item.expression->location,
                     "evaluated object representation does not match target storage");
                 valid = false;
                 continue;
             }
             if (item.replaced) continue;
-            std::copy(item.expression->string_value.begin(), item.expression->string_value.end(),
+            std::copy(item.expression->rare->string_value.begin(), item.expression->rare->string_value.end(),
                       result.bytes.begin() + static_cast<std::ptrdiff_t>(item.offset));
             valid &= append_image_relocations(result, *item.expression,
                 static_cast<unsigned>(item.offset), module, entity, subtarget, diagnostics);
@@ -1321,7 +1321,7 @@ bool lower_initializer(Object& result, const hir::Module& module,
             module.type(*item_type.element).kind == hir::Type::Kind::Builtin &&
             module.type(*item_type.element).builtin == BuiltinType::U8 &&
             item.expression->kind == Expr::Kind::String) {
-            const auto required = item.expression->string_value.size() + 1;
+            const auto required = item.expression->rare->string_value.size() + 1;
             if (required > *item_size) {
                 diagnostics.error(
                     item.expression->location,
@@ -1329,7 +1329,7 @@ bool lower_initializer(Object& result, const hir::Module& module,
                 valid = false;
                 continue;
             }
-            const auto& text = item.expression->string_value;
+            const auto& text = item.expression->rare->string_value;
             if (item.replaced) continue;
             if (item.regions.empty()) {
                 std::copy(text.begin(), text.end(),
@@ -1487,7 +1487,7 @@ ContinuationTask<bool> normalize_generic_pointer_async(Program& program, std::un
         result->kind = Expr::Kind::Address;
         result->location = expression->location;
         result->type = destination;
-        result->evaluated_address = normalized;
+        result->rare.edit().evaluated_address = normalized;
         expression = std::move(result);
     };
     const auto absolute_bits = [&](Expr::IntegerConstant value, bool explicitly_pointer,
@@ -1633,8 +1633,8 @@ ContinuationTask<bool> normalize_generic_pointer_async(Program& program, std::un
             const auto& node = *pending.back();
             pending.pop_back();
             if (node.kind == Expr::Kind::Address) {
-                if (node.evaluated_address &&
-                    node.evaluated_address->kind != cross::AddressConstant::Kind::Absolute) return true;
+                if (node.rare->evaluated_address &&
+                    node.rare->evaluated_address->kind != cross::AddressConstant::Kind::Absolute) return true;
                 continue;
             }
             if (node.kind == Expr::Kind::Unary && node.text == "&") return true;
@@ -1743,7 +1743,7 @@ ContinuationTask<bool> normalize_generic_pointer_async(Program& program, std::un
                     if (!scale || !apply_address_offset(delta, *offset, *scale,
                                                         node->text == "+", address_bits))
                         co_return reject(node->location, "generic pointer arithmetic requires a complete object type and representable offset");
-                    auto value = *base->evaluated_address;
+                    auto value = *base->rare->evaluated_address;
                     const bool negative = delta.addend < 0;
                     const auto magnitude = negative ? std::uint64_t{0} - static_cast<std::uint64_t>(delta.addend)
                                                     : static_cast<std::uint64_t>(delta.addend);
@@ -1757,7 +1757,7 @@ ContinuationTask<bool> normalize_generic_pointer_async(Program& program, std::un
                     result->kind = Expr::Kind::Address;
                     result->location = node->location;
                     result->type = type;
-                    result->evaluated_address = value;
+                    result->rare.edit().evaluated_address = value;
                     node = std::move(result);
                     co_return true;
                 }
@@ -1799,10 +1799,10 @@ ContinuationTask<bool> normalize_generic_pointer_async(Program& program, std::un
     const auto null_pointer = [&](const Expr& node) {
         if (proven_null_pointer_cast(node)) return true;
         const auto* value = unparen(&node);
-        if (value->kind != Expr::Kind::Address || !value->type || !value->evaluated_address ||
-            value->evaluated_address->kind != cross::AddressConstant::Kind::Absolute) return false;
+        if (value->kind != Expr::Kind::Address || !value->type || !value->rare->evaluated_address ||
+            value->rare->evaluated_address->kind != cross::AddressConstant::Kind::Absolute) return false;
         const auto* space = find_address_space(subtarget.target(), value->type->address_space);
-        return space && value->evaluated_address->absolute == UInt128{space->null_low, space->null_high};
+        return space && value->rare->evaluated_address->absolute == UInt128{space->null_low, space->null_high};
     };
     const auto check_casts = [&](const Expr& root) -> bool {
         std::vector<const Expr*> pending{&root};
@@ -1839,7 +1839,7 @@ ContinuationTask<bool> normalize_generic_pointer_async(Program& program, std::un
         (model_address_space(source_type->address_space) || model_address_space(destination->address_space))) {
         auto source = copy_expression(*root);
         if (!(co_await resolve_pointer.async(source, source_type, caller, locals))) co_return false;
-        co_return publish_rebased(*source->evaluated_address, source_type->address_space,
+        co_return publish_rebased(*source->rare->evaluated_address, source_type->address_space,
                                   destination->address_space, root->location);
     }
     if (root->kind == Expr::Kind::Cast && root->left && source_type) {
@@ -1848,7 +1848,7 @@ ContinuationTask<bool> normalize_generic_pointer_async(Program& program, std::un
             (model_address_space(from->address_space) || model_address_space(source_type->address_space))) {
             auto source = copy_expression(*root->left);
             if (!(co_await resolve_pointer.async(source, from, caller, locals))) co_return false;
-            co_return publish_rebased(*source->evaluated_address, from->address_space,
+            co_return publish_rebased(*source->rare->evaluated_address, from->address_space,
                                       source_type->address_space, root->location);
         }
     }
@@ -1927,12 +1927,12 @@ ContinuationTask<bool> normalize_generic_pointer_async(Program& program, std::un
             source = source->left.get();
         }
         const bool normalized_absolute = source->kind == Expr::Kind::Address &&
-            source->evaluated_address &&
-            source->evaluated_address->kind == cross::AddressConstant::Kind::Absolute;
+            source->rare->evaluated_address &&
+            source->rare->evaluated_address->kind == cross::AddressConstant::Kind::Absolute;
         if (normalized_absolute) explicitly_pointer = true;
         std::optional<Expr::IntegerConstant> value;
         if (normalized_absolute)
-            value = Expr::IntegerConstant{source->evaluated_address->absolute, BuiltinType::Uptr};
+            value = Expr::IntegerConstant{source->rare->evaluated_address->absolute, BuiltinType::Uptr};
         else value = co_await integer(*source);
         if (!value) co_return false;
         if (!absolute_bits(*value, explicitly_pointer, normalized_absolute,
@@ -2046,7 +2046,7 @@ Module lower(hir::Module& hir_module, const Subtarget& subtarget,
         object.type = entity.type;
         if (entity.literal && declaration->initializer &&
             declaration->initializer->kind == Expr::Kind::String) {
-            object.string_literal = declaration->initializer->string_value;
+            object.string_literal = declaration->initializer->rare->string_value;
             const auto owner = scopes.find(declaration->lexical_function.get());
             if (owner != scopes.end()) object.string_function = owner->second;
         }

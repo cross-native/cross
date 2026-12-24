@@ -78,7 +78,7 @@ struct Cleanup {
             pending.push_back(std::move(node->right));
             pending.push_back(std::move(node->third));
             for (auto& child : node->arguments) pending.push_back(std::move(child));
-            for (auto& argument : node->generic_arguments) pending.push_back(std::move(argument.value));
+            for (auto& argument : generic_arguments(*node)) pending.push_back(std::move(argument.value));
             for (auto& entry : node->initializer_entries) {
                 pending.push_back(std::move(entry.value));
                 for (auto& designator : entry.designators) pending.push_back(std::move(designator.index));
@@ -234,15 +234,15 @@ void deep_type_copies(unsigned first_edge = 0) {
                 bound->location = {file, 2, 1, 3};
                 bound->name_context = context;
                 if (index % 3 == 0) bound->type = std::move(source.type);
-                else if (index % 3 == 1) bound->deferred_generic_signature = std::move(source.type);
-                else bound->generic_arguments.push_back({std::move(source.type), {}});
+                else if (index % 3 == 1) bound->rare.edit().deferred_generic_signature = std::move(source.type);
+                else bound->rare.edit().generic_arguments.push_back({std::move(source.type), {}});
                 if (index % 2) {
                     source.type = array_type(builtin_type(BuiltinType::U8), 0);
                     source.type->array_bound = std::move(bound);
                     source.type->array_extent_dependency = Type::ArrayExtentDependency::ExpansionContext;
                 } else {
                     source.type = vector_type(builtin_type(BuiltinType::U8), 0, false);
-                    source.type->vector_bound = std::move(bound);
+                    source.type->rare.edit().vector_bound = std::move(bound);
                     source.type->vector_bound_unit = Type::VectorBoundUnit::Bytes;
                     source.type->vector_extent_dependency = Type::VectorExtentDependency::ExpansionContext;
                 }
@@ -253,10 +253,10 @@ void deep_type_copies(unsigned first_edge = 0) {
             source.type->is_restrict = index % 7 == 0;
         }
         source.type->address_space = 3;
-        source.type->address_space_location = {file, 0, 1, 1};
-        source.type->pending_address_space = std::pair{4U, SourceLocation{file, 1, 1, 2}};
-        source.type->captured_errors = *obligations;
-        source.type->captured_tag_errors = obligations;
+        source.type->rare.edit().address_space_location = {file, 0, 1, 1};
+        source.type->rare.edit().pending_address_space = std::pair{4U, SourceLocation{file, 1, 1, 2}};
+        source.type->rare.edit().captured_errors = *obligations;
+        source.type->rare.edit().captured_tag_errors = obligations;
         auto copy = copy_evaluation_declaration(source);
         require(copy && copy->type && copy->type != source.type, "deep type copy reused its mutable source");
         std::vector<std::pair<const Type*, const Type*>> types{{source.type.get(), copy->type.get()}};
@@ -277,25 +277,25 @@ void deep_type_copies(unsigned first_edge = 0) {
                     a->nominal_key() == b->nominal_key() && a->is_union == b->is_union &&
                     a->is_const == b->is_const && a->is_volatile == b->is_volatile &&
                     a->is_atomic == b->is_atomic && a->is_restrict == b->is_restrict &&
-                    a->address_space == b->address_space && same_location(a->address_space_location, b->address_space_location) &&
+                    a->address_space == b->address_space && same_location(a->rare->address_space_location, b->rare->address_space_location) &&
                     a->lanes == b->lanes && a->scalable == b->scalable &&
                     a->array_extent_dependency == b->array_extent_dependency &&
                     a->vector_bound_unit == b->vector_bound_unit && a->vector_extent_dependency == b->vector_extent_dependency &&
-                    a->captured_tag_errors == b->captured_tag_errors && a->captured_errors.size() == b->captured_errors.size(),
+                    a->rare->captured_tag_errors == b->rare->captured_tag_errors && a->rare->captured_errors.size() == b->rare->captured_errors.size(),
                     "deep type copy changed qualifiers, nominal identity or retained metadata");
-                require(bool(a->pending_address_space) == bool(b->pending_address_space),
+                require(bool(a->rare->pending_address_space) == bool(b->rare->pending_address_space),
                     "deep type copy changed pending address-space metadata");
-                if (a->pending_address_space) require(a->pending_address_space->first == b->pending_address_space->first &&
-                    same_location(a->pending_address_space->second, b->pending_address_space->second),
+                if (a->rare->pending_address_space) require(a->rare->pending_address_space->first == b->rare->pending_address_space->first &&
+                    same_location(a->rare->pending_address_space->second, b->rare->pending_address_space->second),
                     "deep type copy changed a pending address-space location");
-                for (std::size_t index = 0; index < a->captured_errors.size(); ++index)
-                    require(a->captured_errors[index].message == b->captured_errors[index].message &&
-                        same_location(a->captured_errors[index].location, b->captured_errors[index].location),
+                for (std::size_t index = 0; index < a->rare->captured_errors.size(); ++index)
+                    require(a->rare->captured_errors[index].message == b->rare->captured_errors[index].message &&
+                        same_location(a->rare->captured_errors[index].location, b->rare->captured_errors[index].location),
                         "deep type copy changed a retained diagnostic");
                 type_pair(a->pointee, b->pointee);
                 type_pair(a->element, b->element);
                 expression_pair(a->array_bound, b->array_bound);
-                expression_pair(a->vector_bound, b->vector_bound);
+                expression_pair(a->rare->vector_bound, b->rare->vector_bound);
                 require(bool(a->function) == bool(b->function), "deep type copy changed a callable edge");
                 if (a->function) {
                     const auto& af = *a->function;
@@ -320,12 +320,12 @@ void deep_type_copies(unsigned first_edge = 0) {
                 expressions.pop_back();
                 require(a != b && a->kind == b->kind && a->text == b->text &&
                     a->name_context == b->name_context && same_location(a->location, b->location) &&
-                    a->generic_arguments.size() == b->generic_arguments.size(), "deep type copy changed bound identity/shape");
+                    a->rare->generic_arguments.size() == b->rare->generic_arguments.size(), "deep type copy changed bound identity/shape");
                 type_pair(a->type, b->type);
-                type_pair(a->deferred_generic_signature, b->deferred_generic_signature);
-                for (std::size_t index = 0; index < a->generic_arguments.size(); ++index) {
-                    type_pair(a->generic_arguments[index].type, b->generic_arguments[index].type);
-                    expression_pair(a->generic_arguments[index].value, b->generic_arguments[index].value);
+                type_pair(a->rare->deferred_generic_signature, b->rare->deferred_generic_signature);
+                for (std::size_t index = 0; index < a->rare->generic_arguments.size(); ++index) {
+                    type_pair(a->rare->generic_arguments[index].type, b->rare->generic_arguments[index].type);
+                    expression_pair(a->rare->generic_arguments[index].value, b->rare->generic_arguments[index].value);
                 }
             }
         }
@@ -587,24 +587,24 @@ void expression_copies() {
         source.initializer = integer();
         auto& root = *source.initializer;
         root.kind = Expr::Kind::Conditional;
-        root.string_value = "retained metadata";
+        root.rare.edit().string_value = "retained metadata";
         root.type = pointer_type(builtin_type(BuiltinType::U8, true));
-        root.deferred_generic_signature = function_type(builtin_type(BuiltinType::U32), {}, false, "selected_alias");
+        root.rare.edit().deferred_generic_signature = function_type(builtin_type(BuiltinType::U32), {}, false, "selected_alias");
         root.generic_visible_at_call = true;
-        root.quote_fragments.emplace_back();
-        root.evaluated_floating = Expr::FloatingConstant{UInt128{17}, BuiltinType::F32};
+        root.rare.edit().quote_fragments.emplace_back();
+        root.rare.edit().evaluated_floating = Expr::FloatingConstant{UInt128{17}, BuiltinType::F32};
         AddressConstant address;
         address.kind = AddressConstant::Kind::Object;
         address.object = &source;
         address.addend = 3;
-        root.evaluated_address = address;
-        root.object_relocations.push_back({3, 4, source.type, address});
+        root.rare.edit().evaluated_address = address;
+        root.rare.edit().object_relocations.push_back({3, 4, source.type, address});
         root.left = integer();
         root.right = integer();
         root.right->kind = Expr::Kind::Call;
         root.right->left = integer();
         root.right->arguments.push_back(integer());
-        root.right->generic_arguments.push_back({pointer_type(builtin_type(BuiltinType::U32)), integer()});
+        root.right->rare.edit().generic_arguments.push_back({pointer_type(builtin_type(BuiltinType::U32)), integer()});
         root.third = integer();
         root.third->kind = Expr::Kind::AggregateInitializer;
         root.third->initializer_entries.emplace_back();
@@ -618,7 +618,7 @@ void expression_copies() {
         entry.designators.back().kind = Expr::InitializerDesignator::Kind::Member;
         entry.designators.back().member = "field";
         entry.designators.back().member_fresh = member;
-        auto& deep = edge == 0 ? root.left : edge == 1 ? root.right->generic_arguments.front().value
+        auto& deep = edge == 0 ? root.left : edge == 1 ? root.right->rare.edit().generic_arguments.front().value
             : entry.designators.front().index;
         for (unsigned index = 0; index < 50000; ++index) {
             auto parent = std::make_unique<Expr>();
@@ -630,22 +630,22 @@ void expression_copies() {
         require(copy && copy->initializer && copy->initializer.get() != source.initializer.get(),
             "expression copy reused its mutable source owner");
         const auto& copied = *copy->initializer;
-        require(copied.evaluated_floating && copied.evaluated_floating->bits == UInt128{17} &&
-            copied.evaluated_address == root.evaluated_address && copied.quote_fragments.size() == 1 &&
-            copied.object_relocations.size() == 1 &&
-            std::get<AddressConstant>(copied.object_relocations.front().address).object == &source &&
-            same_type(copied.deferred_generic_signature, root.deferred_generic_signature),
+        require(copied.rare->evaluated_floating && copied.rare->evaluated_floating->bits == UInt128{17} &&
+            copied.rare->evaluated_address == root.rare->evaluated_address && copied.rare->quote_fragments.size() == 1 &&
+            copied.rare->object_relocations.size() == 1 &&
+            std::get<AddressConstant>(copied.rare->object_relocations.front().address).object == &source &&
+            same_type(copied.rare->deferred_generic_signature, root.rare->deferred_generic_signature),
             "expression copy lost retained symbolic/callable/quote metadata");
         std::vector<std::pair<const Expr*, const Expr*>> pending{{source.initializer.get(), copy->initializer.get()}};
         while (!pending.empty()) {
             const auto [old, fresh] = pending.back();
             pending.pop_back();
             require(old && fresh && old != fresh && old->kind == fresh->kind && old->text == fresh->text &&
-                old->name_context == fresh->name_context && old->translation_context == fresh->translation_context &&
-                old->string_value == fresh->string_value && same_location(old->location, fresh->location) &&
+                old->name_context == fresh->name_context && old->rare->translation_context == fresh->rare->translation_context &&
+                old->rare->string_value == fresh->rare->string_value && same_location(old->location, fresh->location) &&
                 old->generic_visible_at_call == fresh->generic_visible_at_call && same_optional_type(old->type, fresh->type) &&
                 old->arguments.size() == fresh->arguments.size() &&
-                old->generic_arguments.size() == fresh->generic_arguments.size() &&
+                old->rare->generic_arguments.size() == fresh->rare->generic_arguments.size() &&
                 old->initializer_entries.size() == fresh->initializer_entries.size(),
                 "expression copy changed metadata, type, source span or tree shape");
             const auto pair = [&](const std::unique_ptr<Expr>& a, const std::unique_ptr<Expr>& b) {
@@ -657,10 +657,10 @@ void expression_copies() {
             pair(old->third, fresh->third);
             for (std::size_t index = 0; index < old->arguments.size(); ++index)
                 pair(old->arguments[index], fresh->arguments[index]);
-            for (std::size_t index = 0; index < old->generic_arguments.size(); ++index) {
-                require(same_optional_type(old->generic_arguments[index].type, fresh->generic_arguments[index].type),
+            for (std::size_t index = 0; index < old->rare->generic_arguments.size(); ++index) {
+                require(same_optional_type(old->rare->generic_arguments[index].type, fresh->rare->generic_arguments[index].type),
                     "expression copy changed a generic type argument");
-                pair(old->generic_arguments[index].value, fresh->generic_arguments[index].value);
+                pair(old->rare->generic_arguments[index].value, fresh->rare->generic_arguments[index].value);
             }
             for (std::size_t index = 0; index < old->initializer_entries.size(); ++index) {
                 const auto& a = old->initializer_entries[index];
@@ -781,10 +781,10 @@ $::static_assert(proof() != 0uptr, "selected width");
         "required call did not fold before retaining translation-only helpers");
     require(program.objects[0]->type->lanes == bits / 8U &&
         program.objects[0]->initializer->kind == Expr::Kind::ByteSequence &&
-        program.objects[0]->initializer->string_value.size() == bits / 8U,
+        program.objects[0]->initializer->rare->string_value.size() == bits / 8U,
         "byte materialization lost its target bound or meta helper");
     require(program.objects[1]->initializer->evaluated_integer &&
-        program.objects[2]->initializer->evaluated_floating &&
+        program.objects[2]->initializer->rare->evaluated_floating &&
         program.objects[3]->initializer->initializer_entries[0].value->evaluated_integer &&
         program.static_assertions[0].condition->evaluated_integer,
         "required object/assertion proofs were lost or made optional");

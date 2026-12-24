@@ -100,7 +100,7 @@ bool visit_captured_type_errors(const TypePtr& type, SyntaxExecution* execution,
             expressions.push_back(expression->right.get());
             expressions.push_back(expression->third.get());
             for (const auto& argument : expression->arguments) expressions.push_back(argument.get());
-            for (const auto& argument : expression->generic_arguments) {
+            for (const auto& argument : expression->rare->generic_arguments) {
                 pending.push_back(argument.type);
                 expressions.push_back(argument.value.get());
             }
@@ -114,15 +114,15 @@ bool visit_captured_type_errors(const TypePtr& type, SyntaxExecution* execution,
         auto next = std::move(pending.back());
         pending.pop_back();
         if (!next || !seen.insert(next.get()).second) continue;
-        for (const auto& error : next->captured_errors)
+        for (const auto& error : next->rare->captured_errors)
             if (seen_errors.insert(error)) visit(error);
-        if (next->captured_tag_errors)
-            for (const auto& error : *next->captured_tag_errors)
+        if (next->rare->captured_tag_errors)
+            for (const auto& error : *next->rare->captured_tag_errors)
                 if (seen_errors.insert(error)) visit(error);
         pending.push_back(next->pointee);
         pending.push_back(next->element);
         expressions.push_back(next->array_bound.get());
-        expressions.push_back(next->vector_bound.get());
+        expressions.push_back(next->rare->vector_bound.get());
         if (next->function) {
             pending.push_back(next->function->result);
             for (const auto& parameter : next->function->parameters) {
@@ -2662,11 +2662,11 @@ void Parser::apply_type_attribute(
         auto element = copy_type(type);
         element->is_const = element->is_volatile = false;
         element->alignment = 0;
-        element->alignment_requests.clear();
+        clear_alignment_requests(*element);
         type = vector_type(std::move(element), static_cast<std::uint32_t>(lanes),
                            attribute.name == "scalable_vector", is_const, is_volatile);
-        type->vector_bound = attribute.expression_argument;
-        header_type_bounds_.insert(type->vector_bound.get());
+        type->rare.edit().vector_bound = attribute.expression_argument;
+        header_type_bounds_.insert(type->rare->vector_bound.get());
         type->vector_bound_unit = attribute.name == "vector_size"
             ? Type::VectorBoundUnit::Bytes : Type::VectorBoundUnit::Lanes;
         return;
@@ -2728,12 +2728,12 @@ void Parser::apply_type_attribute(
         } else if (type->kind != Type::Kind::Pointer) {
             reject(attribute.location,
                                "address_space requires a pointer type");
-        } else if (type->address_space_location.valid()) {
+        } else if (type->rare->address_space_location.valid()) {
             reject(attribute.location,
                                "duplicate address_space type qualifier");
         } else {
             type->address_space = number;
-            type->address_space_location = attribute.location;
+            type->rare.edit().address_space_location = attribute.location;
         }
         return;
     }
@@ -2761,7 +2761,7 @@ void Parser::request_type_alignment(TypePtr& type, const Attribute& attribute) {
     if (attribute.expression_argument->kind != Expr::Kind::Integer ||
         parsed.ec != std::errc{} || parsed.ptr != text.data() + text.size()) {
         type = std::make_shared<Type>(*type);
-        type->alignment_requests.push_back(attribute.expression_argument);
+        type->rare.edit().alignment_requests.push_back(attribute.expression_argument);
         return;
     }
     if (value == 0 || (value & (value - 1)) != 0 || value > std::numeric_limits<unsigned>::max()) {
@@ -2793,7 +2793,7 @@ void Parser::type_error(TypePtr& type, SourceLocation location, std::string mess
     // Alias and tag graphs can be shared by a speculative declaration. Never
     // poison the original binding when only this attributed use is invalid.
     type = std::make_shared<Type>(*type);
-    type->captured_errors.push_back({location, std::move(message)});
+    type->rare.edit().captured_errors.push_back({location, std::move(message)});
 }
 
 EvaluationTask<void> Parser::validate_captured_type_async(TypePtr type) {
@@ -3030,7 +3030,7 @@ TypePtr Parser::rebind_tag_types(TypePtr type) const {
                 next->builtin = binding.underlying;
                 next->nominal_name = binding.type.name;
                 next->nominal_identity = binding.type.identity;
-                next->captured_tag_errors = binding.errors;
+                set_tag_errors(*next, binding.errors);
             }
         }
         pending.push_back(next->pointee);
@@ -3056,7 +3056,7 @@ void Parser::remember_tag_binding(std::size_t token_index, std::string_view spel
         type->kind != Type::Kind::Record ? TagBinding::Kind::Enumeration :
             type->is_union ? TagBinding::Kind::Union : TagBinding::Kind::Structure,
         declaration ? TagBinding::Role::Declaration : TagBinding::Role::Use,
-        std::string(spelling), type->nominal_key(), type->builtin, type->captured_tag_errors});
+        std::string(spelling), type->nominal_key(), type->builtin, type->rare->captured_tag_errors});
     const auto origin = token_origin(token.location);
     auto incoming = token.tag_binding ? token.tag_binding : origin.tag_binding;
     if (!incoming && declaration) incoming = origin.tag_declaration_source;
@@ -3106,7 +3106,7 @@ void Parser::bind_block_type(MetaToken& token, bool tag, SourceLocation location
                 type->kind != Type::Kind::Record ? TagBinding::Kind::Enumeration
                     : type->is_union ? TagBinding::Kind::Union : TagBinding::Kind::Structure,
                 TagBinding::Role::Use, token.text, type->nominal_key(), type->builtin,
-                type->captured_tag_errors});
+                type->rare->captured_tag_errors});
             binding->carried = block_definitions(type);
             token.origin.tag_binding = std::move(binding);
         }
@@ -3171,7 +3171,7 @@ std::shared_ptr<const CarriedDefinitions> Parser::block_definitions(const TypePt
             expressions.push_back(expression->right.get());
             expressions.push_back(expression->third.get());
             for (const auto& argument : expression->arguments) expressions.push_back(argument.get());
-            for (const auto& argument : expression->generic_arguments) {
+            for (const auto& argument : expression->rare->generic_arguments) {
                 types.push_back(argument.type);
                 expressions.push_back(argument.value.get());
             }
@@ -3184,7 +3184,7 @@ std::shared_ptr<const CarriedDefinitions> Parser::block_definitions(const TypePt
         types.push_back(next->pointee);
         types.push_back(next->element);
         expressions.push_back(next->array_bound.get());
-        expressions.push_back(next->vector_bound.get());
+        expressions.push_back(next->rare->vector_bound.get());
         if (next->function) {
             types.push_back(next->function->result);
             for (const auto& parameter : next->function->parameters) types.push_back(parameter.type);
@@ -3234,7 +3234,7 @@ TypePtr Parser::resolve_tag_type(std::string_view name, const Token& token) cons
         if (const auto* found = record_types_.find(global)) return record_type(global, found->is_union);
         if (const auto* found = enum_types_.find(global)) {
             auto type = enum_type(global, found->underlying);
-            type->captured_tag_errors = found->errors;
+            set_tag_errors(*type, found->errors);
             return type;
         }
         return {};
@@ -3247,7 +3247,7 @@ TypePtr Parser::resolve_tag_type(std::string_view name, const Token& token) cons
             ? enum_type(binding->type.name, binding->underlying)
             : record_type(binding->type.name, binding->kind == TagBinding::Kind::Union);
         type->nominal_identity = binding->type.identity;
-        type->captured_tag_errors = binding->errors;
+        set_tag_errors(*type, binding->errors);
         return rebind_tag_types(std::move(type));
     }
     require_public_name_context(name, location, PublicNameDomain::Tag);
@@ -3284,7 +3284,7 @@ TypePtr Parser::resolve_tag_type(std::string_view name, const Token& token) cons
             return rebind_tag_types(record_type(candidate, found->is_union));
         if (const auto* found = enum_types_.find(candidate)) {
             auto type = enum_type(candidate, found->underlying);
-            type->captured_tag_errors = found->errors;
+            set_tag_errors(*type, found->errors);
             return rebind_tag_types(std::move(type));
         }
     }
@@ -3509,12 +3509,12 @@ TypePtr Parser::declare_local_tag(TypePtr type, SourceLocation location, bool co
             diagnostics_.error(location, "duplicate definition of " +
                 std::string(prior->kind == Type::Kind::Record ? "record '" : "enumeration '") + key.spelling + "'");
         found->second.complete = found->second.complete || complete;
-        if (type->captured_tag_errors) {
+        if (type->rare->captured_tag_errors) {
             auto combined = std::make_shared<CapturedTypeErrors>();
-            if (prior->captured_tag_errors) *combined = *prior->captured_tag_errors;
-            combined->insert(combined->end(), type->captured_tag_errors->begin(), type->captured_tag_errors->end());
+            if (prior->rare->captured_tag_errors) *combined = *prior->rare->captured_tag_errors;
+            combined->insert(combined->end(), type->rare->captured_tag_errors->begin(), type->rare->captured_tag_errors->end());
             found->second.type = std::make_shared<Type>(*prior);
-            found->second.type->captured_tag_errors = std::move(combined);
+            found->second.type->rare.edit().captured_tag_errors = std::move(combined);
         }
         return copy_type(found->second.type);
     }
@@ -4086,7 +4086,7 @@ EvaluationTask<TypePtr> Parser::parse_type_async(bool record_specifiers,
                 } else if (local_tag) {
                     type = declare_local_tag(enum_type(declaration), name_location, true);
                     declaration.nominal_identity = type->nominal_identity;
-                    declaration.captured_type_errors = type->captured_tag_errors;
+                    declaration.captured_type_errors = type->rare->captured_tag_errors;
                 }
                 if (!declaration.local)
                     if (const auto end = brace_group_end(index_))
@@ -4112,7 +4112,7 @@ EvaluationTask<TypePtr> Parser::parse_type_async(bool record_specifiers,
             } else if (local_tag && standalone_tag) {
                 std::shared_ptr<const CapturedTypeErrors> errors;
                 type = enum_type(*name, enum_underlying(enum_attributes, errors));
-                type->captured_tag_errors = std::move(errors);
+                set_tag_errors(*type, std::move(errors));
                 type = declare_local_tag(std::move(type), name_location, false);
                 remember_tag_binding(name_index, *name, type, true);
             } else {
@@ -4186,9 +4186,9 @@ EvaluationTask<TypePtr> Parser::parse_type_async(bool record_specifiers,
                 type = kind ? builtin_type(*kind, is_const, is_volatile)
                             : generic_type(spelling, is_const, is_volatile);
                 if (!kind) {
-                    type->generic_location = generic_location;
+                    type->rare.edit().generic_location = generic_location;
                     const auto origin = token_origin(generic_location);
-                    type->generic_header_view = retaining_shared_specifiers_ &&
+                    type->rare.edit().generic_header_view = retaining_shared_specifiers_ &&
                         (!origin.context || !origin.context->parse_environment ||
                          origin.context->parse_environment->header_bindings == header_bindings_ ||
                          origin.context->parse_environment->header_bindings == shared_specifier_header_);
@@ -4243,7 +4243,7 @@ EvaluationTask<TypePtr> Parser::parse_type_async(bool record_specifiers,
         type_error(type, restrict_location.value_or((co_await current_async()).location),
                            "restrict qualifier requires a pointer type");
     }
-    type->pending_address_space = pending_address_space;
+    if (pending_address_space || type->rare.get()) type->rare.edit().pending_address_space = pending_address_space;
     co_return type;
 }
 
@@ -4793,13 +4793,13 @@ EvaluationTask<TypePtr> Parser::parse_declarator_async(TypePtr base, std::option
                          (!abstract_only && (next_token.kind == TokenKind::Identifier || next_token.is("::")));
     ProductionScope declarator(*this,
                                written ? SyntaxProduction::Declarator : SyntaxProduction::None);
-    auto pending_address_space = base ? base->pending_address_space
+    auto pending_address_space = base ? base->rare->pending_address_space
                                       : std::optional<std::pair<std::uint32_t, SourceLocation>>{};
     if (pending_address_space) {
         // A member list reuses its base specifiers for each declarator.
         // Consuming one declarator must not mutate that shared base.
         base = std::make_shared<Type>(*base);
-        base->pending_address_space.reset();
+        base->rare.edit().pending_address_space.reset();
     }
     while ((co_await current_async()).is("*")) {
         ProductionScope pointer(*this, SyntaxProduction::PointerPart);
@@ -4807,7 +4807,7 @@ EvaluationTask<TypePtr> Parser::parse_declarator_async(TypePtr base, std::option
         base = pointer_type(std::move(base));
         if (pending_address_space) {
             base->address_space = pending_address_space->first;
-            base->address_space_location = pending_address_space->second;
+            base->rare.edit().address_space_location = pending_address_space->second;
             pending_address_space.reset();
         }
         for (;;) {
@@ -4856,16 +4856,16 @@ EvaluationTask<TypePtr> Parser::parse_declarator_async(TypePtr base, std::option
     const bool grouped = co_await grouped_probe();
     if (pending_address_space) {
         if (grouped)
-            base->pending_address_space = pending_address_space;
+            base->rare.edit().pending_address_space = pending_address_space;
         else if (base->kind != Type::Kind::Pointer) {
             type_error(base, pending_address_space->second,
                                "address_space requires a pointer type");
-        } else if (base->address_space_location.valid()) {
+        } else if (base->rare->address_space_location.valid()) {
             type_error(base, pending_address_space->second,
                                "duplicate address_space type qualifier");
         } else {
             base->address_space = pending_address_space->first;
-            base->address_space_location = pending_address_space->second;
+            base->rare.edit().address_space_location = pending_address_space->second;
         }
     }
     TypePtr nested;
@@ -4978,11 +4978,9 @@ EvaluationTask<TypePtr> Parser::parse_declarator_async(TypePtr base, std::option
             }
         }
         auto nested_address_space = *attributed_base
-            ? (*attributed_base)->pending_address_space
+            ? (*attributed_base)->rare->pending_address_space
             : std::optional<std::pair<std::uint32_t, SourceLocation>>{};
-        if (*attributed_base) {
-            (*attributed_base)->pending_address_space.reset();
-        }
+        if (nested_address_space) (*attributed_base)->rare.edit().pending_address_space.reset();
         auto* component = &nested;
         while (*component) {
             auto& type = *component;
@@ -4992,13 +4990,13 @@ EvaluationTask<TypePtr> Parser::parse_declarator_async(TypePtr base, std::option
             }
             if (type->kind == Type::Kind::Pointer) {
                 if (type->pointee == hole && nested_address_space) {
-                    if (type->address_space_location.valid()) {
+                    if (type->rare->address_space_location.valid()) {
                         type_error(type,
                             nested_address_space->second,
                             "duplicate address_space type qualifier");
                     } else {
                         type->address_space = nested_address_space->first;
-                        type->address_space_location =
+                        type->rare.edit().address_space_location =
                             nested_address_space->second;
                     }
                     nested_address_space.reset();
@@ -5288,7 +5286,7 @@ AliasDefinitionPtr Parser::register_typedef(SourceLocation location, std::string
                         if (existing.insert(error)) incoming.push_back(error);
                     })) return false;
             if (!incoming.empty()) {
-                previous_type->captured_errors.insert(previous_type->captured_errors.end(),
+                previous_type->rare.edit().captured_errors.insert(previous_type->rare->captured_errors.end(),
                     incoming.begin(), incoming.end());
                 definition = make_alias_definition(previous_type);
                 if (!definition) return false;
@@ -7269,7 +7267,7 @@ Parser::parse_function_async(std::size_t header_first, SourceLocation location, 
         if (expression.right) self(self, *expression.right);
         if (expression.third) self(self, *expression.third);
         for (auto& argument : expression.arguments) self(self, *argument);
-        for (auto& argument : expression.generic_arguments) {
+        for (auto& argument : expression.rare->generic_arguments) {
             bind_type_bounds(argument.type);
             if (argument.value) self(self, *argument.value);
         }
@@ -7279,10 +7277,10 @@ Parser::parse_function_async(std::size_t header_first, SourceLocation location, 
         if (!type) return;
         if (!bound_types.insert(type.get()).second) return;
         bind_generic_type(*type, function->generic_parameters);
-        if (type->vector_bound && header_type_bounds_.contains(type->vector_bound.get())) {
-            auto expression = copy_expression(*type->vector_bound);
+        if (type->rare->vector_bound && header_type_bounds_.contains(type->rare->vector_bound.get())) {
+            auto expression = copy_expression(*type->rare->vector_bound);
             bind_attribute_name(bind_attribute_name, *expression);
-            type->vector_bound = std::move(expression);
+            type->rare.edit().vector_bound = std::move(expression);
         }
         if (type->array_bound && header_type_bounds_.contains(type->array_bound.get())) {
             auto expression = copy_expression(*type->array_bound);
@@ -7382,7 +7380,7 @@ EvaluationTask<std::unique_ptr<ObjectDecl>> Parser::parse_object_async(
         object->type->element->kind == Type::Kind::Builtin &&
         object->type->element->builtin == BuiltinType::U8) {
         object->type->lanes = static_cast<std::uint32_t>(
-            object->initializer->string_value.size() + 1);
+            object->initializer->rare->string_value.size() + 1);
     }
     // Without an initializer, only a forward declaration may leave the bound
     // incomplete; a definition in the group completes it.
@@ -7537,7 +7535,7 @@ Parser::parse_local_declaration_async(std::vector<Attribute> attributes,
             declaration.type->element && declaration.type->element->kind == Type::Kind::Builtin &&
             declaration.type->element->builtin == BuiltinType::U8) {
             declaration.type->lanes = static_cast<std::uint32_t>(
-                declaration.initializer->string_value.size() + 1);
+                declaration.initializer->rare->string_value.size() + 1);
         }
         if (!parsing_public_fragment_ && declaration.type && declaration.type->kind == Type::Kind::Array &&
             declaration.type->lanes == 0 && !declaration.type->array_bound && !declaration.dynamic_array_bound &&
@@ -8648,7 +8646,7 @@ Parser::ExpressionTask Parser::parse_postfix_async(std::unique_ptr<Expr> seed) {
                         auto probe = TypeProbe::GenericArgumentAlternative;
                         if (preparing_header_) {
                             const auto* parameters = known_generic_parameters(*expression);
-                            const auto ordinal = application->generic_arguments.size();
+                            const auto ordinal = application->rare->generic_arguments.size();
                             if (parameters && ordinal < parameters->size() &&
                                 (*parameters)[ordinal] == GenericParameterKind::Type)
                                 probe = TypeProbe::GenericTypeArgumentAlternative;
@@ -8665,7 +8663,7 @@ Parser::ExpressionTask Parser::parse_postfix_async(std::unique_ptr<Expr> seed) {
                             argument.value = co_await parse_constant_expression_async();
                             parsing_generic_argument_ = previous;
                         }
-                        application->generic_arguments.push_back(std::move(argument));
+                        application->rare.edit().generic_arguments.push_back(std::move(argument));
                     }
                     if (!(co_await consume_async(","))) break;
                 }
@@ -8675,7 +8673,7 @@ Parser::ExpressionTask Parser::parse_postfix_async(std::unique_ptr<Expr> seed) {
             if (application->kind == Expr::Kind::Name && (co_await current_async()).is("::") &&
                 (co_await current_async(1)).kind == TokenKind::Identifier) {
                 index_ += 1;
-                application->instance_label = std::string((co_await current_async()).text);
+                application->rare.edit().instance_label = std::string((co_await current_async()).text);
                 ++index_;
             }
             continue;
@@ -8693,22 +8691,23 @@ Parser::ExpressionTask Parser::parse_postfix_async(std::unique_ptr<Expr> seed) {
             while (expression->kind == Expr::Kind::Parenthesized && expression->left) {
                 auto wrapper = std::move(expression);
                 expression = std::move(wrapper->left);
-                expression->generic_arguments.insert(expression->generic_arguments.end(),
-                    std::make_move_iterator(wrapper->generic_arguments.begin()),
-                    std::make_move_iterator(wrapper->generic_arguments.end()));
+                if (wrapper->rare->generic_arguments.empty()) continue;
+                auto& outer = wrapper->rare.edit().generic_arguments;
+                auto& inner = expression->rare.edit().generic_arguments;
+                inner.insert(inner.end(), std::make_move_iterator(outer.begin()), std::make_move_iterator(outer.end()));
             }
             if (expression->kind == Expr::Kind::Name && (expression->text == "$::meta::parse" ||
                 expression->text == "$::meta::token" || expression->text == "$::meta::group"))
-                call->translation_context = syntax_context(expression->location);
+                call->rare.edit().translation_context = syntax_context(expression->location);
             if (expression->kind == Expr::Kind::Name && (expression->text == "$::meta::parse" ||
                 expression->text == "$::meta::token") && !parsing_public_fragment_)
                 if (auto names = block_type_names(expression->location); !names.empty())
-                    call->quote_fragments.push_back(std::move(names));
+                    call->rare.edit().quote_fragments.push_back(std::move(names));
             call->generic_visible_at_call =
                 expression->kind == Expr::Kind::Name &&
                 known_generic_name(*expression);
-            if (expression->kind == Expr::Kind::Name)
-                call->generic_arguments = std::move(expression->generic_arguments);
+            if (expression->kind == Expr::Kind::Name && !expression->rare->generic_arguments.empty())
+                call->rare.edit().generic_arguments = std::move(expression->rare.edit().generic_arguments);
             call->left = std::move(expression);
             {
                 ProductionScope argument_list(*this, SyntaxProduction::ArgumentList);
@@ -8821,7 +8820,7 @@ Parser::ExpressionTask Parser::parse_quote_async() {
     auto result = std::make_unique<Expr>();
     result->kind = Expr::Kind::Quote;
     result->location = (co_await current_async()).location;
-    result->translation_context = syntax_context(result->location);
+    result->rare.edit().translation_context = syntax_context(result->location);
     ++index_;
     if (!(co_await expect_async("{", "after $::quote"))) co_return result;
     const auto content_first = index_;
@@ -8829,7 +8828,7 @@ Parser::ExpressionTask Parser::parse_quote_async() {
     std::vector<std::string_view> closers{"}"};
     while ((co_await current_async()).kind != TokenKind::End) {
         if (!parsing_public_fragment_ && (co_await current_async()).is("$::unquote")) {
-            result->quote_fragments.push_back(std::move(literal));
+            result->rare.edit().quote_fragments.push_back(std::move(literal));
             literal.clear();
             ++index_;
             if (!(co_await expect_async("(", "after $::unquote"))) co_return result;
@@ -8849,7 +8848,7 @@ Parser::ExpressionTask Parser::parse_quote_async() {
             }
             closers.pop_back();
             if (closers.empty()) {
-                result->quote_fragments.push_back(std::move(literal));
+                result->rare.edit().quote_fragments.push_back(std::move(literal));
                 record_balanced_sequence(content_first, index_, SyntaxProduction::BalancedTokens);
                 ++index_;
                 co_return result;
@@ -9018,7 +9017,7 @@ Parser::ExpressionTask Parser::parse_primary_async() {
             argument->location = path->location;
             argument->text = std::string(path->text);
             if (const auto decoded = decode_string_literal(path->text))
-                argument->string_value = *decoded;
+                argument->rare.edit().string_value = *decoded;
             else
                 diagnostics_.error(path->location, "invalid UTF-8 string literal");
             result->arguments.push_back(std::move(argument));
@@ -9156,7 +9155,7 @@ Parser::ExpressionTask Parser::parse_primary_async() {
     else if (item.kind == TokenKind::String) {
         result->kind = Expr::Kind::String;
         auto literal = co_await consume_string_async();
-        if (literal->value) result->string_value = std::move(*literal->value);
+        if (literal->value) result->rare.edit().string_value = std::move(*literal->value);
         else diagnostics_.error(literal->location, "invalid UTF-8 string literal");
         co_return result;
     }

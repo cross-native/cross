@@ -89,7 +89,7 @@ int main() {
         absolute.kind = Expr::Kind::Address;
         absolute.type = program.objects.back()->type;
         absolute.evaluated_integer.reset();
-        absolute.evaluated_address = AddressConstant{};
+        absolute.rare.edit().evaluated_address = AddressConstant{};
         auto module = hir::build(program, options, target, diagnostics);
         require(diagnostics.errors() == 0);
         auto data = data::lower(module, *subtarget, diagnostics);
@@ -195,8 +195,8 @@ int main() {
                 auto& argument = *probe.objects.front()->initializer->right->arguments.front();
                 argument.kind = Expr::Kind::Address;
                 argument.left.reset();
-                argument.evaluated_address = AddressConstant{};
-                argument.evaluated_address->absolute = UInt128{0x1000};
+                argument.rare.edit().evaluated_address = AddressConstant{};
+                argument.rare.edit().evaluated_address->absolute = UInt128{0x1000};
             }
             const auto value = evaluate_target_integer_constant(probe, *probe.objects.front()->initializer,
                                                                  diagnostics, size_of, align_of);

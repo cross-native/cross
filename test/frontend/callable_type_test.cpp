@@ -317,7 +317,7 @@ int main() {
         const auto& declaration = *late_generic.functions[index];
         require(!declaration.generic_parameters.empty());
         require(declaration.return_type->kind == Type::Kind::Generic);
-        require(declaration.return_type->generic_name == "T");
+        require(declaration.return_type->rare->generic_name == "T");
         require(declaration.parameters[0].type->kind == Type::Kind::Generic);
     }
     const auto& forward = *late_generic.functions[2];
@@ -340,7 +340,7 @@ int main() {
     auto grouped = grouped_parser.parse();
     require(diagnostics.errors() == 0 && grouped.functions.size() == 3);
     require(grouped.functions[0]->return_type->kind == Type::Kind::Generic);
-    require(grouped.functions[0]->return_type->generic_name == "T");
+    require(grouped.functions[0]->return_type->rare->generic_name == "T");
     require(grouped.functions[0]->parameters[0].name == "value");
     require(grouped.functions[0]->parameters[0].type->kind == Type::Kind::Generic);
     require(grouped.functions[1]->result_location == "custom.result");
@@ -416,7 +416,7 @@ int main() {
     require(interleaved.objects[0]->type->lanes == 4);
     require(interleaved.objects[1]->type->is_atomic);
     require(interleaved.objects[2]->type->kind == Type::Kind::Pointer);
-    require(interleaved.objects[2]->type->address_space_location.valid());
+    require(interleaved.objects[2]->type->rare->address_space_location.valid());
     require(interleaved.objects[3]->attributes.size() == 1 &&
             interleaved.objects[3]->attributes[0].name == "aligned");
     require(interleaved.objects[4]->type->is_atomic &&
@@ -513,10 +513,10 @@ int main() {
     Parser bound_vector_parser(Lexer(*bound_vector_source, diagnostics).lex(), diagnostics, {}, 32);
     auto bound_vectors = bound_vector_parser.parse();
     require(diagnostics.errors() == 0 && bound_vectors.required_types.size() == 1);
-    require(bound_vectors.required_types[0].type->vector_bound &&
+    require(bound_vectors.required_types[0].type->rare->vector_bound &&
             bound_vectors.required_types[0].type->lanes == 0);
     require(bound_vectors.functions.size() == 1 && bound_vectors.functions[0]->required_types.size() == 1);
-    require(bound_vectors.functions[0]->required_types[0].type->vector_bound &&
+    require(bound_vectors.functions[0]->required_types[0].type->rare->vector_bound &&
             bound_vectors.functions[0]->required_types[0].type->element->kind == Type::Kind::Generic);
     Diagnostics unresolved_diagnostics(unresolved_output);
     Parser unresolved_parser(Lexer(*target_vector_source, unresolved_diagnostics).lex(),

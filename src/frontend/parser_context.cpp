@@ -30,10 +30,10 @@ void type_storage(const TypePtr& root, Add&& add, Name&& name, const bool& over_
             const auto* expression = expressions.back();
             expressions.pop_back();
             if (!expression || !seen_expressions.insert(expression).second) continue;
-            add(256); name(expression->text); name(expression->string_value);
-            if (expression->translation_context &&
-                seen_contexts.insert(expression->translation_context.get()).second)
-                add(syntax_context_storage(*expression->translation_context));
+            add(256); name(expression->text); name(expression->rare->string_value);
+            if (expression->rare->translation_context &&
+                seen_contexts.insert(expression->rare->translation_context.get()).second)
+                add(syntax_context_storage(*expression->rare->translation_context));
             pending.push_back(expression->type);
             expressions.push_back(expression->left.get());
             expressions.push_back(expression->right.get());
@@ -49,7 +49,7 @@ void type_storage(const TypePtr& root, Add&& add, Name&& name, const bool& over_
                 add(fragment_lookup_storage(expression->name_context->fragment_lookup));
             }
             for (const auto& argument : expression->arguments) expressions.push_back(argument.get());
-            for (const auto& argument : expression->generic_arguments) {
+            for (const auto& argument : expression->rare->generic_arguments) {
                 add(32); pending.push_back(argument.type); expressions.push_back(argument.value.get());
             }
             for (const auto& entry : expression->initializer_entries) {
@@ -62,12 +62,12 @@ void type_storage(const TypePtr& root, Add&& add, Name&& name, const bool& over_
                     }
                 }
             }
-            for (const auto& relocation : expression->object_relocations) {
+            for (const auto& relocation : expression->rare->object_relocations) {
                 add(96); pending.push_back(relocation.type);
                 if (const auto* label = std::get_if<LabelAddressConstant>(&relocation.address))
                     add(label->global_name.size());
             }
-            for (const auto& fragment : expression->quote_fragments)
+            for (const auto& fragment : expression->rare->quote_fragments)
                 for (const auto& token : fragment) {
                     add(meta_token_storage_bytes); name(token.text);
                     add(origin_binding_storage(token.origin));
@@ -78,10 +78,10 @@ void type_storage(const TypePtr& root, Add&& add, Name&& name, const bool& over_
         auto next = std::move(pending.back());
         pending.pop_back();
         if (!next || !seen.insert(next.get()).second) continue;
-        add(264); name(next->generic_name); name(next->nominal_name);
-        for (const auto& error : next->captured_errors) { add(64); name(error.message); }
-        if (next->captured_tag_errors)
-            for (const auto& error : *next->captured_tag_errors) { add(64); name(error.message); }
+        add(264); name(next->rare->generic_name); name(next->nominal_name);
+        for (const auto& error : next->rare->captured_errors) { add(64); name(error.message); }
+        if (next->rare->captured_tag_errors)
+            for (const auto& error : *next->rare->captured_tag_errors) { add(64); name(error.message); }
         if (next->nominal_identity) {
             add(128); name(next->nominal_identity->source_unit);
             name(next->nominal_identity->instance_key);
@@ -89,7 +89,7 @@ void type_storage(const TypePtr& root, Add&& add, Name&& name, const bool& over_
         pending.push_back(next->pointee);
         pending.push_back(next->element);
         expressions.push_back(next->array_bound.get());
-        expressions.push_back(next->vector_bound.get());
+        expressions.push_back(next->rare->vector_bound.get());
         if (next->function) {
             add(96); name(next->function->abi);
             if (next->function->result_location) name(*next->function->result_location);
@@ -228,25 +228,25 @@ bool Parser::retain_fragment_lookup(MetaToken& token, std::size_t at, std::size_
 
 void Parser::bind_generic_type(Type& type, const std::vector<GenericParameter>& parameters) const {
     if (type.kind != Type::Kind::Generic ||
-        type.generic_binding.kind != ValueBinding::Kind::Unknown || !type.generic_location.valid()) return;
-    const NameKey use(type.generic_name, type.generic_location);
+        type.rare->generic_binding.kind != ValueBinding::Kind::Unknown || !type.rare->generic_location.valid()) return;
+    const NameKey use(type.rare->generic_name, type.rare->generic_location);
     const auto bind = [&](const std::vector<GenericParameter>& candidates) {
         for (const auto& parameter : candidates) {
             if (parameter.value_type || NameKey(parameter.name, parameter.location) != use) continue;
-            type.generic_binding = name_key(parameter).binding;
-            type.generic_header_view = false;
+            type.rare.edit().generic_binding = name_key(parameter).binding;
+            type.rare.edit().generic_header_view = false;
             return true;
         }
         return false;
     };
-    if (type.generic_header_view) {
+    if (type.rare->generic_header_view) {
         (void)bind(parameters);
         return;
     }
     // A copied use first consults its retained source declarations. Only an
     // unresolved header use may be completed from the current header's list.
     // Substitution subsequently compares declaration identity, not spelling.
-    const auto origin = token_origin(type.generic_location);
+    const auto origin = token_origin(type.rare->generic_location);
     if (origin.context && origin.context->parse_environment) {
         const auto& environment = *origin.context->parse_environment;
         if (environment.header_bindings && environment.header_bindings->complete &&
@@ -949,7 +949,7 @@ void Parser::bind_label_references(Statement& root, bool complete_function) {
         expressions.push_back(expression->right.get());
         expressions.push_back(expression->third.get());
         for (auto& argument : expression->arguments) expressions.push_back(argument.get());
-        for (auto& argument : expression->generic_arguments) expressions.push_back(argument.value.get());
+        for (auto& argument : expression->rare->generic_arguments) expressions.push_back(argument.value.get());
         for (auto& entry : expression->initializer_entries) {
             expressions.push_back(entry.value.get());
             for (auto& designator : entry.designators)

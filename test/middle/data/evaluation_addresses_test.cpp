@@ -124,8 +124,8 @@ void check(std::string triple, std::string abi, bool legacy) {
                     options, *subtarget, diagnostics);
             const auto valid = co_await data::normalize_generic_pointer_async(program, value, type, caller, locals,
                 options, *subtarget, diagnostics);
-            if (valid && value->evaluated_address) {
-                const auto& address = *value->evaluated_address;
+            if (valid && value->rare->evaluated_address) {
+                const auto& address = *value->rare->evaluated_address;
                 if (address.kind == AddressConstant::Kind::Object) {
                     require(address.object &&
                         ((address.object->name == "storage" && address.addend == 8) ||

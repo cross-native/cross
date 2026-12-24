@@ -10,6 +10,7 @@
 #include "common/source.hpp"
 #include "common/code_address.hpp"
 #include "common/floating_semantics.hpp"
+#include "common/rare.hpp"
 #include "common/uint128.hpp"
 #include "frontend/token.hpp"
 #include "frontend/name.hpp"
@@ -82,9 +83,6 @@ struct Type {
     enum class ArrayExtentDependency { None, ExpansionContext };
     ArrayExtentDependency array_extent_dependency{ArrayExtentDependency::None};
     enum class VectorBoundUnit { Lanes, Bytes };
-    // Required source expression, retained through generic substitution. A
-    // zero lane count means construction has not yet been resolved.
-    std::shared_ptr<const Expr> vector_bound{};
     VectorBoundUnit vector_bound_unit{VectorBoundUnit::Lanes};
     enum class VectorExtentDependency { None, ExpansionContext };
     VectorExtentDependency vector_extent_dependency{VectorExtentDependency::None};
@@ -92,14 +90,7 @@ struct Type {
     // largest resolved request, or zero. Requests whose required constant is
     // not resolved yet stay in `alignment_requests`. Values ignore both.
     unsigned alignment{};
-    std::vector<std::shared_ptr<const Expr>> alignment_requests{};
     bool scalable{};
-    std::string generic_name;
-    SourceLocation generic_location;
-    ValueBinding generic_binding;
-    // A written shared specifier is interpreted in each owning declarator,
-    // unlike an already parsed type splice. Cleared when the header binds it.
-    bool generic_header_view{};
     std::string nominal_name;
     std::shared_ptr<const NominalTypeIdentity> nominal_identity{};
     // The arguments of a generic record or union use.
@@ -119,23 +110,45 @@ struct Type {
     // Only pointer types carry an address-space number. Zero is the ordinary
     // generic address space; the source location supports target diagnostics.
     std::uint32_t address_space{};
-    SourceLocation address_space_location;
-    // Parser-only qualifier waiting for a grouped pointer declarator's `*`.
-    std::optional<std::pair<std::uint32_t, SourceLocation>>
-        pending_address_space;
-    CapturedTypeErrors captured_errors;
-    // Kept separately so copying a repaired tag declaration can rebind its
-    // definition obligations without dropping qualifiers on this type use.
-    std::shared_ptr<const CapturedTypeErrors> captured_tag_errors{};
+    struct RareMembers {
+        // The use of a generic parameter.
+        std::string generic_name;
+        SourceLocation generic_location;
+        ValueBinding generic_binding;
+        // A written shared specifier is interpreted in each owning declarator,
+        // unlike an already parsed type splice. Cleared when the header binds it.
+        bool generic_header_view{};
+        SourceLocation address_space_location;
+        // Parser-only qualifier waiting for a grouped pointer declarator's `*`.
+        std::optional<std::pair<std::uint32_t, SourceLocation>> pending_address_space;
+        CapturedTypeErrors captured_errors;
+        // Kept separately so copying a repaired tag declaration can rebind its
+        // definition obligations without dropping qualifiers on this type use.
+        std::shared_ptr<const CapturedTypeErrors> captured_tag_errors{};
+        std::vector<std::shared_ptr<const Expr>> alignment_requests{};
+        // Required source expression, retained through generic substitution. A
+        // zero lane count means construction has not yet been resolved.
+        std::shared_ptr<const Expr> vector_bound{};
+    };
+    Rare<RareMembers> rare;
 private:
     friend class detail::AstRelease;
     friend class detail::OwnerRelease;
     mutable detail::AstReleaseLink teardown_;
 };
 
+// The error state of the tag that a type names, usually none.
+inline void set_tag_errors(Type& type, std::shared_ptr<const CapturedTypeErrors> errors) {
+    if (errors || type.rare.get()) type.rare.edit().captured_tag_errors = std::move(errors);
+}
+
+inline void clear_alignment_requests(Type& type) {
+    if (auto* rare = type.rare.get()) rare->alignment_requests.clear();
+}
+
 inline NameKey generic_type_key(const Type& type) {
-    NameKey key(type.generic_name, type.generic_location);
-    key.bind(type.generic_binding);
+    NameKey key(type.rare->generic_name, type.rare->generic_location);
+    key.bind(type.rare->generic_binding);
     return key;
 }
 
@@ -303,10 +316,15 @@ struct Expr {
         // It has no scalar bits and no source-token spelling.
         VoidValue,
     } kind{Kind::Integer};
+    // Whether a generic declaration was visible when this call or explicit
+    // generic function-address application was parsed.
+    // Semantic expansion must not turn a later/group-only definition into an
+    // implicit declaration.
+    bool generic_visible_at_call{};
+    // The operand of a removed `$::runtime`: translation-time evaluation
+    // rejects it, and no call inside it is entered or folded.
+    bool runtime_staged{};
     std::shared_ptr<const NameLookupContext> name_context;
-    // Token constructors retain their lexical site, including block imports
-    // and syntax activations. The evaluator supplies the expansion identity.
-    std::shared_ptr<const SyntaxContext> translation_context;
     struct InitializerDesignator {
         enum class Kind { Member, Index } kind{Kind::Member};
         SourceLocation location;
@@ -329,61 +347,66 @@ struct Expr {
     };
     SourceLocation location;
     std::string text;
-    std::string string_value;
-    mutable std::shared_ptr<const StringLiteralStorage> literal_storage;
     struct IntegerConstant {
         UInt128 value;
         BuiltinType type;
     };
     std::optional<IntegerConstant> evaluated_integer;
-    // Known index of a fixed-vector subscript, for the assignment proof.
-    mutable std::optional<std::uint32_t> known_vector_lane;
     struct FloatingConstant {
         UInt128 bits;
         BuiltinType type;
     };
-    std::optional<FloatingConstant> evaluated_floating;
-    std::optional<AddressConstant> evaluated_address;
     struct ObjectRelocation {
         std::uint64_t offset{};
         std::uint64_t length{};
         TypePtr type;
         std::variant<AddressConstant, LabelAddressConstant> address;
     };
-    // Evaluated object images retain symbolic addresses, never host pointer bits.
-    std::vector<ObjectRelocation> object_relocations;
     // A source type operand retained for casts and type-form sizeof.  Keeping
     // this structured avoids reparsing a textual type in HIR/MIR lowering.
     TypePtr type;
-    // Source-only callable view for a generic designator whose actual extent
-    // or value argument needs expansion context. Never a concrete instance.
-    TypePtr deferred_generic_signature;
     std::unique_ptr<Expr> left;
     std::unique_ptr<Expr> right;
     std::unique_ptr<Expr> third;
     std::vector<std::unique_ptr<Expr>> arguments;
-    // Quote literals alternate with token-valued unquotes in arguments.
-    // Literal token sequences retain definition spans separately from splices.
-    // A `$::meta::parse` or `$::meta::token` call instead keeps the block-scope
-    // typedef and tag names visible there, bound as a quote binds them.
-    std::vector<TokenSequence> quote_fragments;
-    std::vector<GenericArgument> generic_arguments;
     std::vector<InitializerEntry> initializer_entries;
-    // Whether a generic declaration was visible when this call or explicit
-    // generic function-address application was parsed.
-    // Semantic expansion must not turn a later/group-only definition into an
-    // implicit declaration.
-    bool generic_visible_at_call{};
-    // The operand of a removed `$::runtime`: translation-time evaluation
-    // rejects it, and no call inside it is entered or folded.
-    bool runtime_staged{};
-    // The label named by `name<arguments>::label` in that generic instance.
-    std::string instance_label;
+    struct RareMembers {
+        // Token constructors retain their lexical site, including block imports
+        // and syntax activations. The evaluator supplies the expansion identity.
+        std::shared_ptr<const SyntaxContext> translation_context;
+        std::string string_value;
+        std::shared_ptr<const StringLiteralStorage> literal_storage;
+        // Known index of a fixed-vector subscript, for the assignment proof.
+        std::optional<std::uint32_t> known_vector_lane;
+        std::optional<FloatingConstant> evaluated_floating;
+        std::optional<AddressConstant> evaluated_address;
+        // Evaluated object images retain symbolic addresses, never host pointer bits.
+        std::vector<ObjectRelocation> object_relocations;
+        // Source-only callable view for a generic designator whose actual extent
+        // or value argument needs expansion context. Never a concrete instance.
+        TypePtr deferred_generic_signature;
+        // Quote literals alternate with token-valued unquotes in arguments.
+        // Literal token sequences retain definition spans separately from splices.
+        // A `$::meta::parse` or `$::meta::token` call instead keeps the block-scope
+        // typedef and tag names visible there, bound as a quote binds them.
+        std::vector<TokenSequence> quote_fragments;
+        std::vector<GenericArgument> generic_arguments;
+        // The label named by `name<arguments>::label` in that generic instance.
+        std::string instance_label;
+    };
+    // Reading an expression can find its literal's storage or its lane.
+    mutable Rare<RareMembers> rare;
 private:
     friend class detail::AstRelease;
     friend class detail::OwnerRelease;
     mutable detail::AstReleaseLink teardown_;
 };
+
+// Generic arguments to be changed in place.
+inline std::span<Expr::GenericArgument> generic_arguments(Expr& expression) {
+    auto* rare = expression.rare.get();
+    return rare ? std::span(rare->generic_arguments) : std::span<Expr::GenericArgument>();
+}
 
 inline NameKey name_key(const Expr& expression) {
     NameKey result(expression.text, expression.location);

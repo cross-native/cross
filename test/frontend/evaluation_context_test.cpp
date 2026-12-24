@@ -193,7 +193,7 @@ void check_type_isolation() {
         for (const auto& requirement : function.required_types) {
             require(requirement.type->lanes == 0);
             if (requirement.type->kind == Type::Kind::Vector) {
-                require(requirement.type->vector_bound != nullptr);
+                require(requirement.type->rare->vector_bound != nullptr);
                 require(requirement.type->vector_extent_dependency == Type::VectorExtentDependency::None);
             } else {
                 require(requirement.type->array_bound != nullptr);

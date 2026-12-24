@@ -122,9 +122,9 @@ int main() {
             if (root) {
                 auto bound = std::make_shared<Expr>();
                 bound->kind = Expr::Kind::Quote;
-                bound->quote_fragments.emplace_back();
-                bound->quote_fragments.back().emplace_back();
-                bound->quote_fragments.back().back().splice = std::move(root);
+                bound->rare.edit().quote_fragments.emplace_back();
+                bound->rare.edit().quote_fragments.back().emplace_back();
+                bound->rare.edit().quote_fragments.back().back().splice = std::move(root);
                 auto type = array_type(builtin_type(BuiltinType::U8), 1);
                 type->array_bound = std::move(bound);
                 next->context = ProvenanceOwnershipTestAccess::alias_context(type);

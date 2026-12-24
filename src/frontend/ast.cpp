@@ -28,8 +28,10 @@ private:
         release.take(node.pointee);
         release.take(node.element);
         release.take(node.array_bound);
-        release.take(node.vector_bound);
-        for (auto& request : node.alignment_requests) release.take(request);
+        if (auto* rare = node.rare.get()) {
+            release.take(rare->vector_bound);
+            for (auto& request : rare->alignment_requests) release.take(request);
+        }
         // Shared callable metadata is not edited speculatively. Its own
         // destructor forwards its edges only when the last owner releases it.
         node.function.reset();
@@ -46,13 +48,15 @@ private:
         release.take(node.right);
         release.take(node.third);
         release.take(node.type);
-        release.take(node.deferred_generic_signature);
         for (auto& argument : node.arguments) release.take(argument);
-        for (auto& argument : node.generic_arguments) {
-            release.take(argument.type);
-            release.take(argument.value);
+        if (auto* rare = node.rare.get()) {
+            release.take(rare->deferred_generic_signature);
+            for (auto& argument : rare->generic_arguments) {
+                release.take(argument.type);
+                release.take(argument.value);
+            }
+            for (auto& relocation : rare->object_relocations) release.take(relocation.type);
         }
-        for (auto& relocation : node.object_relocations) release.take(relocation.type);
         for (auto& entry : node.initializer_entries) {
             for (auto& designator : entry.designators) { release.take(designator.index); release.take(designator.last_index); }
             release.take(entry.value);
@@ -183,10 +187,10 @@ bool has_pending_type_bound(const TypePtr& type) {
         auto next = std::move(pending.back());
         pending.pop_back();
         if (!next || !seen.insert(next.get()).second) continue;
-        if (((next->array_bound || next->vector_bound) && next->lanes == 0) ||
+        if (((next->array_bound || next->rare->vector_bound) && next->lanes == 0) ||
             (next->kind == Type::Kind::Array && !next->lanes &&
              next->array_extent_dependency == Type::ArrayExtentDependency::ExpansionContext) ||
-            deferred_vector_extent(next) || !next->alignment_requests.empty() ||
+            deferred_vector_extent(next) || !next->rare->alignment_requests.empty() ||
             next->kind == Type::Kind::Generic) return true;
         // Written values of a generic record use compare only once evaluated.
         if (next->nominal_arguments && !next->nominal_arguments->normalized)
@@ -295,7 +299,7 @@ TypePtr generic_type(std::string name, bool is_const, bool is_volatile,
                      bool is_atomic) {
     auto type = std::make_shared<Type>();
     type->kind = Type::Kind::Generic;
-    type->generic_name = std::move(name);
+    type->rare.edit().generic_name = std::move(name);
     type->is_const = is_const;
     type->is_volatile = is_volatile;
     type->is_atomic = is_atomic;
@@ -401,16 +405,16 @@ bool same_generic_value(const Expr* left, const Expr* right) {
     const auto label = [](const Expr& value) {
         return value.name_context ? value.name_context->label_address.get() : nullptr;
     };
-    if (left->evaluated_address || right->evaluated_address)
-        return left->evaluated_address && right->evaluated_address &&
-            *left->evaluated_address == *right->evaluated_address &&
+    if (left->rare->evaluated_address || right->rare->evaluated_address)
+        return left->rare->evaluated_address && right->rare->evaluated_address &&
+            *left->rare->evaluated_address == *right->rare->evaluated_address &&
             same_type(generic_value_type(*left), generic_value_type(*right));
     if (left->evaluated_integer || right->evaluated_integer)
         return left->evaluated_integer && right->evaluated_integer &&
             left->evaluated_integer->value == right->evaluated_integer->value &&
             same_type(generic_value_type(*left), generic_value_type(*right));
     if (label(*left) || label(*right)) return label(*left) && label(*right) && *label(*left) == *label(*right);
-    if (left->kind != right->kind || left->text != right->text || left->string_value != right->string_value ||
+    if (left->kind != right->kind || left->text != right->text || left->rare->string_value != right->rare->string_value ||
         static_cast<bool>(left->type) != static_cast<bool>(right->type) ||
         (left->type && !same_type(left->type, right->type)) ||
         left->arguments.size() != right->arguments.size() ||
@@ -430,7 +434,7 @@ void mix_hash(std::size_t& result, std::size_t value) {
 // distinct wide integers and symbolic addresses need distinct hash inputs.
 std::size_t generic_value_hash(const Expr* value) {
     if (!value) return 0;
-    if (const auto& address = value->evaluated_address) {
+    if (const auto& address = value->rare->evaluated_address) {
         std::size_t result = static_cast<std::size_t>(address->kind);
         mix_hash(result, std::hash<const ObjectDecl*>{}(address->object));
         mix_hash(result, std::hash<const FunctionDecl*>{}(address->function));
@@ -516,7 +520,7 @@ std::string canonical_nominal_arguments(const NominalArguments& arguments, TypeS
 TypePtr enum_type(const EnumDecl& declaration) {
     auto type = enum_type(declaration.name, declaration.underlying);
     type->nominal_identity = declaration.nominal_identity;
-    type->captured_tag_errors = declaration.captured_type_errors;
+    set_tag_errors(*type, declaration.captured_type_errors);
     return type;
 }
 
@@ -574,7 +578,7 @@ std::string type_name(const TypePtr& type) {
             result += " [[stack_cleanup(\"" + *signature.stack_cleanup + "\")]]";
         return prefix + result;
     }
-    if (type->kind == Type::Kind::Generic) return prefix + type->generic_name;
+    if (type->kind == Type::Kind::Generic) return prefix + type->rare->generic_name;
     if (type->kind == Type::Kind::Vector) {
         return prefix + (type->scalable ? "scalable_vector<" : "vector<") +
                type_name(type->element) + "," +
@@ -670,7 +674,7 @@ std::string canonical_type_name(const TypePtr& type, TypeSpelling mode) {
         return result;
     }
     if (type->kind == Type::Kind::Generic) {
-        result += type->generic_name;
+        result += type->rare->generic_name;
         return result;
     }
     if (type->kind == Type::Kind::Vector) {
@@ -717,10 +721,10 @@ static bool same_type_impl(const TypePtr& left, const TypePtr& right,
         left->is_volatile != right->is_volatile ||
         left->is_restrict != right->is_restrict ||
         left->is_atomic != right->is_atomic || left->byte_order != right->byte_order) return false;
-    if (!left->alignment_requests.empty() || !right->alignment_requests.empty()) {
+    if (!left->rare->alignment_requests.empty() || !right->rare->alignment_requests.empty()) {
         if (mode == TypeComparisonMode::Exact) {
             if (left->alignment != right->alignment ||
-                left->alignment_requests != right->alignment_requests) return false;
+                left->rare->alignment_requests != right->rare->alignment_requests) return false;
         } else {
             pending_extent = true;
         }
@@ -764,7 +768,7 @@ static bool same_type_impl(const TypePtr& left, const TypePtr& right,
         if (left->scalable != right->scalable) return false;
         const auto pending = [mode](const TypePtr& type) {
             return deferred_vector_extent(type) ||
-                (mode == TypeComparisonMode::Generic && !type->lanes && type->vector_bound);
+                (mode == TypeComparisonMode::Generic && !type->lanes && type->rare->vector_bound);
         };
         if (mode != TypeComparisonMode::Exact && (pending(left) || pending(right))) {
             if ((!pending(left) && !left->lanes) ||
@@ -773,7 +777,7 @@ static bool same_type_impl(const TypePtr& left, const TypePtr& right,
             return same(left->element, right->element);
         }
         return left->lanes == right->lanes &&
-               (left->lanes != 0 || left->vector_bound == right->vector_bound) &&
+               (left->lanes != 0 || left->rare->vector_bound == right->rare->vector_bound) &&
                same(left->element, right->element);
     }
     if (left->kind == Type::Kind::Array) {
@@ -1071,7 +1075,7 @@ TypeComparison compare_generic_types(const TypePtr& left, const TypePtr& right) 
 
 TypePtr callable_parameter_type(const TypePtr& type, ParameterMode mode) {
     if (!type || ((mode != ParameterMode::In || !type->is_const) &&
-                  !type->alignment && type->alignment_requests.empty())) return type;
+                  !type->alignment && type->rare->alignment_requests.empty())) return type;
     auto normalized = without_alignment(type);
     if (mode == ParameterMode::In) normalized->is_const = false;
     return normalized;
@@ -1081,12 +1085,12 @@ TypePtr without_alignment(const TypePtr& type) {
     if (!type) return type;
     auto result = std::make_shared<Type>(*type);
     result->alignment = 0;
-    result->alignment_requests.clear();
+    clear_alignment_requests(*result);
     return result;
 }
 
 TypePtr callable_result_type(const TypePtr& type) {
-    return type && (type->alignment || !type->alignment_requests.empty())
+    return type && (type->alignment || !type->rare->alignment_requests.empty())
         ? without_alignment(type) : type;
 }
 
@@ -1214,7 +1218,7 @@ PointerJoinResult<TypePtr> common_pointer_type(const TypePtr& left, const TypePt
             result->is_restrict = node.is_restrict;
             if (result->alignment != node.alignment) {
                 result->alignment = node.alignment;
-                result->alignment_requests.clear();
+                clear_alignment_requests(*result);
             }
             result->address_space = node.address_space;
             if (node.kind == PointerJoinKind::Pointer) result->pointee = *node.child;

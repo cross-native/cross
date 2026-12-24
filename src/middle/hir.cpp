@@ -383,29 +383,29 @@ public:
                               SourceLocation fallback) -> void {
             if (!source || !visited.insert(source.get()).second) return;
             if (source->array_bound) retained_bounds.push_back(source->array_bound.get());
-            if (source->vector_bound) retained_bounds.push_back(source->vector_bound.get());
+            if (source->rare->vector_bound) retained_bounds.push_back(source->rare->vector_bound.get());
             if (target_.max_source_integer_vector_lane_bits &&
                 source->kind == cross::Type::Kind::Vector && is_integer(source->element)) {
                 const auto& lane = source->element;
                 const auto bits = lane->builtin == BuiltinType::Iptr || lane->builtin == BuiltinType::Uptr
                     ? module_.address_bits : type_bits(lane);
                 if (bits > *target_.max_source_integer_vector_lane_bits) {
-                    const auto location = source->vector_bound
-                        ? source->vector_bound->location : fallback;
+                    const auto location = source->rare->vector_bound
+                        ? source->rare->vector_bound->location : fallback;
                     diagnostics_.error(location, std::string(target_.architecture) +
                         " does not support " + std::to_string(bits) + "-bit integer vector lanes");
                 }
             }
-            for (const auto& request : source->alignment_requests) retained_bounds.push_back(request.get());
-            if (source->pending_address_space) {
-                diagnostics_.error(source->pending_address_space->second,
+            for (const auto& request : source->rare->alignment_requests) retained_bounds.push_back(request.get());
+            if (source->rare->pending_address_space) {
+                diagnostics_.error(source->rare->pending_address_space->second,
                                    "address_space requires a pointer declarator");
             }
             if (source->kind == cross::Type::Kind::Pointer) {
                 if (const auto issue = address_space_type_error(target_, source->address_space)) {
                     const auto location =
-                        source->address_space_location.valid()
-                            ? source->address_space_location
+                        source->rare->address_space_location.valid()
+                            ? source->rare->address_space_location
                             : fallback;
                     const auto key =
                         std::to_string(reinterpret_cast<std::uintptr_t>(
@@ -419,7 +419,7 @@ public:
                 if (const auto* space = model_address_space(source->address_space);
                     space && (space->pointer_bits > module_.address_bits ||
                               !fits_unsigned(UInt128{space->base}, module_.address_bits))) {
-                    diagnostics_.error(source->address_space_location.valid() ? source->address_space_location : fallback,
+                    diagnostics_.error(source->rare->address_space_location.valid() ? source->rare->address_space_location : fallback,
                         "address_space model '" + space->canonical_name + "' exceeds the selected address width");
                 }
                 self(self, source->pointee, fallback);
@@ -444,7 +444,7 @@ public:
             self(self, source->third.get());
             for (const auto& argument : source->arguments)
                 self(self, argument.get());
-            for (const auto& argument : source->generic_arguments) {
+            for (const auto& argument : source->rare->generic_arguments) {
                 type(type, argument.type, source->location);
                 self(self, argument.value.get());
             }
@@ -683,7 +683,7 @@ private:
         for (auto& argument : expression.arguments) {
             co_await finish_patch_sink_expression_async(*argument, source_namespace);
         }
-        for (auto& argument : expression.generic_arguments) {
+        for (auto& argument : expression.rare->generic_arguments) {
             if (argument.value) {
                 co_await finish_patch_sink_expression_async(*argument.value,
                                              source_namespace);
@@ -1150,8 +1150,8 @@ private:
     // every other `aligned` placement.
     ContinuationTask<bool> resolve_alignment_async(TypePtr type, std::string_view name_space) {
         if (resource_failed()) co_return false;
-        if (type->alignment_requests.empty()) co_return true;
-        co_return co_await with_record_layout_async(type->alignment_requests.front()->location,
+        if (type->rare->alignment_requests.empty()) co_return true;
+        co_return co_await with_record_layout_async(type->rare->alignment_requests.front()->location,
             [&](const LayoutQuery& size_of, const LayoutQuery& align_of) -> ContinuationTask<bool> {
                 co_return co_await resolve_alignment_requests_async(program_, type, diagnostics_,
                     size_of, align_of, name_space);
@@ -1236,8 +1236,8 @@ private:
             type->lanes = *bound;
             program_.change_constant_address_layout();
         }
-        if (type->vector_bound && type->lanes == 0) {
-            const auto expression = type->vector_bound;
+        if (type->rare->vector_bound && type->lanes == 0) {
+            const auto expression = type->rare->vector_bound;
             valid = (co_await with_record_layout_async(expression->location,
                 [&](const LayoutQuery& size_of, const LayoutQuery& align_of) -> ContinuationTask<bool> {
                     co_return co_await resolve_vector_bound_async(program_, type, diagnostics_, size_of, align_of, name_space);

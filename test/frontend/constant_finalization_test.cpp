@@ -54,7 +54,7 @@ void release_expression(std::unique_ptr<Expr>& root) {
         pending.push_back(std::move(node->right));
         pending.push_back(std::move(node->third));
         for (auto& argument : node->arguments) pending.push_back(std::move(argument));
-        for (auto& argument : node->generic_arguments) pending.push_back(std::move(argument.value));
+        for (auto& argument : generic_arguments(*node)) pending.push_back(std::move(argument.value));
         for (auto& entry : node->initializer_entries) {
             for (auto& designator : entry.designators) pending.push_back(std::move(designator.index));
             pending.push_back(std::move(entry.value));
@@ -169,7 +169,7 @@ static u8 *patch(in u16 input) { return $::patch(storage + sizeof(input)); }
                 program.objects[1]->initializer->left->kind == Expr::Kind::Name,
             "relocation offset was not folded or its symbolic base was erased");
     require(constant(*program.objects[2]->initializer, bits / 8U) &&
-                program.objects[3]->initializer->evaluated_floating &&
+                program.objects[3]->initializer->rare->evaluated_floating &&
                 constant(*program.objects[4]->initializer, 0),
             "scalar/floating or integer-zero pointer folding changed");
     const auto& entries = program.objects[5]->initializer->initializer_entries;

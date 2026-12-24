@@ -1948,8 +1948,8 @@ private:
         if (source.kind == Expr::Kind::Integer && source.evaluated_integer)
             return builtin_type(source.evaluated_integer->type);
         if (source.kind == Expr::Kind::Floating) {
-            if (source.evaluated_floating) {
-                return builtin_type(source.evaluated_floating->type);
+            if (source.rare->evaluated_floating) {
+                return builtin_type(source.rare->evaluated_floating->type);
             }
             return builtin_type(source.text.ends_with("f32")
                                     ? BuiltinType::F32 : BuiltinType::F64);
@@ -2243,8 +2243,8 @@ private:
                                 ? floating::Format::Binary32
                                 : floating::Format::Binary64;
         floating::Value value;
-        if (expression.evaluated_floating) {
-            const auto& evaluated = *expression.evaluated_floating;
+        if (expression.rare->evaluated_floating) {
+            const auto& evaluated = *expression.rare->evaluated_floating;
             const auto source_format = evaluated.type == BuiltinType::F32
                 ? floating::Format::Binary32
                 : evaluated.type == BuiltinType::F80

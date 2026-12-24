@@ -602,8 +602,8 @@ ContinuationTask<TypePtr> clone_type_async(const TypePtr& source,
                              source->lanes, source->scalable);
         result->vector_bound_unit = source->vector_bound_unit;
         result->vector_extent_dependency = source->vector_extent_dependency;
-        if (source->vector_bound)
-            result->vector_bound = co_await clone_expr_async(*source->vector_bound, substitutions, values);
+        if (source->rare->vector_bound)
+            result->rare.edit().vector_bound = co_await clone_expr_async(*source->rare->vector_bound, substitutions, values);
     } else if (source->kind == Type::Kind::Array) {
         result = array_type(co_await clone_type_async(source->element, substitutions, values),
                             source->lanes);
@@ -649,12 +649,12 @@ ContinuationTask<TypePtr> clone_type_async(const TypePtr& source,
     } else {
         const auto found = substitutions.find(generic_type_key(*source));
         if (found == substitutions.end()) {
-            result = generic_type(source->generic_name);
-            result->generic_location = source->generic_location;
-            result->generic_binding = source->generic_binding;
+            result = generic_type(source->rare->generic_name);
+            result->rare.edit().generic_location = source->rare->generic_location;
+            result->rare.edit().generic_binding = source->rare->generic_binding;
             if (substitutions.diagnostics)
-                substitutions.diagnostics->error(source->generic_location,
-                    "captured generic type parameter '" + source->generic_name +
+                substitutions.diagnostics->error(source->rare->generic_location,
+                    "captured generic type parameter '" + source->rare->generic_name +
                     "' is not visible in this instantiation");
         } else {
             result = co_await clone_type_async(found->second);
@@ -663,17 +663,16 @@ ContinuationTask<TypePtr> clone_type_async(const TypePtr& source,
     const bool substituted = source->kind == Type::Kind::Generic && result->kind != Type::Kind::Generic;
     // A typedef's requested alignment raises any alignment of the substituted type.
     result->alignment = std::max(result->alignment, source->alignment);
-    for (const auto& request : source->alignment_requests)
-        result->alignment_requests.push_back(co_await clone_expr_async(*request, substitutions, values));
+    for (const auto& request : source->rare->alignment_requests)
+        result->rare.edit().alignment_requests.push_back(co_await clone_expr_async(*request, substitutions, values));
     result->is_const = source->is_const || (substituted && result->is_const);
     result->is_volatile = source->is_volatile || (substituted && result->is_volatile);
     result->is_atomic = source->is_atomic || (substituted && result->is_atomic);
     result->is_restrict = source->is_restrict || (substituted && result->is_restrict);
     result->may_alias = source->may_alias || (substituted && result->may_alias);
     if (!substituted || source->byte_order) result->byte_order = source->byte_order;
-    if (!substituted || source->address_space_location.valid()) {
+    if (!substituted || source->rare->address_space_location.valid()) {
         result->address_space = source->address_space;
-        result->address_space_location = source->address_space_location;
     }
     if (source->kind == Type::Kind::Vector && source->element &&
         source->element->kind == Type::Kind::Generic && result->element) {
@@ -681,13 +680,17 @@ ContinuationTask<TypePtr> clone_type_async(const TypePtr& source,
         result->is_volatile = result->is_volatile || result->element->is_volatile;
         result->element->is_const = result->element->is_volatile = false;
         result->element->alignment = 0;
-        result->element->alignment_requests.clear();
+        clear_alignment_requests(*result->element);
     }
-    result->address_space_location = source->address_space_location;
-    result->pending_address_space = source->pending_address_space;
-    result->captured_errors.insert(result->captured_errors.end(),
-        source->captured_errors.begin(), source->captured_errors.end());
-    if (source->captured_tag_errors) result->captured_tag_errors = source->captured_tag_errors;
+    if (source->rare.get() || result->rare.get()) {
+        const auto& from = source->rare;
+        auto& to = result->rare.edit();
+        to.address_space_location = from->address_space_location;
+        to.pending_address_space = from->pending_address_space;
+        to.captured_errors.insert(to.captured_errors.end(),
+            from->captured_errors.begin(), from->captured_errors.end());
+        if (from->captured_tag_errors) to.captured_tag_errors = from->captured_tag_errors;
+    }
     // A substituted generic may already carry a nominal identity of its own.
     if (source->nominal_identity)
         result->nominal_identity = substitutions.nominal
@@ -699,15 +702,15 @@ void instantiate_token_bindings(TokenSequence& tokens, const TypeSubstitutions& 
                                 const ValueSubstitutions& values);
 
 std::shared_ptr<const StringLiteralStorage> string_literal_storage(const Expr& source) {
-    if (!source.literal_storage) {
-        auto decoded = source.string_value.empty() ? decode_string_literal(source.text)
-                                                   : std::optional<std::string>(source.string_value);
+    if (!source.rare->literal_storage) {
+        auto decoded = source.rare->string_value.empty() ? decode_string_literal(source.text)
+                                                   : std::optional<std::string>(source.rare->string_value);
         if (!decoded) return {};
         decoded->push_back('\0');
-        source.literal_storage = std::make_shared<StringLiteralStorage>(
+        source.rare.edit().literal_storage = std::make_shared<StringLiteralStorage>(
             StringLiteralStorage{source.location, source.text, std::move(*decoded)});
     }
-    return source.literal_storage;
+    return source.rare->literal_storage;
 }
 
 ContinuationTask<std::unique_ptr<Expr>> clone_expr_async(const Expr& source,
@@ -741,29 +744,33 @@ ContinuationTask<std::unique_ptr<Expr>> clone_expr_async(const Expr& source,
         copy->location = node->location;
         copy->text = node->text;
         copy->name_context = node->name_context;
-        copy->translation_context = node->translation_context;
         if (node->name_context && types.nominal && node->name_context->value_binding.enumeration) {
             auto context = std::make_shared<NameLookupContext>(*node->name_context);
             context->value_binding.enumeration = types.nominal->substitute(context->value_binding.enumeration);
             copy->name_context = std::move(context);
         }
-        copy->string_value = node->string_value;
-        if (node->kind == Expr::Kind::String && !types.nominal) copy->literal_storage = string_literal_storage(*node);
-        copy->quote_fragments = node->quote_fragments;
-        if (types.nominal)
-            for (auto& fragment : copy->quote_fragments)
-                instantiate_token_bindings(fragment, types, *active_values);
+        if (node->kind == Expr::Kind::String && !types.nominal) (void)string_literal_storage(*node);
+        if (const auto* from = std::as_const(node->rare).get()) {
+            auto& to = copy->rare.edit();
+            to.translation_context = from->translation_context;
+            to.string_value = from->string_value;
+            if (node->kind == Expr::Kind::String && !types.nominal) to.literal_storage = from->literal_storage;
+            to.quote_fragments = from->quote_fragments;
+            if (types.nominal)
+                for (auto& fragment : to.quote_fragments)
+                    instantiate_token_bindings(fragment, types, *active_values);
+            to.known_vector_lane = from->known_vector_lane;
+            to.evaluated_floating = from->evaluated_floating;
+            to.evaluated_address = from->evaluated_address;
+            to.object_relocations = from->object_relocations;
+            to.instance_label = from->instance_label;
+        }
         copy->evaluated_integer = node->evaluated_integer;
-        copy->known_vector_lane = node->known_vector_lane;
-        copy->evaluated_floating = node->evaluated_floating;
-        copy->evaluated_address = node->evaluated_address;
-        copy->object_relocations = node->object_relocations;
         copy->generic_visible_at_call = node->generic_visible_at_call;
         copy->runtime_staged = node->runtime_staged;
-        copy->instance_label = node->instance_label;
         if (node->type) copy->type = co_await clone_type_async(node->type, types, *active_values);
-        if (node->deferred_generic_signature)
-            copy->deferred_generic_signature = co_await clone_type_async(node->deferred_generic_signature, types, *active_values);
+        if (node->rare->deferred_generic_signature)
+            copy->rare.edit().deferred_generic_signature = co_await clone_type_async(node->rare->deferred_generic_signature, types, *active_values);
         destination = std::move(copy);
         pending.push_back({node, destination.get(), active_values});
         co_return;
@@ -800,13 +807,13 @@ ContinuationTask<std::unique_ptr<Expr>> clone_expr_async(const Expr& source,
             }
             break;
         case Phase::GenericArguments:
-            if (frame.index == node.generic_arguments.size()) {
+            if (frame.index == node.rare->generic_arguments.size()) {
                 frame.phase = Phase::Initializers;
                 frame.index = 0;
             } else {
-                const auto& argument = node.generic_arguments[frame.index++];
-                copy.generic_arguments.emplace_back();
-                auto& target = copy.generic_arguments.back();
+                const auto& argument = node.rare->generic_arguments[frame.index++];
+                copy.rare.edit().generic_arguments.emplace_back();
+                auto& target = copy.rare.edit().generic_arguments.back();
                 if (argument.type) target.type = co_await clone_type_async(argument.type, types, *frame.values);
                 if (argument.value) co_await enter(*argument.value, *frame.values, target.value);
             }
@@ -878,8 +885,8 @@ void keep_type_parameters(TypeSubstitutions& types, const RecordDecl& record) {
     for (const auto& parameter : record.generic_parameters) {
         if (parameter.value_type) continue;
         auto self = generic_type(parameter.name);
-        self->generic_location = parameter.location;
-        self->generic_binding = name_key(parameter).binding;
+        self->rare.edit().generic_location = parameter.location;
+        self->rare.edit().generic_binding = name_key(parameter).binding;
         types.insert_or_assign(name_key(parameter), std::move(self));
     }
 }
@@ -1198,8 +1205,8 @@ ManglingArgument generic_argument_descriptor(const Expr::GenericArgument& argume
                 std::to_string(address.ordinal) + '>';
         }
     }
-    if (argument.value && argument.value->evaluated_address) {
-        const auto& address = *argument.value->evaluated_address;
+    if (argument.value && argument.value->rare->evaluated_address) {
+        const auto& address = *argument.value->rare->evaluated_address;
         spelling = canonical_type_name(argument.value->type, mode) + "=";
         if (address.kind == AddressConstant::Kind::Absolute) {
             spelling += to_decimal(address.absolute);
@@ -1256,9 +1263,9 @@ std::vector<GenericArgumentKey> generic_argument_keys(
         key.type = argument.type;
         if (argument.value) {
             key.type = argument.value->type;
-            if (argument.value->evaluated_address) {
+            if (argument.value->rare->evaluated_address) {
                 key.kind = GenericArgumentKey::Kind::Address;
-                key.address = *argument.value->evaluated_address;
+                key.address = *argument.value->rare->evaluated_address;
             } else if (argument.value->evaluated_integer) {
                 key.kind = GenericArgumentKey::Kind::Integer;
                 key.integer = argument.value->evaluated_integer->value;
@@ -1462,20 +1469,20 @@ std::vector<HeaderDefinition> header_definitions(const Program& program, const F
 bool same_written_expression(const Expr* left, const Expr* right) {
     if (!left || !right) return left == right;
     if (left->kind != right->kind || left->text != right->text ||
-        left->string_value != right->string_value ||
+        left->rare->string_value != right->rare->string_value ||
         static_cast<bool>(left->type) != static_cast<bool>(right->type) ||
         (left->type && compare_generic_types(left->type, right->type) == TypeComparison::Different) ||
         !same_written_expression(left->left.get(), right->left.get()) ||
         !same_written_expression(left->right.get(), right->right.get()) ||
         !same_written_expression(left->third.get(), right->third.get()) ||
         left->arguments.size() != right->arguments.size() ||
-        left->generic_arguments.size() != right->generic_arguments.size() ||
+        left->rare->generic_arguments.size() != right->rare->generic_arguments.size() ||
         left->initializer_entries.size() != right->initializer_entries.size()) return false;
     for (std::size_t index = 0; index < left->arguments.size(); ++index)
         if (!same_written_expression(left->arguments[index].get(), right->arguments[index].get())) return false;
-    for (std::size_t index = 0; index < left->generic_arguments.size(); ++index) {
-        const auto& a = left->generic_arguments[index];
-        const auto& b = right->generic_arguments[index];
+    for (std::size_t index = 0; index < left->rare->generic_arguments.size(); ++index) {
+        const auto& a = left->rare->generic_arguments[index];
+        const auto& b = right->rare->generic_arguments[index];
         if (static_cast<bool>(a.type) != static_cast<bool>(b.type) ||
             (a.type && compare_generic_types(a.type, b.type) == TypeComparison::Different) ||
             !same_written_expression(a.value.get(), b.value.get())) return false;
@@ -1956,7 +1963,7 @@ bool match_deduced_type(const TypePtr& formal, const TypePtr& actual,
         if (found != bindings.end()) {
             if (allow_deferred ? compare_source_types(found->second, actual) == TypeComparison::Different
                                : !same_type(found->second, actual)) {
-                conflict = formal->generic_name;
+                conflict = formal->rare->generic_name;
                 return false;
             }
             return true;
@@ -2240,7 +2247,7 @@ EvaluationTask<void> rewrite_generic_type_bounds_async(TypePtr type, const Funct
     }
     if (type->kind == Type::Kind::Vector)
         if (const auto* reason = vector_element_error(type->element)) {
-            diagnostics.error(type->vector_bound ? type->vector_bound->location : location, reason);
+            diagnostics.error(type->rare->vector_bound ? type->rare->vector_bound->location : location, reason);
             co_return;
         }
     co_await rewrite_generic_type_bounds_async(type->pointee, caller, program, diagnostics, state, mangling, location);
@@ -2284,10 +2291,10 @@ EvaluationTask<void> rewrite_generic_type_bounds_async(TypePtr type, const Funct
             co_await rewrite_generic_type_bounds_async(parameter.declared_array_type, caller, program, diagnostics, state, mangling, parameter.location);
         }
     }
-    if (type->vector_bound && (type->lanes == 0 || type->element->kind == Type::Kind::Generic)) {
-        auto expression = clone_expr(*type->vector_bound);
+    if (type->rare->vector_bound && (type->lanes == 0 || type->element->kind == Type::Kind::Generic)) {
+        auto expression = clone_expr(*type->rare->vector_bound);
         co_await rewrite_generic_expr_async(expression, caller, program, diagnostics, state, mangling);
-        type->vector_bound = std::move(expression);
+        type->rare.edit().vector_bound = std::move(expression);
         if (state.resource_failed(program)) co_return;
         if (type->element->kind != Type::Kind::Generic)
             (void)(co_await resolve_vector_bound_async(program, type, diagnostics,
@@ -2296,8 +2303,8 @@ EvaluationTask<void> rewrite_generic_type_bounds_async(TypePtr type, const Funct
                 caller && evaluation_only(*caller) ? EvaluationIntegerContext::StagedDefinition
                                                    : EvaluationIntegerContext::Definition));
     }
-    if (!type->alignment_requests.empty()) {
-        for (auto& request : type->alignment_requests) {
+    if (!type->rare->alignment_requests.empty()) {
+        for (auto& request : type->rare.edit().alignment_requests) {
             auto expression = clone_expr(*request);
             co_await rewrite_generic_expr_async(expression, caller, program, diagnostics, state, mangling);
             request = std::move(expression);
@@ -2387,8 +2394,8 @@ EvaluationTask<void> prepare_generic_local_types_async(FunctionDecl& function, P
     type = [&](TypePtr value) -> EvaluationTask<void> {
         if (!value || state.resource_failed(program) || !visited_types.insert(value.get()).second) co_return;
         const auto array_bound = value->array_bound;
-        const auto vector_bound = value->vector_bound;
-        const auto alignment_requests = value->alignment_requests;
+        const auto vector_bound = value->rare->vector_bound;
+        const auto alignment_requests = value->rare->alignment_requests;
         co_await expression(array_bound.get());
         co_await expression(vector_bound.get());
         for (const auto& request : alignment_requests) co_await expression(request.get());
@@ -2418,7 +2425,7 @@ EvaluationTask<void> prepare_generic_local_types_async(FunctionDecl& function, P
         co_await expression(value->right.get());
         co_await expression(value->third.get());
         for (const auto& argument : value->arguments) co_await expression(argument.get());
-        for (const auto& argument : value->generic_arguments) {
+        for (const auto& argument : value->rare->generic_arguments) {
             co_await type(argument.type);
             co_await expression(argument.value.get());
         }
@@ -2801,7 +2808,7 @@ EvaluationTask<void> rewrite_required_type_async(const TypeRequirement& requirem
         program.record_definition(type->nominal_key()) && program.evaluation_size_of) {
         auto record_type = clone_type(type);
         record_type->alignment = 0;
-        record_type->alignment_requests.clear();
+        clear_alignment_requests(*record_type);
         const auto record_size = co_await program.evaluation_size_of.async(record_type);
         const auto alias_size = co_await program.evaluation_size_of.async(type);
         if (record_size && alias_size && *alias_size > *record_size)
@@ -3211,7 +3218,7 @@ EvaluationTask<void> rewrite_generic_expr_async(std::unique_ptr<Expr>& expressio
     GenericResourceFrame resource_frame(state, program);
     if (!expression || state.resource_failed(program)) co_return;
     co_await rewrite_generic_type_bounds_async(expression->type, caller, program, diagnostics, state, mangling, expression->location);
-    for (auto& argument : expression->generic_arguments)
+    for (auto& argument : generic_arguments(*expression))
         co_await rewrite_generic_type_bounds_async(argument.type, caller, program, diagnostics, state, mangling, expression->location);
     if (expression->left) {
         co_await rewrite_generic_expr_async(expression->left, caller, program, diagnostics,
@@ -3229,7 +3236,7 @@ EvaluationTask<void> rewrite_generic_expr_async(std::unique_ptr<Expr>& expressio
         co_await rewrite_generic_expr_async(argument, caller, program, diagnostics,
                              state, mangling);
     }
-    for (auto& argument : expression->generic_arguments) {
+    for (auto& argument : generic_arguments(*expression)) {
         if (argument.value) {
             co_await rewrite_generic_expr_async(argument.value, caller, program, diagnostics,
                                  state, mangling);
@@ -3253,13 +3260,13 @@ EvaluationTask<void> rewrite_generic_expr_async(std::unique_ptr<Expr>& expressio
     }
     if (state.rewrite_operator) state.rewrite_operator(expression, caller);
     const bool address_use = expression->kind == Expr::Kind::Name &&
-        !expression->generic_arguments.empty();
+        !expression->rare->generic_arguments.empty();
     auto* designator = address_use ? expression.get()
         : expression->kind == Expr::Kind::Call ? expression->left.get() : nullptr;
     if (!designator || designator->kind != Expr::Kind::Name) co_return;
     if (std::find(state.bindings().locals.begin(), state.bindings().locals.end(),
                   name_key(*designator)) != state.bindings().locals.end()) {
-        if (!expression->generic_arguments.empty())
+        if (!expression->rare->generic_arguments.empty())
             diagnostics.error(expression->location,
                 "generic arguments applied to non-generic local value '" + designator->text + "'");
         co_return;
@@ -3277,7 +3284,7 @@ EvaluationTask<void> rewrite_generic_expr_async(std::unique_ptr<Expr>& expressio
                    candidate.body != nullptr;
         });
     if (!generic && !declared_generic &&
-        expression->generic_arguments.empty()) {
+        expression->rare->generic_arguments.empty()) {
         if (auto* function = resolve_function(
                        program, caller, *designator,
                        [](const FunctionDecl& candidate) { return candidate.body != nullptr; })) {
@@ -3305,7 +3312,7 @@ EvaluationTask<void> rewrite_generic_expr_async(std::unique_ptr<Expr>& expressio
         co_return;
     }
     std::vector<Expr::GenericArgument> arguments;
-    for (const auto& source : expression->generic_arguments) {
+    for (const auto& source : expression->rare->generic_arguments) {
         Expr::GenericArgument argument;
         if (source.type) argument.type = clone_type(source.type);
         if (source.value) argument.value = clone_expr(*source.value);
@@ -3345,11 +3352,11 @@ EvaluationTask<void> rewrite_generic_expr_async(std::unique_ptr<Expr>& expressio
         auto signature = source_function_type(*generic, types, values);
         co_await rewrite_generic_type_bounds_async(signature, caller, program, diagnostics, state, mangling, expression->location);
         if (!normalize_generic_callable_abis(signature, state, diagnostics, expression->location)) co_return;
-        designator->deferred_generic_signature = std::move(signature);
+        designator->rare.edit().deferred_generic_signature = std::move(signature);
         co_return;
     }
-    designator->deferred_generic_signature.reset();
-    expression->generic_arguments = std::move(arguments);
+    if (auto* rare = designator->rare.get()) rare->deferred_generic_signature.reset();
+    expression->rare.edit().generic_arguments = std::move(arguments);
     // A user mangler controls external spelling, never semantic equivalence.
     std::string identity;
     const auto append_identity = [&](std::string_view text) {
@@ -3357,12 +3364,12 @@ EvaluationTask<void> rewrite_generic_expr_async(std::unique_ptr<Expr>& expressio
     };
     append_identity(generic->name);
     append_identity(generic->linkage == Linkage::Static ? generic->source_unit : "");
-    for (const auto& argument : generic_argument_descriptors(expression->generic_arguments,
+    for (const auto& argument : generic_argument_descriptors(expression->rare->generic_arguments,
                                                               TypeSpelling::Identity)) {
         identity += argument.kind == ManglingArgument::Kind::Type ? 'T' : 'V';
         append_identity(argument.spelling);
     }
-    auto keys = generic_argument_keys(expression->generic_arguments);
+    auto keys = generic_argument_keys(expression->rare->generic_arguments);
     const auto found = std::find_if(state.instances.begin(), state.instances.end(),
         [&](const GenericExpansionState::Instance& instance) {
             return instance.generic == generic && instance.arguments == keys;
@@ -3390,7 +3397,7 @@ EvaluationTask<void> rewrite_generic_expr_async(std::unique_ptr<Expr>& expressio
             internal_name += '$';
         const auto first_record = program.records.size();
         const auto first_enumeration = program.enumerations.size();
-        auto instance = instantiate(*generic, expression->generic_arguments,
+        auto instance = instantiate(*generic, expression->rare->generic_arguments,
                                     internal_name, identity, program, diagnostics, state);
         if (!instance) co_return;
         instance->invocation_specialization = state.invocation_owner != nullptr ||
@@ -3426,13 +3433,13 @@ EvaluationTask<void> rewrite_generic_expr_async(std::unique_ptr<Expr>& expressio
         // record uses name their instances.
         if (concrete->linkage == Linkage::Global && !concrete->attribute("link_name")) {
             const auto link_name = generic_link_name(generic->name, *concrete,
-                expression->generic_arguments, state, diagnostics, mangling);
+                expression->rare->generic_arguments, state, diagnostics, mangling);
             if (!link_name) co_return;
             concrete->attributes.push_back(
                 {"link_name", {'"' + *link_name + '"'}, concrete->location});
         }
     }
-    if (!designator->instance_label.empty()) {
+    if (!designator->rare->instance_label.empty()) {
         bool found_label = false;
         std::vector<const Statement*> pending;
         if (generic->body) pending.push_back(generic->body.get());
@@ -3440,20 +3447,20 @@ EvaluationTask<void> rewrite_generic_expr_async(std::unique_ptr<Expr>& expressio
             const auto* statement = pending.back();
             pending.pop_back();
             found_label = statement->kind == Statement::Kind::Label &&
-                statement->label_name == designator->instance_label;
+                statement->label_name == designator->rare->instance_label;
             if (statement->first) pending.push_back(statement->first.get());
             if (statement->second) pending.push_back(statement->second.get());
             for (const auto& child : statement->statements) pending.push_back(child.get());
         }
         if (!found_label) {
             diagnostics.error(expression->location, "generic function '" + name +
-                "' has no label '" + designator->instance_label + "'");
+                "' has no label '" + designator->rare->instance_label + "'");
             co_return;
         }
-        internal_name += "::" + std::exchange(designator->instance_label, {});
+        internal_name += "::" + std::exchange(designator->rare.edit().instance_label, {});
     }
     bind_exact_name(*designator, std::move(internal_name));
-    expression->generic_arguments.clear();
+    expression->rare.edit().generic_arguments.clear();
 }
 
 void rewrite_generic_expr(std::unique_ptr<Expr>& expression,
@@ -3659,8 +3666,10 @@ private:
     void rewrite_type(const TypePtr& type) {
         if (!type || !rewritten_types_.insert(type.get()).second) return;
         rewrite(type->array_bound);
-        rewrite(type->vector_bound);
-        for (auto& request : type->alignment_requests) rewrite(request);
+        if (auto* rare = type->rare.get()) {
+            rewrite(rare->vector_bound);
+            for (auto& request : rare->alignment_requests) rewrite(request);
+        }
         rewrite_type(type->element);
         rewrite_type(type->pointee);
         if (type->function) {
@@ -3691,7 +3700,7 @@ private:
         rewrite(expression->right);
         rewrite(expression->third);
         for (auto& argument : expression->arguments) rewrite(argument);
-        for (auto& argument : expression->generic_arguments) {
+        for (auto& argument : generic_arguments(*expression)) {
             rewrite_type(argument.type);
             rewrite(argument.value);
         }
@@ -4156,8 +4165,8 @@ private:
     }
 
     const FunctionDecl* named_function(const Expr& expression) const {
-        if (expression.kind == Expr::Kind::Address && expression.evaluated_address)
-            return expression.evaluated_address->function;
+        if (expression.kind == Expr::Kind::Address && expression.rare->evaluated_address)
+            return expression.rare->evaluated_address->function;
         if (expression.kind != Expr::Kind::Name) return nullptr;
         return resolve_function(program_, caller_, expression,
                                 [](const FunctionDecl&) { return true; });
@@ -4186,7 +4195,7 @@ private:
             return adapt(expression->left, destination);
         }
         const bool address = expression->kind == Expr::Kind::Address &&
-                             expression->evaluated_address;
+                             expression->rare->evaluated_address;
         const auto* source = named_function(*expression);
         if (!source || evaluation_only(*source) || source->variadic ||
             !matches_adapter_signature(*source, *signature)) {
@@ -4197,7 +4206,7 @@ private:
         bind_exact_name(*expression, make_adapter(*source, destination->pointee,
                                                   expression->location));
         if (address) {
-            expression->evaluated_address->function = resolve_function(
+            expression->rare.edit().evaluated_address->function = resolve_function(
                 program_, nullptr, expression->text,
                 [](const FunctionDecl&) { return true; });
         }
@@ -4292,7 +4301,7 @@ private:
                 }
             }
             rewrite(expression->left);
-            for (auto& argument : expression->generic_arguments) {
+            for (auto& argument : generic_arguments(*expression)) {
                 rewrite(argument.value);
             }
             return;
@@ -4304,7 +4313,7 @@ private:
         rewrite(expression->right);
         rewrite(expression->third);
         for (auto& argument : expression->arguments) rewrite(argument);
-        for (auto& argument : expression->generic_arguments) {
+        for (auto& argument : generic_arguments(*expression)) {
             rewrite(argument.value);
         }
     }
@@ -5003,7 +5012,7 @@ const ObjectDecl& lift_string_object(Program& program, std::unique_ptr<Expr> lit
     object->name = "$string." + std::to_string(stable_hash(object->source_unit)) + '.' +
         std::to_string(program.literal_ordinals[object->source_unit]++);
     object->type = array_type(builtin_type(BuiltinType::U8, true),
-                              static_cast<std::uint32_t>(literal->string_value.size() + 1));
+                              static_cast<std::uint32_t>(literal->rare->string_value.size() + 1));
     object->initializer = std::move(literal);
     object->linkage = Linkage::Static;
     object->literal = true;
@@ -5027,8 +5036,8 @@ AddressConstant string_address(Program& program, const EvalValue& value) {
         literal->kind = Expr::Kind::String;
         literal->location = storage->location;
         literal->text = storage->spelling;
-        literal->string_value.assign(storage->bytes, 0, storage->bytes.size() - 1);
-        literal->literal_storage = storage;
+        literal->rare.edit().string_value.assign(storage->bytes, 0, storage->bytes.size() - 1);
+        literal->rare.edit().literal_storage = storage;
         object = &lift_string_object(program, std::move(literal), {}, value.extra().literal_scope);
         if (!program.evaluation_constant_values)
             program.evaluation_constant_values = std::make_shared<EvaluationConstantValues>();
@@ -5061,8 +5070,8 @@ floating::Format floating_format(BuiltinType type, unsigned address_bits) {
 
 std::optional<EvalValue> parse_floating_value(const Expr& expression,
                                              unsigned address_bits) {
-    if (expression.evaluated_floating) {
-        const auto& value = *expression.evaluated_floating;
+    if (expression.rare->evaluated_floating) {
+        const auto& value = *expression.rare->evaluated_floating;
         return EvalValue{floating::Value{value.bits,
                 floating_format(value.type, address_bits)},
             builtin_type(value.type)};
@@ -5163,8 +5172,8 @@ void complete_listed_array(const TypePtr& type, const Expr* initializer, const F
     if (!list) return;
     const bool bytes = type->element->kind == Type::Kind::Builtin && type->element->builtin == BuiltinType::U8;
     if (list->kind == Expr::Kind::String && bytes)
-        if (const auto text = list->string_value.empty() ? decode_string_literal(list->text)
-                                                        : std::optional<std::string>(list->string_value))
+        if (const auto text = list->rare->string_value.empty() ? decode_string_literal(list->text)
+                                                        : std::optional<std::string>(list->rare->string_value))
             type->lanes = static_cast<std::uint32_t>(text->size() + 1);
     if (list->kind != Expr::Kind::AggregateInitializer) return;
     std::uint64_t cursor{};
@@ -5218,8 +5227,8 @@ const char* source_literal_error(const Expr& node, unsigned address_bits) {
 TypePtr source_string_type(const Expr& expression, bool decay) {
     const auto element = builtin_type(BuiltinType::U8, true);
     if (decay) return pointer_type(element);
-    const auto text = expression.string_value.empty() ? decode_string_literal(expression.text)
-        : std::optional<std::string>(expression.string_value);
+    const auto text = expression.rare->string_value.empty() ? decode_string_literal(expression.text)
+        : std::optional<std::string>(expression.rare->string_value);
     if (!text || text->size() >= std::numeric_limits<std::uint32_t>::max()) return {};
     return array_type(element, static_cast<std::uint32_t>(text->size() + 1));
 }
@@ -5391,8 +5400,8 @@ TypePtr infer_generic_actual_step(const Expr& expression,
         return value ? value->type : TypePtr{};
     }
     case Expr::Kind::Floating:
-        return builtin_type(expression.evaluated_floating
-            ? expression.evaluated_floating->type
+        return builtin_type(expression.rare->evaluated_floating
+            ? expression.rare->evaluated_floating->type
             : floating_literal_type(expression.text));
     case Expr::Kind::Character:
         return builtin_type(BuiltinType::U32);
@@ -5405,7 +5414,7 @@ TypePtr infer_generic_actual_step(const Expr& expression,
     case Expr::Kind::Address:
         return expression.type;
     case Expr::Kind::Name: {
-        if (expression.deferred_generic_signature) return adjusted(expression.deferred_generic_signature);
+        if (expression.rare->deferred_generic_signature) return adjusted(expression.rare->deferred_generic_signature);
         if (expression.name_context && expression.name_context->label_address)
             return builtin_type(BuiltinType::Label);
         const auto key = name_key(expression);
@@ -5822,8 +5831,8 @@ std::optional<std::uint64_t> initializer_base_extent(const Expr& list, const Typ
     if (!entry.value || !entry.designators.empty()) return std::nullopt;
     if (entry.value->kind == Expr::Kind::String && destination->element &&
         destination->element->kind == Type::Kind::Builtin && destination->element->builtin == BuiltinType::U8) {
-        const auto text = entry.value->string_value.empty() ? decode_string_literal(entry.value->text)
-            : std::optional<std::string>(entry.value->string_value);
+        const auto text = entry.value->rare->string_value.empty() ? decode_string_literal(entry.value->text)
+            : std::optional<std::string>(entry.value->rare->string_value);
         if (text) return text->size() + 1;
     }
     if (!entry.base) return std::nullopt;
@@ -6408,8 +6417,8 @@ bool source_function_designator(const Expr& source, const TypeOf& type_of) {
     const auto* value = &source;
     while (value->left && (value->kind == Expr::Kind::Parenthesized ||
         (value->kind == Expr::Kind::Unary && value->text == "&"))) value = value->left.get();
-    if (value->kind == Expr::Kind::Address && value->evaluated_address)
-        return value->evaluated_address->function != nullptr;
+    if (value->kind == Expr::Kind::Address && value->rare->evaluated_address)
+        return value->rare->evaluated_address->function != nullptr;
     if (value->kind != Expr::Kind::Name) return false;
     const auto type = type_of(*value, false);
     return type && type->kind == Type::Kind::Function;
@@ -6676,8 +6685,8 @@ EvaluationTask<bool> prepare_inferred_array_async(VariableDecl& declaration, Pro
     const auto& source = *unbraced.value;
     if (source.kind == Expr::Kind::String && type->element && type->element->kind == Type::Kind::Builtin &&
         type->element->builtin == BuiltinType::U8) {
-        const auto text = source.string_value.empty() ? decode_string_literal(source.text)
-            : std::optional<std::string>(source.string_value);
+        const auto text = source.rare->string_value.empty() ? decode_string_literal(source.text)
+            : std::optional<std::string>(source.rare->string_value);
         if (!text) { report(source.location, "invalid string initializer"); co_return false; }
         co_return complete_source_array_extent(type, text->size() + 1, program, source.location, report);
     }
@@ -7774,8 +7783,8 @@ private:
         if (source.kind == Expr::Kind::String && destination->kind == Type::Kind::Array &&
             destination->element && destination->element->kind == Type::Kind::Builtin &&
             destination->element->builtin == BuiltinType::U8) {
-            const auto text = source.string_value.empty() ? decode_string_literal(source.text)
-                : std::optional<std::string>(source.string_value);
+            const auto text = source.rare->string_value.empty() ? decode_string_literal(source.text)
+                : std::optional<std::string>(source.rare->string_value);
             if (!text || (destination->lanes && text->size() >= destination->lanes))
                 error(source.location, "string initializer does not fit in the u8 array");
             if (valid_ && inferred) complete_initializer_array(destination, text->size() + 1, source.location);
@@ -8050,9 +8059,9 @@ private:
                         value->value.high != 0 || value->value.low >=
                             (base->lanes ? base->lanes : std::numeric_limits<std::uint32_t>::max())))
                     error(node.right->location, "fixed-vector lane index is out of range");
-                else if (phase_ == SourceValidationPhase::Definition)
-                    node.known_vector_lane = value ? std::optional(static_cast<std::uint32_t>(value->value.low))
-                                                   : std::nullopt;
+                else if (phase_ == SourceValidationPhase::Definition && (value || node.rare->known_vector_lane))
+                    node.rare.edit().known_vector_lane = value ? std::optional(static_cast<std::uint32_t>(value->value.low))
+                                                               : std::nullopt;
             }
         }
         if (!valid_) co_return;
@@ -8178,7 +8187,7 @@ private:
             }
             // Preserve the original preorder and opaque layout edges. This is
             // dependency classification, not execution or a cached source proof.
-            for (auto argument = current.generic_arguments.rbegin(); argument != current.generic_arguments.rend(); ++argument)
+            for (auto argument = current.rare->generic_arguments.rbegin(); argument != current.rare->generic_arguments.rend(); ++argument)
                 if (argument->value) pending.push_back(argument->value.get());
             for (auto argument = current.arguments.rbegin(); argument != current.arguments.rend(); ++argument)
                 pending.push_back(argument->get());
@@ -8772,12 +8781,12 @@ public:
             while (!pending.empty() && !deferred) {
                 const auto* node = pending.back(); pending.pop_back();
                 if (!node) continue;
-                deferred = node->deferred_generic_signature != nullptr;
+                deferred = node->rare->deferred_generic_signature != nullptr;
                 pending.push_back(node->left.get());
                 pending.push_back(node->right.get());
                 pending.push_back(node->third.get());
                 for (const auto& argument : node->arguments) pending.push_back(argument.get());
-                for (const auto& argument : node->generic_arguments) pending.push_back(argument.value.get());
+                for (const auto& argument : node->rare->generic_arguments) pending.push_back(argument.value.get());
                 for (const auto& entry : node->initializer_entries) {
                     pending.push_back(entry.value.get());
                     for (const auto& designator : entry.designators)
@@ -9666,7 +9675,7 @@ public:
         if (!unbraced) co_return;
         const auto& source = *unbraced;
         if (source.kind == Expr::Kind::String) {
-            count = source.string_value.size() + 1;
+            count = source.rare->string_value.size() + 1;
         } else if (const auto extent = initializer_base_extent(source, type, type_of)) {
             count = *extent;
         } else if (source.kind == Expr::Kind::AggregateInitializer) {
@@ -9727,7 +9736,7 @@ public:
 
     EvaluationTask<Preparation> prepare_layout_async(const TypePtr& type, EvaluationLayoutKind kind) {
         if (!type) co_return Preparation::Ready;
-        if (!type->alignment_requests.empty()) {
+        if (!type->rare->alignment_requests.empty()) {
             LayoutBindings scope{*this, current_function_};
             const auto prepared = co_await prepare_alignment_requests_async(type, layout_bindings_->storage.local_types);
             if (prepared != Preparation::Ready) co_return prepared;
@@ -9857,18 +9866,18 @@ public:
     EvaluationTask<Preparation> prepare_vector_extent_async(const TypePtr& type,
         std::span<const std::pair<NameKey, TypePtr>> local_types) {
         if (const auto* error = vector_element_error(type->element)) {
-            fail(type->vector_bound ? type->vector_bound->location :
+            fail(type->rare->vector_bound ? type->rare->vector_bound->location :
                 current_function_ ? current_function_->location : SourceLocation{}, error);
             co_return Preparation::Invalid;
         }
-        if (type->lanes || !type->vector_bound || type->element->kind == Type::Kind::Generic)
+        if (type->lanes || !type->rare->vector_bound || type->element->kind == Type::Kind::Generic)
             co_return Preparation::Ready;
         if (!preparing_type_bounds_.insert(type.get()).second) {
-            fail(type->vector_bound->location, "vector bound depends on its own layout");
+            fail(type->rare->vector_bound->location, "vector bound depends on its own layout");
             co_return Preparation::Invalid;
         }
         bool needs_context{};
-        const auto value = co_await probe_integer_async(*type->vector_bound, local_types,
+        const auto value = co_await probe_integer_async(*type->rare->vector_bound, local_types,
             validation_phase_ == SourceValidationPhase::Definition ? &needs_context : nullptr, true);
         preparing_type_bounds_.erase(type.get());
         if (needs_context) {
@@ -9879,7 +9888,7 @@ public:
             ? Preparation::Deferred : Preparation::Invalid;
         const auto extent = vector_bound_value(type, *value, program_.address_bits);
         if (!extent.lanes) {
-            fail(type->vector_bound->location, extent.error);
+            fail(type->rare->vector_bound->location, extent.error);
             co_return Preparation::Invalid;
         }
         type->lanes = *extent.lanes;
@@ -9891,29 +9900,29 @@ public:
     EvaluationTask<Preparation> prepare_alignment_requests_async(const TypePtr& type,
         std::span<const std::pair<NameKey, TypePtr>> local_types) {
         if (!preparing_type_bounds_.insert(type.get()).second) {
-            fail(type->alignment_requests.front()->location, "type alignment depends on its own layout");
+            fail(type->rare->alignment_requests.front()->location, "type alignment depends on its own layout");
             co_return Preparation::Invalid;
         }
-        const auto requests = std::move(type->alignment_requests);
-        type->alignment_requests.clear();
+        const auto requests = std::move(type->rare.edit().alignment_requests);
+        type->rare.edit().alignment_requests.clear();
         auto result = Preparation::Ready;
         for (const auto& request : requests) {
             if (result == Preparation::Invalid) {
-                type->alignment_requests.push_back(request);
+                type->rare.edit().alignment_requests.push_back(request);
                 continue;
             }
             bool needs_context{};
             const auto value = co_await probe_integer_async(*request, local_types,
                 validation_phase_ == SourceValidationPhase::Definition ? &needs_context : nullptr, true);
             if (needs_context || (!value && context_unavailable_ && !resource_exhausted_)) {
-                type->alignment_requests.push_back(request);
+                type->rare.edit().alignment_requests.push_back(request);
                 result = Preparation::Deferred;
                 continue;
             }
             const auto alignment = value ? alignment_value(*value) : std::nullopt;
             if (!alignment) {
                 if (value) fail(request->location, "aligned argument must be a positive power-of-two integer constant");
-                type->alignment_requests.push_back(request);
+                type->rare.edit().alignment_requests.push_back(request);
                 result = Preparation::Invalid;
                 continue;
             }
@@ -10023,7 +10032,7 @@ public:
                 expression(source.right.get());
                 expression(source.third.get());
                 for (const auto& argument : source.arguments) expression(argument.get());
-                for (const auto& argument : source.generic_arguments) {
+                for (const auto& argument : source.rare->generic_arguments) {
                     type(argument.type);
                     expression(argument.value.get());
                 }
@@ -10036,13 +10045,13 @@ public:
                 const auto& source = next.type;
                 if (!next.finish) {
                     if (!seen_types.insert(source.get()).second) continue;
-                    if (source->pending_address_space) {
-                        fail(source->pending_address_space->second, "address_space requires a pointer declarator");
+                    if (source->rare->pending_address_space) {
+                        fail(source->rare->pending_address_space->second, "address_space requires a pointer declarator");
                         co_return false;
                     }
                     if (source->kind == Type::Kind::Pointer && program_.evaluation_address_space_type_error)
                         if (const auto issue = program_.evaluation_address_space_type_error(source->address_space)) {
-                            fail(source->address_space_location.valid() ? source->address_space_location : function.location,
+                            fail(source->rare->address_space_location.valid() ? source->rare->address_space_location : function.location,
                                  *issue);
                             co_return false;
                         }
@@ -10056,8 +10065,8 @@ public:
                     if (const auto inferred = inferred_arrays.find(source.get()); inferred != inferred_arrays.end())
                         expression(inferred->second->initializer.get());
                     expression(source->array_bound.get());
-                    expression(source->vector_bound.get());
-                    for (const auto& request : source->alignment_requests) expression(request.get());
+                    expression(source->rare->vector_bound.get());
+                    for (const auto& request : source->rare->alignment_requests) expression(request.get());
                     if (source->function) {
                         // This dependency walk uses exact NameKeys, so retaining
                         // all visited prototype cells cannot expose them by
@@ -10105,8 +10114,8 @@ public:
                     }
                     continue;
                 }
-                if (!source->alignment_requests.empty()) {
-                    const auto location = source->alignment_requests.front()->location;
+                if (!source->rare->alignment_requests.empty()) {
+                    const auto location = source->rare->alignment_requests.front()->location;
                     const auto result = co_await prepare_alignment_requests_async(source, bindings.local_types);
                     if (result == Preparation::Invalid) co_return false;
                     if (result == Preparation::Deferred && phase == SourceValidationPhase::Invocation) {
@@ -10135,7 +10144,7 @@ public:
                     const auto result = co_await prepare_vector_extent_async(source, bindings.local_types);
                     if (result == Preparation::Invalid) co_return false;
                     if (result == Preparation::Deferred && phase == SourceValidationPhase::Invocation) {
-                        fail_context(source->vector_bound->location);
+                        fail_context(source->rare->vector_bound->location);
                         co_return false;
                     }
                     continue;
@@ -10674,15 +10683,15 @@ public:
                 fail_context(expression.location);
                 co_return std::nullopt;
             }
-            if (expression.quote_fragments.size() != expression.arguments.size() + 1) {
+            if (expression.rare->quote_fragments.size() != expression.arguments.size() + 1) {
                 fail(expression.location, "invalid quotation fragment structure");
                 co_return std::nullopt;
             }
             TokenSequence result;
             const auto context = literal_context(expression);
             if (!context) co_return std::nullopt;
-            for (std::size_t index = 0; index < expression.quote_fragments.size(); ++index) {
-                auto literal = expression.quote_fragments[index];
+            for (std::size_t index = 0; index < expression.rare->quote_fragments.size(); ++index) {
+                auto literal = expression.rare->quote_fragments[index];
                 for (auto& token : literal) {
                     // Names bound to the helper's block-scope types keep them.
                     auto alias = std::move(token.origin.alias_binding);
@@ -10722,9 +10731,9 @@ public:
         case Expr::Kind::ByteSequence:
             if (expression.type) {
                 auto value = co_await new_object_async(expression.type, expression.location, true);
-                if (!value || expression.string_value.size() != value->extra().object->data.size()) co_return std::nullopt;
-                value->extra().object->data = expression.string_value;
-                for (const auto& relocation : expression.object_relocations) {
+                if (!value || expression.rare->string_value.size() != value->extra().object->data.size()) co_return std::nullopt;
+                value->extra().object->data = expression.rare->string_value;
+                for (const auto& relocation : expression.rare->object_relocations) {
                     auto pointer = std::make_shared<EvalValue>(UInt128{}, relocation.type);
                     if (const auto* address = std::get_if<AddressConstant>(&relocation.address)) {
                         pointer->edit().address = *address;
@@ -10768,13 +10777,13 @@ public:
         }
         case Expr::Kind::Address: {
             // A folded relocatable address stays one.
-            if (expression.evaluated_address && expression.type && expression.type->kind == Type::Kind::Pointer &&
-                expression.evaluated_address->kind != AddressConstant::Kind::Absolute) {
+            if (expression.rare->evaluated_address && expression.type && expression.type->kind == Type::Kind::Pointer &&
+                expression.rare->evaluated_address->kind != AddressConstant::Kind::Absolute) {
                 EvalValue value{UInt128{}, clone_type(expression.type)};
-                value.edit().address = expression.evaluated_address;
+                value.edit().address = expression.rare->evaluated_address;
                 co_return value;
             }
-            if (!pointer_resolver_ || !expression.evaluated_address) {
+            if (!pointer_resolver_ || !expression.rare->evaluated_address) {
                 fail(expression.location,
                      "a runtime address cannot be inspected during translation-time execution");
                 co_return std::nullopt;
@@ -10932,7 +10941,7 @@ public:
 
 private:
     std::shared_ptr<const SyntaxContext> literal_context(const Expr& expression) {
-        const auto source = expression.translation_context ? expression.translation_context
+        const auto source = expression.rare->translation_context ? expression.rare->translation_context
             : current_function_ ? current_function_->translation_context : nullptr;
         if (!source) return macro_context_;
         auto& cached = construction_contexts_[source.get()];
@@ -11306,7 +11315,7 @@ private:
         // An item can inspect lexical tokens without expanding them. In
         // the absence of an invocation their source is the parse expression.
         const auto origin = token_origin(procedural_ ? macro_context_->invocation : construction.location);
-        const auto context = procedural_ ? literal_context(construction) : construction.translation_context;
+        const auto context = procedural_ ? literal_context(construction) : construction.rare->translation_context;
         if (procedural_ && !context) return std::nullopt;
         for (const auto& token : tokens) {
             if (token.kind == TokenKind::End) break;
@@ -11315,10 +11324,10 @@ private:
             value.origin.span_end = origin.last_span();
             // The construction site's block-scope typedefs and tags bind names
             // as they do in a quote there.
-            if (value.kind == TokenKind::Identifier && !construction.quote_fragments.empty()) {
+            if (value.kind == TokenKind::Identifier && !construction.rare->quote_fragments.empty()) {
                 const bool tag = !result.empty() && (result.back().text == "struct" ||
                     result.back().text == "union" || result.back().text == "enum");
-                for (const auto& bound : construction.quote_fragments.front()) {
+                for (const auto& bound : construction.rare->quote_fragments.front()) {
                     if (bound.text != value.text) continue;
                     if (tag && bound.origin.tag_binding) value.origin.tag_binding = bound.origin.tag_binding;
                     else if (!tag && bound.origin.alias_binding)
@@ -11352,7 +11361,7 @@ private:
         result->type = clone_type(value.type);
         if (value.extra().address) {
             result->kind = Expr::Kind::Address;
-            result->evaluated_address = value.extra().address;
+            result->rare.edit().evaluated_address = value.extra().address;
         } else if (!value.pointer() && (is_integer(value.type) || is_label_type(value.type))) {
             result->kind = Expr::Kind::Integer;
             result->evaluated_integer = {value.integer, value.type->builtin};
@@ -11384,18 +11393,18 @@ private:
             co_return std::nullopt;
         }
         EvalValue result{UInt128{}, destination};
-        result.edit().address = source->evaluated_address;
+        result.edit().address = source->rare->evaluated_address;
         if (result.extra().address && result.extra().address->kind == AddressConstant::Kind::Absolute) {
             auto null = std::make_unique<Expr>();
             null->kind = Expr::Kind::Integer;
             null->location = source->location;
             null->text = "0uptr";
             if (!(co_await resolver.async(null, destination, caller, locals)) ||
-                !null->evaluated_address || null->evaluated_address->kind != AddressConstant::Kind::Absolute) {
+                !null->rare->evaluated_address || null->rare->evaluated_address->kind != AddressConstant::Kind::Absolute) {
                 fail(source->location, "target null pointer representation is unavailable during translation-time evaluation");
                 co_return std::nullopt;
             }
-            result.edit().null_address = null->evaluated_address->absolute;
+            result.edit().null_address = null->rare->evaluated_address->absolute;
             null_addresses_[destination->address_space] = result.extra().null_address;
         }
         co_return result;
@@ -12643,8 +12652,8 @@ private:
         }
         case Expr::Kind::Character: return builtin_type(BuiltinType::U32);
         case Expr::Kind::Name:
-            if (expression.deferred_generic_signature)
-                return decay ? pointer_type(expression.deferred_generic_signature) : expression.deferred_generic_signature;
+            if (expression.rare->deferred_generic_signature)
+                return decay ? pointer_type(expression.rare->deferred_generic_signature) : expression.rare->deferred_generic_signature;
             if (expression.name_context && expression.name_context->label_address)
                 return builtin_type(BuiltinType::Label);
             if (const auto* cell = lookup_mutable(expression)) {
@@ -12842,8 +12851,8 @@ private:
         case Expr::Kind::String: return source_string_type(expression, decay);
         case Expr::Kind::ByteSequence: return expression.type ? expression.type : bytes_type();
         case Expr::Kind::Floating:
-            return builtin_type(expression.evaluated_floating
-                ? expression.evaluated_floating->type
+            return builtin_type(expression.rare->evaluated_floating
+                ? expression.rare->evaluated_floating->type
                 : floating_literal_type(expression.text));
         case Expr::Kind::AggregateInitializer: return {};
         }
@@ -12859,7 +12868,7 @@ private:
     };
 
     TypePtr expression_type(const Expr& expression, bool decay = true) {
-        if (expression.kind == Expr::Kind::Name && !expression.deferred_generic_signature &&
+        if (expression.kind == Expr::Kind::Name && !expression.rare->deferred_generic_signature &&
             !(expression.name_context && expression.name_context->label_address)) {
             if (const auto* cell = lookup_mutable(expression)) {
                 const auto& type = cell->value.type;
@@ -12874,7 +12883,7 @@ private:
 
     TypePtr projection_type(const Expr& expression, bool decay) {
         if (!expression.left || expression.left->kind != Expr::Kind::Name ||
-            expression.left->deferred_generic_signature || work_ || program_.expansion_constant_reads) return {};
+            expression.left->rare->deferred_generic_signature || work_ || program_.expansion_constant_reads) return {};
         const auto found = projections_.find(&expression);
         if (found == projections_.end()) return {};
         const auto* cell = lookup_mutable(*expression.left);
@@ -13149,8 +13158,8 @@ private:
         }
         if (source.kind == Expr::Kind::String && type->kind == Type::Kind::Array &&
             type->element->kind == Type::Kind::Builtin && type->element->builtin == BuiltinType::U8) {
-            auto text = source.string_value.empty() ? decode_string_literal(source.text)
-                                                   : std::optional<std::string>(source.string_value);
+            auto text = source.rare->string_value.empty() ? decode_string_literal(source.text)
+                                                   : std::optional<std::string>(source.rare->string_value);
             if (!text || text->size() >= value->extra().object->data.size()) {
                 fail(source.location, "string initializer does not fit in the u8 array");
                 co_return std::nullopt;
@@ -14051,11 +14060,11 @@ private:
             co_return co_await initialize_object_async(initializer, type, nullptr, provides_storage);
         if (source->kind == Expr::Kind::ByteSequence && !source->type) {
             auto value = co_await new_object_async(type, location, true, provides_storage);
-            if (!value || source->string_value.size() != value->extra().object->data.size()) {
+            if (!value || source->rare->string_value.size() != value->extra().object->data.size()) {
                 fail(location, "materialized byte count does not match the u8 array bound");
                 co_return std::nullopt;
             }
-            value->extra().object->data = source->string_value;
+            value->extra().object->data = source->rare->string_value;
             co_return value;
         }
         auto value = co_await expression_async(*source);
@@ -14083,7 +14092,7 @@ private:
         };
         bool bytes{};
         for (auto type = object.type;; type = type->element) {
-            if (!type || type->array_bound || type->vector_bound || !type->alignment_requests.empty())
+            if (!type || type->array_bound || type->rare->vector_bound || !type->rare->alignment_requests.empty())
                 return false;
             if (type->kind == Type::Kind::Array) continue;
             if (!arithmetic(type)) return false;
@@ -14106,7 +14115,7 @@ private:
                 if (!bytes) return false;
                 break;
             case Expr::Kind::ByteSequence:
-                if (!node->object_relocations.empty()) return false;
+                if (!node->rare->object_relocations.empty()) return false;
                 break;
             case Expr::Kind::Cast:
                 if (!arithmetic(node->type)) return false;
@@ -14151,7 +14160,7 @@ private:
             const auto* node = pending.back();
             pending.pop_back();
             if (!node) continue;
-            if (!node->generic_arguments.empty() || node->deferred_generic_signature ||
+            if (!node->rare->generic_arguments.empty() || node->rare->deferred_generic_signature ||
                 node->kind == Expr::Kind::Call) return true;
             if ((node->kind == Expr::Kind::Unary || node->kind == Expr::Kind::Binary) &&
                 operator_arity(node->text, node->kind == Expr::Kind::Unary ? 1 : 2)) return true;
@@ -16607,7 +16616,7 @@ private:
             if (operand.evaluated_integer && operand.type) return operand_shape(operand.type);
             return OperandShape::Builtin;
         case Expr::Kind::Name:
-            if (!operand.deferred_generic_signature && !(operand.name_context && operand.name_context->label_address))
+            if (!operand.rare->deferred_generic_signature && !(operand.name_context && operand.name_context->label_address))
                 if (auto* cell = lookup_mutable(operand)) return operand_shape(cell->value.type);
             break;
         case Expr::Kind::Parenthesized:
@@ -17252,7 +17261,7 @@ private:
             fail(expression.location, "indirect calls are not permitted during translation-time evaluation");
             co_return std::nullopt;
         }
-        if (expression.left->deferred_generic_signature) {
+        if (expression.left->rare->deferred_generic_signature) {
             if (validation_phase_ == SourceValidationPhase::Definition) {
                 fail_context(expression.location);
                 co_return std::nullopt;
@@ -17267,7 +17276,7 @@ private:
                 for (const auto& [name, cell] : scopes_[scope]) types.emplace_back(name, cell.value.type);
             const auto prepare = program_.evaluation_prepare_expression;
             if (!(co_await prepare.async(prepared, current_function_, types))) co_return std::nullopt;
-            if (prepared->left->deferred_generic_signature) {
+            if (prepared->left->rare->deferred_generic_signature) {
                 fail_context(expression.location);
                 co_return std::nullopt;
             }
@@ -18922,7 +18931,7 @@ private:
                 std::any_of(statement.attributes.begin(), statement.attributes.end(),
                             [](const Attribute& attribute) { return attribute.name == "musttail"; }) &&
                 call->left->kind == Expr::Kind::Name && !call->left->text.starts_with("$::") &&
-                !call->left->deferred_generic_signature && current_function_ &&
+                !call->left->rare->deferred_generic_signature && current_function_ &&
                 std::all_of(current_function_->parameters.begin(), current_function_->parameters.end(),
                             [](const ParameterDecl& parameter) {
                                 return parameter.mode == ParameterMode::In;
@@ -19424,7 +19433,7 @@ private:
         if (!member) rewrite(expression->right);
         rewrite(expression->third);
         for (auto& argument : expression->arguments) rewrite(argument);
-        for (auto& argument : expression->generic_arguments) {
+        for (auto& argument : generic_arguments(*expression)) {
             rewrite(argument.value);
         }
         visit_initializer_children(
@@ -19480,7 +19489,7 @@ bool contains_layout_query(const Expr& expression) {
             for (auto designator = entry->designators.rbegin(); designator != entry->designators.rend(); ++designator)
                 { pending.push_back(designator->last_index.get()); pending.push_back(designator->index.get()); }
         }
-        for (auto argument = node->generic_arguments.rbegin(); argument != node->generic_arguments.rend(); ++argument)
+        for (auto argument = node->rare->generic_arguments.rbegin(); argument != node->rare->generic_arguments.rend(); ++argument)
             pending.push_back(argument->value.get());
         for (auto argument = node->arguments.rbegin(); argument != node->arguments.rend(); ++argument)
             pending.push_back(argument->get());
@@ -19584,8 +19593,8 @@ bool contains_relocation_candidate(const Expr& expression,
         if (node->kind == Expr::Kind::Sizeof || node->kind == Expr::Kind::Alignof ||
             node->kind == Expr::Kind::Offsetof ||
             atomic_builtin(*node) == AtomicBuiltin::IsLockFree) continue;
-        if (node->kind == Expr::Kind::Address && node->evaluated_address) {
-            if (node->evaluated_address->kind != AddressConstant::Kind::Absolute) return true;
+        if (node->kind == Expr::Kind::Address && node->rare->evaluated_address) {
+            if (node->rare->evaluated_address->kind != AddressConstant::Kind::Absolute) return true;
             continue;
         }
         if (node->kind == Expr::Kind::Unary && node->text == "&") return true;
@@ -19658,7 +19667,7 @@ void replace_eval_value(std::unique_ptr<Expr>& expression,
         result->kind = Expr::Kind::Address;
         result->location = expression->location;
         result->type = clone_type(value.type);
-        result->evaluated_address = value.extra().address;
+        result->rare.edit().evaluated_address = value.extra().address;
         expression = std::move(result);
         return;
     }
@@ -19677,16 +19686,16 @@ void replace_eval_value(std::unique_ptr<Expr>& expression,
     if (value.extra().object) {
         replacement->kind = Expr::Kind::ByteSequence;
         replacement->type = clone_type(value.type);
-        replacement->string_value = value.extra().object->data;
+        replacement->rare.edit().string_value = value.extra().object->data;
         for (const auto& slot : value.extra().object->pointers) {
-            if (slot.value->extra().address) replacement->object_relocations.push_back(
+            if (slot.value->extra().address) replacement->rare.edit().object_relocations.push_back(
                 {slot.offset, slot.length, clone_type(slot.value->type), *slot.value->extra().address});
-            else if (static_program && slot.value->extra().literal) replacement->object_relocations.push_back(
+            else if (static_program && slot.value->extra().literal) replacement->rare.edit().object_relocations.push_back(
                 {slot.offset, slot.length, clone_type(slot.value->type), string_address(*static_program, *slot.value)});
-            else if (slot.value->extra().label_address) replacement->object_relocations.push_back(
+            else if (slot.value->extra().label_address) replacement->rare.edit().object_relocations.push_back(
                 {slot.offset, slot.length, clone_type(slot.value->type), *slot.value->extra().label_address});
             else if (const auto& pointer = slot.value->extra().meta_pointer; pointer && pointer->constant_object)
-                replacement->object_relocations.push_back({slot.offset, slot.length, clone_type(slot.value->type),
+                replacement->rare.edit().object_relocations.push_back({slot.offset, slot.length, clone_type(slot.value->type),
                     AddressConstant{AddressConstant::Kind::Object, {}, pointer->constant_object, nullptr,
                         static_cast<std::int64_t>(pointer->view_offset + pointer->position)}});
         }
@@ -19696,7 +19705,7 @@ void replace_eval_value(std::unique_ptr<Expr>& expression,
     if (value.floating) {
         replacement->kind = Expr::Kind::Floating;
         replacement->text = "0.0" + literal_suffix(value.type);
-        replacement->evaluated_floating = Expr::FloatingConstant{
+        replacement->rare.edit().evaluated_floating = Expr::FloatingConstant{
             value.floating->bits, value.type->builtin};
         expression = std::move(replacement);
         return;
@@ -19815,7 +19824,7 @@ EvaluationTask<bool> fold_pointer_integer_initializer_async(std::unique_ptr<Expr
         replacement->kind = Expr::Kind::Address;
         replacement->location = expression->location;
         replacement->type = clone_type(pointer->type);
-        replacement->evaluated_address = pointer->extra().address;
+        replacement->rare.edit().evaluated_address = pointer->extra().address;
         expression = std::move(replacement);
         co_return true;
     }
@@ -20522,7 +20531,7 @@ void infer_initializer_array_bound(TypePtr& type, const Expr* initializer,
     initializer = unbrace_initializer(*initializer, type).value;
     if (initializer && initializer->kind == Expr::Kind::String && type->element &&
         type->element->kind == Type::Kind::Builtin && type->element->builtin == BuiltinType::U8) {
-        type->lanes = static_cast<std::uint32_t>(initializer->string_value.size() + 1);
+        type->lanes = static_cast<std::uint32_t>(initializer->rare->string_value.size() + 1);
         return;
     }
     if (!initializer || initializer->kind != Expr::Kind::AggregateInitializer) return;
@@ -20836,7 +20845,7 @@ void visit_source_expressions(const Expr* root, Visitor&& visitor) {
             if (std::find(types.begin(), types.end(), current) != types.end()) break;
             types.push_back(current);
             if (current->array_bound) pending.push_back(current->array_bound.get());
-            if (current->vector_bound) pending.push_back(current->vector_bound.get());
+            if (current->rare->vector_bound) pending.push_back(current->rare->vector_bound.get());
         }
     };
     while (!pending.empty()) {
@@ -20845,7 +20854,7 @@ void visit_source_expressions(const Expr* root, Visitor&& visitor) {
         if (!expression) continue;
         visitor(*expression);
         type_bounds(expression->type);
-        for (const auto& argument : expression->generic_arguments) {
+        for (const auto& argument : expression->rare->generic_arguments) {
             type_bounds(argument.type);
             pending.push_back(argument.value.get());
         }
@@ -21589,7 +21598,7 @@ private:
         for (auto* current = type.get(); current && depth < 64; ++depth,
              current = current->element ? current->element.get() : current->pointee.get()) {
             expressions(current->array_bound.get());
-            expressions(current->vector_bound.get());
+            expressions(current->rare->vector_bound.get());
         }
     }
 
@@ -22533,8 +22542,8 @@ private:
                 literal = literal->left.get();
             std::optional<std::string> text;
             if (literal->kind == Expr::Kind::String)
-                text = literal->string_value.empty() ? decode_string_literal(literal->text)
-                                                     : std::optional<std::string>(literal->string_value);
+                text = literal->rare->string_value.empty() ? decode_string_literal(literal->text)
+                                                     : std::optional<std::string>(literal->rare->string_value);
             if (text) text->push_back('\0');
             site->argument_strings.push_back(std::move(text));
         }
@@ -23160,7 +23169,7 @@ EvaluationTask<bool> expand_evaluation_impl_async(Program& program, Diagnostics&
                     auto replacement = std::make_unique<Expr>();
                     replacement->kind = Expr::Kind::ByteSequence;
                     replacement->location = object->initializer->location;
-                    replacement->string_value = std::move(*bytes);
+                    replacement->rare.edit().string_value = std::move(*bytes);
                     object->initializer = std::move(replacement);
                 }
                 continue;
@@ -23612,7 +23621,7 @@ private:
         }
         if (pointers_ && (!destination || destination->kind != Type::Kind::Pointer)) return;
         if (expression->kind == Expr::Kind::String) {
-            const auto* object = emitted_string(program_, expression->literal_storage.get(), scope_.get());
+            const auto* object = emitted_string(program_, expression->rare->literal_storage.get(), scope_.get());
             if (!object) object = &lift_string_object(program_, std::move(expression), source_unit_, scope_);
             expression = std::make_unique<Expr>();
             expression->kind = Expr::Kind::Name;
@@ -23624,7 +23633,7 @@ private:
         rewrite(expression->right);
         rewrite(expression->third);
         for (auto& argument : expression->arguments) rewrite(argument);
-        for (auto& argument : expression->generic_arguments) {
+        for (auto& argument : generic_arguments(*expression)) {
             rewrite(argument.value);
         }
         visit_initializer_children(
@@ -23819,7 +23828,7 @@ private:
         rewrite(expression->right);
         rewrite(expression->third);
         for (auto& argument : expression->arguments) rewrite(argument);
-        for (auto& argument : expression->generic_arguments) rewrite(argument.value);
+        for (auto& argument : generic_arguments(*expression)) rewrite(argument.value);
     }
 
     Program& program_;
@@ -24241,10 +24250,10 @@ void discard_unreferenced_invocation_specializations(Program& program) {
             if (!expression) continue;
             if (expression->kind == Expr::Kind::Name)
                 keep(resolve_function(program, caller, *expression, [](const FunctionDecl&) { return true; }));
-            if (expression->evaluated_address) keep(expression->evaluated_address->function);
+            if (expression->rare->evaluated_address) keep(expression->rare->evaluated_address->function);
             if (expression->name_context && expression->name_context->label_address)
                 keep(expression->name_context->label_address->owner);
-            for (const auto& relocation : expression->object_relocations)
+            for (const auto& relocation : expression->rare->object_relocations)
                 std::visit([&](const auto& address) {
                     using Address = std::decay_t<decltype(address)>;
                     if constexpr (std::is_same_v<Address, AddressConstant>) keep(address.function);
@@ -24643,14 +24652,14 @@ ContinuationTask<bool> resolve_vector_bound_async(Program& program, const TypePt
     const LayoutQuery& size_of, const LayoutQuery& align_of, std::string_view source_namespace,
     const FunctionDecl* caller, std::span<const std::pair<NameKey, TypePtr>> local_types,
     EvaluationIntegerContext context) {
-    if (!type || type->kind != Type::Kind::Vector || !type->vector_bound || type->lanes != 0)
+    if (!type || type->kind != Type::Kind::Vector || !type->rare->vector_bound || type->lanes != 0)
         co_return true;
-    const auto location = type->vector_bound->location;
+    const auto location = type->rare->vector_bound->location;
     if (const auto* error = vector_element_error(type->element)) {
         diagnostics.error(location, error);
         co_return false;
     }
-    const auto result = co_await evaluate_target_integer_requirement_async(program, *type->vector_bound,
+    const auto result = co_await evaluate_target_integer_requirement_async(program, *type->rare->vector_bound,
         diagnostics, size_of, align_of, source_namespace, caller, local_types, context);
     if (result.status == EvaluationIntegerResult::Status::ContextUnavailable) {
         type->vector_extent_dependency = Type::VectorExtentDependency::ExpansionContext;
@@ -24672,15 +24681,15 @@ ContinuationTask<bool> resolve_alignment_requests_async(Program& program, const 
     Diagnostics& diagnostics, const LayoutQuery& size_of, const LayoutQuery& align_of,
     std::string_view source_namespace, const FunctionDecl* caller,
     std::span<const std::pair<NameKey, TypePtr>> local_types, EvaluationIntegerContext context) {
-    if (!type || type->alignment_requests.empty()) co_return true;
-    const auto requests = std::move(type->alignment_requests);
-    type->alignment_requests.clear();
+    if (!type || type->rare->alignment_requests.empty()) co_return true;
+    const auto requests = std::move(type->rare.edit().alignment_requests);
+    type->rare.edit().alignment_requests.clear();
     bool valid = true;
     for (const auto& request : requests) {
         const auto result = co_await evaluate_target_integer_requirement_async(program, *request,
             diagnostics, size_of, align_of, source_namespace, caller, local_types, context);
         if (result.status == EvaluationIntegerResult::Status::ContextUnavailable) {
-            type->alignment_requests.push_back(request);
+            type->rare.edit().alignment_requests.push_back(request);
             continue;
         }
         if (!result.value) {

@@ -126,7 +126,7 @@ static u32 variadic(in u32 tag, ...) { return state; }
             if (!function.generic_parameters.empty()) {
                 require(result->right->generic_visible_at_call,
                     "composed body lost its relocated generic signature");
-                const auto& argument = result->right->generic_arguments.back().value;
+                const auto& argument = result->right->rare->generic_arguments.back().value;
                 require(argument && argument->name_context &&
                     argument->name_context->value_binding == function.generic_parameters.back().binding,
                     "composed body did not follow its copied value-generic parameter");
