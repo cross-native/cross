@@ -122,10 +122,10 @@ static u32 sum(in u32 n) {
 global const u32 result = $::eval(sum(5u32));
 ]=])
 compile_case("${OUTPUT}/loop_steps.x" "${OUTPUT}/loop_steps.s"
-    "loop_steps.x:5:24: error: translation-time instruction budget exceeded 20" -feval-step-limit=20)
+    "loop_steps.x:5:24: error: translation-time instruction budget exceeded 19" -feval-step-limit=19)
 compile_case("${OUTPUT}/loop_steps.x" "${OUTPUT}/loop_steps.s"
-    "loop_steps.x:7:12: error: translation-time instruction budget exceeded 86" -feval-step-limit=86)
-compile_case("${OUTPUT}/loop_steps.x" "${OUTPUT}/loop_steps.s" pass -feval-step-limit=87)
+    "loop_steps.x:7:12: error: translation-time instruction budget exceeded 85" -feval-step-limit=85)
+compile_case("${OUTPUT}/loop_steps.x" "${OUTPUT}/loop_steps.s" pass -feval-step-limit=86)
 compile_case("${OUTPUT}/loop_steps.x" "${OUTPUT}/loop_steps.s" pass
     -feval-step-limit=18446744073709551615 -feval-opportunistic-step-limit=18446744073709551615)
 
@@ -157,7 +157,7 @@ static u32 run() {
 $::static_assert(run() == 85, "stale projection");
 ]=])
 compile_case("${OUTPUT}/read_steps.x" "${OUTPUT}/read_steps.s"
-    "read_steps.x:7:30: error: translation-time instruction budget exceeded 153" -feval-step-limit=153)
+    "read_steps.x:7:28: error: translation-time instruction budget exceeded 153" -feval-step-limit=153)
 compile_case("${OUTPUT}/read_steps.x" "${OUTPUT}/read_steps.s" pass -feval-step-limit=154)
 
 # The array's trailing padding does not change its element stride.

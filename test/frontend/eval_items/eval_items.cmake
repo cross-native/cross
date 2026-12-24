@@ -50,10 +50,11 @@ if(written)
 endif()
 
 # Converting an already typed null pointer can require declaration
-# alignment proofs. Each invocation pays for these and the target null.
+# alignment proofs. Each invocation pays for these, unless the alignment is
+# a literal, and for the target null.
 file(WRITE "${OUTPUT}/address_steps.x" [=[
-struct Entry [[aligned(16)]] { u8 x; };
-static struct Entry item [[aligned(32)]] = {0};
+struct Entry [[aligned(8 + 8)]] { u8 x; };
+static struct Entry item [[aligned(16 * 2)]] = {0};
 static u32 is_null(in u8 *p) { return !p; }
 [[eval_only]] static void check() {
     u32 count = 0;
@@ -62,9 +63,9 @@ static u32 is_null(in u8 *p) { return !p; }
 }
 $::eval(check());
 ]=])
-run(address_limit 1 "" -feval-step-limit=97 "${OUTPUT}/address_steps.x")
-expect_error(address_limit "instruction budget exceeded 97")
-run(address_steps 0 "ok" -feval-step-limit=98 "${OUTPUT}/address_steps.x")
+run(address_limit 1 "" -feval-step-limit=92 "${OUTPUT}/address_steps.x")
+expect_error(address_limit "instruction budget exceeded 92")
+run(address_steps 0 "ok" -feval-step-limit=93 "${OUTPUT}/address_steps.x")
 
 # Items read through pointers that lie in constant tables, before and after
 # one that completes a record of its own.

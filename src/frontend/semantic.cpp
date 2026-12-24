@@ -5085,36 +5085,36 @@ IntegerType evaluation_integer_type(const TypePtr& type, unsigned address_bits);
 // The value of an integer literal, or none when its type cannot represent
 // it: a suffix names the type, and an unsuffixed literal takes the first
 // type of its list that represents it.
-std::optional<EvalValue> parse_integer_value(const Expr& expression, unsigned address_bits) {
+std::optional<Expr::IntegerConstant> integer_literal_constant(const Expr& expression, unsigned address_bits) {
     if (expression.evaluated_integer)
-        return EvalValue{expression.evaluated_integer->value,
-                         expression.type
-                             ? clone_type(expression.type)
-                             : builtin_type(
-                                   expression.evaluated_integer->type)};
-    auto text = expression.text;
-    BuiltinType type = BuiltinType::I32;
-    bool explicit_type = false;
-    static constexpr std::pair<std::string_view, BuiltinType> suffixes[] = {
-        {"iptr", BuiltinType::Iptr}, {"uptr", BuiltinType::Uptr},
-        {"i128", BuiltinType::I128}, {"u128", BuiltinType::U128},
-        {"i64", BuiltinType::I64}, {"u64", BuiltinType::U64},
-        {"i32", BuiltinType::I32}, {"u32", BuiltinType::U32},
-        {"i16", BuiltinType::I16}, {"u16", BuiltinType::U16},
-        {"i8", BuiltinType::I8}, {"u8", BuiltinType::U8},
+        return Expr::IntegerConstant{expression.evaluated_integer->value,
+            expression.type ? expression.type->builtin : expression.evaluated_integer->type};
+    std::string_view digits(expression.text);
+    struct Suffix {
+        std::string_view name;
+        BuiltinType type;
+        unsigned bits; // zero for the address width
+        bool is_signed;
     };
-    for (const auto& [suffix, candidate] : suffixes) {
-        if (text.size() > suffix.size() && text.ends_with(suffix)) {
-            text.resize(text.size() - suffix.size());
-            type = candidate;
-            explicit_type = true;
-            break;
-        }
+    static constexpr Suffix suffixes[] = {
+        {"iptr", BuiltinType::Iptr, 0, true}, {"uptr", BuiltinType::Uptr, 0, false},
+        {"i128", BuiltinType::I128, 128, true}, {"u128", BuiltinType::U128, 128, false},
+        {"i64", BuiltinType::I64, 64, true}, {"u64", BuiltinType::U64, 64, false},
+        {"i32", BuiltinType::I32, 32, true}, {"u32", BuiltinType::U32, 32, false},
+        {"i16", BuiltinType::I16, 16, true}, {"u16", BuiltinType::U16, 16, false},
+        {"i8", BuiltinType::I8, 8, true}, {"u8", BuiltinType::U8, 8, false},
+    };
+    const auto suffix = std::ranges::find_if(suffixes, [&](const Suffix& candidate) {
+        return digits.size() > candidate.name.size() && digits.ends_with(candidate.name);
+    });
+    if (suffix != std::end(suffixes)) digits.remove_suffix(suffix->name.size());
+    std::string joined;
+    if (digits.find('_') != std::string_view::npos) {
+        std::ranges::copy_if(digits, std::back_inserter(joined), [](char digit) { return digit != '_'; });
+        digits = joined;
     }
-    text.erase(std::remove(text.begin(), text.end(), '_'), text.end());
     unsigned base = 10;
     bool decimal = true;
-    std::string_view digits(text);
     if (digits.starts_with("0x") || digits.starts_with("0X")) {
         base = 16;
         decimal = false;
@@ -5130,20 +5130,28 @@ std::optional<EvalValue> parse_integer_value(const Expr& expression, unsigned ad
     }
     const auto parsed = parse_uint128(digits, base);
     if (!parsed) return std::nullopt;
-    if (explicit_type) {
-        const auto integer = evaluation_integer_type(builtin_type(type), address_bits);
-        if (integer.is_signed ? !fits_signed_positive(*parsed, integer.bits)
-                              : !fits_unsigned(*parsed, integer.bits)) return std::nullopt;
-    } else {
-        if (fits_signed_positive(*parsed, 32)) type = BuiltinType::I32;
-        else if (!decimal && fits_unsigned(*parsed, 32)) type = BuiltinType::U32;
-        else if (fits_signed_positive(*parsed, 64)) type = BuiltinType::I64;
-        else if (!decimal && fits_unsigned(*parsed, 64)) type = BuiltinType::U64;
-        else if (fits_signed_positive(*parsed, 128)) type = BuiltinType::I128;
-        else if (!decimal) type = BuiltinType::U128;
-        else return std::nullopt;
+    if (suffix != std::end(suffixes)) {
+        const auto bits = suffix->bits ? suffix->bits : address_bits;
+        if (suffix->is_signed ? !fits_signed_positive(*parsed, bits) : !fits_unsigned(*parsed, bits))
+            return std::nullopt;
+        return Expr::IntegerConstant{*parsed, suffix->type};
     }
-    return EvalValue{*parsed, builtin_type(type)};
+    BuiltinType type;
+    if (fits_signed_positive(*parsed, 32)) type = BuiltinType::I32;
+    else if (!decimal && fits_unsigned(*parsed, 32)) type = BuiltinType::U32;
+    else if (fits_signed_positive(*parsed, 64)) type = BuiltinType::I64;
+    else if (!decimal && fits_unsigned(*parsed, 64)) type = BuiltinType::U64;
+    else if (fits_signed_positive(*parsed, 128)) type = BuiltinType::I128;
+    else if (!decimal) type = BuiltinType::U128;
+    else return std::nullopt;
+    return Expr::IntegerConstant{*parsed, type};
+}
+
+std::optional<EvalValue> parse_integer_value(const Expr& expression, unsigned address_bits) {
+    const auto value = integer_literal_constant(expression, address_bits);
+    if (!value) return std::nullopt;
+    return EvalValue{value->value, expression.evaluated_integer && expression.type
+        ? clone_type(expression.type) : builtin_type(value->type)};
 }
 
 // Gives an array the bound of its brace list where no entry needs evaluation,
@@ -5200,7 +5208,7 @@ void complete_listed_arrays(Program& program, const GenericExpansionState& state
 // Every context that reads a literal, evaluated or not, rejects one that
 // names no value.
 const char* source_literal_error(const Expr& node, unsigned address_bits) {
-    if (node.kind == Expr::Kind::Integer && !parse_integer_value(node, address_bits))
+    if (node.kind == Expr::Kind::Integer && !integer_literal_constant(node, address_bits))
         return unrepresentable_integer_literal;
     if (node.kind == Expr::Kind::Floating && !parse_floating_value(node, address_bits))
         return invalid_floating_literal;
@@ -11875,6 +11883,10 @@ private:
             fail(node.location, reason);
             co_return false;
         }
+        // The other rules concern names and operations.
+        if (use == SourceExpressionUse::Value &&
+            (node.kind == Expr::Kind::Integer || node.kind == Expr::Kind::Floating))
+            co_return !resource_exhausted_ && !context_unavailable_;
         if (const auto issue = source_patch_intrinsic_error(node, program_, current_function_,
                 [&](const Expr& operand, bool decay) { return expression_type(operand, decay); })) {
             fail(issue->location, issue->message);
@@ -24583,6 +24595,10 @@ ContinuationTask<EvaluationIntegerResult> evaluate_target_integer_requirement_as
     std::string_view source_namespace, const FunctionDecl* caller,
     std::span<const std::pair<NameKey, TypePtr>> local_types,
     EvaluationIntegerContext context) {
+    // Most array bounds and alignments are literals, whose every use asks here.
+    if (expression.kind == Expr::Kind::Integer && !expression.runtime_staged)
+        if (const auto literal = integer_literal_constant(expression, program.address_bits))
+            co_return {EvaluationIntegerResult::Status::Value, literal};
     const auto result = co_await evaluate_target_integer_requirement_impl_async(program, expression, diagnostics,
         size_of, align_of, source_namespace, caller, local_types, context);
     if (result.value && TypedWarnings::cast_warnings(diagnostics)) {

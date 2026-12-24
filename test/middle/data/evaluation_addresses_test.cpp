@@ -62,6 +62,10 @@ void check(std::string triple, std::string abi, bool legacy) {
             {"observe(saved_address())", UInt128{4}},
             {"observe(&node.second)", UInt128{4}},
             {"observe_function(marker)", UInt128{1}}}) {
+        // The address of an object asks for its alignment, which is no
+        // literal here; the integers asked for otherwise are.
+        const bool queries = expression.starts_with("observe(");
+        if (legacy && !queries) continue;
         const auto prior_errors = diagnostics.errors();
         const auto* source = sources.add("evaluation-addresses.x", R"(
             struct Node [[aligned(sizeof(uptr))]] { u32 first; u32 second; };
@@ -82,7 +86,7 @@ void check(std::string triple, std::string abi, bool legacy) {
         require(diagnostics.errors() == prior_errors, "fixture parse failed");
         ContinuationSchedule* expected{};
         bool continuous = true;
-        bool throw_query = !legacy;
+        bool throw_query = !legacy && queries;
         bool symbol_seen{};
         unsigned addresses{}, integers{};
         LayoutQuery size_of = [&](const TypePtr& type) -> ContinuationTask<std::optional<std::uint64_t>> {
@@ -151,7 +155,7 @@ void check(std::string triple, std::string abi, bool legacy) {
                     !program.evaluation_atomic_is_lock_free,
                     "address query retained borrowed evaluator/layout state");
         };
-        if (!legacy) {
+        if (!legacy && queries) {
             try {
                 (void)evaluate().run();
                 require(false, "address layout exception was swallowed");
@@ -164,8 +168,8 @@ void check(std::string triple, std::string abi, bool legacy) {
         }
         const auto value = evaluate().run();
         require(value && value->value == result && diagnostics.errors() == prior_errors, "target address result changed");
-        require(addresses && integers && continuous != legacy, "address queries did not use the expected scheduler");
-        if (expression.starts_with("observe")) require(symbol_seen, "symbolic address never reached the target resolver");
+        require(addresses && (integers || !queries) && continuous != legacy, "address queries did not use the expected scheduler");
+        if (!legacy && expression.starts_with("observe")) require(symbol_seen, "symbolic address never reached the target resolver");
         clean();
         if (legacy) break; // Prove the witness detects the synchronous wrapper.
         const auto resources = program.evaluation_resource_errors;
