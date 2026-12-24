@@ -554,6 +554,7 @@ AbiValue abi_value_for(const hir::Module& module, hir::TypeId id,
         const auto& record = module.record(*type.record);
         result.mode = ScalarMode::aggregate(type_bits(module, id));
         result.union_value = record.is_union;
+        result.flexible_array = record.flexible.has_value();
         result.elements.reserve(record.members.size());
         result.element_offsets_bits.reserve(record.members.size());
         std::optional<std::pair<std::uint64_t, unsigned>> bit_field_unit;

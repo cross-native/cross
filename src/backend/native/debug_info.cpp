@@ -638,6 +638,12 @@ private:
             }
             die.children.push_back(std::move(item));
         }
+        if (const auto& array = source.flexible) {
+            Die item{dw::tag_member, {{dw::at_name, dw::form_strp, writer_.string(array->name)}}, {}};
+            add_type(item, array->type);
+            item.attributes.push_back({dw::at_data_member_location, dw::form_udata, udata(array->offset)});
+            die.children.push_back(std::move(item));
+        }
         return path;
     }
 

@@ -2377,6 +2377,9 @@ private:
                                           : member_type;
             address = cast(address, hir_.pointer_to(address_type, space), expression.location);
             const auto& owner = hir_.type(base->type);
+            // The elements of a flexible array are not part of the record.
+            const auto& flexible = hir_.record(*owner.record).flexible;
+            const bool outside = owner.may_alias || (flexible && member == &*flexible);
             std::optional<std::uint64_t> member_offset = member->offset;
             if (base->record) {
                 member_offset = base->record_offset
@@ -2390,9 +2393,8 @@ private:
                     ? std::optional<BitFieldAccess>(BitFieldAccess{
                           *member->bit_width, member->bit_offset})
                     : std::nullopt,
-                owner.may_alias ? std::nullopt
-                                : base->record ? base->record : owner.record,
-                owner.may_alias ? std::nullopt : member_offset};
+                outside ? std::nullopt : base->record ? base->record : owner.record,
+                outside ? std::nullopt : member_offset};
         }
         if (access == ObjectAccess::Value) {
             const auto type = infer_type(expression);

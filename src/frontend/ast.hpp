@@ -98,6 +98,11 @@ struct Type {
     [[nodiscard]] NominalTypeKey nominal_key() const {
         return {nominal_name, nominal_identity, nominal_arguments};
     }
+    // An array whose first bound the source omits and nothing supplies.
+    [[nodiscard]] bool omits_bound() const {
+        return kind == Kind::Array && !lanes && !array_bound &&
+            array_extent_dependency == ArrayExtentDependency::None;
+    }
     bool is_union{};
     bool is_const{};
     bool is_volatile{};
@@ -693,8 +698,12 @@ struct RecordMemberDecl {
     bool embedded{};
     SourceLocation name_location{};
     [[nodiscard]] MemberName member_name() const { return {name, fresh}; }
-    // Initializers fill every member except an unnamed bit-field.
-    [[nodiscard]] bool initialized() const { return !name.empty() || embedded; }
+    // An array without a bound, which ends a structure: its elements follow
+    // the other members and are not part of the structure.
+    [[nodiscard]] bool flexible() const { return type && type->omits_bound(); }
+    // Initializers fill every member except an unnamed bit-field and a
+    // flexible array.
+    [[nodiscard]] bool initialized() const { return (!name.empty() || embedded) && !flexible(); }
 };
 
 struct RecordDecl {
@@ -721,6 +730,7 @@ struct RecordDecl {
     bool repeated{};
     [[nodiscard]] NominalTypeKey nominal_key() const { return {name, nominal_identity, nominal_arguments}; }
     [[nodiscard]] const Attribute* attribute(std::string_view name) const;
+    [[nodiscard]] bool has_flexible_array() const { return !members.empty() && members.back().flexible(); }
 };
 
 TypePtr record_type(const RecordDecl& declaration);

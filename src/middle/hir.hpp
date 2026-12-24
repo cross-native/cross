@@ -166,6 +166,10 @@ struct Record {
     std::uint64_t size{};
     unsigned alignment{1};
     std::vector<RecordMember> members;
+    // An array without a bound that ends the structure. Its elements follow
+    // the members from its offset on and are not part of the record, although
+    // the first ones may lie in its final padding.
+    std::optional<RecordMember> flexible;
     // Names promoted from embedded members, shallowest first wins.
     std::vector<PromotedMember> promoted;
     std::vector<const RecordDecl*> declarations;
@@ -469,7 +473,7 @@ public:
     }
     [[nodiscard]] Record& record(RecordId id) { return records.at(id.value); }
     [[nodiscard]] const Record* record(const NominalTypeKey& key) const;
-    // A direct member, else an unambiguous promoted one.
+    // A direct member or flexible array, else an unambiguous promoted member.
     [[nodiscard]] const RecordMember* member(RecordId record,
                                              const MemberName& name) const;
     [[nodiscard]] const PromotedMember* promoted_member(RecordId record,

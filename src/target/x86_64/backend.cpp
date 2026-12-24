@@ -173,8 +173,8 @@ struct DynamicAbiKey {
         fields(kind, bits);
     }
     void put(const AbiValue& value) {
-        const auto& [mode, transport, alignment, count, elements, offsets, is_union, order, signed_] = value;
-        fields(mode, transport, alignment, count, elements, offsets, is_union, order, signed_);
+        const auto& [mode, transport, alignment, count, elements, offsets, is_union, flexible, order, signed_] = value;
+        fields(mode, transport, alignment, count, elements, offsets, is_union, flexible, order, signed_);
     }
     void put(const Location& value) {
         const auto& [kind, reg, offset] = value;

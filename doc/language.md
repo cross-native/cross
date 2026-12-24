@@ -129,6 +129,29 @@ global void put_word(in u8 *bytes, in u32 value) {
 `uptr`; the member may be followed by `.member` and `[index]` steps, as in
 `$::offsetof(struct frame, lanes[2].low)`. It cannot name a bit-field.
 
+As in C, the last member of a structure may be an array without a bound, whose
+elements follow the structure. `sizeof` leaves them out, and copies and
+initializers of the structure do not cover them. Such a structure cannot be a
+member of another record or an array element:
+
+```x
+struct packet {
+    u16 kind;
+    u16 count;
+    u32 words[];
+};
+
+global uptr packet_size(in u16 count) {
+    return sizeof(struct packet) + count * sizeof(u32);
+}
+
+global u32 checksum(in const struct packet *p) {
+    u32 sum = p->kind;
+    for (u32 i = 0; i < p->count; ++i) sum += p->words[i];
+    return sum;
+}
+```
+
 `[[exhaustive]]` on a structure definition requires every brace initializer of
 the structure to initialize each member, by position, by designator, or
 through a base (see [Declarations and linkage](#declarations-and-linkage)), so

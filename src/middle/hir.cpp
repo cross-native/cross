@@ -1040,8 +1040,9 @@ private:
         }
     }
 
+    // A flexible array takes no storage, but its elements need a layout.
     ContinuationTask<std::pair<std::uint64_t, unsigned>> storage_layout_async(TypeId id,
-                                                       SourceLocation location) {
+                                                       SourceLocation location, bool flexible = false) {
         if (resource_failed()) co_return {0, 1};
         const auto type = module_.type(id);
         // Complete the nominal and extent dependencies first; the module's
@@ -1052,7 +1053,7 @@ private:
             }
         } else if (type.kind == Type::Kind::Array || type.kind == Type::Kind::Vector) {
             const bool array = type.kind == Type::Kind::Array;
-            if (!type.element || type.lanes == 0 || (!array && type.scalable)) {
+            if (!type.element || (type.lanes == 0 && !flexible) || (!array && type.scalable)) {
                 diagnostics_.error(location, array
                     ? "record member cannot have variable-length or incomplete array type"
                     : "record member cannot have scalable or incomplete vector type");
@@ -1335,8 +1336,10 @@ private:
         // ABI transport; packed bit-fields share units of one size.
         std::uint64_t next_bit{};
         const auto current_namespace = source_namespace(record.source_name);
+        const bool flexible_array = record.definition->has_flexible_array();
         for (auto& member : record.members) {
             if (resource_failed()) { layout_state_[id.value] = 3; co_return false; }
+            const bool flexible = flexible_array && &member == &record.members.back();
             if (member.pending_source_type) {
                 if (!(co_await resolve_member_bounds_async(member.pending_source_type, current_namespace, required_layout_query_))) {
                     valid = false;
@@ -1345,16 +1348,16 @@ private:
                 }
                 member.type = intern_type(member_storage_type(program_, member.pending_source_type, record.byte_order));
                 member.pending_source_type.reset();
-                validate_atomic_type(member.type, member.location);
+                validate_atomic_type(member.type, member.location, flexible);
             }
             if (member.pending_bit_width &&
                 !(co_await resolve_bit_field_width_async(member, current_namespace))) {
                 valid = false;
             }
             const auto [size, natural_alignment] =
-                (co_await storage_layout_async(member.type, member.location));
+                (co_await storage_layout_async(member.type, member.location, flexible));
             if (resource_failed()) { layout_state_[id.value] = 3; co_return false; }
-            if (size == 0) valid = false;
+            if (flexible ? diagnostics_.errors() != errors : size == 0) valid = false;
             const auto requested_alignment = member.alignment;
             const auto placement_alignment =
                 std::max(member.alignment,
@@ -1568,6 +1571,10 @@ private:
         }
         record.alignment = record_alignment;
         record.size = rounded.value_or(0);
+        if (flexible_array) {
+            record.flexible = std::move(record.members.back());
+            record.members.pop_back();
+        }
         module_.record(id) = std::move(record);
         if (valid) module_.promote_members(id);
         layout_state_[id.value] = valid ? 2 : 3;
@@ -3433,6 +3440,7 @@ const RecordMember* Module::member(RecordId id,
         source.members.begin(), source.members.end(),
         [&](const RecordMember& candidate) { return candidate.member_name() == name; });
     if (found != source.members.end()) return &*found;
+    if (source.flexible && source.flexible->member_name() == name) return &*source.flexible;
     const auto* promoted = promoted_member(id, name);
     return promoted && !promoted->ambiguous ? &promoted->member : nullptr;
 }
@@ -3818,6 +3826,7 @@ void Module::promote_members(RecordId id) {
     std::unordered_map<MemberName, std::size_t, MemberNameHash> names;
     const auto members = records.at(id.value).members;
     for (const auto& member : members) names.emplace(member.member_name(), direct);
+    if (const auto& array = records.at(id.value).flexible) names.emplace(array->member_name(), direct);
     const auto add = [&](PromotedMember candidate) {
         const auto [found, inserted] = names.emplace(candidate.member.member_name(), promoted.size());
         if (inserted) {

@@ -59,7 +59,9 @@ check_body(void_array "incomplete or non-object type" "struct R { ${pending} voi
 check_body(function "incomplete or non-object type" "typedef u32 F(in u32 value); struct R { ${pending} F bad; };")
 check_body(duplicate "duplicate record member" "struct R { ${pending} u32 field; u16 field; };")
 check_body(incomplete "incomplete record type" "struct Unknown; struct R { ${pending} struct Unknown bad; };")
-check_body(incomplete_array "incomplete array type" "struct R { ${pending} u32 bad[]; };")
+check_body(incomplete_array "only the last member of a structure" "struct R { ${pending} u32 bad[]; u32 last; };")
+check_body(incomplete_inner_array "incomplete array type" "struct R { ${pending} u32 bad[][]; };")
+check_body(incomplete_tail_element "incomplete record type" "struct Unknown; struct R { ${pending} struct Unknown bad[]; };")
 check_body(bit_base "bit-field base type" "struct R { ${pending} f32 bad : 1u32; };")
 check_body(bit_atomic "bit-field cannot have atomic type" "struct R { ${pending} [[atomic]] u32 bad : 1u32; };")
 check_body(meta_pointer "meta values cannot be record members" "struct R { ${pending} $::meta::tokens *bad; };")
@@ -78,6 +80,13 @@ check_body(pointer_control pass [=[
         void *untyped;
         u32 (*call)(in u32 input);
     };
+]=])
+check_body(flexible_array pass [=[
+    struct R { u8 waiting[$::meta::len($::quote { a b })]; u16 tail[]; };
+    u16 room[4] = { 0u16 };
+    struct R *record = (struct R *)room;
+    record->tail[1] = 3u16;
+    if (sizeof(struct R) != 2uptr || room[2] != 3u16) return $::quote { misplaced_element };
 ]=])
 check_body(lexical_owner pass [=[
     u16 local = 7u16;

@@ -442,9 +442,11 @@ private:
         }
         if (promoted) member = record.members.begin() + promoted->path.front();
         if (member == record.members.end()) {
+            const bool flexible = record.flexible && record.flexible->member_name() == designator.member_name();
             error(
                 designator.location,
-                "record initializer has no member named '" +
+                (flexible ? "an initializer cannot give elements to the flexible array member '"
+                          : "record initializer has no member named '") +
                     designator.member + "'");
             result_.valid = false;
             return std::nullopt;
@@ -889,6 +891,10 @@ SourceTypes source_types_for(const TypePtr& destination, const Program& program,
             }
             if (shapes_only) {
                 auto& shape = layout.records[record_id.value];
+                if (record->has_flexible_array()) {
+                    shape.flexible = std::move(members.back());
+                    members.pop_back();
+                }
                 shape.members = std::move(members);
                 shape.is_union = record->is_union;
                 shape.complete = false; // Shape is never a placeholder physical layout.

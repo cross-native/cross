@@ -5,6 +5,7 @@
 #include "frontend/ast.hpp"
 #include "frontend/vector_constraints.hpp"
 
+#include <algorithm>
 #include <optional>
 #include <string>
 #include <unordered_map>
@@ -157,13 +158,18 @@ inline std::optional<RecordSourceError> record_source_error(const RecordDecl& so
             if (member.type->alignment || !member.type->rare->alignment_requests.empty())
                 return error("a bit-field base type cannot request alignment");
         }
+        if (member.flexible() && (record.is_union || frame.next != record.members.size() ||
+            std::none_of(record.members.begin(), record.members.end(),
+                         [](const RecordMemberDecl& other) { return other.initialized(); })))
+            return error("only the last member of a structure, after another named member, may omit its array bound");
         auto type = member.type;
         seen.clear();
         while (type && (type->kind == Type::Kind::Array || type->kind == Type::Kind::Vector)) {
             if (!seen.insert(type.get()).second)
                 return error("record contains itself by value through a member cycle");
             if (type->kind == Type::Kind::Array) {
-                if (!type->element || (!type->lanes && !type->array_bound))
+                if (!type->element || (!type->lanes && !type->array_bound &&
+                                       !(type == member.type && member.flexible())))
                     return error("record member cannot have variable-length or incomplete array type");
             } else if (type->scalable || !type->element || (!type->lanes && !type->rare->vector_bound)) {
                 return error("record member cannot have scalable or incomplete vector type");
@@ -193,6 +199,8 @@ inline std::optional<RecordSourceError> record_source_error(const RecordDecl& so
                 views.push_back(std::move(view));
             }
         }
+        if (definition->has_flexible_array())
+            return error("a structure with a flexible array member cannot be a record member or an array element");
         // A proven closure has no cycle and so cannot reach an active record.
         if (proofs && proofs->contains(program, *definition)) continue;
         active.insert(key);

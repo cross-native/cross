@@ -386,6 +386,8 @@ FunctionCache::FunctionCache(const hir::Module& hir, const Subtarget& target,
                    r.explicit_alignment, r.size, r.alignment, r.members.size());
         for (const auto& m : r.members)
             out.fields(m.name, m.type, m.offset, m.alignment, m.bit_width, m.bit_offset, m.packed, m.embedded);
+        out.number(r.flexible.has_value());
+        if (r.flexible) out.fields(r.flexible->type, r.flexible->offset);
     }
     // The standalone audit also consults the group's declarations by name.
     out.number(hir.functions.size());

@@ -810,7 +810,9 @@ chunk boundary and fills the entire chunk. They must appear in
 `merge_banks`, and `padding_bank` must name the fallback for chunks with
 no eligible field pieces. `member_banks` lets the rule apply only when every field and
 element takes one of the listed banks, and keeps one piece for each, as when
-GCC's n64 ABI returns a structure of two `f32` members in `f0` and `f2`.
+GCC's n64 ABI returns a structure of two `f32` members in `f0` and `f2`. A
+flexible array member takes no bank, so such a rule does not apply to a
+structure that has one.
 With `uniform_members = true`, the rule applies only when the fields and
 elements that it places, counting those at one offset once, as the members
 of a union, have one value kind and width and fill the value without gaps,

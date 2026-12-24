@@ -339,13 +339,13 @@ as described under alignment and packing.
 
 `struct`, `union`, and `enum` tags occupy a tag-name space; a record or union
 tag may carry a generic parameter list (see “Generic records and unions”). A
-structure stores
-members in declaration order; a union overlays all members at offset zero.
-Members may be objects, arrays, records, or bit-fields, but not functions,
-incomplete objects, or variable-length arrays. A record is complete after its
-closing `}`. A pointer may refer to an incomplete type. Defining an object or
-accessing its value requires a complete type; a file-scope object forward
-declaration need not have one.
+structure stores members in declaration order; a union overlays all members at
+offset zero. Members may be objects, arrays, records, or bit-fields, but not
+functions, incomplete objects, or variable-length arrays; the last member of a
+structure may omit its array bound (see “Flexible array members”). A record is
+complete after its closing `}`. A pointer may refer to an incomplete type.
+Defining an object or accessing its value requires a complete type; a
+file-scope object forward declaration need not have one.
 
 ```x
 struct point {
@@ -1056,6 +1056,48 @@ an unnamed field. Its declared type fixes signedness and shall not request
 alignment. Atomic bit-fields are invalid; allocation, ordering, crossing, and
 zero-width effects are target ABI facts.
 
+### Flexible array members
+
+The last member of a structure, after at least one other named member, may be
+an array whose first bound is omitted:
+
+```x
+struct message {
+    u32 length;
+    u8 kind;
+    u8 text[];
+};
+
+$::static_assert($::offsetof(struct message, text) == 5, "after the last member");
+$::static_assert(sizeof(struct message) == 8, "without the elements");
+
+u32 sum(in const struct message *m) {
+    u32 total = 0;
+    for (u32 i = 0; i < m->length; ++i) total += m->text[i];
+    return total;
+}
+```
+
+The array begins at the first offset after the other members that satisfies
+its alignment. The size of the structure is that offset rounded up to the
+structure's alignment, to which the array's alignment contributes. The
+elements are not part of the structure: they may be accessed where the storage
+that holds the structure extends over them, and an access to one accesses an
+object of the element type, not the structure.
+
+The member designates an array without a bound. It may be indexed, becomes a
+pointer to its first element, and may be the operand of `&` and
+`$::alignof`, but not of `sizeof`; `$::offsetof` accepts any nonnegative
+constant index into it.
+
+Initializing, assigning, copying, passing, or returning the structure covers
+none of its elements. Elements that begin within the structure's size lie in
+its final padding, and a store to the whole structure leaves them with
+unspecified values. An initializer cannot name the member, and an
+`exhaustive` structure does not require a value for it. A structure with a
+flexible array member cannot be a member of a structure or union or the
+element of an array.
+
 ### Embedded members
 
 A member declared with a record or union type and no declarator embeds that
@@ -1362,9 +1404,9 @@ applies. A member of byte type accesses its record like any other member:
 `p->c` for a `u8` member `c` accesses `*p`, while a byte lvalue that is not a
 member access, as in `((u8 *)p)[i]`, may access any object. The rule does not
 apply to accesses through a `may_alias` record or union or through its
-members and elements. Records have no flexible or incomplete members, so
-storage that follows a record object, such as a payload after a header, is
-not part of it. For example, given `struct a { u32 tag; f32 x; }` and
+members and elements. Storage that follows a record object, such as a payload
+after a header or the elements of a flexible array member, is not part of it.
+For example, given `struct a { u32 tag; f32 x; }` and
 `struct b { u32 tag; i16 y; }`, which no union holds, `p->tag = 1u32;
 q->tag = 2u32; return p->tag;` returns 1 for `struct a *p` and
 `struct b *q` unless `p->tag` and `q->tag` designate the same bytes, which
@@ -2543,7 +2585,7 @@ the type in a type position and the operation when followed by `(`.
 | `$::meta::member_name(t, i)` | The name of member `i` in declaration order as an identifier token, or no tokens for an anonymous embedded member or an unnamed bit-field. |
 | `$::meta::member_type(t, i)`, `$::meta::member_offset(t, i)` | Its type, and its byte offset as `uptr`; for a bit-field, the offset of the naturally aligned unit of its declared type that contains it. |
 | `$::meta::member_bit_offset(t, i)`, `$::meta::member_bit_width(t, i)` | For a bit-field, the position of its least significant bit when that unit is read as its declared type, and its width, both as `u32`; zero width for other members. |
-| `$::meta::element(t)`, `$::meta::count(t)` | The element type and length of an array, the lane type and lane count of a fixed vector, the pointee of a pointer with count 1, or the underlying type of an enumeration with count 0; `count` is a `uptr`. |
+| `$::meta::element(t)`, `$::meta::count(t)` | The element type and length of an array, which is 0 for an array without a bound, the lane type and lane count of a fixed vector, the pointee of a pointer with count 1, or the underlying type of an enumeration with count 0; `count` is a `uptr`. |
 | `$::meta::enumerator_count(t)`, `$::meta::enumerator_name(t, i)` | The enumerators of an enumeration in declaration order; the name is an identifier token. |
 | `$::meta::type_tokens(t)` | Tokens that denote `t` wherever they are spliced, with the hygiene of a name written in a quote. |
 | `$::meta::type_spelling(t)` | The spelling of `t` for messages, such as `const u8 *`, as `$::meta::bytes`. |

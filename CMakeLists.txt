@@ -18152,6 +18152,11 @@ if(BUILD_TESTING)
     add_native_matrix_runtime(incomplete_generic_pointer incomplete-generic-pointer frontend "frontend;feature.generics")
     add_native_matrix_runtime(deduced_arrays deduced-arrays frontend "frontend;feature.generics")
     add_native_matrix_runtime(qualified_array_members qualified-array-members frontend "frontend;feature.types")
+    add_native_matrix_runtime(flexible_arrays flexible-arrays language "frontend;feature.records")
+    cross_target_tests(cross_flexible_arrays_forms "${CMAKE_SOURCE_DIR}/test/language/flexible_arrays_forms.py"
+        ARCHS mips aarch64 x86_64
+        LABELS check.codegen backend.native feature.records feature.abi feature.debug
+        ARGS $<TARGET_FILE:cross_cc>)
     add_native_matrix_runtime(evaluated_string_addresses evaluated-string-addresses frontend "frontend;feature.initializer")
     add_native_matrix_runtime(evaluated_address_order evaluated-address-order frontend "frontend;feature.initializer")
     add_native_matrix_runtime(string_address_integers string-address-integers frontend "frontend;feature.initializer")
@@ -20300,6 +20305,13 @@ if(BUILD_TESTING)
                 -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/embedded-members-errors
                 -P "${CMAKE_SOURCE_DIR}/test/language/embedded_members_errors.cmake")
     set_tests_properties(cross_embedded_members_errors PROPERTIES
+        LABELS "check.compile;diagnostics;frontend;arch.x86_64;feature.records")
+    add_test(NAME cross_flexible_arrays_errors
+        COMMAND "${CMAKE_COMMAND}"
+                -DCC=$<TARGET_FILE:cross_cc>
+                -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/flexible-arrays-errors
+                -P "${CMAKE_SOURCE_DIR}/test/language/flexible_arrays_errors.cmake")
+    set_tests_properties(cross_flexible_arrays_errors PROPERTIES
         LABELS "check.compile;diagnostics;frontend;arch.x86_64;feature.records")
     foreach(level O0 O2)
         add_test(NAME cross_runtime_type_reflection_${level}

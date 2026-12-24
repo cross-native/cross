@@ -2213,7 +2213,7 @@ EvaluationTask<void> normalize_automatic_array_bound_async(VariableDecl& declara
     Program& program, Diagnostics& diagnostics,
     std::span<const std::pair<NameKey, TypePtr>> local_types);
 
-const char* source_array_element_error(const TypePtr& type) {
+const char* source_array_element_error(const TypePtr& type, const Program& program) {
     if (!type || type->kind != Type::Kind::Array) return nullptr;
     const auto& element = type->element;
     if (!element || element->kind == Type::Kind::Function)
@@ -2226,6 +2226,9 @@ const char* source_array_element_error(const TypePtr& type) {
         return "only the first array bound may be omitted";
     if (element->is_atomic) return "an array element type cannot be atomic-qualified";
     if (is_meta_type(element)) return "opaque meta values cannot appear inside runtime pointer, array, or function types";
+    if (element->kind == Type::Kind::Record)
+        if (const auto record = program.record_definition(element->nominal_key()); record && record->has_flexible_array())
+            return "a structure with a flexible array member cannot be a record member or an array element";
     return nullptr;
 }
 
@@ -2241,7 +2244,7 @@ EvaluationTask<void> rewrite_generic_type_bounds_async(TypePtr type, const Funct
     if (type->kind == Type::Kind::Record && type->nominal_arguments &&
         !(co_await instantiate_record_use_async(type, caller, program, diagnostics, state, mangling, location)))
         co_return;
-    if (const auto* reason = source_array_element_error(type)) {
+    if (const auto* reason = source_array_element_error(type, program)) {
         diagnostics.error(location, reason);
         co_return;
     }
@@ -5697,8 +5700,7 @@ bool same_initializer_type(const TypePtr& value, const TypePtr& destination) {
         return type;
     };
     auto left = strip(value), right = strip(destination);
-    if (left->kind == Type::Kind::Array && right->kind == Type::Kind::Array && !right->lanes &&
-        !right->array_bound && right->array_extent_dependency == Type::ArrayExtentDependency::None) {
+    if (left->kind == Type::Kind::Array && right->omits_bound()) {
         if (!left->lanes) return false;
         right->lanes = left->lanes;
     }
@@ -9839,7 +9841,7 @@ public:
             const auto prepared = co_await prepare_layout_async(member.type, kind);
             if (!accept(prepared)) co_return state;
             if (kind == EvaluationLayoutKind::Complete && prepared == Preparation::Ready && size_of_) {
-                if (!(co_await size_of_->async(member.type))) {
+                if (!(co_await size_of_->async(member.flexible() ? member.type->element : member.type))) {
                     fail(member.location, "record member requires a complete target layout");
                     state = Preparation::Invalid;
                     co_return state;
@@ -10057,7 +10059,7 @@ public:
                                  *issue);
                             co_return false;
                         }
-                    if (const auto* reason = source_array_element_error(source)) {
+                    if (const auto* reason = source_array_element_error(source, program_)) {
                         fail(source->array_bound ? source->array_bound->location : function.location, reason);
                         co_return false;
                     }
@@ -10899,7 +10901,8 @@ public:
                     if (!index) co_return std::nullopt;
                     if (!is_integer(index->type) || integer_negative(index->integer,
                             evaluation_integer_type(index->type, program_.address_bits)) ||
-                        index->integer.high != 0 || index->integer.low >= step.owner->lanes) {
+                        index->integer.high != 0 ||
+                        (index->integer.low >= step.owner->lanes && !step.owner->omits_bound())) {
                         fail(step.designator->location, "$::offsetof index is out of range");
                         co_return std::nullopt;
                     }
@@ -15340,10 +15343,14 @@ private:
 
     EvaluationTask<std::optional<EvalValue>> decay_meta_array_async(EvalValue base,
                                               SourceLocation location) {
-        if (!(co_await sized_meta_pointer_async(base, location)) ||
-            base.type->pointee->kind != Type::Kind::Array) co_return std::nullopt;
+        if (!live_meta_pointer(base, location)) co_return std::nullopt;
+        // An array without a bound extends to the end of the view.
+        const bool open = base.type->pointee->omits_bound() && meta_object_type(base.type->pointee->element);
+        if (!open && !(co_await sized_meta_pointer_async(base, location))) co_return std::nullopt;
+        if (base.type->pointee->kind != Type::Kind::Array) co_return std::nullopt;
         auto& pointer = *base.edit().meta_pointer;
-        const auto size = *(co_await meta_object_size_async(base.type->pointee));
+        auto size = pointer.view_length - std::min(pointer.position, pointer.view_length);
+        if (!open) size = *(co_await meta_object_size_async(base.type->pointee));
         if (pointer.position > pointer.view_length ||
             size > pointer.view_length - pointer.position) {
             fail(location, "meta pointer read is outside its view");
@@ -15375,6 +15382,7 @@ private:
         TypePtr pointer;
         TypePtr declared;
         EvaluationMemberLayout layout;
+        // A flexible array has no size: it extends to the end of the view.
         std::size_t record_size{}, record_alignment{}, size{}, alignment{};
     };
 
@@ -15434,15 +15442,17 @@ private:
         if (member && program_.evaluation_member_layout)
             layout = co_await program_.evaluation_member_layout.async(
                 base.type->pointee, member->member_name());
+        const bool flexible = member && member->flexible();
         if (!member || !layout ||
-            !meta_object_type(member->type) ||
+            !meta_object_type(flexible ? member->type->element : member->type) ||
             (layout->bit_width && !is_integer(member->type)) ||
             meta_volatile_or_atomic(member->type)) {
             fail(location,
                  "meta record member requires a supported non-volatile object type");
             co_return std::nullopt;
         }
-        const auto member_size = (co_await meta_object_size_async(member->type));
+        std::optional<std::size_t> member_size = 0;
+        if (!flexible) member_size = co_await meta_object_size_async(member->type);
         const auto record_size = (co_await meta_object_size_async(base.type->pointee));
         if (!member_size || !record_size ||
             layout->offset > *record_size ||
@@ -15487,6 +15497,7 @@ private:
             return std::nullopt;
         }
         const auto record_offset = pointer.view_offset + pointer.position;
+        const auto view_end = pointer.view_offset + pointer.view_length;
         const auto effective_record_alignment = pointer.access_alignment
             .value_or(projection.record_alignment);
         if (record_offset % effective_record_alignment != 0) {
@@ -15516,7 +15527,7 @@ private:
         }
         pointer.view_offset = record_offset +
             static_cast<std::size_t>(projection.layout.offset);
-        pointer.view_length = projection.size;
+        pointer.view_length = projection.size ? projection.size : view_end - pointer.view_offset;
         pointer.position = 0;
         if (meta_leaf_const(projection.declared)) pointer.protect_view();
         base.type = projection.pointer;
@@ -18009,6 +18020,7 @@ private:
             const bool element = name == "$::meta::element";
             if (kind == "array" || kind == "vector") {
                 if (element) co_return co_await reflected(qualified_element_type(type));
+                if (type->omits_bound()) co_return meta_count_value(0, location, name);
                 std::uint64_t lanes = type->lanes;
                 if (!lanes && !type->scalable && size_of_) {
                     const auto whole = co_await size_of_->async(type);

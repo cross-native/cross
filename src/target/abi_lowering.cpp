@@ -430,14 +430,15 @@ std::optional<LoweredValue> lower_value(const AbiEntry& abi,
         }
         if (result.pieces.size() > rule->max_members) return std::nullopt;
         if (!rule->member_banks.empty() &&
-            std::any_of(result.pieces.begin(), result.pieces.end(),
+            (value.flexible_array ||
+             std::any_of(result.pieces.begin(), result.pieces.end(),
                         [&](const PieceRequest& piece) {
                             return !piece.bank ||
                                    std::find(rule->member_banks.begin(),
                                              rule->member_banks.end(),
                                              piece.bank->canonical_name) ==
                                        rule->member_banks.end();
-                        })) {
+                        }))) {
             return std::nullopt;
         }
         if (!rule->merge_banks.empty() && !result.pieces.empty()) {

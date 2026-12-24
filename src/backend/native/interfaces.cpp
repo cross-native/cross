@@ -93,6 +93,7 @@ AbiValue abi_value_for(const hir::Module& module, hir::TypeId id, const TargetIn
     if (type.kind == hir::Type::Kind::Record && type.record) {
         const auto& record = module.record(*type.record);
         result.union_value = record.is_union;
+        result.flexible_array = record.flexible.has_value();
         std::optional<std::pair<std::uint64_t, unsigned>> bit_field_unit;
         for (const auto& member : record.members) {
             if (member.bit_width && *member.bit_width == 0) continue;
