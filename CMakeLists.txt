@@ -2034,6 +2034,18 @@ if(BUILD_TESTING)
             SKIP_REGULAR_EXPRESSION "skipping MIPS"
             LABELS "check.runtime;arch.mips;backend.native;feature.frame;feature.raw;feature.abi;isa.vr4300;profile.o32;endian.big;endian.little;opt.O2")
     endforeach()
+    foreach(level O1 O2 O3 Os)
+        add_test(NAME cross_mips_noreturn_pressure_${level} COMMAND "${CMAKE_COMMAND}"
+            -DCC=$<TARGET_FILE:cross_cc>
+            -DSOURCE=${CMAKE_SOURCE_DIR}/test/backend/noreturn/pressure.x
+            -DSTARTUP=${CMAKE_SOURCE_DIR}/test/support/mips_entry_start.s
+            -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/noreturn-pressure-${level}
+            -DEXPECTED=P -DMIPS_CPUS=vr4300 "-DCC_FLAGS=-fno-eval-calls;-${level}"
+            -P "${CMAKE_SOURCE_DIR}/test/language/semantics/mips.cmake")
+        set_tests_properties(cross_mips_noreturn_pressure_${level} PROPERTIES
+            SKIP_REGULAR_EXPRESSION "skipping MIPS"
+            LABELS "check.runtime;arch.mips;backend.native;feature.frame;feature.abi;feature.register-allocation;isa.vr4300;profile.o32;endian.big;endian.little;opt.${level}")
+    endforeach()
     foreach(mode declaration definition)
         set(name cross_mips_naked_returns_twice_${mode})
         add_test(NAME ${name} COMMAND "${CMAKE_COMMAND}"

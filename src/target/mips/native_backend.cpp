@@ -10136,8 +10136,10 @@ private:
         return true;
     }
 
-    native::RegisterFile spill_register_file(const machine::Function& function,
-                                             bool scratch_temporaries, bool local_splits = false) const {
+    // The registers that spill code may write, in blocks that can return or
+    // in those that cannot.
+    native::RegisterFile spill_register_file(const machine::Function& function, bool scratch_temporaries,
+                                             bool local_splits, bool returns) const {
         auto file = register_file(function);
         const auto emitter_scratch = [&](std::uint32_t unit) {
             return is_scalar_staging(function, {unit}) ||
@@ -10168,8 +10170,9 @@ private:
         unpreserve_planned(entity, file, function, own,
                            hir_.address_bits == 32);
         // A function whose callers read its exact clobbers may write only
-        // the registers it already writes, and the scratches.
-        const bool exact =
+        // the registers it already writes, and the scratches. They do not
+        // see what code writes that cannot return.
+        const bool exact = returns &&
             private_clobbers(entity) && (inputs_ ? inputs_->called : group_ && group_->called.contains(entity.id.value));
         const auto written = exact ? clobbered_registers(function, true, true, machine::return_paths(function))
                                    : std::unordered_set<std::uint32_t>{};
@@ -10288,7 +10291,7 @@ private:
             if (r.kind == machine::RegisterKind::Physical) return machine::PhysicalRegisterId{r.id};
             return machine::storage_register(function, r.id);
         };
-        const auto file = spill_register_file(function, false);
+        const auto file = spill_register_file(function, false, false, machine::may_return(function));
         const auto own = native::call_preservation(file, subtarget_.target(), *abi_model(function.abi),
                                                    pic_ != PicModel::None, physical_register_id);
         const auto& entity = hir_.function(function.source);
@@ -11099,7 +11102,7 @@ private:
             select_scratch_clobbers(function, true);
             select_scratch_clobbers(function, false);
         }
-        auto file = spill_register_file(function, scratch_temporaries, local_splits);
+        auto returning = spill_register_file(function, scratch_temporaries, local_splits, true);
         std::optional<native::CallPreservation> preservation;
         if (frame_values) {
             // Some custom interfaces preserve every FPR. Use a preserved
@@ -11109,8 +11112,8 @@ private:
                                                       pic_ != PicModel::None, physical_register_id);
             unpreserve_planned(hir_.function(function.source), full, function, *preservation,
                                hir_.address_bits == 32);
-            for (std::size_t cls = 0; cls < file.classes.size(); ++cls) {
-                auto& colors = file.classes[cls].order;
+            for (std::size_t cls = 0; cls < returning.classes.size(); ++cls) {
+                auto& colors = returning.classes[cls].order;
                 for (auto candidate : full.classes[cls].order) {
                     if (!full.available(candidate) || !preservation->preserved_bits[candidate.first] ||
                         std::ranges::find(colors, candidate) != colors.end()) continue;
@@ -11118,9 +11121,12 @@ private:
                 }
             }
         }
+        const auto paths = machine::return_paths(function);
+        const auto diverging = frame_values || paths.all()
+            ? returning : spill_register_file(function, scratch_temporaries, local_splits, false);
         const auto live = native::virtual_liveness(function, phi_instruction);
         const auto physical = native::unit_liveness(
-            function, file.units.size(), phi_instruction);
+            function, returning.units.size(), phi_instruction);
         const auto occupy = [&](native::DenseSet& set, machine::Register reg) {
             std::optional<machine::PhysicalRegisterId> unit;
             if (reg.kind == machine::RegisterKind::Physical) {
@@ -11237,6 +11243,7 @@ private:
         bool changed = false;
         for (std::size_t b = 0; b < function.blocks.size(); ++b) {
             auto& block = function.blocks[b];
+            const auto& file = paths.contains(block.id) ? returning : diverging;
             // The registers live before or after each instruction.
             std::vector<native::DenseSet> occupied(
                 block.instructions.size(), native::DenseSet(file.units.size()));
