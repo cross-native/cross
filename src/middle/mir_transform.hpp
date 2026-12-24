@@ -180,7 +180,7 @@ using RotationPrice = std::function<bool(const NaturalLoop&, std::span<const Val
 using DominatingEdgeIndex = std::unordered_map<std::uint32_t, std::optional<BlockId>>;
 
 // Seed the group's ordinary range queries from direct private calls.
-void seed_private_call_ranges(ManagedModule& module, const hir::Module& hir_module);
+void seed_private_call_ranges(ManagedModule& module, const hir::Module& hir_module, unsigned jobs);
 
 bool fold_tested_joins(ManagedFunction& function, const hir::Module& module,
                        const Subtarget& subtarget);

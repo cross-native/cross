@@ -12621,6 +12621,8 @@ std::vector<std::optional<std::size_t>> inline_managed_calls(ManagedModule& modu
     std::vector<std::size_t> revisions(budget ? hir_module.functions.size() : 0);
     std::vector<std::optional<std::size_t>> body_costs(revisions.size());
     std::vector<std::optional<bool>> required_edges(revisions.size());
+    // What keeps an optional call from taking a body, while that stands.
+    std::vector<std::optional<std::optional<std::string>>> blockers(hir_module.functions.size());
     // A fitter starts each walk on a fresh copy of the same lowering. A
     // splice invalidates its caller's original body and call-site identities.
     auto* original = budget && revisit.empty() && module.fit_cache
@@ -12757,8 +12759,17 @@ std::vector<std::optional<std::size_t>> inline_managed_calls(ManagedModule& modu
         if (!mandatory && naked) return reject("naked-caller");
         auto blocker = call.must_tail ? std::optional<std::string>("the call is a musttail call")
             : recursive(call_id, *call.callee) ? std::optional<std::string>("the call is recursive")
-            : inline_blocker(*callee, entity, caller_entity, hir_module,
-                             options.floating_environment, naked, mandatory);
+            : [&] {
+                const auto find = [&] {
+                    return inline_blocker(*callee, entity, caller_entity, hir_module,
+                                          options.floating_environment, naked, mandatory);
+                };
+                if (mandatory || naked || options.floating_environment.traps) return find();
+                // Here only the callee decides.
+                auto& known = blockers[call.callee->value];
+                if (!known) known = find();
+                return *known;
+            }();
         if (blocker) {
             if (mandatory) state.failures.emplace(call_id.value, *blocker);
             return reject(*blocker);
@@ -12915,6 +12926,7 @@ std::vector<std::optional<std::size_t>> inline_managed_calls(ManagedModule& modu
             for (const auto& block : caller.blocks) state.layout.push_back(block.id);
         const auto added = inline_call(caller, {block_index}, position,
                                        *callee, hir_module);
+        blockers[caller.source.value].reset();
         if (budget) {
             state.prices.clear();
             ++revisions[caller.source.value];
@@ -12945,13 +12957,14 @@ std::vector<std::optional<std::size_t>> inline_managed_calls(ManagedModule& modu
                 spend.expanded_units[caller.source.value] = state.expanded_units;
         }
     };
-    const auto compact = [](Caller& state) {
+    const auto compact = [&](Caller& state) {
         if (!state.changed) return;
         auto& caller = state.body;
         reorder_blocks(caller, state.layout);
         prune_unreachable_blocks(caller);
         compact_effects(caller);
         compact_managed_values(caller);
+        blockers[caller.source.value].reset();
         state.layout.clear();
         state.loop_depth.clear();
         state.changed = false;
@@ -41899,7 +41912,7 @@ void optimize_after_inlining(ManagedModule& module, hir::Module& hir_context,
         if (group_effects) group_effects_table.named_objects.resize(hir_context.objects.size());
     }
     if (options.ipa_vrp) {
-        seed_private_call_ranges(module, hir_module);
+        seed_private_call_ranges(module, hir_module, options.jobs);
         pipeline.add(PassId::IntegerSimplification,
             [&](ManagedFunction& function, FunctionAnalysisManager& analyses) {
                 if (!function.private_call_ranges ||

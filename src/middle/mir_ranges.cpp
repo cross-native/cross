@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 #include "middle/mir_transform.hpp"
+#include "common/workers.hpp"
 #include "middle/mir_profile.hpp"
 #include "target/subtarget.hpp"
 
@@ -12,6 +13,7 @@
 #include <functional>
 #include <memory>
 #include <optional>
+#include <tuple>
 #include <unordered_map>
 #include <unordered_set>
 #include <utility>
@@ -3477,7 +3479,7 @@ bool thread_loop_latches(ManagedFunction& function, const ManagedModule& module,
         .thread_latches({module, subtarget, options, {}});
 }
 
-void seed_private_call_ranges(ManagedModule& module, const hir::Module& hir_module) {
+void seed_private_call_ranges(ManagedModule& module, const hir::Module& hir_module, unsigned jobs) {
     struct FunctionInfo {
         ManagedFunction* body{};
         std::vector<hir::FunctionId> callees;
@@ -3531,25 +3533,37 @@ void seed_private_call_ranges(ManagedModule& module, const hir::Module& hir_modu
         }
     }
 
+    // What a body's returns and calls showed when it was last looked at.
+    struct Found {
+        std::optional<Bounds> result;
+        std::vector<std::tuple<std::uint32_t, std::uint32_t, Bounds>> inputs;
+    };
+    std::vector<Found> found(functions.size());
+    std::vector<FunctionInfo*> bodies;
     for (auto& info : functions) {
         if (info.body && (info.private_entry || std::ranges::any_of(info.callees, [&](auto callee) {
             return functions[callee.value].private_entry;
-        }))) info.dominators.emplace(*info.body);
+        }))) {
+            info.dominators.emplace(*info.body);
+            bodies.push_back(&info);
+        }
     }
+    auto pending = bodies;
     std::vector<ArgumentBounds> arguments(functions.size());
     ReturnBounds returns(functions.size());
     // Start at unknown and narrow using the previous round's facts. Every
     // round is conservative, even if the round budget leaves a chain open.
     for (unsigned round = 0; round != 8; ++round) {
-        std::vector<ArgumentBounds> next_arguments(functions.size());
-        ReturnBounds next_returns(functions.size());
-        for (auto& info : functions) {
-            if (!info.dominators) continue;
+        run_jobs(pending.size(), jobs, [&](std::size_t index) {
+            auto& info = *pending[index];
             const auto& body = *info.body;
             const auto owner = body.source.value;
             const auto& dom = *info.dominators;
             const auto return_bits = range_integer_bits(hir_module, body.result_type);
             const bool structured = body.labels.empty();
+            auto& [result, inputs] = found[owner];
+            result.reset();
+            inputs.clear();
             for (const auto& block : body.blocks) {
                 if (structured && !dom.reachable(block.id)) continue;
                 const auto& term = block.terminator;
@@ -3566,7 +3580,6 @@ void seed_private_call_ranges(ManagedModule& module, const hir::Module& hir_modu
                 if (returns_integer) {
                     auto bound = where().bounds(*term.value).value_or(full_bounds(return_bits));
                     if (bound.bits != return_bits || where().infeasible()) bound = full_bounds(return_bits);
-                    auto& result = next_returns[owner];
                     result = result ? join(*result, bound) : bound;
                 }
                 for (const auto id : block.values) {
@@ -3574,7 +3587,6 @@ void seed_private_call_ranges(ManagedModule& module, const hir::Module& hir_modu
                     if (call.kind != ValueKind::Call || !call.callee) continue;
                     const auto& callee = functions[call.callee->value];
                     if (!callee.private_entry) continue;
-                    auto& inputs = next_arguments[call.callee->value];
                     for (const auto& [index, parameter] : callee.parameters) {
                         const auto type = callee.body->values[parameter.value].type;
                         const auto bits = range_integer_bits(hir_module, type);
@@ -3585,11 +3597,20 @@ void seed_private_call_ranges(ManagedModule& module, const hir::Module& hir_modu
                                 body.values[argument.value->value].type == type)
                                 bounds = where().bounds(*argument.value).value_or(bounds);
                         }
-                        const auto formal = callee.body->values[parameter.value].parameter_index;
-                        const auto [incoming, fresh] = inputs.try_emplace(formal, bounds);
-                        if (!fresh) incoming->second = join(incoming->second, bounds);
+                        inputs.emplace_back(call.callee->value,
+                            callee.body->values[parameter.value].parameter_index, bounds);
                     }
                 }
+            }
+        });
+        std::vector<ArgumentBounds> next_arguments(functions.size());
+        ReturnBounds next_returns(functions.size());
+        for (const auto* info : bodies) {
+            const auto owner = info->body->source.value;
+            next_returns[owner] = found[owner].result;
+            for (const auto& [callee, formal, bounds] : found[owner].inputs) {
+                const auto [incoming, fresh] = next_arguments[callee].try_emplace(formal, bounds);
+                if (!fresh) incoming->second = join(incoming->second, bounds);
             }
         }
         for (auto& inputs : next_arguments) {
@@ -3599,9 +3620,19 @@ void seed_private_call_ranges(ManagedModule& module, const hir::Module& hir_modu
         }
         for (auto& result : next_returns)
             if (result && *result == full_bounds(result->bits)) result.reset();
-        if (arguments == next_arguments && returns == next_returns) break;
+        // Only new facts about its parameters or callees change a body's.
+        pending.clear();
+        for (auto* info : bodies) {
+            const auto owner = info->body->source.value;
+            if (arguments[owner] != next_arguments[owner] ||
+                std::ranges::any_of(info->callees, [&](auto callee) {
+                    return returns[callee.value] != next_returns[callee.value];
+                })) pending.push_back(info);
+        }
+        const bool changed = arguments != next_arguments || returns != next_returns;
         arguments = std::move(next_arguments);
         returns = std::move(next_returns);
+        if (!changed) break;
     }
 
     const auto seeds = std::make_shared<const PrivateCallRanges>(
