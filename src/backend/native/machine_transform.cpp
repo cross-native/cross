@@ -16,6 +16,7 @@
 #include <numeric>
 #include <optional>
 #include <set>
+#include <tuple>
 #include <type_traits>
 #include <unordered_map>
 #include <unordered_set>
@@ -1160,11 +1161,20 @@ bool crossjump_allocated_tails(machine::Function& function,
             const bool whole_left = length == left.instructions.size() && !pinned(left.id);
             const bool whole_right = length == right.instructions.size() && !pinned(right.id);
             if (!whole_left && !whole_right && cost <= policy.jump_cost) continue;
-            // Prefer an existing whole block, or else the one that runs more
-            // often. A block with a prefix is split after it and falls into
-            // the shared code. A jump that costs nothing can only be kept.
-            const bool keep_right = falls_through(right) || (!falls_through(left) &&
-                (frequencies.empty() ? whole_right && !whole_left : frequencies[b] > frequencies[a]));
+            // Prefer the block that runs more often, or else an existing
+            // whole block. A block with a prefix is split after it and falls
+            // into the shared code. A jump that costs nothing can only be kept.
+            // With a margin, code no larger than a jump may stand anywhere.
+            const auto prefer_right = [&] {
+                if (falls_through(right)) return true;
+                if (falls_through(left)) return false;
+                if (!frequencies.empty() && (policy.margin == 1 || cost > policy.jump_cost)) {
+                    if (frequencies[b] > policy.margin * frequencies[a]) return true;
+                    if (policy.margin == 1 || frequencies[a] > policy.margin * frequencies[b]) return false;
+                }
+                return whole_right && !whole_left;
+            };
+            const bool keep_right = prefer_right();
             const auto keep = keep_right ? right.id : left.id;
             const auto other = keep_right ? left.id : right.id;
             const bool split = keep_right ? !whole_right : !whole_left;
@@ -2796,7 +2806,8 @@ bool schedule_block_layout(
     bool late_conditional_back_edges,
     const std::function<std::optional<machine::BlockId>(const machine::Block&, const EdgeCounts&)>&
         preferred_fallthrough,
-    bool price_guarded_arms, const PriceGuardedFallthroughs& price_fallthroughs) {
+    bool price_guarded_arms, const PriceGuardedFallthroughs& price_fallthroughs,
+    const SkippedCode& skipped) {
     const auto count = function.blocks.size();
     const auto entry = function.entry.value;
     if (function.layout.size() < 2 || entry >= count) return false;
@@ -2847,10 +2858,36 @@ bool schedule_block_layout(
         [&](auto block) -> const auto& { return function.blocks[block].successors; },
         [&](auto block) -> const auto& { return function.blocks[block].predecessors; },
         dominance, loops, odds);
+    // The operations that run only after control entered each block.
+    std::vector<std::uint64_t> inside;
     if (late_conditional_back_edges) {
-        if (auto samples = profile_frequencies(function, branch_certain))
+        if (auto samples = profile_frequencies(function, branch_certain)) {
             frequency = std::move(*samples);
+            if (skipped.line > 1 && goal == OptimizationGoal::Speed) {
+                inside.resize(count);
+                std::vector<std::uint32_t> order{entry};
+                for (std::size_t at = 0; at < order.size(); ++at) {
+                    const auto block = order[at];
+                    inside[block] = skipped.operations(function.blocks[block]);
+                    const auto& children = dominance.children(block);
+                    order.insert(order.end(), children.begin(), children.end());
+                }
+                for (auto at = order.size(); --at != 0;)
+                    inside[*dominance.immediate_dominator(order[at])] += inside[order[at]];
+            }
+        }
     }
+    // Code that most calls skip fills the rest of a cache line at either
+    // end of it. One call in six is taken to find a line gone, so that an
+    // operation that is only fetched costs a call as much as one it issues.
+    // Returns the cycles that calls save when such code moves behind the
+    // rest, less those of its jump back.
+    const auto apart = [&](std::uint32_t block) -> std::uint64_t {
+        const auto visits = frequency[block];
+        if (inside.empty() || visits >= frequency[entry] / 2) return 0;
+        const auto saved = std::min<std::uint64_t>(inside[block], skipped.line - 1) * (frequency[entry] - visits);
+        return saved - std::min(saved, 2 * visits);
+    };
 
     // Bottom-up chain formation (Pettis and Hansen): visit fallthrough
     // candidates by decreasing weight and join a source that ends its chain
@@ -2894,6 +2931,10 @@ bool schedule_block_layout(
                 if (target == source || target == entry || !placeable[target] ||
                     ((addressable(source) || addressable(target)) && position[source] + 1 != position[target])) {
                     preferred[source].reset();
+                } else {
+                    const auto other = successors[source][successors[source].front() == target];
+                    if (apart(target) > apply_branch_probability(frequency[source], odds(source, other)))
+                        preferred[source].reset();
                 }
             }
         }
@@ -2915,7 +2956,7 @@ bool schedule_block_layout(
                 // arm eliminate its unconditional jump first.
                 if (placeable[arm] && !addressable(arm) && arm != source &&
                     successors[arm].size() == 1 && successors[arm].front() == target &&
-                    falls_through[arm] && !back_edge(arm, target)) {
+                    falls_through[arm] && !back_edge(arm, target) && !apart(arm)) {
                     weight = std::min({weight, frequency[arm],
                                        apply_branch_probability(frequency[source], odds(source, arm))});
                 }
@@ -3123,6 +3164,7 @@ bool schedule_block_layout(
     // Keep the fallthroughs and loop rotations within each trace. Order
     // traces by their measured transfers so paths used together stay near.
     // With no sampled transfer to an unplaced trace, take the hottest one.
+    // Traces that few calls enter come after all others.
     EdgeCounts flow;
     if (placed.size() > 2 && function.blocks[entry].sampled_executions().value_or(0) &&
         std::ranges::none_of(function.layout, [&](auto id) { return addressable(id.value); })) {
@@ -3145,7 +3187,11 @@ bool schedule_block_layout(
                 }
                 const auto first = placed.begin() + static_cast<std::ptrdiff_t>(i);
                 const auto next = std::max_element(first, placed.end(), [&](auto a, auto b) {
-                    return std::pair{transfers[a], peak[a]} < std::pair{transfers[b], peak[b]};
+                    const auto rank = [&](auto trace) {
+                        const bool often = inside.empty() || peak[trace] >= counts[entry] / 2;
+                        return std::tuple{often, transfers[trace], peak[trace]};
+                    };
+                    return rank(a) < rank(b);
                 });
                 std::rotate(first, next, next + 1);
             }

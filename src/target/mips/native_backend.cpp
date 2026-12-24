@@ -18422,6 +18422,17 @@ private:
     bool layout_blocks(machine::Function& function) {
         if (!options_.reorder_blocks) return false;
         std::optional<bool> frameless;
+        native::SkippedCode skipped;
+        skipped.operations = [&](const machine::Block& block) {
+            return static_cast<std::size_t>(std::ranges::count_if(block.instructions, [&](const auto& op) {
+                return op.kind != machine::InstructionKind::Branch && !phi_instruction(op) &&
+                    !frame_schedule_silent(function, op);
+            }));
+        };
+        for (const auto& cache : subtarget_.caches()) {
+            if (cache.level == 1 && cache.kind == CacheKind::Instruction)
+                skipped.line = static_cast<std::size_t>(cache.line / 4);
+        }
         return native::schedule_block_layout(
             function, options_.optimize_for,
             [&](machine::BlockId block) {
@@ -18435,7 +18446,7 @@ private:
                 return slot_fallthrough(function, source, odds);
             }, true, [&](const auto& source, const auto& arm, const auto& join, auto& gain) {
                 price_join_slots(function, source, arm, join, gain, frameless);
-            });
+            }, skipped);
     }
 
     void price_join_slots(const machine::Function& function, const machine::Block& source,
@@ -25837,6 +25848,11 @@ private:
                     return (predicate >= Opcode::Beq && predicate <= Opcode::Bnez) ||
                         predicate == Opcode::Iszero || (predicate >= Opcode::CmpEq && predicate <= Opcode::CmpUge);
                 };
+                // Rare code jumps to the tail that it shares with a hot path.
+                if (options_.optimize_for == OptimizationGoal::Speed) {
+                    policy.frequencies = native::estimated_block_frequencies(function, 65536);
+                    policy.margin = 4;
+                }
                 return native::crossjump_allocated_tails(function, policy);
             });
         passes.add(

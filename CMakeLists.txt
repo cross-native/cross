@@ -18033,6 +18033,8 @@ if(BUILD_TESTING)
     endforeach()
     add_native_matrix_runtime(held_constants held-constants middle "middle;feature.optimization;feature.register-allocation")
     add_native_matrix_runtime(held_constants held-constants middle "middle;feature.optimization;feature.register-allocation" -Os)
+    add_native_matrix_runtime(rare_paths rare-paths middle "middle;feature.optimization;feature.profile"
+        "-fprofile-sample-use=${CMAKE_SOURCE_DIR}/test/middle/rare_paths.prof")
     add_native_matrix_runtime(merged_copies merged-copies middle "middle;feature.optimization;feature.register-allocation")
     add_native_matrix_runtime(shift_count shift-count middle "middle;feature.optimization;feature.loop")
     add_native_matrix_runtime(shift_count shift-count middle "middle;feature.optimization;feature.loop" -fno-tree-loop-distribute-patterns)
@@ -18138,6 +18140,14 @@ if(BUILD_TESTING)
                 -P "${CMAKE_SOURCE_DIR}/test/target/mips/held_constants.cmake")
     set_tests_properties(cross_mips_held_constants_codegen PROPERTIES
         LABELS "check.compile;arch.mips;backend.native;isa.vr4300;feature.optimization;feature.register-allocation;opt.O2")
+    add_test(NAME cross_mips_rare_paths_codegen
+        COMMAND "${CMAKE_COMMAND}"
+                -DCC=$<TARGET_FILE:cross_cc> -DSOURCE=${CMAKE_SOURCE_DIR}/test/middle/rare_paths.x
+                -DPROFILE=${CMAKE_SOURCE_DIR}/test/middle/rare_paths.prof
+                -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/mips-rare-paths
+                -P "${CMAKE_SOURCE_DIR}/test/target/mips/rare_paths.cmake")
+    set_tests_properties(cross_mips_rare_paths_codegen PROPERTIES
+        LABELS "check.compile;arch.mips;backend.native;isa.vr4300;feature.optimization;feature.profile;feature.delay_slots;opt.O2")
     add_test(NAME cross_mips_opened_lines_codegen
         COMMAND "${CMAKE_COMMAND}"
                 -DCC=$<TARGET_FILE:cross_cc> -DSOURCE=${CMAKE_SOURCE_DIR}/test/target/mips/opened_lines.x

@@ -33,8 +33,8 @@ for target in ("mips-unknown-elf", "mipsel-unknown-elf"):
             asm = compile_asm()
             expect("write_low", r"\tbnel\t[^\n]+\n\taddiu\t[^\n]+,13\n")
         else:
-            # Layout makes the same load hot on the taken path.
-            expect("pick", r"\tbnel\t[^\n]+\n\tlw\t\$\w+,16\(\$a0\)")
+            # Layout puts the rare return behind the same load.
+            expect("pick", r"\tbeq\t[^\n]+\n\tlw\t\$\w+,16\(\$a0\)\n(?s:.*)\tlw\t\$\w+,0\(\$a1\)")
             # The comparisons leave for one exit and fall into each other.
             # The second starts the third.
             expect("filter", r"(?s)\A(?!.*\tb\t)")

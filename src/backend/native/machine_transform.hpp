@@ -92,6 +92,13 @@ struct GuardedArmFallthroughs {
 using PriceGuardedFallthroughs = std::function<void(
     const machine::Block&, const machine::Block&, const machine::Block&, GuardedArmFallthroughs&)>;
 
+// How many operations a block issues without a jump at its end, and how
+// many a line of the instruction cache holds (zero to ignore the cache).
+struct SkippedCode {
+    std::function<std::size_t(const machine::Block&)> operations;
+    std::size_t line{};
+};
+
 // Forms hot fallthrough traces and rotates canonical test-first loops in
 // layout only. The CFG and SSA edges remain unchanged; targets retain control
 // over blocks whose source-visible labels make movement undesirable. With
@@ -108,7 +115,8 @@ using PriceGuardedFallthroughs = std::function<void(
         preferred_fallthrough = {},
     // A target can still speculate work or insert copies on these edges.
     bool price_guarded_arms = true,
-    const PriceGuardedFallthroughs& price_fallthroughs = {});
+    const PriceGuardedFallthroughs& price_fallthroughs = {},
+    const SkippedCode& skipped = {});
 
 // The final jump may be the terminator itself or a selected instruction
 // immediately before the logical terminator. Prefix costs are in half
@@ -183,9 +191,11 @@ struct CrossjumpPolicy {
     std::function<unsigned(const machine::Instruction&)> instruction_cost;
     unsigned jump_cost{1};
     // Estimated executions by block. With them, the block that runs more
-    // often keeps its code in place, and `pays` decides whether removing
-    // code of the given cost is worth a jump on every run of the other.
+    // than `margin` times as often keeps its code in place, and `pays` decides
+    // whether removing code of the given cost is worth a jump on every run of
+    // the other.
     std::vector<std::uint64_t> frequencies;
+    std::uint64_t margin{1};
     std::function<bool(unsigned cost, std::uint64_t runs)> pays;
     // A fused condition may be discarded when both edges now agree only
     // if evaluating it has no observable effect (including traps).
