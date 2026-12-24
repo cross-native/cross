@@ -16687,6 +16687,83 @@ private:
                 block.instructions = std::move(compact);
             }
         }
+        fold_indexed_base_offsets(keep);
+    }
+
+    // `base + constant`, such as the address of an array member, joins the
+    // displacements of the indexed accesses it is the base of when nothing
+    // else uses it and the longer displacements take no more bytes than its
+    // own instruction.
+    void fold_indexed_base_offsets(const native::DenseSet& keep) {
+        struct Offset {
+            machine::Register base;
+            std::int64_t bytes{};
+            unsigned uses{};
+            std::vector<machine::Instruction*> accesses;
+        };
+        std::unordered_map<std::uint32_t, Offset> offsets;
+        for (auto& block : current_.blocks) {
+            for (const auto& add : block.instructions) {
+                if (add.opcode != Opcode::AddImm || add.patch || add.defs.size() != 1 || add.uses.size() != 1 ||
+                    add.operands.size() != 2 || add.defs[0].kind != machine::RegisterKind::Virtual ||
+                    add.defs[0].mode != machine::i64 || add.uses[0].mode != machine::i64 ||
+                    keep.contains(add.defs[0].id)) continue;
+                const auto* bytes = std::get_if<machine::ImmediateOperand>(&add.operands[1]);
+                if (bytes) offsets[add.defs[0].id] = {add.uses[0], static_cast<std::int64_t>(bytes->value), 0, {}};
+            }
+        }
+        if (offsets.empty()) return;
+        const auto store = [](const machine::Instruction& access) {
+            return access.opcode == Opcode::IndexedStore || access.opcode == Opcode::FindexedStore ||
+                   access.opcode == Opcode::VindexedStore;
+        };
+        const auto load = [](const machine::Instruction& access) {
+            return access.opcode == Opcode::IndexedLoad || access.opcode == Opcode::FindexedLoad ||
+                   access.opcode == Opcode::VindexedLoad;
+        };
+        // An access's scale follows its registers, and its displacement the scale.
+        const auto displacement = [&](const machine::Instruction& access) -> std::int64_t {
+            const std::size_t slot = store(access) ? 4 : 3;
+            return access.operands.size() <= slot ? 0
+                : static_cast<std::int64_t>(std::get<machine::ImmediateOperand>(access.operands[slot]).value);
+        };
+        for (auto& block : current_.blocks) {
+            for (auto& access : block.instructions) {
+                for (std::size_t use = 0; use < access.uses.size(); ++use) {
+                    if (access.uses[use].kind != machine::RegisterKind::Virtual) continue;
+                    const auto found = offsets.find(access.uses[use].id);
+                    if (found == offsets.end()) continue;
+                    ++found->second.uses;
+                    if (use == 0 && !access.patch && (store(access) || (load(access) && access.defs.size() == 1)))
+                        found->second.accesses.push_back(&access);
+                }
+            }
+        }
+        const auto encoded = [](std::int64_t bytes) {
+            return bytes == 0 ? 0 : bytes >= -128 && bytes <= 127 ? 1 : 4;
+        };
+        for (auto& [id, offset] : offsets) {
+            if (offset.accesses.empty() || offset.uses != offset.accesses.size()) continue;
+            int growth = -3 - encoded(offset.bytes);
+            bool fits = true;
+            for (const auto* access : offset.accesses) {
+                const auto old = displacement(*access);
+                fits &= std::in_range<std::int32_t>(old + offset.bytes);
+                growth += encoded(old + offset.bytes) - encoded(old);
+            }
+            if (!fits || growth > 0) continue;
+            for (auto* access : offset.accesses) {
+                const auto sum = displacement(*access) + offset.bytes;
+                const std::size_t scale = store(*access) ? 3 : 2;
+                access->uses[0] = offset.base;
+                access->operands[0] = machine::RegisterOperand{offset.base};
+                if (access->operands.size() == scale)
+                    access->operands.push_back(immediate_operand(mode_bytes(access->defs[0].mode), 0, machine::i64));
+                access->operands.resize(scale + 1);
+                access->operands.push_back(
+                    machine::ImmediateOperand{static_cast<std::uint64_t>(sum), 0, machine::i64, true});
+            }
+        }
     }
 
     // `x == 0 ? c : x - 1` and its inverse select by the borrow of the

@@ -10340,6 +10340,13 @@ if(BUILD_TESTING)
                 -P "${CMAKE_SOURCE_DIR}/test/backend/native/x86_clamped_stores.cmake")
     set_tests_properties(cross_x86_64_clamped_stores PROPERTIES
         LABELS "check.codegen;check.runtime;arch.x86_64;backend.native;feature.vector;feature.memory;feature.optimization;opt.O2;opt.O3;opt.Os;opt.Oz")
+    file(MAKE_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/x86-indexed-offsets")
+    add_test(NAME cross_x86_64_indexed_offsets
+        WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/x86-indexed-offsets"
+        COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/test/backend/native/x86_indexed_offsets.py"
+                $<TARGET_FILE:cross_cc> ${CMAKE_CXX_COMPILER} "${CMAKE_SOURCE_DIR}/test/support/native_entry.cpp")
+    set_tests_properties(cross_x86_64_indexed_offsets PROPERTIES
+        LABELS "check.codegen;check.runtime;arch.x86_64;backend.native;feature.memory;feature.optimization;opt.O1;opt.O2;opt.Os;opt.Oz")
     add_test(NAME cross_x86_64_sustained_pressure
         COMMAND "${CMAKE_COMMAND}"
                 -DCC=$<TARGET_FILE:cross_cc> -DHOST_CXX=${CMAKE_CXX_COMPILER}
