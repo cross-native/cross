@@ -16,7 +16,6 @@
 #include <iostream>
 #include <map>
 #include <tuple>
-#include <set>
 #include <sstream>
 #include <string>
 #include <string_view>
@@ -80,11 +79,17 @@ public:
         : module_(module), options_(options), diagnostics_(diagnostics),
           format_(subtarget.object_format()),
           descriptor_tls_(subtarget.target().descriptor_tls) {
-        // A section is one input to a linker, so when it holds a retained
-        // object, each of its pieces carries the retention flag.
+        // A section is one input to a linker, so each of its pieces carries
+        // the flags that all of its objects need together.
         for (const auto& object : module_.data().objects) {
             const auto& entity = module_.hir().object(object.source);
-            if (object.retain && entity.section) retained_sections_.insert(*entity.section);
+            if (!entity.section || object.initializer == data::InitializerKind::Declaration) continue;
+            const auto kind = contents(entity, object).kind;
+            const auto [found, inserted] = named_sections_.try_emplace(
+                *entity.section, NamedSection{kind, object.retain});
+            if (inserted) continue;
+            found->second.kind = shared_section_kind(found->second.kind, kind);
+            found->second.retain |= object.retain;
         }
     }
 
@@ -280,8 +285,12 @@ private:
                  "\t.long 0\n");
     }
 
-    bool select_section(const hir::Object& entity,
-                        const data::Object& object) {
+    struct Contents {
+        bool zero{}, uninitialized{}, relro{};
+        AssemblySectionKind kind{};
+    };
+
+    Contents contents(const hir::Object& entity, const data::Object& object) const {
         const bool patched = std::ranges::any_of(
             module_.raw_assembly().patch_relocations,
             [&](const mir::AssemblyBundle::PatchRelocation& relocation) {
@@ -293,13 +302,31 @@ private:
                           !options_.zero_init_in_data && !entity.table_entry;
         const bool uninitialized =
             object.initializer == data::InitializerKind::Uninitialized;
-        const bool split_section = options_.data_sections || object.retain;
         // Position-independent ELF output relocates the addresses in
         // constant data at load time, so they go where the loader may write
         // before RELRO protects them, as GCC places them.
         const bool relro = object.read_only && !object.relocations.empty() &&
                            format_ == ObjectFormat::Elf &&
                            options_.position_independent;
+        const auto kind = object.is_thread_local
+            ? (zero || uninitialized
+                   ? AssemblySectionKind::ThreadZeroFill
+                   : AssemblySectionKind::ThreadData)
+            : uninitialized
+            ? AssemblySectionKind::NoInit
+            : zero ? AssemblySectionKind::ZeroFill
+            // A table's entries share its section, writable as runtimes
+            // expect, also when an entry object is constant.
+            : object.read_only && !entity.table_entry && !relro
+                ? AssemblySectionKind::ReadOnlyData
+                : AssemblySectionKind::WritableData;
+        return {zero, uninitialized, relro, kind};
+    }
+
+    bool select_section(const hir::Object& entity,
+                        const data::Object& object) {
+        auto [zero, uninitialized, relro, kind] = contents(entity, object);
+        const bool split_section = options_.data_sections || object.retain;
         const auto placed =
             data::data_base_section(entity, zero, split_section, options_);
         unsigned entry_size = 0;
@@ -352,18 +379,11 @@ private:
                 "assembler");
             return false;
         }
-        auto kind = object.is_thread_local
-            ? (zero || uninitialized
-                   ? AssemblySectionKind::ThreadZeroFill
-                   : AssemblySectionKind::ThreadData)
-            : uninitialized
-            ? AssemblySectionKind::NoInit
-            : zero ? AssemblySectionKind::ZeroFill
-            // A table's entries share its section, writable as runtimes
-            // expect, also when an entry object is constant.
-            : object.read_only && !entity.table_entry && !relro
-                ? AssemblySectionKind::ReadOnlyData
-                : AssemblySectionKind::WritableData;
+        bool retain = object.retain;
+        if (const auto named = named_sections_.find(section); named != named_sections_.end()) {
+            kind = shared_section_kind(kind, named->second.kind);
+            retain |= named->second.retain;
+        }
         // A data base's sections take the kinds of what the entry admits,
         // so its objects agree on each section's flags.
         if (entity.data_base) {
@@ -379,7 +399,7 @@ private:
         std::string error;
         const auto directive = assembly_section_directive(
             format_, {section, kind, entity.section.has_value(),
-                      object.retain || retained_sections_.contains(section), {}, false, entry_size},
+                      retain, {}, false, entry_size},
             error, options_.group_sections.get());
         if (!directive) {
             diagnostics_.error(object.location, error);
@@ -667,7 +687,11 @@ private:
     bool descriptor_tls_;
     using StringKey = std::tuple<std::uint32_t, std::uint32_t, std::string_view>;
     std::map<StringKey, std::string> strings_;
-    std::set<std::string> retained_sections_;
+    struct NamedSection {
+        AssemblySectionKind kind{};
+        bool retain{};
+    };
+    std::map<std::string, NamedSection, std::less<>> named_sections_;
     std::ostringstream out_;
 };
 

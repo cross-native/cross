@@ -4805,7 +4805,11 @@ only the padding their alignments require; `-ffunction-sections` and
 they place in a section named after the definition's link name in the object
 format's convention. Where the object format retains whole sections, a
 `retain` definition retains the named section that holds it, with every
-definition placed there.
+definition placed there. A section has the properties that all of its objects
+need together: it is writable when it holds an object that is not constant,
+and it starts in storage the loader zeroes only when each of its objects may.
+Functions and objects, or thread-local and other objects, share a section only
+where the object format gives them the same flags.
 
 ### Initializer tables
 

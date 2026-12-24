@@ -1416,7 +1416,7 @@ void diagnose_section_conflicts(const hir::Module& hir, const Module& data,
         std::string key, flags;
         std::uint32_t unit;
         SourceLocation location;
-        bool code;
+        AssemblySectionKind kind;
     };
     std::vector<Placement> placements;
     const auto collect = [&](const auto& entity, AssemblySectionKind kind) {
@@ -1424,25 +1424,31 @@ void diagnose_section_conflicts(const hir::Module& hir, const Module& data,
         auto [key, flags] = named_section_properties(format, {*entity.section, kind, true});
         if (!key.empty())
             placements.push_back({*entity.section, std::move(key), std::move(flags), entity.unit_index,
-                                  entity.definition->name_location, kind == AssemblySectionKind::Code});
+                                  entity.definition->name_location, kind});
     };
     for (const auto& fn : hir.functions) {
         // A COMDAT member and an ordinary section have distinct identities.
         if (!fn.mergeable || format == ObjectFormat::MachO) collect(fn, AssemblySectionKind::Code);
     }
     for (const auto& obj : data.objects)
-        collect(hir.object(obj.source), obj.read_only ? AssemblySectionKind::ReadOnlyData
-                                                      : AssemblySectionKind::WritableData);
+        collect(hir.object(obj.source), obj.is_thread_local ? AssemblySectionKind::ThreadData
+                                        : obj.read_only     ? AssemblySectionKind::ReadOnlyData
+                                                            : AssemblySectionKind::WritableData);
     std::stable_sort(placements.begin(), placements.end(), [](const auto& a, const auto& b) {
         return std::tie(a.unit, a.location.offset) < std::tie(b.unit, b.location.offset);
     });
     std::unordered_map<std::string_view, const Placement*> first;
     for (const auto& placement : placements) {
         const auto [prior, inserted] = first.try_emplace(placement.key, &placement);
-        if (inserted || prior->second->code == placement.code || prior->second->flags == placement.flags)
-            continue;
+        if (inserted || prior->second->flags == placement.flags) continue;
+        const auto either = [&](AssemblySectionKind kind) {
+            return prior->second->kind == kind || placement.kind == kind;
+        };
+        const auto* contents = either(AssemblySectionKind::Code) ? "function and object definitions"
+            : either(AssemblySectionKind::ThreadData) ? "thread-local and other objects" : nullptr;
+        if (!contents) continue;
         diagnostics.error(placement.location, "section '" + std::string(placement.spelling) +
-            "' cannot hold both function and object definitions");
+            "' cannot hold both " + contents);
         diagnostics.note(prior->second->location, "first placed in this section here");
     }
 }

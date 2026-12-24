@@ -144,6 +144,16 @@ std::optional<std::string> macho_directive(
 
 } // namespace
 
+AssemblySectionKind shared_section_kind(AssemblySectionKind first, AssemblySectionKind second) {
+    if (first == second) return first;
+    const auto thread = [](AssemblySectionKind kind) {
+        return kind == AssemblySectionKind::ThreadData || kind == AssemblySectionKind::ThreadZeroFill;
+    };
+    if (thread(first) && thread(second)) return AssemblySectionKind::ThreadData;
+    return zero_fill(first) && zero_fill(second) ? AssemblySectionKind::ZeroFill
+                                                 : AssemblySectionKind::WritableData;
+}
+
 std::pair<std::string, std::string> named_section_properties(
     ObjectFormat format, const AssemblySectionRequest& request) {
     if (format == ObjectFormat::MachO) {

@@ -55,6 +55,10 @@ struct AssemblySymbolRequest {
     bool mergeable{};
 };
 
+// The kind of a section that holds objects of both kinds.
+[[nodiscard]] AssemblySectionKind shared_section_kind(AssemblySectionKind first,
+                                                      AssemblySectionKind second);
+
 // Physical section identity and flags for an explicit placement.
 [[nodiscard]] std::pair<std::string, std::string> named_section_properties(
     ObjectFormat format, const AssemblySectionRequest& request);

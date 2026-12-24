@@ -1620,6 +1620,26 @@ if(BUILD_TESTING)
         X86_64_LABELS endian.little
         ARGS -DCC=$<TARGET_FILE:cross_cc>
              -DSOURCE=${CMAKE_SOURCE_DIR}/test/middle/data/initializer_values.x)
+    cross_target_tests(cross_shared_sections "${CMAKE_SOURCE_DIR}/test/middle/data/shared_sections.cmake"
+        ARCHS x86_64 aarch64 mips powerpc
+        LABELS check.compile middle backend.native feature.object
+        ARGS -DCC=$<TARGET_FILE:cross_cc>
+             -DSOURCE=${CMAKE_SOURCE_DIR}/test/middle/data/shared_sections.x)
+    foreach(level IN ITEMS O0 O2)
+        add_test(NAME cross_runtime_shared_sections_${level}
+            COMMAND "${CMAKE_COMMAND}"
+                -DCC=$<TARGET_FILE:cross_cc>
+                -DHOST_CXX=${CMAKE_CXX_COMPILER}
+                -DSOURCE=${CMAKE_SOURCE_DIR}/test/middle/data/shared_sections.x
+                -DRUNNER=${CMAKE_SOURCE_DIR}/test/support/native_entry.cpp
+                -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/shared-sections-${level}
+                -DENTRY=shared_section_entry
+                -DEXPECTED=0
+                -DCC_FLAGS=-${level}
+                -P "${CMAKE_SOURCE_DIR}/test/support/run_native.cmake")
+        set_tests_properties(cross_runtime_shared_sections_${level} PROPERTIES
+            LABELS "check.runtime;arch.x86_64;backend.native;middle;feature.object;opt.${level}")
+    endforeach()
     foreach(level IN ITEMS O0 O2)
         add_test(NAME cross_runtime_patch_relocatable_${level}
             COMMAND "${CMAKE_COMMAND}"

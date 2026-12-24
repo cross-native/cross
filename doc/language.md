@@ -1176,7 +1176,7 @@ creates a value that a loader can rewrite after linking.
 
 | Attribute | Effect |
 | --- | --- |
-| `section("name")` | Place a definition in a named section. Function and object placements in one physical section must require compatible section flags. |
+| `section("name")` | Place a definition in a named section. Constant, initialized, and zero objects can share one, which is then writable and stored in the file; functions and objects, or thread-local and other objects, only where their section flags agree. |
 | `used`, `retain` | Always emit; `retain` also keeps it through linker garbage collection. |
 | `export` | Keep a `global` function or object external under [`-fwhole-program`](invoke.md#whole-program-compilation). |
 | `weak`, `alias("name")`, `weakref("name")` | Weak definitions, aliases, and weak references. |
