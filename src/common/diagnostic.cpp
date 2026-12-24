@@ -14,6 +14,7 @@ std::span<const WarningInfo, warning_count> warning_table() {
          "taking the address of a packed member that may be under-aligned"},
         {"aligned-typedef-size", true,
          "typedef alignment adds padding beyond its record's size"},
+        {"array-bounds", false, "subscripts outside an array or a single object"},
         {"cast-function-type", false, "explicit casts between incompatible function pointers"},
         {"conversion", false,
          "implicit integer conversions that may change a value"},

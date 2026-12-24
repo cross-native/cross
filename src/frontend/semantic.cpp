@@ -21924,7 +21924,7 @@ public:
     static bool wanted(Program& program, const Diagnostics& diagnostics) {
         if (diagnostics.enabled(Warning::SignCompare) || conversions(diagnostics) ||
             cast_warnings(diagnostics) || diagnostics.enabled(Warning::MissingFieldInitializers) ||
-            diagnostics.enabled(Warning::ReturnType)) return true;
+            diagnostics.enabled(Warning::ArrayBounds) || diagnostics.enabled(Warning::ReturnType)) return true;
         for (const auto& function : program.functions)
             for (const auto& attribute : function->attributes) {
                 if (attribute.name == "expand") return true;
@@ -22486,6 +22486,54 @@ private:
             type_name(callable_parameter_type(right_type, ParameterMode::In)) + "'");
     }
 
+    // --- -Warray-bounds ---
+
+    static const Expr& unparenthesized(const Expr& expression) {
+        const auto* node = &expression;
+        while (node->kind == Expr::Kind::Parenthesized && node->left) node = node->left.get();
+        return *node;
+    }
+
+    // A constant subscript outside its array, and one of the address of an
+    // object that is no array element, which has only element 0. `&` may
+    // take the address of the element past the end.
+    EvaluationTask<void> subscript_async(const Expr& node, bool addressed) {
+        if (library_ || unselected_ || !node.left || !node.right ||
+            !diagnostics_.enabled(Warning::ArrayBounds)) co_return;
+        const auto& base = unparenthesized(*node.left);
+        TypePtr object;
+        if (base.kind == Expr::Kind::Unary && base.text == "&" && base.left) {
+            const auto& operand = unparenthesized(*base.left);
+            if (operand.kind == Expr::Kind::Name || (operand.kind == Expr::Kind::Binary &&
+                    (operand.text == "member" || operand.text == "pointer_member")))
+                object = type(operand, false);
+        }
+        const auto array = object ? object : type(base, false);
+        if (!array || (!object && (array->kind != Type::Kind::Array || !array->lanes))) co_return;
+        const auto index = co_await constant_async(*node.right);
+        const auto kind = index ? arithmetic(index->type) : std::nullopt;
+        if (kind && !kind->floating) {
+            const bool negative = integer_negative(index->integer, kind->integer);
+            const auto value = mask_to(negative ? negate(index->integer) : index->integer, kind->integer.bits);
+            const auto last = (object ? 1U : array->lanes) - (addressed ? 0U : 1U);
+            if (!negative && value.high == 0 && value.low <= last) co_return;
+            warn(Warning::ArrayBounds, node.right->location, "subscript " + std::string(negative ? "-" : "") +
+                to_decimal(value) + " is outside the " + (object ? "single object of type '" : "bounds of '") +
+                type_name(array) + "'");
+        } else if (object) {
+            warn(Warning::ArrayBounds, node.right->location, "a subscript other than 0 is outside the single "
+                "object of type '" + type_name(array) + "'");
+        }
+    }
+
+    // Whether a constant condition leaves a branch unselected: `taken` tells
+    // which truth value selects it.
+    EvaluationTask<bool> unselected_async(const Expr& condition, bool taken) {
+        if (!diagnostics_.enabled(Warning::ArrayBounds)) co_return false;
+        const auto constant = co_await constant_async(condition);
+        co_return constant && !constant->pointer() && constant->truthy() != taken;
+    }
+
     // --- Call checkers ---
 
     EvaluationTask<void> call_async(const Expr& call) {
@@ -22689,15 +22737,29 @@ private:
 
     EvaluationTask<void> expression_async(const Expr& node) {
         if (node.kind == Expr::Kind::Quote) co_return;
+        const bool addressed = addressed_ == &node;
+        if (node.kind == Expr::Kind::Unary && node.text == "&" && node.left)
+            addressed_ = &unparenthesized(*node.left);
         if (node.left) co_await expression_async(*node.left);
         const bool member = node.kind == Expr::Kind::Binary &&
             (node.text == "member" || node.text == "pointer_member");
-        if (node.right && !member) co_await expression_async(*node.right);
-        if (node.third) co_await expression_async(*node.third);
+        const bool selects = node.kind == Expr::Kind::Conditional ||
+            (node.kind == Expr::Kind::Binary && (node.text == "&&" || node.text == "||"));
+        const bool unselected = unselected_;
+        if (node.right && !member) {
+            unselected_ = unselected || (selects && co_await unselected_async(*node.left, node.text != "||"));
+            co_await expression_async(*node.right);
+        }
+        if (node.third) {
+            unselected_ = unselected || (selects && co_await unselected_async(*node.left, false));
+            co_await expression_async(*node.third);
+        }
+        unselected_ = unselected;
         for (const auto& argument : node.arguments) co_await expression_async(*argument);
         for (const auto& entry : node.initializer_entries)
             if (entry.value) co_await expression_async(*entry.value);
-        if (node.kind == Expr::Kind::Binary) co_await comparison_async(node);
+        if (node.kind == Expr::Kind::Binary && node.text == "index") co_await subscript_async(node, addressed);
+        else if (node.kind == Expr::Kind::Binary) co_await comparison_async(node);
         else if (node.kind == Expr::Kind::Cast) co_await cast_async(node);
         else if (node.kind == Expr::Kind::CompoundLiteral && node.left)
             co_await conversion_async(*node.left, node.type);
@@ -22755,8 +22817,16 @@ private:
         if (selects) selectors_.push_back(type(*node.condition));
         for (const auto& increment : node.increments) co_await expression_async(*increment);
         for (const auto& child : node.statements) co_await statement_async(*child);
-        if (node.first && node.kind != Statement::Kind::For) co_await statement_async(*node.first);
-        if (node.second) co_await statement_async(*node.second);
+        const bool unselected = unselected_, branches = node.kind == Statement::Kind::If && node.condition;
+        if (node.first && node.kind != Statement::Kind::For) {
+            unselected_ = unselected || (branches && co_await unselected_async(*node.condition, true));
+            co_await statement_async(*node.first);
+        }
+        if (node.second) {
+            unselected_ = unselected || (branches && co_await unselected_async(*node.condition, false));
+            co_await statement_async(*node.second);
+        }
+        unselected_ = unselected;
         if (selects) selectors_.pop_back();
         if (scoped) types_.local_types.resize(saved);
         forget();
@@ -22766,6 +22836,10 @@ private:
     Diagnostics& diagnostics_;
     const FunctionDecl& function_;
     CheckerEvaluators& checkers_;
+    // The operand of the `&` that the walk entered last.
+    const Expr* addressed_{};
+    // Within a branch that a constant condition does not select.
+    bool unselected_{};
     // The types that the enclosing switches select on.
     std::vector<TypePtr> selectors_;
     std::uint64_t resources_{program_.evaluation_resource_errors};

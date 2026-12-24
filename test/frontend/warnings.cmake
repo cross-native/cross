@@ -559,6 +559,61 @@ endforeach()
 expect_count(enum_conversion 14)
 expect_clean(enum_conversion_default "${enum_conversion}" -Wall -Wextra)
 
+# --- -Warray-bounds ---
+
+set(array_bounds [=[
+struct point { f32 x; f32 y; u32 cells[4]; };
+struct open { u32 count; u32 items[]; };
+enum { room = 4 };
+global u32 f(in struct point *p, in u32 (*rows)[3], in i32 k) {
+    u32 local = 1;
+    return p->cells[room] +
+        *&p->cells[5] +
+        rows[7][-1] +
+        (u32)(&p->x)[k] +
+        (&local)[1] +
+        (&p->cells)[1][0];
+}
+]=])
+expect(array_bounds "${array_bounds}"
+    "array_bounds.x:6:21: warning: subscript 4 is outside the bounds of 'u32\\[4\\]' \\[-Warray-bounds\\]" -Wall)
+foreach(pattern IN ITEMS
+        "array_bounds.x:7:20: warning: subscript 5 is outside the bounds of 'u32\\[4\\]'"
+        "array_bounds.x:8:17: warning: subscript -1 is outside the bounds of 'u32\\[3\\]'"
+        "array_bounds.x:9:22: warning: a subscript other than 0 is outside the single object of type 'f32'"
+        "array_bounds.x:10:18: warning: subscript 1 is outside the single object of type 'u32'"
+        "array_bounds.x:11:21: warning: subscript 1 is outside the single object of type 'u32\\[4\\]'")
+    if(NOT err MATCHES "${pattern}")
+        message(FATAL_ERROR "array_bounds: expected '${pattern}'\n${err}")
+    endif()
+endforeach()
+expect_count(array_bounds 6)
+expect_clean(array_bounds_default "${array_bounds}")
+expect_clean(array_bounds_disabled "${array_bounds}" -Wall -Wno-array-bounds)
+# Valid subscripts: variable ones of an array, through a pointer, from an
+# element's address, of an array without a bound, and the address past the
+# end; and those that a constant condition leaves out.
+expect_clean(array_bounds_valid [=[
+struct point { f32 x; f32 y; u32 cells[4]; };
+struct open { u32 count; u32 items[]; };
+enum { room = 4 };
+static u32 pick<u32 I>(in struct point *p) {
+    if (I < room) return p->cells[I];
+    return 0;
+}
+global u32 f(in struct point *p, in u32 k, in struct open *o, in u32 *q) {
+    u32 sum = p->cells[3] + p->cells[k] + o->items[9] + q[5] + (&q[2])[1] + (&p->cells[1])[2] + (&*q)[4] +
+        (&p->cells)[0][1] + (u32)(&p->x)[0];
+    const u32 *end = &p->cells[room];
+    const f32 *past = &(&p->x)[1];
+    if (room > 8) sum += p->cells[7];
+    else sum += p->cells[0];
+    sum += room > 8 ? p->cells[8] : p->cells[1];
+    if (room > 8 && p->cells[9] != 0) sum += 1;
+    return sum + (u32)(end - p->cells) + (u32)(past != &p->x) + pick::<9>(p) + pick::<2>(p);
+}
+]=] -Wall)
+
 # --- Groups, -Werror, -w, and unknown options ---
 
 expect_clean(order_independent "${unused_local}" -Wno-unused-variable -Wall)

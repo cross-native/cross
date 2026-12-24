@@ -505,13 +505,15 @@ static std::vector<OptionDefinition> with_warning_options(std::vector<OptionDefi
                           OptionImplementation::Implemented, std::move(description),
                           std::move(enabled_by)});
     };
-    group("all", "enable -Wunused, -Wformat, -Wreturn-type, -Wuninitialized, and -Wmaybe-uninitialized");
+    group("all", "enable -Wunused, -Warray-bounds, -Wformat, -Wreturn-type, -Wuninitialized, and "
+                 "-Wmaybe-uninitialized");
     group("extra", "enable -Wcast-function-type, -Wimplicit-fallthrough, -Wmissing-field-initializers, "
                    "-Wsign-compare, -Wuninitialized, and, with -Wunused, -Wunused-parameter");
     group("unused", "enable every -Wunused- warning", {{"w.all"}});
     group("error", "make every warning an error");
     group("fatal-errors", "stop at the first error, including a promoted warning");
     const std::unordered_map<std::string_view, std::vector<std::vector<std::string>>> enabled_by{
+        {"array-bounds", {{"w.all"}}},
         {"cast-function-type", {{"w.extra"}}},
         {"float-conversion", {{"w.conversion"}}},
         {"format", {{"w.all"}}},

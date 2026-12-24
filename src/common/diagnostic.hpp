@@ -25,6 +25,7 @@ enum class DiagnosticLevel { Note, Warning, Error };
 enum class Warning : std::uint8_t {
     AddressOfPackedMember,
     AlignedTypedefSize,
+    ArrayBounds,
     CastFunctionType,
     Conversion,
     Cpp,
@@ -57,7 +58,7 @@ struct WarningInfo {
     bool enabled_by_default{};
     std::string_view description;
 };
-inline constexpr std::size_t warning_count = 26;
+inline constexpr std::size_t warning_count = 27;
 std::span<const WarningInfo, warning_count> warning_table();
 inline std::string_view warning_name(Warning warning) {
     return warning_table()[static_cast<std::size_t>(warning)].name;
