@@ -4688,14 +4688,14 @@ private:
         for (const auto& function : managed_.functions) {
             for (const auto& value : function.values) {
                 if (value.kind != mir::ValueKind::PatchValue ||
-                    !value.patch_sink || !collected.insert(value.patch_id).second) {
+                    !value.rare->patch_sink || !collected.insert(value.rare->patch_id).second) {
                     continue;
                 }
-                const auto& object = hir_.object(value.patch_sink->object);
+                const auto& object = hir_.object(value.rare->patch_sink->object);
                 bundle_.object_definitions.insert(object.id.value);
                 if (std::ranges::any_of(
                         patches_, [&](const PatchEmission& patch) {
-                            return patch.sink == *value.patch_sink;
+                            return patch.sink == *value.rare->patch_sink;
                         })) {
                     diagnostics_.error(
                         value.location,
@@ -4711,8 +4711,8 @@ private:
                 }
                 patches_.push_back(
                     {assembly_local_prefix(format_) + "cross.patch.value." +
-                         std::to_string(value.patch_id) + ".end",
-                     bits / 8, *value.patch_sink});
+                         std::to_string(value.rare->patch_id) + ".end",
+                     bits / 8, *value.rare->patch_sink});
             }
         }
     }

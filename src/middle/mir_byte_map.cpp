@@ -123,7 +123,7 @@ struct ByteMap {
                 bb.terminator.successors.front() != (block == latch ? loop.header : latch))) return false;
             for (auto id : bb.values) {
                 const auto& v = get(id);
-                if (v.patch_sink || v.bit_field_region || v.is_volatile_access || v.partial_update_read ||
+                if (v.rare->patch_sink || v.bit_field_region || v.is_volatile_access || v.partial_update_read ||
                     v.lane_access) return false;
                 if (v.kind == K::Phi) {
                     if (block != loop.header) return false;

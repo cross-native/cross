@@ -23,7 +23,7 @@
 
 namespace cross {
 
-namespace mir { enum class CastOperation; }
+namespace mir { enum class CastOperation : std::uint8_t; }
 
 class Diagnostics;
 class SourceManager;

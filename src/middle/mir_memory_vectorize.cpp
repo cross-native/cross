@@ -537,7 +537,7 @@ bool form_loop_fills(ManagedFunction& function, hir::Module& module,
                 return !loop.blocks.contains(use.block.value);
             })) continue;
         if (std::ranges::any_of(pattern->values, [&](auto id) {
-                return function.values[id].patch_sink.has_value();
+                return function.values[id].rare->patch_sink.has_value();
             })) continue;
 
         auto& header = function.blocks[loop.header.value];

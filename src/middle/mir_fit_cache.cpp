@@ -62,6 +62,10 @@ struct KeyWriter {
         put(field.has_value());
         if (field) put(*field);
     }
+    template<class T> void put(const Rare<T>& field) {
+        put(field.get() != nullptr);
+        if (field.get()) put(*field.get());
+    }
     template<class T> void put(const std::vector<T>& field) {
         put(field.size());
         for (const auto& value : field) put(value);
@@ -297,6 +301,11 @@ private:
             get(value);
             field = std::move(value);
         }
+    }
+    template<class T> void get(Rare<T>& field) {
+        bool present{};
+        get(present);
+        if (present && valid_) get(field.edit());
     }
     template<class T> void get(std::vector<T>& field) {
         const auto count = number();

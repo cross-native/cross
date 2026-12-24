@@ -6,7 +6,7 @@
 #include "target/mips/instructions.hpp"
 
 namespace cross::mir {
-enum class CastOperation;
+enum class CastOperation : std::uint8_t;
 struct ManagedFunction;
 }
 

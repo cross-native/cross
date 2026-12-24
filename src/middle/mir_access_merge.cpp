@@ -163,7 +163,7 @@ private:
 
     static bool plain(const ManagedValue& value) {
         return !value.is_volatile_access && !value.bit_field_region && !value.partial_update_read &&
-               !value.lane_access && !value.copy_out_read && !value.patch_sink;
+               !value.lane_access && !value.copy_out_read && !value.rare->patch_sink;
     }
 
     static bool same_storage(MemoryAddress left, MemoryAddress right) {
@@ -183,7 +183,7 @@ private:
 
     std::optional<std::uint64_t> constant(ValueId id) const {
         const auto& value = function_.values[id.value];
-        if (value.kind != K::ConstantInteger || value.integer_high || value.patch_sink) return std::nullopt;
+        if (value.kind != K::ConstantInteger || value.integer_high || value.rare->patch_sink) return std::nullopt;
         return value.integer;
     }
 
@@ -405,7 +405,7 @@ private:
         unsigned shift = 0;
         while (!number) {
             const auto& value = function_.values[source.value];
-            if (value.patch_sink) return std::nullopt;
+            if (value.rare->patch_sink) return std::nullopt;
             if (value.kind == K::Cast) {
                 const auto from = integer_bits(module_, function_.values[value.operands.front().value].type);
                 if (!from || !(value.cast == C::Truncate || value.cast == C::Reinterpret ||

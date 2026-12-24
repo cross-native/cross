@@ -69,7 +69,7 @@ mir::ManagedModule shared_patch_module() {
     auto module = valid_module();
     auto& function = module.functions.front();
     function.values.front().kind = mir::ValueKind::PatchValue;
-    function.values.front().patch_id = 1;
+    function.values.front().rare.edit().patch_id = 1;
     auto copy = function.values.front();
     copy.id = {1};
     function.values.push_back(copy);
@@ -256,7 +256,7 @@ int main() {
                 auto module = shared_patch_module();
                 module.object_definitions.insert(0);
                 for (auto& value : module.functions.front().values)
-                    value.patch_sink = mir::PatchSink{{0}, 0, representation, storage_bytes};
+                    value.rare.edit().patch_sink = mir::PatchSink{{0}, 0, representation, storage_bytes};
                 std::ostringstream output;
                 Diagnostics diagnostics(output);
                 const bool expected = representation == PatchAddressRepresentation::FlatUptr &&

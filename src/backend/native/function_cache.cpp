@@ -36,6 +36,10 @@ public:
         put(value.has_value());
         if (value) put(*value);
     }
+    template<class T> void put(const Rare<T>& value) {
+        put(value.get() != nullptr);
+        if (value.get()) put(*value.get());
+    }
     template<class T> void put(const std::vector<T>& values) {
         number(values.size());
         for (const auto& value : values) put(value);
@@ -96,26 +100,29 @@ public:
             distinct, result, rounded_alignment, variadic_binding);
     }
     void put(const mir::ManagedValue& node) {
-        const auto& [id, location, inline_site, type, kind, unary, binary, cast, intrinsic,
-            atomic, memory_order, failure_order, integer, integer_high, parameter_index,
-            parameter_byte_offset, parameter_address, parameter_memory, parameter_unused,
-            parameter_fields, variadic_state, slot, bit_field_region, partial_update_read,
-            lane_access, copy_out_read, callee, call_signature, label, object, patch_sink,
-            patch_initial_address, patch_id, is_volatile_access, undefines_memory, keep_in_loop, array_bounds_trap,
-            must_tail, memory_alignment, aggregate_initializer_store,
-            type_classes, access_record, access_offset, effect_input, effect_output,
-            instruction_form, operands, call_arguments, incoming, call_probe] = node;
+        const auto& [id, type, kind, unary, binary, cast, intrinsic, atomic, memory_order,
+            failure_order, is_volatile_access, must_tail, undefines_memory, keep_in_loop,
+            array_bounds_trap, partial_update_read, copy_out_read, aggregate_initializer_store,
+            parameter_address, parameter_memory, parameter_unused, parameter_fields, parameter_index,
+            parameter_byte_offset, integer, integer_high, location, inline_site, operands,
+            call_arguments, incoming, effect_input, effect_output, slot, callee, call_signature,
+            label, object, memory_alignment, type_classes, access_record, access_offset,
+            bit_field_region, lane_access, variadic_state, instruction_form, call_probe, rare] = node;
         // The bounds marker is only read by the MIR optimizer.
         (void)keep_in_loop;
         (void)array_bounds_trap;
-        fields(id, location, inline_site, type, kind, unary, binary, cast, intrinsic, atomic,
-            memory_order, failure_order, integer, integer_high, parameter_index,
-            parameter_byte_offset, parameter_address, parameter_memory, parameter_unused,
-            parameter_fields, variadic_state, slot, bit_field_region, partial_update_read,
-            lane_access, copy_out_read, callee, call_signature, label, object, patch_sink,
-            patch_initial_address, patch_id, is_volatile_access, undefines_memory, must_tail, memory_alignment,
-            aggregate_initializer_store, type_classes, access_record, access_offset, effect_input, effect_output,
-            instruction_form, operands, call_arguments, incoming, call_probe);
+        fields(id, type, kind, unary, binary, cast, intrinsic, atomic, memory_order,
+            failure_order, is_volatile_access, must_tail, undefines_memory,
+            partial_update_read, copy_out_read, aggregate_initializer_store,
+            parameter_address, parameter_memory, parameter_unused, parameter_fields, parameter_index,
+            parameter_byte_offset, integer, integer_high, location, inline_site, operands,
+            call_arguments, incoming, effect_input, effect_output, slot, callee, call_signature,
+            label, object, memory_alignment, type_classes, access_record, access_offset,
+            bit_field_region, lane_access, variadic_state, instruction_form, call_probe, rare);
+    }
+    void put(const mir::ManagedValue::RareMembers& node) {
+        const auto& [patch_sink, patch_initial_address, patch_id] = node;
+        fields(patch_sink, patch_initial_address, patch_id);
     }
     void put(const mir::ManagedEffect& node) {
         const auto& [id, location, kind, input, operation, incoming] = node;
@@ -549,7 +556,7 @@ bool cacheable_functions(const TargetBackend& backend, const mir::ManagedModule&
         const auto& name = hir.functions[body.source.value].source_name;
         if (body.interface_registers && body.interface_registers != backend.interface_registers())
             reason = "function '" + name + "' has its own interface registers";
-        else if (std::ranges::any_of(body.values, [](const auto& value) { return value.patch_sink.has_value(); }))
+        else if (std::ranges::any_of(body.values, [](const auto& value) { return value.rare->patch_sink.has_value(); }))
             reason = "function '" + name + "' contains a patch site";
     }
     if (reason.empty()) return true;

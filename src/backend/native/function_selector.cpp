@@ -625,13 +625,13 @@ void FunctionSelector::lower_value(const mir::ManagedValue& item) {
 void FunctionSelector::lower_patch(const mir::ManagedValue& item) {
     const auto bits = bits_of(item.id);
     const auto address = new_register(word_bits_);
-    machine::SymbolOperand cell{patch_cell_label(item.patch_id), 0, false, {}};
-    cell.patch_cell = item.patch_id;
+    machine::SymbolOperand cell{patch_cell_label(item.rare->patch_id), 0, false, {}};
+    cell.patch_cell = item.rare->patch_id;
     symbol_address(address, std::move(cell), {});
     auto load = target(facts_.patch_load);
     load.operands = {register_operand(address), immediate_operand(item.integer)};
-    if (item.patch_initial_address) {
-        const auto& initial = *item.patch_initial_address;
+    if (item.rare->patch_initial_address) {
+        const auto& initial = *item.rare->patch_initial_address;
         machine::SymbolOperand symbol;
         symbol.object = initial.object;
         symbol.function = initial.function;
@@ -649,7 +649,7 @@ void FunctionSelector::lower_patch(const mir::ManagedValue& item) {
     }
     load.defs = {reg(item.id)};
     load.uses = {address};
-    load.patch = machine::PatchSite{item.patch_id, bits, item.patch_sink};
+    load.patch = machine::PatchSite{item.rare->patch_id, bits, item.rare->patch_sink};
     load.may_load = true;
     load.has_side_effects = true;
     emit(std::move(load));

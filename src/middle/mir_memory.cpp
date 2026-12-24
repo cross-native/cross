@@ -2643,7 +2643,7 @@ std::optional<ValueId> form_address_again(ManagedFunction& function, ValueId add
         if (reaches(at) || std::find(formation.begin(), formation.end(), at) != formation.end())
             continue;
         const auto& step = function.values[at.value];
-        if (step.patch_sink) return std::nullopt;
+        if (step.rare->patch_sink) return std::nullopt;
         if (ready || step.kind == ValueKind::ConstantInteger ||
             step.kind == ValueKind::SlotAddress || step.kind == ValueKind::GlobalAddress) {
             formation.push_back(at);
@@ -2669,7 +2669,7 @@ std::optional<ValueId> form_address_again(ManagedFunction& function, ValueId add
                 const auto& other = function.values[id.value];
                 return other.kind == again.kind && other.type == again.type &&
                        other.slot == again.slot && other.cast == again.cast &&
-                       other.object == again.object && !other.patch_sink &&
+                       other.object == again.object && !other.rare->patch_sink &&
                        other.integer == again.integer &&
                        other.integer_high == again.integer_high &&
                        other.operands == again.operands;
@@ -3343,9 +3343,9 @@ void find_invariant_objects(const ManagedModule& module, const hir::Module& hir,
         const UseLists uses(function);
         for (const auto& value : function.values) {
             const auto node = frame.values + value.id.value;
-            if (value.patch_sink) observe_storage(value.patch_sink->object);
-            if (value.patch_initial_address && value.patch_initial_address->object)
-                observe_storage(*value.patch_initial_address->object);
+            if (value.rare->patch_sink) observe_storage(value.rare->patch_sink->object);
+            if (value.rare->patch_initial_address && value.rare->patch_initial_address->object)
+                observe_storage(*value.rare->patch_initial_address->object);
             if (value.kind == ValueKind::GlobalStore) observe(address(*value.object));
             if (value.kind == ValueKind::Call) {
                 for (const auto& arg : value.call_arguments)
@@ -3463,9 +3463,9 @@ bool discard_write_only_objects(ManagedModule& module,
         for (const auto& block : function.blocks) {
             for (const auto id : block.values) {
                 const auto& value = function.values[id.value];
-                if (value.patch_initial_address &&
-                    value.patch_initial_address->object) {
-                    kept[value.patch_initial_address->object->value] = true;
+                if (value.rare->patch_initial_address &&
+                    value.rare->patch_initial_address->object) {
+                    kept[value.rare->patch_initial_address->object->value] = true;
                 }
                 if (!value.object) continue;
                 const auto object = value.object->value;

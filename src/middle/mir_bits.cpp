@@ -583,7 +583,7 @@ std::optional<Step> unit_step(const ManagedFunction& function, const hir::Module
     if (op.kind != ValueKind::Binary || op.operands.size() != 2 ||
         !detail::integer_bits(module, op.type)) return {};
     const auto& one = function.values[op.operands[1].value];
-    if (one.kind != ValueKind::ConstantInteger || one.patch_sink || one.integer != 1 || one.integer_high) return {};
+    if (one.kind != ValueKind::ConstantInteger || one.rare->patch_sink || one.integer != 1 || one.integer_high) return {};
     const auto& input = function.values[op.operands[0].value];
     if (op.type != input.type) return {};
     if (narrow && (input.kind != ValueKind::Cast ||
@@ -608,7 +608,7 @@ bool fold_shift_count(ManagedFunction& function, const hir::Module& module, cons
     const auto& test = function.values[term.value->value];
     if (test.kind != K::Binary || (test.binary != B::NotEqual && test.binary != B::Equal)) return false;
     const auto& zero = function.values[test.operands[1].value];
-    if (zero.kind != K::ConstantInteger || zero.patch_sink || zero.integer || zero.integer_high) return false;
+    if (zero.kind != K::ConstantInteger || zero.rare->patch_sink || zero.integer || zero.integer_high) return false;
     const bool inverted = test.binary == B::Equal;
     const auto latch = term.successors[inverted];
     const auto exit = term.successors[!inverted];
@@ -644,7 +644,7 @@ bool fold_shift_count(ManagedFunction& function, const hir::Module& module, cons
     for (const auto block : {header.id, latch}) {
         for (const auto id : function.blocks[block.value].values) {
             const auto& v = function.values[id.value];
-            if (v.effect_input || v.patch_sink) return false;
+            if (v.effect_input || v.rare->patch_sink) return false;
             // The promoted count may already be extended for both the
             // increment and an exit use. It follows the same substitution.
             if (v.kind == K::Cast && (v.cast == CastOperation::ZeroExtend ||
@@ -653,7 +653,7 @@ bool fold_shift_count(ManagedFunction& function, const hir::Module& module, cons
             if (v.kind == K::Phi && id != input.id) {
                 const auto initial = detail::incoming_from(v, loop.preheader);
                 const auto update = detail::incoming_from(v, latch);
-                if (!initial || !update || function.values[initial->value].patch_sink) return false;
+                if (!initial || !update || function.values[initial->value].rare->patch_sink) return false;
                 if (seed && *increment != *update) return false;
                 if (seed && *seed != *initial) {
                     const auto& a = function.values[seed->value];

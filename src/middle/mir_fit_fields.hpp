@@ -29,24 +29,27 @@ void mir_fields(Archive& archive, T&& node) {
 }
 template<class Archive, class T> requires std::is_same_v<std::remove_cvref_t<T>, mir::ManagedValue>
 void mir_fields(Archive& archive, T&& node) {
-    auto&& [id, location, inline_site, type, kind, unary, binary, cast, intrinsic,
-        atomic, memory_order, failure_order, integer, integer_high, parameter_index,
-        parameter_byte_offset, parameter_address, parameter_memory, parameter_unused,
-        parameter_fields, variadic_state, slot, bit_field_region, partial_update_read,
-        lane_access, copy_out_read, callee, call_signature, label, object, patch_sink,
-        patch_initial_address, patch_id, is_volatile_access, undefines_memory, keep_in_loop, array_bounds_trap, must_tail,
-        memory_alignment, aggregate_initializer_store,
-        type_classes, access_record, access_offset, effect_input, effect_output,
-        instruction_form, operands, call_arguments, incoming, call_probe] = node;
-    archive(id, location, inline_site, type, kind, unary, binary, cast, intrinsic, atomic,
-        memory_order, failure_order, integer, integer_high, parameter_index,
-        parameter_byte_offset, parameter_address, parameter_memory, parameter_unused,
-        parameter_fields, variadic_state, slot, bit_field_region, partial_update_read,
-        lane_access, copy_out_read, callee, call_signature, label, object, patch_sink,
-        patch_initial_address, patch_id, is_volatile_access, undefines_memory, keep_in_loop, array_bounds_trap, must_tail,
-        memory_alignment, aggregate_initializer_store,
-        type_classes, access_record, access_offset, effect_input, effect_output,
-        instruction_form, operands, call_arguments, incoming, call_probe);
+    auto&& [id, type, kind, unary, binary, cast, intrinsic, atomic, memory_order,
+        failure_order, is_volatile_access, must_tail, undefines_memory, keep_in_loop,
+        array_bounds_trap, partial_update_read, copy_out_read, aggregate_initializer_store,
+        parameter_address, parameter_memory, parameter_unused, parameter_fields, parameter_index,
+        parameter_byte_offset, integer, integer_high, location, inline_site, operands,
+        call_arguments, incoming, effect_input, effect_output, slot, callee, call_signature,
+        label, object, memory_alignment, type_classes, access_record, access_offset,
+        bit_field_region, lane_access, variadic_state, instruction_form, call_probe, rare] = node;
+    archive(id, type, kind, unary, binary, cast, intrinsic, atomic, memory_order,
+        failure_order, is_volatile_access, must_tail, undefines_memory, keep_in_loop,
+        array_bounds_trap, partial_update_read, copy_out_read, aggregate_initializer_store,
+        parameter_address, parameter_memory, parameter_unused, parameter_fields, parameter_index,
+        parameter_byte_offset, integer, integer_high, location, inline_site, operands,
+        call_arguments, incoming, effect_input, effect_output, slot, callee, call_signature,
+        label, object, memory_alignment, type_classes, access_record, access_offset,
+        bit_field_region, lane_access, variadic_state, instruction_form, call_probe, rare);
+}
+template<class Archive, class T> requires std::is_same_v<std::remove_cvref_t<T>, mir::ManagedValue::RareMembers>
+void mir_fields(Archive& archive, T&& node) {
+    auto&& [patch_sink, patch_initial_address, patch_id] = node;
+    archive(patch_sink, patch_initial_address, patch_id);
 }
 template<class Archive, class T> requires std::is_same_v<std::remove_cvref_t<T>, mir::ManagedEffect>
 void mir_fields(Archive& archive, T&& node) {

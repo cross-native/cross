@@ -1414,9 +1414,9 @@ bool number_patch_sites(const hir::Module& hir, mir::ManagedModule& managed, mir
     for (auto& function : managed.functions) {
         for (auto& value : function.values) {
             if (value.kind != mir::ValueKind::PatchValue) continue;
-            auto [site, fresh] = sites.try_emplace(value.patch_id);
+            auto [site, fresh] = sites.try_emplace(value.rare->patch_id);
             if (fresh && !assign(site->second, hir.function(function.source))) return false;
-            value.patch_id = site->second;
+            value.rare.edit().patch_id = site->second;
         }
     }
     // Raw immediate fields have a separate label namespace.
@@ -1603,8 +1603,8 @@ void discard_unused_compound_literals(hir::Module& hir, data::Module& data,
             for (const auto id : block.values) {
                 const auto& value = function.values[id.value];
                 if (value.object) keep(*value.object);
-                if (value.patch_sink) keep(value.patch_sink->object);
-                if (value.patch_initial_address) address(*value.patch_initial_address);
+                if (value.rare->patch_sink) keep(value.rare->patch_sink->object);
+                if (value.rare->patch_initial_address) address(*value.rare->patch_initial_address);
             }
     while (!work.empty()) {
         const auto* object = data.find(work.back());
@@ -1669,8 +1669,8 @@ void internalize_whole_program(
                 if (value.callee) reference(module.function(*value.callee));
                 if (value.label) reference_label(*value.label);
                 if (value.object) reference_object(*value.object);
-                if (value.patch_sink) reference_object(value.patch_sink->object);
-                if (value.patch_initial_address) reference_address(*value.patch_initial_address);
+                if (value.rare->patch_sink) reference_object(value.rare->patch_sink->object);
+                if (value.rare->patch_initial_address) reference_address(*value.rare->patch_initial_address);
             }
         }
         for (const auto id : raw.object_references)

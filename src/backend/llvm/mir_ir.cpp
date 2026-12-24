@@ -1187,7 +1187,7 @@ private:
             return;
         }
         if (value.kind == ValueKind::PatchValue) {
-            if (value.patch_initial_address) {
+            if (value.rare->patch_initial_address) {
                 diagnostics_.error(value.location,
                     "LLVM debug serialization cannot preserve a relocatable $::patch immediate");
                 return;
@@ -1213,8 +1213,8 @@ private:
                                    "this $::patch value type");
                 return;
             }
-            const auto end = ".Lcross.patch.value." + std::to_string(value.patch_id) + ".end";
-            const bool first_use = emitted_patch_cells_.insert(value.patch_id).second;
+            const auto end = ".Lcross.patch.value." + std::to_string(value.rare->patch_id) + ".end";
+            const bool first_use = emitted_patch_cells_.insert(value.rare->patch_id).second;
             auto assembly = first_use
                 ? mnemonic + " $$" + to_decimal({value.integer, value.integer_high}) +
                     ", " + register_modifier + "\n" + end + ":"

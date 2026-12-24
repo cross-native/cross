@@ -214,7 +214,7 @@ void CallInterfaces::record_addresses(const mir::ManagedModule& managed, const d
         for (const auto& value : function.values) {
             if (value.kind == mir::ValueKind::FunctionAddress && value.callee)
                 functions[value.callee->value].address_taken = true;
-            if (value.patch_initial_address) record(*value.patch_initial_address);
+            if (value.rare->patch_initial_address) record(*value.rare->patch_initial_address);
         }
     }
 }

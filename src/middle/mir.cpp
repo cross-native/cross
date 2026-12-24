@@ -8490,8 +8490,8 @@ private:
         std::uint32_t identity{};
         if (copied) {
             const auto& original = current_.values[previous->second.value];
-            if (original.type != *type || original.patch_sink != sink ||
-                original.patch_initial_address != initial_address ||
+            if (original.type != *type || original.rare->patch_sink != sink ||
+                original.rare->patch_initial_address != initial_address ||
                 original.integer != (initial ? initial->value.low : 0) ||
                 original.integer_high != (initial ? initial->value.high : 0)) {
                 diagnostics_.error(expression.location,
@@ -8506,7 +8506,7 @@ private:
                 failed_ = true;
                 return std::nullopt;
             }
-            identity = original.patch_id;
+            identity = original.rare->patch_id;
         } else {
             if (sink) {
                 const auto key = std::pair{sink->object.value, sink->offset};
@@ -8526,10 +8526,10 @@ private:
             patch.integer = initial->value.low;
             patch.integer_high = initial->value.high;
         } else {
-            patch.patch_initial_address = *initial_address;
+            patch.rare.edit().patch_initial_address = *initial_address;
         }
-        patch.patch_id = identity;
-        if (sink) patch.patch_sink = *sink;
+        patch.rare.edit().patch_id = identity;
+        if (sink) patch.rare.edit().patch_sink = *sink;
         if (origin.source_unit && !copied) current_patch_origins_.emplace(origin, result);
         return result;
     }
@@ -9833,7 +9833,7 @@ bool verify_function(const ManagedFunction& function, const hir::Module& hir_mod
     for (const auto& block : function.blocks) {
         for (std::size_t order = 0; order < block.values.size(); ++order) {
             const auto& value = function.values[block.values[order].value];
-            if (value.patch_initial_address &&
+            if (value.rare->patch_initial_address &&
                 value.kind != ValueKind::PatchValue) {
                 fail(value.location,
                      "relocatable patch initial belongs only to a patch value");
@@ -10039,7 +10039,7 @@ bool verify_function(const ManagedFunction& function, const hir::Module& hir_mod
                 const auto& type = hir_module.type(value.type);
                 const bool metadata_clear =
                     !value.slot && !value.callee && !value.object &&
-                    !value.patch_sink && !value.label &&
+                    !value.rare->patch_sink && !value.label &&
                     value.call_arguments.empty() &&
                     !value.is_volatile_access;
                 if (!metadata_clear) {
@@ -10177,7 +10177,7 @@ bool verify_function(const ManagedFunction& function, const hir::Module& hir_mod
                     value.atomic == AtomicOperation::CompareExchange ? 3U
                                                                      : 2U;
                 if (value.operands.size() != expected_arity || value.slot ||
-                    value.callee || value.object || value.patch_sink ||
+                    value.callee || value.object || value.rare->patch_sink ||
                     !value.call_arguments.empty()) {
                     fail(value.location, "invalid atomic operation metadata");
                 } else if (fence) {
@@ -10405,7 +10405,7 @@ bool verify_function(const ManagedFunction& function, const hir::Module& hir_mod
                     });
                 if (!entity.variadic || value.variadic_state.empty() ||
                     binding == entity.variadic_bindings.end() || value.slot ||
-                    value.callee || value.object || value.patch_sink ||
+                    value.callee || value.object || value.rare->patch_sink ||
                     value.is_volatile_access ||
                     !value.call_arguments.empty()) {
                     fail(value.location, "invalid variadic-state value");
@@ -10432,14 +10432,14 @@ bool verify_function(const ManagedFunction& function, const hir::Module& hir_mod
                         fail(value.location, "slot address type mismatch");
                     }
                 }
-                if (value.callee || value.object || value.patch_sink ||
+                if (value.callee || value.object || value.rare->patch_sink ||
                     value.is_volatile_access ||
                     !value.call_arguments.empty()) {
                     fail(value.location,
                          "slot address carries unrelated metadata");
                 }
             } else if (value.kind == ValueKind::GlobalAddress) {
-                if (value.slot || value.callee || value.patch_sink ||
+                if (value.slot || value.callee || value.rare->patch_sink ||
                     value.is_volatile_access ||
                     !value.call_arguments.empty() || !value.object ||
                     value.object->value >= hir_module.objects.size()) {
@@ -10490,12 +10490,12 @@ bool verify_function(const ManagedFunction& function, const hir::Module& hir_mod
                     fail(value.location,
                          "slot operation volatile metadata mismatch");
                 }
-                if (value.callee || value.object || value.patch_sink ||
+                if (value.callee || value.object || value.rare->patch_sink ||
                     !value.call_arguments.empty()) {
                     fail(value.location, "slot operation carries non-slot metadata");
                 }
             } else if (value.kind == ValueKind::IndexedLoad) {
-                if (value.slot || value.callee || value.object || value.patch_sink ||
+                if (value.slot || value.callee || value.object || value.rare->patch_sink ||
                     !value.call_arguments.empty() ||
                     value.operands.size() != 2 ||
                     value.operands[0].value >= function.values.size() ||
@@ -10530,7 +10530,7 @@ bool verify_function(const ManagedFunction& function, const hir::Module& hir_mod
             } else if (value.kind == ValueKind::PointerLoad ||
                        value.kind == ValueKind::PointerStore) {
                 const bool store = value.kind == ValueKind::PointerStore;
-                if (value.slot || value.callee || value.object || value.patch_sink ||
+                if (value.slot || value.callee || value.object || value.rare->patch_sink ||
                     !value.call_arguments.empty() ||
                     value.operands.size() != (store ? 2U : 1U) ||
                     value.operands.front().value >= function.values.size()) {
@@ -10576,7 +10576,7 @@ bool verify_function(const ManagedFunction& function, const hir::Module& hir_mod
                 }
             } else if (value.kind == ValueKind::GlobalLoad ||
                        value.kind == ValueKind::GlobalStore) {
-                if (value.slot || value.callee || value.patch_sink ||
+                if (value.slot || value.callee || value.rare->patch_sink ||
                     !value.call_arguments.empty() || !value.object ||
                     value.object->value >= hir_module.objects.size()) {
                     fail(value.location, "global operation has an invalid object");
@@ -10606,7 +10606,7 @@ bool verify_function(const ManagedFunction& function, const hir::Module& hir_mod
                     hir::call_signature(hir_module, value.callee, {});
                 const auto& pointer = hir_module.type(value.type);
                 if (!signature || value.slot || value.object ||
-                    value.patch_sink || value.call_signature ||
+                    value.rare->patch_sink || value.call_signature ||
                     !value.operands.empty() || !value.call_arguments.empty() ||
                     pointer.kind != hir::Type::Kind::Pointer ||
                     !pointer.pointee ||
@@ -10778,7 +10778,7 @@ bool verify_function(const ManagedFunction& function, const hir::Module& hir_mod
                         }
                     }
                 }
-                if (value.patch_sink || value.object ||
+                if (value.rare->patch_sink || value.object ||
                     value.is_volatile_access) {
                     fail(value.location,
                          "call carries unrelated operation metadata");
@@ -10795,14 +10795,14 @@ bool verify_function(const ManagedFunction& function, const hir::Module& hir_mod
                 const auto bits =
                     valid_type ? type_bits(hir_module, value.type) : 0;
                 if (bits == 0 ||
-                    (!value.patch_initial_address &&
+                    (!value.rare->patch_initial_address &&
                      !fits_unsigned({value.integer, value.integer_high},
                                     bits))) {
                     fail(value.location,
                          "patch initial bits do not fit its type");
                 }
-                if (value.patch_initial_address) {
-                    const auto& address = *value.patch_initial_address;
+                if (value.rare->patch_initial_address) {
+                    const auto& address = *value.rare->patch_initial_address;
                     const bool identity_valid =
                         (address.kind == data::AddressKind::Object &&
                          address.object &&
@@ -10819,33 +10819,33 @@ bool verify_function(const ManagedFunction& function, const hir::Module& hir_mod
                              "invalid relocatable patch initial");
                     }
                 }
-                const auto [patch, first_use] = patch_ids.emplace(value.patch_id, &value);
+                const auto [patch, first_use] = patch_ids.emplace(value.rare->patch_id, &value);
                 if (!first_use && (patch->second->type != value.type ||
                     patch->second->integer != value.integer ||
                     patch->second->integer_high != value.integer_high ||
-                    patch->second->patch_initial_address != value.patch_initial_address ||
-                    patch->second->patch_sink != value.patch_sink)) {
+                    patch->second->rare->patch_initial_address != value.rare->patch_initial_address ||
+                    patch->second->rare->patch_sink != value.rare->patch_sink)) {
                     fail(value.location, "inconsistent uses of a shared patch-value site");
                 }
-                if (value.patch_sink &&
-                    value.patch_sink->object.value >=
+                if (value.rare->patch_sink &&
+                    value.rare->patch_sink->object.value >=
                         hir_module.objects.size()) {
                     fail(value.location, "patch-value sink is out of range");
-                } else if (value.patch_sink) {
+                } else if (value.rare->patch_sink) {
                     const auto storage_bytes = patch_address_storage_bytes(
-                        value.patch_sink->representation, hir_module.address_bits);
-                    if (!storage_bytes || value.patch_sink->storage_bytes != storage_bytes) {
+                        value.rare->patch_sink->representation, hir_module.address_bits);
+                    if (!storage_bytes || value.rare->patch_sink->storage_bytes != storage_bytes) {
                         fail(value.location, "invalid patch-value sink representation");
                     }
                     const auto& sink = hir_module.object(
-                        value.patch_sink->object);
+                        value.rare->patch_sink->object);
                     if (!sink.definition) {
                         fail(value.location,
                              "patch-value sink object is not a definition");
                     }
                 }
             } else if (value.slot || value.callee || value.object ||
-                       value.patch_sink || value.call_signature ||
+                       value.rare->patch_sink || value.call_signature ||
                        value.is_volatile_access ||
                        !value.call_arguments.empty()) {
                 fail(value.location, "pure value carries operation metadata");
@@ -11086,19 +11086,19 @@ bool verify(const ManagedModule& module, const hir::Module& hir_module,
             // that required inlining makes wait for check_patch_owners.
             if (!value.inline_site) {
                 const auto [owner, first_use] =
-                    patch_owners.emplace(value.patch_id, function.source);
+                    patch_owners.emplace(value.rare->patch_id, function.source);
                 if (!first_use && owner->second != function.source) {
                     diagnostics.error(value.location,
                         "invalid managed MIR: patch identity has multiple function owners");
                     valid = false;
                 }
             }
-            if (!value.patch_sink) continue;
+            if (!value.rare->patch_sink) continue;
             const auto sink = std::pair{
-                value.patch_sink->object.value, value.patch_sink->offset};
+                value.rare->patch_sink->object.value, value.rare->patch_sink->offset};
             seen_patch_sink_objects.insert(sink.first);
-            const auto [site, first_sink] = seen_patch_sinks.emplace(sink, value.patch_id);
-            if (!first_sink && site->second != value.patch_id) {
+            const auto [site, first_sink] = seen_patch_sinks.emplace(sink, value.rare->patch_id);
+            if (!first_sink && site->second != value.rare->patch_id) {
                 diagnostics.error(
                     value.location,
                     "invalid managed MIR: patch sink is used by multiple sites");
@@ -12410,17 +12410,17 @@ const InlineReferences& inline_references(const ManagedFunction& body, InlineRef
     if (found) return *found;
     auto& references = found.emplace();
     const auto names_function = [](const ManagedValue& value) {
-        return value.callee || value.label || value.patch_initial_address;
+        return value.callee || value.label || value.rare->patch_initial_address;
     };
     for (const auto& value : body.values) {
         if (names_function(value)) references.in_body.push_back(value.id);
-        references.patch_sink |= value.patch_sink.has_value();
+        references.patch_sink |= value.rare->patch_sink.has_value();
     }
     for (const auto& block : body.blocks) {
         for (std::size_t position = 0; position < block.values.size(); ++position) {
             const auto id = block.values[position];
             const auto& value = body.values[id.value];
-            if (names_function(value) || value.patch_sink) references.in_blocks.push_back(id);
+            if (names_function(value) || value.rare->patch_sink) references.in_blocks.push_back(id);
             if (value.kind == ValueKind::Call && value.callee && !value.must_tail)
                 references.direct_calls.emplace_back(block.id, position);
         }
@@ -12474,8 +12474,8 @@ CallSites count_call_sites(const ManagedModule& module, const hir::Module& hir_m
                 }
             }
             if (value.label) kept[hir_module.labels[value.label->value].owner.value] = true;
-            if (value.patch_sink) kept[function.source.value] = true;
-            if (value.patch_initial_address) keep_address(*value.patch_initial_address);
+            if (value.rare->patch_sink) kept[function.source.value] = true;
+            if (value.rare->patch_initial_address) keep_address(*value.rare->patch_initial_address);
         };
         if (cache) {
             for (const auto id : inline_references(function, *cache).in_blocks) count(id);
@@ -13277,7 +13277,7 @@ void inline_single_call_functions(ManagedModule& module, hir::Module& hir_module
                 const auto& value = body.values[id.value];
                 if (value.callee) result[part].push_back({value.kind == ValueKind::Call ? 0U : 1U, value.callee->value});
                 if (value.label) result[part].push_back({2, value.label->value});
-                if (value.patch_sink || value.patch_initial_address) result[part].push_back({3, body.source.value});
+                if (value.rare->patch_sink || value.rare->patch_initial_address) result[part].push_back({3, body.source.value});
             }
     };
     count();
@@ -19312,7 +19312,7 @@ bool thread_boolean_phi_branch_once(ManagedFunction& function, const ManagedModu
             if ((value.kind == ValueKind::Store || value.kind == ValueKind::GlobalStore ||
                  value.kind == ValueKind::PointerStore) && !store &&
                 value.effect_input == merge.effect && value.effect_output == terminator.effect &&
-                boolean(condition.type) && !value.is_volatile_access && !value.patch_sink &&
+                boolean(condition.type) && !value.is_volatile_access && !value.rare->patch_sink &&
                 (value.kind != ValueKind::PointerStore || !in_merge(value.operands.front()))) {
                 auto stored = value.operands.back();
                 while (const auto source = kept_integer(function, hir_module, stored)) stored = *source;
@@ -21946,7 +21946,7 @@ bool safely_loop_invariant(const ManagedValue& value,
                            const hir::Module& hir_module,
                            const Subtarget& subtarget) {
     if (value.effect_input || value.effect_output ||
-        value.is_volatile_access || value.patch_sink) {
+        value.is_volatile_access || value.rare->patch_sink) {
         return false;
     }
     switch (value.kind) {
@@ -22017,7 +22017,7 @@ bool supports_loop_invariant(const ManagedValue& value,
     return (value.kind == ValueKind::ConstantInteger ||
             value.kind == ValueKind::ConstantFloating) &&
            !value.effect_input && !value.effect_output &&
-           !value.is_volatile_access && !value.patch_sink;
+           !value.is_volatile_access && !value.rare->patch_sink;
 }
 
 RegisterPressureQuery loop_register_query(
@@ -23492,7 +23492,7 @@ std::optional<BlockId> guard_loop_entry(ManagedFunction& function,
         }
         const auto& value = function.values[id.value];
         if (!value.call_arguments.empty() || !value.incoming.empty() || value.slot ||
-            value.object || value.callee || value.label || value.patch_sink ||
+            value.object || value.callee || value.label || value.rare->patch_sink ||
             value.is_volatile_access ||
             traps_where_speculated(value, function, hir_module, environment)) {
             return std::nullopt;
@@ -24269,7 +24269,7 @@ bool promote_loop_stores(const ManagedModule& module, ManagedFunction& function,
                 while (!reaches_entry(id)) {
                     const auto& step = function.values[id.value];
                     if (step.kind == ValueKind::SlotAddress || step.kind == ValueKind::GlobalAddress ||
-                        step.kind == ValueKind::ConstantInteger) return !step.patch_sink;
+                        step.kind == ValueKind::ConstantInteger) return !step.rare->patch_sink;
                     if ((step.kind != ValueKind::Cast || step.cast != CastOperation::Reinterpret) &&
                         (step.kind != ValueKind::IndexedAddress ||
                          function.values[step.operands[1].value].kind != ValueKind::ConstantInteger)) {
@@ -24302,7 +24302,7 @@ bool promote_loop_stores(const ManagedModule& module, ManagedFunction& function,
                 }
                 for (const auto id : block.values) {
                     const auto& value = function.values[id.value];
-                    if (value.patch_sink || value.kind == ValueKind::PatchValue ||
+                    if (value.rare->patch_sink || value.kind == ValueKind::PatchValue ||
                         traps_in_place(value, function, hir_module, environment)) {
                         blocked = true;
                         break;
@@ -24553,7 +24553,7 @@ bool promote_loop_stores(const ManagedModule& module, ManagedFunction& function,
                         const auto reloads = exit_loads.find(block.value);
                         for (const auto id : destination.values) {
                             const auto& value = function.values[id.value];
-                            if (value.patch_sink || traps_in_place(value, function, hir_module, environment))
+                            if (value.rare->patch_sink || traps_in_place(value, function, hir_module, environment))
                                 return false;
                             if (!value.effect_input && !value.effect_output) continue;
                             if (analysis.captured(slot, id)) return false;
@@ -24913,7 +24913,7 @@ public:
         if (recipe.value < first_) return recipe == id;
         const auto& a = recipes_[recipe.value - first_].value;
         const auto& b = function_.values[id.value];
-        if (a.kind != b.kind || a.type != b.type || b.patch_sink) return false;
+        if (a.kind != b.kind || a.type != b.type || b.rare->patch_sink) return false;
         switch (a.kind) {
         case ValueKind::ConstantInteger:
             return a.integer == b.integer && a.integer_high == b.integer_high;
@@ -24962,7 +24962,7 @@ public:
 private:
     template<class Translate>
     std::optional<ValueId> rewrite(const ManagedValue& value, const Translate& translate) {
-        if (value.effect_input || value.effect_output || value.patch_sink ||
+        if (value.effect_input || value.effect_output || value.rare->patch_sink ||
             (value.id.value < first_ &&
              traps_where_speculated(value, function_, module_, environment_)) ||
             (!integer_type(module_, value.type) && !pointer_type(module_, value.type))) {
@@ -38940,7 +38940,7 @@ std::optional<EarlyExitLoopPattern> find_early_exit_loop(
     if (!step) return std::nullopt;
     const auto& step_value = function.values[step->value];
     if (step_value.kind != ValueKind::ConstantInteger ||
-        step_value.integer != 1 || (fixed_scan && step_value.patch_sink) || step_value.integer_high != 0) {
+        step_value.integer != 1 || (fixed_scan && step_value.rare->patch_sink) || step_value.integer_high != 0) {
         return std::nullopt;
     }
 
@@ -39103,11 +39103,11 @@ bool widen_zero_scan(ManagedFunction& function, hir::Module& module, const Subta
     const auto& load = function.values[p.load.value];
     for (const auto block : p.loop.blocks)
         for (const auto id : function.blocks[block].values)
-            if (function.values[id.value].patch_sink) return false;
+            if (function.values[id.value].rare->patch_sink) return false;
     if (p.continuation != B::Equal || zero.kind != ValueKind::ConstantInteger || zero.integer ||
-        zero.integer_high || zero.patch_sink || first.patch_sink || bound.patch_sink ||
+        zero.integer_high || zero.rare->patch_sink || first.rare->patch_sink || bound.rare->patch_sink ||
         bound.kind != ValueKind::ConstantInteger || bound.integer_high ||
-        load.bit_field_region || load.patch_sink || load.partial_update_read) return false;
+        load.bit_field_region || load.rare->patch_sink || load.partial_update_read) return false;
     const auto index_type = first.type;
     const auto bits = detail::integer_bits(module, index_type);
     const auto base_type = function.values[p.base.value].type;
@@ -39317,7 +39317,7 @@ bool vectorize_early_exit_loop(ManagedFunction& function,
     auto bound = pattern.bound;
     const auto& source_bound = function.values[bound.value];
     const bool within = source_bound.kind == ValueKind::ConstantInteger &&
-        !source_bound.patch_sink && source_bound.integer_high == 0 &&
+        !source_bound.rare->patch_sink && source_bound.integer_high == 0 &&
         source_bound.integer <= elements;
     if (!within && (index_bits >= 64 || elements >> index_bits == 0)) {
         const auto extent = add_integer_constant(index_type, elements);
@@ -40941,7 +40941,7 @@ static bool copy_loaded_loop_test(ManagedFunction& function, const ManagedModule
                 return std::ranges::any_of(function.blocks[b].values, [&](ValueId v) {
                     const auto& op = function.values[v.value];
                     return op.kind == ValueKind::Call || op.kind == ValueKind::Atomic ||
-                           op.is_volatile_access || op.patch_sink;
+                           op.is_volatile_access || op.rare->patch_sink;
                 });
             })) continue;
         auto trial = function;
@@ -41146,7 +41146,7 @@ std::optional<ManagedFunction> trial_loop_load_pre(
     const auto defs = value_definition_blocks(source);
     const auto plain = [&](ValueId id) {
         const auto& v = source.values[id.value];
-        if (v.patch_sink || v.kind == ValueKind::PatchValue || v.kind == ValueKind::Call ||
+        if (v.rare->patch_sink || v.kind == ValueKind::PatchValue || v.kind == ValueKind::Call ||
             v.kind == ValueKind::MachineInstruction || v.kind == ValueKind::Atomic ||
             v.is_volatile_access ||
             traps_where_speculated(v, source, hir_module, options.floating_environment)) return false;
@@ -41169,7 +41169,7 @@ std::optional<ManagedFunction> trial_loop_load_pre(
         // refresh and the original load. In particular, no handler can run.
         const auto pure_step = [&](ValueId id) {
             const auto& v = source.values[id.value];
-            return !v.effect_input && !v.effect_output && !v.patch_sink &&
+            return !v.effect_input && !v.effect_output && !v.rare->patch_sink &&
                 (v.kind == ValueKind::Phi || v.kind == ValueKind::ConstantInteger ||
                  v.kind == ValueKind::IndexedAddress ||
                  (v.kind == ValueKind::Cast && v.cast == CastOperation::Reinterpret) ||
@@ -41182,7 +41182,7 @@ std::optional<ManagedFunction> trial_loop_load_pre(
         if (at == test.values.end()) continue;
         const auto& read = source.values[at->value];
         if ((read.kind != ValueKind::PointerLoad && read.kind != ValueKind::GlobalLoad) ||
-            !memory.access(read) || read.patch_sink || !integer_type(hir_module, read.type) ||
+            !memory.access(read) || read.rare->patch_sink || !integer_type(hir_module, read.type) ||
             !test.terminator.value) continue;
         const auto& condition = source.values[test.terminator.value->value];
         if (std::ranges::find(condition.operands, *at) == condition.operands.end() &&
@@ -41197,7 +41197,7 @@ std::optional<ManagedFunction> trial_loop_load_pre(
             while (!invariant(address)) {
                 const auto& v = source.values[address.value];
                 if (v.kind != ValueKind::Cast || v.cast != CastOperation::Reinterpret ||
-                    v.patch_sink || v.operands.size() != 1 ||
+                    v.rare->patch_sink || v.operands.size() != 1 ||
                     !pointer_type(hir_module, v.type) ||
                     !pointer_type(hir_module, source.values[v.operands.front().value].type)) break;
                 address = v.operands.front();
@@ -43137,8 +43137,7 @@ bool propagate_constant_arguments(ManagedModule& module,
             value.callee.reset();
             value.label.reset();
             value.object.reset();
-            value.patch_sink.reset();
-            value.patch_id = 0;
+            value.rare = {};
             value.is_volatile_access = false;
             value.effect_input.reset();
             value.effect_output.reset();
@@ -43191,7 +43190,7 @@ void discard_unreferenced_functions(ManagedModule& module, hir::Module& hir_modu
             targets.contains(entity.link_symbol) ||
             (cache ? inline_references(function, *cache).patch_sink :
                 std::ranges::any_of(function.values, [](const ManagedValue& value) {
-                    return value.patch_sink.has_value();
+                    return value.rare->patch_sink.has_value();
                 }))) {
             mark(function.source);
         }
@@ -43208,7 +43207,7 @@ void discard_unreferenced_functions(ManagedModule& module, hir::Module& hir_modu
         const auto follow = [&](const ManagedValue& value) {
             if (value.callee) mark(*value.callee);
             if (value.label) mark(hir_module.labels[value.label->value].owner);
-            if (value.patch_initial_address) mark_address(*value.patch_initial_address);
+            if (value.rare->patch_initial_address) mark_address(*value.rare->patch_initial_address);
         };
         const auto& function = *body->second;
         if (cache) {
@@ -43242,8 +43241,8 @@ bool check_patch_owners(const ManagedModule& module,
     for (const auto& function : module.functions) {
         std::unordered_set<std::uint32_t> seen;
         for (const auto& value : function.values) {
-            if (value.kind == ValueKind::PatchValue && seen.insert(value.patch_id).second)
-                copies[value.patch_id].emplace_back(&function, &value);
+            if (value.kind == ValueKind::PatchValue && seen.insert(value.rare->patch_id).second)
+                copies[value.rare->patch_id].emplace_back(&function, &value);
         }
     }
     bool valid = true;

@@ -85,7 +85,7 @@ std::optional<OutputNest> output_nest(const ManagedFunction& f, const CanonicalL
         if (!seen.contains(block.id.value)) continue;
         for (const auto id : block.values) {
             const auto& v = f.values[id.value];
-            if (v.patch_sink) return {};
+            if (v.rare->patch_sink) return {};
             if (block.id != outer.header && std::ranges::any_of(uses.uses(id), [&](const auto& use) {
                     return !seen.contains(use.block.value); })) return {};
             switch (v.kind) {

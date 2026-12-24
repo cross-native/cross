@@ -1126,7 +1126,7 @@ bool recorded_use_matches(const ManagedFunction& function,
 
 bool cloneable_rotated_guard_value(const ManagedValue& value) {
     if (value.effect_input || value.effect_output || value.slot ||
-        value.callee || value.label || value.object || value.patch_sink ||
+        value.callee || value.label || value.object || value.rare->patch_sink ||
         value.is_volatile_access || !value.call_arguments.empty() ||
         !value.incoming.empty()) {
         return false;
@@ -2381,7 +2381,7 @@ static bool same_dispatch_block(const ManagedFunction& f, const hir::Module& mod
             x.cast != y.cast || x.unary != y.unary || x.binary != y.binary ||
             x.memory_alignment != y.memory_alignment || x.type_classes != y.type_classes ||
             x.access_record != y.access_record || x.access_offset != y.access_offset ||
-            x.patch_sink || y.patch_sink || x.patch_id || y.patch_id || x.call_probe || y.call_probe ||
+            x.rare->patch_sink || y.rare->patch_sink || x.rare->patch_id || y.rare->patch_id || x.call_probe || y.call_probe ||
             x.is_volatile_access || y.is_volatile_access || x.bit_field_region || y.bit_field_region ||
             x.lane_access || y.lane_access || x.inline_site != y.inline_site ||
             !std::ranges::equal(x.operands, y.operands, same) ||

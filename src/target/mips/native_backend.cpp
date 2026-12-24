@@ -5675,7 +5675,7 @@ private:
             auto patch = target_instruction(Opcode::Patch, location);
             patch.operands = {immediate_operand(value.integer, value.integer_high, machine::i64)};
             patch.defs = words(value.id);
-            patch.patch = machine::PatchSite{value.patch_id, 64, value.patch_sink};
+            patch.patch = machine::PatchSite{value.rare->patch_id, 64, value.rare->patch_sink};
             patch.has_side_effects = true;
             return patch;
         }
@@ -6816,7 +6816,7 @@ private:
                 value.integer, value.integer_high, target.mode));
             result.defs.push_back(target);
             result.patch = machine::PatchSite{
-                value.patch_id, target.mode.bits, value.patch_sink};
+                value.rare->patch_id, target.mode.bits, value.rare->patch_sink};
             result.has_side_effects = true;
             return result;
         }

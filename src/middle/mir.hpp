@@ -5,6 +5,7 @@
 #include "middle/data_ir.hpp"
 #include "middle/hir.hpp"
 #include "common/memory_order.hpp"
+#include "common/rare.hpp"
 #include "common/patch_address.hpp"
 #include "common/probe_map.hpp"
 
@@ -121,7 +122,7 @@ struct DebugBinding {
     std::optional<std::uint64_t> constant{};
 };
 
-enum class ValueKind {
+enum class ValueKind : std::uint8_t {
     Parameter,
     ConstantInteger,
     ConstantFloating,
@@ -176,7 +177,7 @@ enum class ValueKind {
     // Keep existing sample profile operation numbers stable.
     Undefined,
 };
-enum class IntrinsicOperation {
+enum class IntrinsicOperation : std::uint8_t {
     Expect,
     Assume,
     Unreachable,
@@ -222,7 +223,7 @@ enum class IntrinsicOperation {
            operation == IntrinsicOperation::Memmove ||
            operation == IntrinsicOperation::Memset;
 }
-enum class AtomicOperation {
+enum class AtomicOperation : std::uint8_t {
     Load, Store, Exchange, CompareExchange,
     FetchAdd, FetchSub, FetchAnd, FetchXor, FetchOr,
     // A source-level atomic compound operation without a direct target RMW
@@ -232,8 +233,8 @@ enum class AtomicOperation {
     ThreadFence, SignalFence,
 };
 using cross::MemoryOrder;
-enum class UnaryOperation { Negate, BitNot, IsZero };
-enum class BinaryOperation {
+enum class UnaryOperation : std::uint8_t { Negate, BitNot, IsZero };
+enum class BinaryOperation : std::uint8_t {
     Add, Subtract, Multiply, SignedDivide, UnsignedDivide,
     SignedRemainder, UnsignedRemainder, BitAnd, BitOr, BitXor,
     ShiftLeft, ShiftRightArithmetic, ShiftRightLogical,
@@ -249,7 +250,7 @@ enum class BinaryOperation {
 [[nodiscard]] constexpr bool is_comparison(BinaryOperation operation) {
     return operation >= BinaryOperation::Equal;
 }
-enum class CastOperation {
+enum class CastOperation : std::uint8_t {
     SignExtend, ZeroExtend, Truncate, Reinterpret, FloatExtend, FloatTruncate,
     SignedIntegerToFloat, UnsignedIntegerToFloat,
     FloatToSignedInteger, FloatToUnsignedInteger,
@@ -294,9 +295,6 @@ struct ManagedValue {
     };
 
     ValueId id;
-    SourceLocation location;
-    // The innermost inlined call the value comes from.
-    std::optional<InlineSiteId> inline_site;
     hir::TypeId type;
     ValueKind kind{ValueKind::ConstantInteger};
     UnaryOperation unary{UnaryOperation::Negate};
@@ -306,13 +304,25 @@ struct ManagedValue {
     AtomicOperation atomic{AtomicOperation::Load};
     MemoryOrder memory_order{MemoryOrder::SeqCst};
     MemoryOrder failure_order{MemoryOrder::SeqCst};
-    // For a native record call, the number of ABI result pieces captured
-    // by RecordResultPiece values, or zero when the result keeps its home.
-    std::uint64_t integer{};
-    std::uint64_t integer_high{};
-    std::uint32_t parameter_index{};
-    // Native ABI capture of an unsigned byte unit, in record address order.
-    std::optional<std::uint32_t> parameter_byte_offset;
+    bool is_volatile_access{};
+    // A source [[musttail]] return owns this call. Optimizers and targets must
+    // preserve the call boundary and either emit a tail transfer or diagnose.
+    bool must_tail{};
+    // A machine instruction only leaves undefined contents in memory: a load
+    // after it may still yield what its location held before.
+    bool undefines_memory{};
+    // Loop pressure was priced with this value at its use.
+    bool keep_in_loop{};
+    // An inline trap introduced by a checked array subscript.
+    bool array_bounds_trap{};
+    // The load of a bit-field carrier or a vector that a store of one field
+    // or lane adds: not a source read of the otherwise unassigned rest.
+    bool partial_update_read{};
+    // The load that copies an `out`/`inout` cell out at a normal return.
+    // Definite assignment checks it as that return, not as a source read.
+    bool copy_out_read{};
+    // This store initializes a fixed automatic aggregate at its declaration.
+    bool aggregate_initializer_store{};
     // Capture the owned incoming record's address rather than its value.
     bool parameter_address{};
     // Read an immutable incoming stack piece at its use, not in the prologue.
@@ -321,23 +331,25 @@ struct ManagedValue {
     bool parameter_unused{};
     // The record's fields were captured, so it has no whole-record home.
     bool parameter_fields{};
-    AbiStateId variadic_state;
+    std::uint32_t parameter_index{};
+    // Native ABI capture of an unsigned byte unit, in record address order.
+    std::optional<std::uint32_t> parameter_byte_offset;
+    // For a native record call, the number of ABI result pieces captured
+    // by RecordResultPiece values, or zero when the result keeps its home.
+    std::uint64_t integer{};
+    std::uint64_t integer_high{};
+    SourceLocation location;
+    // The innermost inlined call the value comes from.
+    std::optional<InlineSiteId> inline_site;
+    std::vector<ValueId> operands;
+    std::vector<CallArgument> call_arguments;
+    std::vector<PhiIncoming> incoming;
+    std::optional<EffectId> effect_input;
+    std::optional<EffectId> effect_output;
     // The slot that a slot operation accesses. A call's slot receives its
     // record result, which the call's value then does not carry. A native
     // record parameter can instead initialize its sole cell here.
     std::optional<SlotId> slot;
-    // A bit-field access uses a carrier load/store, but its source-semantic
-    // access covers only the named field.
-    std::optional<BitFieldRegion> bit_field_region;
-    // The load of a bit-field carrier or a vector that a store of one field
-    // or lane adds: not a source read of the otherwise unassigned rest.
-    bool partial_update_read{};
-    // A source lane access can lower to a whole-vector slot load or store.
-    struct LaneAccess { std::optional<std::uint32_t> index; };
-    std::optional<LaneAccess> lane_access;
-    // The load that copies an `out`/`inout` cell out at a normal return.
-    // Definite assignment checks it as that return, not as a source read.
-    bool copy_out_read{};
     std::optional<hir::FunctionId> callee;
     // Indirect calls carry their stable function TypeId and place the target
     // value first in operands. Direct calls retain only canonical callee ID.
@@ -346,27 +358,9 @@ struct ManagedValue {
     // Direct global accesses name their HIR object. IndexedLoad obtains its
     // scale and result type from the pointer-typed first operand.
     std::optional<hir::ObjectId> object;
-    std::optional<PatchSink> patch_sink;
-    std::optional<data::AddressConstant> patch_initial_address;
-    // One physical cell per source identity/concrete owner; copied uses can
-    // have separate SSA values/control paths but must agree on cell metadata.
-    std::uint32_t patch_id{};
-    bool is_volatile_access{};
-    // A machine instruction only leaves undefined contents in memory: a load
-    // after it may still yield what its location held before.
-    bool undefines_memory{};
-    // Loop pressure was priced with this value at its use.
-    bool keep_in_loop{};
-    // An inline trap introduced by a checked array subscript.
-    bool array_bounds_trap{};
-    // A source [[musttail]] return owns this call. Optimizers and targets must
-    // preserve the call boundary and either emit a tail transfer or diagnose.
-    bool must_tail{};
     // Proven minimum alignment for pointer-based memory operations. Zero
     // means the pointee type's natural alignment.
     unsigned memory_alignment{};
-    // This store initializes a fixed automatic aggregate at its declaration.
-    bool aggregate_initializer_store{};
     // The type classes of a load's or store's source lvalue under
     // -fstrict-aliasing (MemoryAccess::type_classes); zero, any type, for
     // accesses that passes add.
@@ -378,13 +372,23 @@ struct ManagedValue {
     // path fixes it (MemoryAccess::record_offset).
     std::optional<hir::RecordId> access_record;
     std::optional<std::uint64_t> access_offset;
-    std::optional<EffectId> effect_input;
-    std::optional<EffectId> effect_output;
+    // A bit-field access uses a carrier load/store, but its source-semantic
+    // access covers only the named field.
+    std::optional<BitFieldRegion> bit_field_region;
+    // A source lane access can lower to a whole-vector slot load or store.
+    struct LaneAccess { std::optional<std::uint32_t> index; };
+    std::optional<LaneAccess> lane_access;
+    AbiStateId variadic_state;
     InstructionFormId instruction_form;
-    std::vector<ValueId> operands;
-    std::vector<CallArgument> call_arguments;
-    std::vector<PhiIncoming> incoming;
     std::uint32_t call_probe{};
+    struct RareMembers {
+        std::optional<PatchSink> patch_sink;
+        std::optional<data::AddressConstant> patch_initial_address;
+        // One physical cell per source identity/concrete owner; copied uses can
+        // have separate SSA values/control paths but must agree on cell metadata.
+        std::uint32_t patch_id{};
+    };
+    Rare<RareMembers> rare;
 
     // Machine instructions omit inputs fixed to a zero register by the
     // selected form. Each bit names the position in the form.

@@ -419,7 +419,7 @@ public:
         for (const auto& function : managed.functions) {
             for (const auto& value : function.values) {
                 if (value.kind != mir::ValueKind::PatchValue ||
-                    !value.patch_sink || !collected.insert(value.patch_id).second) continue;
+                    !value.rare->patch_sink || !collected.insert(value.rare->patch_id).second) continue;
                 const auto bits = type_bits(hir_module, value.type);
                 if (bits != 8 && bits != 16 && bits != 32 && bits != 64) {
                     diagnostics.error(value.location,
@@ -428,11 +428,11 @@ public:
                     continue;
                 }
                 result.object_definitions.insert(
-                    value.patch_sink->object.value);
+                    value.rare->patch_sink->object.value);
                 result.patch_relocations.push_back({
-                    *value.patch_sink,
+                    *value.rare->patch_sink,
                     ".Lcross.patch.value." +
-                        std::to_string(value.patch_id) + ".end",
+                        std::to_string(value.rare->patch_id) + ".end",
                     bits / 8});
             }
         }

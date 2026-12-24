@@ -454,14 +454,14 @@ mir::AssemblyBundle FunctionBackend::emit_raw_assembly(const mir::RawModule&, co
     std::unordered_set<std::uint32_t> sites;
     for (const auto& function : managed.functions) {
         for (const auto& value : function.values) {
-            if (value.kind != mir::ValueKind::PatchValue || !sites.insert(value.patch_id).second) continue;
+            if (value.kind != mir::ValueKind::PatchValue || !sites.insert(value.rare->patch_id).second) continue;
             if (options.emit == EmitKind::LlvmTextDebug) {
                 diagnostics.error(value.location, "LLVM debug serialization cannot preserve a patch cell");
                 continue;
             }
-            if (!value.patch_sink) continue;
-            bundle.object_definitions.insert(value.patch_sink->object.value);
-            bundle.patch_relocations.push_back({*value.patch_sink, patch_cell_label(value.patch_id) + ".end",
+            if (!value.rare->patch_sink) continue;
+            bundle.object_definitions.insert(value.rare->patch_sink->object.value);
+            bundle.patch_relocations.push_back({*value.rare->patch_sink, patch_cell_label(value.rare->patch_id) + ".end",
                                                 type_bits(module, value.type) / 8});
         }
     }

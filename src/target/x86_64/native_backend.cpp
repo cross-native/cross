@@ -10994,8 +10994,8 @@ private:
         if (value.kind == ValueKind::PatchValue) {
             auto instruction = target_instruction(Opcode::Patch, value.location);
             const auto target = reg(value.id);
-            if (value.patch_initial_address) {
-                const auto& address = *value.patch_initial_address;
+            if (value.rare->patch_initial_address) {
+                const auto& address = *value.rare->patch_initial_address;
                 machine::SymbolOperand symbol;
                 symbol.addend = address.addend;
                 if (address.kind == data::AddressKind::Object) {
@@ -11020,8 +11020,8 @@ private:
             }
             instruction.defs.push_back(target);
             instruction.patch =
-                machine::PatchSite{value.patch_id, target.mode.bits,
-                                   value.patch_sink};
+                machine::PatchSite{value.rare->patch_id, target.mode.bits,
+                                   value.rare->patch_sink};
             // Both the immediate materializer and a shared-cell read publish
             // through RAX before storing their virtual result. Loop-carried
             // values and custom ABI results may otherwise remain live there.

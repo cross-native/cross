@@ -287,7 +287,7 @@ struct Map {
     bool stream(ValueId id) {
         const auto& v = get(id);
         if (v.is_volatile_access || v.partial_update_read || v.bit_field_region ||
-            v.lane_access || v.patch_sink || v.access_offset.value_or(0)) return false;
+            v.lane_access || v.rare->patch_sink || v.access_offset.value_or(0)) return false;
         auto base = v.operands[0];
         std::optional<ValueId> sub;
         if (v.kind == K::IndexedLoad) sub = v.operands[1];
@@ -488,7 +488,7 @@ struct Map {
         for (const auto block : {loop.header, body, latch}) {
             for (const auto id : f.blocks[block.value].values) {
                 const auto& v = get(id);
-                if (v.patch_sink || v.is_volatile_access ||
+                if (v.rare->patch_sink || v.is_volatile_access ||
                     traps_where_speculated(v, f, m, options.floating_environment)) return false;
                 if (v.kind == K::Phi) {
                     if (block != loop.header) return false;

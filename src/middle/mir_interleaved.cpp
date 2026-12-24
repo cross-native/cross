@@ -63,7 +63,7 @@ std::optional<MapLoop> map_loop(const ManagedFunction& f, const hir::Module& mod
             bb.terminator.successors.front() != (block == latch ? loop.header : latch))) return {};
         for (auto id : bb.values) {
             const auto& v = f.values[id.value];
-            if (v.patch_sink || v.bit_field_region || v.is_volatile_access) return {};
+            if (v.rare->patch_sink || v.bit_field_region || v.is_volatile_access) return {};
             if (v.kind == K::Phi) {
                 const auto back = incoming_from(v, latch);
                 if (block != loop.header || !back || !incoming_from(v, loop.preheader) ||
@@ -623,7 +623,7 @@ std::optional<RecordMap> record_map(const ManagedFunction& f, hir::Module& modul
     std::vector<bool> loaded(fields), stored(8);
     for (auto index : loop.blocks) for (auto id : f.blocks[index].values) {
         const auto& v = f.values[id.value];
-        if (v.patch_sink || v.patch_id || v.bit_field_region || v.is_volatile_access || v.lane_access ||
+        if (v.rare->patch_sink || v.rare->patch_id || v.bit_field_region || v.is_volatile_access || v.lane_access ||
             v.partial_update_read || v.copy_out_read) return {};
         const bool phi = v.kind == K::Phi && index == loop.header.value;
         for (const auto& use : uses.uses(id)) {

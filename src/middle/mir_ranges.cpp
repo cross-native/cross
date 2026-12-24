@@ -2637,7 +2637,7 @@ private:
         };
         for (const auto id : block.values) {
             const auto& value = function_.values[id.value];
-            if (value.is_volatile_access || value.patch_sink ||
+            if (value.is_volatile_access || value.rare->patch_sink ||
                 !value.call_arguments.empty()) {
                 return false;
             }
