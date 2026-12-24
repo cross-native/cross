@@ -8,6 +8,8 @@
 // of its heap, and a span without objects can serve any class and heap.
 // Larger objects come from malloc.
 
+#include "common/allocation.hpp"
+
 #ifndef __has_feature
 #define __has_feature(name) 0
 #endif
@@ -24,6 +26,7 @@
 #include <mutex>
 #include <new>
 
+#include <malloc.h>
 #include <sys/mman.h>
 
 namespace {
@@ -90,7 +93,9 @@ constinit Span nothing{};
 // What the heaps share.
 constinit std::mutex shared;
 constinit std::size_t used{}, accessible{};
+// Those of the second kind hold no memory.
 constinit Span* free_spans{};
+constinit Span* empty_spans{};
 constinit Heap* idle_heaps{};
 constinit std::atomic<bool> exhausted{};
 
@@ -130,10 +135,11 @@ Heap* lease_heap() {
 
 Span* take_span() {
     const std::lock_guard lock(shared);
-    if (auto* span = free_spans) {
-        free_spans = span->next;
-        return span;
-    }
+    for (auto** pool : {&free_spans, &empty_spans})
+        if (auto* span = *pool) {
+            *pool = span->next;
+            return span;
+        }
     if (used == accessible) {
         if (!accessible) {
             void* base = mmap(nullptr, arena_size + span_size, PROT_NONE,
@@ -164,22 +170,32 @@ void unlist(Span& span) {
     if (span.next) span.next->previous = span.previous;
 }
 
-[[gnu::noinline]] void retire(Span& span) {
+[[gnu::noinline]] void retire(Span& span, bool locked) {
     if (span.heap->current[span.id] == &span) return;
     if (span.listed) unlist(span);
-    const std::lock_guard lock(shared);
+    if (!locked) shared.lock();
     span.next = free_spans;
     free_spans = &span;
+    if (!locked) shared.unlock();
 }
 
-void put(Span& span, Node* node) {
+void put(Span& span, Node* node, bool locked = false) {
     node->next = span.free;
     span.free = node;
-    if (--span.objects == 0) retire(span);
+    if (--span.objects == 0) retire(span, locked);
     else if (!span.listed) list(span);
 }
 
 Span& span_of(std::uintptr_t offset) { return spans[offset >> span_bits]; }
+
+// Takes back what other threads freed of one class of a heap.
+void collect(Heap& heap, std::size_t id, bool locked = false) {
+    for (auto* node = heap.returned[id].exchange(nullptr, std::memory_order_acquire); node;) {
+        auto* next = node->next;
+        put(span_of(reinterpret_cast<std::uintptr_t>(node) - arena), node, locked);
+        node = next;
+    }
+}
 
 // The first object of a span with room, which becomes the current one.
 [[gnu::noinline]] void* refill(std::size_t id) {
@@ -191,11 +207,7 @@ Span& span_of(std::uintptr_t offset) { return spans[offset >> span_bits]; }
     if (span->at == span->end) {
         if (span != &nothing) span->listed = false;
         heap->current[id] = &nothing;
-        for (auto* node = heap->returned[id].exchange(nullptr, std::memory_order_acquire); node;) {
-            auto* next = node->next;
-            put(span_of(reinterpret_cast<std::uintptr_t>(node) - arena), node);
-            node = next;
-        }
+        collect(*heap, id);
         if ((span = heap->partial[id])) {
             unlist(*span);
         } else {
@@ -261,11 +273,31 @@ void release(void* object) noexcept {
 
 } // namespace
 
+void cross::release_unused_memory() {
+    {
+        const std::lock_guard lock(shared);
+        for (auto* heap = idle_heaps; heap; heap = heap->next)
+            for (std::size_t id = 0; id < class_count; ++id) collect(*heap, id, true);
+        while (auto* span = free_spans) {
+            free_spans = span->next;
+            madvise(reinterpret_cast<void*>(arena + (static_cast<std::size_t>(span - spans.data()) << span_bits)),
+                    span_size, MADV_DONTNEED);
+            span->next = empty_spans;
+            empty_spans = span;
+        }
+    }
+    malloc_trim(0);
+}
+
 void* operator new(std::size_t size) { return allocate(size); }
 void* operator new[](std::size_t size) { return allocate(size); }
 void operator delete(void* object) noexcept { release(object); }
 void operator delete[](void* object) noexcept { release(object); }
 void operator delete(void* object, std::size_t) noexcept { release(object); }
 void operator delete[](void* object, std::size_t) noexcept { release(object); }
+
+#else
+
+void cross::release_unused_memory() {}
 
 #endif

@@ -2,7 +2,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 // Objects of every size keep their contents and alignment while threads make
-// them and free each other's, and memory freed at one size serves others.
+// them and free each other's, and memory freed at one size serves others or
+// goes back to the system on request.
+
+#include "common/allocation.hpp"
 
 #include <algorithm>
 #include <array>
@@ -24,6 +27,7 @@
 #if defined(__linux__) && !defined(__SANITIZE_ADDRESS__) && !defined(__SANITIZE_THREAD__) && \
     !__has_feature(address_sanitizer) && !__has_feature(memory_sanitizer) && !__has_feature(thread_sanitizer)
 #define MEASURES_REUSE
+#include <fstream>
 #include <sys/resource.h>
 #endif
 
@@ -118,11 +122,42 @@ void reuse() {
 #endif
 }
 
+// Objects of a thread that has ended, freed by this one, leave no memory
+// behind, and what was given back serves again.
+void give_back() {
+    constexpr std::size_t count = 400000;
+    std::vector<Object> objects;
+    objects.reserve(count);
+    const auto resident = [] {
+        std::size_t pages = 0;
+#ifdef MEASURES_REUSE
+        std::size_t size;
+        std::ifstream("/proc/self/statm") >> size >> pages;
+#endif
+        return pages * 4096;
+    };
+    for (unsigned round = 0; round < 3; ++round) {
+        std::jthread([&] {
+            for (std::size_t n = 0; n < count; ++n) objects.push_back(make(200, static_cast<unsigned char>(n)));
+        }).join();
+        const auto full = resident();
+        for (const auto& object : objects) drop(object);
+        objects.clear();
+        cross::release_unused_memory();
+#ifdef MEASURES_REUSE
+        require(resident() + count * 150 < full, "freed memory stays with the process");
+#else
+        (void)full;
+#endif
+    }
+}
+
 } // namespace
 
 int main() {
     every_size();
     exchange();
     reuse();
+    give_back();
     return 0;
 }

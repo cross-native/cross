@@ -17,6 +17,7 @@
 #include "backend/native/debug_info.hpp"
 #include "backend/native/stack_usage.hpp"
 #include "backend/native/unwind_records.hpp"
+#include "common/allocation.hpp"
 #include "common/code_address.hpp"
 #include "common/options.hpp"
 #include "common/relocation_addend.hpp"
@@ -2146,6 +2147,17 @@ int run_cc(int argc, char** argv, Diagnostics& diagnostics, CompilerOptions& opt
         if (options.verbose) std::cerr << "cc: building HIR\n";
         group.hir = hir::build(program, group_options, *target, diagnostics);
         if (diagnostics.errors() != 0) return false;
+        // The enumerators of every unit's headers have their values, and only
+        // `$::eval` items still name those that repeat another unit's.
+        for (auto& enumeration : program.enumerations) {
+            if (enumeration.repeated && program.eval_items.empty()) {
+                enumeration.enumerators = std::vector<EnumDecl::Enumerator>();
+                continue;
+            }
+            for (auto& enumerator : enumeration.enumerators)
+                if (enumerator.value) enumerator.initializer.reset();
+        }
+        program.enumerator_index = {};
         group.size_of = [&group, target](const TypePtr& type) {
             return hir::layout_size(*group.hir, group.hir->intern_type(type), *target);
         };
@@ -2161,6 +2173,28 @@ int run_cc(int argc, char** argv, Diagnostics& diagnostics, CompilerOptions& opt
         if (!profile) return 1;
         sample_profile = std::make_shared<const sample::Profile>(std::move(*profile));
     }
+    // Frees the syntax of bodies that are not lowered to managed MIR, and
+    // returns what frees each other one once it is lowered. Debugging
+    // information describes the scopes in it, and a label its statement.
+    const auto release_bodies = [](CompilationGroup& group) -> mir::BodyRelease {
+        if (group.options.debug_info) return {};
+        std::unordered_set<const FunctionDecl*> managed;
+        for (const auto& function : group.hir->functions)
+            if (function.ownership == hir::BodyOwnership::ManagedAst) managed.insert(function.definition);
+        auto bodies = std::make_shared<std::unordered_map<const FunctionDecl*, Statement*>>();
+        auto& program = group.program;
+        for (auto* functions : {&program.functions, &program.evaluation_definitions, &program.expansion_definitions})
+            for (auto& function : *functions) {
+                if (!managed.contains(function.get())) function->body.reset();
+                else if (function->body) bodies->emplace(function.get(), function->body.get());
+            }
+        return [bodies](const hir::Function& function) {
+            if (!function.labels.empty()) return;
+            // The body's end stays, for sample profiles.
+            if (const auto body = bodies->find(function.definition); body != bodies->end())
+                body->second->statements.clear();
+        };
+    };
     const auto lower = [&](CompilationGroup& group) {
         auto& hir_module = *group.hir;
         const auto& group_options = group.options;
@@ -2190,7 +2224,7 @@ int run_cc(int argc, char** argv, Diagnostics& diagnostics, CompilerOptions& opt
         }
         if (options.verbose) std::cerr << "cc: lowering managed SSA MIR\n";
         auto managed_mir = mir::lower_managed(
-            hir_module, *subtarget, group_options, diagnostics, abi_endpoints);
+            hir_module, *subtarget, group_options, diagnostics, abi_endpoints, release_bodies(group));
         if (diagnostics.errors() != 0) return false;
         if (!number_patch_sites(hir_module, managed_mir, raw_mir, unit_names.size(), named_groups,
                                 group_options.group_sections ? group_options.group_sections->unique : 0,
@@ -2202,6 +2236,7 @@ int run_cc(int argc, char** argv, Diagnostics& diagnostics, CompilerOptions& opt
         mir::validate_sample_probes(managed_mir, diagnostics, group_options.verbose);
         group.lowered.emplace(LoweredGroup{std::move(data_module), std::move(raw_mir),
                                            std::move(managed_mir)});
+        release_unused_memory();
         return true;
     };
     // The last step that needs a group's syntax trees, but for the scopes of
@@ -2967,6 +3002,7 @@ int run_cc(int argc, char** argv, Diagnostics& diagnostics, CompilerOptions& opt
         if (!emit_group(*groups[index], output)) return 1;
         groups[index]->hir.reset();
         groups[index]->program = {};
+        release_unused_memory();
         stack_usage += output.stack_usage;
         for (auto& [stem, location] : output.row_prefixes) {
             intervals.push_back({std::move(stem), {}});

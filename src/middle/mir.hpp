@@ -578,11 +578,15 @@ struct ManagedModule {
 };
 
 // `abi_endpoints` places the parameters that a naked musttail passes.
+// Told, possibly on another thread, that nothing reads a function's syntax
+// any more.
+using BodyRelease = std::function<void(const hir::Function&)>;
 ManagedModule lower_managed(hir::Module& hir_module,
                             const Subtarget& subtarget,
                             const CompilerOptions& options,
                             Diagnostics& diagnostics,
-                            const hir::AbiEndpoints& abi_endpoints = {});
+                            const hir::AbiEndpoints& abi_endpoints = {},
+                            const BodyRelease& release = {});
 bool verify(const ManagedModule& module, const hir::Module& hir_module,
             Diagnostics& diagnostics, unsigned jobs = 1);
 // Lists the variables of a lowered function for -g and binds the `in`

@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "middle/mir.hpp"
 
+#include "common/allocation.hpp"
 #include "common/continuation_task.hpp"
 #include "common/floating_bits.hpp"
 #include "common/floating_semantics.hpp"
@@ -902,7 +903,7 @@ public:
           bounds_trap_(options.bounds_trap), next_patch_id_(module.first_patch_identity),
           speculative_(speculative) {}
 
-    ManagedModule run() {
+    ManagedModule run(const BodyRelease& release) {
         const auto publish = [&](hir::Function& function, std::optional<ManagedFunction> lowered) {
             if (!lowered) return;
             result_.definitions.insert(function.id.value);
@@ -943,6 +944,7 @@ public:
                     try {
                         result.body = ManagedLowerer(hir_, subtarget_, options_, messages, abi_endpoints_, true)
                             .lower_if_eligible(*bodies[first + offset]);
+                        if (result.body && release) release(*bodies[first + offset]);
                     } catch (const hir::Module::NewType&) {
                         result.retry = true;
                     } catch (const OrderedChange&) {
@@ -959,6 +961,7 @@ public:
                     publish(function, std::move(result.body));
                 }
             }
+            if (release && first % 1024 + count >= 1024) release_unused_memory();
             first += count;
         }
         return std::move(result_);
@@ -10975,9 +10978,10 @@ ManagedModule lower_managed(hir::Module& hir_module,
                             const Subtarget& subtarget,
                             const CompilerOptions& options,
                             Diagnostics& diagnostics,
-                            const hir::AbiEndpoints& abi_endpoints) {
+                            const hir::AbiEndpoints& abi_endpoints,
+                            const BodyRelease& release) {
     auto module = ManagedLowerer(
-        hir_module, subtarget, options, diagnostics, abi_endpoints).run();
+        hir_module, subtarget, options, diagnostics, abi_endpoints).run(release);
     run_jobs(module.functions.size(), options.jobs, [&](std::size_t index) {
         auto& function = module.functions[index];
         if (has_memory_intrinsics(function))
