@@ -63,7 +63,8 @@ struct KeptUnit {
 // still fit, shifted by whole periods if the region moved that far. A
 // visited unit that no longer fits takes the same place of another period;
 // the others fill the gaps. The region uses what it needs from `region.start`
-// upwards or, with `down`, from `region.end` downwards.
-std::vector<Address> keep(Region region, bool down, Address period, std::span<const KeptUnit> units);
+// upwards or, with `down`, from `region.end` downwards. An OPENING of so many
+// bytes was there before, and may stay.
+std::vector<Address> keep(Region region, bool down, Address period, std::span<const KeptUnit> units, Address opening);
 
 } // namespace cross::linker::cache

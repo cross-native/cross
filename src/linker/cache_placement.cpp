@@ -699,7 +699,7 @@ std::vector<Address> place(Geometry geometry, std::span<const Region> regions, s
     return Placement(geometry, regions, units).run(windows, score);
 }
 
-std::vector<Address> keep(Region region, bool down, Address period, std::span<const KeptUnit> units) {
+std::vector<Address> keep(Region region, bool down, Address period, std::span<const KeptUnit> units, Address opening) {
     Address low = nowhere, high = 0, filler = 0;
     std::vector<Id> visited, others;
     for (Id i = 0; i < units.size(); ++i) {
@@ -763,7 +763,7 @@ std::vector<Address> keep(Region region, bool down, Address period, std::span<co
     std::vector<Id> displaced;
     for (auto i : visited) if (!stay(i)) displaced.push_back(i);
     const auto hole = down ? region.end - (high + shift) : low + shift - region.start;
-    if (displaced.empty() && hole <= period / 64) {
+    if (displaced.empty() && hole <= std::max(opening, period / 64)) {
         const auto earlier = std::pair{result, gaps};
         if (std::ranges::all_of(others, stay)) return result;
         std::tie(result, gaps) = earlier;

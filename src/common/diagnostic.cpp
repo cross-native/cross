@@ -79,7 +79,7 @@ Diagnostics::Diagnostics(const Diagnostics& parent, DiagnosticBuffer& buffer)
     : stream_(parent.stream_), buffer_(&buffer), tool_(parent.tool_), policy_(parent.policy_),
       defer_warning_errors_(parent.defer_warning_errors_) {}
 
-bool Diagnostics::probe(const std::function<bool()>& operation) {
+bool Diagnostics::probe(const std::function<bool()>& operation, std::string* failure) {
     DiagnosticBuffer buffer;
     Diagnostics trial(*this, buffer);
     const auto swap_state = [&] {
@@ -96,6 +96,12 @@ bool Diagnostics::probe(const std::function<bool()>& operation) {
     try {
         const bool result = operation();
         swap_state();
+        if (!result && failure) {
+            for (const auto level : {DiagnosticLevel::Warning, DiagnosticLevel::Error}) {
+                const auto first = std::ranges::find(buffer.reports_, level, &DiagnosticBuffer::Report::level);
+                if (first != buffer.reports_.end()) *failure = first->message;
+            }
+        }
         return result;
     } catch (...) {
         swap_state();

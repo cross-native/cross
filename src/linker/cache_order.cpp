@@ -9,9 +9,11 @@
 #include <array>
 #include <bit>
 #include <fstream>
+#include <functional>
 #include <iomanip>
 #include <limits>
 #include <numeric>
+#include <ranges>
 #include <sstream>
 
 namespace cross::linker {
@@ -570,6 +572,23 @@ bool Link::keep_places(const CacheMap& map, std::span<const std::optional<CacheG
         spent -= count;
         rare = count;
     }
+    // Where the sections of each output were.
+    std::unordered_map<const OutputSection*, std::vector<std::pair<Address, Address>>> recorded;
+    for (const auto& [section, place] : places)
+        if (section->output) recorded[section->output].emplace_back(place->address, place->address + place->size);
+    // The room that was open in front of the sections of a description, or
+    // behind them in an output that ends at an address.
+    const auto opening = [&](const OutputSection* output, Address low, Address high, bool down) -> Address {
+        const auto old = std::ranges::find(map.outputs, output->name, &NamedPlace::name);
+        if (old == map.outputs.end()) return 0;
+        auto edge = down ? old->address + old->size : old->address;
+        for (const auto& [from, to] : recorded[output]) {
+            if (down && from >= high) edge = std::min(edge, from);
+            if (!down && to <= low) edge = std::max(edge, to);
+        }
+        if (down) return edge > high ? edge - high : 0;
+        return edge < low ? low - edge : 0;
+    };
     std::vector<std::pair<Placement::Item*, std::vector<InputSection*>>> changed;
     const auto undo = [&](std::size_t kept) {
         for (; changed.size() > kept; changed.pop_back()) {
@@ -598,14 +617,17 @@ bool Link::keep_places(const CacheMap& map, std::span<const std::optional<CacheG
             for (const auto* section : item->sections)
                 if (section->first) region.start = std::max(region.start, address(*section) + section->size);
             const auto* last = order.back();
-            Address size = 0, high = 0, period = 1;
+            Address size = 0, low = cache::nowhere, high = 0, period = 1;
             std::vector<cache::KeptUnit> units;
             for (const auto* section : order) {
                 const auto place = places.find(section);
                 const auto& cache = caches[!code(*section)];
                 if (cache) period = std::max(period, cache->size / cache->ways);
                 size += section->size + section->alignment;
-                if (place != places.end()) high = std::max(high, place->second->address + section->size);
+                if (place != places.end()) {
+                    low = std::min(low, place->second->address);
+                    high = std::max(high, place->second->address + section->size);
+                }
                 const auto count = place == places.end() ? 0 : place->second->visits;
                 units.push_back({place == places.end() ? cache::nowhere : place->second->address, section->size,
                                  section->alignment, count > rare ? static_cast<double>(count) : 0});
@@ -618,7 +640,8 @@ bool Link::keep_places(const CacheMap& map, std::span<const std::optional<CacheG
             } else {
                 region.end = region.start + std::min(UINT64_MAX - region.start, 2 * size + period);
             }
-            const auto positions = cache::keep(region, end_at.has_value(), period, units);
+            const auto positions = cache::keep(region, end_at.has_value(), period, units,
+                                               opening(output, low, high, end_at.has_value()));
             if (positions.empty()) continue;
             std::unordered_map<const InputSection*, Address> position;
             for (std::size_t i = 0; i < order.size(); ++i) position.emplace(order[i], positions[i]);
@@ -810,11 +833,12 @@ bool Link::place_for_caches(const CacheMap& map, std::span<const std::optional<C
         for (const auto& [symbol, id] : markers) addresses[id] = symbol->value;
     };
     struct Run {
-        const Placement* placement;
+        Placement* placement;
         Placement::Item* item;
         std::size_t begin;
         std::size_t end;
-        Address base;
+        // The start of the output, which slots count from.
+        Address origin;
         Address growth;
     };
     // The captures that name the same images.
@@ -861,6 +885,9 @@ bool Link::place_for_caches(const CacheMap& map, std::span<const std::optional<C
     struct SavedRun {
         std::size_t begin;
         std::vector<InputSection*> sections;
+        std::optional<std::uint64_t> order_end;
+        Placement* placement;
+        std::optional<Placement::OrderAnchor> order_phase;
     };
     std::array<std::map<Placement::Item*, std::vector<SavedRun>>, 2> saved;
     const auto restore = [&](bool data) {
@@ -873,13 +900,44 @@ bool Link::place_for_caches(const CacheMap& map, std::span<const std::optional<C
                 item->order_slots.clear();
                 item->order_end.reset();
             }
+            auto* placement = runs.front().placement;
+            if (std::ranges::none_of(placement->items, [](const auto& other) { return other.order_end.has_value(); }))
+                placement->order_phase.reset();
         }
         saved[data].clear();
         return layout() && build_segments();
     };
     for (bool data : {true, false})
         if (caches[data]) before[data] = score(data, addresses);
-    // Places the inputs of one cache, and returns whether the layout is valid.
+    const auto valid = [&](std::string& failure) {
+        failure.clear();
+        std::string reported;
+        const bool result = diagnostics_.probe([&] {
+            if (!layout() || !build_segments() || !check_cross_references()) return false;
+            for (const auto& [section, old] : fixed_addresses)
+                if (address(*section) != old) {
+                    failure = "'" + section->name + "' would move";
+                    return false;
+                }
+            for (const auto& [symbol, old] : exported_values)
+                if (symbol->value != old) {
+                    failure = "'" + symbol->name + "' would change";
+                    return false;
+                }
+            return write_contents() && (!options_.fatal_warnings || !diagnostics_.warnings());
+        }, &reported);
+        if (failure.empty()) failure = std::move(reported);
+        return result;
+    };
+    // Runs that a layout check rejected, and why.
+    struct Held {
+        const Placement::Item* item;
+        std::size_t begin;
+        std::string note;
+    };
+    std::vector<Held> held;
+    // Places the inputs of one cache. Runs that a layout check rejects keep
+    // their order, and the result is false.
     const auto place = [&](bool data, bool room) {
         const auto& model = *caches[data];
         std::vector<Run> runs;
@@ -890,7 +948,7 @@ bool Link::place_for_caches(const CacheMap& map, std::span<const std::optional<C
             if (!reorders(*placement)) continue;
             const auto* output = placement->output;
             const bool down = placement->end_at.has_value();
-            auto base = captured(output->address);
+            auto base = output->address + placement->order_phase_offset(output->address);
             Address shift = 0;
             for (auto& item : placement->items) {
                 if (!reorders(item) || (item.order_end && !saved[!data].contains(&item))) continue;
@@ -913,7 +971,7 @@ bool Link::place_for_caches(const CacheMap& map, std::span<const std::optional<C
                             growth = !room ? 0 : options_.cache_trace_slack.value_or(
                                 std::clamp<Address>(part - part % model.line, model.line, 4096));
                             if (down) {
-                                if (growth > base) growth = 0;
+                                if (growth > captured(base)) growth = 0;
                                 base -= growth;
                                 start -= growth;
                             } else {
@@ -935,66 +993,123 @@ bool Link::place_for_caches(const CacheMap& map, std::span<const std::optional<C
                 }
             }
         }
-        if (!units.empty()) {
-            const cache::Geometry geometry{model.line, static_cast<std::uint32_t>(model.size / model.line / model.ways),
-                                           static_cast<std::uint32_t>(model.ways)};
-            std::vector<cache::Window> windows;
-            for (const auto& [images, scene] : scenes)
-                std::ranges::move(scene.replays[data]->sample(addresses, unit_ids), std::back_inserter(windows));
-            auto trial = addresses;
-            const auto positions = cache::place(geometry, regions, units, windows, [&](std::span<const Address> places) {
-                for (std::size_t id = 0; id < trial.size(); ++id)
-                    if (unit_ids[id] != none) trial[id] = places[unit_ids[id]];
-                return total(score(data, trial));
-            });
-            for (std::size_t r = 0; r < runs.size(); ++r) {
-                auto& run = runs[r];
-                auto& item = *run.item;
-                auto order = std::span(item.sections).subspan(run.begin, run.end - run.begin);
-                const auto position = [&](const InputSection* section) { return positions[unit_ids[ids.at(section)]]; };
-                if (std::ranges::all_of(order, [&](auto* s) { return captured(address(*s)) == position(s); })) continue;
-                saved[data][&item].push_back({run.begin, {order.begin(), order.end()}});
-                if (!item.order_end) {
-                    const auto* last = item.sections.back();
-                    item.order_end = last->offset + last->size;
-                    // An unslotted empty input otherwise marks the end of a reserved range.
-                    for (auto* section : item.sections)
-                        if (!section->size) item.order_slots.emplace(section, section->offset);
-                }
-                std::ranges::sort(order, {}, position);
-                // Give back the space that no section used.
-                auto end = regions[r].end;
-                if (!run.placement->end_at) end = position(order.back()) + order.back()->size;
-                else if (run.growth && std::ranges::count(runs, run.placement, &Run::placement) == 1)
-                    run.base = (position(order.front()) - item.offset) & ~(run.placement->output->alignment - 1);
-                for (auto* section : order) item.order_slots[section] = position(section) - run.base;
-                if (run.end == item.sections.size()) item.order_end = end - run.base;
-                if (options_.verbose) diagnostics_.command_note("placing " + std::to_string(order.size()) +
-                    " inputs in " + order.front()->output->name + " with " + std::to_string(run.growth) + " bytes slack");
-            }
-        }
-        if (saved[data].empty()) return true;
-        const bool valid = diagnostics_.probe([&] {
-            if (!layout() || !build_segments() || !check_cross_references()) return false;
-            for (const auto& [section, old] : fixed_addresses)
-                if (address(*section) != old) return false;
-            for (const auto& [symbol, old] : exported_values)
-                if (symbol->value != old) return false;
-            return write_contents() && (!options_.fatal_warnings || !diagnostics_.warnings());
+        if (units.empty()) return true;
+        const cache::Geometry geometry{model.line, static_cast<std::uint32_t>(model.size / model.line / model.ways),
+                                       static_cast<std::uint32_t>(model.ways)};
+        std::vector<cache::Window> windows;
+        for (const auto& [images, scene] : scenes)
+            std::ranges::move(scene.replays[data]->sample(addresses, unit_ids), std::back_inserter(windows));
+        auto trial = addresses;
+        const auto positions = cache::place(geometry, regions, units, windows, [&](std::span<const Address> places) {
+            for (std::size_t id = 0; id < trial.size(); ++id)
+                if (unit_ids[id] != none) trial[id] = places[unit_ids[id]];
+            return total(score(data, trial));
         });
-        if (!valid && options_.verbose)
-            diagnostics_.command_note(std::string("cache placement ") + (room ? "with" : "without") + " slack failed layout checks");
-        return valid;
+        const auto position = [&](const InputSection* section) { return positions[unit_ids[ids.at(section)]]; };
+        const auto inputs = [&](std::size_t r) {
+            return std::span(runs[r].item->sections).subspan(runs[r].begin, runs[r].end - runs[r].begin);
+        };
+        const auto describe = [&](std::size_t r) {
+            return std::to_string(inputs(r).size()) + " inputs in " + inputs(r).front()->output->name;
+        };
+        const auto move = [&](std::size_t r) {
+            const auto& run = runs[r];
+            auto& item = *run.item;
+            const auto order = inputs(r);
+            const bool down = run.placement->end_at.has_value();
+            saved[data][&item].push_back({run.begin, {order.begin(), order.end()}, item.order_end,
+                                          run.placement, run.placement->order_phase});
+            if (!item.order_end) {
+                const auto* last = item.sections.back();
+                item.order_end = last->offset + last->size;
+                // An unslotted empty input otherwise marks the end of a reserved range.
+                for (auto* section : item.sections)
+                    if (!section->size) item.order_slots.emplace(section, section->offset);
+            }
+            std::ranges::sort(order, {}, position);
+            auto origin = captured(run.origin);
+            auto end = regions[r].end;
+            if (!down) {
+                // The slots keep their alignment and lines when what stands
+                // before the output changes its size.
+                Address alignment = run.placement->output->alignment;
+                for (const auto& cache : caches) if (cache) alignment = std::max<Address>(alignment, cache->line);
+                run.placement->order_phase = Placement::OrderAnchor{run.origin % alignment, alignment};
+                // Give back the space that no section used.
+                end = position(order.back()) + order.back()->size;
+            } else if (run.growth && std::ranges::count(runs, run.placement, &Run::placement) == 1) {
+                origin = (position(order.front()) - item.offset) & ~(run.placement->output->alignment - 1);
+            }
+            for (auto* section : order) item.order_slots[section] = position(section) - origin;
+            if (run.end == item.sections.size()) item.order_end = end - origin;
+        };
+        const auto undo = [&](std::size_t r) {
+            auto& item = *runs[r].item;
+            auto& own = saved[data][&item];
+            const auto run = std::move(own.back());
+            own.pop_back();
+            std::ranges::copy(run.sections, std::span(item.sections).subspan(run.begin).begin());
+            for (auto* section : run.sections) item.order_slots.erase(section);
+            item.order_end = run.order_end;
+            run.placement->order_phase = run.order_phase;
+            if (!run.order_end) item.order_slots.clear();
+            if (own.empty()) saved[data].erase(&item);
+        };
+        const auto release = [&](std::size_t r) {
+            std::erase_if(held, [&](const Held& run) { return run.item == runs[r].item && run.begin == runs[r].begin; });
+        };
+        const auto placed = [&](std::size_t r) {
+            release(r);
+            if (options_.verbose) diagnostics_.command_note("placing " + describe(r) + " with " +
+                                                            std::to_string(runs[r].growth) + " bytes slack");
+        };
+        std::vector<std::size_t> moving;
+        std::vector<std::uint64_t> weights(runs.size());
+        for (std::size_t r = 0; r < runs.size(); ++r) {
+            if (std::ranges::all_of(inputs(r), [&](auto* s) { return captured(address(*s)) == position(s); })) continue;
+            for (const auto* section : inputs(r)) weights[r] += visits[ids.at(section)];
+            moving.push_back(r);
+        }
+        if (moving.empty()) return true;
+        std::string failure;
+        for (const auto r : moving) move(r);
+        if (valid(failure)) {
+            std::ranges::for_each(moving, placed);
+            return true;
+        }
+        if (options_.verbose) diagnostics_.command_note(std::string("cache placement ") + (room ? "with" : "without") +
+                                                        " slack failed layout checks: " + failure);
+        // Keep the runs that pass on their own, the most visited first.
+        for (const auto r : moving | std::views::reverse) undo(r);
+        if (!layout() || !build_segments()) return false;
+        std::ranges::stable_sort(moving, std::greater{}, [&](std::size_t r) { return weights[r]; });
+        bool all = true;
+        for (const auto r : moving) {
+            move(r);
+            if (valid(failure)) {
+                placed(r);
+                continue;
+            }
+            undo(r);
+            if (!layout() || !build_segments()) return false;
+            all = false;
+            release(r);
+            held.push_back({runs[r].item, runs[r].begin,
+                            "cache placement keeps the order of " + describe(r) + ": " + failure});
+        }
+        return all;
     };
     for (bool data : {true, false}) {
         if (!caches[data] || !total(before[data]) || has_thunks) continue;
         // A script can leave no room to grow.
         for (bool room : {true, false}) {
-            const bool valid = place(data, room);
-            if (!valid && !restore(data)) return false;
+            const bool all = place(data, room);
+            if (!all && (!layout() || !build_segments())) return false;
             refresh();
-            if (valid || options_.cache_trace_slack == 0) break;
+            if (all || options_.cache_trace_slack == 0) break;
         }
+        for (const auto& run : held) diagnostics_.command_note(run.note);
+        held.clear();
     }
     // Moving code can move data too. Score the final addresses again
     // whenever a rejected order changes the layout.

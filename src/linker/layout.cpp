@@ -1408,7 +1408,7 @@ void Link::lay_out_body(Placement& placement, std::uint64_t start, std::optional
         }
         if (!item.item || std::holds_alternative<script::InputPattern>(*item.item)) {
             item.offset = dot_ - start;
-            item.order_offset = 0;
+            item.order_offset = item.order_end ? placement.order_phase_offset(start) : 0;
             if (item.order_anchor) {
                 const auto limit = mask(~std::uint64_t{});
                 const auto at = dot_ <= limit && item.order_reserve <= limit - dot_

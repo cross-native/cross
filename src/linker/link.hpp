@@ -56,6 +56,12 @@ struct Placement {
         std::uint64_t order_offset{};
     };
     std::vector<Item> items;
+    // Slots without an anchor count from the output's start, or from the
+    // first address behind it that is congruent to this one.
+    std::optional<OrderAnchor> order_phase;
+    [[nodiscard]] std::uint64_t order_phase_offset(std::uint64_t start) const {
+        return order_phase ? (order_phase->address - start) % order_phase->alignment : 0;
+    }
     // Whether input sections, data, assignments, or fills were placed in
     // the section (GNU ld creates it then), and whether it had contents on
     // the last layout pass.

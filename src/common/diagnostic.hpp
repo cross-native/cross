@@ -108,8 +108,9 @@ public:
     explicit Diagnostics(std::ostream& stream, std::string_view tool = "cc");
 
     Diagnostics(const Diagnostics& parent, DiagnosticBuffer& buffer);
-    // Try an operation whose diagnostics should be discarded.
-    bool probe(const std::function<bool()>& operation);
+    // Try an operation whose diagnostics should be discarded. FAILURE takes
+    // the first error, or else warning, of one that fails.
+    bool probe(const std::function<bool()>& operation, std::string* failure = nullptr);
 
     void report(DiagnosticLevel level, SourceLocation location,
                 std::string_view message);

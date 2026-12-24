@@ -1813,8 +1813,10 @@ the entry point and symbols that other link scopes import keep their
 addresses. A
 description may grow by 1/128 of its size, at least one cache line and at most
 4096 bytes, so that gaps can separate sections; `--cache-trace-slack=BYTES`
-sets another limit; if the script leaves no room, `ld` places without it. The
-options apply to static final links.
+sets another limit; if the script leaves no room, `ld` places without it. A
+description whose new order fails a check of the layout, such as an `assert`,
+keeps its order, and a note names it and the check. The options apply to
+static final links.
 
 Overlays share addresses, and a capture does not show which of them was in
 memory. Name them after the file, as in

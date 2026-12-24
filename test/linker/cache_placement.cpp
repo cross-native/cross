@@ -69,10 +69,19 @@ bool sharing() {
 // unvisited one, which moves below the others.
 bool downwards() {
     const std::array units{KeptUnit{0x140, 96, 16, 2}, KeptUnit{0x180, 32, 16, 0}, KeptUnit{0x1a0, 96, 16, 1}};
-    if (keep({0, 0x200}, true, 128, units) != std::vector<Address>{0x140, 0x120, 0x1a0}) return false;
+    if (keep({0, 0x200}, true, 128, units, 0) != std::vector<Address>{0x140, 0x120, 0x1a0}) return false;
     // The end moved by a period and a half. One period keeps every set, and
     // what no longer fits goes below without a gap that nothing could fill.
-    return keep({0, 0x140}, true, 128, units) == std::vector<Address>{0xc0, 0x120, 0x60};
+    return keep({0, 0x140}, true, 128, units, 0) == std::vector<Address>{0xc0, 0x120, 0x60};
+}
+
+// Room that was open in front of the units stays open. Other room does not,
+// since what stood there has shrunk: units without visits fill it.
+bool opened() {
+    const std::array units{KeptUnit{0x140, 32, 16, 1}, KeptUnit{0x160, 32, 16, 0}};
+    const std::vector<Address> same{0x140, 0x160}, filled{0x140, 0x100};
+    return keep({0x100, 0x300}, false, 128, units, 0x40) == same &&
+           keep({0x100, 0x300}, false, 128, units, 0x30) == filled;
 }
 
 } // namespace
@@ -84,5 +93,5 @@ int main() {
             return 1;
         }
     }
-    return sharing() && downwards() ? 0 : 1;
+    return sharing() && downwards() && opened() ? 0 : 1;
 }
