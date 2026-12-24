@@ -1,11 +1,13 @@
 // Copyright (C) 2026 Cross contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-// Calls through pointers that can only hold the address of one function.
+// Calls through pointers that can only hold the address of one function, or
+// that mostly hold that of one.
 
 #include "middle/mir_transform.hpp"
 
 #include <algorithm>
+#include <array>
 #include <unordered_set>
 
 namespace cross::mir {
@@ -205,6 +207,156 @@ std::vector<hir::FunctionId> bind_known_calls(ManagedFunction& function, const h
         bound.push_back(callee);
     }
     return bound;
+}
+
+std::array<BlockId, 3> guard_known_call(ManagedFunction& function, const hir::Module& module, BlockId site,
+                                        std::size_t position, hir::FunctionId callee) {
+    const auto id = function.blocks[site.value].values[position];
+    const auto original = function.values[id.value];
+    const auto target = original.operands.front();
+    const auto add_value = [&](ManagedValue value) {
+        value.id = {static_cast<std::uint32_t>(function.values.size())};
+        value.location = original.location;
+        value.inline_site = original.inline_site;
+        function.values.push_back(std::move(value));
+        return function.values.back().id;
+    };
+    const auto add_effect = [&](EffectKind kind) -> ManagedEffect& {
+        ManagedEffect effect;
+        effect.id = {static_cast<std::uint32_t>(function.effects.size())};
+        effect.location = original.location;
+        effect.kind = kind;
+        function.effects.push_back(std::move(effect));
+        return function.effects.back();
+    };
+
+    ManagedValue address;
+    address.kind = ValueKind::FunctionAddress;
+    address.type = function.values[target.value].type;
+    address.callee = callee;
+    ManagedValue test;
+    test.kind = ValueKind::Binary;
+    test.binary = BinaryOperation::Equal;
+    test.type = *module.builtin(BuiltinType::Bool);
+    test.operands = {target, add_value(std::move(address))};
+    const auto condition = add_value(std::move(test));
+
+    // The bindings whose nearest value before them is the call or behind it.
+    std::vector<std::size_t> behind;
+    for (std::size_t index = 0; index < function.debug_bindings.size(); ++index) {
+        const auto& binding = function.debug_bindings[index];
+        if (binding.block != site) continue;
+        const auto& values = function.blocks[site.value].values;
+        for (const auto anchor : binding.after) {
+            const auto found = std::ranges::find(values, anchor);
+            if (found == values.end()) continue;
+            if (found - values.begin() >= static_cast<std::ptrdiff_t>(position)) behind.push_back(index);
+            break;
+        }
+    }
+
+    const BlockId first{static_cast<std::uint32_t>(function.blocks.size())};
+    const std::array added{first, BlockId{first.value + 1}, BlockId{first.value + 2}};
+    const auto [direct, other, join] = added;
+    std::vector<ValueId> rest;
+    ManagedTerminator continuation;
+    {
+        auto& head = function.blocks[site.value];
+        rest.assign(head.values.begin() + static_cast<std::ptrdiff_t>(position) + 1, head.values.end());
+        head.values.resize(position);
+        head.values.push_back(function.values[condition.value].operands.back());
+        head.values.push_back(condition);
+        continuation = std::move(head.terminator);
+        head.terminator = {};
+        head.terminator.kind = TerminatorKind::ConditionalBranch;
+        head.terminator.location = original.location;
+        head.terminator.inline_site = original.inline_site;
+        head.terminator.value = condition;
+        head.terminator.successors = {direct, other};
+        head.terminator.effect = *original.effect_input;
+    }
+    const auto result = *original.effect_output;
+    std::vector<EffectIncoming> effects;
+    std::vector<PhiIncoming> results;
+    for (const auto block_id : {direct, other}) {
+        auto& entry = add_effect(EffectKind::Phi);
+        entry.incoming = {{site, *original.effect_input}};
+        const auto start = entry.id;
+        auto call = original;
+        call.bound = true;
+        if (block_id == direct) {
+            call.callee = callee;
+            call.call_signature.reset();
+            call.operands.erase(call.operands.begin());
+        }
+        call.effect_input = start;
+        const auto call_id = add_value(std::move(call));
+        auto& output = add_effect(EffectKind::Operation);
+        output.input = start;
+        output.operation = call_id;
+        function.values[call_id.value].effect_output = output.id;
+        ManagedBlock block;
+        block.id = block_id;
+        block.location = original.location;
+        block.predecessors = {site};
+        block.effect = start;
+        block.values = {call_id};
+        block.terminator.kind = TerminatorKind::Branch;
+        block.terminator.location = original.location;
+        block.terminator.inline_site = original.inline_site;
+        block.terminator.successors = {join};
+        block.terminator.effect = output.id;
+        effects.push_back({block_id, output.id});
+        results.push_back({block_id, call_id});
+        function.blocks.push_back(std::move(block));
+    }
+    // What followed the call reads the joined effect and result under the
+    // names that the call had.
+    ManagedBlock block;
+    block.id = join;
+    block.location = original.location;
+    block.predecessors = {direct, other};
+    block.effect = result;
+    auto& effect = function.effects[result.value];
+    effect.kind = EffectKind::Phi;
+    effect.input.reset();
+    effect.operation.reset();
+    effect.incoming = std::move(effects);
+    const bool valued = !original.slot && (module.type(original.type).kind != hir::Type::Kind::Builtin ||
+                                           module.type(original.type).builtin != BuiltinType::Void);
+    if (valued) {
+        ManagedValue phi;
+        phi.id = id;
+        phi.kind = ValueKind::Phi;
+        phi.type = original.type;
+        phi.location = original.location;
+        phi.inline_site = original.inline_site;
+        phi.incoming = std::move(results);
+        function.values[id.value] = std::move(phi);
+        block.values.push_back(id);
+    }
+    block.values.insert(block.values.end(), rest.begin(), rest.end());
+    block.terminator = std::move(continuation);
+    for (const auto index : behind) {
+        auto& binding = function.debug_bindings[index];
+        binding.block = join;
+        std::erase_if(binding.after, [&](ValueId anchor) {
+            return anchor != id && std::ranges::find(rest, anchor) == rest.end();
+        });
+        if (!valued) std::erase(binding.after, id);
+        else if (binding.after.empty()) binding.after.push_back(id);
+    }
+    for (const auto successor : block.terminator.successors) {
+        auto& next = function.blocks[successor.value];
+        std::ranges::replace(next.predecessors, site, join);
+        for (auto& incoming : function.effects[next.effect.value].incoming)
+            if (incoming.predecessor == site) incoming.predecessor = join;
+        for (const auto value : next.values)
+            for (auto& incoming : function.values[value.value].incoming)
+                if (incoming.predecessor == site) incoming.predecessor = join;
+    }
+    function.blocks.push_back(std::move(block));
+    return added;
 }
 
 } // namespace cross::mir

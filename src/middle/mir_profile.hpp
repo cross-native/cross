@@ -10,6 +10,9 @@
 #include "middle/mir.hpp"
 
 #include <cstdint>
+#include <optional>
+#include <string_view>
+#include <unordered_map>
 #include <vector>
 
 namespace cross::mir {
@@ -82,5 +85,30 @@ void assign_discriminators(ManagedModule& module, unsigned jobs = 1);
 [[nodiscard]] std::optional<std::uint64_t> sampled_call_count(
     const ManagedModule& module, const ManagedFunction& function,
     const ManagedValue& call, const hir::Module& hir_module);
+
+// What the sample profile records of the function's own body, if anything.
+[[nodiscard]] const sample::Record* sampled_record(
+    const ManagedModule& module, hir::FunctionId function, const hir::Module& hir_module);
+
+// The function of the module that an indirect call reached most often while
+// the sample profile was taken, how often it did, and how often the call ran.
+struct SampledTarget {
+    hir::FunctionId callee;
+    std::uint64_t count{};
+    std::uint64_t total{};
+};
+
+class SampledTargets {
+public:
+    SampledTargets(const ManagedModule& module, const hir::Module& hir_module);
+    [[nodiscard]] std::optional<SampledTarget> operator()(const ManagedFunction& function,
+                                                          const ManagedValue& call) const;
+
+private:
+    const ManagedModule& module_;
+    const hir::Module& hir_module_;
+    // Functions by the names that call targets use.
+    std::unordered_map<std::string_view, hir::FunctionId> functions_;
+};
 
 } // namespace cross::mir

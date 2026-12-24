@@ -56,9 +56,10 @@ bool dump_sample_probes(const std::filesystem::path& path, std::ostream& out,
 namespace {
 
 // How often the instructions of an image ran, by address, with the sums of
-// all counts before each.
+// all counts before each, and where its calls went.
 class Counts {
 public:
+    using Targets = std::map<std::uint64_t, std::uint64_t>;
     bool read(const std::filesystem::path& path, std::uint64_t mask, Diagnostics& diagnostics);
     [[nodiscard]] std::uint64_t at(std::uint64_t address) const {
         const auto i = lower(address);
@@ -66,6 +67,10 @@ public:
     }
     [[nodiscard]] std::uint64_t within(std::uint64_t address, std::uint64_t size) const {
         return sums_[lower(address + size)] - sums_[lower(address)];
+    }
+    [[nodiscard]] const Targets* targets(std::uint64_t call) const {
+        const auto found = targets_.find(call);
+        return found == targets_.end() ? nullptr : &found->second;
     }
 
 private:
@@ -76,6 +81,7 @@ private:
     using Row = std::pair<std::uint64_t, std::uint64_t>;
     std::vector<Row> rows_;
     std::vector<std::uint64_t> sums_{0};
+    std::unordered_map<std::uint64_t, Targets> targets_;
 };
 
 bool Counts::read(const std::filesystem::path& path, std::uint64_t mask, Diagnostics& diagnostics) {
@@ -94,17 +100,24 @@ bool Counts::read(const std::filesystem::path& path, std::uint64_t mask, Diagnos
             if (base == 16 && line.starts_with("0x")) line.remove_prefix(2);
             const auto [stop, error] = std::from_chars(line.data(), line.data() + line.size(), result, base);
             line.remove_prefix(static_cast<std::size_t>(stop - line.data()));
-            return error == std::errc{} && (line.empty() || line.find_first_of(" \t\r") == 0);
+            return error == std::errc{} && (line.empty() || line.find_first_of(" \t\r") == 0 || line.starts_with("->"));
         };
         skip();
         if (line.empty() || line.front() == '#') continue;
-        std::uint64_t address{}, count{};
-        if (!value(address, 16) || !value(count, 10)) {
+        std::uint64_t address{}, target{}, count{};
+        bool valid = value(address, 16);
+        const bool call = line.starts_with("->");
+        if (call) {
+            line.remove_prefix(2);
+            valid = valid && value(target, 16);
+        }
+        if (!valid || !value(count, 10)) {
             diagnostics.command_error("execution counts '" + path.string() + "', line " + std::to_string(number) +
                                       ": expected an address and a count");
             return false;
         }
-        counts[address & mask] += count;
+        if (call) targets_[address & mask][target & mask] += count;
+        else counts[address & mask] += count;
     }
     rows_.assign(counts.begin(), counts.end());
     for (const auto& [address, count] : rows_) sums_.push_back(sums_.back() + count);
@@ -226,6 +239,12 @@ bool print_sample_profile(const std::filesystem::path& path, std::span<const Cap
         return part.section && (!shared.contains(part.section) || capture.names(part.section->name));
     };
 
+    // The functions that start at an address, by identity.
+    std::unordered_multimap<std::uint64_t, std::pair<const Part*, const std::string*>> entries;
+    for (const auto& [key, function] : functions)
+        for (const auto& part : function.parts)
+            if (!part.cold) entries.emplace(part.address & mask, std::pair{&part, &std::get<1>(key)});
+
     for (auto& [key, function] : functions) {
         for (std::size_t i = 0; i < captures.size(); ++i) {
             for (const auto& part : function.parts) {
@@ -252,6 +271,18 @@ bool print_sample_profile(const std::filesystem::path& path, std::span<const Cap
             body->counts[site->anchor.probe] += count;
             if (site->anchor.kind == sample::ProbeKind::Block) body->fingerprints[site->anchor.probe] = site->anchor.fingerprint;
             else if (!site->anchor.target.empty()) body->calls[site->anchor.probe][site->anchor.target] += count;
+            else for (std::size_t i = 0; i < captures.size(); ++i) {
+                const auto* targets = loaded(*part, captures[i]) ? counts[i].targets(site->address & mask) : nullptr;
+                if (!targets) continue;
+                for (const auto& [address, times] : *targets) {
+                    const auto [first, last] = entries.equal_range(address);
+                    for (auto entry = first; entry != last; ++entry) {
+                        if (!loaded(*entry->second.first, captures[i])) continue;
+                        body->calls[site->anchor.probe][*entry->second.second] += times;
+                        break;
+                    }
+                }
+            }
         }
         const auto& [name, identity, checksum] = key;
         out << name << ':' << function.total << ':' << function.head << '\n';

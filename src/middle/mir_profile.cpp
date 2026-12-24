@@ -704,6 +704,66 @@ std::optional<std::uint64_t> sampled_call_count(const ManagedModule& module,
     return code->scaled(code->record->calls_on(at->offset, callee.link_symbol, callee.line_identity));
 }
 
+const sample::Record* sampled_record(const ManagedModule& module, hir::FunctionId function,
+                                     const hir::Module& hir_module) {
+    const auto* profile = module.sample_profile.get();
+    if (!profile) return nullptr;
+    if (!profile->probes.empty()) {
+        if (function.value >= module.probe_functions.size()) return nullptr;
+        return profile->find_probe(module.probe_functions[function.value]);
+    }
+    const auto& entity = hir_module.function(function);
+    return profile->find(entity.link_symbol, entity.line_identity);
+}
+
+SampledTargets::SampledTargets(const ManagedModule& module, const hir::Module& hir_module)
+    : module_(module), hir_module_(hir_module) {
+    if (!module.sample_profile) return;
+    const bool probes = !module.sample_profile->probes.empty();
+    for (const auto& function : module.functions) {
+        const auto id = function.source;
+        if (probes && id.value < module.probe_functions.size())
+            functions_.emplace(module.probe_functions[id.value].identity, id);
+        else if (!probes)
+            functions_.emplace(hir_module.function(id).link_symbol, id);
+    }
+}
+
+std::optional<SampledTarget> SampledTargets::operator()(const ManagedFunction& function,
+                                                        const ManagedValue& call) const {
+    if (functions_.empty() || call.callee) return std::nullopt;
+    Scopes scopes(module_, function, hir_module_);
+    const auto code = scopes(call.inline_site);
+    if (!code) return std::nullopt;
+    const bool probes = !module_.sample_profile->probes.empty();
+    const auto at = probes ? call.call_probe ? std::optional(sample::Key{call.call_probe, 0}) : std::nullopt
+                           : profile_key(call.location, code->declaration);
+    if (!at) return std::nullopt;
+    // A profile of a program that had inlined a target there counts it in
+    // the record of that inlined call.
+    const auto& record = *code->record;
+    std::map<std::string_view, std::uint64_t> targets;
+    if (const auto found = record.calls.find(*at); found != record.calls.end())
+        for (const auto& [name, count] : found->second) targets[name] += count;
+    auto total = record.count(*at).value_or(0);
+    for (const auto& child : record.inlined) {
+        if (child.site != *at) continue;
+        const auto entries = probes ? child.count({1, 0}).value_or(0) : child.entries();
+        targets[probes ? std::string_view(child.identity) : std::string_view(child.name)] += entries;
+        if (probes) total += entries;
+    }
+    std::optional<SampledTarget> most;
+    for (const auto& [name, count] : targets) {
+        total = std::max(total, count);
+        const auto found = functions_.find(name);
+        if (found != functions_.end() && count > (most ? most->count : 0)) most = {found->second, count, 0};
+    }
+    if (!most) return std::nullopt;
+    most->count = code->scaled(most->count);
+    most->total = code->scaled(total);
+    return most;
+}
+
 std::vector<sample::BlockCount> sample_block_counts(const ManagedModule& module,
                                                const ManagedFunction& function,
                                                const hir::Module& hir_module) {

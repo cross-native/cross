@@ -682,6 +682,11 @@ void fold_private_object_reads(ManagedModule& module, const hir::Module& hir_mod
 [[nodiscard]] bool has_indirect_calls(const ManagedFunction& function);
 std::vector<hir::FunctionId> bind_known_calls(ManagedFunction& function, const hir::Module& module,
                                               const TargetInfo& target, const ConstantObjects* objects);
+// Puts a direct call of CALLEE beside an indirect call, for the case that its
+// target is CALLEE's address. Returns the blocks of the direct call, of the
+// indirect call and of what follows them, in layout order.
+std::array<BlockId, 3> guard_known_call(ManagedFunction& function, const hir::Module& module, BlockId site,
+                                        std::size_t position, hir::FunctionId callee);
 
 // Shared identity-preserving cleanup used by CFG transforms after they make
 // one or more non-addressable blocks unreachable.

@@ -309,7 +309,8 @@ struct ManagedValue {
     // preserve the call boundary and either emit a tail transfer or diagnose.
     bool must_tail{};
     // The source calls through a pointer. A direct call found its target: an
-    // always_inline callee is then a wish that inlining may not grant.
+    // always_inline callee is then a wish that inlining may not grant. An
+    // indirect call follows a test for its usual target.
     bool bound{};
     // A machine instruction only leaves undefined contents in memory: a load
     // after it may still yield what its location held before.

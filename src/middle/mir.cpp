@@ -12640,6 +12640,8 @@ std::vector<std::optional<std::size_t>> inline_managed_calls(ManagedModule& modu
         std::uint64_t benefit{};
         std::size_t credit{};
         bool needs_pack{};
+        // The call goes through a pointer: a test for the callee precedes it.
+        bool guarded{};
     };
     const bool reporting = options.print_inlining && data_module;
     const auto instruction_bytes = subtarget.target().cost_model.inline_instruction_bytes;
@@ -12735,12 +12737,31 @@ std::vector<std::optional<std::size_t>> inline_managed_calls(ManagedModule& modu
         }
         return state.loop_depth[block];
     };
+    // The usual target of a hot indirect call can be inlined behind a test.
+    std::optional<SampledTargets> targets;
+    if (module.sample_profile && options.inline_functions && options.tree_ccp && !headers && data_module &&
+        hot_limit && hot_count) targets.emplace(module, hir_module);
+    const auto usual_target = [&](const ManagedFunction& caller, const ManagedValue& call)
+        -> std::optional<ManagedValue> {
+        if (!targets || call.kind != ValueKind::Call || !call.call_signature || call.bound) return std::nullopt;
+        const auto usual = (*targets)(caller, call);
+        if (!usual || usual->total < hot_count || usual->count < usual->total / 2 ||
+            hir_module.type(*call.call_signature).function !=
+                hir::call_signature(hir_module, usual->callee, {})) return std::nullopt;
+        auto direct = call;
+        direct.callee = usual->callee;
+        direct.call_signature.reset();
+        direct.operands.erase(direct.operands.begin());
+        direct.bound = true;
+        return direct;
+    };
     const auto evaluate = [&](Caller& state, std::uint32_t block_index,
                               std::size_t position, bool required_only, bool explain,
                               bool defer_pack = false) -> std::optional<Candidate> {
         auto& caller = state.body;
         const auto call_id = caller.blocks[block_index].values[position];
-        const auto& call = caller.values[call_id.value];
+        const auto usual = required_only ? std::nullopt : usual_target(caller, caller.values[call_id.value]);
+        const auto& call = usual ? *usual : caller.values[call_id.value];
         if (call.kind != ValueKind::Call || !call.callee) return std::nullopt;
         if (headers) {
             if (required_only || !headers->contains(call.callee->value) ||
@@ -12845,8 +12866,11 @@ std::vector<std::optional<std::size_t>> inline_managed_calls(ManagedModule& modu
             const auto extra = headers && own > 1 + call.call_arguments.size()
                 ? own - 1 - call.call_arguments.size() : 0;
             const auto charged = cost + extra;
+            // An indirect call stays behind the test, which forms an
+            // address, compares and branches.
+            const auto kept_call = usual ? static_cast<std::ptrdiff_t>(own + 3) : 0;
             return SiteCost{revision, charged,
-                            inline_growth(caller, *callee, call, charged, own, hir_module)};
+                            inline_growth(caller, *callee, call, charged, own, hir_module) + kept_call};
         };
         const auto [revision, cost, growth, packs] = [&] {
             if (!budget) return price(0);
@@ -12886,7 +12910,7 @@ std::vector<std::optional<std::size_t>> inline_managed_calls(ManagedModule& modu
             (entity.definition && entity.definition->inline_hint) || exposes_call() ? 2 : 1;
         const auto sampled = mandatory || !module.sample_profile
             ? std::nullopt : sampled_call_count(module, caller, call, hir_module);
-        const bool hot = hot_limit && hot_count && sampled && *sampled >= hot_count;
+        const bool hot = usual || (hot_limit && hot_count && sampled && *sampled >= hot_count);
         const bool cold = sampled && (*sampled == 0 || *sampled < cold_count);
         // Like a frame of its own, an inlined variable-length array
         // is released at the call's end; only a mandatory call pays
@@ -12896,6 +12920,7 @@ std::vector<std::optional<std::size_t>> inline_managed_calls(ManagedModule& modu
         // inlined when it adds little at its call, or when its callee
         // adds little at all of its calls.
         Candidate candidate{0, block_index, position, cost, own, mandatory, hot};
+        candidate.guarded = usual.has_value();
         const auto measure = [&] {
             auto group_growth = growth;
             // A last direct call can replace its out-of-line body.
@@ -12958,7 +12983,17 @@ std::vector<std::optional<std::size_t>> inline_managed_calls(ManagedModule& modu
                 return result;
             };
             const auto limit = ordinary_limit * hint;
-            if (weighted(cost) > (hot ? std::max(hot_limit * hint, limit) : limit) &&
+            // A usual target that hardly runs anywhere else moves here
+            // rather than multiplies. A direct call would have a private
+            // interface already, so that moving a large body gains little.
+            const bool moves = usual && sampled && [&] {
+                const auto* record = sampled_record(module, *call.callee, hir_module);
+                const auto entries = record ? record->entries() : 0;
+                return entries && *sampled >= entries - entries / 10 &&
+                       static_cast<std::size_t>(std::max<std::ptrdiff_t>(state.size, 0)) + cost <=
+                           options.inline_once_insns;
+            }();
+            if (weighted(cost) > (hot ? std::max(hot_limit * hint, limit) : limit) && !moves &&
                 !(credit_retirement && sites && !sites->kept[call.callee->value] &&
                   weighted(cost) <= 2 * limit &&
                   (overall <= 0 || weighted(static_cast<std::size_t>(overall)) <= limit) &&
@@ -12981,14 +13016,22 @@ std::vector<std::optional<std::size_t>> inline_managed_calls(ManagedModule& modu
 
     const auto splice = [&](Caller& state, const Candidate& candidate, bool update_sites) {
         auto& caller = state.body;
-        const auto block_index = candidate.block;
-        const auto position = candidate.position;
+        auto block_index = candidate.block;
+        auto position = candidate.position;
         const auto cost = candidate.cost;
         const auto own = candidate.own;
         const bool mandatory = candidate.mandatory;
         const bool hot = candidate.hot;
         if (state.layout.empty())
             for (const auto& block : caller.blocks) state.layout.push_back(block.id);
+        if (candidate.guarded) {
+            const auto usual = usual_target(caller, caller.values[caller.blocks[block_index].values[position].value]);
+            const auto arms = guard_known_call(caller, hir_module, {block_index}, position, *usual->callee);
+            state.layout.insert(std::find(state.layout.begin(), state.layout.end(), BlockId{block_index}) + 1,
+                                arms.begin(), arms.end());
+            block_index = arms.front().value;
+            position = 0;
+        }
         const auto call_id = caller.blocks[block_index].values[position];
         if (reporting && !mandatory) decision(caller, caller.values[call_id.value], &candidate, "taken");
         const auto* callee = find_body(*caller.values[call_id.value].callee);
@@ -13143,9 +13186,10 @@ std::vector<std::optional<std::size_t>> inline_managed_calls(ManagedModule& modu
             for (const auto& block : state.body.blocks) {
                 for (std::size_t pos = 0; pos < block.values.size(); ++pos) {
                     const auto& call = state.body.values[block.values[pos].value];
-                    if (call.kind != ValueKind::Call || !call.callee) continue;
+                    const auto usual = usual_target(state.body, call);
+                    if (call.kind != ValueKind::Call || (!call.callee && !usual)) continue;
                     calls->emplace_back(block.id, pos);
-                    called_by[call.callee->value].insert(index);
+                    called_by[usual ? usual->callee->value : call.callee->value].insert(index);
                 }
             }
         }

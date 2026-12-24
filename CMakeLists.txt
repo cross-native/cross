@@ -5666,6 +5666,13 @@ if(BUILD_TESTING)
             "${CMAKE_CURRENT_BINARY_DIR}/mips-sample-probe-map")
     set_tests_properties(cross_mips_sample_probe_map PROPERTIES
         LABELS "check.codegen;arch.mips;backend.native;feature.linker;feature.profile;isa.vr4300;endian.big;opt.O2")
+    add_test(NAME cross_mips_call_targets
+        COMMAND "${Python3_EXECUTABLE}" "${sample_profile_dir}/call_targets.py"
+            $<TARGET_FILE:cross_cc> $<TARGET_FILE:cross_ld>
+            "${CMAKE_SOURCE_DIR}/test/middle/usual_targets.x"
+            "${CMAKE_CURRENT_BINARY_DIR}/mips-call-targets")
+    set_tests_properties(cross_mips_call_targets PROPERTIES
+        LABELS "check.codegen;arch.mips;backend.native;feature.linker;feature.profile;isa.vr4300;endian.big;opt.O2")
     foreach(sample_variant hot cold flow)
         set(sample_flags "-O2;-fno-eval-calls;-fprofile-sample-use=${sample_profile_dir}/sample_profile_${sample_variant}.prof")
         add_test(NAME cross_mips_sample_profile_${sample_variant}
@@ -18120,10 +18127,17 @@ if(BUILD_TESTING)
     add_native_matrix_runtime(loop_test_reload loop-test-reload middle "middle;feature.optimization")
     add_native_matrix_runtime(loop_edge_facts loop-edge-facts middle "middle;feature.optimization")
     add_native_matrix_runtime(known_calls known-calls middle "middle;feature.optimization;feature.function-address")
+    add_native_matrix_runtime(usual_targets usual-targets middle "middle;feature.optimization;feature.profile"
+        "-fprofile-sample-use=${CMAKE_SOURCE_DIR}/test/middle/usual_targets.prof")
     cross_target_tests(cross_known_calls_codegen "${CMAKE_SOURCE_DIR}/test/middle/known_calls_codegen.py"
         ARCHS mips aarch64 x86_64
         LABELS check.codegen middle backend.native feature.optimization feature.function-address
         ARGS $<TARGET_FILE:cross_cc> "${CMAKE_SOURCE_DIR}/test/middle/known_call_probes.x")
+    cross_target_tests(cross_usual_targets_codegen "${CMAKE_SOURCE_DIR}/test/middle/usual_targets_codegen.py"
+        ARCHS mips aarch64 x86_64
+        LABELS check.codegen middle backend.native feature.optimization feature.profile
+        ARGS $<TARGET_FILE:cross_cc> "${CMAKE_SOURCE_DIR}/test/middle/usual_targets.x"
+             "${CMAKE_SOURCE_DIR}/test/middle/usual_targets.prof")
     add_native_matrix_runtime(partial_load_joins partial-load-joins middle "middle;feature.optimization")
     add_native_matrix_runtime(adapter_pointer_identity adapter-pointer-identity frontend "frontend;feature.evaluation")
     add_native_matrix_runtime(out_union_members out-union-members frontend "frontend;feature.semantics")
