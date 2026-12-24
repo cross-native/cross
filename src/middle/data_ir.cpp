@@ -390,36 +390,26 @@ std::optional<UInt128> parse_binary128(std::string text) {
 const hir::Object* find_object(const hir::Module& module,
                                std::string_view name,
                                std::string_view source_unit) {
-    for (const auto& object : module.objects) {
-        if (object.source_name == name && object.linkage == Linkage::Static &&
-            object.source_unit == source_unit) {
-            return &object;
-        }
+    const auto ids = module.objects_named(name);
+    for (const auto id : ids) {
+        const auto& object = module.objects[id];
+        if (object.linkage == Linkage::Static && object.source_unit == source_unit) return &object;
     }
-    for (const auto& object : module.objects) {
-        if (object.source_name == name && object.linkage != Linkage::Static) {
-            return &object;
-        }
-    }
+    for (const auto id : ids)
+        if (module.objects[id].linkage != Linkage::Static) return &module.objects[id];
     return nullptr;
 }
 
 const hir::Function* find_function(const hir::Module& module,
                                    std::string_view name,
                                    std::string_view source_unit) {
-    for (const auto& function : module.functions) {
-        if (function.source_name == name &&
-            function.linkage == Linkage::Static &&
-            function.source_unit == source_unit) {
-            return &function;
-        }
+    const auto ids = module.functions_named(name);
+    for (const auto id : ids) {
+        const auto& function = module.functions[id];
+        if (function.linkage == Linkage::Static && function.source_unit == source_unit) return &function;
     }
-    for (const auto& function : module.functions) {
-        if (function.source_name == name &&
-            function.linkage != Linkage::Static) {
-            return &function;
-        }
-    }
+    for (const auto id : ids)
+        if (module.functions[id].linkage != Linkage::Static) return &module.functions[id];
     return nullptr;
 }
 

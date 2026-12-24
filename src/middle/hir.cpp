@@ -3840,6 +3840,38 @@ void Module::promote_members(RecordId id) {
     records.at(id.value).promoted = std::move(promoted);
 }
 
+namespace {
+
+template<class Entity>
+void extend(Module::NameIndex& index, const std::vector<Entity>& entities) {
+    if (index.count > entities.size()) index = {};
+    for (; index.count < entities.size(); ++index.count)
+        index.ids[entities[index.count].source_name].push_back(static_cast<std::uint32_t>(index.count));
+}
+
+template<class Entity>
+std::span<const std::uint32_t> named(Module::NameIndex& index, const std::vector<Entity>& entities,
+                                     std::string_view name) {
+    if (index.count != entities.size()) extend(index, entities);
+    const auto found = index.ids.find(name);
+    return found == index.ids.end() ? std::span<const std::uint32_t>{} : found->second;
+}
+
+} // namespace
+
+std::span<const std::uint32_t> Module::functions_named(std::string_view name) const {
+    return named(function_names, functions, name);
+}
+
+std::span<const std::uint32_t> Module::objects_named(std::string_view name) const {
+    return named(object_names, objects, name);
+}
+
+void Module::index_names() const {
+    extend(function_names, functions);
+    extend(object_names, objects);
+}
+
 const Object* Module::object(const ObjectDecl& declaration) const {
     const auto found = object_ids.find(&declaration);
     return found == object_ids.end() ? nullptr : &objects[found->second.value];

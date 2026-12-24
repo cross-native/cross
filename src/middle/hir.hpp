@@ -511,6 +511,12 @@ public:
     [[nodiscard]] const Label* label(FunctionId function, const Statement& definition) const;
     [[nodiscard]] const Label* label(const LabelAddressConstant& address) const;
     [[nodiscard]] const Label* global_label(std::string_view qualified_name) const;
+    // The functions and objects of a source name, in order of their IDs.
+    [[nodiscard]] std::span<const std::uint32_t> functions_named(std::string_view name) const;
+    [[nodiscard]] std::span<const std::uint32_t> objects_named(std::string_view name) const;
+    // Lookups fill the indexes, except in a module that threads share: it has
+    // them filled before, and after an entity is added.
+    void index_names() const;
     [[nodiscard]] bool raw_owned(const FunctionDecl& declaration) const;
 
     // Canonical pointer-sized language modes for this compilation.  Keeping
@@ -541,6 +547,15 @@ public:
     // The first identity of the patch sites, whose labels several compilation
     // groups in one object number apart.
     std::uint32_t first_patch_identity{};
+    struct NameIndex {
+        struct Hash {
+            using is_transparent = void;
+            std::size_t operator()(std::string_view name) const { return std::hash<std::string_view>{}(name); }
+        };
+        std::unordered_map<std::string, std::vector<std::uint32_t>, Hash, std::equal_to<>> ids;
+        std::size_t count{};
+    };
+    mutable NameIndex function_names, object_names;
     std::unordered_map<const FunctionDecl*, FunctionId> function_ids;
     std::unordered_map<const ObjectDecl*, ObjectId> object_ids;
     std::unordered_map<NominalTypeKey, RecordId, NominalTypeKeyHash> record_ids;

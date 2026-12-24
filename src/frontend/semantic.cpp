@@ -21715,6 +21715,9 @@ private:
                 evaluation_only(*function) || role_function(*function) || function->name.starts_with('$') ||
                 function->source_unit == program_.checker_library_unit)
                 continue;
+            if (referenced_.contains({function->source_unit, function->name, function->fresh.get()}) ||
+                aliased(function->name, function->attributes))
+                continue;
             const auto exempt = [&](const FunctionDecl& declaration) {
                 for (const auto name : {"maybe_unused", "used", "retain", "constructor", "destructor",
                                         "operator", "alias"})
@@ -21724,9 +21727,6 @@ private:
             if (std::any_of(program_.functions.begin(), program_.functions.end(), [&](const auto& other) {
                     return same_function_entity(*function, *other) && exempt(*other);
                 })) continue;
-            if (referenced_.contains({function->source_unit, function->name, function->fresh.get()}) ||
-                aliased(function->name, function->attributes))
-                continue;
             library_ = false;
             warn(function->name_location.valid() ? function->name_location : function->location,
                  Warning::UnusedFunction, "'" + function->name + "' defined but not used");
@@ -21741,15 +21741,15 @@ private:
                 object->name.starts_with('$') || object->lexical_function ||
                 object->source_unit == program_.checker_library_unit)
                 continue;
+            if (referenced_.contains({object->source_unit, object->name, object->fresh.get()}) ||
+                aliased(object->name, object->attributes))
+                continue;
             if (std::any_of(program_.objects.begin(), program_.objects.end(), [&](const auto& other) {
                     if (other->name != object->name || other->source_unit != object->source_unit) return false;
                     for (const auto name : {"maybe_unused", "used", "retain", "alias", "address"})
                         if (has_attribute(other->attributes, name)) return true;
                     return false;
                 })) continue;
-            if (referenced_.contains({object->source_unit, object->name, object->fresh.get()}) ||
-                aliased(object->name, object->attributes))
-                continue;
             auto element = object->type;
             while (element && element->kind == Type::Kind::Array) element = element->element;
             if (element && element->is_const && object->location.file) {

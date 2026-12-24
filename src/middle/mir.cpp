@@ -926,6 +926,7 @@ public:
         }
         if (!hir_.alias_cache_mutex)
             hir_.alias_cache_mutex = std::make_shared<std::recursive_mutex>();
+        hir_.index_names();
         struct PendingBody {
             std::optional<ManagedFunction> body;
             DiagnosticBuffer messages;
@@ -1783,8 +1784,8 @@ private:
                                         bool local_static) const {
         const auto& caller = hir_.function(current_.source);
         const hir::Function* result = nullptr;
-        for (const auto& candidate : hir_.functions) {
-            if (candidate.source_name != name) continue;
+        for (const auto id : hir_.functions_named(name)) {
+            const auto& candidate = hir_.functions[id];
             const bool is_local_static = candidate.linkage == Linkage::Static &&
                                          candidate.source_unit == caller.source_unit;
             if (local_static != is_local_static) continue;
@@ -1877,8 +1878,8 @@ private:
                                     bool local_static) const {
         const auto& caller = hir_.function(current_.source);
         const hir::Object* result = nullptr;
-        for (const auto& candidate : hir_.objects) {
-            if (candidate.source_name != name) continue;
+        for (const auto id : hir_.objects_named(name)) {
+            const auto& candidate = hir_.objects[id];
             const bool is_local_static = candidate.linkage == Linkage::Static &&
                                          candidate.source_unit == caller.source_unit;
             if (local_static != is_local_static) continue;
@@ -42961,6 +42962,7 @@ bool specialize_surviving_calls(ManagedModule& module,
             replace_value_uses(clone, clone.parameters[index], id);
         }
         hir_module.functions.push_back(std::move(entity));
+        hir_module.index_names();
         module.definitions.insert(variant_id.value);
         module.functions.push_back(std::move(clone));
         for (const auto& [index, id] : variant.sites)

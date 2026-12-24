@@ -275,6 +275,7 @@ hir::ObjectId add_image(hir::Module& hir, data::Module& data,
     entity.literal = true;
     image.source = id;
     hir.objects.push_back(std::move(entity));
+    hir.index_names();
     data.object_indices.emplace(id.value, data.objects.size());
     data.objects.push_back(std::move(image));
     return id;

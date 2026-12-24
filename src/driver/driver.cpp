@@ -2274,6 +2274,7 @@ int run_cc(int argc, char** argv, Diagnostics& diagnostics, CompilerOptions& opt
         const auto* backend = target_backend_for(*target);
         if (group_options.jobs != 1)
             hir_module.alias_cache_mutex = std::make_shared<std::recursive_mutex>();
+        hir_module.index_names();
         auto [data_module, raw_mir, managed_mir] = std::move(*group.lowered);
         group.lowered.reset();
         managed_mir.fit_cache = fit_cache;
@@ -2758,6 +2759,7 @@ int run_cc(int argc, char** argv, Diagnostics& diagnostics, CompilerOptions& opt
                 options.ipa_cp_clone = false;
                 options.debug_info.reset();
                 if (options.jobs != 1) hir.alias_cache_mutex = std::make_shared<std::recursive_mutex>();
+                hir.index_names();
                 fit_cache->trial(*options.inline_group_growth, true);
                 mir::optimize_after_inlining(module, hir, *subtarget, options, quiet, &lowered.data);
                 if (sample_profile) mir::assign_discriminators(module, options.jobs);
