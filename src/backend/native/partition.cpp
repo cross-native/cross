@@ -212,6 +212,12 @@ bool partition_cold_blocks(machine::Function& function, const PartitionPolicy& p
         jump.inline_site = terminator.inline_site;
         jump.operands = {machine::BlockOperand{to}};
         block.instructions.push_back(std::move(jump));
+        // Physical copies that already stand on the edge move along.
+        if (const auto copies = std::ranges::find(source.edge_programs, to, &machine::EdgeProgram::target);
+            copies != source.edge_programs.end()) {
+            block.edge_programs.push_back(std::move(*copies));
+            source.edge_programs.erase(copies);
+        }
         for (auto& operand : terminator.operands) {
             auto* target = std::get_if<machine::BlockOperand>(&operand);
             if (target && target->target == to) target->target = id;

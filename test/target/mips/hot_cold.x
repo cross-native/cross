@@ -5,9 +5,9 @@
 // -freorder-blocks-and-partition moves them to cold parts: one that
 // returns, one that calls and goes back, one that loops, one that calls and
 // returns through the frame, one that a likely branch reaches without the
-// profile, and cases of a jump table. test_entry (test_main for AArch64)
-// runs every path and returns zero when each result matches a value
-// computed independently.
+// profile, cases of a jump table, and a whole loop. test_entry (test_main
+// for AArch64) runs every path and returns zero when each result matches a
+// value computed independently.
 
 global u32 note_calls = 0u32;
 global u32 seen = 0u32;
@@ -87,6 +87,15 @@ global u32 cold_table(in u32 k, in u32 v) {
     return r + k;
 }
 
+// The entry goes straight into the cold loop, whose sum and counter both
+// start with the same zero.
+[[noinline, runtime_only]]
+global u32 cold_entry(in u32 n, in u32 x) {
+    u32 total = 0u32;
+    for (u32 i = 0u32; i < n; ++i) total = total * 3u32 + note(x + i);
+    return total;
+}
+
 global i32 test_entry() {
     u32 total = 0u32;
     for (u32 i = 0u32; i < 12u32; ++i) {
@@ -98,6 +107,7 @@ global i32 test_entry() {
         total = total * 31u32 + cold_table(i, i + 5u32);
     }
     if (total != 0xa819e238u32 || note_calls != 10u32 || seen != 0x2bf2u32) return 1;
+    if (cold_entry(3u32, 5u32) != 223u32 || cold_entry(0u32, 5u32) != 0u32) return 2;
     return 0;
 }
 

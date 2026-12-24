@@ -173,7 +173,7 @@ link("cold", entry="test_entry")
 cold_rows = dump("cold")
 hot_roots = {(row["identity"], row["checksum"]) for row in cold_rows if row["kind"] == "root"}
 cold_roots = {(row["identity"], row["checksum"]) for row in cold_rows if row["kind"] == "cold"}
-assert len(cold_roots) == 6 and cold_roots < hot_roots
+assert len(cold_roots) == 7 and cold_roots < hot_roots
 
 result = compile_object("profiled", source, use, "-v")
 assert "2 matched roots, 0 stale roots, 2 matched inline records" in result.stderr
