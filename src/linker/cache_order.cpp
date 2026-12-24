@@ -599,82 +599,97 @@ bool Link::keep_places(const CacheMap& map, std::span<const std::optional<CacheG
         }
         return layout() && build_segments();
     };
-    for (const auto& placement : placements_) {
-        if (!reorders(*placement)) continue;
-        const auto* output = placement->output;
-        const auto end_at = placement->end_at;
-        std::vector<Placement::Item*> items;
-        for (auto& item : placement->items) if (reorders(item) && !item.order_end) items.push_back(&item);
-        if (end_at) std::ranges::reverse(items);
-        for (auto* item : items) {
-            std::vector<InputSection*> order;
-            std::ranges::copy_if(item->sections, std::back_inserter(order), [](auto* section) { return reorders(*section); });
-            // One section alone has no order, and a neighbor may expect it there.
-            if (order.size() < 2 || std::ranges::none_of(order, [&](auto* section) { return places.contains(section); }) ||
-                std::ranges::any_of(item->sections, [](auto* section) { return section->flags & elf::shf_link_order; })) continue;
-            const auto before = item->offset;
-            cache::Region region{output->address + before, 0};
-            for (const auto* section : item->sections)
-                if (section->first) region.start = std::max(region.start, address(*section) + section->size);
-            const auto* last = order.back();
-            Address size = 0, low = cache::nowhere, high = 0, period = 1;
-            std::vector<cache::KeptUnit> units;
-            for (const auto* section : order) {
-                const auto place = places.find(section);
-                const auto& cache = caches[!code(*section)];
-                if (cache) period = std::max(period, cache->size / cache->ways);
-                size += section->size + section->alignment;
-                if (place != places.end()) {
-                    low = std::min(low, place->second->address);
-                    high = std::max(high, place->second->address + section->size);
+    const auto sound = [&] {
+        return check_cross_references() && write_contents() && (!options_.fatal_warnings || !diagnostics_.warnings());
+    };
+    std::vector<std::string> notes;
+    // Applies the map to one description after the other. A thorough attempt
+    // runs the checks of the whole link for each.
+    const auto apply = [&](bool thorough) {
+        for (const auto& placement : placements_) {
+            if (!reorders(*placement)) continue;
+            const auto* output = placement->output;
+            const auto end_at = placement->end_at;
+            std::vector<Placement::Item*> items;
+            for (auto& item : placement->items) if (reorders(item) && !item.order_end) items.push_back(&item);
+            if (end_at) std::ranges::reverse(items);
+            for (auto* item : items) {
+                std::vector<InputSection*> order;
+                std::ranges::copy_if(item->sections, std::back_inserter(order), [](auto* section) { return reorders(*section); });
+                // One section alone has no order, and a neighbor may expect it there.
+                if (order.size() < 2 || std::ranges::none_of(order, [&](auto* section) { return places.contains(section); }) ||
+                    std::ranges::any_of(item->sections, [](auto* section) { return section->flags & elf::shf_link_order; })) continue;
+                const auto before = item->offset;
+                cache::Region region{output->address + before, 0};
+                for (const auto* section : item->sections)
+                    if (section->first) region.start = std::max(region.start, address(*section) + section->size);
+                const auto* last = order.back();
+                Address size = 0, low = cache::nowhere, high = 0, period = 1;
+                std::vector<cache::KeptUnit> units;
+                for (const auto* section : order) {
+                    const auto place = places.find(section);
+                    const auto& cache = caches[!code(*section)];
+                    if (cache) period = std::max(period, cache->size / cache->ways);
+                    size += section->size + section->alignment;
+                    if (place != places.end()) {
+                        low = std::min(low, place->second->address);
+                        high = std::max(high, place->second->address + section->size);
+                    }
+                    const auto count = place == places.end() ? 0 : place->second->visits;
+                    units.push_back({place == places.end() ? cache::nowhere : place->second->address, section->size,
+                                     section->alignment, count > rare ? static_cast<double>(count) : 0});
                 }
-                const auto count = place == places.end() ? 0 : place->second->visits;
-                units.push_back({place == places.end() ? cache::nowhere : place->second->address, section->size,
-                                 section->alignment, count > rare ? static_cast<double>(count) : 0});
-            }
-            if (end_at) {
-                region.end = address(*last) + last->size;
-                const auto behind = output->address + output->size - region.end;
-                if (high > region.end && high <= *end_at - behind) region.end = high;
-                region.start = region.end - std::min(region.end, 2 * size + period);
-            } else {
-                region.end = region.start + std::min(UINT64_MAX - region.start, 2 * size + period);
-            }
-            const auto positions = cache::keep(region, end_at.has_value(), period, units,
-                                               opening(output, low, high, end_at.has_value()));
-            if (positions.empty()) continue;
-            std::unordered_map<const InputSection*, Address> position;
-            for (std::size_t i = 0; i < order.size(); ++i) position.emplace(order[i], positions[i]);
-            const auto moved = [&] {
-                return std::ranges::any_of(order, [&](auto* section) { return address(*section) != position.at(section); });
-            };
-            if (!moved()) continue;
+                if (end_at) {
+                    region.end = address(*last) + last->size;
+                    const auto behind = output->address + output->size - region.end;
+                    if (high > region.end && high <= *end_at - behind) region.end = high;
+                    region.start = region.end - std::min(region.end, 2 * size + period);
+                } else {
+                    region.end = region.start + std::min(UINT64_MAX - region.start, 2 * size + period);
+                }
+                const auto positions = cache::keep(region, end_at.has_value(), period, units,
+                                                   opening(output, low, high, end_at.has_value()));
+                if (positions.empty()) continue;
+                std::unordered_map<const InputSection*, Address> position;
+                for (std::size_t i = 0; i < order.size(); ++i) position.emplace(order[i], positions[i]);
+                const auto moved = [&] {
+                    return std::ranges::any_of(order, [&](auto* section) { return address(*section) != position.at(section); });
+                };
+                if (!moved()) continue;
 
-            changed.emplace_back(item, item->sections);
-            const auto rank = [&](const InputSection* section) {
-                const auto it = position.find(section);
-                return it == position.end() ? std::pair{section->first ? 0 : 2, Address{}} : std::pair{1, it->second};
-            };
-            std::ranges::stable_sort(item->sections, {}, rank);
-            std::ranges::sort(order, {}, rank);
-            auto base = output->address;
-            auto end = position.at(order.back()) + order.back()->size;
-            if (end_at) {
-                base = (position.at(order.front()) - before) & ~(output->alignment - 1);
-                end = region.end;
+                changed.emplace_back(item, item->sections);
+                const auto rank = [&](const InputSection* section) {
+                    const auto it = position.find(section);
+                    return it == position.end() ? std::pair{section->first ? 0 : 2, Address{}} : std::pair{1, it->second};
+                };
+                std::ranges::stable_sort(item->sections, {}, rank);
+                std::ranges::sort(order, {}, rank);
+                auto base = output->address;
+                auto end = position.at(order.back()) + order.back()->size;
+                if (end_at) {
+                    base = (position.at(order.front()) - before) & ~(output->alignment - 1);
+                    end = region.end;
+                }
+                item->order_end = end - base;
+                for (const auto* section : order) item->order_slots[section] = position.at(section) - base;
+                std::string failure;
+                if (diagnostics_.probe([&] {
+                        return layout() && build_segments() && (!thorough || sound());
+                    }, &failure) && !moved()) continue;
+                notes.push_back("the cache map does not fit " + output->name + (failure.empty() ? "" : ": " + failure));
+                if (!undo(changed.size() - 1)) return false;
             }
-            item->order_end = end - base;
-            for (const auto* section : order) item->order_slots[section] = position.at(section) - base;
-            if (diagnostics_.probe([&] { return layout() && build_segments(); }) && !moved()) continue;
-            if (options_.verbose) diagnostics_.command_note("the cache map does not fit " + output->name);
-            if (!undo(changed.size() - 1)) return false;
         }
+        return true;
+    };
+    if (!apply(false)) return false;
+    if (!changed.empty() && !diagnostics_.probe(sound)) {
+        // Find the descriptions whose places the link rejects.
+        notes.clear();
+        if (!undo(0) || !apply(true)) return false;
     }
-    if (changed.empty() || diagnostics_.probe([&] {
-            return check_cross_references() && write_contents() && (!options_.fatal_warnings || !diagnostics_.warnings());
-        })) return true;
-    diagnostics_.command_note("the cache map does not fit this link");
-    return undo(0);
+    for (const auto& note : notes) diagnostics_.command_note(note);
+    return true;
 }
 
 // Orders sections by replaying the traces of the link that wrote the map.

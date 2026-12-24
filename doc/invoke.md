@@ -1804,7 +1804,8 @@ first, and the others make room. A visited section without room for itself
 takes a place with the same cache sets, and new sections fill gaps. If the
 start of a description moved by more than the size of a cache way, its
 sections move by whole ways and so keep their sets. The same input gives the
-same image as the second link.
+same image as the second link. A description whose places fail a check of the
+link keeps its order in the script, and a note names it and the check.
 
 Sections move only within the input description that collects them. Sections
 of `KEEP` and sorted descriptions, `SUBALIGN` outputs and overlay statements

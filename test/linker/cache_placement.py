@@ -142,6 +142,16 @@ for slack in ("0", "32"):
     placed = positions("held.map")
     assert placed[".text.held.hot"] == 0x1200 and placed[".text.flex.hot"] != hot, (slack, placed)
     assert stderr.count("keeps the order of 2 inputs in app.held: held stays") == 1, (slack, stderr)
+# So it is for a map from a link without the check.
+write("loose.x", (root / "held.x").read_text().split("assert(")[0])
+link("loose.x", "loose", "held.o", "--cache-map=unheld.map", both, "--cache-trace-slack=32")
+loose = positions("loose.map")
+assert loose[".text.held.hot"] != 0x1200 and loose[".text.flex.hot"] != hot, loose
+stderr = run(*quiet, "-T", "held.x", "--cache-map=loose.map", "--print-cache-map=tight.map", "-o", "tight.elf",
+             "input.o", "held.o")
+tight = positions("tight.map")
+assert tight[".text.held.hot"] == 0x1200 and tight[".text.flex.hot"] == loose[".text.flex.hot"], (loose, tight)
+assert stderr.count("the cache map does not fit app.held: held stays") == 1, stderr
 
 # The room that the first of two descriptions leaves open stays open when a
 # later link takes the places from the map.
@@ -224,6 +234,23 @@ reach = steps("reach", [far_anchor, far] * 40)
 stderr = link("reach.x", "reach-refined", "--cache-map=reach-baseline.map", reach)
 assert "instruction cache (80 -> 80 misses)" in stderr, stderr
 assert positions("reach-refined.map") == positions("reach-baseline.map")
+# A map with this swap and another one: only the swap that breaks is left out.
+write("swaps.x", (root / "reach.x").read_text().replace("*(.text.rival) };", "*(.text.rival) };\n    held { *(.text.held.*) };"))
+link("swaps.x", "unswapped", "held.o")
+places = positions("unswapped.map")
+swap = {f".text.{group}.{a}": places[f".text.{group}.{b}"]
+        for group in ("held", "flex") for a, b in (("hot", "spare"), ("spare", "hot"))}
+lines = (root / "unswapped.map").read_text().splitlines()
+for i, line in enumerate(lines[1:], 1):
+    fields = line.split(" ")
+    if line[0] not in "@=" and (name := shlex.split(line)[-1]) in swap:
+        lines[i] = " ".join([f"{swap[name]:x}", *fields[1:3], "9", *fields[4:]])
+write("swapped.map", "\n".join([*lines, ""]))
+stderr = run(*quiet, "-T", "swaps.x", "--cache-map=swapped.map", "--print-cache-map=kept-swaps.map",
+             "-o", "kept-swaps.elf", "input.o", "held.o")
+kept = positions("kept-swaps.map")
+assert kept == places | {name: at for name, at in swap.items() if ".held." in name}, (places, kept)
+assert stderr.count("the cache map does not fit app.flex: ") == 1, stderr
 
 # Named scope dispatch uses its own ELF and leaves the parent out of replay.
 write("game.x", 'link layout ("layout.x");\noutput flat { sections(layout, "app.*"); }\n')
