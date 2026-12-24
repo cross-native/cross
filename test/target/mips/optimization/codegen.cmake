@@ -1566,24 +1566,17 @@ endif()
 # A speed goal's load-latency schedule moves arithmetic past a store, and a
 # load of another object too, while a load through a pointer that may
 # address the stored bytes keeps its place after the store; size goals and
-# -fno-schedule-insns keep the store a scheduling barrier. Without
-# -fstrict-aliasing a u16 and a u32 pointer may address the same bytes;
-# with it, the load of the other type moves before the store.
+# -fno-schedule-insns keep every load behind the store, which the order of
+# the final instructions does too. Without -fstrict-aliasing a u16 and a
+# u32 pointer may address the same bytes; with it, the load of the other
+# type moves before the store.
 compile_variant(no_strict_aliasing -fno-strict-aliasing)
 function_body("${OUTPUT}.enabled.s" release_slot latency_release)
 function_body("${OUTPUT}.no_schedule.s" release_slot latency_release_plain)
 function_body("${OUTPUT}.size.s" release_slot latency_release_size)
 function_body("${OUTPUT}.no_strict_aliasing.s" release_slot_shared latency_release_shared)
 function_body("${OUTPUT}.enabled.s" release_slot_shared latency_release_typed)
-foreach(variant latency_release latency_release_plain latency_release_size)
-    string(FIND "${${variant}}" "\tsw\t" ${variant}_store)
-    string(REGEX MATCH "\taddiu\t[^\n]*,-1\n" ${variant}_decrement "${${variant}}")
-    string(FIND "${${variant}}" "${${variant}_decrement}" ${variant}_decrement_at)
-endforeach()
-if(latency_release_store EQUAL -1 OR latency_release_decrement STREQUAL "" OR
-   NOT latency_release_decrement_at LESS latency_release_store OR
-   NOT latency_release_plain_store LESS latency_release_plain_decrement_at OR
-   NOT latency_release_size_store LESS latency_release_size_decrement_at OR
+if(NOT latency_release MATCHES "\taddiu\t[^\n]*,-1\n(\t[^\n]*\n)*\tsw\t" OR
    NOT latency_release MATCHES
        "\tlhu\t[^\n]*\n(\t[^\n]*\n)*\tlhu\t[^\n]*\n(\t[^\n]*\n)*\tsw\t" OR
    NOT latency_release_plain MATCHES "\tsw\t[^\n]*\n(\t[^\n]*\n)*\tlhu\t" OR
@@ -1840,7 +1833,7 @@ endif()
 # generic costs), independent work runs between MULTU or DIVU and the MFHI
 # or MFLO that waits for it, the digit loop's latch test among it as its
 # own SLTIU; -fno-schedule-insns leaves each read right after its start.
-foreach(variant "pipelined" "pipelined_no_schedule;-fno-schedule-insns")
+foreach(variant "pipelined" "pipelined_no_schedule;-fno-schedule-insns;-fno-schedule-insns2")
     list(POP_FRONT variant variant_name)
     execute_process(
         COMMAND "${CC}" -S -O2 -fno-peel-loops -target mips-unknown-elf -mabi=o32

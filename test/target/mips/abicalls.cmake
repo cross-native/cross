@@ -73,6 +73,8 @@ endfunction()
 # of the assembly with the same words and relocations.
 function(variant name gnu_options)
     set(base "${OUTPUT}/${name}")
+    # The checks read address pairs, which scheduling would part.
+    list(APPEND ARGN -fno-schedule-insns2)
     run_cc("${name} assembly" -S -O2 ${ARGN} "${SOURCE}" -o "${base}.s")
     run_cc("${name} object" -c -O2 ${ARGN} "${SOURCE}" -o "${base}.o")
     execute_process(COMMAND "${LLVM_READELF}" -h "${base}.o" OUTPUT_VARIABLE header)

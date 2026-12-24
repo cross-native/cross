@@ -1808,6 +1808,20 @@ cpu "vr4300" {
     instruction "lld" { latency = 2; }
     instruction "lwc1" { latency = 2; }
     instruction "ldc1" { latency = 2; }
+    # A store writes the data cache in the cycle after it reads the tag, so
+    # an access right behind it waits (3.2.2 and 4.6.7).
+    instruction "sb" { issue = 2; }
+    instruction "sh" { issue = 2; }
+    instruction "sw" { issue = 2; }
+    instruction "swl" { issue = 2; }
+    instruction "swr" { issue = 2; }
+    instruction "sd" { issue = 2; }
+    instruction "sdl" { issue = 2; }
+    instruction "sdr" { issue = 2; }
+    instruction "sc" { issue = 2; }
+    instruction "scd" { issue = 2; }
+    instruction "swc1" { issue = 2; }
+    instruction "sdc1" { issue = 2; }
     instruction "mult" { latency = 5; issue = 5; }
     instruction "multu" { latency = 5; issue = 5; }
     instruction "dmult" { latency = 8; issue = 8; }

@@ -31,7 +31,8 @@ endfunction()
 set(o32 -target mips-unknown-elf -march=vr4300 -mabi=o32)
 set(far "\tlui\t[$]at,%hi[(]far_callee[)]\n\taddiu\t[$]at,[$]at,%lo[(]far_callee[)]\n")
 
-compile(long ${o32} -mlong-calls)
+# Scheduling would part the address pairs that these checks read.
+compile(long ${o32} -mlong-calls -fno-schedule-insns2)
 string(REGEX MATCHALL "${far}\tjalr\t[$]at\n" calls "${text}")
 list(LENGTH calls call_count)
 if(NOT call_count EQUAL 2 OR text MATCHES "\tjal\t")
@@ -50,7 +51,7 @@ endif()
 compile(last ${o32} -mlong-calls -mno-long-calls)
 expect(last "\tjal\tfar_callee\n")
 
-compile(n64 -target mips64-unknown-elf -mlong-calls)
+compile(n64 -target mips64-unknown-elf -mlong-calls -fno-schedule-insns2)
 expect(n64 "\tlui\t[$]1,%hi[(]far_callee[)]\n\tdaddiu\t[$]1,[$]1,%lo[(]far_callee[)]\n\tjalr\t[$]1\n")
 
 # The object writer accepts the sequence.

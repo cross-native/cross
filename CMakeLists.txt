@@ -2907,6 +2907,14 @@ if(BUILD_TESTING)
     set_tests_properties(cross_mips_word_reduction_allegrex PROPERTIES
         LABELS "check.runtime;arch.mips;backend.native;feature.optimization;isa.allegrex;endian.little;opt.O2"
         SKIP_REGULAR_EXPRESSION "skipping PSP runtime test")
+    add_test(NAME cross_mips_store_gaps
+        COMMAND "${CMAKE_COMMAND}"
+                -DCC=$<TARGET_FILE:cross_cc>
+                -DSOURCE=${CMAKE_SOURCE_DIR}/test/target/mips/store_gaps.x
+                -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/mips-store-gaps
+                -P "${CMAKE_SOURCE_DIR}/test/target/mips/store_gaps.cmake")
+    set_tests_properties(cross_mips_store_gaps PROPERTIES
+        LABELS "check.codegen;arch.mips;backend.native;feature.optimization;feature.errata;profile.n64;isa.vr4300;endian.big;opt.O2;opt.Os")
     add_test(NAME cross_mips_hazard_schedule_codegen
         COMMAND "${CMAKE_COMMAND}"
                 -DCC=$<TARGET_FILE:cross_cc>

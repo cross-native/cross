@@ -969,7 +969,12 @@ write, and consecutive floating multiplies under `-mfix4300`. From `-O2`
 (`-fschedule-insns2`), the instructions of each block are also reordered
 after register allocation, by the `-mtune` costs, to separate results from
 their readers (with `-frename-registers`, after a load whose register an
-earlier instruction reads moves to a free one). At speed goals a branch that
+earlier instruction reads moves to a free one). On CPUs that interlock loads
+and issue one instruction at a time, the final instructions between labels and
+branches, register saves and parts of addresses among them, are ordered once
+more by these costs, with loads and stores in their order. The data cache of
+the VR4300 is busy in the cycle after a store, so that a load or store right
+behind it waits; other work moves between them. At speed goals a branch that
 reads a loaded value keeps the instructions that cover the load's latency
 ahead of the branch. It also prefers another available filler when a
 successor immediately reads the load that would fill the slot and the

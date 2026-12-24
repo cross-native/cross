@@ -507,6 +507,15 @@ using BoundScheduler = std::function<void(machine::Function&, const BoundSchedul
 
 std::string respell_registers(std::string_view operands, bool numeric_gprs);
 void fill_issued_load_delays(HazardPass& hazards, const Subtarget& subtarget);
+
+// The registers that an issued word itself reads and writes. Its effects
+// cover the whole expansion that it belongs to.
+struct IssuedRegisters {
+    std::bitset<lo_storage.value + 1> reads, writes;
+};
+IssuedRegisters issued_registers(const Subtarget& subtarget, const IssuedInstruction& word,
+                                 const ModelInstruction& form);
+void schedule_issued_words(HazardPass& hazards, const Subtarget& subtarget, bool ordered_traps);
 void print_function_code(std::ostream& output, std::string_view directives,
                          std::span<const PlannedCode> code, bool numeric_gprs);
 

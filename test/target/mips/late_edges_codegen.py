@@ -22,18 +22,18 @@ for arch, offsets in [("mips", (0, 7)), ("mipsel", (7, 0))]:
     for stride in (32760, 32761):
         words = instructions("merge_step_limit.x", "copy_sparse", "-target", arch + "-unknown-elf",
                              "-march=vr4300", "-mabi=o32", f"-DSTRIDE={stride}")
-        i = next(i for i, word in enumerate(words) if word.startswith("ldr\t"))
+        load, store = (next(i for i, word in enumerate(words) if word.startswith(op + "\t"))
+                       for op in ("ldr", "sdl"))
+        adjustment, base = 0, r"\$\w+"
         if stride == 32760:
-            step = re.fullmatch(r"addiu\t(\$\w+),\1,-32760", words[i + 1])
-            assert step, words
-            base = re.escape(step[1])
-            skip, adjustment = 2, stride
-        else:
-            skip, adjustment = 1, 0
-            base = r"\$\w+"
+            # The stores through the stepped pointer leave their load a gap.
+            steps = [re.fullmatch(r"addiu\t(\$\w+),\1,-32760", word) for word in words[:store]]
+            base = "|".join(re.escape(step[1]) for step in steps if step)
+            assert base and store > load + 1, words
+            adjustment = stride
         for index, (op, offset) in enumerate(zip(("sdl", "sdr"), offsets)):
-            word = words[i + skip + index]
-            assert re.fullmatch(rf"{op}\t\$\w+,{offset + adjustment}\({base}\)", word), words
+            word = words[store + index]
+            assert re.fullmatch(rf"{op}\t\$\w+,{offset + adjustment}\((?:{base})\)", word), words
 
 unscheduled = ["-fno-schedule-insns2", "-fno-delayed-branch"]
 for cpu in ("r3000", "vr4300", "mips32r2"):

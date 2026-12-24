@@ -4,6 +4,7 @@
 #include "target/mips/function_plan.hpp"
 
 #include "backend/native/function_jobs.hpp"
+#include "backend/native/list_schedule.hpp"
 #include "backend/native/machine_transform.hpp"
 #include "middle/mir_analysis.hpp"
 #include "middle/shrink_wrap.hpp"
@@ -473,14 +474,18 @@ std::optional<FunctionPlanner::LoopReadCost> FunctionPlanner::loop_load_pre_cost
         if (!predicate) return {};
         entry = *predicate;
     }
+    const auto accesses = [](const IssuedInstruction& w) {
+        return w.effects.in(HazardEvent::Load) || w.effects.in(HazardEvent::Store);
+    };
     const auto issue = [&](const IssuedInstruction& w) {
-        return std::max(1U, subtarget_.instruction_cost(w.opcode).issue) * w.width;
+        return accesses(w) ? w.width : std::max(1U, subtarget_.instruction_cost(w.opcode).issue) * w.width;
     };
     const auto wait = [&](const IssuedInstruction* prev, const IssuedInstruction& next) {
-        if (!prev || !prev->effects.in(HazardEvent::Load) ||
-            (prev->effects.writes & next.effects.reads).none()) return 0U;
-        const auto cost = subtarget_.instruction_cost(prev->opcode);
-        return cost.latency - std::min(cost.latency, cost.issue);
+        if (!prev || !accesses(*prev)) return 0U;
+        const auto& cost = subtarget_.instruction_cost(prev->opcode);
+        const auto held = accesses(next) ? std::max(1U, cost.issue) - 1 : 0U;
+        if (!prev->effects.in(HazardEvent::Load) || (prev->effects.writes & next.effects.reads).none()) return held;
+        return std::max(held, cost.latency - std::min(cost.latency, 1U));
     };
     unsigned work = 0;
     bool unresolved = false;
@@ -538,14 +543,13 @@ std::optional<FunctionPlanner::LoopReadCost> FunctionPlanner::loop_load_pre_cost
         auto count = static_cast<double>(frequencies[word.block.value]);
         const bool likely_slot = previous && previous->flow == WordFlow::Annulled;
         const auto* taken = likely_slot ? target(*previous) : nullptr;
-        const auto cost = subtarget_.instruction_cost(word.opcode);
-        cycles += count * std::max(1U, cost.issue) * word.width;
+        cycles += count * issue(word);
         if (taken && previous->block.value < plan_.profile_edges.size()) {
             const auto odds = native::edge_probability(
                 plan_.profile_edges, previous->block.value, taken->block.value);
             count *= static_cast<double>(odds) / branch_certain;
         }
-        if (word.effects.in(HazardEvent::Load)) {
+        if (accesses(word)) {
             const auto* next = likely_slot ? taken
                 : i + 1 < words.size() && words[i + 1]->block == word.block ? words[i + 1] : nullptr;
             if (next) cycles += count * wait(&word, *next);
@@ -647,6 +651,221 @@ void fill_issued_load_delays(HazardPass& hazards, const Subtarget& subtarget) {
         hazards.rebuild(trial.take_code());
 }
 
+namespace {
+
+struct IssuedOp {
+    // What delays the word, and what orders it: those of its expansion too.
+    IssuedRegisters itself, all;
+    unsigned latency{}, issue{};
+    bool memory{}, store{}, ordered{}, multiply{};
+};
+
+// The issue of words one at a time. The issue cost of a memory access holds
+// the data cache, which only another access waits for, and that of any other
+// word the pipeline.
+class IssueClock {
+public:
+    unsigned start(const IssuedOp& op) const {
+        auto at = op.memory ? std::max(cycle_, cache_) : cycle_;
+        if (at < last_ready_)
+            for (std::size_t unit = 0; unit < ready_.size(); ++unit)
+                if (op.itself.reads.test(unit)) at = std::max(at, ready_[unit]);
+        return at;
+    }
+
+    void issue(const IssuedOp& op) {
+        const auto at = start(op);
+        if (op.memory) cache_ = at + op.issue;
+        cycle_ = at + (op.memory ? 1U : op.issue);
+        if (at + op.latency <= cycle_ && last_ready_ <= cycle_) return;
+        for (std::size_t unit = 0; unit < ready_.size(); ++unit)
+            if (op.itself.writes.test(unit)) ready_[unit] = at + op.latency;
+        last_ready_ = std::max(last_ready_, at + op.latency);
+    }
+
+    unsigned cycle() const { return cycle_; }
+
+private:
+    std::array<unsigned, lo_storage.value + 1> ready_{};
+    unsigned cycle_{}, cache_{}, last_ready_{};
+};
+
+IssuedOp issued_op(const Subtarget& subtarget, const IssuedInstruction& word, bool ordered_traps) {
+    IssuedOp op;
+    op.all = {word.effects.reads, word.effects.writes};
+    op.store = word.effects.in(HazardEvent::Store);
+    op.memory = op.store || word.effects.in(HazardEvent::Load);
+    if (word.form) {
+        op.itself = issued_registers(subtarget, word, *word.form);
+        op.all.reads |= op.itself.reads;
+        op.all.writes |= op.itself.writes;
+        const auto memory = [](const ModelEffect& effect) {
+            return effect.kind == ModelEffect::Kind::Resource && effect.name == "memory";
+        };
+        op.store |= std::ranges::any_of(word.form->writes, memory);
+        op.memory |= op.store || std::ranges::any_of(word.form->reads, memory);
+    }
+    op.ordered = op.memory || (ordered_traps && word.mnemonic.find('.') != word.mnemonic.npos);
+    const auto& cost = subtarget.instruction_cost(word.opcode);
+    op.multiply = word.effects.fp_multiply;
+    op.latency = std::max(1U, cost.latency) + word.width - 1;
+    op.issue = std::max(1U, cost.issue) + word.width - 1;
+    return op;
+}
+
+bool has_slot(WordFlow flow) {
+    return flow == WordFlow::Conditional || flow == WordFlow::Annulled ||
+           flow == WordFlow::Jump || flow == WordFlow::Call;
+}
+
+} // namespace
+
+// Order the words between labels, transfers, and words with other effects
+// by the tuned CPU's costs where the last of them then issues sooner. By
+// now frames, expansions, and slots are final. Accesses keep their order,
+// and with `ordered_traps` so do they and what may trap.
+void schedule_issued_words(HazardPass& hazards, const Subtarget& subtarget, bool ordered_traps) {
+    const auto words = hazards.records();
+    const auto get = [&](std::size_t i) { return std::get_if<IssuedInstruction>(&words[i]); };
+    // A write that later words must stay clear of, or the reader of one.
+    const auto guarded = [](const IssuedInstruction& word) {
+        return !word.effects.resources.empty() || word.effects.in(HazardEvent::Cache);
+    };
+    const auto moves = [&](const IssuedInstruction& word) {
+        const auto& effects = word.effects;
+        const auto pinned = effects.writes.test(28) || effects.writes.test(29) || effects.writes.test(31);
+        return word.form && !word.field_ends.empty() && word.flow == WordFlow::Next && !word.nop() &&
+            word.padding == HazardGap::None && !word.encoding && word.jalr_hint.empty() && !guarded(word) &&
+            !pinned && !effects.delayed_result && !effects.transfer_delay && !effects.reads_fcc &&
+            !effects.writes_fcc && !effects.writes_fcsr && !effects.reads_hilo && !effects.writes_hilo &&
+            !word.form->volatile_effect && !word.form->privileged &&
+            word.form->control == InstructionControlEffect::None &&
+            word.operands.find("%pcrel") == word.operands.npos && word.operands.find("$fcc") == word.operands.npos;
+    };
+    std::vector<bool> movable(words.size()), slot(words.size());
+    std::vector<PlannedCode> kept;
+    // Without the interlock, a word that may follow a coprocessor transfer
+    // stays there: its gap has been paid for.
+    const bool interlocked = subtarget.has_feature(Feature::FpuTransferInterlocks);
+    bool follows = !interlocked;
+    auto flow = WordFlow::Next;
+    for (std::size_t i = 0; i < words.size(); ++i) {
+        const auto* word = get(i);
+        if (!word) {
+            follows = !interlocked;
+            continue;
+        }
+        slot[i] = has_slot(flow);
+        flow = word->flow;
+        movable[i] = !slot[i] && !follows && moves(*word);
+        follows = !interlocked && (slot[i] || word->effects.transfer_delay);
+        if (kept.empty() && guarded(*word)) kept.assign(words.begin(), words.end());
+    }
+
+    bool changed = false;
+    for (std::size_t begin = 0, end = 0; begin < words.size(); begin = end) {
+        end = begin + 1;
+        if (!movable[begin]) continue;
+        while (end < words.size() && movable[end] && end - begin < native::ScheduleGraph::capacity &&
+               get(end)->directive_offset == get(begin)->directive_offset) ++end;
+        const auto count = static_cast<unsigned>(end - begin);
+        if (count < 2) continue;
+
+        // The words that run right before and after these.
+        IssueClock entry;
+        auto first = begin;
+        while (first > 0 && begin - first < 3) {
+            const auto* word = get(first - 1);
+            if (!word || (word->flow != WordFlow::Next && word->flow != WordFlow::Conditional) ||
+                (slot[first - 1] && get(first - 2) && get(first - 2)->flow != WordFlow::Conditional)) break;
+            --first;
+        }
+        if (first != begin && guarded(*get(begin - 1))) continue;
+        for (; first < begin; ++first) entry.issue(issued_op(subtarget, *get(first), ordered_traps));
+        std::vector<IssuedOp> after;
+        for (auto i = end; i < words.size() && after.size() < 3; ++i) {
+            if (std::holds_alternative<LayoutDirective>(words[i])) break;
+            const auto* word = get(i);
+            if (!word) continue;
+            after.push_back(issued_op(subtarget, *word, ordered_traps));
+            if (word->flow == WordFlow::Next && !slot[i]) continue;
+            if (slot[i] || word->flow == WordFlow::Annulled || !has_slot(word->flow)) break;
+        }
+        if (end < words.size() && get(end) && guarded(*get(end))) continue;
+
+        std::vector<IssuedOp> ops;
+        ops.reserve(count);
+        for (auto i = begin; i < end; ++i) ops.push_back(issued_op(subtarget, *get(i), ordered_traps));
+        const auto finish = [&](std::span<const unsigned> order) {
+            auto clock = entry;
+            for (const auto i : order) clock.issue(ops[i]);
+            for (const auto& op : after) clock.issue(op);
+            return clock.cycle();
+        };
+        std::vector<unsigned> best(count);
+        std::iota(best.begin(), best.end(), 0U);
+        const auto original = finish(best);
+        auto busy = entry.cycle();
+        for (const auto* list : {&ops, &after})
+            for (const auto& op : *list) busy += op.memory ? 1U : op.issue;
+        if (original == busy) continue;
+
+        native::ScheduleGraph graph;
+        for (auto j = count; j-- > 0;) {
+            const auto& b = ops[j];
+            for (auto i = j; i-- > 0;) {
+                const auto& a = ops[i];
+                if ((a.itself.writes & b.itself.reads).any()) graph.dependence(i, j, a.latency);
+                if (a.memory && b.memory) graph.dependence(i, j, a.issue);
+                else if ((a.ordered && b.ordered) || (a.all.writes & (b.all.reads | b.all.writes)).any() ||
+                         (a.all.reads & b.all.writes).any()) graph.precede(i, j);
+            }
+        }
+        // Where -mfix4300 separates multiplies, the ends of the region do
+        // not take one that meets an unknown or another multiply.
+        const auto meets = [&](std::size_t i, bool within) {
+            const auto* word = within ? get(i) : nullptr;
+            return !word || word->effects.fp_multiply;
+        };
+        const bool opens = ops.front().multiply || !meets(begin - 1, begin > 0);
+        const bool closes = ops.back().multiply || !meets(end, end < words.size());
+        // Stores that wait for each other leave gaps that only other work
+        // fills, so one order spends none of it before the last of them.
+        auto cost = original;
+        for (const bool stores_first : {false, true}) {
+            auto clock = entry;
+            auto stores = std::ranges::count_if(ops, &IssuedOp::store);
+            std::vector<unsigned> order;
+            const bool complete = graph.schedule(count,
+                [&](unsigned i) {
+                    return std::pair{clock.start(ops[i]), stores_first && stores > 1 && !ops[i].store};
+                },
+                [&](unsigned i) {
+                    clock.issue(ops[i]);
+                    stores -= ops[i].store;
+                    order.push_back(i);
+                },
+                [&](unsigned i) {
+                    return !ops[i].multiply || ((order.empty() ? opens : !ops[order.back()].multiply) &&
+                                                (order.size() + 1 < count || closes));
+                });
+            if (const auto cycles = complete ? finish(order) : cost; cycles < cost) {
+                cost = cycles;
+                best = std::move(order);
+            }
+        }
+        if (cost == original) continue;
+        std::vector<IssuedInstruction> ordered;
+        ordered.reserve(count);
+        for (const auto i : best) ordered.push_back(std::move(*get(begin + i)));
+        std::ranges::move(ordered, words.begin() + static_cast<std::ptrdiff_t>(begin));
+        changed = true;
+    }
+    if (changed && !kept.empty() &&
+        !hazards.verify([](const IssuedInstruction&) { return true; }).empty())
+        std::ranges::move(kept, words.begin());
+}
+
 bool FunctionPlanner::lower_function_plan(machine::Function& function, const BoundScheduler& scheduler,
                                           bool measure, bool* needs_branch_base) {
     plan_.data.clear();
@@ -689,13 +908,18 @@ bool FunctionPlanner::lower_function_plan(machine::Function& function, const Bou
     const bool fill_loads = options_.schedule_insns2 && options_.register_allocation &&
         options_.optimize_for == OptimizationGoal::Speed && !hir_.function(function.source).naked &&
         !subtarget_.has_feature(Feature::LoadInterlocks);
-    if (fill_loads && (debug_ || debug_frames_)) plan_.issued_debug.emplace(debug_);
+    const bool schedule_words = options_.schedule_insns2 && options_.register_allocation &&
+        !hir_.function(function.source).naked && subtarget_.has_feature(Feature::LoadInterlocks) &&
+        subtarget_.issue_width() == 1;
+    if ((fill_loads || schedule_words) && (debug_ || debug_frames_)) plan_.issued_debug.emplace(debug_);
     build_issued_stream(function, layout);
     if (release6(subtarget_) && options_.delayed_branch &&
         !hir_.function(function.source).naked)
         select_compact_transfers();
     plan_.hazards.pad_edges();
     if (fill_loads) fill_issued_load_delays(plan_.hazards, subtarget_);
+    if (schedule_words)
+        schedule_issued_words(plan_.hazards, subtarget_, trap_order(options_, hir_.function(function.source)));
     if (plan_.issued_debug) {
         plan_.issued_debug->finish(plan_.directives, plan_.hazards.records());
         plan_.issued_debug.reset();

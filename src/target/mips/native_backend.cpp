@@ -23619,8 +23619,13 @@ private:
         std::vector<unsigned> issue(count);
         std::vector<unsigned> need(count);
         std::vector<bool> late(count);
+        // The cycles after a store in which the data cache keeps another
+        // access waiting, and the nodes that begin with one.
+        const auto held = std::max(1U, subtarget_.instruction_cost(Instruction::Sw).issue) - 1;
+        std::vector<bool> accesses(count);
         for (std::size_t node = 0; node < count; ++node) {
             if (silent[node]) continue;
+            accesses[node] = held && (at(node).may_load || at(node).may_store) && slot_candidate(at(node), true);
             issue[node] = estimated_issue(at(node)) + hilo_reads(at(node));
             late[node] = delayed_result(at(node));
             const auto latency = at(node).opcode == Opcode::IncomingLoad
@@ -23772,6 +23777,7 @@ private:
             std::vector<unsigned> start(count);
             std::vector<std::size_t> emitted;
             unsigned time = 0;
+            unsigned cache = 0;
             unsigned finish = 0;
             unsigned nops = empty;
             const auto wait = [&](const std::vector<std::size_t>& from) {
@@ -23796,7 +23802,9 @@ private:
                 nops += pad;
                 time += pad;
                 start[node] = wait(producers[node]);
+                if (accesses[node]) start[node] = std::max(start[node], cache);
                 time = start[node] + issue[node];
+                if (at(node).may_store) cache = time + held;
                 finish = std::max(finish, start[node] + need[node]);
                 emitted.push_back(node);
             }
@@ -23870,7 +23878,7 @@ private:
         auto pending = later;
         while (placed.size() < count) {
             std::optional<std::size_t> best;
-            std::tuple<double, double, bool> best_cost;
+            std::tuple<double, double, bool, bool> best_cost;
             for (auto node = count; node-- > 0;) {
                 if (rank[node] != count || pending[node] != 0) continue;
                 const auto here = cost(node, 0);
@@ -23881,7 +23889,10 @@ private:
                     at(node).kind == machine::InstructionKind::Copy &&
                     !at(node).defs.empty() && at(node).defs.front().kind ==
                         machine::RegisterKind::Physical;
-                const std::tuple candidate{here, here - std::min(here, sooner), argument_move};
+                // Only other work covers a store's wait, so it decides last.
+                const bool waits = at(node).may_store && !silent[node] && !emitted.empty() &&
+                    accesses[emitted.back()];
+                const std::tuple candidate{here, here - std::min(here, sooner), argument_move, waits};
                 if (!best || candidate < best_cost) {
                     best = node;
                     best_cost = candidate;

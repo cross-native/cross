@@ -705,50 +705,58 @@ IssuedInstruction FunctionPlanner::issued_word(std::string_view opcode, std::str
 
 // Read the encoded form's effects independently of the scheduler's
 // Machine IR effects, including implicit registers and paired FPRs.
-static std::bitset<lo_storage.value + 1> issued_writes(const Subtarget& subtarget,
-                                                      const IssuedInstruction& word,
-                                                      const ModelInstruction& form) {
-    std::bitset<lo_storage.value + 1> writes;
+IssuedRegisters issued_registers(const Subtarget& subtarget, const IssuedInstruction& word,
+                                 const ModelInstruction& form) {
+    IssuedRegisters result;
     // LI and DLI are immediate materializers whose assembler macros
     // expand into ordinary writes to their first operand.
     if ((word.mnemonic == "li" || word.mnemonic == "dli") && !word.field_ends.empty()) {
         const auto reg = word.field(0);
         if (reg.starts_with('$'))
-            if (auto id = gpr_id(reg.substr(1)); id && id->value != 0) writes.set(id->value);
+            if (auto id = gpr_id(reg.substr(1)); id && id->value != 0) result.writes.set(id->value);
     }
-    for (const auto& effect : form.writes) {
-        using Kind = ModelEffect::Kind;
-        // FCC0 has its own Machine IR storage. Other FCSR state is a
-        // scheduling resource, as are the additional explicit FCC fields.
-        if (effect.kind == Kind::Resource) {
-            if (effect.name != "fcsr" ||
-                std::ranges::find(form.hazards, "condition-write") == form.hazards.end() ||
-                (!form.operands.empty() && form.operands.front().name == "cc" &&
-                 word.field(0) != "$fcc0" && word.field(0) != "$0" && word.field(0) != "0")) continue;
-            writes.set(fcc0.value);
-            continue;
-        }
-        auto name = std::string_view(effect.name);
-        unsigned bits = 0;
-        if (effect.kind == Kind::Operand) {
-            auto index = effect.operand;
-            const auto& field = form.operands[index];
-            if (index >= word.field_ends.size() && field.default_operand) index = *field.default_operand;
-            if (index >= word.field_ends.size() || field.type.kind != OperandKind::Register) continue;
-            name = word.field(index);
-            if (!name.starts_with('$')) continue;
-            name.remove_prefix(1);
-            if (field.type.widths.size() == 1) bits = field.type.widths.front().bits;
-        }
+    const auto add = [&](std::string_view name, unsigned bits, auto& units) {
         const auto id = name == "hi" ? std::optional{hi_storage} :
                         name == "lo" ? std::optional{lo_storage} : physical_register_id(name);
-        if (!id || id->value == 0 || id->value >= writes.size()) continue;
-        writes.set(id->value);
+        if (!id || id->value == 0 || id->value >= units.size()) return;
+        units.set(id->value);
         if (bits == 64 && id->value >= fpr_physical_base && id->value < fcc0.value &&
             (id->value & 1U) == 0 && occupies_fpr_pair(subtarget, bits))
-            writes.set(id->value + 1U);
+            units.set(id->value + 1U);
+    };
+    const auto add_operand = [&](unsigned index, auto& units) {
+        const auto& field = form.operands[index];
+        if (index >= word.field_ends.size() && field.default_operand) index = *field.default_operand;
+        if (index >= word.field_ends.size() || field.type.kind != OperandKind::Register) return;
+        const auto name = word.field(index);
+        if (name.starts_with('$'))
+            add(name.substr(1), field.type.widths.size() == 1 ? field.type.widths.front().bits : 0, units);
+    };
+    const auto collect = [&](const std::vector<ModelEffect>& effects, std::string_view condition, auto& units) {
+        for (const auto& effect : effects) {
+            using Kind = ModelEffect::Kind;
+            // FCC0 has its own Machine IR storage. Other FCSR state is a
+            // scheduling resource, as are the additional explicit FCC fields.
+            if (effect.kind == Kind::Resource) {
+                if (effect.name == "fcsr" &&
+                    std::ranges::find(form.hazards, condition) != form.hazards.end() &&
+                    (form.operands.empty() || form.operands.front().name != "cc" ||
+                     word.field(0) == "$fcc0" || word.field(0) == "$0" || word.field(0) == "0"))
+                    units.set(fcc0.value);
+            } else if (effect.kind == Kind::Operand) add_operand(effect.operand, units);
+            else add(effect.name, 0, units);
+        }
+    };
+    collect(form.writes, "condition-write", result.writes);
+    collect(form.reads, "condition-read", result.reads);
+    for (const auto index : form.keeps) add_operand(index, result.reads);
+    for (std::size_t i = 0; i < word.field_ends.size(); ++i) {
+        if (form.operands[i].type.kind != OperandKind::Memory) continue;
+        const auto text = word.field(i);
+        for (auto at = text.find('$'); at != text.npos; at = text.find('$', at + 1))
+            add(text.substr(at + 1, text.find_first_of("(),+", at + 1) - at - 1), 0, result.reads);
     }
-    return writes;
+    return result;
 }
 
 void FunctionPlanner::instruction(const machine::Instruction& selected, std::string_view opcode,
@@ -806,7 +814,7 @@ void FunctionPlanner::instruction(const machine::Instruction& selected, std::str
                 if (name == "lo") declared.set(lo_storage.value);
                 if (name == "fcsr") declared.set(fcc0.value);
             }
-            auto extra = issued_writes(subtarget_, word, *actual_form) & ~declared;
+            auto extra = issued_registers(subtarget_, word, *actual_form).writes & ~declared;
             // The assembler temporary is excluded from allocation.
             extra.reset(1);
             for (unsigned unit = 0; unit < extra.size(); ++unit) {
