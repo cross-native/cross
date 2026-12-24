@@ -1211,12 +1211,12 @@ reads no memory, so a load after it may use a value that was read or stored
 before it.
 
 `$::_mult`, `$::_div`, `$::_madd`, `$::_mthi`, and the others that write `hi`
-and `lo` leave their results there for `$::_mfhi` and `$::_mflo`. Compiled
-multiplication, division, and remainder, calls, and branches change `hi` and
-`lo`, so a built-in that reads them follows the built-in that wrote them in
-straight-line code without those between, or reads what the function
-received, as an exception handler that saves them does; otherwise it is an
-error.
+and `lo` leave their results there for `$::_mfhi` and `$::_mflo`, which read
+the last ones written on the path to them or, without any, what the function
+received, as an exception handler that saves them does. Where such a read
+follows, a compiled multiplication, division, or remainder, and a call whose
+ABI lists `hi` and `lo` in `call_clobbers`, save and restore them, and a
+function whose own ABI does not list them returns with the ones it received.
 
 Branch built-ins (`$::_b`, `$::_beq`, and the other comparisons, including
 the likely forms and Release 6's compact branches) branch to a label in the
@@ -1356,10 +1356,12 @@ resume:
 ```
 
 The function saves the registers that its ABI preserves. An ABI entry that
-inherits the profile's and leaves the floating registers out of
-`call_clobbers` ([models.md](models.md)) makes a function with `[[abi(...)]]`
-save also those that the functions it calls may change, and none where none
-of them uses the FPU, so the entry need not save them.
+inherits the profile's and leaves the floating registers, `hi`, and `lo` out
+of `call_clobbers` ([models.md](models.md)) makes a function with
+`[[abi(...)]]` save also those that it or the functions it calls may change,
+and none where nothing uses the FPU, multiplies, or divides, so the entry
+need not save them. Every call may change the FCSR, whose condition codes
+`call_clobbers` cannot name.
 
 `[[musttail]] return f(a);` in a naked function is `j f`: each argument must
 already be in the register where `f` receives it, and `f` must return in the

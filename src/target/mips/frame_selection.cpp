@@ -941,22 +941,23 @@ void FunctionPlanner::select_frame_program(machine::Function& function, bool pin
 
 // Saves of preserved registers that blocks need on some paths only move
 // Keep the frame pointer, return address, and $gp in the frame program.
-// One doubleword save of an even FPR covers its odd half.
+// One doubleword save of an even FPR covers its odd half, unless that has a
+// save of its own.
 void FunctionPlanner::wrap_components(machine::Function& function) {
     const bool size = options_.optimize_for == OptimizationGoal::Size ||
         options_.optimize_for == OptimizationGoal::MinimumSize;
     const bool pairs = subtarget_.has_feature(Feature::Mips2) &&
         !subtarget_.has_feature(Feature::Fp64) &&
         !subtarget_.has_feature(Feature::SingleFloat);
+    const auto saved = [&](machine::PhysicalRegisterId reg) {
+        return std::ranges::find(function.callee_saved_registers, reg) != function.callee_saved_registers.end();
+    };
     native::ComponentRules rules;
     rules.separable = [&](machine::PhysicalRegisterId reg) {
         return reg.value != 28 && reg.value != 29 && reg.value != 31 &&
             !(reg.value == 30 && function.frame.has_frame_pointer) &&
             !(function.frame.cfa_anchor_register &&
-              function.frame.cfa_anchor_register->value == reg.value) &&
-            std::find(function.callee_saved_registers.begin(),
-                      function.callee_saved_registers.end(), reg) !=
-                function.callee_saved_registers.end();
+              function.frame.cfa_anchor_register->value == reg.value) && saved(reg);
     };
     rules.covers = [&](machine::PhysicalRegisterId reg) {
         const auto any = [](std::uint32_t id) {
@@ -965,7 +966,7 @@ void FunctionPlanner::wrap_components(machine::Function& function) {
         std::vector<machine::FrameRegisterView> result{{any(reg.value)}};
         if (reg.value < fpr_physical_base) return result;
         const bool odd = (reg.value - fpr_physical_base) % 2U != 0;
-        if (pairs && !odd) {
+        if (pairs && !odd && !saved({reg.value + 1U})) {
             // A narrow write kills only its own half. A doubleword
             // reference to the even register reaches both halves.
             result.push_back({any(reg.value + 1U), 2});

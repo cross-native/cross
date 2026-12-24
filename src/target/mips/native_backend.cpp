@@ -1376,6 +1376,16 @@ bool abi_clobbers(const AbiEntry& abi, std::string_view name, bool pic) {
         (contains(abi.call_clobbers) || (pic && contains(abi.pic_call_clobbers)));
 }
 
+bool call_changes(const hir::Module& module, const machine::Instruction& call, std::string_view name) {
+    const auto signature = hir::call_signature(module, call.direct_callee, call.call_signature);
+    const auto* callee = call.direct_callee ? &module.function(*call.direct_callee) : nullptr;
+    const bool uses_abi = !callee || (callee->naked
+        ? callee->returns_twice() : !managed_fully_custom(module, *callee));
+    const auto* abi = uses_abi ? abi_model(signature->abi) : nullptr;
+    const auto lists = [&](const auto& names) { return std::ranges::find(names, name) != names.end(); };
+    return lists(signature->clobbers) || (abi && lists(abi->call_clobbers));
+}
+
 unsigned gpr_preserved_view_bits(const AbiEntry& abi, std::string_view name,
                                  unsigned register_bits) {
     return std::ranges::find(abi.call_preserved_views, name) != abi.call_preserved_views.end()
@@ -19858,8 +19868,10 @@ private:
     }
 
     // A built-in observes the most recent source write along its CFG
-    // path. Compiler-selected clobbers do not kill that logical value.
-    void preserve_builtin_hilo(machine::Function& function) {
+    // path. Compiler-selected clobbers do not kill that logical value. A
+    // return observes what the caller left, unless the ABI lists HI and LO
+    // among its clobbers.
+    void preserve_hilo(machine::Function& function, std::size_t entry_copies) {
         if (release6(subtarget_)) return;
         const auto resource_mask = [](const auto& names) {
             unsigned result = 0;
@@ -19874,17 +19886,85 @@ private:
             return &subtarget_.target().instructions.at(
                 std::get<machine::ImmediateOperand>(op.operands.front()).value);
         };
-        const auto compiler_clobber = [&](const machine::Instruction& op) {
-            return op.kind == machine::InstructionKind::Call ||
-                (op.opcode != Opcode::Machine && atomic_hilo_operation(op));
+        const auto compiler_clobber = [&](const machine::Instruction& op) -> unsigned {
+            if (op.kind == machine::InstructionKind::Call)
+                return (call_changes(hir_, op, "hi") ? 1U : 0U) | (call_changes(hir_, op, "lo") ? 2U : 0U);
+            return op.opcode != Opcode::Machine && atomic_hilo_operation(op) ? 3U : 0U;
         };
-        bool reads = false, clobbers = false;
+        const auto& entity = hir_.function(function.source);
+        unsigned kept = 0;
+        if (!naked_ && !entity.dynamic_registers && !managed_fully_custom(hir_, entity)) {
+            const auto& abi = *abi_model(function.abi);
+            kept = (abi_clobbers(abi, "hi", false) ? 0U : 1U) | (abi_clobbers(abi, "lo", false) ? 0U : 2U);
+        }
+        bool reads = false, writes = false, clobbers = false;
         machine::for_each_instruction(function, [&](const machine::Instruction& op) {
-            if (const auto* entry = form(op)) reads |= resource_mask(entry->implicit_reads) != 0;
-            clobbers |= compiler_clobber(op);
+            const auto* entry = form(op);
+            if (!entry) return;
+            reads |= resource_mask(entry->implicit_reads) != 0;
+            writes |= (resource_mask(entry->implicit_writes) & kept) != 0;
         });
-        if (!reads || !clobbers) return;
+        if (!reads && !kept) return;
+        // A constant index is an offset, not a multiplication.
+        fold_pointer_offsets(function);
+        machine::for_each_instruction(function, [&](const machine::Instruction& op) {
+            clobbers |= compiler_clobber(op) != 0;
+        });
+        const auto repeated = [&] {
+            const auto runs = native::estimated_block_frequencies(function, 64);
+            std::uint64_t changes = 0;
+            for (const auto& block : function.blocks)
+                for (const auto& op : block.instructions)
+                    if (compiler_clobber(op) & kept) changes += runs[block.id.value];
+            return changes > runs[function.entry.value];
+        };
+        const auto mode = subtarget_.has_feature(Feature::Mips3) ? machine::i64 : machine::i32;
+        const auto transfer = [&](std::string_view name, machine::Register reg, bool save,
+                                  const machine::Instruction& around) {
+            const auto& target = subtarget_.target();
+            const auto forms = find_instruction_forms(target, name);
+            const auto selected = std::ranges::find_if(forms, [&](const InstructionEntry* candidate) {
+                return candidate->operands.front().value_bits == mode.bits &&
+                    !subtarget_.form_conflict(*candidate);
+            });
+            auto op = target_instruction(Opcode::Machine, around.location);
+            op.inline_site = around.inline_site;
+            op.debug_state = around.debug_state;
+            op.has_side_effects = true;
+            op.operands.push_back(immediate_operand(
+                instruction_form_id(target, **selected).value, 0, machine::i32));
+            op.operands.push_back(register_operand(reg));
+            (save ? op.defs : op.uses).push_back(reg);
+            return op;
+        };
+        static constexpr std::array<std::string_view, 2> loads{"$::_mfhi", "$::_mflo"}, stores{"$::_mthi", "$::_mtlo"};
+        // Where the source writes them itself, or compiled code changes them
+        // more often than the function runs, the caller's values wait in
+        // registers from the entry to each return.
+        if (writes || (kept && clobbers && repeated())) {
+            auto& code = function.blocks[function.entry.value].instructions;
+            const auto first = code[entry_copies];
+            std::array<std::optional<machine::Register>, 2> incoming;
+            auto at = static_cast<std::ptrdiff_t>(entry_copies);
+            for (unsigned index = 0; index < incoming.size(); ++index) {
+                if ((kept & (1U << index)) == 0) continue;
+                incoming[index] = create_integer_temporary(function, mode, first.location, "hilo.save");
+                code.insert(code.begin() + at++, transfer(loads[index], *incoming[index], true, first));
+            }
+            for (auto& block : function.blocks) {
+                if (block.instructions.empty() ||
+                    block.instructions.back().kind != machine::InstructionKind::Return) continue;
+                for (unsigned index = 0; index < incoming.size(); ++index) {
+                    if (!incoming[index]) continue;
+                    auto store = transfer(stores[index], *incoming[index], false, block.instructions.back());
+                    block.instructions.insert(block.instructions.end() - 1, std::move(store));
+                }
+            }
+            kept = 0;
+        }
+        if (!clobbers || (!reads && !kept)) return;
         const auto before = [&](const machine::Instruction& op, unsigned live) {
+            if (op.kind == machine::InstructionKind::Return) return live | kept;
             const auto* entry = form(op);
             if (!entry) return live;
             return (live & ~resource_mask(entry->implicit_writes)) |
@@ -19906,31 +19986,11 @@ private:
             }
         } while (changed);
 
-        const auto mode = subtarget_.has_feature(Feature::Mips3) ? machine::i64 : machine::i32;
-        const auto transfer = [&](std::string_view name, machine::Register reg, bool save,
-                                  const machine::Instruction& around) {
-            const auto& target = subtarget_.target();
-            const auto forms = find_instruction_forms(target, name);
-            const auto selected = std::ranges::find_if(forms, [&](const InstructionEntry* candidate) {
-                return candidate->operands.front().value_bits == mode.bits &&
-                    !subtarget_.form_conflict(*candidate);
-            });
-            auto op = target_instruction(Opcode::Machine, around.location);
-            op.inline_site = around.inline_site;
-            op.debug_state = around.debug_state;
-            op.has_side_effects = true;
-            op.operands.push_back(immediate_operand(
-                instruction_form_id(target, **selected).value, 0, machine::i32));
-            op.operands.push_back(register_operand(reg));
-            (save ? op.defs : op.uses).push_back(reg);
-            return op;
-        };
         for (auto& block : function.blocks) {
             auto live = live_out[block.id.value];
             std::vector<unsigned> needs(block.instructions.size());
             for (auto i = block.instructions.size(); i-- != 0;) {
-                if (compiler_clobber(block.instructions[i]))
-                    needs[i] = live;
+                needs[i] = live & compiler_clobber(block.instructions[i]);
                 live = before(block.instructions[i], live);
             }
             if (std::ranges::none_of(needs, [](unsigned mask) { return mask != 0; }))
@@ -19942,8 +20002,8 @@ private:
                 for (unsigned index = 0; index < restores.size(); ++index) {
                     if ((needs[i] & (1U << index)) == 0) continue;
                     const auto reg = create_integer_temporary(function, mode, op.location, "hilo.save");
-                    code.push_back(transfer(index == 0 ? "$::_mfhi" : "$::_mflo", reg, true, op));
-                    restores[index] = transfer(index == 0 ? "$::_mthi" : "$::_mtlo", reg, false, op);
+                    code.push_back(transfer(loads[index], reg, true, op));
+                    restores[index] = transfer(stores[index], reg, false, op);
                 }
                 code.push_back(std::move(op));
                 for (auto& restore : restores)
@@ -28010,7 +28070,7 @@ private:
         for (const auto& label : source.labels) {
             current_.labels.push_back({label.label, {label.block.value}});
         }
-        preserve_builtin_hilo(current_);
+        preserve_hilo(current_, entry_copies);
         select_frame_anchor(entity);
         odd_fpr_colors_ = permits_odd_fpr_colors(current_);
         current_.frame.elide_noreturn_saves = machine::can_elide_saves(options_, entity);

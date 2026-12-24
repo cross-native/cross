@@ -88,6 +88,19 @@ global u32 quotient(in u32 a, in u32 b) {
     $::_mflo(q);
     return q;
 }
+
+// The element of a constant index lies at an offset: nothing multiplies
+// between the two reads.
+struct Frame { u32 words[7]; };
+[[naked, clobber("memory")]]
+global void snapshot(in struct Frame *frames "a0", in u32 value "a1") {
+    register label ra "ra";
+    $::_mflo(value);
+    frames[1].words[0] = value;
+    $::_mfhi(value);
+    frames[1].words[1] = value;
+    goto ra;
+}
 #endif
 
 // LWL/LWR share a merge register, which the R3000 forwards to the pair.

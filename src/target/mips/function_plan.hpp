@@ -210,6 +210,9 @@ unsigned storage_size(const hir::Module& module, hir::TypeId id,
 const AbiEntry* abi_model(AbiId id);
 const AbiRegisterBank* abi_bank(const AbiEntry& abi, std::string_view name);
 bool abi_clobbers(const AbiEntry& abi, std::string_view name, bool pic);
+// Whether a call's interface lets the callee change special storage, such as
+// "hi".
+bool call_changes(const hir::Module& module, const machine::Instruction& call, std::string_view name);
 bool local_symbol(const hir::Module& module, const machine::SymbolOperand& symbol);
 bool got_symbol(PicModel pic, const hir::Module& module,
                 const machine::SymbolOperand& symbol);

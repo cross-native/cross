@@ -90,6 +90,9 @@ expect(insert_field "${code}" "\tmove\t[$]v0,[$]a0\n\tjr\t[$]ra\n\tins\t[$]v0,[$
 # DIVU's literal $zero.
 body("${text}" quotient code)
 expect(quotient "${code}" "\tdivu\t[$]zero,[$]a0,[$]a1\n\tmflo\t[$]v0\n")
+body("${text}" snapshot code)
+expect(snapshot "${code}" "\tmflo\t[$]a1\n[^m]*\tsw\t[$]a1,28[(][$]a0[)]\n\tmfhi\t[$]a1\n")
+reject(snapshot "${code}" "\tmt(hi|lo)\t")
 # A naked handler: coprocessor 0, branch-likely, and a jump.
 body("${text}" vector code)
 expect(vector "${code}" "\tmfc0\t[$]k0,[$]13\n")

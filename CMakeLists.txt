@@ -4105,6 +4105,25 @@ if(BUILD_TESTING)
         -P "${CMAKE_SOURCE_DIR}/test/target/mips/instruction_builtins.cmake")
     set_tests_properties(cross_mips_instruction_builtins PROPERTIES
         LABELS "check.compile;arch.mips;backend.native;feature.raw;feature.model;diagnostics;isa.r3000;isa.vr4300;isa.mips32r2;isa.allegrex;isa.mips32r6;isa.mips64r6;opt.O2")
+    foreach(level O0 O1 O2 O3 Os)
+        foreach(kept_case "vr4300|R4000|" "r3000|R4000|" "mips32r2|MIPS64R2-generic|-mfp32")
+            string(REPLACE "|" ";" kept_fields "${kept_case}")
+            list(GET kept_fields 0 kept_cpu)
+            list(GET kept_fields 1 kept_qemu)
+            list(GET kept_fields 2 kept_options)
+            set(name cross_mips_kept_storage_${kept_cpu}_${level})
+            add_test(NAME ${name} COMMAND "${CMAKE_COMMAND}"
+                -DCC=$<TARGET_FILE:cross_cc>
+                -DSOURCE=${CMAKE_SOURCE_DIR}/test/target/mips/kept_storage.x
+                -DSTARTUP=${CMAKE_SOURCE_DIR}/test/support/mips_entry_start.s
+                -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/mips-kept-storage-${kept_cpu}-${level}
+                -DEXPECTED=P -DMIPS_CPUS=${kept_cpu} -DQEMU_CPU=${kept_qemu}
+                "-DCC_FLAGS=-fno-eval-calls;-${level};--model=${CMAKE_SOURCE_DIR}/test/target/mips/kept_storage.xm;${kept_options}"
+                -P "${CMAKE_SOURCE_DIR}/test/language/semantics/mips.cmake")
+            set_tests_properties(${name} PROPERTIES SKIP_REGULAR_EXPRESSION "skipping MIPS"
+                LABELS "check.runtime;arch.mips;backend.native;feature.abi;feature.model;feature.frame;feature.raw;isa.${kept_cpu};profile.o32;endian.big;endian.little;opt.${level}")
+        endforeach()
+    endforeach()
     foreach(level O0 O2)
         foreach(builtin_case "vr4300|vr4300,r3000|R4000|OFF|-fno-eval-calls"
                              "mips32r2|mips32r2|MIPS64R2-generic|OFF|-fno-eval-calls,-mfp32"
