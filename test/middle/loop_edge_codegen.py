@@ -77,6 +77,20 @@ def rejection_skips_null(assembly):
     return any(cycle(edges, i, blocked) for i in comparisons)
 
 
+def sweeps_untested(assembly):
+    """Whether the mask test repeats without a test of the box or a call."""
+    code, edges = graph(body(assembly, "sweep"))
+    box = {"$a1"}
+    for op, args in code:
+        if op == "move" and args[1] in box:
+            box.add(args[0])
+    tests = {i for i, (op, args) in enumerate(code)
+             if op == "jal" or (op.startswith(("beq", "bne")) and box & set(args[:-1]))}
+    masks = [i for i, (op, _) in enumerate(code) if op == "and"]
+    assert masks and tests, code
+    return any(cycle(edges, i, tests) for i in masks)
+
+
 def check_window(assembly, peeled):
     code, edges = graph(body(assembly, "limiter"))
     subs = [i for i, (op, _) in enumerate(code) if op == "sub.s"]
@@ -89,6 +103,8 @@ def check_window(assembly, peeled):
 normal = compile_asm("vr4300-o32")
 assert rejection_skips_null(normal)
 assert not rejection_skips_null(compile_asm("vr4300-o32", "-fno-thread-jumps"))
+assert sweeps_untested(normal), body(normal, "sweep")
+assert not sweeps_untested(compile_asm("vr4300-o32", "-fno-thread-jumps"))
 check_window(normal, True)
 check_window(compile_asm("vr4300-o32", "-fno-peel-loops"), False)
 check_window(compile_asm("vr4300-o32", "-fpeel-limit=1"), False)

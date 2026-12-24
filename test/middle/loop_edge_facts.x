@@ -55,6 +55,15 @@ global i32 test_entry() {
     logger = 1;
     r.checksum = 0;
     if (review_batch(&r, flags, flags) != 20 || r.checksum != 10) return 4;
+    logger = 0;
+    r.checksum = 0;
+    if (sweep(&r, flags, nil, 32) != 8 || r.checksum != 6) return 15;
+    if (sweep(&r, flags, flags, 32) != 0 || r.checksum != 6) return 16;
+    if (sweep(&r, flags, nil, 64) != 44 || r.checksum != 16) return 17;
+    r.checksum = 0;
+    if (sweep(&r, nil, nil, 32) != 20 || sweep(&r, nil, flags, 32) != 60) return 18;
+    struct Batch none = { 0, 5 };
+    if (sweep(&none, flags, nil, 64) != 0 || none.checksum != 5) return 19;
     if (mark(flags, 4, nil) != 6 || flags[0] != 35 || flags[2] != 35) return 5;
     if (mark(flags, 4, flags) != 4 || flags[1] != 3 || flags[3] != 3) return 6;
     if (mark(nil, 4, nil) != 10 || mark(nil, 0, nil) != 0) return 7;
