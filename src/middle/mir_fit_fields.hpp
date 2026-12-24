@@ -35,7 +35,7 @@ void mir_fields(Archive& archive, T&& node) {
         parameter_address, parameter_memory, parameter_unused, parameter_fields, parameter_index,
         parameter_byte_offset, integer, integer_high, location, inline_site, operands,
         call_arguments, incoming, effect_input, effect_output, slot, callee, call_signature,
-        label, object, memory_alignment, type_classes, access_record, access_offset,
+        label, object, memory_alignment, type_classes, access_record, access_offset, access_begin, access_end,
         bit_field_region, lane_access, variadic_state, instruction_form, call_probe, rare] = node;
     archive(id, type, kind, unary, binary, cast, intrinsic, atomic, memory_order,
         failure_order, is_volatile_access, must_tail, bound, undefines_memory, keep_in_loop,
@@ -43,7 +43,7 @@ void mir_fields(Archive& archive, T&& node) {
         parameter_address, parameter_memory, parameter_unused, parameter_fields, parameter_index,
         parameter_byte_offset, integer, integer_high, location, inline_site, operands,
         call_arguments, incoming, effect_input, effect_output, slot, callee, call_signature,
-        label, object, memory_alignment, type_classes, access_record, access_offset,
+        label, object, memory_alignment, type_classes, access_record, access_offset, access_begin, access_end,
         bit_field_region, lane_access, variadic_state, instruction_form, call_probe, rare);
 }
 template<class Archive, class T> requires std::is_same_v<std::remove_cvref_t<T>, mir::ManagedValue::RareMembers>

@@ -376,6 +376,9 @@ struct ManagedValue {
     // path fixes it (MemoryAccess::record_offset).
     std::optional<hir::RecordId> access_record;
     std::optional<std::uint64_t> access_offset;
+    // Without it, the bytes of the member that a variable subscript on the
+    // path selects an element of (MemoryAccess::record_begin).
+    std::uint32_t access_begin{}, access_end{};
     // A bit-field access uses a carrier load/store, but its source-semantic
     // access covers only the named field.
     std::optional<BitFieldRegion> bit_field_region;

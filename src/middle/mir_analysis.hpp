@@ -200,6 +200,9 @@ struct MemoryAccess {
     std::uint16_t type_classes{};
     const hir::RecordSharing* sharing{};
     std::optional<std::uint64_t> record_offset;
+    // The bytes from `record_begin` up to `record_end` of the record that hold
+    // the access when a subscript hides its offset; none if both are zero.
+    std::uint32_t record_begin{}, record_end{};
     std::optional<hir::DefinedRecords> defined;
     // Query context is not part of a location's identity.
     std::optional<ValueId> point;
@@ -209,7 +212,14 @@ struct MemoryAccess {
     friend bool operator==(const MemoryAccess& left, const MemoryAccess& right) {
         return left.address == right.address && left.size == right.size &&
                left.type_classes == right.type_classes && left.sharing == right.sharing &&
-               left.record_offset == right.record_offset && left.defined == right.defined;
+               left.record_offset == right.record_offset && left.record_begin == right.record_begin &&
+               left.record_end == right.record_end && left.defined == right.defined;
+    }
+    // The start and size of the bytes of its record that the access may reach.
+    [[nodiscard]] std::optional<std::pair<std::uint64_t, std::uint64_t>> record_bytes() const {
+        if (record_offset) return std::pair{*record_offset, size};
+        if (record_end) return std::pair<std::uint64_t, std::uint64_t>{record_begin, record_end - record_begin};
+        return std::nullopt;
     }
 };
 

@@ -1034,6 +1034,9 @@ private:
         // designated object starts in that object, when constant.
         std::optional<hir::RecordId> record{};
         std::optional<std::uint64_t> record_offset{};
+        // The bytes of the last member at a constant offset on the path,
+        // which hold what a variable subscript selects.
+        std::uint32_t record_begin{}, record_end{};
     };
 
     // The record or union whose object a load or store accesses
@@ -1041,6 +1044,8 @@ private:
     struct AccessPath {
         std::optional<hir::RecordId> record;
         std::optional<std::uint64_t> offset;
+        // Without an offset (ManagedValue::access_begin).
+        std::uint32_t begin, end;
     };
 
     struct VectorLane {
@@ -2274,6 +2279,7 @@ private:
             std::uint64_t fixed_count{};
             std::optional<hir::RecordId> record;
             std::optional<std::uint64_t> record_offset;
+            std::uint32_t begin{}, end{};
             if (aggregate_type && array_type(hir_, *aggregate_type)) {
                 const auto aggregate = co_await lower_designator_address_async(*expression.left, access);
                 if (!aggregate) co_return std::nullopt;
@@ -2287,6 +2293,8 @@ private:
                 element = qualified_array_element(aggregate->type);
                 record = aggregate->record;
                 record_offset = aggregate->record_offset;
+                begin = aggregate->record_begin;
+                end = aggregate->record_end;
                 base = decay_array_address(aggregate->address,
                                            aggregate->type,
                                            expression.location);
@@ -2320,7 +2328,7 @@ private:
                 indexed_address(*base, *index, element,
                                 expression.location),
                 element, base_alignment, std::nullopt, record,
-                record ? element_offset(record_offset, *index, element) : std::nullopt};
+                record ? element_offset(record_offset, *index, element) : std::nullopt, begin, end};
         }
         if (expression.kind == Expr::Kind::Binary &&
             (expression.text == "member" ||
@@ -2385,6 +2393,13 @@ private:
                 member_offset = base->record_offset
                     ? std::optional(*base->record_offset + member->offset) : std::nullopt;
             }
+            auto begin = base->record_begin, end = base->record_end;
+            if (member_offset) {
+                const auto size = hir::layout_size(hir_, member->type, target_).value_or(0);
+                const bool known = !outside && *member_offset + size <= std::numeric_limits<std::uint32_t>::max();
+                begin = known ? static_cast<std::uint32_t>(*member_offset) : 0;
+                end = known ? static_cast<std::uint32_t>(*member_offset + size) : 0;
+            }
             co_return DesignatorAddress{
                 address, member_type,
                 std::max(1U, std::min(base->alignment,
@@ -2394,7 +2409,7 @@ private:
                           *member->bit_width, member->bit_offset})
                     : std::nullopt,
                 outside ? std::nullopt : base->record ? base->record : owner.record,
-                outside ? std::nullopt : member_offset};
+                outside ? std::nullopt : member_offset, begin, end};
         }
         if (access == ObjectAccess::Value) {
             const auto type = infer_type(expression);
@@ -3020,6 +3035,8 @@ private:
         load.type_classes = lvalue_classes(*pointer.pointee, address);
         load.access_record = path.record;
         load.access_offset = path.offset;
+        load.access_begin = path.begin;
+        load.access_end = path.end;
         load.is_volatile_access = hir_.type(*pointer.pointee).is_volatile;
         load.memory_alignment = pointee_alignment(*pointer.pointee, alignment);
         return storage_order(value, *pointer.pointee, location);
@@ -3057,6 +3074,8 @@ private:
         store.type_classes = lvalue_classes(*pointer.pointee, address);
         store.access_record = path.record;
         store.access_offset = path.offset;
+        store.access_begin = path.begin;
+        store.access_end = path.end;
         store.is_volatile_access = hir_.type(*pointer.pointee).is_volatile;
         store.memory_alignment = pointee_alignment(*pointer.pointee, alignment);
         return value;
@@ -3068,6 +3087,8 @@ private:
     AccessPath accessed_record(const DesignatorAddress& designator) const {
         const auto& type = hir_.type(designator.type);
         if (!options_.strict_aliasing || type.may_alias) return {};
+        if (designator.record && !designator.record_offset)
+            return {designator.record, std::nullopt, designator.record_begin, designator.record_end};
         if (designator.record) return {designator.record, designator.record_offset};
         if (type.record) return {type.record, 0};
         return {};

@@ -1381,40 +1381,41 @@ global i32 set_point() {
 ```
 
 A member access `s.m` or `p->m` accesses, besides the member, the record or
-union object that its operand designates: `s`, or the object of the type
-that `p` points to, also after a pointer conversion, as in
-`((struct r *)q)->m`. A chain of member accesses and subscripts of array
-members, as in `p->a[i].b`, accesses the object that its outermost operand
-designates, and a subscript whose element is a record or union, as in `a[i]`
-or `p[i]`, accesses that element. That object must have the record or union
-type of the access or a type that may share storage with it. A record or
-union type may share storage with itself; with the types that it holds and
-those that hold it, as a member or as the element type of an array member,
-directly or through such members at any depth; and with the types that a
-member of a union holding it holds or is, other than the member through
-which the union holds it. Objects of types that may not share storage do not
-overlap, and objects of types that may share storage overlap only where one
-is a subobject of the other, a member or an array element, directly or at
+union object that its operand designates: `s`, or the object of the type that
+`p` points to, also after a pointer conversion, as in `((struct r *)q)->m`. A
+chain of member accesses and subscripts of array members, as in `p->a[i].b`,
+accesses the object that its outermost operand designates, and a subscript
+whose element is a record or union, as in `a[i]` or `p[i]`, accesses that
+element. A subscript of an array member selects one of the member's elements,
+so `p->a[i] = v;` changes no other member of `*p`. The accessed object must
+have the record or union type of the access or a type that may share storage
+with it. A record or union type may share storage with itself; with the types
+that it holds and those that hold it, as a member or as the element type of an
+array member, directly or through such members at any depth; and with the
+types that a member of a union holding it holds or is, other than the member
+through which the union holds it. Objects of types that may not share storage
+do not overlap, and objects of types that may share storage overlap only where
+one is a subobject of the other, a member or an array element, directly or at
 any depth, or both are subobjects of members of one union; the object that a
 definition names is no other object's subobject. A `[[storage]]` definition
-names the storage itself, in which objects of other types may reside.
-A member access whose operand designates an object of another type accesses
-an object of its record or union type at that place, to which this also
-applies. A member of byte type accesses its record like any other member:
-`p->c` for a `u8` member `c` accesses `*p`, while a byte lvalue that is not a
-member access, as in `((u8 *)p)[i]`, may access any object. The rule does not
-apply to accesses through a `may_alias` record or union or through its
-members and elements. Storage that follows a record object, such as a payload
-after a header or the elements of a flexible array member, is not part of it.
-For example, given `struct a { u32 tag; f32 x; }` and
-`struct b { u32 tag; i16 y; }`, which no union holds, `p->tag = 1u32;
-q->tag = 2u32; return p->tag;` returns 1 for `struct a *p` and
-`struct b *q` unless `p->tag` and `q->tag` designate the same bytes, which
-is undefined. Likewise, given `struct v { i32 x; i32 y; }` and
+names the storage itself, in which objects of other types may reside. A member
+access whose operand designates an object of another type accesses an object
+of its record or union type at that place, to which this also applies. A
+member of byte type accesses its record like any other member: `p->c` for a
+`u8` member `c` accesses `*p`, while a byte lvalue that is not a member
+access, as in `((u8 *)p)[i]`, may access any object. The rule does not apply
+to accesses through a `may_alias` record or union or through its members and
+elements. Storage that follows a record object, such as a payload after a
+header or the elements of a flexible array member, is not part of it. For
+example, given `struct a { u32 tag; f32 x; }` and
+`struct b { u32 tag; i16 y; }`, which no union holds,
+`p->tag = 1u32; q->tag = 2u32; return p->tag;` returns 1 for `struct a *p` and
+`struct b *q` unless `p->tag` and `q->tag` designate the same bytes, which is
+undefined. Likewise, given `struct v { i32 x; i32 y; }` and
 `struct w { struct v v; i32 z; }`, which no union holds, `q->z = 0;` does not
-change `p->y` for `struct v *p` and `struct w *q`, since a `struct v`
-overlaps a `struct w` only as its member `v`, and a store to a defined `i32`
-object does not change `p->x`.
+change `p->y` for `struct v *p` and `struct w *q`, since a `struct v` overlaps
+a `struct w` only as its member `v`, and a store to a defined `i32` object
+does not change `p->x`.
 
 Reading a non-active union member through the union, in a member access such
 as `u.m` or `p->m` whose operand designates the union, is a defined

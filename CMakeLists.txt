@@ -18143,6 +18143,11 @@ if(BUILD_TESTING)
         LABELS check.codegen middle backend.native feature.optimization feature.profile
         ARGS $<TARGET_FILE:cross_cc> "${CMAKE_SOURCE_DIR}/test/middle/usual_targets.x"
              "${CMAKE_SOURCE_DIR}/test/middle/usual_targets.prof")
+    add_native_matrix_runtime(member_ranges member-ranges middle "middle;feature.optimization;feature.records")
+    cross_target_tests(cross_member_ranges_codegen "${CMAKE_SOURCE_DIR}/test/middle/member_ranges_codegen.py"
+        ARCHS mips aarch64 x86_64
+        LABELS check.codegen middle backend.native feature.optimization feature.records
+        ARGS $<TARGET_FILE:cross_cc> "${CMAKE_SOURCE_DIR}/test/middle/member_ranges.x")
     add_native_matrix_runtime(partial_load_joins partial-load-joins middle "middle;feature.optimization")
     add_native_matrix_runtime(adapter_pointer_identity adapter-pointer-identity frontend "frontend;feature.evaluation")
     add_native_matrix_runtime(out_union_members out-union-members frontend "frontend;feature.semantics")

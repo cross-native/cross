@@ -852,6 +852,35 @@ bool placement_checks() {
     store.address.offset = 40;
     ok &= expect(may_read_written(store, load),
                  "a load through a record should read the defined object's bytes it may lie on");
+    // A variable subscript selects an element of an `outer`'s array member
+    // at 4 to 20.
+    MemoryAccess element;
+    element.address = {MemoryAddress::Base::Value, 1, ValueId{5}, 4, 4};
+    element.size = 4;
+    element.sharing = &outers;
+    element.record_begin = 4;
+    element.record_end = 20;
+    MemoryAccess field;
+    field.address = {MemoryAddress::Base::Value, 2, std::nullopt, 0, 20};
+    field.size = 4;
+    field.sharing = &outers;
+    for (const auto base : {MemoryAddress::Base::Value, MemoryAddress::Base::Object, MemoryAddress::Base::Slot}) {
+        element.address.base = field.address.base = base;
+        if (base != MemoryAddress::Base::Value) field.address.id = 1;
+        field.record_offset = 20;
+        ok &= expect(!may_read_written(element, field) && !may_read_written(field, element),
+                     "a subscript should not leave its array member");
+        field.record_offset = 16;
+        ok &= expect(may_read_written(element, field) && may_read_written(field, element) &&
+                         may_read_written(element, element),
+                     "a variable subscript should reach every element of its array member");
+        field.record_offset.reset();
+        ok &= expect(may_read_written(element, field), "an unknown offset should reach every member");
+    }
+    // Storage that a definition names may hold objects of several records.
+    field.sharing = &inners;
+    field.record_offset = 0;
+    ok &= expect(may_read_written(element, field), "one object's accesses through two records should alias");
     return ok;
 }
 

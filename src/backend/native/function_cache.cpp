@@ -106,7 +106,7 @@ public:
             parameter_address, parameter_memory, parameter_unused, parameter_fields, parameter_index,
             parameter_byte_offset, integer, integer_high, location, inline_site, operands,
             call_arguments, incoming, effect_input, effect_output, slot, callee, call_signature,
-            label, object, memory_alignment, type_classes, access_record, access_offset,
+            label, object, memory_alignment, type_classes, access_record, access_offset, access_begin, access_end,
             bit_field_region, lane_access, variadic_state, instruction_form, call_probe, rare] = node;
         // These markers are only read by the MIR optimizer.
         (void)bound;
@@ -118,7 +118,7 @@ public:
             parameter_address, parameter_memory, parameter_unused, parameter_fields, parameter_index,
             parameter_byte_offset, integer, integer_high, location, inline_site, operands,
             call_arguments, incoming, effect_input, effect_output, slot, callee, call_signature,
-            label, object, memory_alignment, type_classes, access_record, access_offset,
+            label, object, memory_alignment, type_classes, access_record, access_offset, access_begin, access_end,
             bit_field_region, lane_access, variadic_state, instruction_form, call_probe, rare);
     }
     void put(const mir::ManagedValue::RareMembers& node) {

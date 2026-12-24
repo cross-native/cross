@@ -49,21 +49,21 @@
     for (u32 i = 0; i < 4; ++i) dest[i] = &base[i];
 }
 
-// Reading the same two fields on every pass saves enough work to
-// form the stored addresses. An explicit operation limit stays hard.
+// Reading the same two fields of the first cell on every pass, which only
+// the copies tell from the stored cells, saves enough work to form the
+// stored addresses. An explicit operation limit stays hard.
 struct triplet { u32 x; u32 y; u32 z; };
 struct positions {
-    struct triplet origin;
     struct triplet *addresses[16];
-    struct triplet cells[16];
+    struct triplet cells[17];
 };
 
 [[noinline]] global void copy_rows(in struct positions *p, in u32 y) {
     for (u32 i = 0; i < 16; ++i) {
-        p->addresses[i] = &p->cells[i];
-        p->cells[i].x = p->origin.x;
-        p->cells[i].y = y;
-        p->cells[i].z = p->origin.z;
+        p->addresses[i] = &p->cells[i + 1];
+        p->cells[i + 1].x = p->cells[0].x;
+        p->cells[i + 1].y = y;
+        p->cells[i + 1].z = p->cells[0].z;
     }
 }
 
@@ -156,10 +156,10 @@ global u32 test_entry() {
     pointer_steps(addresses, distant);
     if (addresses[0] != distant || addresses[3] != &distant[3]) return 70;
     struct positions points;
-    points.origin.x = 17;
-    points.origin.z = 31;
+    points.cells[0].x = 17;
+    points.cells[0].z = 31;
     copy_rows(&points, 23);
-    if (points.addresses[9] != &points.cells[9] || points.cells[0].x != 17 ||
+    if (points.addresses[9] != &points.cells[10] || points.cells[1].x != 17 ||
         points.cells[2].y != 23 || points.addresses[9]->z != 31) return 71;
     struct row_pair pair;
     if (row_sum(&pair.first, &pair, 3) != 30) return 64;

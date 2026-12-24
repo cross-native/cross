@@ -2381,6 +2381,7 @@ static bool same_dispatch_block(const ManagedFunction& f, const hir::Module& mod
             x.cast != y.cast || x.unary != y.unary || x.binary != y.binary ||
             x.memory_alignment != y.memory_alignment || x.type_classes != y.type_classes ||
             x.access_record != y.access_record || x.access_offset != y.access_offset ||
+            x.access_begin != y.access_begin || x.access_end != y.access_end ||
             x.rare->patch_sink || y.rare->patch_sink || x.rare->patch_id || y.rare->patch_id || x.call_probe || y.call_probe ||
             x.is_volatile_access || y.is_volatile_access || x.bit_field_region || y.bit_field_region ||
             x.lane_access || y.lane_access || x.inline_site != y.inline_site ||

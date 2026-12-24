@@ -78,24 +78,31 @@ bool fits_defined(const MemoryAccess& named, const MemoryAccess& other) {
         return true;
     }
     const auto offset = named.address.index ? std::nullopt : std::optional(named.address.offset);
-    return hir::record_meets_defined(*other.sharing, other.record_offset, other.size,
-                                     *named.defined, offset, named.size);
+    const auto bytes = other.record_bytes();
+    return hir::record_meets_defined(*other.sharing, bytes ? std::optional(bytes->first) : std::nullopt,
+                                     bytes ? bytes->second : other.size, *named.defined, offset, named.size);
+}
+
+// Whether the bytes that two accesses with records may reach in them meet.
+bool records_may_meet(const MemoryAccess& left, const MemoryAccess& right) {
+    const auto x = left.record_bytes(), y = right.record_bytes();
+    return !x || !y || hir::records_may_meet(*left.sharing, x->first, x->second, *right.sharing, y->first, y->second);
 }
 
 bool compatible_access_types(const MemoryAccess& store, const MemoryAccess& load) {
     const auto& x = store.address;
     const auto& y = load.address;
-    if (x.base != MemoryAddress::Base::Value && y.base != MemoryAddress::Base::Value) return true;
+    // Within one named object, only the members of one record type tell the
+    // accesses apart: a definition may name storage for objects of any type.
+    if (x.base != MemoryAddress::Base::Value && y.base != MemoryAddress::Base::Value)
+        return !store.sharing || store.sharing != load.sharing || records_may_meet(store, load);
     if (x.base == y.base && x.id == y.id && x.index == y.index && x.scale == y.scale) return true;
     if (store.type_classes != 0 && load.type_classes != 0 &&
         (store.type_classes & load.type_classes) == 0) {
         return false;
     }
     if (store.sharing && load.sharing &&
-        (!store.sharing->shares(load.sharing->record) ||
-         (store.record_offset && load.record_offset &&
-          !hir::records_may_meet(*store.sharing, *store.record_offset, store.size,
-                                 *load.sharing, *load.record_offset, load.size)))) {
+        (!store.sharing->shares(load.sharing->record) || !records_may_meet(store, load))) {
         return false;
     }
     return fits_defined(store, load) && fits_defined(load, store);
@@ -355,8 +362,10 @@ void summarize_body(const ManagedFunction& function, const hir::Module& hir_modu
         -> std::optional<std::pair<std::uint64_t, std::uint64_t>> {
         const auto size = hir::natural_size(
             hir_module, function.values[store.operands.back().value].type, target);
-        if (!store.access_record || !store.access_offset || !size) return std::nullopt;
-        return std::pair{*store.access_offset, *store.access_offset + *size};
+        if (!store.access_record || !size) return std::nullopt;
+        if (store.access_offset) return std::pair{*store.access_offset, *store.access_offset + *size};
+        if (store.access_end) return std::pair<std::uint64_t, std::uint64_t>{store.access_begin, store.access_end};
+        return std::nullopt;
     };
     const auto named = [&](std::optional<hir::ObjectId> object) {
         return object && group.named_objects[object->value] ? object : std::nullopt;
@@ -1083,15 +1092,16 @@ bool AccessAnalysis::call_accesses(const ManagedValue& call, const MemoryAccess&
     // A later load may read only what a write of a kind it may read stored,
     // as may_read_written tells a load from an earlier store; a write to an
     // object may give it any kind.
+    const auto bytes = access.record_bytes();
     const auto reads = [&](const WrittenKind& kind) {
         return (kind.type_classes == 0 || access.type_classes == 0 ||
                 (kind.type_classes & access.type_classes) != 0) &&
                (!kind.record || !access.sharing ||
                 (module_.record_sharing(*kind.record, target_).shares(access.sharing->record) &&
-                 (!kind.bytes || !access.record_offset ||
+                 (!kind.bytes || !bytes ||
                   hir::records_may_meet(module_.record_sharing(*kind.record, target_),
                                         kind.bytes->first, kind.bytes->second - kind.bytes->first,
-                                        *access.sharing, *access.record_offset, access.size)))) &&
+                                        *access.sharing, bytes->first, bytes->second)))) &&
                (!kind.defined || !access.sharing || at.base != MemoryAddress::Base::Value ||
                 hir::record_meets_defined(*access.sharing, std::nullopt, access.size,
                                           *kind.defined, std::nullopt, 0));
@@ -1201,6 +1211,8 @@ std::optional<MemoryAccess> AccessAnalysis::access(
             if (value.access_record) {
                 access->sharing = &module_.record_sharing(*value.access_record, target_);
                 access->record_offset = value.access_offset;
+                access->record_begin = value.access_begin;
+                access->record_end = value.access_end;
             }
         }
         return access;
@@ -1529,6 +1541,8 @@ bool serves(const Available& entry, const Access& access) {
            (!entry.pathed || ((access.sharing || access.defined) &&
                               access.sharing == entry.access.sharing &&
                               access.record_offset == entry.access.record_offset &&
+                              access.record_begin == entry.access.record_begin &&
+                              access.record_end == entry.access.record_end &&
                               access.defined == entry.access.defined));
 }
 using MemoryState = std::vector<Available>;
