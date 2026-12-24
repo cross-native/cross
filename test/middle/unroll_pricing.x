@@ -38,7 +38,7 @@ static const f32 offset[4] = {0.25f32, 0.5f32, 0.75f32, 1.0f32};
     for (u32 round = 0; round < rounds; ++round) {
         f32 sum = 0.0f32;
         for (u32 i = 0; i < trips; ++i)
-            sum = sum + left[i] * 0.5f32 + right[i] * 2.0f32;
+            sum = sum + left[i] * 0.5f32 + right[i] * 4.0f32;
         total = total + sum;
     }
     return total;
@@ -93,8 +93,8 @@ global i32 test_entry() {
         0.0f32, 16.0f32, -8.0f32, 6.0f32, 2.0f32,
     };
     static const f32 right[11] = {
-        0.5f32, 0.0f32, 0.5f32, 0.0f32, -0.5f32, 0.0f32,
-        0.5f32, 0.5f32, 0.0f32, 1.0f32, -0.5f32,
+        0.25f32, 0.0f32, 0.25f32, 0.0f32, -0.25f32, 0.0f32,
+        0.25f32, 0.25f32, 0.0f32, 0.5f32, -0.25f32,
     };
     static const f32 ordered[12] = {
         0.0f32, 33554432.0f32, 33554432.0f32, 2.0f32, 10.0f32, 10.0f32,

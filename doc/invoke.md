@@ -452,7 +452,8 @@ It also drops the negations of two factors, as in `-x * -y`, and lets a
 sum or difference take over the negation of an operand, or of a factor
 of a product or quotient that nothing else reads: `a + -b` is `a - b`,
 and `a + -x * y` is `a - x * y`. The results have the same values, signs
-of zero, and exceptions.
+of zero, and exceptions. So has `x + x`, which replaces `x * 2` unless
+`-ffp-contract=fast` may fuse the product.
 
 With `-ftree-pre` under a speed goal, when a branch or conditional
 expression supplies such an identity operand on one path, the compiler

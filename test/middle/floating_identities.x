@@ -13,6 +13,8 @@ API f32 difference(f32 x) { return x - 0.0f32; }
 API f32 positive(f32 x) { return x + 0.0f32; }
 API f32 negative(f32 x) { return x - -0.0f32; }
 API f32 inverse(f32 x) { return 1.0f32 / x; }
+API f32 doubled(f32 x) { return x * 2.0f32; }
+API f32 twofold(f32 x) { return x / 0.5f32; }
 API f32 reverse(f32 x) { return 0.0f32 - x; }
 
 API f32 left(u32 gate, f32 x, const f32 *p) {

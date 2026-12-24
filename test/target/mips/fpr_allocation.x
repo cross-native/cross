@@ -79,7 +79,7 @@ global f32 points[32];
 // o32 passes a double that follows an integer in a2/a3.
 [[noinline, runtime_only, abi("o32")]] global f64 mixed(in i32 k,
                                                         in f64 x) {
-    return x * 2.0f64 + (f64)k;
+    return x * 4.0f64 + (f64)k;
 }
 
 [[noinline, runtime_only, abi("o32")]] global f64 call_mixed(in f64 y) {
@@ -168,7 +168,7 @@ global u32 test_entry() {
         30.5f64) {
         return 6u32;
     }
-    if (call_mixed(opaque64(2.0f64)) != 18.0f64) return 7u32;
+    if (call_mixed(opaque64(2.0f64)) != 30.0f64) return 7u32;
     if (bits_of(opaque64(1.0f64)) != 0x4008000000000000u64) return 8u32;
     if (from_bits(0x4010000000000000u64) != 4.5f64) return 9u32;
     if (pressure(opaque64(0.5f64)) != 814.0f64) return 10u32;

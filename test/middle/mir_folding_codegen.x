@@ -31,7 +31,7 @@ global f32 eighth(in f32 x) { return x / 8.0f32; }
 // Each raises an exception that one of the test profiles traps.
 global f32 overflow() { return 1.0e38f32 * 10.0f32; }
 global f32 infinite() { return 1.0f32 / 0.0f32; }
-global f32 denormal_product() { return 1.0e-40f32 * 2.0f32; }
+global f32 denormal_product() { return 1.0e-40f32 * 4.0f32; }
 global f32 tiny_product() { return 1.0e-30f32 * 1.0e-10f32; }
 
 struct pair { u32 first; u32 second; };

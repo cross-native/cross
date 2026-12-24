@@ -18604,6 +18604,30 @@ bool reduce_floating_divisions(ManagedFunction& function,
     return changed;
 }
 
+// Replaces x * 2 by x + x, which has the same value, NaN, and exceptions in
+// every floating environment and needs neither the constant nor a multiplier.
+bool reduce_floating_doublings(ManagedFunction& function, const hir::Module& module) {
+    bool changed = false;
+    for (auto& value : function.values) {
+        if (value.kind != ValueKind::Binary || value.binary != BinaryOperation::Multiply ||
+            value.operands.size() != 2) continue;
+        const bool packed = vector_floating_type(module, value.type);
+        const auto format = floating_format(module, packed ? *module.type(value.type).element : value.type);
+        if (!format) continue;
+        const auto two = floating::from_integer(UInt128{2}, 3, false, *format).bits;
+        for (const unsigned i : {1U, 0U}) {
+            const auto& factor = scalar_or_splat_lane(function, function.values[value.operands[i].value]);
+            if (factor.kind != ValueKind::ConstantFloating ||
+                UInt128{factor.integer, factor.integer_high} != two) continue;
+            value.binary = BinaryOperation::Add;
+            value.operands[i] = value.operands[1 - i];
+            changed = true;
+            break;
+        }
+    }
+    return changed;
+}
+
 bool reduce_constant_divisions(ManagedFunction& function,
                                const hir::Module& hir_module,
                                const Subtarget& subtarget,
@@ -42667,6 +42691,9 @@ void optimize_after_inlining(ManagedModule& module, hir::Module& hir_context,
                 if (options.tree_ccp) {
                     (void)fold_floating_signs(function, hir_module);
                     fold_floating_identities(function, hir_module, options.floating_environment, encoding);
+                    // Rows of products are packed by now. A fused operation
+                    // takes the product.
+                    if (!floating_contraction(options)) reduce_floating_doublings(function, hir_module);
                 }
                 if (options.finite_math_only || !options.signed_zeros)
                     simplify_floating_math(function, hir_module, options, encoding);
