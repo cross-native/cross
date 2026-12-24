@@ -92,7 +92,7 @@ struct Object {
     UInt128 bits;
     std::optional<AddressConstant> address;
     std::vector<unsigned char> bytes;
-    std::vector<Relocation> relocations;
+    std::vector<Relocation> relocations; // By offset.
     unsigned size{};
     unsigned alignment{1};
     // A lifted string literal, excluding its implicit terminator.

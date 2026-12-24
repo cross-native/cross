@@ -1103,6 +1103,8 @@ bool append_image_relocations(Object& result, const Expr& expression,
         result.relocations.push_back({offset + static_cast<unsigned>(relocation.offset),
                                       static_cast<unsigned>(relocation.length), *address});
     }
+    // Evaluation lists pointers in the order of their last assignment.
+    std::ranges::sort(result.relocations, {}, &Relocation::offset);
     return true;
 }
 
