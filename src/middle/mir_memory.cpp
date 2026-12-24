@@ -44,6 +44,26 @@ std::optional<std::uint64_t> nonnegative_index_max(
     return (std::uint64_t{1} << (bits - zeros)) - 1;
 }
 
+// Where the record object of an access starts from its base: a constant
+// offset into the record, or the member whose element the index selects,
+// gives it.
+std::optional<std::int64_t> record_start(const MemoryAccess& access) {
+    const auto& address = access.address;
+    if (!access.sharing || (address.index ? access.record_offset.has_value() : !access.record_offset))
+        return std::nullopt;
+    if (!address.index) return address.offset - static_cast<std::int64_t>(*access.record_offset);
+    if (!access.record_end) return std::nullopt;
+    return address.offset - address.within - static_cast<std::int64_t>(access.record_begin);
+}
+
+// Whether two accesses stay in distinct bytes of one record object.
+bool distinct_members(const MemoryAccess& left, const MemoryAccess& right) {
+    const auto start = record_start(left);
+    if (!start || start != record_start(right)) return false;
+    const auto x = *left.record_bytes(), y = *right.record_bytes();
+    return x.first + x.second <= y.first || y.first + y.second <= x.first;
+}
+
 } // namespace
 
 bool may_alias(const MemoryAccess& left, const MemoryAccess& right) {
@@ -61,7 +81,7 @@ bool may_alias(const MemoryAccess& left, const MemoryAccess& right) {
     } else if (x.id != y.id) {
         return true;
     }
-    if (x.index != y.index || x.scale != y.scale) return true;
+    if (x.index != y.index || x.scale != y.scale) return !distinct_members(left, right);
     const auto x_begin = static_cast<__int128>(x.offset);
     const auto y_begin = static_cast<__int128>(y.offset);
     return x_begin < y_begin + static_cast<__int128>(right.size) &&
@@ -1241,6 +1261,10 @@ std::optional<MemoryAccess> AccessAnalysis::access(
                              function_.values[value.operands[1].value].type));
     case ValueKind::IndexedLoad: {
         auto address = decompose(value.operands[0], index_value);
+        // A constant index adds to the element that a variable one below it
+        // selects.
+        const bool indexed = address.index.has_value();
+        const auto below = address.offset - address.within;
         if (!displace(address, value.operands[1],
                       stride(function_.values[value.operands[0].value]
                                  .type), index_value)) {
@@ -1251,6 +1275,8 @@ std::optional<MemoryAccess> AccessAnalysis::access(
                                   .type)};
             address.incoming = base.incoming;
             address.origin = base.origin;
+        } else if (indexed) {
+            address.within = address.offset - below;
         }
         return classed(sized(address, value.type));
     }
@@ -1420,9 +1446,14 @@ MemoryAddress AccessAnalysis::decompose(ValueId id) const {
 }
 
 MemoryAddress AccessAnalysis::decompose(ValueId id, const IndexValue& index_value) const {
-    std::int64_t offset = 0;
+    std::int64_t offset = 0, within = 0;
     std::optional<ValueId> index;
     std::uint64_t scale = 0;
+    const auto at = [&](MemoryAddress::Base base, std::uint32_t root) {
+        MemoryAddress address{base, root, index, scale, offset};
+        address.within = within;
+        return address;
+    };
     for (unsigned depth = 0; depth < 64; ++depth) {
         const auto& value = function_.values[id.value];
         if (value.kind == ValueKind::Cast &&
@@ -1441,6 +1472,7 @@ MemoryAddress AccessAnalysis::decompose(ValueId id, const IndexValue& index_valu
             if (!displace(partial, value.operands[1], stride(value.type), index_value)) {
                 break;
             }
+            if (partial.index && !index) within = offset;
             offset = partial.offset;
             index = partial.index;
             scale = partial.scale;
@@ -1449,17 +1481,14 @@ MemoryAddress AccessAnalysis::decompose(ValueId id, const IndexValue& index_valu
         }
         if (value.kind == ValueKind::GlobalAddress && value.object &&
             distinct(module_.object(*value.object))) {
-            return {MemoryAddress::Base::Object, value.object->value, index,
-                    scale, offset};
+            return at(MemoryAddress::Base::Object, value.object->value);
         }
         if (value.kind == ValueKind::SlotAddress && value.slot) {
-            return {MemoryAddress::Base::Slot, value.slot->value, index,
-                    scale, offset};
+            return at(MemoryAddress::Base::Slot, value.slot->value);
         }
         break;
     }
-    MemoryAddress address{MemoryAddress::Base::Value, id.value, index, scale,
-                          offset};
+    auto address = at(MemoryAddress::Base::Value, id.value);
     // The caller computed a pointer argument before this call's slots
     // existed. A record argument the call owns in its incoming area is
     // excluded.

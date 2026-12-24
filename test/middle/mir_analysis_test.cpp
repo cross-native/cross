@@ -877,7 +877,28 @@ bool placement_checks() {
         field.record_offset.reset();
         ok &= expect(may_read_written(element, field), "an unknown offset should reach every member");
     }
+    // One pointer's accesses compare the members of the record at a known
+    // place: here the array starts 12 bytes from the pointer.
+    element.address = {MemoryAddress::Base::Value, 1, ValueId{5}, 4, 14};
+    element.address.within = 2;
+    element.size = 2;
+    field.address = {MemoryAddress::Base::Value, 1, std::nullopt, 0, 28};
+    field.record_offset = 20;
+    ok &= expect(!may_alias(element, field) && !may_alias(field, element),
+                 "one record object's elements should not meet its other members");
+    field.record_offset = 16;
+    field.address.offset = 24;
+    ok &= expect(may_alias(element, field), "a member's bytes should meet its elements");
+    field.record_offset = 20;
+    ok &= expect(may_alias(element, field), "another record object's members should alias");
+    field.address.offset = 28;
+    field.address.index = ValueId{6};
+    ok &= expect(may_alias(element, field), "a member of a selected record should alias");
+    element.address = {MemoryAddress::Base::Value, 1, ValueId{5}, 4, 4};
+    element.size = 4;
     // Storage that a definition names may hold objects of several records.
+    field.address = {MemoryAddress::Base::Slot, 1, std::nullopt, 0, 20};
+    element.address.base = MemoryAddress::Base::Slot;
     field.sharing = &inners;
     field.record_offset = 0;
     ok &= expect(may_read_written(element, field), "one object's accesses through two records should alias");

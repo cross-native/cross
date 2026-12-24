@@ -62,6 +62,42 @@ static struct record fixed;
     return x + p->count;
 }
 
+// The first store is dead: no read in between can reach it.
+[[noinline]] global u32 store_last(in struct record *p, in u32 i) {
+    p->last = 1u32;
+    const u32 x = p->items[i];
+    p->last = 2u32;
+    return x;
+}
+// Here the read may.
+[[noinline]] global u32 store_item(in struct record *p, in u32 i) {
+    p->items[2] = 1u32;
+    const u32 x = p->items[i];
+    p->items[2] = 2u32;
+    return x;
+}
+
+// Totals beside stores of elements.
+[[noinline]] global void total_items(in struct record *p, in u32 n) {
+    for (u32 i = 0u32; i < n; i++) {
+        p->items[i & 15u32] += i;
+        p->last += p->items[(i + 7u32) & 15u32];
+    }
+}
+[[noinline]] global void total_object(in u32 n) {
+    for (u32 i = 0u32; i < n; i++) {
+        fixed.items[i & 15u32] += i;
+        fixed.last += fixed.items[(i + 7u32) & 15u32];
+    }
+}
+// This total is itself an element.
+[[noinline]] global void element_total(in struct record *p, in u32 n) {
+    for (u32 i = 0u32; i < n; i++) {
+        p->items[i & 15u32] += 1u32;
+        p->items[3] += p->items[(i + 15u32) & 15u32];
+    }
+}
+
 // Two reads where the store may reach the bytes.
 [[noinline]] global u32 twice_same(in struct record *p, in u32 i, in u32 j, in u32 v) {
     const u32 x = p->items[j];
@@ -126,6 +162,18 @@ global i32 test_entry() {
     if (once_floats(&pose, 2u32, 4.0f32) != 3.0f32 || pose.place[2] != 4.0f32) return 8i32;
     struct list list = { .count = 6u32 };
     if (once_fields(&list, 11u32) != 12u32 || list.entries[11].link != &list.total) return 9i32;
+
+    struct record t = { .last = 1u32 };
+    total_items(&t, 20u32);
+    if (t.last != 56u32 || t.items[3] != 22u32) return 19i32;
+    fixed = (struct record){ .last = 1u32 };
+    total_object(20u32);
+    if (fixed.last != 56u32 || fixed.items[3] != 22u32) return 20i32;
+    struct record e = { .last = 1u32 };
+    element_total(&e, 5u32);
+    if (e.items[3] != 8u32 || e.items[4] != 1u32) return 21i32;
+    if (store_last(&e, 3u32) != 8u32 || e.last != 2u32) return 22i32;
+    if (store_item(&e, 2u32) != 1u32 || e.items[2] != 2u32) return 23i32;
 
     r.items[3] = 1u32;
     if (twice_same(&r, 3u32, 3u32, 50u32) != 51u32) return 10i32;

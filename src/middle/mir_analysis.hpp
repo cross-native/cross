@@ -173,7 +173,15 @@ struct MemoryAddress {
     // A pointer merge can preserve its storage identity without preserving
     // an offset. Keep that fact apart from the address's exact value.
     std::optional<std::pair<Base, std::uint32_t>> origin{};
-    friend bool operator==(const MemoryAddress&, const MemoryAddress&) = default;
+    // The part of `offset` added to the element that the index selects. The
+    // rest leads to the array. Equal addresses may differ in it.
+    std::int64_t within{};
+    friend bool operator==(const MemoryAddress& left, const MemoryAddress& right) {
+        return left.base == right.base && left.id == right.id && left.index == right.index &&
+               left.scale == right.scale && left.offset == right.offset && left.addressed == right.addressed &&
+               left.escaped == right.escaped && left.own == right.own && left.incoming == right.incoming &&
+               left.origin == right.origin;
+    }
 };
 
 struct FrameSlotAccess {
@@ -227,8 +235,9 @@ struct MemoryAccess {
 // slots and objects never overlap, and no pointer reaches a slot whose
 // address does not escape. A pointer argument predates the call's own slots,
 // so it reaches none of them. Equal bases with equal variable parts compare
-// their constant displacements; a value is the same value only within one
-// execution of a block.
+// their constant displacements, and with other variable parts the members of
+// one record object that the accesses stay in; a value is the same value only
+// within one execution of a block.
 [[nodiscard]] bool may_alias(const MemoryAccess& left,
                              const MemoryAccess& right);
 // Whether a load may read a byte that an earlier store wrote: may_alias,

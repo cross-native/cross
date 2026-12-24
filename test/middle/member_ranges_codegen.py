@@ -19,12 +19,17 @@ LOAD = {
 }
 
 
-def loads(*flags):
-    """The loads of each function, by source name."""
+def functions(*flags):
+    """The assembly of each function."""
     text = subprocess.check_output([cc, "-S", "-O2", "-fno-eval-calls", *FLAGS[arch], *flags, source, "-o", "-"],
                                    text=True)
-    bodies = re.findall(r"^(?:__cross_static_\d+_)?((?:once|twice)_\w+):\n(.*?)^\.size", text, re.M | re.S)
-    return {name: len(re.findall(LOAD[arch], body, re.M)) for name, body in bodies}
+    return dict(re.findall(r"^(\w+):\n(.*?)^\.size", text, re.M | re.S))
+
+
+def loads(*flags):
+    """The number of loads of each function that names it."""
+    return {name: len(re.findall(LOAD[arch], body, re.M)) for name, body in functions(*flags).items()
+            if name.startswith(("once_", "twice_"))}
 
 
 found = loads()
@@ -33,3 +38,9 @@ assert all(count == 1 for name, count in found.items() if name.startswith("once_
 assert all(count == 2 for name, count in found.items() if name.startswith("twice_")), found
 loose = loads("-fno-strict-aliasing")
 assert loose["once_first"] == loose["once_object"] == 2, loose
+
+# The members `last` and `items[2]` lie at the offsets 100 and 12.
+place = {"x86_64": r"\b{}\(%r", "aarch64": r"\[x\d+, #{}\]", "mips": r"\b{}\(\$"}[arch]
+bodies = functions()
+for name, offset, count in (("store_last", 100, 1), ("store_item", 12, 2)):
+    assert len(re.findall(place.format(offset), bodies[name])) == count, bodies[name]
