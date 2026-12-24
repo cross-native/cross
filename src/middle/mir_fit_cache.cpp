@@ -238,7 +238,9 @@ Key body_key(const ManagedFunction& body, std::size_t layout, std::size_t first,
     out(ids.objects.size());
     for (const auto id : ids.objects) {
         object_facts(out, hir.object(hir::ObjectId{id}));
-        if (inputs.effects) out(static_cast<bool>(inputs.effects->named_objects.at(id)));
+        if (inputs.effects)
+            out(static_cast<bool>(inputs.effects->named_objects.at(id)),
+                static_cast<bool>(inputs.effects->private_objects.at(id)));
     }
     return {std::move(out.key.bytes), std::move(ids.functions),
             std::move(ids.objects), std::move(ids.labels), std::move(out.key.source_files)};

@@ -407,6 +407,10 @@ struct Object {
     // else names it, so it has no storage.
     bool discarded{};
     bool provides_storage{};
+    // Only managed bodies of the group name it: no initializer, raw body,
+    // section, symbol of another file, or alias leads to it. An initializer
+    // that a later pass creates ends this for the objects that it names.
+    bool managed_only{};
     std::vector<const ObjectDecl*> declarations;
     const ObjectDecl* definition{};
 

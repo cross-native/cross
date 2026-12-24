@@ -42175,7 +42175,10 @@ void optimize_after_inlining(ManagedModule& module, hir::Module& hir_context,
     // Build the tables serially while every incoming edge is still visible.
     if (switches) {
         convert_switches(module, hir_context, switches->data, subtarget, options, switches->costs);
-        if (group_effects) group_effects_table.named_objects.resize(hir_context.objects.size());
+        if (group_effects) {
+            group_effects_table.named_objects.resize(hir_context.objects.size());
+            group_effects_table.private_objects.resize(hir_context.objects.size());
+        }
     }
     if (options.ipa_vrp) {
         seed_private_call_ranges(module, hir_module, options.jobs);

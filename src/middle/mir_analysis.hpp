@@ -111,6 +111,9 @@ struct GroupEffects {
     std::vector<FunctionEffects> functions;
     // Defined objects with distinct storage and a stable binding.
     std::vector<bool> named_objects;
+    // Objects that no pointer reaches: each function only names them in
+    // accesses and compares their addresses.
+    std::vector<bool> private_objects;
 };
 [[nodiscard]] GroupEffects infer_group_effects(const ManagedModule& module,
                                                const hir::Module& hir_module,
@@ -157,8 +160,9 @@ private:
 // `addressed` marks a slot whose address a pointer may hold, `escaped` one
 // whose address a pointer other than the function's own address arithmetic
 // and the arguments of calls that do not keep them may hold, `own` a slot
-// that is storage of the call itself (not the caller's result memory), and
-// `incoming` a value base derived from a pointer argument of the call.
+// that is storage of the call itself (not the caller's result memory),
+// `hidden` an object that no pointer reaches, and `incoming` a value base
+// derived from a pointer argument of the call.
 struct MemoryAddress {
     enum class Base : std::uint8_t { Slot, Object, Value };
     Base base{Base::Value};
@@ -169,6 +173,7 @@ struct MemoryAddress {
     bool addressed{};
     bool escaped{};
     bool own{};
+    bool hidden{};
     bool incoming{};
     // A pointer merge can preserve its storage identity without preserving
     // an offset. Keep that fact apart from the address's exact value.
@@ -232,8 +237,8 @@ struct MemoryAccess {
 };
 
 // Whether two accesses of one function can touch a common byte. Distinct
-// slots and objects never overlap, and no pointer reaches a slot whose
-// address does not escape. A pointer argument predates the call's own slots,
+// slots and objects never overlap, and no pointer reaches a hidden object or
+// a slot whose address does not escape. A pointer argument predates the call's own slots,
 // so it reaches none of them. Equal bases with equal variable parts compare
 // their constant displacements, and with other variable parts the members of
 // one record object that the accesses stay in; a value is the same value only
@@ -338,6 +343,8 @@ public:
 private:
     // An object that no other declared object shares storage with.
     static bool distinct(const hir::Object& object);
+    // An object that no function held a pointer to when the group was read.
+    bool private_object(hir::ObjectId id) const;
     std::optional<MemoryAccess> sized(MemoryAddress address,
                                       hir::TypeId type) const;
     // The address stride of a pointer's pointee, as the targets scale an
@@ -368,6 +375,8 @@ private:
     std::vector<std::uint32_t> storage_;
     // The slot each value points into, through address arithmetic.
     std::vector<std::optional<std::uint32_t>> slot_of_;
+    // The private objects that a pointer of this function reaches.
+    std::unordered_set<std::uint32_t> held_objects_;
     // At most 64 escaping storage roots get flow-sensitive facts. Others
     // retain the whole-function answer, bounding time and space linearly.
     std::vector<std::uint64_t> capture_bit_;

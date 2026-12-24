@@ -723,6 +723,10 @@ struct RawModule;
 void find_invariant_objects(const ManagedModule& module, const hir::Module& hir,
                             const RawModule& raw, data::Module& data);
 
+// Marks the objects that only managed bodies name (hir::Object::managed_only).
+void find_managed_objects(const ManagedModule& module, hir::Module& hir,
+                          const RawModule& raw, const data::Module& data);
+
 // Once no later pass adds a reference, removes the internal objects that no
 // emitted code reads, with their stores, from Data IR, and marks them
 // discarded in HIR. An object stays when it is `global`, weak, `used`,

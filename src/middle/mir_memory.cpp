@@ -76,7 +76,7 @@ bool may_alias(const MemoryAccess& left, const MemoryAccess& right) {
     } else if (x_identified || y_identified) {
         const auto& identified = x_identified ? x : y;
         const auto& other = x_identified ? y : x;
-        if (identified.base != MemoryAddress::Base::Slot) return true;
+        if (identified.base != MemoryAddress::Base::Slot) return !identified.hidden;
         return identified.escaped && !(identified.own && other.incoming);
     } else if (x.id != y.id) {
         return true;
@@ -305,6 +305,43 @@ bool pointer_arithmetic(const ManagedValue& value, const hir::Module& hir_module
            !value.operands.empty();
 }
 
+// The object that an address points into, through address arithmetic.
+std::optional<hir::ObjectId> object_at(const ManagedFunction& function, const hir::Module& hir_module,
+                                       ValueId address) {
+    auto root = address.value;
+    while (pointer_arithmetic(function.values[root], hir_module))
+        root = function.values[root].operands[0].value;
+    const auto& base = function.values[root];
+    return base.kind == ValueKind::GlobalAddress ? base.object : std::nullopt;
+}
+
+// Calls `held` for each use of an object's address other than to access the
+// object, to form an address within it, or to compare.
+template<class Held>
+void each_held_object(const ManagedFunction& function, const hir::Module& hir_module, Held held) {
+    const auto hold = [&](ValueId id) {
+        if (const auto object = object_at(function, hir_module, id)) held(*object);
+    };
+    for (const auto& block : function.blocks) {
+        if (block.terminator.value) hold(*block.terminator.value);
+        for (const auto id : block.values) {
+            const auto& value = function.values[id.value];
+            if (value.rare->patch_sink) held(value.rare->patch_sink->object);
+            if (value.rare->patch_initial_address && value.rare->patch_initial_address->object)
+                held(*value.rare->patch_initial_address->object);
+            if (value.object && value.kind != ValueKind::GlobalAddress && value.kind != ValueKind::GlobalLoad &&
+                value.kind != ValueKind::GlobalStore) held(*value.object);
+            const bool names = value.kind == ValueKind::PointerLoad || value.kind == ValueKind::IndexedLoad ||
+                               value.kind == ValueKind::PointerStore || pointer_arithmetic(value, hir_module);
+            if (value.kind != ValueKind::Binary || value.binary < BinaryOperation::Equal)
+                for (std::size_t index = names; index < value.operands.size(); ++index) hold(value.operands[index]);
+            for (const auto& argument : value.call_arguments)
+                if (argument.value) hold(*argument.value);
+            for (const auto& incoming : value.incoming) hold(incoming.value);
+        }
+    }
+}
+
 EffectOrigins effect_origins(const ManagedFunction& function, const hir::Module& hir_module) {
     const auto count = function.values.size();
     // The argument position or own slot each pointer derives from by
@@ -390,18 +427,11 @@ void summarize_body(const ManagedFunction& function, const hir::Module& hir_modu
     const auto named = [&](std::optional<hir::ObjectId> object) {
         return object && group.named_objects[object->value] ? object : std::nullopt;
     };
-    const auto object_at = [&](ValueId address) -> std::optional<hir::ObjectId> {
-        auto root = address.value;
-        while (pointer_arithmetic(function.values[root], hir_module))
-            root = function.values[root].operands[0].value;
-        const auto& base = function.values[root];
-        return base.kind == ValueKind::GlobalAddress ? base.object : std::nullopt;
-    };
     const auto read = [&](ValueId address) {
         if (argument[address.value]) {
             set(effects.reads_through, *argument[address.value]);
         } else if (!own[address.value]) {
-            add_effect_object(effects.read_objects, named(object_at(address)));
+            add_effect_object(effects.read_objects, named(object_at(function, hir_module, address)));
         }
     };
     const auto write = [&](ValueId address, WrittenKind kind, bool direct_store = false) {
@@ -410,7 +440,7 @@ void summarize_body(const ManagedFunction& function, const hir::Module& hir_modu
             return;
         }
         if (own[address.value]) return;
-        const auto object = object_at(address);
+        const auto object = object_at(function, hir_module, address);
         if (direct_store && object) kind.defined = defined_object(hir_module, target, *object);
         write_other(effects, kind, named(object));
     };
@@ -565,7 +595,11 @@ GroupEffects infer_group_effects(const ManagedModule& module,
     for (const auto& object : hir_module.objects)
         group.named_objects.push_back(defined_storage(object) &&
             !interposable(object.linkage, object.visibility, options));
+    group.private_objects.reserve(hir_module.objects.size());
+    for (const auto& object : hir_module.objects) group.private_objects.push_back(object.managed_only);
     for (const auto& function : module.functions) {
+        each_held_object(function, hir_module,
+                         [&](hir::ObjectId id) { group.private_objects[id.value] = false; });
         const auto& entity = hir_module.function(function.source);
         // A replaceable definition cannot bound effects. Naked parameters
         // denote registers and a second return can bypass the visible body.
@@ -699,11 +733,13 @@ AccessAnalysis::AccessAnalysis(const ManagedFunction& function,
     for (const auto& slot : function.slots) {
         addressed_[slot.id.value] = slot.address_taken;
     }
+    bool names_private = false;
     for (const auto& value : function.values) {
         if (value.kind == ValueKind::SlotAddress && value.slot &&
             value.slot->value < addressed_.size()) {
             addressed_[value.slot->value] = true;
         }
+        names_private |= value.kind == ValueKind::GlobalAddress && private_object(*value.object);
     }
     // A slot whose address only reaches the loads and stores that decompose
     // to it, through address arithmetic, is out of reach of other pointers.
@@ -804,6 +840,19 @@ AccessAnalysis::AccessAnalysis(const ManagedFunction& function,
     }
     slot_of_ = std::move(pointee);
     analyze_captures();
+    if (!names_private) return;
+    // The group's facts are older than this body, where an address may have
+    // become the start of a pointer that steps through the object. An access
+    // that no longer names its object goes through a pointer as well.
+    each_held_object(function, module, [&](hir::ObjectId id) { held_objects_.insert(id.value); });
+    for (const auto& value : function.values) {
+        if (value.kind != ValueKind::PointerLoad && value.kind != ValueKind::IndexedLoad &&
+            value.kind != ValueKind::PointerStore) continue;
+        const auto object = object_at(function, module, value.operands[0]);
+        if (!object || held_objects_.contains(object->value)) continue;
+        const auto reached = access(value);
+        if (reached && reached->address.base != MemoryAddress::Base::Object) held_objects_.insert(object->value);
+    }
 }
 
 void AccessAnalysis::analyze_captures() {
@@ -1330,6 +1379,11 @@ bool AccessAnalysis::may_touch(SlotId slot, const MemoryAccess& access) const {
     return !whole || may_alias(*whole, access);
 }
 
+bool AccessAnalysis::private_object(hir::ObjectId id) const {
+    hir::EntityReads::check_object(id.value);
+    return effects_ && id.value < effects_->private_objects.size() && effects_->private_objects[id.value];
+}
+
 bool AccessAnalysis::distinct(const hir::Object& object) {
     return !object.alias_target && !object.weakref_target &&
            !object.fixed_address;
@@ -1358,6 +1412,7 @@ std::optional<MemoryAccess> AccessAnalysis::sized(MemoryAddress address,
             access.defined = module_.defined_records(slot.type, target_);
     } else if (address.base == MemoryAddress::Base::Object) {
         access.defined = defined_object(module_, target_, hir::ObjectId{address.id});
+        access.address.hidden = private_object({address.id}) && !held_objects_.contains(address.id);
     }
     return access;
 }
@@ -3333,7 +3388,34 @@ bool only_stored_to(const ManagedFunction& function, const hir::Module& module,
     return true;
 }
 
+// Whether something besides the group's bodies and initializers may reach
+// the object: another file, a section, or an alias.
+bool reached_from_outside(const data::Object& object, const hir::Object& entity,
+                          const std::unordered_set<std::string_view>& aliases) {
+    return !entity.definition || entity.linkage == Linkage::Global || entity.weak || entity.section ||
+           entity.alias_target || entity.weakref_target || entity.fixed_address || object.used ||
+           object.retain || aliases.contains(entity.link_symbol);
+}
+
 } // namespace
+
+void find_managed_objects(const ManagedModule& module, hir::Module& hir,
+                          const RawModule& raw, const data::Module& data) {
+    const auto aliases = alias_targets(hir);
+    for (const auto& object : data.objects) {
+        auto& entity = hir.objects[object.source.value];
+        entity.managed_only = !reached_from_outside(object, entity, aliases);
+    }
+    const auto names = [&](hir::ObjectId id) { hir.objects[id.value].managed_only = false; };
+    for (const auto id : raw.object_references) names({id});
+    for (const auto id : raw.object_definitions) names({id});
+    for (const auto id : module.object_definitions) names({id});
+    for (const auto& object : data.objects) {
+        if (object.address && object.address->object) names(*object.address->object);
+        for (const auto& relocation : object.relocations)
+            if (relocation.address.object) names(*relocation.address.object);
+    }
+}
 
 // Follow pointer values backwards from operations that can write through or
 // publish them. A private call connects actuals to formals and returns to
@@ -3370,10 +3452,8 @@ void find_invariant_objects(const ManagedModule& module, const hir::Module& hir,
     };
     for (const auto& object : data.objects) {
         const auto& entity = hir.object(object.source);
-        if (!entity.definition || entity.linkage == Linkage::Global || entity.weak ||
-            entity.fixed_address || entity.section || entity.alias_target || entity.weakref_target ||
-            object.used || object.retain || entity.provides_storage ||
-            aliases.contains(entity.link_symbol) || volatile_storage(hir, entity.type)) {
+        if (reached_from_outside(object, entity, aliases) || entity.provides_storage ||
+            volatile_storage(hir, entity.type)) {
             observe(contents(object.source));
             observe(address(object.source));
         }
@@ -3518,10 +3598,7 @@ bool discard_write_only_objects(ManagedModule& module,
         kept[object.source.value] =
             object.initializer == data::InitializerKind::Declaration ||
             object.initializer == data::InitializerKind::Uninitialized ||
-            entity.linkage == Linkage::Global || entity.weak ||
-            entity.section || entity.alias_target || entity.weakref_target ||
-            entity.fixed_address || object.used || object.retain ||
-            targets.contains(entity.link_symbol) ||
+            reached_from_outside(object, entity, targets) ||
             module.object_definitions.contains(object.source.value) ||
             raw_module.object_definitions.contains(object.source.value) ||
             raw_module.object_references.contains(object.source.value) ||

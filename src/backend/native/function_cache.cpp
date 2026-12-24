@@ -441,7 +441,10 @@ FunctionKey FunctionCache::key(const FunctionInputs& inputs) const {
                    o.alias_target, o.weakref_target, o.fixed_address, o.is_thread_local, o.tls_model,
                    o.literal, o.data_base, o.discarded, o.provides_storage, o.definition != nullptr,
                    o.function_local_static());
-        if (effects) out.put(static_cast<bool>(effects->named_objects.at(id)));
+        if (effects) {
+            out.put(static_cast<bool>(effects->named_objects.at(id)));
+            out.put(static_cast<bool>(effects->private_objects.at(id)));
+        }
     }
     return {std::move(out.bytes), std::move(out.functions), std::move(out.objects),
             std::move(out.labels), std::move(signatures)};

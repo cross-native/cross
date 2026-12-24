@@ -766,6 +766,12 @@ bool type_class_checks() {
                  "an escaped slot and a pointer of disjoint classes should not alias");
     ok &= expect(may_read_written(at(Base::Slot, 3, 0, i32_class), at(Base::Value, 1, 0, i32_class)),
                  "an escaped slot and a pointer of one class should alias");
+    auto object = at(Base::Object, 3, 0, i32_class);
+    const auto pointer = at(Base::Value, 1, 0, i32_class);
+    ok &= expect(may_alias(object, pointer), "an object and a pointer should alias");
+    object.address.hidden = true;
+    ok &= expect(!may_alias(object, pointer) && !may_alias(pointer, object) && may_alias(object, object),
+                 "only a hidden object's own accesses should reach it");
     return ok;
 }
 

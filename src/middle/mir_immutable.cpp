@@ -274,6 +274,8 @@ hir::ObjectId add_image(hir::Module& hir, data::Module& data,
     entity.minimum_alignment = image.alignment;
     entity.literal = true;
     image.source = id;
+    for (const auto& relocation : image.relocations)
+        if (relocation.address.object) hir.objects[relocation.address.object->value].managed_only = false;
     hir.objects.push_back(std::move(entity));
     hir.index_names();
     data.object_indices.emplace(id.value, data.objects.size());
