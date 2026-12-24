@@ -11,7 +11,7 @@ endforeach()
 
 # Keep trip counts unknown for the generic interleaving checks below.
 execute_process(
-    COMMAND "${CC}" -S -O2 -funwind-tables -march=x86-64-v3 -fno-ipa-vrp
+    COMMAND "${CC}" -S -O2 -funwind-tables -march=x86-64-v3 -fno-ipa-vrp -fno-ipa-ra
             "${SOURCE}" -o "${OUTPUT}"
     RESULT_VARIABLE result
     OUTPUT_VARIABLE stdout

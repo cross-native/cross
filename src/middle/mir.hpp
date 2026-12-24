@@ -580,6 +580,12 @@ struct ManagedModule {
     std::vector<sample::ProbeFunction> probe_functions;
     // The fingerprints of each function's probes, by probe ID less one.
     std::vector<std::vector<std::uint32_t>> probe_fingerprints;
+    // By position in `functions`, the bodies that a cleanup after the main
+    // passes still has to visit; empty when it visits all of them.
+    std::vector<bool> unsettled;
+    [[nodiscard]] bool settled(const ManagedFunction& function) const {
+        return !unsettled.empty() && !unsettled[static_cast<std::size_t>(&function - functions.data())];
+    }
     FitCache* fit_cache{}; // Borrowed from the driver for size observations.
     bool allow_constant_store_packs{};
     bool has_constant_store_packs{};
@@ -691,9 +697,15 @@ bool specialize_surviving_calls(ManagedModule& module,
 // with that constant in its body, so that the body no longer reads the
 // parameter. The calls still pass it; a target's dynamic interface may
 // drop it. A constant is a small integer, unless `functions_only`, or a
-// function that the body calls. Returns whether a body changed.
+// function that the body calls. Marks the changed bodies by their position
+// and returns whether there is one.
 bool propagate_constant_arguments(ManagedModule& module, const hir::Module& hir_module,
-                                  bool functions_only = false);
+                                  std::vector<bool>& changed, bool functions_only = false);
+
+// Makes a dynamic function that only direct calls of the group reach return
+// an undefined value when none of them reads its result, so that cleanup can
+// drop what computes it. Marks changed bodies as above.
+bool discard_unread_results(ManagedModule& module, const hir::Module& hir_module, std::vector<bool>& changed);
 
 // Discards the managed bodies that no root reaches once no later pass adds a
 // reference, and marks their HIR functions Discarded. The roots are `global`,

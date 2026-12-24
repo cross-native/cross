@@ -29,7 +29,7 @@ static void change(in u32 *p, in u32 v) { *p = v; }
 static u32 *save_private(in u32 *p) { private_slot = p; return p; }
 global u32 *private_table[1] = { &private_target };
 static const u32 *relay(in const u32 *p) { return p; }
-[[noinline]] static u32 inspect(in const u32 *p) { return *relay(p); }
+[[noinline]] static u32 inspect(in const u32 *p, in u32 value) { return *relay(p) + value; }
 
 global u32 wp_escaped;
 global u32 wp_initialized_address;
@@ -61,7 +61,7 @@ global u32 wp_local(in u32 value, in u32 ignored, out u32 other) {
 
 [[noinline]]
 global u32 wp_provider(in u32 value) {
-    if (*save_private(&inline_seed) != 19u32 || inspect(&private_seed) != 13u32) return 0u32;
+    if (*save_private(&inline_seed) != 19u32 || inspect(&private_seed, value) != value + 13u32) return 0u32;
     if (*save_private(&local_seed) != 23u32) return 0u32;
     struct publication saved = get_record();
     *saved.address = value;

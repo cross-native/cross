@@ -498,6 +498,7 @@ bool FitCache::run(const Passes& inputs, ManagedModule& module, unsigned jobs, b
     std::vector<std::size_t> fingerprints(measure ? module.functions.size() : 0);
     run_jobs(module.functions.size(), serial ? 1 : jobs, [&](std::size_t index) {
         auto& body = module.functions[index];
+        if (module.settled(body)) return;
         // Range seeds depend on the full group's call graph. Cached bodies
         // key only the local MIR and may have been computed by a fit probe.
         if (body.private_call_ranges) {

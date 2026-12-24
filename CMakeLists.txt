@@ -18133,6 +18133,11 @@ if(BUILD_TESTING)
         ARCHS mips aarch64 x86_64
         LABELS check.codegen middle backend.native feature.optimization feature.function-address
         ARGS $<TARGET_FILE:cross_cc> "${CMAKE_SOURCE_DIR}/test/middle/known_call_probes.x")
+    add_native_matrix_runtime(unread_results unread-results middle "middle;feature.optimization;feature.calls")
+    cross_target_tests(cross_unread_results_codegen "${CMAKE_SOURCE_DIR}/test/middle/unread_results_codegen.py"
+        ARCHS mips aarch64 x86_64
+        LABELS check.codegen middle backend.native feature.optimization feature.calls
+        ARGS $<TARGET_FILE:cross_cc> "${CMAKE_SOURCE_DIR}/test/middle/unread_results.x")
     cross_target_tests(cross_usual_targets_codegen "${CMAKE_SOURCE_DIR}/test/middle/usual_targets_codegen.py"
         ARCHS mips aarch64 x86_64
         LABELS check.codegen middle backend.native feature.optimization feature.profile

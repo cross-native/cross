@@ -53,7 +53,7 @@ adjust = rows["adjust"]
 assert adjust["reason"] == "-" and adjust["kept"] != "-", adjust
 if arch == "x86_64":
     assert rows["pair_sum"]["reason"] == "target-unsupported", rows["pair_sum"]
-    assert [adjust[k] for k in ("dropped", "constants", "returned")] == ["-"] * 3
+    assert [adjust[k] for k in ("dropped", "constants", "returned")] == ["-", "1=-7", "-"], adjust
 else:
     assert adjust["dropped"] == "0,1" and adjust["constants"] == "1=-7", adjust
     assert adjust["returned"] == {"mips": "2=a0,3=v0", "aarch64": "2=x2,3=x0"}[arch], adjust

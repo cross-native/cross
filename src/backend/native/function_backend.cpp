@@ -364,20 +364,7 @@ bool FunctionBackend::prepare_managed(mir::ManagedModule& managed, hir::Module& 
     if (diagnostics.errors()) return false;
     if (options.emit == EmitKind::LlvmTextDebug || options.emit == EmitKind::GimpleTextDebug ||
         options.emit == EmitKind::GimpleRtlTextDebug) return diagnostics.errors() == 0;
-    // A dynamic function to which every call passes the same constant
-    // reads the constant instead of the parameter, which the cleanup
-    // folds into its body; its own calls may then pass constants in
-    // turn, and its interface drops the parameter.
-    for (unsigned round = 0; options.private_abi && options.ipa_ra && round < 4 &&
-                             propagate_call_constants(managed, module, options.call_interfaces.get());
-         ++round) {
-        CompilerOptions cleanup_options = options;
-        cleanup_options.inline_functions = false;
-        cleanup_options.inline_unit_limit = 0;
-        cleanup_options.ipa_cp_clone = false;
-        mir::optimize(managed, module, subtarget, cleanup_options, diagnostics);
-        if (!mir::verify(managed, module, diagnostics)) return false;
-    }
+    if (!settle_private_calls(managed, module, subtarget, options, diagnostics, true)) return false;
     bool changed = false;
     const auto classify = [&](const hir::Function& entity) {
         const auto* abi = abi_model(entity.abi, subtarget.target());

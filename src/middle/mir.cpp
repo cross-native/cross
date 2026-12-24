@@ -41705,7 +41705,8 @@ void inline_calls(ManagedModule& module, hir::Module& hir_context,
         bind();
         // A function that is always passed the same function calls it. A
         // body may pass its own argument on, so go down the call graph.
-        while (data_module && propagate_constant_arguments(module, hir_context, true)) bind();
+        std::vector<bool> changed(module.functions.size());
+        while (data_module && propagate_constant_arguments(module, hir_context, changed, true)) bind();
     }
     const auto prices = inline_managed_calls(module, hir_context, subtarget, options, diagnostics,
                                              data_module, call_transport, binder, spend, usage);
@@ -41794,7 +41795,7 @@ void optimize_after_inlining(ManagedModule& module, hir::Module& hir_context,
         return bind_calls(function) || changed;
     };
     for (auto& function : module.functions) {
-        if (!has_memory_intrinsics(function)) continue;
+        if (module.settled(function) || !has_memory_intrinsics(function)) continue;
         // Inlining and slot promotion may have exposed a count or a base
         // address. Expand before the memory and loop passes price the result.
         if (options.tree_copy_prop) propagate_trivial_copies(function, hir_context);
@@ -41828,6 +41829,7 @@ void optimize_after_inlining(ManagedModule& module, hir::Module& hir_context,
     // pass forwards a record, which the order of their units relies on.
     if (options.tree_sra) {
         for (auto& function : module.functions) {
+            if (module.settled(function)) continue;
             const bool copies = copy_records_by_units(function, hir_context, subtarget, options);
             refresh_debug_bindings(function);
             if (copies && options.tree_fre) {
@@ -41851,6 +41853,7 @@ void optimize_after_inlining(ManagedModule& module, hir::Module& hir_context,
     // Integers wider than the target selects become pairs of halves at
     // every level, before the passes that optimize the halves.
     for (auto& function : module.functions) {
+        if (module.settled(function)) continue;
         if (options.tree_ccp && subtarget.selected_integer_bits() < 64) {
             FunctionAnalysisManager analyses(function);
             (void)simplify_relational_ranges(function, hir_context, analyses, subtarget, options,
@@ -42983,6 +42986,7 @@ void optimize_after_inlining(ManagedModule& module, hir::Module& hir_context,
 
     if (native && options.store_merging) {
         for (auto& function : module.functions) {
+            if (module.settled(function)) continue;
             const bool loads = options.tree_dce && merge_loads(function, hir_context, subtarget, options);
             if (loads) eliminate_dead_values(function, hir_context, options.floating_environment);
             const bool stores = merge_stores(function, hir_context, subtarget, options);
@@ -43255,7 +43259,7 @@ bool small_constant(const hir::Module& hir_module, const ManagedValue& constant)
 } // namespace
 
 bool propagate_constant_arguments(ManagedModule& module, const hir::Module& hir_module,
-                                  bool functions_only) {
+                                  std::vector<bool>& changed, bool functions_only) {
     // The direct calls of each function, by its caller's index.
     std::unordered_map<std::uint32_t, std::vector<std::pair<std::size_t, ValueId>>> calls;
     std::unordered_set<std::uint32_t> tail_called;
@@ -43270,8 +43274,9 @@ bool propagate_constant_arguments(ManagedModule& module, const hir::Module& hir_
             }
         }
     }
-    bool changed = false;
-    for (auto& function : module.functions) {
+    bool any = false;
+    for (std::size_t place = 0; place < module.functions.size(); ++place) {
+        auto& function = module.functions[place];
         const auto& entity = hir_module.function(function.source);
         const auto found = calls.find(function.source.value);
         // A dynamic contract means that only direct calls of the group reach
@@ -43288,13 +43293,24 @@ bool propagate_constant_arguments(ManagedModule& module, const hir::Module& hir_
                         })) {
             continue;
         }
+        // A parameter that nothing reads needs no constant, nor another
+        // cleanup of the group after it has taken one.
+        std::vector<bool> read(function.values.size());
+        for (const auto& value : function.values) {
+            for (const auto operand : value.operands) read[operand.value] = true;
+            for (const auto& argument : value.call_arguments)
+                if (argument.value) read[argument.value->value] = true;
+            for (const auto& input : value.incoming) read[input.value.value] = true;
+        }
+        for (const auto& block : function.blocks)
+            if (block.terminator.value) read[block.terminator.value->value] = true;
         for (std::size_t parameter = 0;
              parameter < entity.parameters.size() && parameter < function.parameters.size();
              ++parameter) {
             if (entity.parameters[parameter].mode != ParameterMode::In) continue;
             const auto channel = function.parameters[parameter];
             const auto& incoming = function.values[channel.value];
-            if (incoming.kind != ValueKind::Parameter || incoming.parameter_byte_offset ||
+            if (incoming.kind != ValueKind::Parameter || !read[channel.value] || incoming.parameter_byte_offset ||
                 incoming.parameter_address || incoming.parameter_memory || incoming.slot ||
                 incoming.parameter_fields || incoming.parameter_unused) {
                 continue;
@@ -43354,10 +43370,10 @@ bool propagate_constant_arguments(ManagedModule& module, const hir::Module& hir_
             });
             entry.insert(insertion, id);
             replace_value_uses(function, channel, id);
-            changed = true;
+            changed[place] = any = true;
         }
     }
-    return changed;
+    return any;
 }
 
 namespace {

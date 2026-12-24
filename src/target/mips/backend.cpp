@@ -468,21 +468,8 @@ public:
             }
         }
         if (diagnostics.errors() != 0) return false;
-        // A dynamic function to which every call passes the same constant
-        // reads the constant instead of the parameter, which the cleanup
-        // folds into its body; its own calls may then pass constants in
-        // turn, and its interface may drop the parameter.
-        for (unsigned round = 0;
-             options.ipa_ra && options.private_abi && round < 4 &&
-             native::propagate_call_constants(managed_module, hir_module, options.call_interfaces.get());
-             ++round) {
-            CompilerOptions cleanup_options = options;
-            cleanup_options.inline_functions = false;
-            cleanup_options.inline_unit_limit = 0;
-            cleanup_options.ipa_cp_clone = false;
-            mir::optimize(managed_module, hir_module, subtarget, cleanup_options, diagnostics);
-            if (!mir::verify(managed_module, hir_module, diagnostics, options.jobs)) return false;
-        }
+        if (!native::settle_private_calls(managed_module, hir_module, subtarget, options, diagnostics, true))
+            return false;
         if (mir::schedule_loop_test_loads(managed_module, hir_module, subtarget, options) &&
             !mir::verify(managed_module, hir_module, diagnostics, options.jobs)) {
             return false;

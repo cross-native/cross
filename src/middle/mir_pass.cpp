@@ -100,6 +100,7 @@ bool FunctionPassManager::run(ManagedModule& module,
         auto last = first + 1;
         while (last < passes_.size() && passes_[last].serial == serial) ++last;
         const auto run = [&](ManagedFunction& function) {
+            if (module.settled(function)) return false;
             FunctionAnalysisManager analyses(function);
             bool function_changed = false;
             for (auto at = first; at < last; ++at) {

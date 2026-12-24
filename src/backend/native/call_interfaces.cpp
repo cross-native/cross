@@ -176,10 +176,16 @@ bool propagate_call_constants(mir::ManagedModule& managed, const hir::Module& mo
     auto observation = managed.fit_cache
         ? mir::FitCache::Observation(*managed.fit_cache, "call-constants", managed, module)
         : mir::FitCache::Observation{};
-    if (!listing) return mir::propagate_constant_arguments(managed, module);
+    std::vector<bool> changed(managed.functions.size());
+    const auto settle = [&](bool any) {
+        managed.unsettled = any ? std::move(changed) : std::vector<bool>{};
+        return any;
+    };
+    const bool discarded = mir::discard_unread_results(managed, module, changed);
+    if (!listing) return settle(mir::propagate_constant_arguments(managed, module, changed) || discarded);
     std::vector<std::vector<mir::ValueId>> before;
     for (const auto& function : managed.functions) before.push_back(read_values(function));
-    if (!mir::propagate_constant_arguments(managed, module)) return false;
+    if (!mir::propagate_constant_arguments(managed, module, changed)) return settle(discarded);
     for (std::size_t f = 0; f < managed.functions.size(); ++f) {
         const auto& function = managed.functions[f];
         const auto after = read_values(function);
@@ -194,6 +200,23 @@ bool propagate_call_constants(mir::ManagedModule& managed, const hir::Module& mo
                     constants.emplace(original.parameter_index, constant_text(module, constant));
             }
         }
+    }
+    return settle(true);
+}
+
+bool settle_private_calls(mir::ManagedModule& managed, hir::Module& module, const Subtarget& subtarget,
+                          const CompilerOptions& options, Diagnostics& diagnostics, bool rerun) {
+    if (!options.private_abi || !options.ipa_ra) return true;
+    auto cleanup = options;
+    cleanup.inline_functions = false;
+    cleanup.inline_unit_limit = 0;
+    cleanup.ipa_cp_clone = false;
+    for (unsigned round = 0;
+         round < 4 && propagate_call_constants(managed, module, options.call_interfaces.get()); ++round) {
+        if (rerun && round == 0) managed.unsettled.clear();
+        mir::optimize(managed, module, subtarget, cleanup, diagnostics);
+        managed.unsettled.clear();
+        if (!mir::verify(managed, module, diagnostics, options.jobs)) return false;
     }
     return true;
 }

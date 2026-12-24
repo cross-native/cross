@@ -209,6 +209,62 @@ std::vector<hir::FunctionId> bind_known_calls(ManagedFunction& function, const h
     return bound;
 }
 
+bool discard_unread_results(ManagedModule& module, const hir::Module& hir_module, std::vector<bool>& changed) {
+    std::vector<bool> called(hir_module.functions.size());
+    std::vector<bool> read(hir_module.functions.size());
+    for (const auto& caller : module.functions) {
+        std::vector<bool> used(caller.values.size());
+        for (const auto& value : caller.values) {
+            for (const auto operand : value.operands) used[operand.value] = true;
+            for (const auto& argument : value.call_arguments)
+                if (argument.value) used[argument.value->value] = true;
+            for (const auto& incoming : value.incoming) used[incoming.value.value] = true;
+        }
+        for (const auto& block : caller.blocks) {
+            if (block.terminator.value) used[block.terminator.value->value] = true;
+            for (const auto id : block.values) {
+                const auto& call = caller.values[id.value];
+                if (call.kind != ValueKind::Call || !call.callee) continue;
+                called[call.callee->value] = true;
+                if (used[id.value] || call.slot || call.must_tail) read[call.callee->value] = true;
+            }
+        }
+    }
+    const auto aliases = alias_targets(hir_module);
+    bool any = false;
+    for (std::size_t index = 0; index < module.functions.size(); ++index) {
+        auto& function = module.functions[index];
+        const auto& entity = hir_module.function(function.source);
+        const auto& type = hir_module.type(function.result_type);
+        const bool scalar = type.kind == hir::Type::Kind::Pointer ||
+            (type.kind == hir::Type::Kind::Builtin && type.builtin != BuiltinType::Void);
+        if (!scalar || !called[function.source.value] || read[function.source.value] || entity.naked ||
+            !private_direct_entry(entity, aliases) || !function.labels.empty()) continue;
+        std::optional<ValueId> undefined;
+        for (auto& block : function.blocks) {
+            auto& end = block.terminator;
+            if (end.kind != TerminatorKind::Return || !end.value ||
+                function.values[end.value->value].kind == ValueKind::Undefined) continue;
+            if (!undefined) {
+                ManagedValue value;
+                value.id = {static_cast<std::uint32_t>(function.values.size())};
+                value.kind = ValueKind::Undefined;
+                value.type = function.result_type;
+                value.location = entity.location;
+                undefined = value.id;
+                function.values.push_back(std::move(value));
+                auto& entry = function.blocks[function.entry.value].values;
+                entry.insert(std::ranges::find_if(entry, [&](ValueId id) {
+                    return function.values[id.value].kind != ValueKind::Parameter;
+                }), *undefined);
+            }
+            end.value = undefined;
+            changed[index] = any = true;
+        }
+    }
+    return any;
+}
+
 std::array<BlockId, 3> guard_known_call(ManagedFunction& function, const hir::Module& module, BlockId site,
                                         std::size_t position, hir::FunctionId callee) {
     const auto id = function.blocks[site.value].values[position];

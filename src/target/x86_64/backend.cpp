@@ -377,6 +377,11 @@ public:
         const Subtarget& subtarget, const CompilerOptions& options,
         Diagnostics& diagnostics) const override {
         const auto& target = subtarget.target();
+        const bool machine_code = options.emit != EmitKind::LlvmTextDebug &&
+            options.emit != EmitKind::GimpleTextDebug && options.emit != EmitKind::GimpleRtlTextDebug;
+        if (machine_code &&
+            !native::settle_private_calls(managed_module, hir_module, subtarget, options, diagnostics, false))
+            return false;
         auto manual_plans = build_manual_abi_plans(
             hir_module, target, subtarget, options, diagnostics,
             &managed_module);
@@ -405,9 +410,7 @@ public:
         // Calls and returns place records from and into memory themselves;
         // the debug serializers' compilers pass records their own way.
         bool boundaries = false;
-        if (options.emit != EmitKind::LlvmTextDebug &&
-            options.emit != EmitKind::GimpleTextDebug &&
-            options.emit != EmitKind::GimpleRtlTextDebug) {
+        if (machine_code) {
             const auto reads = [&](const mir::ManagedValue& call, std::size_t index) {
                 return reads_record_argument(hir_module, subtarget, call, index);
             };
