@@ -30804,11 +30804,13 @@ private:
         transfer.has_side_effects = true;
     }
 
-    bool bypasses_loop_work(const machine::Function& function, machine::BlockId source,
-                            machine::BlockId copied, machine::BlockId work,
-                            std::span<const unsigned> depths) const {
-        if (depths.empty() || depths[source.value] == 0 || depths[copied.value] != depths[source.value] ||
-            depths[work.value] != depths[source.value]) return false;
+    // Whether the copies of one edge follow the branch although the block of
+    // the other edge comes next: this one repeats the loop, or skips work.
+    bool continues_loop(const machine::Function& function, machine::BlockId source,
+                        machine::BlockId copied, machine::BlockId work,
+                        std::span<const unsigned> depths) const {
+        if (depths.empty() || depths[source.value] == 0 || depths[copied.value] != depths[source.value]) return false;
+        if (depths[work.value] != depths[source.value]) return depths[work.value] < depths[source.value];
         const auto& successors = block(function, work).successors;
         if (std::ranges::find(successors, copied) == successors.end()) return false;
         return std::ranges::any_of(scalar_edge_copies(function, source, copied), [&](const auto& copy) {
@@ -31154,9 +31156,9 @@ private:
                 return;
             }
             // Keep a copy-free fallthrough unless inlining the other edge
-            // avoids a round trip on a loop recurrence.
+            // avoids a round trip in a loop.
             if (!truth_copies && falsity_copies) {
-                if (next == truth && !bypasses_loop_work(function, owner.id, falsity, truth, depths))
+                if (next == truth && !continues_loop(function, owner.id, falsity, truth, depths))
                     branch(stub(falsity), false_pred);
                 else {
                     branch(truth, true_pred);
@@ -31166,7 +31168,7 @@ private:
                 return;
             }
             if (truth_copies && !falsity_copies) {
-                if (next == falsity && !bypasses_loop_work(function, owner.id, truth, falsity, depths))
+                if (next == falsity && !continues_loop(function, owner.id, truth, falsity, depths))
                     branch(stub(truth), true_pred);
                 else {
                     branch(falsity, false_pred);

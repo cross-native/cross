@@ -36,6 +36,11 @@ def check(target, enabled):
     # AArch64 rotates the loop, so both the guard and latch feed its exit.
     loop_count = 2 if target.startswith("x86_64") else 3
     expect("loop_exit", wide_compare, loop_count - int(enabled))
+    if target.startswith("x86_64"):
+        # An iteration takes one jump, the copies before it.
+        for name in ("edge_copies", "sign_copies"):
+            expect(name, r"\bjmp\s", 1)
+            expect(name, r"edge\.stub", 0)
     if enabled and target.startswith("x86_64"):
         expect("join_zero", r"\btestq\s", 2)
         # The branch on the tag, but none at the join.
