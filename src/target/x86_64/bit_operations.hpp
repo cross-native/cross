@@ -7,6 +7,8 @@
 #include "target/x86_64/instructions.hpp"
 
 #include <algorithm>
+#include <cstdint>
+#include <utility>
 #include <vector>
 
 namespace cross::x86_64 {
@@ -72,6 +74,13 @@ inline std::vector<InstructionCostId> bit_operation_instructions(
     }
     }
     return {};
+}
+
+// A shift, and an AND of an immediate or of a constant in a register.
+inline unsigned shifted_mask_instructions(const Subtarget&, unsigned bits, int left, std::uint64_t mask) {
+    const bool keeps = mask == UINT64_MAX >> (64 - bits);
+    const bool immediate = bits <= 32 || mask <= UINT32_MAX || std::in_range<std::int32_t>(static_cast<std::int64_t>(mask));
+    return (left != 0) + (keeps ? 0U : immediate ? 1U : 2U);
 }
 
 } // namespace cross::x86_64

@@ -8972,14 +8972,7 @@ private:
         case Opcode::FloatCondition:
             return {0U, decode_opcode(value.condition_predicate) == Opcode::Fiszero ? 1U : 0U};
         case Opcode::Rotl:
-        case Opcode::Rotr: {
-            const bool wide = value.uses.front().mode.bits > 32;
-            const bool native = wide ? selects_doubleword_rotate(subtarget_)
-                : subtarget_.has_feature(Feature::Rotate) && subtarget_.has_instruction(Instruction::Rotrv);
-            const auto* amount = std::get_if<machine::ImmediateOperand>(&value.operands.at(1));
-            if (amount) return {native || amount->value % (wide ? 64U : 32U) == 0 ? 0U : 1U, 0U};
-            return {native ? (opcode == Opcode::Rotl ? 1U : 0U) : 2U, 0U};
-        }
+            return {std::holds_alternative<machine::ImmediateOperand>(value.operands.at(1)) ? 0U : 1U, 0U};
         case Opcode::Patch: return {value.defs.size() == 2 ? 1U : 2U, 0U};
         default: return {};
         }
@@ -17745,7 +17738,14 @@ private:
             }
             case Opcode::And:
                 return immediate && immediate->high == 0 ? wanted & immediate->value : wanted;
+            case Opcode::Rotl:
+            case Opcode::Rotr:
+            case Opcode::ShrU:
+            case Opcode::ShrS:
+                // A variable count is read modulo the width.
+                return index == 1 ? low(def.mode.bits == 64 ? 6 : 5) : all;
             case Opcode::Shl: {
+                if (index == 1 && !constants[use.id]) return low(def.mode.bits == 64 ? 6 : 5);
                 // SLL reads any register and extends the sign of its word.
                 const auto* amount = instruction.uses.size() == 2 && integer(instruction.uses[1])
                     ? constants[instruction.uses[1].id] : immediate;

@@ -7,6 +7,7 @@
 #include "target/aarch64/machine.hpp"
 #include "target/subtarget.hpp"
 
+#include <algorithm>
 #include <bit>
 #include <vector>
 
@@ -97,6 +98,20 @@ inline std::vector<InstructionCostId> bit_operation_instructions(
         return {};
     }
     return {};
+}
+
+// UBFX or UBFIZ, or a shift and an AND, whose immediate holds any run of
+// bits, which may wrap around.
+inline unsigned shifted_mask_instructions(const Subtarget& subtarget, unsigned bits, int left, std::uint64_t mask) {
+    const auto all = UINT64_MAX >> (64 - bits);
+    const auto run = [](std::uint64_t value) {
+        const auto field = value >> std::countr_zero(value);
+        return (field & (field + 1)) == 0;
+    };
+    if (mask == all) return left != 0;
+    if (run(mask) && std::countr_zero(mask) == std::max(left, 0)) return 1;
+    return (left != 0) + 1U +
+        (run(mask) || run(~mask & all) ? 0U : subtarget.integer_constant_materialization_cost({bits, mask, 0, false}));
 }
 
 // csel chooses between integers of at most 64 bits without a branch, and

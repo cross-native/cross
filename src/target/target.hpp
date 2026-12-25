@@ -1040,6 +1040,10 @@ struct TargetCostModel {
     bool count_register{};
     // Can test an integer against this immediate mask without a temporary.
     bool (*immediate_mask_test)(unsigned bits, std::uint64_t mask){};
+    // The instructions that move an integer's bits LEFT places up, or down
+    // where that is negative, and clear the ones outside MASK; all ones keep
+    // every bit.
+    unsigned (*shifted_mask)(const Subtarget&, unsigned bits, int left, std::uint64_t mask){};
     // Can store this integer without forming it in a register?
     bool (*immediate_store)(unsigned bits, std::uint64_t value){};
     // Can branch on a single bit without forming the mask or flags.
@@ -1253,6 +1257,9 @@ struct TargetInfo {
     // Keep pair additions, subtractions, comparisons and conversions to
     // double for instruction selection.
     bool select_pair_arithmetic{};
+    // Shifts by a register read the count modulo the width of the shifted
+    // word or doubleword.
+    bool modular_shift_counts{};
     // Cross's own assembler; none while objects of the target still go
     // through llvm-mc.
     IntegratedAssembler integrated_assembler{};

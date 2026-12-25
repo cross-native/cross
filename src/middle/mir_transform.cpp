@@ -662,55 +662,97 @@ bool factor_zero_extended_bitwise_chains_impl(
     return true;
 }
 
+// An operand that equals a value or its negation modulo a width of 2^N bits:
+// the source of a conversion, of a mask that keeps the low N bits, of a
+// negation, or of a difference from a multiple of the width.
+struct ModularOperand {
+    ValueId value;
+    bool negated{};
+    // What the value costs: nothing for a conversion, and a constant too for a difference.
+    unsigned operations{1};
+};
+
+std::optional<ModularOperand> modular_operand(const ManagedFunction& function, const hir::Module& module,
+                                              ValueId id, unsigned width) {
+    const auto& value = function.values[id.value];
+    if (value.rare->patch_sink || value.operands.empty()) return std::nullopt;
+    const auto constant = [&](std::size_t index) -> std::optional<std::uint64_t> {
+        const auto& operand = function.values[value.operands[index].value];
+        if (operand.kind != ValueKind::ConstantInteger || operand.rare->patch_sink) return std::nullopt;
+        return operand.integer;
+    };
+    const auto first = value.operands.front();
+    if (value.kind == ValueKind::Cast &&
+        (value.cast == CastOperation::ZeroExtend || value.cast == CastOperation::SignExtend ||
+         value.cast == CastOperation::Truncate || value.cast == CastOperation::Reinterpret) &&
+        scalar_integer_bits(module, function.values[first.value].type)) return ModularOperand{first, false, 0};
+    if (value.kind == ValueKind::Unary && value.unary == UnaryOperation::Negate) return ModularOperand{first, true};
+    if (value.kind != ValueKind::Binary) return std::nullopt;
+    if (value.binary == BinaryOperation::BitAnd) {
+        const auto mask = constant(1);
+        if (mask && (*mask & (width - 1U)) == width - 1U) return ModularOperand{first};
+    } else if (value.binary == BinaryOperation::Add || value.binary == BinaryOperation::Subtract) {
+        const auto by = constant(1);
+        if (by && *by % width == 0) return ModularOperand{first};
+    }
+    if (value.binary == BinaryOperation::Subtract) {
+        const auto from = constant(0);
+        if (from && *from % width == 0) return ModularOperand{value.operands[1], true, 2};
+    }
+    return std::nullopt;
+}
+
+// A shift amount as VALUE or its negation modulo the width.
+struct ModularAmount {
+    ValueId value;
+    bool negated{};
+    // The innermost value that still equals the amount and has its width.
+    ValueId same;
+    // The operations that only the amount reads, above SAME and in all.
+    unsigned above_same{};
+    unsigned operations{};
+};
+
+ModularAmount modular_amount(const ManagedFunction& function, const hir::Module& module,
+                             const UseLists& uses, ValueId id, unsigned width) {
+    ModularAmount result{id, false, id};
+    const auto bits = scalar_integer_bits(module, function.values[id.value].type);
+    bool dies = true;
+    while (const auto inner = modular_operand(function, module, result.value, width)) {
+        dies = dies && uses.uses(result.value).size() == 1;
+        if (dies && inner->operations) ++result.operations;
+        result.value = inner->value;
+        result.negated ^= inner->negated;
+        if (!result.negated && scalar_integer_bits(module, function.values[result.value.value].type) == bits) {
+            result.same = result.value;
+            result.above_same = result.operations;
+        }
+    }
+    return result;
+}
+
 std::optional<RotateMatch> match_rotate_impl(const ManagedFunction& function,
                                             const hir::Module& hir_module,
                                             const UseLists& uses, BlockId block,
                                             ValueId id) {
     const auto& combine = function.values[id.value];
-    if (combine.kind != ValueKind::Binary ||
-        combine.binary != BinaryOperation::BitOr ||
-        combine.operands.size() != 2) {
+    if (combine.kind != ValueKind::Binary || combine.operands.size() != 2 ||
+        (combine.binary != BinaryOperation::BitOr && combine.binary != BinaryOperation::BitXor &&
+         combine.binary != BinaryOperation::Add)) {
         return std::nullopt;
     }
-
     const auto first_id = combine.operands[0];
     const auto second_id = combine.operands[1];
-    if (first_id.value >= function.values.size() ||
-        second_id.value >= function.values.size()) {
-        return std::nullopt;
-    }
-    const auto first_block = uses.definition_block(first_id);
-    const auto second_block = uses.definition_block(second_id);
-    if (first_block != block || second_block != block ||
-        uses.uses(first_id).size() != 1 ||
-        uses.uses(second_id).size() != 1) {
-        return std::nullopt;
-    }
     const auto& first = function.values[first_id.value];
     const auto& second = function.values[second_id.value];
-    if (first.kind != ValueKind::Binary ||
-        second.kind != ValueKind::Binary ||
-        first.operands.size() != 2 || second.operands.size() != 2 ||
-        first.operands[0] != second.operands[0] ||
-        first.type != second.type || first.type != combine.type ||
-        scalar_integer_bits(hir_module, first.type) == 0) {
-        return std::nullopt;
-    }
-
-    const ManagedValue* direct_shift{};
-    const ManagedValue* complement_shift{};
-    BinaryOperation rotate{};
-    if (first.binary == BinaryOperation::ShiftLeft &&
-        second.binary == BinaryOperation::ShiftRightLogical) {
-        direct_shift = &first;
-        complement_shift = &second;
-        rotate = BinaryOperation::RotateLeft;
-    } else if (first.binary == BinaryOperation::ShiftRightLogical &&
-               second.binary == BinaryOperation::ShiftLeft) {
-        direct_shift = &first;
-        complement_shift = &second;
-        rotate = BinaryOperation::RotateRight;
-    } else {
+    const bool left_first = first.kind == ValueKind::Binary && first.binary == BinaryOperation::ShiftLeft;
+    const auto& left = left_first ? first : second;
+    const auto& right = left_first ? second : first;
+    if (left.kind != ValueKind::Binary || left.binary != BinaryOperation::ShiftLeft ||
+        right.kind != ValueKind::Binary || right.binary != BinaryOperation::ShiftRightLogical ||
+        left.operands[0] != right.operands[0] || left.type != right.type || left.type != combine.type ||
+        uses.definition_block(first_id) != block || uses.definition_block(second_id) != block ||
+        uses.uses(first_id).size() != 1 || uses.uses(second_id).size() != 1) {
         return std::nullopt;
     }
 
@@ -718,73 +760,76 @@ std::optional<RotateMatch> match_rotate_impl(const ManagedFunction& function,
     // current target can either select directly or cheaply legalize.
     // Wider and vector funnel shifts can be admitted once Machine IR
     // supports multi-instruction legalization before selection.
-    const auto bits =
-        scalar_integer_bits(hir_module, direct_shift->type);
-    if (bits < 32 || bits > 64)
-        return std::nullopt;
+    const auto bits = scalar_integer_bits(hir_module, combine.type);
+    if (bits != 32 && bits != 64) return std::nullopt;
 
-    const auto direct_amount = direct_shift->operands[1];
-    const auto complement_amount = complement_shift->operands[1];
-    const auto constant_amount =
-        [&](ValueId amount) -> std::optional<std::uint64_t> {
-        if (amount.value >= function.values.size()) {
-            return std::nullopt;
-        }
+    const auto constant = [&](ValueId amount) -> std::optional<std::uint64_t> {
         const auto& value = function.values[amount.value];
-        if (value.kind != ValueKind::ConstantInteger ||
-            value.integer_high != 0) {
+        if (value.kind != ValueKind::ConstantInteger || value.integer_high != 0 || value.rare->patch_sink)
             return std::nullopt;
-        }
         return value.integer;
     };
-    const auto direct_constant = constant_amount(direct_amount);
-    const auto complement_constant = constant_amount(complement_amount);
-    const bool constant_complement =
-        direct_constant && complement_constant &&
-        *direct_constant < bits && *complement_constant <= bits &&
-        *direct_constant + *complement_constant == bits;
-
-    bool variable_complement = false;
-    if (!constant_complement &&
-        complement_amount.value < function.values.size()) {
-        const auto& subtract = function.values[complement_amount.value];
-        const auto subtract_block =
-            uses.definition_block(complement_amount);
-        variable_complement =
-            subtract_block == block &&
-            subtract.kind == ValueKind::Binary &&
-            subtract.binary == BinaryOperation::Subtract &&
-            subtract.operands.size() == 2 &&
-            subtract.operands[1] == direct_amount &&
-            uses.uses(complement_amount).size() == 1;
-        if (variable_complement) {
-            const auto width = constant_amount(subtract.operands[0]);
-            variable_complement = width && *width == bits;
-        }
+    const auto left_constant = constant(left.operands[1]);
+    const auto right_constant = constant(right.operands[1]);
+    if (left_constant && right_constant) {
+        if (*left_constant > bits || *left_constant + *right_constant != bits) return std::nullopt;
+        return RotateMatch{left_first ? BinaryOperation::RotateLeft : BinaryOperation::RotateRight,
+                           left.operands[0], first.operands[1], 3};
     }
-    if (!constant_complement && !variable_complement)
-        return std::nullopt;
 
-    return RotateMatch{rotate, direct_shift->operands[0], direct_amount,
-                       {first_id, second_id}, variable_complement
-                           ? std::optional(complement_amount) : std::nullopt};
+    const auto up = modular_amount(function, hir_module, uses, left.operands[1], bits);
+    const auto down = modular_amount(function, hir_module, uses, right.operands[1], bits);
+    if (up.value != down.value || up.negated == down.negated) return std::nullopt;
+    const auto& direct = up.negated ? down : up;
+    const auto& complement = up.negated ? up : down;
+    // Both shifts by zero give the input twice, which only an OR joins to the
+    // input. The width less the amount itself is then an invalid count.
+    if (combine.binary != BinaryOperation::BitOr) {
+        const auto& difference = function.values[(up.negated ? left : right).operands[1].value];
+        if (difference.kind != ValueKind::Binary || difference.binary != BinaryOperation::Subtract ||
+            constant(difference.operands[0]) != std::uint64_t{bits} ||
+            difference.operands[1] != (up.negated ? right : left).operands[1]) return std::nullopt;
+    }
+    if (scalar_integer_bits(hir_module, function.values[direct.same.value].type) != bits) return std::nullopt;
+    return RotateMatch{up.negated ? BinaryOperation::RotateRight : BinaryOperation::RotateLeft,
+                       left.operands[0], direct.same, 3 + direct.above_same + complement.operations};
 }
 
-bool canonicalize_bitwise_operations_impl(ManagedFunction& function,
-                                          const hir::Module& hir_module) {
+bool canonicalize_bitwise_operations_impl(ManagedFunction& function, const hir::Module& hir_module,
+                                          const Subtarget& subtarget) {
     const UseLists uses(function);
     bool changed = false;
     for (const auto& block : function.blocks) {
         for (const auto id : block.values) {
-            if (const auto rotate = match_rotate_impl(function, hir_module, uses, block.id, id)) {
-                auto& combine = function.values[id.value];
-                combine.binary = rotate->operation;
-                combine.operands = {rotate->input, rotate->amount};
-                changed = true;
-            }
+            const auto rotate = match_rotate_impl(function, hir_module, uses, block.id, id);
+            if (!rotate) continue;
+            // Without a rotation by a variable, the amounts are masked and one is negated.
+            constexpr unsigned inline_cost = 6;
+            if (function.values[rotate->amount.value].kind != ValueKind::ConstantInteger &&
+                subtarget.bit_operation_cost(rotate->operation == BinaryOperation::RotateLeft
+                                                 ? CostedBitOperation::RotateLeft : CostedBitOperation::RotateRight,
+                                             scalar_integer_bits(hir_module, function.values[id.value].type))
+                        .value_or(inline_cost) > rotate->replaced) continue;
+            auto& combine = function.values[id.value];
+            combine.binary = rotate->operation;
+            combine.operands = {rotate->input, rotate->amount};
+            changed = true;
         }
     }
     return changed;
+}
+
+// Whether the target reads operand INDEX of VALUE as a count modulo the
+// width of the shifted word or doubleword.
+bool modular_count(const hir::Module& module, const Subtarget& subtarget, const ManagedValue& value,
+                   std::size_t index) {
+    if (value.kind != ValueKind::Binary || index != 1) return false;
+    const bool rotates = value.binary == BinaryOperation::RotateLeft || value.binary == BinaryOperation::RotateRight;
+    const bool shifts = value.binary == BinaryOperation::ShiftLeft ||
+        value.binary == BinaryOperation::ShiftRightLogical || value.binary == BinaryOperation::ShiftRightArithmetic;
+    const auto bits = scalar_integer_bits(module, value.type);
+    return (rotates || (shifts && subtarget.target().modular_shift_counts)) && (bits == 32 || bits == 64) &&
+           bits <= subtarget.integer_register_bits();
 }
 
 bool commutative_tail_operation(BinaryOperation operation) {
@@ -2177,9 +2222,85 @@ std::optional<RotateMatch> match_rotate(const ManagedFunction& function,
     return match_rotate_impl(function, module, uses, block, id);
 }
 
-bool canonicalize_bitwise_operations(ManagedFunction& function,
-                                     const hir::Module& hir_module) {
-    return canonicalize_bitwise_operations_impl(function, hir_module);
+bool canonicalize_bitwise_operations(ManagedFunction& function, const hir::Module& hir_module,
+                                     const Subtarget& subtarget) {
+    return canonicalize_bitwise_operations_impl(function, hir_module, subtarget);
+}
+
+bool simplify_shift_counts(ManagedFunction& function, const hir::Module& hir_module, const Subtarget& subtarget) {
+    // The value that a count becomes, negated or not, if that saves anything.
+    const auto reduce = [&](ValueId count, unsigned width, const UseLists* uses)
+        -> std::optional<std::pair<ValueId, bool>> {
+        auto result = count;
+        bool negated = false;
+        unsigned saved = 0;
+        while (const auto inner = modular_operand(function, hir_module, result, width)) {
+            if (uses && result != count && uses->uses(result).size() != 1) break;
+            result = inner->value;
+            negated ^= inner->negated;
+            saved += inner->operations;
+        }
+        return saved > static_cast<unsigned>(negated) ? std::optional{std::pair{result, negated}} : std::nullopt;
+    };
+    std::vector<ValueId> counts;
+    for (const auto& block : function.blocks)
+        for (const auto id : block.values)
+            if (const auto& value = function.values[id.value]; modular_count(hir_module, subtarget, value, 1) &&
+                reduce(value.operands[1], scalar_integer_bits(hir_module, value.type), nullptr))
+                counts.push_back(value.operands[1]);
+    if (counts.empty()) return false;
+    std::ranges::sort(counts, {}, &ValueId::value);
+    counts.erase(std::unique(counts.begin(), counts.end()), counts.end());
+
+    const UseLists uses(function);
+    bool changed = false;
+    for (const auto count : counts) {
+        const auto width = scalar_integer_bits(hir_module, function.values[count.value].type);
+        const auto& readers = uses.uses(count);
+        if (!std::ranges::all_of(readers, [&](const ValueUse& use) {
+                if (use.kind != UseKind::Operand) return false;
+                const auto& user = function.values[use.user->value];
+                return modular_count(hir_module, subtarget, user, use.index) &&
+                       scalar_integer_bits(hir_module, user.type) == width;
+            })) continue;
+        const auto reduced = reduce(count, width, &uses);
+        if (!reduced) continue;
+        auto result = reduced->first;
+        const bool negated = reduced->second;
+        const auto block = uses.definition_block(count);
+        auto& values = function.blocks[block->value].values;
+        auto at = std::ranges::find(values, count) - values.begin();
+        const auto type = function.values[count.value].type;
+        const auto insert = [&](ManagedValue value) {
+            value.id = ValueId{static_cast<std::uint32_t>(function.values.size())};
+            value.location = function.values[count.value].location;
+            value.inline_site = function.values[count.value].inline_site;
+            function.values.push_back(std::move(value));
+            values.insert(values.begin() + at++, function.values.back().id);
+            return function.values.back().id;
+        };
+        const auto negate = [&] {
+            ManagedValue negation;
+            negation.kind = ValueKind::Unary;
+            negation.unary = UnaryOperation::Negate;
+            negation.type = function.values[result.value].type;
+            negation.operands = {result};
+            result = insert(std::move(negation));
+        };
+        const auto from = function.values[result.value].type;
+        const auto bits = scalar_integer_bits(hir_module, from);
+        // A word can be negated before its extension, which may cost nothing then.
+        const bool first = negated && bits == 32;
+        if (first) negate();
+        if (from != type)
+            result = insert(make_cast(function, hir_module, type,
+                                      bits < width ? CastOperation::ZeroExtend : bits > width
+                                          ? CastOperation::Truncate : CastOperation::Reinterpret, result));
+        if (negated && !first) negate();
+        for (const auto& use : readers) function.values[use.user->value].operands[1] = result;
+        changed = true;
+    }
+    return changed;
 }
 
 bool narrow_bitwise_values(ManagedFunction& function,

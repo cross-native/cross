@@ -31,15 +31,28 @@ struct RotateMatch {
     BinaryOperation operation;
     ValueId input;
     ValueId amount;
-    std::array<ValueId, 2> shifts;
-    std::optional<ValueId> complement;
+    // The operations that the rotation replaces, computations of the amounts included.
+    unsigned replaced{};
 };
 [[nodiscard]] std::optional<RotateMatch> match_rotate(
     const ManagedFunction& function, const hir::Module& module,
     const UseLists& uses, BlockId block, ValueId id);
 [[nodiscard]] bool
-canonicalize_bitwise_operations(ManagedFunction& function,
-                                const hir::Module& hir_module);
+canonicalize_bitwise_operations(ManagedFunction& function, const hir::Module& hir_module,
+                                const Subtarget& subtarget);
+// The last change to MIR: a variable shift or rotation reads its count
+// without masks and from a negation in place of a difference from the width,
+// where the target takes counts modulo the width.
+[[nodiscard]] bool simplify_shift_counts(ManagedFunction& function, const hir::Module& hir_module,
+                                         const Subtarget& subtarget);
+// Joins of the shifted and masked bytes of one integer become byte swaps,
+// rotations, shifts, and masks where the target prices these lower.
+[[nodiscard]] bool simplify_byte_moves(ManagedFunction& function, const hir::Module& module,
+                                       const Subtarget& subtarget);
+// Shifts and masks of one integer, or of the test of one of its bits, become
+// one shift and one mask.
+[[nodiscard]] bool simplify_bit_moves(ManagedFunction& function, const hir::Module& module,
+                                      const Subtarget& subtarget);
 // For native selection, compute just the observed low bits of integer lanes.
 [[nodiscard]] std::optional<ManagedFunction> narrow_vector_expressions(
     const ManagedFunction& source, const hir::Module& module, unsigned minimum_vector_bits);

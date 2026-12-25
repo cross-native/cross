@@ -2318,6 +2318,14 @@ The inline sequences use neither branches nor data tables:
   masks;
 - rotation: two shifts by the count and its negation modulo the width.
 
+With `-fpeephole2`, the compiler also recognizes these operations where
+source code spells them out. Shifts, masks, and `|`, `^`, or `+` that only
+move the bytes of one integer become a byte swap, a rotation or shift, and a
+mask where the target does those in fewer instructions, as in
+`x << 24 | (x & 0xff00) << 8 | (x >> 8 & 0xff00) | x >> 24`. The two shifts of
+`x << n | x >> (32 - n)` and of `x << (n & 31) | x >> (-n & 31)`, for either
+direction and for 64 bits too, become a rotation where the target has one.
+
 8- and 16-bit operands use the 32-bit form on their zero-extended value or
 the sequence at their own width, whichever is cheaper. An operand wider than
 a general register (64 and 128 bits on MIPS I, MIPS II, MIPS32, and

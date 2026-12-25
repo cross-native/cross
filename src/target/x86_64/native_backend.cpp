@@ -1144,7 +1144,7 @@ bool writes_dword_value(const machine::Instruction& value) {
     return base == Opcode::Add || base == Opcode::Sub || base == Opcode::And ||
         base == Opcode::Or || base == Opcode::Xor || op == Opcode::Mul ||
         shifted || op == Opcode::Shlx || op == Opcode::Sarx || op == Opcode::Shrx ||
-        op == Opcode::Neg || op == Opcode::Not ||
+        op == Opcode::Neg || op == Opcode::Not || op == Opcode::Bswap ||
         op == Opcode::ScalarCmov || op == Opcode::ScalarCmovInverted ||
         op == Opcode::PointerLoad || op == Opcode::ScalarPointerLoad ||
         op == Opcode::IndexedLoad || op == Opcode::ScalarIndexedLoad ||
@@ -18524,7 +18524,7 @@ private:
         if (has_property(opcode, OpcodeProperty::Memory)) {
             return {value.uses.front()};
         }
-        if (opcode == Opcode::Neg || opcode == Opcode::Not ||
+        if (opcode == Opcode::Neg || opcode == Opcode::Not || opcode == Opcode::Bswap ||
             opcode == Opcode::Sub || opcode == Opcode::AndImm ||
             opcode == Opcode::OrImm || opcode == Opcode::XorImm ||
             opcode == Opcode::ShlImm || opcode == Opcode::ShrUImm ||
@@ -20579,7 +20579,7 @@ private:
         } else if (commute || base == Opcode::Sub || base == Opcode::Shl ||
                    base == Opcode::ShrS || base == Opcode::ShrU ||
                    ((base == Opcode::Rotl || base == Opcode::Rotr) && !rotate_anywhere) ||
-                   op == Opcode::Neg || op == Opcode::Not || op == Opcode::Sext ||
+                   op == Opcode::Neg || op == Opcode::Not || op == Opcode::Bswap || op == Opcode::Sext ||
                    op == Opcode::Zext || op == Opcode::Trunc || op == Opcode::Reinterpret ||
                    op == Opcode::Fneg || op == Opcode::Fadd || op == Opcode::Fsub ||
                    op == Opcode::Fmul || op == Opcode::Fdiv || op == Opcode::Vinsert ||
@@ -21456,7 +21456,7 @@ private:
                     opcode == Opcode::StackAddress ||
                     opcode == Opcode::GlobalAddress ||
                     opcode == Opcode::IndexedAddress ||
-                    opcode == Opcode::Neg || opcode == Opcode::Not ||
+                    opcode == Opcode::Neg || opcode == Opcode::Not || opcode == Opcode::Bswap ||
                     opcode == Opcode::Iszero || opcode == Opcode::Sext ||
                     opcode == Opcode::Zext || opcode == Opcode::Trunc ||
                     opcode == Opcode::Reinterpret || base == Opcode::Add ||
@@ -21668,6 +21668,7 @@ private:
                         item->opcode == Opcode::Trunc ||
                         item->opcode == Opcode::Neg ||
                         item->opcode == Opcode::ExtractField ||
+                        (item->opcode == Opcode::Bswap && item->defs.front().mode.bits <= 64) ||
                         item->opcode == Opcode::Not ||
                         item->opcode == Opcode::Iszero ||
                         item->opcode == Opcode::StackAddress ||
@@ -21714,7 +21715,8 @@ private:
                         effect.units = {{rax->storage_id}};
                     } else if (!wide_form && item->kind == machine::InstructionKind::Target &&
                         (item->opcode == Opcode::Constant || item->opcode == Opcode::ExtractField || item->opcode == Opcode::Neg ||
-                         item->opcode == Opcode::Not || item->opcode == Opcode::Load || item->opcode == Opcode::Store ||
+                         item->opcode == Opcode::Not || item->opcode == Opcode::Bswap ||
+                         item->opcode == Opcode::Load || item->opcode == Opcode::Store ||
                          item->opcode == Opcode::PointerLoad ||
                          (!has_property(item->opcode, OpcodeProperty::Memory) &&
                           !scalar_arithmetic(base).empty() &&
@@ -22796,7 +22798,8 @@ private:
                      })) ||
                     (!options_.peephole2 && from < to &&
                      (base == Opcode::Sext || (base == Opcode::Zext && from < 32))) ||
-                    !variable_shift(base).empty() || base == Opcode::Neg || base == Opcode::Not)
+                    !variable_shift(base).empty() || base == Opcode::Neg || base == Opcode::Not ||
+                    base == Opcode::Bswap)
                     return {{0, 0}};
                 if (operation.opcode == Opcode::Select && operation.uses.size() >= 2) {
                     const auto last = static_cast<std::uint16_t>(operation.uses.size() - 1);

@@ -32303,9 +32303,8 @@ UnrollPrice price_unroll(const ManagedFunction& function, const hir::Module& mod
             if (lowered.empty() || !std::ranges::all_of(lowered, [&](InstructionCostId instruction) {
                     return subtarget.has_instruction(instruction);
                 })) continue;
-            const auto original = 3U + rotate->complement.has_value();
-            if (original > lowered.size())
-                insns -= std::min(insns, original - lowered.size());
+            if (rotate->replaced > lowered.size())
+                insns -= std::min<unsigned>(insns, rotate->replaced - lowered.size());
         }
     }
     const auto branch = costs.conditional_branch
@@ -43047,15 +43046,16 @@ void optimize_after_inlining(ManagedModule& module, hir::Module& hir_context,
             PassId::BitwiseCanonicalization,
             [&](ManagedFunction& function,
                 FunctionAnalysisManager&) {
-                return canonicalize_bitwise_operations(function, hir_module)
+                const bool moved = simplify_byte_moves(function, hir_module, subtarget);
+                return canonicalize_bitwise_operations(function, hir_module, subtarget) || moved
                     ? PassResult::changed_values()
                     : PassResult::unchanged();
             });
         pipeline.add(
             PassId::BitwiseCanonicalization,
             [&](ManagedFunction& function, FunctionAnalysisManager&) {
-                return fold_shifted_mask_tests(function, hir_module,
-                                               subtarget)
+                const bool tests = fold_shifted_mask_tests(function, hir_module, subtarget);
+                return simplify_bit_moves(function, hir_module, subtarget) || tests
                     ? PassResult::changed_values()
                     : PassResult::unchanged();
             });
@@ -43407,6 +43407,13 @@ void optimize_after_inlining(ManagedModule& module, hir::Module& hir_context,
                 return expose_floating_branch_conditions(function, hir_module, analyses) || repeated
                     ? PassResult::changed_cfg() : PassResult::unchanged();
             });
+    }
+    if (native && options.peephole2) {
+        pipeline.add(PassId::ShiftCount, [&](ManagedFunction& function, FunctionAnalysisManager&) {
+            if (!simplify_shift_counts(function, hir_module, subtarget)) return PassResult::unchanged();
+            if (options.tree_dce) eliminate_dead_values(function, hir_module, options.floating_environment);
+            return PassResult::changed_values();
+        });
     }
 
     std::optional<FitCache::Passes> reuse;

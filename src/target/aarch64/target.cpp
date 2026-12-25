@@ -234,6 +234,7 @@ TargetInfo make_target() {
     result.subtargets = &subtargets;
     result.cost_model.integer_operation = &aarch64::integer_operation_instructions;
     result.cost_model.bit_operation = &aarch64::bit_operation_instructions;
+    result.cost_model.shifted_mask = &aarch64::shifted_mask_instructions;
     result.cost_model.integer_register_bits = &aarch64::integer_register_bits;
     result.cost_model.select = &aarch64::select_instructions;
     result.cost_model.floating_instructions = [](unsigned) {
@@ -299,6 +300,7 @@ TargetInfo make_target() {
     result.elf_machine = aarch64::em_aarch64;
     result.linker = &aarch64::make_linker_target;
     result.supports_manual_variadic_parameters = true;
+    result.modular_shift_counts = true;
     result.supports_manual_tail_outputs = true;
     result.round_overaligned_locals = true;
     return result;

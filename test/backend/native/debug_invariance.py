@@ -96,7 +96,7 @@ def check_locations(cc, arch, flags, tests, directory):
     values = variables(source, [*flags, "-O2"])
     # These intermediates no longer exist or have a different value.
     missing = {
-        "aarch64": ("bit", "mask", "sign", "end", "cursor"),
+        "aarch64": ("bit", "mask", "end", "cursor"),
         "x86_64": ("shifted", "low", "upper", "index", "truth", "number", "target"),
     }[arch]
     for name in missing:

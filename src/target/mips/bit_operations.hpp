@@ -154,20 +154,26 @@ inline std::vector<InstructionCostId> bit_operation_instructions(
                 if (left) return {I::Subu, I::Rotrv};
                 return {I::Rotrv};
             }
-            return {I::Subu, I::Sllv, I::Srlv, I::Or};
+            return {};
         }
         if (bits != 64) return {};
         if (selects_doubleword_rotate(subtarget)) {
             if (left) return {I::Dsubu, I::Drotrv};
             return {I::Drotrv};
         }
-        if (subtarget.has_feature(Feature::Mips3))
-            return {I::Dsubu, I::Dsllv, I::Dsrlv, I::Or};
+        if (subtarget.has_feature(Feature::Mips3)) return {};
         return {I::Andi, I::Beq, I::Sltiu, I::Bne, I::Subu, I::Sllv,
                 I::Srlv, I::Or, I::Sllv, I::Srlv, I::Or};
     }
     }
     return {};
+}
+
+// EXT, or a shift and ANDI or the AND of a constant in a register.
+inline unsigned shifted_mask_instructions(const Subtarget& subtarget, unsigned bits, int left, std::uint64_t mask) {
+    if (mask == UINT64_MAX >> (64 - bits)) return left != 0;
+    if (left <= 0 && (mask & (mask + 1)) == 0 && selects_bit_fields(subtarget, bits)) return 1;
+    return (left != 0) + 1U + (mask <= UINT16_MAX ? 0U : subtarget.integer_constant_materialization_cost({bits, mask, 0, false}));
 }
 
 // Whether the leading zeros of a complement select CLO or DCLO, which count

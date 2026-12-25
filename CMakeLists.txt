@@ -262,6 +262,7 @@ add_library(cross_middle
     src/middle/mir_switch.cpp
     src/middle/mir_assignment.cpp
     src/middle/mir_bits.cpp
+    src/middle/mir_bit_moves.cpp
     src/middle/mir_linear.cpp
     src/middle/mir_carry.cpp
     src/middle/mir_debug.cpp
@@ -14713,7 +14714,7 @@ if(BUILD_TESTING)
     set_tests_properties(cross_range_tests_codegen PROPERTIES
         LABELS "check.compile;arch.x86_64;middle;backend.native;feature.optimization;opt.O2")
     # Values that one operation, no operation, or no memory access gives.
-    foreach(short_source returned_selects inferred_calls unwritten_objects forwarded_constants)
+    foreach(short_source bit_moves returned_selects inferred_calls unwritten_objects forwarded_constants)
         set(short_file "${CMAKE_SOURCE_DIR}/test/middle/${short_source}.x")
         string(REPLACE "_" "-" short_output ${short_source})
         foreach(level O0 O2 O3 Os)
@@ -14769,6 +14770,14 @@ if(BUILD_TESTING)
             set_tests_properties(cross_${short_source}_codegen_${target} PROPERTIES
                 LABELS "check.codegen;arch.${short_arch};backend.native;middle;feature.optimization;opt.O2")
         endforeach()
+    endforeach()
+    foreach(target mips32r2 powerpc)
+        string(REPLACE mips32r2 mips short_arch ${target})
+        add_test(NAME cross_bit_moves_codegen_${target}
+            COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/test/middle/instruction_limits.py"
+                    $<TARGET_FILE:cross_cc> ${target} "${CMAKE_SOURCE_DIR}/test/middle/bit_moves.x")
+        set_tests_properties(cross_bit_moves_codegen_${target} PROPERTIES
+            LABELS "check.codegen;arch.${short_arch};backend.native;middle;feature.optimization;opt.O2")
     endforeach()
     set(access_merge_source "${CMAKE_SOURCE_DIR}/test/middle/access_merge.x")
     foreach(mode O0 O2 O3 Os Oz no-store-merging)

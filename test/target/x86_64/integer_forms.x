@@ -31,8 +31,8 @@ global void accumulate(Fields *p, u64 x) { p->count += x; }
 global i32 match(Fields *p) { return p->code == 53; }
 global i32 equal_byte(Fields *p) { return p->tag == 7; }
 global i32 match_long(Fields *p) { return p->value == 515; }
-global i32 has_bit(Fields *p) { return (p->mask & 32) != 0; }
-global i32 has_word_bit(Fields *p) { return (p->code & 512) != 0; }
+global i32 has_bit(Fields *p) { return (p->mask & 96) != 0; }
+global i32 has_word_bit(Fields *p) { return (p->code & 1536) != 0; }
 global i32 below(Fields *p, u32 x) { return p->value < x; }
 global u8 *offset(u8 *p, uptr i) { return p + i; }
 global i32 normalize(i32 a, i32 b) { return (a <= b) != 0; }

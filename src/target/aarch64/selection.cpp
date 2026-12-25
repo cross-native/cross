@@ -886,8 +886,19 @@ private:
     // each shift contributes, whether its mask is before or after it.
     bool fold_halfword_reverse(const mir::ManagedValue& item) {
         using B = mir::BinaryOperation;
-        if (item.kind != mir::ValueKind::Binary || (item.binary != B::BitOr && item.binary != B::BitXor) ||
-            !registers_[item.id.value]) return false;
+        if (item.kind != mir::ValueKind::Binary || !registers_[item.id.value]) return false;
+        if ((item.binary == B::RotateLeft || item.binary == B::RotateRight) && bits_of(item.id) == 32 &&
+            constant_of(item.operands[1]) == 16) {
+            // The halves of a reversed word exchanged.
+            const auto& reversed = value(item.operands[0]);
+            if (reversed.kind != mir::ValueKind::Intrinsic || reversed.intrinsic != mir::IntrinsicOperation::Bswap ||
+                !options_.machine_combine || !read_only_here(reversed.id, item) ||
+                !registers_[reversed.operands[0].value]) return false;
+            folded_.insert(reversed.id.value);
+            halfword_reversals_.emplace(item.id.value, reversed.operands[0]);
+            return true;
+        }
+        if (item.binary != B::BitOr && item.binary != B::BitXor) return false;
         const auto shape = shape_of(item.id);
         if (shape ? shape->floating || !subtarget_.has_feature("simd") : !is_general_scalar(hir_, item.type))
             return false;
@@ -1058,9 +1069,11 @@ private:
         const bool negate = subtract_from_zero || unary_is(item.id, mir::UnaryOperation::Negate);
         const auto shift = constant_shift(item.id);
         const bool insert = shift && shift->kind == ShiftKind::Lsl && shift->amount != 0;
-        if (!join && !extend && !negate && !insert) return false;
+        const auto masked = binary_is(item.id, B::BitAnd) ? std::optional{ordered_operands(item)} : std::nullopt;
+        const auto kept = masked ? constant_of(masked->second) : std::nullopt;
+        if (!join && !extend && !negate && !insert && !kept) return false;
         std::vector<mir::ValueId> consumed;
-        auto a = shifted_bits(item.operands[subtract_from_zero ? 1 : 0], item, consumed);
+        auto a = shifted_bits(masked ? masked->first : item.operands[subtract_from_zero ? 1 : 0], item, consumed);
         FieldForm form{};
         if (negate) {
             // The modular negation of an isolated bit is its sign extension.
@@ -1071,12 +1084,14 @@ private:
         } else if (extend) {
             const auto width = static_cast<unsigned>(std::countr_one(a.mask));
             if (!width || a.shift >= 0 || a.mask != low_mask(width) ||
-                static_cast<unsigned>(-a.shift) + width > bits) return false;
+                static_cast<unsigned>(-a.shift) + width > std::max(bits, bits_of(a.source))) return false;
             form = {Opcode::Ubfx, {}, a.source, static_cast<unsigned>(-a.shift), width, 0};
-        } else if (insert) {
+        } else if (insert || kept) {
             // UBFIZ shifts a low field into an otherwise zero word.
-            const auto width = static_cast<unsigned>(std::countr_one(a.mask));
-            if (a.shift != 0 || !width || a.mask != low_mask(width) || width >= bits - shift->amount)
+            const auto start = insert ? shift->amount : static_cast<unsigned>(std::max(a.shift, 0));
+            const auto field = insert ? a.mask : (a.mask & *kept) >> start;
+            const auto width = static_cast<unsigned>(std::countr_one(field));
+            if ((insert ? a.shift != 0 : a.shift <= 0) || !width || field != low_mask(width) || width >= bits - start)
                 return false;
             // UBFIZ and UBFX are aliases of UBFM.
             if (options_.optimize_for == OptimizationGoal::Speed &&
@@ -1084,7 +1099,7 @@ private:
                     subtarget_.latency(aarch64::Instruction::And) +
                     subtarget_.latency(aarch64::Instruction::Lsl))
                 return false;
-            form = {Opcode::Ubfiz, {}, a.source, shift->amount, width, 0};
+            form = {Opcode::Ubfiz, {}, a.source, start, width, 0};
         } else {
             auto b = shifted_bits(item.operands[1], item, consumed);
             const auto all = low_mask(bits);
@@ -1384,6 +1399,8 @@ private:
         if (const auto it = fields_.find(item.id.value); it != fields_.end()) {
             const auto& f = it->second;
             if (f.opcode == Opcode::AndImmediate) define(f.opcode, reg(item.id), {reg(f.source)}, {f.mask});
+            else if (f.opcode == Opcode::Ubfx && bits_of(f.source) > bits_of(item.id))
+                move(reg(item.id), compute(f.opcode, 64, {reg(f.source)}, {f.start, f.width}));
             else if (f.opcode == Opcode::Ubfx || f.opcode == Opcode::Sbfx || f.opcode == Opcode::Ubfiz)
                 define(f.opcode, reg(item.id), {reg(f.source)}, {f.start, f.width});
             else define(f.opcode, reg(item.id), {reg(f.base), reg(f.source)}, {f.start, f.width});

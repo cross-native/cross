@@ -557,6 +557,7 @@ bool discard_unused_extensions(machine::Function& function, bool& narrowed_extra
         switch (op) {
         case Opcode::Uxtb: case Opcode::Sxtb: return 8U;
         case Opcode::Uxth: case Opcode::Sxth: return 16U;
+        case Opcode::Uxtw: case Opcode::Sxtw: return 32U;
         default: return 0U;
         }
     };
@@ -618,6 +619,10 @@ bool discard_unused_extensions(machine::Function& function, bool& narrowed_extra
                 case Opcode::LsrImmediate: bits = std::min(64U, result + static_cast<unsigned>(imm(1))); break;
                 case Opcode::AndImmediate: bits = std::min(result, bit_width(imm(1))); break;
                 case Opcode::TstImmediate: bits = bit_width(imm(1)); break;
+                case Opcode::Lslv: case Opcode::Lsrv: case Opcode::Asrv: case Opcode::Rorv:
+                    // The count is read modulo the width.
+                    if (k == 1) bits = i.defs[0].mode.bits > 32 ? 6 : 5;
+                    break;
                 case Opcode::Ubfx: case Opcode::Sbfx:
                     bits = static_cast<unsigned>(imm(1)) + std::min(result, static_cast<unsigned>(imm(2)));
                     break;

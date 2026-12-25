@@ -6,6 +6,9 @@
 #include "target/target.hpp"
 #include "target/powerpc/machine.hpp"
 
+#include <bit>
+#include <cstdint>
+
 namespace cross::powerpc {
 
 inline std::vector<InstructionCostId> select(const Subtarget& target, const SelectCostQuery& query) {
@@ -70,6 +73,20 @@ inline std::vector<InstructionCostId> integer_operation(const Subtarget& subtarg
     default: return {};
     }
     return {*find_instruction_cost(subtarget.target(), name)};
+}
+
+// RLWINM keeps any run of bits, which may wrap around; ANDI. and ANDIS. take
+// a halfword.
+inline unsigned shifted_mask(const Subtarget& subtarget, unsigned bits, int left, std::uint64_t mask) {
+    const auto run = [](std::uint32_t value) {
+        const auto field = value >> std::countr_zero(value);
+        return (field & (field + 1)) == 0;
+    };
+    const auto word = static_cast<std::uint32_t>(mask);
+    if (word == UINT32_MAX) return left != 0;
+    if (run(word) || run(~word)) return 1;
+    return (left != 0) + 1U + (word <= UINT16_MAX || !(word & UINT16_MAX)
+        ? 0U : subtarget.integer_constant_materialization_cost({bits, word, 0, false}));
 }
 
 inline std::vector<InstructionCostId> bit_operation(const Subtarget& subtarget, CostedBitOperation op, unsigned bits) {

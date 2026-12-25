@@ -839,6 +839,7 @@ TargetInfo make_target(ByteOrder order, std::vector<TriplePrefix> prefixes) {
     result.cost_model.register_pressure = register_pressure;
     result.cost_model.memory_access = memory_access_instructions;
     result.cost_model.immediate_store = [](unsigned, std::uint64_t value) { return value == 0; };
+    result.cost_model.shifted_mask = mips::shifted_mask_instructions;
     result.cost_model.base_displacement = [](std::uint64_t, std::int64_t bytes) {
         return std::in_range<std::int16_t>(bytes);
     };
@@ -872,6 +873,7 @@ TargetInfo make_target(ByteOrder order, std::vector<TriplePrefix> prefixes) {
     result.linker = &mips::make_linker_target;
     result.round_overaligned_locals = true;
     result.supports_manual_variadic_parameters = true;
+    result.modular_shift_counts = true;
     result.supports_manual_tail_outputs = true;
     result.places_naked_endpoints = true;
     return result;

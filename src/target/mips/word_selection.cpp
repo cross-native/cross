@@ -369,33 +369,21 @@ private:
     }
 
     void rotate(O op, const machine::ImmediateOperand* imm) {
-        const auto dst = def(), src = use(), tmp = reg(staging(0, 3), src.mode);
-        // A rotation by a variable amount reads its source after it writes `work`.
-        const auto work = dst.id == src.id && !imm ? reg(staging(1, 2), src.mode) : dst;
+        const auto dst = def(), src = use();
         const bool d = wide(src), left = op == O::Rotl;
-        const bool native = d ? selects_doubleword_rotate(subtarget_)
-            : feature(Feature::Rotate) && subtarget_.has_instruction(Instruction::Rotrv);
         if (imm) {
-            const unsigned width = d ? 64 : 32;
-            const auto amount = static_cast<unsigned>((left ? -imm->value : imm->value) % width);
+            const auto amount = static_cast<unsigned>((left ? -imm->value : imm->value) % (d ? 64 : 32));
             if (!amount) copy(dst, src);
-            else if (native)
-                word(!d ? O::DataEncodedRotr : amount >= 32 ? O::DataDrotr32 : O::DataDrotr,
-                     {dst, src, amount % 32});
-            else {
-                word(shift(O::ShrU, d, true, amount), {tmp, src, amount % 32});
-                word(shift(O::Shl, d, true, width - amount), {work, src, (width - amount) % 32});
-                word(O::DataOr, {dst, work, tmp});
-            }
+            else word(!d ? O::DataEncodedRotr : amount >= 32 ? O::DataDrotr32 : O::DataDrotr,
+                      {dst, src, amount % 32});
         } else {
-            const auto count = use(1);
-            if (left || !native) word(d ? O::DataDsubu : O::DataSubu, {tmp, zero(), count});
-            if (native) word(d ? O::DataDrotrv : O::DataEncodedRotrv, {dst, src, left ? tmp : count});
-            else {
-                word(shift(left ? O::Shl : O::ShrU, d, false), {work, src, count});
-                word(shift(left ? O::ShrU : O::Shl, d, false), {tmp, src, tmp});
-                word(O::DataOr, {dst, work, tmp});
+            auto count = use(1);
+            if (left) {
+                const auto negated = reg(staging(0, 3), src.mode);
+                word(d ? O::DataDsubu : O::DataSubu, {negated, zero(), count});
+                count = negated;
             }
+            word(d ? O::DataDrotrv : O::DataEncodedRotrv, {dst, src, count});
         }
     }
 

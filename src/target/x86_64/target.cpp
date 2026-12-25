@@ -410,6 +410,7 @@ TargetInfo with_target_properties(TargetInfo info) {
     info.integrated_assembler = &x86_64::assemble;
     info.max_source_integer_vector_lane_bits = 128;
     info.supports_manual_variadic_parameters = true;
+    info.modular_shift_counts = true;
     info.supports_manual_tail_outputs = true;
     info.cost_model.register_pressure = register_pressure;
     info.cost_model.memory_access = memory_access_instructions;
@@ -744,6 +745,7 @@ TargetInfo target = with_target_properties({
      .select = x86_64::select_instructions,
      .vector_operation = x86_64::vector_operation_instructions,
      .polynomial_byte = polynomial_byte,
+     .shifted_mask = x86_64::shifted_mask_instructions,
      .select_size_delta = &x86_64::select_size_delta,
      .constant_store_pack_saving = constant_store_pack_saving},
     {{0, 0, 0, 0, true, true, true, true, false, true, true}},

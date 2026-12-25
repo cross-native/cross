@@ -77,7 +77,7 @@ int main() {
         Fields p{start, uint8_t(i), uint8_t(i), uint16_t(i), i, -int(i) * 8};
         assert(match(&p) == (i == 53) && equal_byte(&p) == (uint8_t(i) == 7));
         assert(match_long(&p) == (i == 515) && below(&p, 512) == (i < 512));
-        assert(has_bit(&p) == !!(i & 32) && has_word_bit(&p) == !!(i & 512));
+        assert(has_bit(&p) == !!(i & 96) && has_word_bit(&p) == !!(i & 1536));
         assert(normalize(i, 123) == (i <= 123) && choose(i, 123) == (i <= 123 ? int(i) + 7 : 122));
         increase(&p);
         assert(p.count == start + 1);

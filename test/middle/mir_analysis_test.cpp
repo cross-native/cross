@@ -4,6 +4,7 @@
 #include "middle/mir_analysis.hpp"
 #include "middle/mir_pass.hpp"
 #include "middle/mir_transform.hpp"
+#include "target/subtarget.hpp"
 
 #include <iostream>
 #include <sstream>
@@ -1240,7 +1241,12 @@ int main() {
         "signed recurrence must retain source overflow evaluation order");
 
     auto rotate = rotate_function();
-    ok &= expect(canonicalize_bitwise_operations(rotate, hir),
+    cross::CompilerOptions options;
+    options.target = "x86_64-unknown-linux-gnu";
+    cross::Diagnostics target_diagnostics(std::cerr);
+    const auto subtarget = cross::resolve_subtarget(*cross::target_for_triple(options.target), options, target_diagnostics);
+    if (!subtarget) return 1;
+    ok &= expect(canonicalize_bitwise_operations(rotate, hir, *subtarget),
                  "shift/or funnel should canonicalize in MIR");
     ok &=
         expect(rotate.values[6].binary == BinaryOperation::RotateLeft &&
