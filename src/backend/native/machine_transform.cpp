@@ -25,9 +25,8 @@
 
 namespace cross::native {
 
-void elide_redundant_physical_copies(machine::Function& function, unsigned unit_count,
-                                     const MachineInstructionPredicate& full_copy,
-                                     const MachineInstructionPredicate& barrier) {
+void elide_redundant_physical_copies(machine::Function& function, const PhysicalCopyPolicy& policy) {
+    const auto unit_count = policy.unit_count;
     // Single-predecessor edges form trees rooted at entries and joins.
     // A source label can admit transfers outside the ordinary CFG.
     std::unordered_multimap<unsigned, machine::Block*> children;
@@ -41,14 +40,20 @@ void elide_redundant_physical_copies(machine::Function& function, unsigned unit_
     }
 
     unsigned next = unit_count;
+    // The number of each value's zero-extended word, which is its own.
+    std::unordered_map<unsigned, unsigned> extended;
     while (!pending.empty()) {
         auto [block, values] = std::move(pending.back());
         pending.pop_back();
         const auto invalidate = [&](const machine::Instruction& instruction) {
             if (values.empty()) return;
             for (const auto* writes : {&instruction.defs, &instruction.clobbers})
-                for (const auto reg : *writes)
-                    if (reg.id < unit_count) values[reg.id] = next++;
+                for (const auto reg : *writes) {
+                    const auto unit = reg.kind == machine::RegisterKind::Physical
+                        ? std::optional(machine::PhysicalRegisterId{reg.id})
+                        : machine::storage_register(function, reg.id);
+                    if (unit && unit->value < unit_count) values[unit->value] = next++;
+                }
         };
         // A fixed frame transfer does not affect unrelated copies.
         // Forget just its writes, as if the words were already here.
@@ -56,21 +61,35 @@ void elide_redundant_physical_copies(machine::Function& function, unsigned unit_
             for (const auto& setup : function.frame.program->prologue) invalidate(setup);
         for (auto& instruction : block->instructions) {
             if (instruction.patch || instruction.frame_effect || instruction.local_program ||
-                instruction.delay_slot || barrier(instruction)) {
+                instruction.delay_slot || policy.barrier(instruction)) {
                 values.clear();
                 continue;
             }
-            if (full_copy(instruction)) {
+            if (policy.marker && policy.marker(instruction)) continue;
+            const bool extends = policy.extending_copy && policy.extending_copy(instruction);
+            if (extends || policy.full_copy(instruction)) {
                 const auto to = instruction.defs.front();
                 const auto from = instruction.uses.front();
-                if (to.id == from.id) continue;
+                if (to.id == from.id && !extends) continue;
                 if (values.empty()) {
                     values.resize(unit_count);
                     std::iota(values.begin(), values.end(), 0U);
                 }
+                auto value = values[from.id];
+                if (extends) {
+                    auto word = extended[value];
+                    if (!word) {
+                        word = next++;
+                        extended[value] = extended[word] = word;
+                    }
+                    value = word;
+                }
                 // Keep the instruction as a location anchor for debug info.
-                if (values[to.id] == values[from.id]) instruction.uses.front() = to;
-                values[to.id] = values[from.id];
+                if (values[to.id] == value) {
+                    if (policy.elide) policy.elide(instruction);
+                    else instruction.uses.front() = to;
+                }
+                values[to.id] = value;
             } else {
                 invalidate(instruction);
             }

@@ -2961,7 +2961,7 @@ void elide_redundant_copies(machine::Function& function) {
         return i.kind == machine::InstructionKind::Call || i.opcode == Opcode::Builtin ||
                i.opcode == Opcode::LocalLabel;
     };
-    native::elide_redundant_physical_copies(function, stack_pointer, full_copy, barrier);
+    native::elide_redundant_physical_copies(function, {stack_pointer, full_copy, barrier});
 }
 
 // A word ALU operation can read the source of a preceding copy directly

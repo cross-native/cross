@@ -26405,9 +26405,46 @@ public:
                 fold_byte_reversing_accesses(function);
             select_vector_literals(function);
             if (options_.peephole2) reuse_edge_register_copies(function);
+            if (options_.cprop_registers) elide_repeated_copies(function);
             if (options_.machine_combine) reuse_integer_flags(function);
             compact_integer_forms(function);
         }
+    }
+
+    // Drops a copy into a register that still holds the value, as an argument
+    // register does after a call whose callee only reads it.
+    void elide_repeated_copies(machine::Function& function) const {
+        const auto copy = [](const machine::Instruction& op, Opcode form, unsigned bits) {
+            if (op.opcode != form || op.patch || op.defs.empty() || op.uses.size() != 1 || op.operands.size() != 2 ||
+                !op.clobbers.empty() || op.may_load || op.may_store) return false;
+            const auto* from = std::get_if<machine::RegisterOperand>(&op.operands[0]);
+            const auto* to = std::get_if<machine::RegisterOperand>(&op.operands[1]);
+            const auto integer = [&](machine::Register reg) {
+                const auto* view = reg.kind == machine::RegisterKind::Physical ? canonical_storage_view({reg.id}) : nullptr;
+                return view && view->register_class == RegisterClass::integer && reg.mode.bits == bits;
+            };
+            return from && to && integer(from->value) && integer(to->value) &&
+                op.defs.front() == to->value && op.uses.front() == from->value;
+        };
+        native::PhysicalCopyPolicy policy{16};
+        policy.full_copy = [&](const auto& op) { return copy(op, Opcode::SimdMovq, 64); };
+        policy.extending_copy = [&](const auto& op) { return copy(op, Opcode::SimdMovl, 32); };
+        policy.marker = [](const auto& op) { return op.opcode == Opcode::IntrinsicNoop; };
+        policy.barrier = [&](const auto& op) {
+            return op.kind == machine::InstructionKind::Target && !policy.marker(op) &&
+                !explicit_simd_form(op.opcode) && !lea_form(op.opcode) && !integer_move_form(op.opcode) &&
+                op.opcode != Opcode::SpillSave && op.opcode != Opcode::SpillRestore &&
+                op.opcode != Opcode::ScalarPointerLoad && op.opcode != Opcode::ScalarPointerStore &&
+                op.opcode != Opcode::ScalarIndexedLoad && op.opcode != Opcode::ScalarIndexedStore;
+        };
+        policy.elide = [](machine::Instruction& op) {
+            // Keep the register's name for the values it holds.
+            op.opcode = Opcode::IntrinsicNoop;
+            op.operands.clear();
+            op.uses = {op.defs.front()};
+            op.defs.erase(op.defs.begin());
+        };
+        native::elide_redundant_physical_copies(function, policy);
     }
 
     // A copy hoisted ahead of a flags branch initializes the destination on

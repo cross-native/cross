@@ -175,8 +175,9 @@ bool physical_copy_test() {
             target(1, {c, low}, {}), copy(a, b), implicit, copy(a, b)};
     function.blocks[0].instructions = {copy(b, a), target(1, {b}, {})};
     function.blocks[2].instructions = {copy(b, a)};
-    native::elide_redundant_physical_copies(function, 3,
-        [](const auto& i) { return i.kind == Kind::Copy; }, [](const auto&) { return false; });
+    const auto plain = [](const auto& i) { return i.kind == Kind::Copy; };
+    const auto never = [](const auto&) { return false; };
+    native::elide_redundant_physical_copies(function, {3, plain, never});
     auto regional = partition_fixture({{1}, {2}, {}}, {{}, {}, {}});
     regional.blocks[0].instructions = {copy(b, a), copy(c, a)};
     regional.blocks[1].instructions = {copy(b, a), copy(c, a)};
@@ -186,9 +187,29 @@ bool physical_copy_test() {
     regional.frame.program->epilogue = {target(1, {b}, {})};
     regional.frame.prologue_block = machine::BlockId{1};
     regional.frame.early_epilogues = {{1}};
-    native::elide_redundant_physical_copies(regional, 3,
-        [](const auto& i) { return i.kind == Kind::Copy; }, [](const auto&) { return false; });
-    return expect(regional.blocks[1].instructions[0].uses.front() == b &&
+    native::elide_redundant_physical_copies(regional, {3, plain, never});
+
+    // A word copy zeroes the upper half, so only a repeated one is redundant.
+    // A virtual definition writes the register it was assigned; a marker
+    // writes nothing.
+    const auto word = [](machine::Register reg) { reg.mode = machine::i32; return reg; };
+    auto words = partition_fixture({{}}, {{}});
+    words.virtual_registers = {machine::i64};
+    words.virtual_register_assignments = {machine::PhysicalRegisterId{1}};
+    auto& steps = words.blocks[0].instructions;
+    steps = {copy(word(b), word(a)), copy(a, b), copy(word(b), word(a)), target(2, {reg(0)}, {b}),
+             copy(word(b), word(a)), target(1, {reg(0)}, {}), copy(word(b), word(a)), copy(word(b), word(b))};
+    native::PhysicalCopyPolicy policy{3};
+    policy.full_copy = [&](const auto& i) { return plain(i) && i.defs.front().mode == machine::i64; };
+    policy.extending_copy = [&](const auto& i) { return plain(i) && i.defs.front().mode == machine::i32; };
+    policy.barrier = never;
+    policy.marker = [](const auto& i) { return i.opcode.value == 2; };
+    policy.elide = [](auto& i) { i.kind = Kind::ImplicitDef; };
+    native::elide_redundant_physical_copies(words, policy);
+    const auto dropped = [&](std::size_t i) { return steps[i].kind == Kind::ImplicitDef; };
+    return expect(!dropped(0) && !dropped(1) && dropped(2) && dropped(4) && !dropped(6) && dropped(7),
+                  "a word copy repeats only while its register keeps the extended value") &&
+           expect(regional.blocks[1].instructions[0].uses.front() == b &&
                   regional.blocks[1].instructions[1].uses.front() == a &&
                   regional.blocks[2].instructions[0].uses.front() == a &&
                   regional.blocks[2].instructions[1].uses.front() == c,

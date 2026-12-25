@@ -918,7 +918,7 @@ void elide_copies(machine::Function& f) {
     const auto barrier = [](const machine::Instruction& i) {
         return i.kind == InstructionKind::Call || i.opcode == Opcode::Builtin || i.opcode == Opcode::LocalLabel;
     };
-    native::elide_redundant_physical_copies(f, 64, full_copy, barrier);
+    native::elide_redundant_physical_copies(f, {64, full_copy, barrier});
 }
 
 void share_tails(machine::Function& function, bool speed) {

@@ -24,13 +24,23 @@ using MachineInstructionPredicate =
 using MachineRegisterPredicate = std::function<bool(const machine::Register&)>;
 using MachineBlockPredicate = std::function<bool(machine::BlockId)>;
 
-// After physicalization, aliases share an id. Track the first unit_count
-// units. A full copy transfers one whole unit with no other effects and
-// lowers to zero words when its use equals its def. Stop at opaque writes
-// or internal control flow that defs and clobbers cannot describe.
-void elide_redundant_physical_copies(machine::Function& function, unsigned unit_count,
-                                     const MachineInstructionPredicate& full_copy,
-                                     const MachineInstructionPredicate& barrier);
+// After physicalization, aliases share an id.
+struct PhysicalCopyPolicy {
+    unsigned unit_count{}; // Track the units below this id.
+    // Transfers one whole unit with no other effects.
+    MachineInstructionPredicate full_copy;
+    // An opaque write or internal control flow that defs and clobbers
+    // cannot describe.
+    MachineInstructionPredicate barrier;
+    // Writes the low word of its input and zeros above it.
+    MachineInstructionPredicate extending_copy{};
+    // Writes nothing: its defs only name what its registers hold.
+    MachineInstructionPredicate marker{};
+    // Drops a repeated copy. Without it the copy's use becomes its def,
+    // which lowers to zero words.
+    std::function<void(machine::Instruction&)> elide{};
+};
+void elide_redundant_physical_copies(machine::Function& function, const PhysicalCopyPolicy& policy);
 
 // Absorb a sole user's immediate into an allocated stack address. The
 // target checks the displacement in its final frame layout.
