@@ -2176,6 +2176,29 @@ bool forward_memory_values(ManagedFunction& function,
             read.push_back(*access);
         }
     }
+    // The loads through an address that a block chooses among its predecessors'.
+    struct ChosenRead {
+        Access access;
+        hir::TypeId type;
+    };
+    std::vector<std::vector<ChosenRead>> chosen(function.blocks.size());
+    {
+        std::unordered_map<std::uint32_t, std::vector<ChosenRead>> reads;
+        for (const auto& value : function.values) {
+            const auto& access = accesses[value.id.value];
+            if (!load_kind(value.kind) || !access || access->address.base != Address::Base::Value ||
+                access->address.index || function.values[access->address.id].kind != ValueKind::Phi) continue;
+            auto& list = reads[access->address.id];
+            if (std::ranges::none_of(list, [&](const ChosenRead& other) {
+                    return same_bytes(other.access, *access) && other.type == value.type;
+                })) list.push_back({*access, value.type});
+        }
+        if (!reads.empty())
+            for (const auto id : order)
+                for (const auto value : function.blocks[id.value].values)
+                    if (const auto found = reads.find(value.value); found != reads.end())
+                        std::ranges::move(found->second, std::back_inserter(chosen[id.value]));
+    }
     bool inserted = false;
     std::optional<DominatorTree> dominators;
     for (unsigned round = 0; round < 4; ++round) {
@@ -2234,6 +2257,40 @@ bool forward_memory_values(ManagedFunction& function,
                 auto& values = function.blocks[id.value].values;
                 values.insert(values.begin(), phi_id);
                 joined[id.value].push_back({candidate.access, phi_id, typed, pathed});
+                added = true;
+            }
+            // A chosen address holds what each of its choices held.
+            for (const auto& [access, type] : chosen[id.value]) {
+                if (std::ranges::any_of(joined[id.value], [&](const Available& phi) {
+                        return same_bytes(phi.access, access);
+                    })) continue;
+                ManagedValue phi;
+                phi.kind = ValueKind::Phi;
+                phi.type = type;
+                phi.location = block.location;
+                bool typed = false;
+                bool pathed = false;
+                const auto& choices = function.values[access.address.id].incoming;
+                for (const auto& choice : choices) {
+                    auto there = access;
+                    there.address = analysis.decompose(choice.value);
+                    there.address.offset += access.address.offset;
+                    const auto& state = *exits[choice.predecessor.value];
+                    const auto found = std::ranges::find_if(state, [&](const Available& entry) {
+                        return serves(entry, there) && function.values[entry.value.value].type == type;
+                    });
+                    if (found == state.end()) break;
+                    typed = typed || found->typed;
+                    pathed = pathed || found->pathed;
+                    phi.incoming.push_back({choice.predecessor, found->value});
+                }
+                if (phi.incoming.size() != choices.size()) continue;
+                phi.id = ValueId{static_cast<std::uint32_t>(function.values.size())};
+                const auto phi_id = phi.id;
+                function.values.push_back(std::move(phi));
+                auto& values = function.blocks[id.value].values;
+                values.insert(values.begin(), phi_id);
+                joined[id.value].push_back({access, phi_id, typed, pathed});
                 added = true;
             }
             // A slot location that all predecessors but one leave known,
