@@ -35,7 +35,7 @@ LIMITS = {
         upper_half 1 lsr, cast_up 2, cast_long 2, left_plain 2 rorv, right_plain 1 rorv, left_exclusive 2 rorv,
         left_masked 2 rorv, right_masked 1 rorv, right_long 1 rorv, left_thirteen 1 ror, left_five 1 ror,
         count_masked 1 lslv, count_past 1 lslv, count_signed 1 asrv, count_long 1 lsrv, count_rest 2 neg,
-        cast_back 1 lsr, cast_signed 1 ubfx, clear_low 2, clear_moved 2, low_product 3 umull,
+        cast_back 1 lsr, cast_signed 1 ubfx, clear_low 2, clear_moved 2, low_product 1 umull, low_sum 1 add,
         join_low 1 bfi, join_halves 1 bfi, join_middle 1 bfi""",
     ("bit_moves", "vr4300"): """up_field 2 andi, down_field 2 andi, signed_field 2 andi, flag_up 2 andi,
         flag_down 2 andi, flag_mask 2 sra, flag_byte 2 andi, is_negative 1 srl, negative_mask 1 sra, negated_bit 2 sra,

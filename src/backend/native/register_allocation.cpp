@@ -1995,10 +1995,22 @@ static std::size_t color_weighted(machine::Function& function, const RegisterFil
         if (assigned[id]) continue;
         const auto rank = [&](RegisterCandidate color) {
             const bool split = problem.needs_call_split(id, color, function.virtual_registers[id].bits);
-            std::uint64_t affinity_cost = 1, backedge_cost = 0, partner_splits = 0;
+            std::uint64_t affinity_cost = 2, backedge_cost = 0, partner_splits = 0;
             const bool allowed = !split || allow_call_split(policy, value);
-            if (std::find(value.endpoints.begin(), value.endpoints.end(), color.first) != value.endpoints.end()) affinity_cost = 0;
-            for (auto partner : value.affinities) if (assigned[partner] == color) affinity_cost = 0;
+            const auto endpoint = [&](std::uint32_t of) {
+                return std::ranges::find(problem.values[of].endpoints, color.first) != problem.values[of].endpoints.end();
+            };
+            if (endpoint(id)) affinity_cost = 0;
+            for (auto partner : value.affinities) {
+                if (assigned[partner] == color) affinity_cost = 0;
+                // The partner of a copy will take its own fixed register, such
+                // as a parameter's, where it can. A value that a loop carries
+                // would keep it from the argument of a call.
+                else if (affinity_cost && !assigned[partner] && value.backedges.empty() &&
+                         problem.values[partner].backedges.empty() && endpoint(partner) && legal(partner, color) &&
+                         !problem.needs_call_split(partner, color, function.virtual_registers[partner].bits))
+                    affinity_cost = 1;
+            }
             const bool tied = std::any_of(value.destructive.begin(), value.destructive.end(),
                 [&](auto partner) { return assigned[partner] == color; });
             for (auto partner : value.backedges) {
