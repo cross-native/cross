@@ -150,6 +150,7 @@ TargetInfo make_target() {
     result.cost_model.integer_operation = &powerpc::integer_operation;
     result.cost_model.bit_operation = &powerpc::bit_operation;
     result.cost_model.shifted_mask = &powerpc::shifted_mask;
+    result.cost_model.immediate_bit_set = [](unsigned bits, std::uint64_t) { return bits == 32; };
     result.cost_model.count_register = true;
     result.cost_model.base_displacement = [](std::uint64_t, std::int64_t n) { return n >= -32768 && n <= 32767; };
     result.cost_model.indexed_address = [](const Subtarget&, std::uint64_t scale, unsigned) {

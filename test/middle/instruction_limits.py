@@ -16,7 +16,7 @@ OPTIONS = {
     "powerpc": ["-target", "powerpc-unknown-elf"],
 }[target]
 # For each function, the most instructions besides the return and an empty
-# delay slot, and mnemonics that must be among them: `NAME*N` exactly N times.
+# delay slot, and mnemonics that must be there: `NAME*N` exactly N times.
 LIMITS = {
     ("bit_moves", "x86_64"): """swap_word 2 bswapl, swap_signed 2 bswapl, swap_pairs 2 bswapl, swap_half 2 rolw,
         swap_long 2 bswapq, swap_upper 3 bswapl, swap_read 2 bswapl, swap_stored 2 bswapl, swap_colors 3 bswapl,
@@ -44,8 +44,17 @@ LIMITS = {
     ("bit_moves", "powerpc"): """swap_word 4 rlwimi, swap_stored 1 stwbrx, turn_bytes 1 rlwinm, up_field 1 rlwinm,
         flag_up 1 rlwinm, flag_top 1 rlwinm, top_byte 1 rlwinm, sign_bit 1 rlwinm, cast_up 1 rlwinm, left_plain 1 rlwnm,
         right_plain 2 rlwnm, left_masked 1 rlwnm, left_thirteen 1 rlwinm""",
+    ("range_values", "x86_64"): """letter 4 setbe, early_letter 5 setbe, not_letter 4 seta, outside 3 seta,
+        adjacent 4 setbe, nested 6 setbe, chosen 4 setbe, either_case 4 andl, neither_case 4 andl, all 1, none 1""",
+    ("range_values", "aarch64"): """letter 3 cset*1, early_letter 4 cset*1, not_letter 3 cset*1, outside 3 cset*1,
+        adjacent 3 cset*1, nested 5 cset*1, chosen 3 cset*1, either_case 3 orr, neither_case 3 orr, all 1, none 1""",
+    ("range_values", "vr4300"): """letter 2 nop*0, early_letter 2 nop*0, not_letter 3 nop*0, outside 3 nop*0,
+        adjacent 2 nop*0, signed_range 2 nop*0, nested 4 nop*0, chosen 2 nop*0, either_case 3 ori nop*0,
+        neither_case 3 ori nop*0, all 1, none 1""",
+    ("range_values", "powerpc"): "letter 5 cmplwi*1, adjacent 5 cmplwi*1, either_case 4 ori, all 1, none 1",
     ("returned_selects", "x86_64"): """lesser 3 cmovll, ten_or_twenty 4 cmovll, order 5 cmpl*1, sign_early 5 testl*1,
-        absolute 4 maxss, absolute_greater 4 maxss, absolute_long 4 maxsd, negative 4 minss, negative_greater 4 minss""",
+        absolute 4 maxss, absolute_greater 4 maxss, absolute_long 4 maxsd, negative 4 minss,
+        negative_greater 4 minss""",
     ("returned_selects", "aarch64"): """lesser 2 csel, lesser_next 2 csinc, ten_or_twenty 4 csel, nine_or_eight 3 cinc,
         one_or 2 csinc, ones_or 2 csinv, one_or_long 2 csinc""",
     ("returned_selects", "vr4300"): "nine_or_eight 2 slt",
@@ -53,11 +62,15 @@ LIMITS = {
         twice_global 8 call*1, changed_global 14 call*3, stored_global 14 call*2, twice_through 8 call*1,
         changed_through 16 call*2, twice_counted 12 call*2""",
     ("inferred_calls", "vr4300"): "twice_computed 11 jal*1, twice_looked_up 15 jal*1, changed_global 24 jal*3",
-    ("inferred_calls", "aarch64"): "twice_computed 4 bl*1, twice_looked_up 8 bl*1, changed_global 12 bl*3, changed_through 14 bl*2",
-    ("unwritten_objects", "x86_64"): "folded_number 1 leal, folded_element 1 movl, read_written 1, read_later 6, read_kept 1",
-    ("unwritten_objects", "aarch64"): "folded_number 1 add, folded_element 1 movz, folded_real 2 fmov, read_written 2 ldr",
+    ("inferred_calls", "aarch64"): """twice_computed 4 bl*1, twice_looked_up 8 bl*1, changed_global 12 bl*3,
+        changed_through 14 bl*2""",
+    ("unwritten_objects", "x86_64"): """folded_number 1 leal, folded_element 1 movl, read_written 1, read_later 6,
+        read_kept 1""",
+    ("unwritten_objects", "aarch64"): """folded_number 1 add, folded_element 1 movz, folded_real 2 fmov,
+        read_written 2 ldr""",
     ("unwritten_objects", "vr4300"): "folded_element 1 li, read_written 2 lw",
-    ("forwarded_constants", "x86_64"): "add_twice 1 movl, add_through 1 movl, members 3 movl, around_branch 5, decides 2 movl",
+    ("forwarded_constants", "x86_64"): """add_twice 1 movl, add_through 1 movl, members 3 movl, around_branch 5,
+        decides 2 movl""",
     ("forwarded_constants", "aarch64"): "add_twice 3 ldr*0, add_through 2 ldr*0, members 6 ldr*0, decides 4 ldr*0",
     ("forwarded_constants", "vr4300"): "add_twice 3 lw*0, add_through 2 lw*0, decides 4 lw*0",
 }[Path(source).stem, target]
@@ -72,7 +85,7 @@ for limit in LIMITS.split(","):
     kept = [word for word in words if word not in ("retq", "ret", "blr", "jr", "nop")]
     counts = [(word.partition("*")[0], word.partition("*")[2]) for word in wanted]
     if len(kept) + body.count("\t.word") > int(most) or any(
-            kept.count(word) != int(times) if times else word not in kept for word, times in counts):
+            words.count(word) != int(times) if times else word not in kept for word, times in counts):
         failures.append(f"{name}: at most {most} {' '.join(wanted)}\n{body}")
 print(*failures, sep="\n")
 sys.exit(bool(failures))

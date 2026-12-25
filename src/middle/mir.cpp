@@ -15897,6 +15897,8 @@ std::optional<ValueId> kept_integer(const ManagedFunction& function,
     }
 }
 
+std::optional<BinaryOperation> negated_integer_comparison(BinaryOperation operation);
+
 // A test of a converted integer for equality with a constant tests the
 // integer: `(i32)x == c` holds exactly when x equals c truncated to x's
 // type, and never when no value of x converts to c, and `!(i32)x` tests x.
@@ -15938,7 +15940,19 @@ void narrow_converted_tests(ManagedFunction& function, const hir::Module& hir_mo
                 while (const auto source = kept_integer(function, hir_module, tested)) {
                     tested = *source;
                 }
-                if (boolean(tested)) function.values[id.value].operands[0] = tested;
+                if (!boolean(tested)) continue;
+                auto& negation = function.values[id.value];
+                negation.operands[0] = tested;
+                // The negation of a comparison is the opposite one.
+                const auto& test = function.values[tested.value];
+                if (test.kind != ValueKind::Binary || !comparison(test.binary) || test.rare->patch_sink ||
+                    negation.rare->patch_sink || negation.type != test.type || !only_read(tested) ||
+                    !integer_type(hir_module, function.values[test.operands.front().value].type)) continue;
+                if (const auto opposite = negated_integer_comparison(test.binary)) {
+                    negation.kind = ValueKind::Binary;
+                    negation.binary = *opposite;
+                    negation.operands = test.operands;
+                }
                 continue;
             }
             if (value.kind != ValueKind::Binary || value.operands.size() != 2 ||
@@ -16916,25 +16930,27 @@ struct RangeComparison {
 
 struct MaskedEquality {
     ValueId tested;
+    BinaryOperation join;
     UInt128 mask;
     UInt128 expected;
     BinaryOperation operation;
 };
 
 // Two singleton sets differing in one bit are exactly the preimage of
-// their common bits under AND. The complement handles a pair of exclusions.
+// their common bits under AND, or of the larger one under OR of that bit.
+// The complement handles a pair of exclusions.
 std::optional<MaskedEquality> masked_equality(
     const ManagedFunction& function, const hir::Module& module,
     const TargetCostModel& costs, ValueId left, ValueId right, bool conjunction) {
-    if (!costs.immediate_mask_test) return std::nullopt;
-    const auto singleton = [&](ValueId id) -> std::optional<IntegerRange> {
+    if (!costs.immediate_mask_test && !costs.immediate_bit_set) return std::nullopt;
+    const auto singleton = [&](ValueId id, bool narrow) -> std::optional<IntegerRange> {
         auto range = comparison_range(function, module, id);
         if (!range) return std::nullopt;
         if (conjunction) *range = complement_range(*range);
         if (range->length != UInt128{1}) return std::nullopt;
         // A promoted comparison can share its input with a narrow truth
         // test even when the extension has other users.
-        while (const auto from = kept_integer(function, module, range->tested)) {
+        while (const auto from = narrow ? kept_integer(function, module, range->tested) : std::nullopt) {
             const auto type = function.values[from->value].type;
             const auto bits = type_bits(module, type);
             if (!bits || type == module.builtin(BuiltinType::Bool)) return std::nullopt;
@@ -16947,16 +16963,26 @@ std::optional<MaskedEquality> masked_equality(
         }
         return range;
     };
-    const auto a = singleton(left);
-    if (!a) return std::nullopt;
-    const auto b = singleton(right);
-    if (!b || a->tested != b->tested) return std::nullopt;
-    const auto difference = a->low.low ^ b->low.low;
-    if (!std::has_single_bit(difference)) return std::nullopt;
-    const auto mask = mask_to(UInt128{~difference}, a->bits);
-    if (!costs.immediate_mask_test(a->bits, mask.low)) return std::nullopt;
-    return MaskedEquality{a->tested, mask, bit_and(a->low, mask),
-        conjunction ? BinaryOperation::NotEqual : BinaryOperation::Equal};
+    const auto operation = conjunction ? BinaryOperation::NotEqual : BinaryOperation::Equal;
+    // The target that masks can compare a part of a register; those that set
+    // the bit compare the promoted integer.
+    for (const bool narrow : {true, false}) {
+        if (narrow ? !costs.immediate_mask_test : !costs.immediate_bit_set) continue;
+        const auto a = singleton(left, narrow);
+        if (!a) continue;
+        const auto b = singleton(right, narrow);
+        if (!b || a->tested != b->tested) continue;
+        const auto difference = a->low.low ^ b->low.low;
+        if (!std::has_single_bit(difference)) continue;
+        const auto mask = mask_to(UInt128{~difference}, a->bits);
+        if (narrow && costs.immediate_mask_test(a->bits, mask.low))
+            return MaskedEquality{a->tested, BinaryOperation::BitAnd, mask, bit_and(a->low, mask), operation};
+        // A test against zero costs less than another constant.
+        if (!narrow && a->low.low && b->low.low && costs.immediate_bit_set(a->bits, difference))
+            return MaskedEquality{a->tested, BinaryOperation::BitOr, UInt128{difference},
+                                  bit_or(a->low, UInt128{difference}), operation};
+    }
+    return std::nullopt;
 }
 
 RangeComparison emit_masked_equality(
@@ -16977,12 +17003,29 @@ RangeComparison emit_masked_equality(
     const auto constant = append(std::move(mask));
     ManagedValue bits;
     bits.kind = ValueKind::Binary;
-    bits.binary = BinaryOperation::BitAnd;
+    bits.binary = test.join;
     bits.operands = {test.tested, constant};
     const auto masked = append(std::move(bits));
     ManagedValue expected;
     make_integer_constant(expected, test.expected);
     return {test.operation, masked, append(std::move(expected))};
+}
+
+// Whether BLOCK branches on TESTED being one integer: more such tests around a
+// pair may all go into one table.
+bool tests_equality(const ManagedFunction& function, const hir::Module& hir_module, BlockId block,
+                    ValueId tested) {
+    const auto& terminator = function.blocks[block.value].terminator;
+    if (terminator.kind != TerminatorKind::ConditionalBranch || !terminator.value) return false;
+    const auto range = comparison_range(function, hir_module, *terminator.value);
+    return range && range->tested == tested &&
+           (range->length == UInt128{1} || complement_range(*range).length == UInt128{1});
+}
+
+bool continues_equality_test(const ManagedFunction& function, const hir::Module& hir_module, BlockId block,
+                             ValueId tested) {
+    const auto& predecessors = function.blocks[block.value].predecessors;
+    return predecessors.size() == 1 && tests_equality(function, hir_module, predecessors.front(), tested);
 }
 
 // The unsigned comparison that holds exactly for the values in RANGE,
@@ -21771,9 +21814,14 @@ bool combine_branch_conditions(
             range->length != range_modulus(range->bits) &&
             modular_multiply_type(hir_module,
                                   function.values[range->tested.value].type);
-        const auto masked = options.tree_reassoc && tests != CombinedTests::Bits && !range_test ? masked_equality(
+        auto masked = options.tree_reassoc && tests != CombinedTests::Bits && !range_test ? masked_equality(
             function, hir_module, subtarget.target().cost_model,
             *owner.terminator.value, *inner.terminator.value, side == 0) : std::nullopt;
+        if (masked) {
+            const auto tested = comparison_range(function, hir_module, *owner.terminator.value)->tested;
+            if (continues_equality_test(function, hir_module, owner_id, tested) ||
+                tests_equality(function, hir_module, target_id, tested)) masked.reset();
+        }
         if (tests == CombinedTests::Ranges && !range_test && !masked) continue;
         const auto first_test = bitwise_test(
             function, hir_module, *owner.terminator.value);
@@ -22159,13 +22207,88 @@ std::optional<ValueId> conditional_constant(
     return emit(std::move(sum));
 }
 
+// Computes `condition ? when_true : when_false` where one is zero or one and
+// the other a second test of the integer that CONDITION compares with a
+// constant, when all of it holds for one range, `c >= 'a' && c <= 'z'`, or
+// for two integers that differ in one bit, `c == 'a' || c == 'A'`.
+std::optional<ValueId> conditional_range(
+    ManagedFunction& function, const hir::Module& hir_module, const TargetCostModel& costs,
+    std::vector<ValueId>& emitted, BlockId owner, ValueId condition, ValueId when_true, ValueId when_false,
+    SourceLocation location) {
+    const auto boolean = hir_module.builtin(BuiltinType::Bool);
+    const auto literal = [&](ValueId id) -> std::optional<bool> {
+        const auto& value = function.values[id.value];
+        if (value.kind != ValueKind::ConstantInteger || value.integer > 1 || value.integer_high) return std::nullopt;
+        return value.integer == 1;
+    };
+    const auto truth = literal(when_true), falsity = literal(when_false);
+    if (!boolean || truth.has_value() == falsity.has_value()) return std::nullopt;
+    auto second_id = truth ? when_false : when_true;
+    const auto type = function.values[second_id.value].type;
+    if (type != *boolean) {
+        const auto& extension = function.values[second_id.value];
+        if (extension.kind != ValueKind::Cast || extension.cast != CastOperation::ZeroExtend) return std::nullopt;
+        second_id = extension.operands.front();
+    }
+    const auto first = comparison_range(function, hir_module, condition);
+    const auto second = comparison_range(function, hir_module, second_id);
+    if (!first || !second || first->tested != second->tested || first->bits != second->bits) return std::nullopt;
+    // The integers whose result is the literal, and those the second test decides.
+    const bool holds = truth ? *truth : *falsity;
+    const auto apart = truth ? *first : complement_range(*first);
+    auto range = union_range(apart, holds ? *second : complement_range(*second));
+    const auto inline_site = function.values[second_id.value].inline_site;
+    std::optional<RangeComparison> comparison;
+    if (range) {
+        if (!holds) range = complement_range(*range);
+        const bool always = range->length == range_modulus(range->bits);
+        if (always || range->length == UInt128{}) {
+            ManagedValue known;
+            known.id = ValueId{static_cast<std::uint32_t>(function.values.size())};
+            known.type = type;
+            known.location = location;
+            known.inline_site = inline_site;
+            make_integer_constant(known, UInt128{always});
+            emitted.push_back(known.id);
+            function.values.push_back(std::move(known));
+            return emitted.back();
+        }
+        comparison = emit_range_comparison(function, hir_module, *range, location, inline_site, emitted);
+    } else if (truth.has_value() == holds) {
+        if (const auto masked = masked_equality(function, hir_module, costs, condition, second_id, !holds);
+            masked && !continues_equality_test(function, hir_module, owner, first->tested))
+            comparison = emit_masked_equality(function, *masked, location, inline_site, emitted);
+    }
+    if (!comparison) return std::nullopt;
+    const auto emit = [&](ManagedValue value) {
+        value.id = ValueId{static_cast<std::uint32_t>(function.values.size())};
+        value.location = location;
+        value.inline_site = inline_site;
+        emitted.push_back(value.id);
+        function.values.push_back(std::move(value));
+        return emitted.back();
+    };
+    ManagedValue test;
+    test.type = *boolean;
+    test.kind = ValueKind::Binary;
+    test.binary = comparison->operation;
+    test.operands = {comparison->offset, comparison->span};
+    const auto result = emit(std::move(test));
+    return type == *boolean ? result
+                            : emit(make_cast(function, hir_module, type, CastOperation::ZeroExtend, result));
+}
+
 // Replaces a select, or the phis of a branch whose arms hold only
 // constants, that chooses a zero or a power of two (or all ones) by a
-// condition with the extended condition. This removes the branch but
+// condition with the extended condition, and a second test of the same
+// integer in an arm with one range test. This removes the branch but
 // speculates nothing, so it is independent of if-conversion budgets.
 bool replace_conditional_constants(ManagedFunction& function,
                                    const hir::Module& hir_module,
-                                   const Subtarget* offsets) {
+                                   const Subtarget& subtarget,
+                                   const CompilerOptions& options, bool scaled) {
+    const auto* offsets = scaled ? &subtarget : nullptr;
+    const auto& costs = subtarget.target().cost_model;
     bool changed = false;
     ValueReplacements replacements;
     std::unordered_set<std::uint32_t> removed;
@@ -22175,11 +22298,14 @@ bool replace_conditional_constants(ManagedFunction& function,
         for (const auto id : block.values) {
             const auto select = function.values[id.value];
             if (select.kind == ValueKind::Select && select.operands.size() == 3) {
-                if (const auto result = conditional_constant(
-                        function, hir_module, offsets, rewritten, select.operands[0],
-                        select.type, function.values[select.operands[1].value],
-                        function.values[select.operands[2].value],
-                        select.location)) {
+                auto result = conditional_constant(
+                    function, hir_module, offsets, rewritten, select.operands[0],
+                    select.type, function.values[select.operands[1].value],
+                    function.values[select.operands[2].value], select.location);
+                if (!result && options.tree_reassoc)
+                    result = conditional_range(function, hir_module, costs, rewritten, block.id, select.operands[0],
+                                               select.operands[1], select.operands[2], select.location);
+                if (result) {
                     replacements.add(id, *result);
                     removed.insert(id.value);
                     changed = true;
@@ -22209,19 +22335,30 @@ bool replace_conditional_constants(ManagedFunction& function,
             return false;
         }
         const auto condition = *owner.terminator.value;
-        // An arm holds only constants and has the owner as its only
-        // predecessor. Each side reaches its destination through an arm or
-        // directly.
+        // An arm holds only constants, or integer comparisons, and has the
+        // owner as its only predecessor. Each side reaches its destination
+        // through an arm or directly.
         const auto arm = [&](BlockId id) {
             const auto& block = function.blocks[id.value];
             return id != owner_id &&
                    block.predecessors == std::vector<BlockId>{owner_id} &&
                    !labeled(id) &&
-                   std::all_of(block.values.begin(), block.values.end(),
-                               [&](ValueId value) {
-                                   return function.values[value.value].kind ==
-                                          ValueKind::ConstantInteger;
-                               });
+                   std::all_of(block.values.begin(), block.values.end(), [&](ValueId value_id) {
+                       const auto& value = function.values[value_id.value];
+                       return value.kind == ValueKind::ConstantInteger ||
+                              (value.kind == ValueKind::Cast && value.cast == CastOperation::ZeroExtend) ||
+                              (value.kind == ValueKind::Binary && comparison(value.binary) && !value.rare->patch_sink &&
+                               integer_type(hir_module, function.values[value.operands.front().value].type));
+                   });
+        };
+        const auto choose = [&](std::vector<ValueId>& emitted, ValueId t, ValueId f, SourceLocation location)
+            -> std::optional<ValueId> {
+            if (t == f) return t;
+            if (const auto result = conditional_constant(
+                    function, hir_module, offsets, emitted, condition, function.values[t.value].type,
+                    function.values[t.value], function.values[f.value], location)) return result;
+            if (!options.tree_reassoc) return std::nullopt;
+            return conditional_range(function, hir_module, costs, emitted, owner_id, condition, t, f, location);
         };
         std::array<BlockId, 2> via{};
         std::array<std::optional<BlockId>, 2> destination;
@@ -22251,13 +22388,7 @@ bool replace_conditional_constants(ManagedFunction& function,
             }
             std::optional<ValueId> result;
             if (truth.terminator.value) {
-                const auto t = *truth.terminator.value;
-                const auto f = *falsity.terminator.value;
-                result = t == f ? std::optional<ValueId>(t)
-                    : conditional_constant(
-                          function, hir_module, offsets, emitted, condition,
-                          function.values[t.value].type, function.values[t.value],
-                          function.values[f.value], owner.terminator.location);
+                result = choose(emitted, *truth.terminator.value, *falsity.terminator.value, owner.terminator.location);
                 if (!result) return false;
             }
             auto& mutable_owner = function.blocks[index];
@@ -22325,13 +22456,7 @@ bool replace_conditional_constants(ManagedFunction& function,
                 convertible = false;
                 break;
             }
-            const auto result = *incoming[0] == *incoming[1]
-                ? std::optional<ValueId>(*incoming[0])
-                : conditional_constant(function, hir_module, offsets, emitted, condition,
-                                       phi.type,
-                                       function.values[incoming[0]->value],
-                                       function.values[incoming[1]->value],
-                                       phi.location);
+            const auto result = choose(emitted, *incoming[0], *incoming[1], phi.location);
             if (!result) {
                 convertible = false;
                 break;
@@ -22376,8 +22501,11 @@ bool replace_conditional_constants(ManagedFunction& function,
         absorb_linear_successor(function, owner_id, merge_id, forwarded);
         return true;
     };
-    for (std::size_t index = 0; index < function.blocks.size(); ++index) {
-        while (convert(index)) changed = true;
+    // An inner arm can become a test that its owner combines.
+    for (bool converted = true; converted;) {
+        converted = false;
+        for (std::size_t index = 0; index < function.blocks.size(); ++index)
+            while (convert(index)) changed = converted = true;
     }
     if (!changed) return false;
     forward_effects(function, forwarded);
@@ -42519,9 +42647,11 @@ void optimize_after_inlining(ManagedModule& module, hir::Module& hir_context,
         pipeline.add(
             PassId::ConditionalReplacement,
             [&](ManagedFunction& function, FunctionAnalysisManager&) {
-                return replace_conditional_constants(function, hir_module, nullptr)
-                    ? PassResult::changed_cfg()
-                    : PassResult::unchanged();
+                if (!replace_conditional_constants(function, hir_module, subtarget, options, false))
+                    return PassResult::unchanged();
+                // The tests that it combined no longer count as readers.
+                if (options.tree_dce) eliminate_dead_values(function, hir_module, options.floating_environment);
+                return PassResult::changed_cfg();
             });
     }
     const auto* select_setting = find_resolved_option(options, "f.if-conversion");
@@ -42628,7 +42758,7 @@ void optimize_after_inlining(ManagedModule& module, hir::Module& hir_context,
         pipeline.add(
             PassId::ConditionalReplacement,
             [&](ManagedFunction& function, FunctionAnalysisManager&) {
-                return replace_conditional_constants(function, hir_module, &subtarget)
+                return replace_conditional_constants(function, hir_module, subtarget, options, true)
                     ? PassResult::changed_cfg()
                     : PassResult::unchanged();
             });
@@ -43440,7 +43570,7 @@ void optimize_after_inlining(ManagedModule& module, hir::Module& hir_context,
                 (void)fold_constant_branches(function);
                 changed = true;
             }
-            if (options.tree_ccp) changed |= replace_conditional_constants(function, hir_module, nullptr);
+            if (options.tree_ccp) changed |= replace_conditional_constants(function, hir_module, subtarget, options, false);
             if (if_conversion && options.tree_reassoc)
                 changed |= combine_tests(function, hir_module, subtarget, options, CombinedTests::Bits);
             if (!changed) return PassResult::unchanged();

@@ -1040,6 +1040,8 @@ struct TargetCostModel {
     bool count_register{};
     // Can test an integer against this immediate mask without a temporary.
     bool (*immediate_mask_test)(unsigned bits, std::uint64_t mask){};
+    // Can set this bit of an integer with an immediate.
+    bool (*immediate_bit_set)(unsigned bits, std::uint64_t bit){};
     // The instructions that move an integer's bits LEFT places up, or down
     // where that is negative, and clear the ones outside MASK; all ones keep
     // every bit.

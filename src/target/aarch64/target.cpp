@@ -235,6 +235,7 @@ TargetInfo make_target() {
     result.cost_model.integer_operation = &aarch64::integer_operation_instructions;
     result.cost_model.bit_operation = &aarch64::bit_operation_instructions;
     result.cost_model.shifted_mask = &aarch64::shifted_mask_instructions;
+    result.cost_model.immediate_bit_set = [](unsigned bits, std::uint64_t) { return bits == 32 || bits == 64; };
     result.cost_model.integer_register_bits = &aarch64::integer_register_bits;
     result.cost_model.select = &aarch64::select_instructions;
     result.cost_model.floating_instructions = [](unsigned) {

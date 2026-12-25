@@ -840,6 +840,7 @@ TargetInfo make_target(ByteOrder order, std::vector<TriplePrefix> prefixes) {
     result.cost_model.memory_access = memory_access_instructions;
     result.cost_model.immediate_store = [](unsigned, std::uint64_t value) { return value == 0; };
     result.cost_model.shifted_mask = mips::shifted_mask_instructions;
+    result.cost_model.immediate_bit_set = [](unsigned bits, std::uint64_t bit) { return bits >= 32 && bit <= 0xffff; };
     result.cost_model.base_displacement = [](std::uint64_t, std::int64_t bytes) {
         return std::in_range<std::int16_t>(bytes);
     };
