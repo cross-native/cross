@@ -177,6 +177,7 @@ enum class LoweringPass : std::uint16_t {
     HoistVectorByteSwapMasks,
     FuseVectorReductions,
     NarrowComparisons,
+    ExtendConvertedIntegers,
     FoldNarrowLoads,
     SelectBinaryImmediates,
     CombineMachineImmediates,
@@ -20918,6 +20919,38 @@ private:
         return candidates;
     }
 
+    // CVTSI2SS and CVTSI2SD read a dword or a qword. A byte or word fits a
+    // dword, and a load can extend it.
+    void extend_converted_integers() {
+        if (!options_.machine_combine) return;
+        for (auto& block : current_.blocks) {
+            const auto narrow = [](const machine::Instruction& op) {
+                return (op.opcode == Opcode::Sitofp || op.opcode == Opcode::Uitofp) && !op.patch &&
+                    op.uses.size() == 1 && op.uses.front().mode.bits < 32 && op.defs.front().mode.bits <= 64;
+            };
+            if (std::ranges::none_of(block.instructions, narrow)) continue;
+            std::vector<machine::Instruction> code;
+            for (auto& op : block.instructions) {
+                if (narrow(op)) {
+                    auto extension = target_instruction(
+                        op.opcode == Opcode::Sitofp ? Opcode::Sext : Opcode::Zext, op.location);
+                    extension.debug_state = op.debug_state;
+                    extension.inline_site = op.inline_site;
+                    extension.uses = op.uses;
+                    extension.operands = op.operands;
+                    const auto wide = integer_temporary(machine::i32, op.location);
+                    extension.defs = {wide};
+                    code.push_back(std::move(extension));
+                    op.opcode = Opcode::Sitofp;
+                    op.uses = {wide};
+                    op.operands = {register_operand(wide)};
+                }
+                code.push_back(std::move(op));
+            }
+            block.instructions = std::move(code);
+        }
+    }
+
     // Names in debug information that VALUE held keep its constant.
     void bind_debug_constant(machine::Register value, const machine::ImmediateOperand& immediate) {
         for (auto& state : current_.debug_states) {
@@ -24282,7 +24315,7 @@ private:
                         }
                     } else {
                         const auto dest = assigned(target).value_or(output);
-                        const bool clear = to_fp && source.mode.bits >= 32;
+                        const bool clear = to_fp && !optimizing_for_size(options_);
                         const auto merge = operation.uses.size() == 2
                             ? assigned(operation.uses[1]) : std::nullopt;
                         operation.uses.resize(1);
@@ -25312,6 +25345,9 @@ private:
         add(LoweringPass::FuseVectorReductions, Stage::InstructionCombining,
             "fuse-vector-reductions",
             &MachineLowerer::fuse_vector_reductions);
+        add(LoweringPass::ExtendConvertedIntegers,
+            Stage::InstructionCombining, "extend-converted-integers",
+            &MachineLowerer::extend_converted_integers);
         add(LoweringPass::NarrowComparisons, Stage::InstructionCombining,
             "narrow-comparisons", &MachineLowerer::narrow_comparisons);
         add(LoweringPass::SelectBinaryImmediates, Stage::Legalization,
