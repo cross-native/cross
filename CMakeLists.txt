@@ -19112,6 +19112,30 @@ if(BUILD_TESTING)
                     LABELS "check.runtime;check.codegen;arch.x86_64;backend.native;feature.addressing;feature.select;opt.${level}")
             endforeach()
         endforeach()
+        set(named_source "${CMAKE_SOURCE_DIR}/test/target/x86_64/named_operands.x")
+        add_test(NAME cross_x86_64_named_operands_codegen
+            COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/test/target/x86_64/named_operands.py"
+                    $<TARGET_FILE:cross_cc> "${named_source}")
+        set_tests_properties(cross_x86_64_named_operands_codegen PROPERTIES
+            LABELS "check.codegen;arch.x86_64;backend.native;feature.addressing;feature.floating;opt.O2")
+        foreach(level O1 O2 O3 Os)
+            foreach(named_mode x86-64 x86-64-v3 pic)
+                set(named_test cross_runtime_named_operands_${named_mode}_${level})
+                set(named_flags "-march=${named_mode}")
+                if(named_mode STREQUAL "pic")
+                    set(named_flags "-fPIC")
+                endif()
+                add_test(NAME ${named_test}
+                    COMMAND "${CMAKE_COMMAND}"
+                        -DCC=$<TARGET_FILE:cross_cc> -DHOST_CXX=${CMAKE_CXX_COMPILER} -DSOURCE=${named_source}
+                        -DRUNNER=${CMAKE_SOURCE_DIR}/test/support/native_entry.cpp
+                        -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/${named_test} -DENTRY=test_entry -DEXPECTED=0
+                        "-DCC_FLAGS=-${level};${named_flags};-fno-eval-calls"
+                        -P "${CMAKE_SOURCE_DIR}/test/support/run_native.cmake")
+                set_tests_properties(${named_test} PROPERTIES
+                    LABELS "check.runtime;arch.x86_64;backend.native;feature.addressing;feature.floating;opt.${level}")
+            endforeach()
+        endforeach()
         foreach(indexed_abi sysv_abi ms_abi x)
             foreach(indexed_arch x86-64 x86-64-v3 x86-64-v4)
                 set(indexed_test cross_x86_64_indexed_arithmetic_${indexed_abi}_${indexed_arch})

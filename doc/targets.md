@@ -309,12 +309,26 @@ this removes its only copy. With `-fmachine-combine` and
 value already live at the branch. A speed build can also branch on one
 variable-indexed bit of a 32- or 64-bit register when the target's
 `bt` latency is no greater than the shift and test it replaces.
-With `-ffold-memory-operands`, a compare or bit test can read a
-single-use integer directly from memory, including a byte or word.
+With `-ffold-memory-operands`, an instruction that alone reads a loaded
+value takes it straight from memory, if nothing in between can write
+it: integer and floating arithmetic, comparisons, conversions and bit
+tests, also on globals, floating constants and reloaded spills. A
+floating constant that only stores read becomes their immediate.
 An adjacent load, integer operation and store to the same bytes can
 become one memory update when the result register is dead. Volatile
 and atomic accesses retain their original operations. The size presets
 also allow shifts in memory and omit optional function alignment.
+
+With `-fcombine-addresses` as well, up to three accesses at a speed
+goal, or one at a size goal, name a global themselves instead of
+sharing its address in a register: relative to `rip`, or by its 32-bit
+address when they have an index, which takes small-model ELF code at a
+fixed address. Such code also compares with and stores the address of a
+global as an immediate.
+
+A branch on the equality of two floats takes two jumps, one of them for
+unordered operands (`-fcompare-branch-fusion`). At speed goals negation,
+`$::fabs` and `$::copysign` read their mask of the sign bit from memory.
 
 With `-ffold-memory-operands`, a branch can compare a spilled condition
 with zero in its stack slot. Speed builds can also compare a scalar

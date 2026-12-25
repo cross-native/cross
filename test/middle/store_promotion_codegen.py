@@ -10,7 +10,7 @@ import subprocess
 TARGETS = {
     "mips": (["-mprofile=vr4300-o32"], r"b\w*", r"[ls][bhwd](?:c1)?"),
     "aarch64": (["-target", "aarch64-none-elf"], r"(?:b(?:\.\w+)?|[ct]b(?:n?z))", r"(?:ldr|str)\w*"),
-    "x86_64": (["-target", "x86_64-unknown-linux-gnu"], r"j\w+", r"mov\w*"),
+    "x86_64": (["-target", "x86_64-unknown-linux-gnu"], r"j\w+", r"(?:mov|add|sub|xor)\w*"),
 }
 ATOMIC = {"mips": r"\bsync\b", "aarch64": r"\bstlr\b", "x86_64": r"\bxchg\w*\b"}
 CASES = {

@@ -203,6 +203,7 @@ enum class LoweringPass : std::uint16_t {
     FoldVectorLaneMemory,
     FoldPromotedExtensions,
     EliminateDeadValues,
+    LocalizeSymbolAddresses,
     MergeLinearBlocks,
     HoistLoopConstants,
     ScheduleBlockLayout,
@@ -3933,6 +3934,7 @@ private:
         inst.location = value_.location;
         inst.inline_site = value_.inline_site;
         inst.debug_state = value_.debug_state;
+        inst.is_volatile_access = value_.is_volatile_access;
         inst.abi_copy_endpoints = value_.abi_copy_endpoints;
         return code_.emplace_back(std::move(inst));
     }
@@ -20951,6 +20953,101 @@ private:
         }
     }
 
+    // An access can name a symbol itself (fold_symbol_address). So an
+    // address that only a few accesses read is formed right before each of
+    // them, and holds no register from one to the next.
+    void localize_symbol_addresses() {
+        if (!options_.fold_memory_operands || !options_.combine_addresses || !options_.rematerialize ||
+            options_.optimize_for != OptimizationGoal::Speed || !allocates_registers() ||
+            options_.code_model == CodeModel::Medium || options_.code_model == CodeModel::Large) return;
+        struct Address {
+            const machine::Instruction* recipe{};
+            machine::BlockId home;
+            unsigned readers{};
+            bool local{true}, access{true};
+        };
+        std::vector<Address> addresses(current_.virtual_registers.size());
+        const auto find = [&](machine::Register reg) -> Address* {
+            return reg.kind == machine::RegisterKind::Virtual && addresses[reg.id].recipe ? &addresses[reg.id] : nullptr;
+        };
+        bool found = false;
+        for (const auto& block : current_.blocks)
+            for (const auto& op : block.instructions) {
+                if (op.opcode != Opcode::GlobalAddress || op.patch || op.defs.size() != 1 || op.operands.size() != 1 ||
+                    !op.uses.empty() || op.defs.front().kind != machine::RegisterKind::Virtual) continue;
+                const auto* symbol = std::get_if<machine::SymbolOperand>(&op.operands.front());
+                if (!symbol || !symbol->object) continue;
+                const auto& object = hir_.object(*symbol->object);
+                if (object.is_thread_local || (options_.position_independent && object.linkage == Linkage::Global))
+                    continue;
+                addresses[op.defs.front().id] = {&op, block.id};
+                found = true;
+            }
+        if (!found) return;
+        const bool absolute = absolute_indexed_address(subtarget_, options_);
+        const auto accesses = [&](const machine::Instruction& op, machine::Register reg) {
+            switch (decode_opcode(op.opcode)) {
+            case Opcode::PointerLoad: case Opcode::PointerStore:
+            case Opcode::FpointerLoad: case Opcode::FpointerStore: return op.uses.front() == reg;
+            case Opcode::IndexedLoad: case Opcode::IndexedStore:
+            case Opcode::FindexedLoad: case Opcode::FindexedStore: return absolute && op.uses.front() == reg;
+            case Opcode::SextLoad: case Opcode::ZextLoad:
+                return op.uses.front() == reg && (op.uses.size() == 1 || absolute);
+            default: break;
+            }
+            const auto form = op.kind == machine::InstructionKind::ConditionalBranch ? op.condition_predicate : op.opcode;
+            return has_property(form, OpcodeProperty::Memory) && op.uses.size() > 1 && op.uses[1] == reg &&
+                (op.uses.size() == 2 || absolute);
+        };
+        for (const auto& block : current_.blocks) {
+            for (const auto& op : block.instructions)
+                for (const auto use : op.uses)
+                    if (auto* address = find(use)) {
+                        ++address->readers;
+                        address->local = address->local && address->home == block.id;
+                        address->access = address->access && std::ranges::count(op.uses, use) == 1 && accesses(op, use);
+                    }
+        }
+        const auto moves = [&](const Address& address) {
+            return address.access && !address.local && address.readers <= 3;
+        };
+        if (std::ranges::none_of(addresses, [&](const auto& a) { return a.recipe && moves(a); })) return;
+        std::vector<machine::Instruction> recipes(addresses.size());
+        std::vector<bool> gone(addresses.size());
+        for (std::size_t id = 0; id < addresses.size(); ++id)
+            if (addresses[id].recipe && moves(addresses[id])) {
+                recipes[id] = *addresses[id].recipe;
+                gone[id] = true;
+            }
+        for (auto& block : current_.blocks) {
+            std::vector<machine::Instruction> code;
+            code.reserve(block.instructions.size());
+            for (auto& op : block.instructions) {
+                if (op.opcode == Opcode::GlobalAddress && op.defs.size() == 1)
+                    if (const auto* address = find(op.defs.front()); address && moves(*address)) continue;
+                for (auto& use : op.uses) {
+                    const auto* address = find(use);
+                    if (!address || !moves(*address)) continue;
+                    const auto near = integer_temporary(use.mode, op.location);
+                    auto recipe = recipes[use.id];
+                    recipe.defs = {near};
+                    recipe.location = op.location;
+                    recipe.inline_site = op.inline_site;
+                    recipe.debug_state = op.debug_state;
+                    recipe.debug_definition.reset();
+                    for (auto& operand : op.operands)
+                        if (auto* reg = std::get_if<machine::RegisterOperand>(&operand); reg && reg->value == use)
+                            reg->value = near;
+                    use = near;
+                    code.push_back(std::move(recipe));
+                }
+                code.push_back(std::move(op));
+            }
+            block.instructions = std::move(code);
+        }
+        native::discard_debug_values(current_, gone);
+    }
+
     // Names in debug information that VALUE held keep its constant.
     void bind_debug_constant(machine::Register value, const machine::ImmediateOperand& immediate) {
         for (auto& state : current_.debug_states) {
@@ -25429,6 +25526,9 @@ private:
         add(LoweringPass::EliminateDeadValues, Stage::Canonicalization,
             "eliminate-dead-machine-values",
             &MachineLowerer::eliminate_dead_machine_values);
+        add(LoweringPass::LocalizeSymbolAddresses,
+            Stage::InstructionCombining, "localize-symbol-addresses",
+            &MachineLowerer::localize_symbol_addresses);
         add(LoweringPass::MergeLinearBlocks, Stage::ControlFlow,
             "merge-linear-blocks", &MachineLowerer::merge_linear_blocks);
         add(LoweringPass::HoistLoopConstants, Stage::Scheduling,
@@ -28390,9 +28490,11 @@ private:
     }
 
     // Accesses selected either as a scalar pointer operation or as a
-    // physical zero-extending move. The width is the number of bits read.
+    // physical zero-extending move, of an address or a symbol. The width is
+    // the number of bits read.
     struct IntegerLoad {
-        machine::FrameAddressOperand address;
+        machine::Operand address;
+        std::optional<machine::Register> base;
         unsigned bits;
         std::size_t result;
     };
@@ -28400,24 +28502,391 @@ private:
     static std::optional<IntegerLoad> integer_load(const machine::Function& function,
                                                    const machine::Instruction& load) {
         if (!load.may_load || load.may_store || load.has_side_effects || load.is_volatile_access ||
-            load.patch || load.defs.empty() || load.uses.size() != 1 || !load.clobbers.empty()) return {};
+            load.patch || load.defs.empty() || load.uses.size() > 1 || !load.clobbers.empty()) return {};
         const auto result = register_unit(function, load.defs.front());
         if (!result) return {};
-        if (load.opcode == Opcode::ScalarPointerLoad && load.operands.size() <= 2) {
+        if (load.opcode == Opcode::ScalarPointerLoad && load.operands.size() <= 2 && load.uses.size() == 1) {
             const auto base = register_unit(function, load.uses.front());
             if (!base) return {};
             const auto reg = machine::Register::physical_register({static_cast<unsigned>(*base)}, machine::i64);
-            return IntegerLoad{{reg, static_cast<std::int32_t>(pointer_displacement(load, 1))},
-                               load.defs.front().mode.bits, *result};
+            return IntegerLoad{machine::FrameAddressOperand{reg, static_cast<std::int32_t>(pointer_displacement(load, 1))},
+                               reg, load.defs.front().mode.bits, *result};
         }
         if (load.operands.size() != 2) return {};
-        const auto* address = std::get_if<machine::FrameAddressOperand>(&load.operands.front());
-        if (!address) return {};
-        if (load.opcode == Opcode::FrameMovzbl || load.opcode == Opcode::SimdMovzbq)
-            return IntegerLoad{*address, 8, *result};
-        if (load.opcode == Opcode::SimdMovzwl || load.opcode == Opcode::SimdMovzwq)
-            return IntegerLoad{*address, 16, *result};
+        const auto& address = load.operands.front();
+        const auto* frame = std::get_if<machine::FrameAddressOperand>(&address);
+        const auto base = frame ? std::optional{frame->base} : std::nullopt;
+        if (!frame && (!load.uses.empty() || !std::holds_alternative<machine::SymbolOperand>(address))) return {};
+        const auto access = [&](unsigned bits) { return IntegerLoad{address, base, bits, *result}; };
+        if (load.opcode == Opcode::FrameMovzbl || load.opcode == Opcode::SimdMovzbq) return access(8);
+        if (load.opcode == Opcode::SimdMovzwl || load.opcode == Opcode::SimdMovzwq) return access(16);
+        if (!frame && load.opcode == Opcode::SimdMovl) return access(32);
+        if (!frame && load.opcode == Opcode::SimdMovq) return access(64);
         return {};
+    }
+
+    // The memory operand of a selected scalar load: an address, a symbol or
+    // a pool constant, or the base, index and scale of an indexed one.
+    struct LoadedOperand {
+        std::vector<machine::Operand> operands;
+        std::vector<machine::Register> uses;
+        std::size_t result;
+        unsigned bits;
+        bool floating;
+        bool constant{};
+    };
+
+    static std::optional<LoadedOperand> loaded_operand(const machine::Function& function,
+                                                       const machine::Instruction& load) {
+        using O = Opcode;
+        if (!load.may_load || load.may_store || load.has_side_effects || load.is_volatile_access ||
+            load.patch || load.defs.empty() || !load.clobbers.empty() || load.operands.empty()) return {};
+        const auto result = register_unit(function, load.defs.front());
+        if (!result) return {};
+        const auto physical = [&](machine::Register reg) {
+            return machine::Register::physical_register(
+                {static_cast<unsigned>(*register_unit(function, reg))}, machine::i64);
+        };
+        LoadedOperand input{{}, {}, *result, 32, true};
+        switch (decode_opcode(load.opcode)) {
+        case O::SimdLiteralLoadSd: input.bits = 64; [[fallthrough]];
+        case O::SimdLiteralLoadSs: input.constant = true; break;
+        case O::SimdMovsd: case O::ScalarVmovsd: input.bits = 64; break;
+        case O::SimdMovss: case O::ScalarVmovss: break;
+        case O::SimdMovq: input.bits = 64; [[fallthrough]];
+        case O::SimdMovl: input.floating = false; break;
+        case O::ScalarPointerLoad:
+            input.floating = false;
+            input.bits = load.defs.front().mode.bits;
+            if (load.operands.size() > 2 || (input.bits != 32 && input.bits != 64)) return {};
+            input.uses = {physical(load.uses.front())};
+            input.operands = {machine::FrameAddressOperand{
+                input.uses.front(), static_cast<std::int32_t>(pointer_displacement(load, 1))}};
+            return input;
+        case O::SpillRestore: {
+            const auto* view = canonical_storage_view({static_cast<std::uint32_t>(*result)});
+            input.bits = load.defs.front().mode.bits;
+            input.floating = view && view->register_class == RegisterClass::simd;
+            if ((input.bits != 32 && input.bits != 64) || load.operands.size() != 1) return {};
+            input.operands = load.operands;
+            input.uses = load.uses;
+            return input;
+        }
+        case O::ScalarIndexedMovsd: input.bits = 64; [[fallthrough]];
+        case O::ScalarIndexedMovss: {
+            const auto offset = std::get<machine::ImmediateOperand>(load.operands.back()).value;
+            const auto base = std::get<machine::RegisterOperand>(load.operands[1]).value;
+            input.uses = load.uses;
+            input.operands = {machine::FrameAddressOperand{base, static_cast<std::int32_t>(offset)}};
+            if (load.operands.size() == 5)
+                input.operands.insert(input.operands.end(), {load.operands[2], load.operands[3]});
+            return input;
+        }
+        default: return {};
+        }
+        if (load.operands.size() != 2 || std::holds_alternative<machine::RegisterOperand>(load.operands[0]) ||
+            std::holds_alternative<machine::ImmediateOperand>(load.operands[0])) return {};
+        input.operands = {load.operands[0]};
+        input.uses = load.uses;
+        return input;
+    }
+
+    // Whether the instruction takes a memory operand of this kind first.
+    static bool reads_memory_first(const machine::Instruction& op, const LoadedOperand& input) {
+        using O = Opcode;
+        const bool wide = input.bits == 64;
+        const auto is = [&](O narrow, O full) { return op.opcode == (wide ? full : narrow); };
+        if (!input.floating)
+            return input.operands.size() == 1 &&
+                (is(O::SimdAddl, O::SimdAddq) || is(O::SimdSubl, O::SimdSubq) || is(O::SimdAndl, O::SimdAndq) ||
+                 is(O::SimdOrl, O::SimdOrq) || is(O::SimdXorl, O::SimdXorq) ||
+                 is(O::ScalarImull, O::SimdImulq) || is(O::SimdCmpl, O::SimdCmpq) ||
+                 is(O::ScalarCvtsi2ssl, O::SimdCvtsi2ssq) || is(O::ScalarCvtsi2sdl, O::SimdCvtsi2sdq) ||
+                 is(O::ScalarVcvtsi2ssl, O::ScalarVcvtsi2ssq) || is(O::ScalarVcvtsi2sdl, O::ScalarVcvtsi2sdq));
+        if (is(O::SimdAddss, O::SimdAddsd) || is(O::SimdSubss, O::SimdSubsd) || is(O::SimdMulss, O::SimdMulsd) ||
+            is(O::SimdDivss, O::SimdDivsd) || is(O::ScalarVaddss, O::ScalarVaddsd) ||
+            is(O::ScalarVsubss, O::ScalarVsubsd) || is(O::ScalarVmulss, O::ScalarVmulsd) ||
+            is(O::ScalarVdivss, O::ScalarVdivsd)) return true;
+        return input.operands.size() == 1 &&
+            (is(O::ScalarMinss, O::ScalarMinsd) || is(O::ScalarMaxss, O::ScalarMaxsd) ||
+             is(O::ScalarVminss, O::ScalarVminsd) || is(O::ScalarVmaxss, O::ScalarVmaxsd) ||
+             is(O::SimdComiss, O::SimdComisd) || is(O::SimdUcomiss, O::SimdUcomisd) ||
+             is(O::SimdVcomiss, O::SimdVcomisd) || is(O::ScalarVucomiss, O::ScalarVucomisd));
+    }
+
+    // Whether a quiet comparison only decides equality, so that its operands
+    // may change places.
+    static bool tests_equality(std::span<const machine::Instruction> code, std::size_t i) {
+        using O = Opcode;
+        const auto opcode = code[i].opcode;
+        if (opcode != O::SimdUcomiss && opcode != O::SimdUcomisd && opcode != O::ScalarVucomiss &&
+            opcode != O::ScalarVucomisd) return false;
+        const auto flags = machine::Register::physical_register(flags_storage, machine::i64);
+        for (const auto& reader : code.subspan(i + 1)) {
+            if (std::ranges::find(reader.uses, flags) != reader.uses.end()) {
+                const auto predicate = reader.condition_predicate;
+                if (predicate != O::FlagsEq && predicate != O::FlagsNe && predicate != O::FlagsParity &&
+                    predicate != O::FlagsNotParity && predicate != O::FlagsFloatEq && predicate != O::FlagsFloatNe)
+                    return false;
+            }
+            if (std::ranges::find(reader.defs, flags) != reader.defs.end() ||
+                std::ranges::find(reader.clobbers, flags) != reader.clobbers.end() ||
+                reader.kind != machine::InstructionKind::Target) return true;
+        }
+        return true;
+    }
+
+    // Finds the load of the register that the instruction at I reads first
+    // and nothing later, and makes its memory the operand. Nothing in between
+    // may write that memory, the address or the register, or read it.
+    static std::optional<std::size_t> fold_loaded_operand(const machine::Function& function,
+                                                          std::vector<machine::Instruction>& code, std::size_t i,
+                                                          const std::vector<bool>& removed,
+                                                          const native::LiveSet& after) {
+        auto& op = code[i];
+        const auto unit = [&](machine::Register reg) { return register_unit(function, reg); };
+        if (op.operands.size() < 2 || op.may_load || op.may_store || op.patch || op.has_side_effects) return {};
+        const auto* first = std::get_if<machine::RegisterOperand>(&op.operands.front());
+        const auto reg = first ? unit(first->value) : std::nullopt;
+        if (!reg || after.contains(*reg)) return {};
+        const auto same = [&](machine::Register other) { return unit(other) == reg; };
+        if (std::ranges::count_if(op.uses, same) != 1 || std::ranges::any_of(op.defs, same)) return {};
+        std::vector<std::size_t> written;
+        bool stores = false;
+        for (std::size_t k = i; k-- > 0 && i - k <= 64;) {
+            if (removed[k]) continue;
+            const auto& between = code[k];
+            if (std::ranges::any_of(between.defs, same) || std::ranges::any_of(between.clobbers, same)) {
+                // Another name of the value is no write.
+                if (between.opcode == Opcode::IntrinsicNoop && std::ranges::all_of(between.uses, same) &&
+                    !between.uses.empty()) continue;
+                const auto input = loaded_operand(function, between);
+                if (!input || input->result != *reg || !reads_memory_first(op, *input) ||
+                    (stores && !input->constant) || std::ranges::any_of(input->uses, [&](auto use) {
+                        const auto id = unit(use);
+                        return id && std::ranges::find(written, *id) != written.end();
+                    })) return {};
+                const auto at = std::ranges::find_if(op.uses, same) - op.uses.begin();
+                op.uses.erase(op.uses.begin() + at);
+                for (auto& tie : op.ties) if (tie.use > at) --tie.use;
+                op.uses.insert(op.uses.end(), input->uses.begin(), input->uses.end());
+                op.operands.front() = input->operands.front();
+                op.operands.insert(op.operands.begin() + 1, input->operands.begin() + 1, input->operands.end());
+                op.may_load = true;
+                op.may_trap |= between.may_trap;
+                op.memory = between.memory;
+                return k;
+            }
+            if (std::ranges::any_of(between.uses, same) || between.kind != machine::InstructionKind::Target) return {};
+            stores = stores || between.may_store || between.has_side_effects;
+            for (const auto* writes : {&between.defs, &between.clobbers})
+                for (const auto other : *writes)
+                    if (const auto id = unit(other)) written.push_back(*id);
+        }
+        return {};
+    }
+
+    // Lets an access name the symbol whose address its base register holds,
+    // relative to RIP, or with a signed disp32 when it has an index.
+    bool name_base_symbol(const machine::Function& function, machine::Instruction& op, std::size_t base,
+                          const machine::SymbolOperand& symbol, bool absolute) const {
+        using O = Opcode;
+        if (op.kind != machine::InstructionKind::Target || op.patch || op.frame_effect) return false;
+        const auto is_base = [&](machine::Register reg) { return register_unit(function, reg) == base; };
+        if (std::ranges::count_if(op.uses, is_base) != 1) return false;
+        const auto holds = [&](std::size_t i) {
+            const auto* reg = i < op.operands.size() ? std::get_if<machine::RegisterOperand>(&op.operands[i]) : nullptr;
+            return reg && is_base(reg->value);
+        };
+        const auto offset = [&](std::size_t i) {
+            return i < op.operands.size()
+                ? static_cast<std::int64_t>(std::get<machine::ImmediateOperand>(op.operands[i]).value) : 0;
+        };
+        auto named = symbol;
+        named.relocation = {};
+        if (absolute && (op.opcode == O::ScalarLeaqIndexed || op.opcode == O::ScalarIndexedPointer) &&
+            op.operands.size() == 5) {
+            // Without a scale either register can be the base.
+            if (!holds(0) && offset(2) == 1) std::swap(op.operands[0], op.operands[1]);
+        }
+        if (absolute && op.opcode == O::ScalarPointerStore && op.operands.size() <= 3 && holds(1) &&
+            op.uses.back().mode.bits == 64) {
+            // The address itself is stored: MOV sign-extends its low half.
+            named.relocation.value = static_cast<std::uint16_t>(AddressRelocation::Absolute);
+            if (std::holds_alternative<machine::SymbolOperand>(op.operands[0])) {
+                op.opcode = O::SimdMovq;
+                op.operands = {std::move(named), op.operands[0]};
+                op.uses.clear();
+                return true;
+            }
+            op.opcode = O::ScalarIndexedMovq;
+            const auto address = machine::Register::physical_register(
+                {static_cast<unsigned>(*register_unit(function, op.uses.front()))}, machine::i64);
+            op.operands = {std::move(named), register_operand(address), immediate_operand(
+                static_cast<std::uint64_t>(offset(2)), 0, machine::i64, true)};
+            op.uses = {address};
+            return true;
+        }
+        if (absolute && op.operands.size() == 2 && holds(0) &&
+            ((op.opcode == O::SimdMovq && op.may_store) || op.opcode == O::SimdCmpq || op.opcode == O::SimdAddq)) {
+            named.relocation.value = static_cast<std::uint16_t>(AddressRelocation::Absolute);
+            op.operands[0] = std::move(named);
+            const auto use = std::ranges::find_if(op.uses, is_base) - op.uses.begin();
+            op.uses.erase(op.uses.begin() + use);
+            for (auto& tie : op.ties) if (tie.use > use) --tie.use;
+            return true;
+        }
+        std::size_t at = 0;
+        bool indexed = false;
+        std::optional<std::size_t> displacement;
+        switch (decode_opcode(op.opcode)) {
+        case O::ScalarPointerLoad: displacement = 1; break;
+        case O::ScalarPointerStore: displacement = 2; break;
+        case O::ScalarIndexedLoad: displacement = 3; indexed = true; break;
+        case O::ScalarIndexedStore: displacement = 4; indexed = true; break;
+        case O::ScalarLeaqIndexed: case O::ScalarIndexedPointer: displacement = 3; indexed = true; break;
+        case O::ScalarFoldedAdd: case O::ScalarFoldedSub: case O::ScalarFoldedMul: case O::ScalarFoldedAnd:
+        case O::ScalarFoldedOr: case O::ScalarFoldedXor:
+        case O::ScalarIndexedMovb: case O::ScalarIndexedMovw: case O::ScalarIndexedMovl: case O::ScalarIndexedMovq:
+        case O::ScalarIndexedMovss: case O::ScalarIndexedMovsd:
+        case O::SimdMemoryMovdqu: case O::SimdMemoryMovdqu64: case O::SimdMemoryVmovdqu:
+        case O::SimdMemoryCmpB: case O::SimdMemoryCmpW: case O::SimdMemoryCmpL: case O::SimdMemoryCmpQ:
+            at = 1;
+            displacement = op.operands.size() - 1;
+            indexed = op.operands.size() == 5;
+            break;
+        default: {
+            if (!explicit_simd_form(op.opcode)) return false;
+            const auto address = std::ranges::find_if(op.operands, [&](const auto& operand) {
+                const auto* frame = std::get_if<machine::FrameAddressOperand>(&operand);
+                return frame && is_base(frame->base);
+            });
+            if (address == op.operands.end()) return false;
+            at = static_cast<std::size_t>(address - op.operands.begin());
+            named.addend += std::get<machine::FrameAddressOperand>(*address).offset;
+            indexed = at == 0 && op.operands.size() >= 4 &&
+                std::holds_alternative<machine::RegisterOperand>(op.operands[1]) &&
+                std::holds_alternative<machine::ImmediateOperand>(op.operands[2]);
+            break;
+        }
+        }
+        if (displacement) {
+            if (!holds(at)) return false;
+            named.addend += offset(*displacement);
+            if (*displacement < op.operands.size()) op.operands[*displacement] = immediate_operand(0, 0, machine::i64);
+        }
+        if ((indexed && !absolute) || named.addend < -(1 << 16) || named.addend > (1 << 24)) return false;
+        if (absolute && op.opcode == O::FrameLea && op.operands.size() == 2 && options_.peephole2) {
+            // Forms the address like that of the symbol, so it can fold too.
+            named.relocation.value = static_cast<std::uint16_t>(AddressRelocation::Absolute);
+            auto& dest = std::get<machine::RegisterOperand>(op.operands[1]).value;
+            for (auto& def : op.defs) if (def == dest) def.mode = machine::i32;
+            dest.mode = machine::i32;
+            op.opcode = O::RelocMovl;
+            op.may_load = false;
+        }
+        op.operands[at] = std::move(named);
+        const auto use = std::ranges::find_if(op.uses, is_base) - op.uses.begin();
+        op.uses.erase(op.uses.begin() + use);
+        for (auto& tie : op.ties) if (tie.use > use) --tie.use;
+        return true;
+    }
+
+    // The address of a symbol in a register, when the block's accesses that
+    // read it can all name the symbol.
+    bool fold_symbol_address(const machine::Function& function, std::vector<machine::Instruction>& code,
+                             std::size_t i, const std::vector<bool>& removed,
+                             const std::vector<native::LiveSet>& after) const {
+        const auto& address = code[i];
+        if ((address.opcode != Opcode::RelocMovl && address.opcode != Opcode::RelocLeaq) || address.may_load ||
+            address.patch || !address.uses.empty() || address.defs.empty()) return false;
+        const auto* symbol = std::get_if<machine::SymbolOperand>(&address.operands.front());
+        const auto base = register_unit(function, address.defs.front());
+        if (!symbol || !base) return false;
+        const auto kind = static_cast<AddressRelocation>(symbol->relocation.value);
+        if (kind != AddressRelocation::Absolute && kind != AddressRelocation::Rip) return false;
+        const auto same = [&](machine::Register reg) { return register_unit(function, reg) == *base; };
+        // A long displacement makes each access three or four bytes longer.
+        const std::size_t limit = optimizing_for_size(options_) ? 1 : 3;
+        std::vector<std::pair<std::size_t, machine::Instruction>> readers;
+        for (auto j = i + 1; after[j - 1].contains(*base); ++j) {
+            if (j == code.size()) return false;
+            if (removed[j]) continue;
+            const auto& op = code[j];
+            if (std::ranges::any_of(op.uses, same)) {
+                if (op.opcode == Opcode::IntrinsicNoop && std::ranges::all_of(op.defs, same)) continue;
+                auto named = op;
+                if (readers.size() == limit ||
+                    !name_base_symbol(function, named, *base, *symbol, absolute_indexed_address(subtarget_, options_)))
+                    return false;
+                readers.emplace_back(j, std::move(named));
+                // The access may leave its result in the register.
+                if (std::ranges::any_of(op.defs, same)) break;
+            } else if (std::ranges::any_of(op.defs, same) || std::ranges::any_of(op.clobbers, same)) {
+                return false;
+            }
+        }
+        if (readers.empty()) return false;
+        for (auto& [at, op] : readers) code[at] = std::move(op);
+        return true;
+    }
+
+    // A floating constant in a register that only stores of the block read
+    // becomes their immediate.
+    bool fold_stored_constant(const machine::Function& function, std::vector<machine::Instruction>& code,
+                              std::size_t i, const std::vector<bool>& removed,
+                              const std::vector<native::LiveSet>& after) const {
+        using O = Opcode;
+        const auto& def = code[i];
+        if (def.patch || def.has_side_effects || def.defs.empty() || def.operands.size() < 2) return false;
+        const auto reg = register_unit(function, def.defs.front());
+        if (!reg) return false;
+        const auto same = [&](machine::Register other) { return register_unit(function, other) == *reg; };
+        std::uint64_t bits = 0;
+        const bool zero = def.opcode == O::SimdXorps || def.opcode == O::SimdXorpd ||
+            def.opcode == O::SimdVxorps || def.opcode == O::SimdVxorpd;
+        if (zero) {
+            if (!def.uses.empty() || !std::ranges::all_of(def.operands, [&](const auto& operand) {
+                    const auto* input = std::get_if<machine::RegisterOperand>(&operand);
+                    return input && same(input->value);
+                })) return false;
+        } else if (def.opcode == O::SimdLiteralLoadSs || def.opcode == O::SimdLiteralLoadSd) {
+            const auto* pool = std::get_if<machine::LiteralPoolOperand>(&def.operands.front());
+            if (!pool || pool->addend || pool->relocation.value) return false;
+            bits = pool->value.value;
+        } else return false;
+        const std::size_t limit = !zero ? 2 : optimizing_for_size(options_) ? 1 : 4;
+        std::vector<std::pair<std::size_t, O>> stores;
+        for (auto j = i + 1; after[j - 1].contains(*reg); ++j) {
+            if (j == code.size()) return false;
+            if (removed[j]) continue;
+            const auto& op = code[j];
+            if (std::ranges::any_of(op.uses, same)) {
+                const auto* data = op.operands.empty() ? nullptr : std::get_if<machine::RegisterOperand>(&op.operands[0]);
+                if (!op.may_store || op.may_load || op.patch || !data || !same(data->value) || stores.size() == limit ||
+                    std::ranges::count_if(op.uses, same) != 1) return false;
+                const bool single = op.opcode == O::SimdMovss || op.opcode == O::ScalarVmovss ||
+                    op.opcode == O::ScalarIndexedMovss;
+                const bool indexed = op.opcode == O::ScalarIndexedMovss || op.opcode == O::ScalarIndexedMovsd;
+                if (!single && op.opcode != O::SimdMovsd && op.opcode != O::ScalarVmovsd &&
+                    op.opcode != O::ScalarIndexedMovsd) return false;
+                // MOVQ sign-extends a dword.
+                if (!single && !std::in_range<std::int32_t>(static_cast<std::int64_t>(bits))) return false;
+                stores.emplace_back(j, indexed ? (single ? O::ScalarIndexedMovl : O::ScalarIndexedMovq)
+                                               : (single ? O::SimdMovl : O::SimdMovq));
+            } else if (std::ranges::any_of(op.defs, same) || std::ranges::any_of(op.clobbers, same)) {
+                return false;
+            }
+        }
+        if (stores.empty()) return false;
+        for (const auto& [at, opcode] : stores) {
+            auto& op = code[at];
+            const bool wide = opcode == O::SimdMovq || opcode == O::ScalarIndexedMovq;
+            op.opcode = opcode;
+            op.operands.front() = immediate_operand(bits, 0, wide ? machine::i64 : machine::i32, wide);
+            std::erase_if(op.uses, same);
+        }
+        return true;
     }
 
     static bool memory_compare(const IntegerLoad& input, const machine::Instruction& load,
@@ -28443,7 +28912,8 @@ private:
         } else if (test) {
             cmp.opcode = SimdSelection::compare_form(input.bits, true);
         }
-        std::vector<machine::Register> uses{input.address.base};
+        std::vector<machine::Register> uses;
+        if (input.base) uses.push_back(*input.base);
         if (const auto* source = std::get_if<machine::RegisterOperand>(&left)) {
             if (source->value.kind != machine::RegisterKind::Physical ||
                 source->value.id == input.result) return false;
@@ -28457,6 +28927,14 @@ private:
         return true;
     }
 
+    static bool symbol_store(const machine::Instruction& op) {
+        using O = Opcode;
+        return (op.opcode == O::SimdMovb || op.opcode == O::SimdMovw || op.opcode == O::SimdMovl ||
+                op.opcode == O::SimdMovq) && op.may_store && !op.may_load && op.operands.size() == 2 &&
+            op.uses.size() == 1 && std::holds_alternative<machine::RegisterOperand>(op.operands[0]) &&
+            std::holds_alternative<machine::SymbolOperand>(op.operands[1]);
+    }
+
     // Only a destructive ALU operation can update the same bytes. A
     // promotion and truncation cancel for low-bit operations. Right shifts
     // additionally need the correct extension of the input.
@@ -28464,21 +28942,23 @@ private:
                        const machine::Instruction& alu, const std::optional<IntegerLoad>& input,
                        bool flags_live) const {
         using O = Opcode;
-        if (store.opcode != O::ScalarPointerStore || store.uses.size() != 2 ||
+        const bool symbolic = store.opcode != O::ScalarPointerStore;
+        if (store.uses.size() != (symbolic ? 1U : 2U) ||
             store.operands.size() > 3 || store.is_volatile_access || store.patch ||
             alu.patch || alu.has_side_effects || alu.may_store || alu.may_trap ||
             alu.defs.empty() || alu.operands.empty() || !alu.clobbers.empty() ||
             alu.defs.front().kind != machine::RegisterKind::Physical) return false;
         const auto dest = alu.defs.front();
-        const auto base = register_unit(function, store.uses.front());
+        const auto base = symbolic ? std::nullopt : register_unit(function, store.uses.front());
         const auto bits = store.uses.back().mode.bits;
         const auto width = dest.mode.bits;
-        if (!base || *base == dest.id || bits > width || width > 64 ||
+        if ((!symbolic && !base) || base == dest.id || bits > width || width > 64 ||
             register_unit(function, store.uses.back()) != dest.id ||
             (bits != 8 && bits != 16 && bits != 32 && bits != 64)) return false;
-        const auto address_reg = machine::Register::physical_register({static_cast<unsigned>(*base)}, machine::i64);
-        const machine::FrameAddressOperand address{
-            address_reg, static_cast<std::int32_t>(pointer_displacement(store, 2))};
+        const auto address_reg = machine::Register::physical_register(
+            {static_cast<unsigned>(base.value_or(0))}, machine::i64);
+        const auto address = symbolic ? store.operands.back() : machine::Operand{machine::FrameAddressOperand{
+            address_reg, static_cast<std::int32_t>(pointer_displacement(store, 2))}};
         O form = O::Invalid;
         std::optional<machine::Operand> source;
         const auto flags = machine::Register::physical_register(flags_storage, machine::i64);
@@ -28486,9 +28966,9 @@ private:
         if (alu.may_load) {
             // The other input is already in the destructive register.
             // Reversing a folded subtract would reverse the operands.
-            if (bits != width || alu.operands.size() != 3 ||
+            if (symbolic || bits != width || alu.operands.size() != 3 ||
                 alu.operands[1] != register_operand(address_reg) ||
-                pointer_displacement(alu, 2) != address.offset ||
+                pointer_displacement(alu, 2) != std::get<machine::FrameAddressOperand>(address).offset ||
                 alu.operands.front() != register_operand(dest)) return false;
             const auto operation = alu.opcode == O::ScalarFoldedAdd ? O::Add :
                 alu.opcode == O::ScalarFoldedAnd ? O::And : alu.opcode == O::ScalarFoldedOr ? O::Or :
@@ -28532,7 +29012,8 @@ private:
         }
         store.opcode = form;
         store.operands.clear();
-        store.uses = {address_reg};
+        store.uses.clear();
+        if (!symbolic) store.uses.push_back(address_reg);
         if (source) {
             store.operands.push_back(*source);
             if (const auto* reg = std::get_if<machine::RegisterOperand>(&*source))
@@ -28648,22 +29129,35 @@ private:
         for (auto& block : function.blocks) {
             auto& code = block.instructions;
             if (code.empty()) continue;
-            auto current = live.blocks[live.index(block.id)].out;
-            const auto read = [&](auto reg) { if (const auto id = unit(reg)) current.insert(*id); };
-            for (const auto& program : block.edge_programs)
-                for (const auto& op : program.instructions)
-                    for (const auto reg : op.uses) read(reg);
-            std::vector<native::LiveSet> after(code.size());
-            for (auto i = code.size(); i-- > 0;) {
-                const auto& op = code[i];
-                after[i] = current;
-                for (const auto* writes : {&op.defs, &op.clobbers})
-                    for (const auto reg : *writes)
-                        if (const auto id = unit(reg)) current.erase(*id);
-                for (const auto reg : op.uses) read(reg);
-                for (const auto reg : op.live_across_call) read(reg);
+            auto out = live.blocks[live.index(block.id)].out;
+            for (const auto& program : block.edge_programs) {
+                // Staging registers that the copies set first are not inputs.
+                native::DenseSet set(flags_storage.value + 1);
+                for (const auto& op : program.instructions) {
+                    for (const auto reg : op.uses)
+                        if (const auto id = unit(reg); id && !set.contains(*id)) out.insert(*id);
+                    for (const auto reg : op.defs)
+                        if (const auto id = unit(reg)) set.insert(*id);
+                }
             }
+            auto current = out;
+            const auto read = [&](auto reg) { if (const auto id = unit(reg)) current.insert(*id); };
+            std::vector<native::LiveSet> after(code.size());
             std::vector<bool> removed(code.size());
+            const auto walk = [&] {
+                current = out;
+                for (auto i = code.size(); i-- > 0;) {
+                    const auto& op = code[i];
+                    after[i] = current;
+                    if (removed[i]) continue;
+                    for (const auto* writes : {&op.defs, &op.clobbers})
+                        for (const auto reg : *writes)
+                            if (const auto id = unit(reg)) current.erase(*id);
+                    for (const auto reg : op.uses) read(reg);
+                    for (const auto reg : op.live_across_call) read(reg);
+                }
+            };
+            walk();
             const auto discard = [&](std::size_t i) {
                 removed[i] = true;
                 for (const auto def : code[i].defs) {
@@ -28686,7 +29180,7 @@ private:
                 }
                 if (options_.peephole2) shorten_integer_form(function, op, flags_live);
                 if (!options_.fold_memory_operands || i == 0 || removed[i - 1]) continue;
-                if (op.opcode == Opcode::ScalarPointerStore && !op.uses.empty()) {
+                if ((op.opcode == Opcode::ScalarPointerStore && !op.uses.empty()) || symbol_store(op)) {
                     const auto result = unit(op.uses.back());
                     if (!result || after[i].contains(*result)) continue;
                     auto j = i - 1;
@@ -28707,7 +29201,20 @@ private:
                            input && !after[i].contains(input->result) &&
                            memory_compare(*input, code[i - 1], op)) {
                     discard(i - 1);
+                } else if (const auto load = fold_loaded_operand(function, code, i, removed, after[i])) {
+                    discard(*load);
+                } else if (tests_equality(code, i)) {
+                    std::swap(op.operands[0], op.operands[1]);
+                    if (const auto other = fold_loaded_operand(function, code, i, removed, after[i])) discard(*other);
+                    else std::swap(op.operands[0], op.operands[1]);
                 }
+            }
+            if (options_.fold_memory_operands) {
+                walk();
+                for (std::size_t i = 0; i < code.size(); ++i)
+                    if (!removed[i] && ((options_.combine_addresses &&
+                                         fold_symbol_address(function, code, i, removed, after)) ||
+                                        fold_stored_constant(function, code, i, removed, after))) discard(i);
             }
             std::size_t index = 0;
             std::erase_if(code, [&](const auto&) { return removed[index++]; });
@@ -30010,12 +30517,18 @@ private:
         return register_name(view->storage_name, reg.mode.bits);
     }
 
+    std::string indexed_symbol(const machine::SymbolOperand& symbol, const std::string& index,
+                               std::uint64_t scale) const {
+        return symbol_with_addend(symbol) +
+            (scale == 1 ? "(" + index + ")" : "(," + index + "," + std::to_string(scale) + ")");
+    }
+
     std::string scalar_address(const machine::Function& function,
                                const machine::Instruction& value, bool indexed, bool load) const {
         if (const auto* symbol = std::get_if<machine::SymbolOperand>(&value.operands.front())) {
-            const auto scale = std::get<machine::ImmediateOperand>(value.operands[2]).value;
-            return symbol_with_addend(*symbol) + "(," + scalar_operand(function, value.operands[1]) +
-                   "," + std::to_string(scale) + ")";
+            if (!indexed) return symbol_with_addend(*symbol) + "(%rip)";
+            const auto scale = std::get<machine::ImmediateOperand>(value.operands[load ? 2 : 3]).value;
+            return indexed_symbol(*symbol, scalar_operand(function, value.operands[1]), scale);
         }
         const auto base = selected_view(function, value.uses.front())->storage_name;
         const auto index = indexed ? selected_view(function, value.uses[1])->storage_name
@@ -31435,7 +31948,8 @@ private:
                 instruction("jmp", "*" + label + "(," + scalar_operand(function, value.operands[1]) +
                                     "," + std::to_string(scale) + ")");
             } else if (value.may_load)
-                instruction("jmp", "*" + scalar_address(function, value, value.uses.size() == 2, true));
+                instruction("jmp", "*" + scalar_address(function, value, value.operands.size() > 1 &&
+                    std::holds_alternative<machine::RegisterOperand>(value.operands[1]), true));
             else
                 instruction("jmp", "*" + scalar_operand(function, value.operands.front()));
             break;
@@ -31499,9 +32013,12 @@ private:
                                                  : std::to_string(literal->value));
             if (const auto* slot = std::get_if<machine::StackSlotOperand>(&operand))
                 return memory(slot_offset(function, slot->slot) + slot->offset);
-            if (const auto* symbol = std::get_if<machine::SymbolOperand>(&operand))
+            if (const auto* symbol = std::get_if<machine::SymbolOperand>(&operand)) {
+                if (symbol->relocation.value == static_cast<std::uint16_t>(AddressRelocation::Absolute))
+                    return "$" + symbol_with_addend(*symbol);
                 return (symbol->jump_table ? jump_table_label(function, *symbol->jump_table)
                                            : symbol_with_addend(*symbol)) + "(%rip)";
+            }
             if (const auto* label = std::get_if<machine::BlockOperand>(&operand))
                 return block_label(function, label->target) + "(%rip)";
             if (const auto* stack = std::get_if<machine::AbiStackOperand>(&operand))
@@ -31547,16 +32064,22 @@ private:
         } else if (layout == Layout::Address || layout == Layout::CompareAddress || layout == Layout::X87Address) {
             const std::size_t at = value.opcode == O::SimdMemoryExtractPs ? 2 : 1;
             const bool indexed = value.operands.size() == at + 4;
-            const auto displacement = static_cast<std::int64_t>(integer(value.operands.size() - 1));
-            auto address = ((indexed || layout == Layout::CompareAddress) && displacement == 0
-                                ? std::string{} : std::to_string(displacement)) +
-                           "(" + render_register(reg(at));
-            if (indexed) {
-                address += "," + render_register(reg(at + 1));
-                const auto scale = integer(at + 2);
-                if (scale != 1) address += "," + std::to_string(scale);
+            std::string address;
+            if (const auto* symbol = std::get_if<machine::SymbolOperand>(&value.operands[at])) {
+                address = indexed ? indexed_symbol(*symbol, render_register(reg(at + 1)), integer(at + 2))
+                                  : render(value.operands[at]);
+            } else {
+                const auto displacement = static_cast<std::int64_t>(integer(value.operands.size() - 1));
+                address = ((indexed || layout == Layout::CompareAddress) && displacement == 0
+                               ? std::string{} : std::to_string(displacement)) +
+                          "(" + render_register(reg(at));
+                if (indexed) {
+                    address += "," + render_register(reg(at + 1));
+                    const auto scale = integer(at + 2);
+                    if (scale != 1) address += "," + std::to_string(scale);
+                }
+                address += ")";
             }
-            address += ")";
             if (layout == Layout::X87Address) {
                 append(std::move(address));
             } else if (value.may_store) {
@@ -31569,19 +32092,26 @@ private:
         } else if (layout == Layout::LeaIndexed) {
             const auto displacement = static_cast<std::int64_t>(integer(3));
             const auto scale = integer(2);
-            append((displacement == 0 ? std::string{} : std::to_string(displacement)) +
+            if (const auto* symbol = std::get_if<machine::SymbolOperand>(&value.operands.front()))
+                append(indexed_symbol(*symbol, render_register(reg(1)), scale));
+            else append((displacement == 0 ? std::string{} : std::to_string(displacement)) +
                    "(" + render_register(reg(0)) + "," + render_register(reg(1)) +
                    (scale == 1 && value.opcode != Opcode::ScalarIndexedPointer ? "" : "," + std::to_string(scale)) + ")");
             append(render_register(reg(4)));
         } else if (layout == Layout::FloatBinary || layout == Layout::VexFloatBinary ||
                    (value.operands.size() == 4 &&
-                    std::holds_alternative<machine::FrameAddressOperand>(value.operands.front()))) {
+                    (std::holds_alternative<machine::FrameAddressOperand>(value.operands.front()) ||
+                     std::holds_alternative<machine::SymbolOperand>(value.operands.front())))) {
             const auto& source = value.operands.front();
+            const auto arity = layout == Layout::VexFloatBinary ? 3U : 2U;
             std::size_t count = 1;
-            if (const auto* address = std::get_if<machine::FrameAddressOperand>(&source)) {
+            if (const auto* symbol = std::get_if<machine::SymbolOperand>(&source);
+                symbol && value.operands.size() == arity + 2) {
+                append(indexed_symbol(*symbol, render_register(reg(1)), integer(2)));
+                count += 2;
+            } else if (const auto* address = std::get_if<machine::FrameAddressOperand>(&source)) {
                 auto name = (address->offset == 0 ? std::string{} : std::to_string(address->offset)) +
                             "(" + render_register(address->base);
-                const auto arity = layout == Layout::VexFloatBinary ? 3U : 2U;
                 if (value.operands.size() == arity + 2) {
                     name += "," + render_register(reg(1));
                     if (integer(2) != 1) name += "," + std::to_string(integer(2));
@@ -31678,15 +32208,23 @@ private:
                 return std::get<machine::ImmediateOperand>(value.operands[position]).value;
             };
             const auto disp = static_cast<std::int64_t>(number(value.operands.size() - 1));
-            auto address = (disp == 0 ? std::string{} : std::to_string(disp)) + "(" + address_reg(1);
-            if (value.operands.size() == 5) {
-                address += "," + address_reg(2);
-                if (number(3) != 1) address += "," + std::to_string(number(3));
+            const bool indexed = value.operands.size() == 5;
+            std::string address;
+            if (const auto* symbol = std::get_if<machine::SymbolOperand>(&value.operands[1])) {
+                address = indexed ? indexed_symbol(*symbol, address_reg(2), number(3))
+                                  : symbol_with_addend(*symbol) + "(%rip)";
+            } else {
+                address = (disp == 0 ? std::string{} : std::to_string(disp)) + "(" + address_reg(1);
+                if (indexed) {
+                    address += "," + address_reg(2);
+                    if (number(3) != 1) address += "," + std::to_string(number(3));
+                }
+                address += ")";
             }
             const auto mnemonic = mnemonics[static_cast<unsigned>(selected) -
                                              static_cast<unsigned>(Opcode::ScalarFoldedLoad)];
             instruction(std::string(mnemonic) + suffix(dest.mode.bits),
-                address + "), " + register_name(canonical_storage_view({dest.id})->storage_name,
+                address + ", " + register_name(canonical_storage_view({dest.id})->storage_name,
                                                dest.mode.bits));
             return;
         }

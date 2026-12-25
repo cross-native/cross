@@ -651,10 +651,10 @@ public:
                                           opcode == Opcode::ScalarIndexedLoad;
                         const bool indexed = opcode == Opcode::ScalarIndexedLoad ||
                                              opcode == Opcode::ScalarIndexedStore;
-                        const bool symbolic = indexed && load && instruction.operands.size() == 3 &&
+                        const bool symbolic =
                             std::holds_alternative<machine::SymbolOperand>(instruction.operands.front());
                         if (instruction.defs.size() != (load ? 1U : 0U) ||
-                            instruction.uses.size() != 1U + (indexed && !symbolic) + !load ||
+                            instruction.uses.size() != 0U + !symbolic + indexed + !load ||
                             std::ranges::any_of(instruction.uses, [&](Register reg) { return !color(reg); }) ||
                             (load && !color(instruction.defs.front())) ||
                             !instruction.clobbers.empty() || instruction.may_load != load ||

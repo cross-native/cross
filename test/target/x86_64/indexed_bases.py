@@ -36,7 +36,7 @@ def check(level, flags, reuse, symbolic):
 
 for level in ("-O1", "-O2", "-O3", "-Os", "-Oz"):
     speed = level in ("-O1", "-O2", "-O3")
-    check(level, [], speed, False)
+    check(level, [], speed, level in ("-O2", "-O3"))
     check(level, pressure, speed, level in ("-O2", "-O3"))
 check("-O1", [*pressure, "-ffold-memory-operands"], True, True)
 for flag in ("-fPIC", "-fPIE", "-mcmodel=large", "-mcmodel=medium",

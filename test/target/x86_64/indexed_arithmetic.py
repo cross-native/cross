@@ -234,12 +234,12 @@ for level in ("-O2", "-O3"):
     for mask in select_masks:
         code = body(f"select_bit_{mask}")
         if mask in (16, 3):
-            assert not re.search(r"\tmovsd\s+\(%\w+,%", code), code
+            assert not re.search(r"\t(?:mov|v?add)sd\s+\(%\w+,%", code), code
         else:
             scale = "" if mask == 8 else f",{8 // mask}"
-            assert re.search(r"\tmovsd\s+\(%\w+,%\w+" + scale + r"\)", code), code
+            assert re.search(r"\t(?:mov|v?add)sd\s+\(%\w+,%\w+" + scale + r"\)", code), code
         single = body(f"single_bit_{mask}")
-        indexed = re.search(r"\tv?movss\s+\(%\w+,%\w+(?:,[24])?\)", single)
+        indexed = re.search(r"\tv?(?:mov|add)ss\s+\(%\w+,%\w+(?:,[24])?\)", single)
         if level == "-O3" or not re.search(r"\tj[a-z]+\s", single):
             assert bool(indexed) == (mask in (1, 2, 4)), single
     assert re.search(r"\tmov[lq]\s+\$(?:0|-15), [^\n]*\(", body("store_constants")), body("store_constants")

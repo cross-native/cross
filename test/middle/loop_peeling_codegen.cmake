@@ -69,7 +69,8 @@ endfunction()
 
 set(x86 -target x86_64-unknown-linux-gnu)
 set(x86_branch "\tj[a-z]+\t")
-set(x86_read "\t[a-z]+\t-?[0-9]*[(]%[a-z0-9]+(,%[a-z0-9]+,[0-9])?[)], ")
+# Of an address, or of a global with an index.
+set(x86_read "\t[a-z]+\t(-?[0-9]*[(]%[a-z0-9]+|[a-z_]+[-+0-9]*[(])(,%[a-z0-9]+,[0-9])?[)], ")
 if(TEST_ARCH STREQUAL "x86_64")
     foreach(mode O2 O3)
         compile(x86-${mode} -${mode} ${x86})

@@ -13,7 +13,7 @@ FLAGS = {
 }
 # Loads that name no stack slot: on x86-64 any operand in memory that is not the last one.
 LOAD = {
-    "x86_64": r"^\t(?!lea)\w+\t(?:[^\n,(]*\((?!%rsp)%[^)]*\)|__cross\w+[^\n,]*|\w+\(%rip\)), %",
+    "x86_64": r"^\t(?!lea)\w+\t(?:[^\n,(]*\((?!%rsp),?%[^)]*\)|__cross\w+[^\n,]*|\w+\(%rip\)), %",
     "aarch64": r"^\tldr[bh]? (?![^\n]*\[sp)",
     "mips": r"^\tl(?:[wdhb]u?|[wd]c1)\t(?![^\n]*\(\$sp\))",
 }

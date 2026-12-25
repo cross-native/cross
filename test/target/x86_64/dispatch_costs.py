@@ -50,7 +50,7 @@ for flags in (["-O2"], ["-O3"], ["-O3", "-fno-schedule-insns2"],
             assert bool(folded) == (len(flags) == 1), body("advance")
             assert ("setne" in body("merge_bits")) == (len(flags) > 1), body("merge_bits")
         if len(flags) == 1 or "-fno-fold-memory-operands" in flags:
-            indirect = re.search(r"jmp\s+\*\(", body("walk"))
+            indirect = re.search(r"jmp\s+\*\S*\(", body("walk"))
             assert bool(indirect) == (len(flags) == 1), body("walk")
         if len(flags) == 1 or "-fno-peephole2" in flags:
             first_mask = body("move_pair").split("andl", 1)[1].splitlines()
@@ -59,7 +59,7 @@ for flags in (["-O2"], ["-O3"], ["-O3", "-fno-schedule-insns2"],
             # Keep the table address inside the repeated dispatch.
             expected = 1 if "-fthread-jumps-limit=0" in flags else 3
             assert len(re.findall(r"jmp\s+\*", body("walk"))) == expected, body("walk")
-            assert len(re.findall(r"movl\s+\$\w+_steps,", body("walk"))) == expected, body("walk")
+            assert len(re.findall(r"jmp\s+\*\w+_steps\(", body("walk"))) == expected, body("walk")
         path = body("route")
         assert "call\tread_next" in path and "%rsp" in path, path
         if "-fno-optimize-sibling-calls" in flags:

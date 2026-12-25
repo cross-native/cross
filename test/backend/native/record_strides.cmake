@@ -31,7 +31,7 @@ foreach(function quad_sum quad_set wide_mix wide_set)
     string(FIND "${text}" "\n.size ${function}," end)
     string(SUBSTRING "${text}" 0 ${end} text)
     if(NOT text MATCHES "\tshlq\t[$][45], " OR
-       NOT text MATCHES "[0-9]+[(]%r[a-z0-9]+,%r[a-z0-9]+[)]" OR
+       NOT text MATCHES "[0-9]+[(]%r[a-z0-9]+(,%r[a-z0-9]+)?[)]" OR
        text MATCHES "\tleaq\t[(]%r[a-z0-9]+,%r[a-z0-9]+,1[)]")
         message(FATAL_ERROR "${function} forms its member addresses\n${text}")
     endif()
