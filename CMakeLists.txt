@@ -18162,6 +18162,11 @@ if(BUILD_TESTING)
         ARCHS mips aarch64 x86_64
         LABELS check.codegen middle backend.native feature.optimization feature.inline
         ARGS $<TARGET_FILE:cross_cc> "${CMAKE_SOURCE_DIR}/test/middle/inline_paths.x")
+    add_native_matrix_runtime(shared_values shared-values middle "middle;feature.optimization;feature.pointer")
+    cross_target_tests(cross_shared_values_codegen "${CMAKE_SOURCE_DIR}/test/middle/shared_values_codegen.py"
+        ARCHS mips aarch64 x86_64
+        LABELS check.codegen middle backend.native feature.optimization feature.pointer
+        ARGS $<TARGET_FILE:cross_cc> "${CMAKE_SOURCE_DIR}/test/middle/shared_values.x")
     add_native_matrix_runtime(inline_cycle inline-cycle middle "middle;feature.optimization")
     add_native_matrix_runtime(inline_cycle inline-cycle middle "middle;feature.optimization" -finline-limit=0)
     add_native_matrix_runtime(loop_fill loop-fill middle "middle;feature.optimization")

@@ -15467,6 +15467,40 @@ bool fold_address_merges(ManagedFunction& function,
     return !removed.empty();
 }
 
+// The operation of an integer type of its width that computes the same bits
+// for signed and unsigned operands, or the empty string. Narrower integers
+// than an address keep their types, whose signedness decides how an index is
+// widened.
+std::string modular_expression_key(const ManagedFunction& function, const hir::Module& hir_module,
+                                   const ManagedValue& value) {
+    if (value.kind != ValueKind::Binary || !integer_type(hir_module, value.type)) return {};
+    switch (value.binary) {
+    case BinaryOperation::Add:
+    case BinaryOperation::Subtract:
+    case BinaryOperation::Multiply:
+    case BinaryOperation::BitAnd:
+    case BinaryOperation::BitOr:
+    case BinaryOperation::BitXor: break;
+    default: return {};
+    }
+    const auto bits = type_bits(hir_module, value.type);
+    if (bits < hir_module.address_bits || bits > 64) return {};
+    auto result = "m" + std::to_string(bits) + ':' + std::to_string(static_cast<unsigned>(value.binary));
+    for (auto operand : value.operands) {
+        const auto* source = &function.values[operand.value];
+        while (source->kind == ValueKind::Cast && source->cast == CastOperation::Reinterpret &&
+               integer_type(hir_module, function.values[source->operands.front().value].type)) {
+            operand = source->operands.front();
+            source = &function.values[operand.value];
+        }
+        if (source->kind == ValueKind::ConstantInteger)
+            result += ":c" + std::to_string(mask_to(UInt128{source->integer, source->integer_high}, bits).low);
+        else
+            result += ':' + std::to_string(operand.value);
+    }
+    return result;
+}
+
 // Operands that are constants count by their value, as one constant in each
 // block that uses it is the same operand everywhere.
 void append_operand_keys(std::string& result, const ManagedFunction& function,
@@ -15487,6 +15521,7 @@ void append_operand_keys(std::string& result, const ManagedFunction& function,
 
 std::optional<std::string> redundant_expression_key(
     const ManagedFunction& function, const hir::Module& hir_module, const ManagedValue& value) {
+    if (auto key = modular_expression_key(function, hir_module, value); !key.empty()) return key;
     std::string result = std::to_string(static_cast<unsigned>(value.kind)) +
                          ':' + std::to_string(value.type.value);
     switch (value.kind) {
@@ -15583,6 +15618,22 @@ void eliminate_fully_redundant_expressions(
         owner.push_back(uses.definition_block(value.id));
     std::unordered_set<std::uint32_t> removed;
     ValueReplacements replacements;
+    // Reuses the earlier `from` for the equal value `id`. An unsigned result
+    // serves signed uses, but a signed one promises that it did not overflow.
+    const auto reuse = [&](ValueId id, ValueId from) {
+        auto& value = function.values[id.value];
+        const auto& earlier = function.values[from.value];
+        if (earlier.type == value.type) {
+            replacements.add(id, from);
+            removed.insert(id.value);
+            return true;
+        }
+        if (!unsigned_integer_type(hir_module, earlier.type) && !options.wrapv) return false;
+        value.kind = ValueKind::Cast;
+        value.cast = CastOperation::Reinterpret;
+        value.operands = {from};
+        return true;
+    };
     std::unordered_map<std::string, std::vector<ValueId>> available;
     // Keep definitions after leaving their dominator scope so a join can
     // find an expression on each edge. Search at most 64 definitions and
@@ -15658,17 +15709,11 @@ void eliminate_fully_redundant_expressions(
             }
             const auto key = redundant_expression_key(function, hir_module, value);
             if (!key) continue;
-            if (const auto found = available.find(*key); found != available.end()) {
-                replacements.add(id, found->second.back());
-                removed.insert(id.value);
-                continue;
-            }
+            if (const auto found = available.find(*key); found != available.end() &&
+                reuse(id, found->second.back())) continue;
             if (!shared(value)) {
                 const auto [found, inserted] = local.emplace(*key, id);
-                if (!inserted) {
-                    replacements.add(id, found->second);
-                    removed.insert(id.value);
-                }
+                if (!inserted && !reuse(id, found->second)) found->second = id;
                 continue;
             }
             const auto& predecessors = function.blocks[block_id.value].predecessors;
@@ -15703,7 +15748,7 @@ void eliminate_fully_redundant_expressions(
                         const auto& candidates = found->second;
                         for (std::size_t count = 0; count < candidates.size() && count < 64; ++count) {
                             const auto candidate = replacements.resolve(candidates[candidates.size() - 1 - count]);
-                            if (owner[candidate.value] &&
+                            if (owner[candidate.value] && function.values[candidate.value].type == phi.type &&
                                 dominators.dominates(*owner[candidate.value], predecessor)) {
                                 incoming = candidate;
                                 break;
@@ -23027,7 +23072,7 @@ bool hoist_successor_expressions(ManagedFunction& function, const hir::Module& h
                     const auto& others = function.blocks[successor.value].values;
                     return std::any_of(others.begin(), others.end(), [&](ValueId other) {
                         const auto& candidate = function.values[other.value];
-                        return hoistable(candidate) && ready(candidate, successor) &&
+                        return candidate.type == value.type && hoistable(candidate) && ready(candidate, successor) &&
                                redundant_expression_key(function, hir_module, candidate) == key;
                     });
                 });
