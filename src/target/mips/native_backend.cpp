@@ -7026,12 +7026,65 @@ private:
                 ? floating_binary_opcode(value.binary)
                 : integer_binary_opcode(value.binary),
             value.location);
+        // A register can hold anything above the bits of a byte or halfword.
+        // The operations that would see that take the words it extends to.
+        using B = mir::BinaryOperation;
+        const bool equality = value.binary == B::Equal || value.binary == B::NotEqual;
+        const auto constant = [&](mir::ValueId id) { return source_->values[id.value].kind == ValueKind::ConstantInteger; };
+        // Whether the register of OPERAND already is that word: loads extend
+        // by the sign of their type.
+        const auto extended = [&](mir::ValueId operand, bool sign) {
+            const auto& input = source_->values[operand.value];
+            switch (input.kind) {
+            case ValueKind::Load: case ValueKind::PointerLoad: case ValueKind::IndexedLoad: case ValueKind::GlobalLoad:
+                return is_signed_integer(hir_, input.type) == sign && !unaligned_pointer_access(input);
+            case ValueKind::ConstantInteger: return (input.integer >> (type_bits(hir_, input.type) - 1U) & 1U) == 0;
+            default: return false;
+            }
+        };
+        const auto extension = [&]() -> std::optional<Opcode> {
+            const auto& operand = hir_.type(source_type);
+            if (operand.kind != hir::Type::Kind::Builtin || is_floating(hir_, source_type) ||
+                operand.builtin == BuiltinType::Bool || type_bits(hir_, source_type) >= 32) return std::nullopt;
+            switch (value.binary) {
+            case B::ShiftRightArithmetic: case B::SignedDivide: case B::SignedRemainder: case B::SignedLess:
+            case B::SignedLessEqual: case B::SignedGreater: case B::SignedGreaterEqual: return Opcode::Sext;
+            case B::ShiftRightLogical: case B::UnsignedDivide: case B::UnsignedRemainder: case B::UnsignedLess:
+            case B::UnsignedLessEqual: case B::UnsignedGreater: case B::UnsignedGreaterEqual: return Opcode::Zext;
+            case B::Equal: case B::NotEqual:
+                // Either one compares right.
+                return std::ranges::all_of(value.operands, [&](mir::ValueId id) { return constant(id) || extended(id, true); })
+                    ? Opcode::Sext : Opcode::Zext;
+            default: return std::nullopt;
+            }
+        }();
+        const bool shift = value.binary == B::ShiftRightArithmetic || value.binary == B::ShiftRightLogical;
         for (const auto operand : value.operands) {
-            const auto source = reg(operand);
+            auto source = reg(operand);
+            if (extension && (!shift || result.uses.empty()) &&
+                !(equality && extended(operand, *extension == Opcode::Sext))) {
+                const auto word = create_integer_temporary(current_, machine::i32, value.location, "extended");
+                if (constant(operand)) {
+                    const auto& input = source_->values[operand.value];
+                    const auto unused = 32U - type_bits(hir_, input.type);
+                    const auto top = static_cast<std::uint32_t>(input.integer) << unused;
+                    prelude_.push_back(constant_instruction(word, *extension == Opcode::Zext ? top >> unused
+                        : static_cast<std::uint32_t>(static_cast<std::int32_t>(top) >> unused), value.location));
+                } else {
+                    prelude_.push_back(register_instruction(*extension, word, {source}, value.location));
+                }
+                source = word;
+            }
             result.operands.push_back(register_operand(source));
             result.uses.push_back(source);
         }
         result.defs.push_back(reg(value.id));
+        if (extension && reg(value.id).mode != machine::i32 && !mir::is_comparison(value.binary)) {
+            const auto word = create_integer_temporary(current_, machine::i32, value.location, "extended.result");
+            result.defs.front() = word;
+            prelude_.push_back(std::move(result));
+            return register_instruction(Opcode::Reinterpret, reg(value.id), {word}, value.location);
+        }
         if (result.opcode == Opcode::Invalid) {
             unsupported(value, "the selected scalar operation");
         }
@@ -17535,7 +17588,8 @@ private:
             if (const auto* amount = immediate();
                 amount && amount->value >= 1 && amount->value < bits &&
                 (bits == 32 || (bits == 64 && mips3))) {
-                known.zero = bits - static_cast<unsigned>(amount->value);
+                const auto shifted = static_cast<unsigned>(amount->value);
+                known.zero = std::max(1U + shifted, std::min<unsigned>(bits, input(0).zero)) - shifted;
             } else if (bits == 32 && mips3) {
                 known.sign = 32;
             }
