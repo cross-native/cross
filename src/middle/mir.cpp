@@ -42295,14 +42295,20 @@ void optimize_after_inlining(ManagedModule& module, hir::Module& hir_context,
     const auto number = [&](ManagedFunction& function) {
         eliminate_fully_redundant_expressions(function, hir_module, subtarget, options, byte_pointers);
     };
-    const auto forward = [&](ManagedFunction& function) {
+    // Forwarded values can make later operations and tests constant.
+    const auto forward_memory = [&](ManagedFunction& function) {
         const auto room = call_register_room(function, hir_module, subtarget, options);
         if (!forward_memory_values(function, hir_module, subtarget.target(), group_effects, &room,
-                                   &options.floating_environment)) return false;
+                                   &options.floating_environment)) return PassResult::unchanged();
         (void)bind_calls(function);
-        // Forwarded values can make later operations and tests equal.
-        number(function);
-        return true;
+        return options.tree_ccp && propagate_constants(function) && fold_constant_branches(function)
+            ? PassResult::changed_cfg() : PassResult::changed_values();
+    };
+    // They can also make operations and tests equal.
+    const auto forward = [&](ManagedFunction& function) {
+        const auto result = forward_memory(function);
+        if (result.changed) number(function);
+        return result;
     };
 
     FunctionPassManager pipeline;
@@ -42386,7 +42392,7 @@ void optimize_after_inlining(ManagedModule& module, hir::Module& hir_context,
         pipeline.add(
             PassId::MemoryValueForwarding,
             [&](ManagedFunction& function, FunctionAnalysisManager&) {
-                return forward(function) ? PassResult::changed_values() : PassResult::unchanged();
+                return forward(function);
             });
     }
     if (options.tree_ccp) {
@@ -42539,11 +42545,7 @@ void optimize_after_inlining(ManagedModule& module, hir::Module& hir_context,
         pipeline.add(
             PassId::MemoryValueForwarding,
             [&](ManagedFunction& function, FunctionAnalysisManager&) {
-                const auto room = call_register_room(function, hir_module, subtarget, options);
-                return forward_memory_values(function, hir_module, subtarget.target(), group_effects, &room,
-                                             &options.floating_environment)
-                    ? PassResult::changed_values()
-                    : PassResult::unchanged();
+                return forward_memory(function);
             });
     }
     // Forwarding leaves the stores whose every load it replaced.
@@ -42917,7 +42919,7 @@ void optimize_after_inlining(ManagedModule& module, hir::Module& hir_context,
         pipeline.add(
             PassId::MemoryValueForwarding,
             [&](ManagedFunction& function, FunctionAnalysisManager&) {
-                return forward(function) ? PassResult::changed_values() : PassResult::unchanged();
+                return forward(function);
             });
     }
     // The copies of a store to one place overwrite each other.

@@ -14712,6 +14712,64 @@ if(BUILD_TESTING)
                 -P "${CMAKE_SOURCE_DIR}/test/middle/range_tests.cmake")
     set_tests_properties(cross_range_tests_codegen PROPERTIES
         LABELS "check.compile;arch.x86_64;middle;backend.native;feature.optimization;opt.O2")
+    # Values that one operation, no operation, or no memory access gives.
+    foreach(short_source forwarded_constants)
+        set(short_file "${CMAKE_SOURCE_DIR}/test/middle/${short_source}.x")
+        string(REPLACE "_" "-" short_output ${short_source})
+        foreach(level O0 O2 O3 Os)
+            set(short_test cross_runtime_${short_source}_${level})
+            add_test(NAME ${short_test}
+                COMMAND "${CMAKE_COMMAND}"
+                    -DCC=$<TARGET_FILE:cross_cc> -DHOST_CXX=${CMAKE_CXX_COMPILER}
+                    -DSOURCE=${short_file} -DRUNNER=${CMAKE_SOURCE_DIR}/test/support/native_entry.cpp
+                    -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/runtime-${short_output}-${level}
+                    -DENTRY=test_entry -DEXPECTED=0 "-DCC_FLAGS=-${level};-fno-eval-calls;-fcheck-machine-writes"
+                    -P "${CMAKE_SOURCE_DIR}/test/support/run_native.cmake")
+            set_tests_properties(${short_test} PROPERTIES
+                LABELS "check.runtime;arch.x86_64;backend.native;middle;feature.optimization;opt.${level}")
+        endforeach()
+        foreach(level O2 Os)
+            set(short_test cross_runtime_${short_source}_aarch64_${level})
+            add_test(NAME ${short_test}
+                COMMAND "${CMAKE_COMMAND}"
+                    -DCC=$<TARGET_FILE:cross_cc> -DAS=$<TARGET_FILE:cross_as> -DLD=$<TARGET_FILE:cross_ld>
+                    -DSOURCE=${short_file} -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/runtime-${short_output}-aarch64-${level}
+                    -DOPT_LEVEL=-${level} "-DFLAGS=-fno-eval-calls -fcheck-machine-writes"
+                    -P "${CMAKE_SOURCE_DIR}/test/target/aarch64/codegen/runtime.cmake")
+            set_tests_properties(${short_test} PROPERTIES
+                LABELS "check.runtime;arch.aarch64;backend.native;middle;feature.optimization;opt.${level}"
+                SKIP_REGULAR_EXPRESSION "skipping:")
+        endforeach()
+        foreach(short_cpu vr4300 mips32r2)
+            # The script's own CPUs are the VR4300 and the R3000.
+            set(short_isas "isa.vr4300;isa.r3000")
+            set(short_cpus)
+            if(short_cpu STREQUAL "mips32r2")
+                set(short_isas isa.mips32r2)
+                set(short_cpus -DMIPS_CPUS=mips32r2 -DQEMU_CPU=MIPS64R2-generic)
+            endif()
+            set(short_test cross_runtime_${short_source}_${short_cpu})
+            add_test(NAME ${short_test}
+                COMMAND "${CMAKE_COMMAND}"
+                    -DCC=$<TARGET_FILE:cross_cc> -DSOURCE=${short_file}
+                    -DSTARTUP=${CMAKE_SOURCE_DIR}/test/support/mips_entry_start.s
+                    -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/runtime-${short_output}-${short_cpu}
+                    ${short_cpus} -DRUNTIME_TIMEOUT=90
+                    -DEXPECTED=P "-DCC_FLAGS=-O2;-fno-eval-calls;-fcheck-machine-writes"
+                    -P "${CMAKE_SOURCE_DIR}/test/language/semantics/mips.cmake")
+            set_tests_properties(${short_test} PROPERTIES
+                LABELS "check.runtime;arch.mips;backend.native;middle;feature.optimization;${short_isas};endian.big;endian.little;opt.O2"
+                SKIP_REGULAR_EXPRESSION "skipping MIPS")
+        endforeach()
+        foreach(target x86_64 aarch64 vr4300)
+            string(REPLACE vr4300 mips short_arch ${target})
+            add_test(NAME cross_${short_source}_codegen_${target}
+                COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/test/middle/instruction_limits.py"
+                        $<TARGET_FILE:cross_cc> ${target} "${short_file}")
+            set_tests_properties(cross_${short_source}_codegen_${target} PROPERTIES
+                LABELS "check.codegen;arch.${short_arch};backend.native;middle;feature.optimization;opt.O2")
+        endforeach()
+    endforeach()
     set(access_merge_source "${CMAKE_SOURCE_DIR}/test/middle/access_merge.x")
     foreach(mode O0 O2 O3 Os Oz no-store-merging)
         set(flags "-${mode}")
