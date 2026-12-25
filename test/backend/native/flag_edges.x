@@ -175,6 +175,43 @@ global i32 join_result(in u32 x, in u32 y, in i32 tag, in volatile u32 *p) {
     return (i32)x < 0 ? 3 : 4;
 }
 
+[[noinline, link_name("both")]]
+global u64 both(in i32 x, in i32 y, in i32 z) {
+    return (x == 3) & (y < z) ? scramble((u64)(u32)y) : 5u64;
+}
+
+[[noinline, link_name("either")]]
+global u64 either(in i32 x, in i32 y, in i32 z, in volatile bool *p) {
+    bool one = (x == 3) | (y < z);
+    *p = one;
+    return one ? scramble((u64)(u32)y) : 5u64;
+}
+
+// The edge that repeats the loop exchanges two registers.
+[[noinline, link_name("edge_copies")]]
+global u32 edge_copies(in volatile u8 *p, in u8 mask, in u32 x, in u32 y) {
+    u8 left;
+    do {
+        left = p[x] & mask;
+        u32 next = x;
+        x = y;
+        y = next;
+    } while (left != 0u8);
+    return x * 3u32 + y;
+}
+
+[[noinline, link_name("sign_copies")]]
+global u32 sign_copies(in volatile i32 *p, in i32 step, in u32 x, in u32 y) {
+    i32 left;
+    do {
+        left = p[x] + step;
+        u32 next = x;
+        x = y;
+        y = next;
+    } while (left < 0);
+    return x * 3u32 + y + (u32)left;
+}
+
 global u32 test_entry() {
     volatile u64 wide = 0u64;
     volatile u32 narrow = 0u32;
@@ -218,6 +255,14 @@ global u32 test_entry() {
         join_result(0x7fffffffu32, 1, 0, &narrow) != 3) return 23;
     if (join_call(5, 5, 0, &wide) != 3 || wide != 96 ||
         join_call(5, 3, 1, &wide) != 4) return 24;
+    volatile bool one = wide == wide;
+    if (both(3, 1, 2) != 108 || both(3, 2, 2) != 5 || both(4, 1, 2) != 5) return 25;
+    if (either(4, 2, 2, &one) != 5 || one) return 26;
+    if (either(4, 1, 2, &one) != 108 || !one || either(3, 2, 2, &one) != 117) return 27;
+    volatile u8 bytes[3] = {0u8, 0x31u8, 0x40u8};
+    if (edge_copies(bytes, 15u8, 1, 2) != 5 || edge_copies(bytes, 15u8, 2, 0) != 2) return 28;
+    volatile i32 words[3] = {0, -9, 4};
+    if (sign_copies(words, 3, 1, 2) != 12 || sign_copies(words, 3, 2, 0) != 9) return 29;
     return 0;
 }
 

@@ -45,6 +45,10 @@ def check(target, enabled):
         expect("retreat", r"\bleal\s+-13\(", 1)
         expect("zero", r"\b(?:testq|cmpq)\s", 1)
         expect("wrapped", r"\b(?:testl|cmpl)\s", 0)
+        # The logic on two conditions answers the branch on them.
+        expect("both", r"\btest", 0)
+        expect("edge_copies", r"\btest", 0)
+        expect("sign_copies", r"\b(?:test|cmp)", 0)
 
 
 targets = {"x86_64": "x86_64-unknown-linux-gnu", "aarch64": "aarch64-none-elf"}

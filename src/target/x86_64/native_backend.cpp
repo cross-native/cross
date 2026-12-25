@@ -1992,7 +1992,7 @@ public:
         bind_result(start);
     }
 
-    void layout_test() {
+    void zero_test() {
         const auto input = value_.uses.front();
         const auto assigned = color(input);
         if (options_.fold_memory_operands && !assigned && !rematerialized_immediate(function_, input)) {
@@ -26668,6 +26668,8 @@ public:
         case Opcode::SimdAndl: case Opcode::SimdAndq: case Opcode::ScalarFoldedAnd:
         case Opcode::SimdOrl:  case Opcode::SimdOrq:  case Opcode::ScalarFoldedOr:
         case Opcode::SimdXorl: case Opcode::SimdXorq: case Opcode::ScalarFoldedXor:
+        case Opcode::SimdAndb: case Opcode::SimdAndw: case Opcode::SimdOrb: case Opcode::SimdOrw:
+        case Opcode::SimdXorb: case Opcode::SimdXorw:
             return true;
         default: return false;
         }
@@ -27986,10 +27988,10 @@ private:
         // A self-TEST and CMP with zero agree on all condition codes.
         if (!op.uses.empty()) {
             const auto* imm = std::get_if<machine::ImmediateOperand>(&op.operands[0]);
-            if ((form == Opcode::SimdCmpl || form == Opcode::SimdCmpq) &&
-                imm && imm->value == 0 && imm->high == 0) return Effect::Zero;
-            if ((form == Opcode::SimdTestl || form == Opcode::SimdTestq) &&
-                op.operands[0] == op.operands[1]) return Effect::Zero;
+            if ((form == Opcode::SimdCmpb || form == Opcode::SimdCmpw || form == Opcode::SimdCmpl ||
+                 form == Opcode::SimdCmpq) && imm && imm->value == 0 && imm->high == 0) return Effect::Zero;
+            if ((form == Opcode::SimdTestb || form == Opcode::SimdTestw || form == Opcode::SimdTestl ||
+                 form == Opcode::SimdTestq) && op.operands[0] == op.operands[1]) return Effect::Zero;
         }
         switch (decode_opcode(form)) {
         case Opcode::SimdCmpb: case Opcode::SimdCmpw:
@@ -28887,7 +28889,7 @@ private:
             const auto& branch = owner.instructions.back();
             const auto predicate = branch.condition_predicate;
             if (branch.kind != machine::InstructionKind::ConditionalBranch ||
-                predicate.empty() || !flags_condition(predicate).empty()) continue;
+                (!predicate.empty() && !flags_condition(predicate).empty())) continue;
             auto result = branch;
             std::vector<machine::Instruction> prefix;
             const auto before_branch = std::ranges::find_if(owner.edge_programs, [](const auto& edge) { return !edge.target; });
@@ -28917,8 +28919,10 @@ private:
                 else exit->instructions.insert(exit->instructions.begin(), std::move(restore));
             }
 
-            auto selected = SimdSelection(function, subtarget_, options_, homes, branch, prefix).predicate(
-                std::move(advance));
+            SimdSelection selection(function, subtarget_, options_, homes, branch, prefix);
+            auto selected = Opcode::FlagsNe;
+            if (predicate.empty()) selection.zero_test();
+            else selected = selection.predicate(std::move(advance));
             if (advances) selected = selected == Opcode::FlagsEq ? Opcode::FlagsBackedgeEq : Opcode::FlagsBackedgeUlt;
             const auto flags = machine::Register::physical_register(flags_storage, machine::i64);
             result.condition_predicate = selected;
@@ -31129,11 +31133,7 @@ private:
         const bool speculative_advance = transfer.condition_predicate == Opcode::FlagsBackedgeEq ||
                                          transfer.condition_predicate == Opcode::FlagsBackedgeUlt;
         copy_edge(std::nullopt);
-        auto true_pred = transfer.condition_predicate;
-        if (true_pred.empty()) {
-            SimdSelection(function, subtarget_, options_, homes, transfer, code).layout_test();
-            true_pred = Opcode::FlagsNe;
-        }
+        const auto true_pred = transfer.condition_predicate;
         const auto false_pred = inverse_flags(true_pred);
         if (speculative_advance) {
             branch(truth, true_pred);

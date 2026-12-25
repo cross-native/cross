@@ -97,7 +97,9 @@ void reuse_flags(machine::Function& fn, const FlagReusePolicy& policy) {
                 }
                 if (effect != Effect::Preserve && effect != Effect::Transfer) return !changes.empty();
             }
-            if (changes.empty() || !block.edge_programs.empty()) return false;
+            if (changes.empty() || std::ranges::any_of(block.edge_programs, [&](const auto& edge) {
+                    return std::ranges::any_of(edge.instructions, reads);
+                })) return false;
             if (!live) live = compute_liveness(fn, 1, [&](Register reg) -> std::optional<std::size_t> {
                 if (reg == policy.flags) return 0;
                 return {};
