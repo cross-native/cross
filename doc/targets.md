@@ -294,11 +294,14 @@ and checks that the new allocation keeps the address in a register.
 
 With `-frematerialize`, a speed build can restore a frame address or
 integer constant after a call with one instruction when its cost is
-below that of saving and reloading the register. With `-fipa-ra`, a
-direct caller of a private function can keep values in integer registers
-that the function and its callees leave untouched. Recursive cycles
-retain their conservative clobbers. Argument and result registers and
-declared clobbers remain part of the call interface.
+below that of saving and reloading the register. An integer constant that
+is an argument or a result is written to its register directly. With
+`-fipa-ra`, a direct caller of a private function can keep values in
+integer registers that the function and its callees leave untouched. An
+argument that they only read is still in its register after the call, so
+with `-fcprop-registers` a later call can use it again without a copy.
+Recursive cycles retain their conservative clobbers. The result registers
+and declared clobbers remain part of the call interface.
 
 A flag-free 64-bit sum can use `lea` to read an incoming register when
 this removes its only copy. With `-fmachine-combine` and
@@ -357,9 +360,11 @@ when every live range initially got a register.
 With `-fpeephole2` at speed, the allocator can move a zero extension
 to the register of a 32-bit producer. This lets the dword write supply
 the full 64-bit result when the upper bits are known to be clear.
-Scalar integer loads through pointers can retain incoming registers
-at speed. Their spill sequences use the same accumulator for the
-address and result when both are in memory.
+Scalar integer loads and stores through pointers can retain incoming
+registers. A spilled address and result use the same accumulator.
+Scalars move directly between their registers and local or global
+storage, and `-fmachine-combine` stores constants of up to 32
+sign-extended bits without a register.
 
 With `-fcompare-branch-fusion`, testing an integer comparison's sole result
 against zero can branch on the original flags. With

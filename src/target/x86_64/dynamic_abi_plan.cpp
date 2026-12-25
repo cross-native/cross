@@ -295,14 +295,35 @@ std::vector<std::size_t> allocation_order(
     return result;
 }
 
+// `registered` tells which registers the function's own ABI lets it change.
 bool build_plan(const hir::Module& module,
                 const mir::ManagedFunction& managed,
                 const hir::Function& function,
+                const Subtarget& subtarget,
+                const CompilerOptions& options,
+                const PreservedRegisterRanges& registered,
                 DynamicAbiPlan& plan,
                 std::span<const std::string_view> extra = {}) {
-    std::vector<std::string_view> gprs{
+    // At speed, RDI and RSI keep the values of callers across private calls.
+    // For size the first arguments take registers without a REX prefix. The
+    // first one, often the same object from call to call, takes a register
+    // that no result overwrites.
+    const bool size = options.optimize_for == OptimizationGoal::Size ||
+                      options.optimize_for == OptimizationGoal::MinimumSize;
+    std::vector<std::string_view> results{
         "rax", "r11", "r10", "r9", "r8", "rcx", "rdx"};
-    if (!extra.empty()) gprs.insert(gprs.end(), extra.begin(), extra.end());
+    auto gprs = results;
+    if (size) {
+        gprs = {"rdi", "rax", "rcx", "rsi", "rdx", "r8", "r9", "r10", "r11"};
+        const auto& abi = *model_registry().find_abi(function.abi);
+        std::erase_if(gprs, [&](std::string_view name) {
+            const auto& range = registered[find_register_view(name)->storage_id];
+            return (name == "rdi" || name == "rsi") &&
+                (range.begin != range.end || register_reserved(subtarget.target(), options, abi, name));
+        });
+    }
+    for (const auto name : extra)
+        if (std::ranges::find(gprs, name) == gprs.end()) gprs.push_back(name);
     std::vector<std::string_view> simd{
         "xmm0", "xmm5", "xmm4", "xmm3", "xmm2", "xmm1"};
     // Retained views cannot also carry a private result or be overwritten
@@ -318,6 +339,7 @@ bool build_plan(const hir::Module& module,
             });
         };
         std::erase_if(gprs, preserved);
+        std::erase_if(results, preserved);
         std::erase_if(simd, preserved);
     }
 
@@ -334,8 +356,9 @@ bool build_plan(const hir::Module& module,
     plan.function = function.id;
     plan.call.arguments.resize(function.parameters.size());
     const auto affinity = returned_parameter(managed);
-    const auto order =
+    auto order =
         allocation_order(managed, function.parameters.size(), affinity);
+    if (size) std::ranges::sort(order);
     std::size_t next_gpr = 0;
     std::size_t next_simd = 0;
     std::size_t stack_offset = 0;
@@ -425,7 +448,7 @@ bool build_plan(const hir::Module& module,
                                    ? 1U
                                    : static_cast<unsigned>(
                                          (result.mode.bits + 63U) / 64U);
-            if (count > (floating ? simd.size() : gprs.size())) return false;
+            if (count > (floating ? simd.size() : results.size())) return false;
             for (unsigned piece = 0; piece < count; ++piece) {
                 const auto bits = static_cast<std::uint16_t>(
                     std::min<unsigned>(
@@ -433,7 +456,7 @@ bool build_plan(const hir::Module& module,
                 const auto reg =
                     floating
                         ? std::string(simd[piece])
-                        : std::string(gprs[piece]);
+                        : std::string(results[piece]);
                 result.pieces.push_back(
                     {{LocationKind::Register, reg, 0},
                      static_cast<std::uint16_t>(piece * 64U), bits,
@@ -470,6 +493,11 @@ bool build_plan(const hir::Module& module,
             "flags",
         };
     }
+    for (const auto& argument : plan.call.arguments)
+        for (const auto& piece : argument.pieces)
+            if (piece.location.kind == LocationKind::Register &&
+                std::ranges::find(plan.clobbers, piece.location.reg) == plan.clobbers.end())
+                plan.clobbers.push_back(piece.location.reg);
     return true;
 }
 
@@ -512,7 +540,8 @@ void place_overflow(const hir::Module& module, const mir::ManagedFunction& body,
     for (unsigned n = 1; n <= count && peak <= available - n; ++n) {
         // Reuse the ordinary placement to keep multi-piece values whole.
         DynamicAbiPlan trial;
-        if (!build_plan(module, body, entity, trial, std::span(extra).first(n))) continue;
+        if (!build_plan(module, body, entity, subtarget, options, registered, trial, std::span(extra).first(n)))
+            continue;
         if (trial.call.used_stack_size >= plan.call.used_stack_size) continue;
         const auto cost = price(trial.call, available - n);
         if (cost > best || (cost == best &&
@@ -615,7 +644,8 @@ void weigh_private_calls(const mir::ManagedModule& managed, const hir::Module& m
 
 } // namespace
 
-std::array<bool, 64> fixed_contract_registers(const DynamicAbiPlan& plan, const hir::Function& entity) {
+std::array<bool, 64> fixed_contract_registers(const DynamicAbiPlan& plan, const hir::Function& entity,
+                                              bool arguments) {
     std::array<bool, 64> used{};
     for (const auto& name : entity.clobbers)
         if (const auto* view = find_register_view(name)) used[view->storage_id] = true;
@@ -624,7 +654,8 @@ std::array<bool, 64> fixed_contract_registers(const DynamicAbiPlan& plan, const 
             if (piece.location.kind == LocationKind::Register)
                 used[find_register_view(piece.location.reg)->storage_id] = true;
     };
-    for (const auto& argument : plan.call.arguments) transport(argument.pieces);
+    if (arguments)
+        for (const auto& argument : plan.call.arguments) transport(argument.pieces);
     if (plan.result) transport(plan.result->pieces);
     return used;
 }
@@ -692,7 +723,8 @@ DynamicAbiPlans build_dynamic_abi_plans(
         const auto* body = managed.find(function.id);
         if (!body) continue;
         DynamicAbiPlan plan;
-        if (build_plan(hir_module, *body, function, plan)) {
+        if (build_plan(hir_module, *body, function, subtarget, options, result.abi_preserved_ranges(function.abi),
+                       plan)) {
             if (const auto* fallback = model_registry().find_abi(function.abi)) {
                 plan.preserved_views = fallback->call_preserved_views;
                 if (!options.ipa_ra) plan.clobbers = fallback->call_clobbers;

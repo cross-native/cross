@@ -36,7 +36,9 @@ native::PrivateCallSummary written_registers(const machine::Function& function) 
         if (unit && unit->value < touched.size()) touched[unit->value] = true;
     };
     const auto inspect = [&](const machine::Instruction& op) {
-        for (const auto reg : op.defs) note(reg);
+        // A marker only names the register that a value is in already.
+        if (op.opcode != Opcode::IntrinsicNoop)
+            for (const auto reg : op.defs) note(reg);
         for (const auto reg : op.clobbers) note(reg);
         for (const auto& reservation : op.register_reservations)
             if (reservation.unit.value < touched.size()) touched[reservation.unit.value] = true;
@@ -54,7 +56,8 @@ native::PrivateCallSummary written_registers(const machine::Function& function) 
 }
 
 void refine_contract(DynamicAbiPlan& plan, const hir::Function& entity, const native::PrivateCallSummary& summary) {
-    auto used = fixed_contract_registers(plan, entity);
+    // An argument that the body only reads still holds its value afterwards.
+    auto used = fixed_contract_registers(plan, entity, false);
     for (auto reg : summary.clobbers) used.at(reg.value) = true;
     std::erase_if(plan.clobbers, [&](const auto& name) {
         const auto* view = find_register_view(name);
@@ -71,7 +74,7 @@ void lower_jobs(const mir::ManagedModule& module, const hir::Module& hir, Dynami
                 const CompilerOptions& options, Diagnostics& diagnostics, Job job) {
     const auto count = module.functions.size();
     const auto jobs = options.print_machine_after.empty() ? options.jobs : 1;
-    if (!options.ipa_ra || options.optimize_for != OptimizationGoal::Speed || plans.entries().empty()) {
+    if (!options.ipa_ra || plans.entries().empty()) {
         native::run_function_jobs(count, jobs, diagnostics, [&](auto i, Diagnostics& local) {
             job(i, local, false);
         });
@@ -445,7 +448,7 @@ public:
         if (diagnostics.errors() != 0) return {};
 
         machine::Module result;
-        if (options.ipa_ra && options.optimize_for == OptimizationGoal::Speed && !dynamic_plans.entries().empty()) {
+        if (options.ipa_ra && !dynamic_plans.entries().empty()) {
             result.functions.resize(managed_module.functions.size());
             lower_jobs(managed_module, hir_module, dynamic_plans, options, diagnostics,
                 [&](std::size_t index, Diagnostics& local, bool summarize) -> std::optional<native::PrivateCallSummary> {

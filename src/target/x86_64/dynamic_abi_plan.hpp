@@ -46,7 +46,10 @@ struct DynamicAbiPlan {
     PreservedRegisterRanges preserved_ranges;
 };
 
-std::array<bool, 64> fixed_contract_registers(const DynamicAbiPlan& plan, const hir::Function& entity);
+// The registers that a call by `plan` writes whatever the body does: its
+// result, declared clobbers, and, unless left out, its arguments.
+std::array<bool, 64> fixed_contract_registers(const DynamicAbiPlan& plan, const hir::Function& entity,
+                                              bool arguments = true);
 
 class DynamicAbiPlans {
 public:
