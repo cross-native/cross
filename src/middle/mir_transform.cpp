@@ -2884,4 +2884,71 @@ bool merge_block_chains(ManagedFunction& function, bool test_only,
     return true;
 }
 
+bool repeat_comparisons(ManagedFunction& function, const hir::Module& module, const TargetInfo& target,
+                        const floating::Environment& environment, FunctionAnalysisManager& analyses) {
+    const bool flags = !target.cost_model.equality_branch;
+    const auto boolean = module.builtin(BuiltinType::Bool);
+    const auto& uses = analyses.uses();
+    const std::function<bool(const ValueUse&, unsigned)> reads_flags = [&](const ValueUse& use, unsigned depth) {
+        if (use.kind == UseKind::Terminator)
+            return function.blocks[use.block.value].terminator.kind == TerminatorKind::ConditionalBranch;
+        if (use.kind != UseKind::Operand || !flags) return false;
+        const auto& reader = function.values[use.user->value];
+        if (reader.kind == ValueKind::Select) return use.index == 0;
+        const bool logic = reader.type == boolean &&
+            (reader.kind == ValueKind::Binary
+                 ? reader.binary == BinaryOperation::BitAnd || reader.binary == BinaryOperation::BitOr
+                 : reader.kind == ValueKind::Unary && reader.unary == UnaryOperation::IsZero);
+        const auto& next = uses.uses(reader.id);
+        return logic && depth < 4 && !next.empty() && std::ranges::all_of(next, [&](const ValueUse& other) {
+            return other.block == use.block && reads_flags(other, depth + 1);
+        });
+    };
+    std::vector<unsigned> depths;
+    const auto depth = [&](BlockId block) {
+        if (depths.empty()) {
+            depths.resize(function.blocks.size());
+            for (const auto& loop : analyses.loops().loops())
+                for (const auto member : loop.blocks) ++depths[member];
+        }
+        return depths[block.value];
+    };
+    std::vector<std::pair<ValueId, BlockId>> copies;
+    for (std::uint32_t index = 0; index < uses.value_count(); ++index) {
+        const auto& test = function.values[index];
+        if (test.kind != ValueKind::Binary || !is_comparison(test.binary) || test.type != boolean ||
+            traps_in_place(test, function, module, environment)) continue;
+        if (!flags && test.binary != BinaryOperation::Equal && test.binary != BinaryOperation::NotEqual &&
+            !hir::is_floating(module, function.values[test.operands.front().value].type)) continue;
+        const auto home = uses.definition_block(test.id);
+        const auto& readers = uses.uses(test.id);
+        if (!home || std::ranges::all_of(readers, [&](const ValueUse& use) { return use.block == *home; }) ||
+            !std::ranges::all_of(readers, [&](const ValueUse& use) {
+                return reads_flags(use, 0) && depth(use.block) <= depth(*home);
+            })) continue;
+        for (const auto& use : readers) {
+            const std::pair copy{test.id, use.block};
+            if (use.block != *home && std::ranges::find(copies, copy) == copies.end()) copies.push_back(copy);
+        }
+    }
+    for (const auto& [test, at] : copies) {
+        const ValueId id{static_cast<std::uint32_t>(function.values.size())};
+        auto copy = function.values[test.value];
+        copy.id = id;
+        function.values.push_back(std::move(copy));
+        auto& block = function.blocks[at.value];
+        auto first = block.values.end();
+        for (auto place = block.values.begin(); place != block.values.end(); ++place) {
+            auto& reader = function.values[place->value];
+            if (reader.kind == ValueKind::Phi || std::ranges::find(reader.operands, test) == reader.operands.end())
+                continue;
+            std::ranges::replace(reader.operands, test, id);
+            if (first == block.values.end()) first = place;
+        }
+        block.values.insert(first, id);
+        if (block.terminator.value == test) block.terminator.value = id;
+    }
+    return !copies.empty();
+}
+
 } // namespace cross::mir

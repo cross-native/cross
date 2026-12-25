@@ -70,6 +70,14 @@ BlockId insert_edge_block(ManagedFunction& function, BlockId from, BlockId to);
 // predecessor and the block its only successor.
 [[nodiscard]] bool merge_block_chains(ManagedFunction& function, bool test_only = false,
                                       std::span<const ManagedBlock> region = {});
+// Computes a comparison again in each other block that reads it, when only
+// branches, selects and the logic in front of them do: its answer is in flags
+// that they can read right after it, and no register has to carry it. A
+// target that branches on the equality of two registers repeats such tests
+// and floating ones, for branches only. A loop never gains an operation.
+[[nodiscard]] bool repeat_comparisons(ManagedFunction& function, const hir::Module& module,
+                                      const TargetInfo& target, const floating::Environment& environment,
+                                      FunctionAnalysisManager& analyses);
 [[nodiscard]] bool factor_common_phi_tails(
     ManagedFunction& function, const hir::Module& hir_module);
 // Reuse an existing unsigned `index + 1` latch value in expressions shaped

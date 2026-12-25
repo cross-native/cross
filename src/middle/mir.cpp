@@ -43314,7 +43314,14 @@ void optimize_after_inlining(ManagedModule& module, hir::Module& hir_context,
     if (native && options.compare_branch_fusion) {
         pipeline.add(PassId::BranchFolding,
             [&](ManagedFunction& function, FunctionAnalysisManager& analyses) {
-                return expose_floating_branch_conditions(function, hir_module, analyses)
+                const bool repeated = repeat_comparisons(function, hir_module, subtarget.target(),
+                                                         options.floating_environment, analyses);
+                if (repeated) {
+                    if (options.tree_dce)
+                        eliminate_dead_values(function, hir_module, options.floating_environment);
+                    analyses.invalidate(PreservedAnalyses::none());
+                }
+                return expose_floating_branch_conditions(function, hir_module, analyses) || repeated
                     ? PassResult::changed_cfg() : PassResult::unchanged();
             });
     }
