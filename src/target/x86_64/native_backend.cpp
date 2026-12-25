@@ -22758,6 +22758,11 @@ private:
 
             native::settle_home_register_effects(current_, file, own, policy, problem,
                                                  file.class_for(machine::VirtualRegisterClass::Integer, 64));
+            if (options_.cprop_registers) {
+                problem.home_effects = home_effects;
+                native::recolor_copies(current_, file, own, policy, problem,
+                                       native::estimated_block_frequencies(current_, 65536));
+            }
             // A dword write clears the upper half. Allocation can tie the
             // low bits to the producer before the wider result gets a home.
             // Retry that tie without breaking another coalesced operand.

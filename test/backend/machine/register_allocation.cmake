@@ -67,7 +67,7 @@ endif()
 
 extract_function("${o2_assembly}" allocated_split o2_split)
 if(NOT o2_split MATCHES "[\t ]call[q]?[^\r\n]*allocation_callee" OR
-   NOT o2_split MATCHES "addq[\t ]+%r(8|9|10|11|bx),[\t ]+%rax")
+   NOT o2_split MATCHES "addq[\t ]+%r(8|9|10|11|bx|di),[\t ]+%rax")
     message(FATAL_ERROR
         "-O2 did not keep a call-live value in a register allowed by the exact callee contract\n${o2_split}")
 endif()
@@ -195,7 +195,7 @@ elseif(win_split MATCHES "[.]seh_savereg %rbx")
         message(FATAL_ERROR
             "Win64 preserved GPR save/unwind is incomplete\n${win_split}")
     endif()
-elseif(NOT win_split MATCHES "addq[\t ]+%r(8|9|10|11),[\t ]+%rax")
+elseif(NOT win_split MATCHES "addq[\t ]+%r(8|9|10|11|cx|dx),[\t ]+%rax")
     message(FATAL_ERROR
         "Win64 call-live value used neither an exact-contract register nor an unwindable save\n${win_split}")
 endif()

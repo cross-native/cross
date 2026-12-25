@@ -549,6 +549,47 @@ bool common_copy_color_test() {
     return ok;
 }
 
+bool overwritten_input_test() {
+    using machine::PhysicalRegisterId;
+    const auto file = tiny_file(3);
+    machine::Function function;
+    function.virtual_registers.assign(3, machine::i64);
+    function.blocks.resize(1);
+    auto& update = function.blocks[0].instructions.emplace_back();
+    update.defs = {reg(1)};
+    update.uses = {reg(0), reg(2)};
+    native::AllocationProblem problem;
+    problem.values.resize(3);
+    for (auto& value : problem.values) {
+        value.active = true;
+        value.candidates = {{0}, {1}, {2}};
+        value.forbidden = native::DenseSet(3);
+    }
+    native::AllocationPolicy policy;
+    policy.is_phi = is_phi;
+    policy.destructive = [](const machine::Instruction&) { return std::vector<machine::OperandTie>{{0, 0}}; };
+    const auto shared = [&](std::optional<PhysicalRegisterId> other) {
+        function.virtual_register_assignments = {PhysicalRegisterId{0}, PhysicalRegisterId{1}, other};
+        native::recolor_copies(function, file, {{0, 0, 0}}, policy, problem, {});
+        return function.virtual_register_assignments[0] == function.virtual_register_assignments[1];
+    };
+    bool ok = expect(shared(PhysicalRegisterId{2}), "a result takes the register of the input it overwrites");
+    auto& effect = problem.home_effects.emplace_back();
+    effect.triggers = {{2}};
+    effect.units = native::DenseSet(3);
+    for (const unsigned id : {0U, 1U}) {
+        effect.units.insert(id);
+        effect.affected.insert(id);
+    }
+    ok &= expect(shared(PhysicalRegisterId{2}), "an operand in a register needs no scratch register");
+    ok &= expect(!shared(std::nullopt), "a recolored range stays out of the scratch registers");
+    problem.home_effects.clear();
+    problem.values[0].neighbors = {1};
+    problem.values[1].neighbors = {0};
+    ok &= expect(!shared(PhysicalRegisterId{2}), "an input that is read again keeps its register");
+    return ok;
+}
+
 bool endpoint_backedge_test() {
     enum Range { result, initial, update, induction, accumulator, count };
     const auto file = tiny_file(2);
@@ -1422,4 +1463,4 @@ bool preservation_test() {
                   p.preserves({1}, 32) && !p.preserves({2}, 64), "preserved view widths");
 }
 }
-int main() { return liveness_test() && allocation_operands_test() && home_register_effect_test() && fixed_operands_test() && fixed_boundary_verifier_test() && reservation_test() && preservation_test() && register_file_test() && pair_candidate_test() && verifier_test() && phi_value_test() && dead_phi_test() && allocation_test() && constraint_test() && degree_eviction_test() && selection_inputs_test() && edge_program_cost_test() && common_copy_color_test() && endpoint_backedge_test() && shared_save_cost_test() && spill_priority_test() && loop_split_test() && phi_entry_cost_test() && dispatch_split_test() && spill_footprint_test() && split_eviction_test() && phi_cycle_test(false) && phi_cycle_test(true) && mixed_phi_cycle_test(false) && mixed_phi_cycle_test(true) && unswappable_phi_cycle_test() && parallel_verifier_test() && home_verifier_test() && spill_contract_test() && home_color_test() ? 0 : 1; }
+int main() { return liveness_test() && allocation_operands_test() && home_register_effect_test() && fixed_operands_test() && fixed_boundary_verifier_test() && reservation_test() && preservation_test() && register_file_test() && pair_candidate_test() && verifier_test() && phi_value_test() && dead_phi_test() && allocation_test() && constraint_test() && degree_eviction_test() && selection_inputs_test() && edge_program_cost_test() && common_copy_color_test() && overwritten_input_test() && endpoint_backedge_test() && shared_save_cost_test() && spill_priority_test() && loop_split_test() && phi_entry_cost_test() && dispatch_split_test() && spill_footprint_test() && split_eviction_test() && phi_cycle_test(false) && phi_cycle_test(true) && mixed_phi_cycle_test(false) && mixed_phi_cycle_test(true) && unswappable_phi_cycle_test() && parallel_verifier_test() && home_verifier_test() && spill_contract_test() && home_color_test() ? 0 : 1; }

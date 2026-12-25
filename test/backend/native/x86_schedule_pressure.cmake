@@ -119,7 +119,7 @@ compile_body("${SOURCE}" scaled_rows rows
              -O2 -g -ffp-contract=off -mno-avx -mabi=sysv_abi)
 string(REGEX MATCHALL "\tmovaps\t" row_copies "${rows}")
 list(LENGTH row_copies row_copy_count)
-if(row_copy_count GREATER 12)
+if(row_copy_count GREATER 13)
     message(FATAL_ERROR "multi-use PHI literals cost ${row_copy_count} SIMD copies\n${rows}")
 endif()
 

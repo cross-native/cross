@@ -1317,7 +1317,7 @@ static void coalesce_colored_copies(machine::Function& function, const RegisterF
     const CallPreservation& own, const AllocationPolicy& policy, const AllocationProblem& problem,
     std::vector<std::optional<RegisterCandidate>>& colors, std::span<const std::uint64_t> weights = {}) {
     struct Move { std::uint32_t dst, src; std::uint64_t weight; };
-    std::vector<Move> moves, copies;
+    std::vector<Move> moves, copies, overwritten;
     const auto consider = [&](std::vector<Move>& list, Register dst, Register src, machine::BlockId block) {
         if (virtual_reg(dst) && virtual_reg(src) && colors[dst.id] && colors[src.id] &&
             colors[dst.id] != colors[src.id])
@@ -1334,15 +1334,26 @@ static void coalesce_colored_copies(machine::Function& function, const RegisterF
                        instruction.uses.size() == 1 && !instruction.may_load && !instruction.may_store &&
                        instruction.clobbers.empty()) {
                 consider(copies, instruction.defs.front(), instruction.uses.front(), block.id);
+            } else if (policy.destructive) {
+                const auto ties = policy.destructive(instruction);
+                const auto shared = [&](const machine::OperandTie& tie) {
+                    const auto def = instruction.defs[tie.definition], use = instruction.uses[tie.use];
+                    return virtual_reg(def) && virtual_reg(use) && colors[def.id] && colors[def.id] == colors[use.id];
+                };
+                if (std::ranges::none_of(ties, shared))
+                    for (const auto& tie : ties)
+                        consider(overwritten, instruction.defs[tie.definition], instruction.uses[tie.use], block.id);
             }
         }
     }
     // The copies that run most often choose first.
     if (!weights.empty())
-        for (auto* list : {&moves, &copies}) std::ranges::stable_sort(*list, std::greater{}, &Move::weight);
+        for (auto* list : {&moves, &copies, &overwritten})
+            std::ranges::stable_sort(*list, std::greater{}, &Move::weight);
     // Resolve the joins first. Ordinary copies may then extend a web
     // without disconnecting any of its already coalesced edges.
     moves.insert(moves.end(), copies.begin(), copies.end());
+    moves.insert(moves.end(), overwritten.begin(), overwritten.end());
     if (moves.empty()) return;
     std::vector<std::uint32_t> group(colors.size());
     std::vector<std::vector<std::uint32_t>> members(colors.size());
@@ -1371,6 +1382,11 @@ static void coalesce_colored_copies(machine::Function& function, const RegisterF
     // palette already assigned to this function.
     DenseSet used_colors(file.units.size());
     for (const auto& color : colors) if (color && color->count == 1) used_colors.insert(color->first);
+    // Values without a color make some instructions write scratch registers.
+    std::vector<const AllocationHomeEffect*> scratches;
+    for (const auto& effect : problem.home_effects)
+        if (effect.triggers.empty() || std::ranges::any_of(effect.triggers, [&](auto id) { return !colors[id.value]; }))
+            scratches.push_back(&effect);
     const auto fits = [&](std::uint32_t from, RegisterCandidate color) {
         const auto old = *colors[from];
         if (old.count != 1 || color.count != 1) return false;
@@ -1382,6 +1398,9 @@ static void coalesce_colored_copies(machine::Function& function, const RegisterF
                 std::ranges::find(value.candidates, color) == value.candidates.end() ||
                 file.intersects(value.forbidden, color) ||
                 problem.needs_call_split(id, color, function.virtual_registers[id].bits) ||
+                std::ranges::any_of(scratches, [&](const auto* effect) {
+                    return effect->affected.contains(id) && file.intersects(effect->units, color);
+                }) ||
                 std::ranges::any_of(value.neighbors, [&](auto other) {
                     return colors[other] && file.overlaps(color, *colors[other]);
                 })) return false;
@@ -1424,15 +1443,9 @@ void recolor_copies(machine::Function& function, const RegisterFile& file, const
                     const AllocationPolicy& policy, const AllocationProblem& problem,
                     std::span<const std::uint64_t> weights) {
     std::vector<std::optional<RegisterCandidate>> colors(problem.values.size());
-    for (std::uint32_t id = 0; id < colors.size(); ++id) {
-        const auto assigned = function.virtual_register_assignments[id];
-        if (!assigned) continue;
-        const auto& candidates = problem.values[id].candidates;
-        const auto found = std::ranges::find_if(candidates, [&](auto candidate) {
-            return candidate.first == assigned->value;
-        });
-        if (found != candidates.end()) colors[id] = *found;
-    }
+    for (std::uint32_t id = 0; id < colors.size(); ++id)
+        if (const auto assigned = function.virtual_register_assignments[id])
+            colors[id] = candidate_for(problem.values[id], assigned->value);
     coalesce_colored_copies(function, file, own, policy, problem, colors, weights);
 }
 
