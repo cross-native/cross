@@ -1262,8 +1262,8 @@ bool lower_initializer(Object& result, const hir::Module& module,
             valid = false;
             continue;
         }
-        const auto item_size = hir::layout_size(
-            module, item.type, subtarget.target());
+        const auto item_size = item.bit_width ? std::optional<std::uint64_t>{item.unit_bytes}
+            : hir::layout_size(module, item.type, subtarget.target());
         if (!item_size || *item_size > std::numeric_limits<unsigned>::max() ||
             item.offset > result.size ||
             *item_size > result.size - item.offset) {
@@ -1381,13 +1381,13 @@ bool lower_initializer(Object& result, const hir::Module& module,
                     bit_not(UInt128{}), *item.bit_width);
                 const auto field_mask = shift_left(
                     value_mask, item.bit_offset);
-                auto storage = load_bits(result.bytes, offset, scalar.size,
+                auto storage = load_bits(result.bytes, offset, item.unit_bytes,
                                          order);
                 storage = bit_or(
                     bit_and(storage, bit_not(field_mask)),
                     shift_left(bit_and(scalar.bits, value_mask),
                                item.bit_offset));
-                store_bits(result.bytes, offset, scalar.size, storage,
+                store_bits(result.bytes, offset, item.unit_bytes, storage,
                            order);
             } else {
                 const auto bytes = item_type.byte_order && item_type.builtin == BuiltinType::F80

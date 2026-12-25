@@ -1319,21 +1319,12 @@ AbiValue abi_value_for(const hir::Module& module, hir::TypeId id,
         result.flexible_array = record.flexible.has_value();
         result.elements.reserve(record.members.size());
         result.element_offsets_bits.reserve(record.members.size());
-        std::optional<std::pair<std::uint64_t, unsigned>> bit_field_unit;
-        for (const auto& member : record.members) {
-            if (member.bit_width && *member.bit_width == 0) continue;
-            if (member.bit_width && !record.is_union) {
-                const auto unit = std::pair{
-                    member.offset, type_bits(module, member.type)};
-                if (bit_field_unit == unit) continue;
-                bit_field_unit = unit;
-            } else {
-                bit_field_unit.reset();
-            }
+        for (const auto& part : hir::record_parts(module, record, target)) {
             result.elements.push_back(
-                abi_value_for(module, member.type, target, abi));
+                abi_value_for(module, part.type, target, abi));
+            result.elements.back().bits = part.bits;
             result.element_offsets_bits.push_back(
-                static_cast<std::uint32_t>(member.offset * 8U));
+                static_cast<std::uint32_t>(part.offset * 8U));
         }
     } else if (type.kind == hir::Type::Kind::Array && type.element) {
         auto element = abi_value_for(module, *type.element, target, abi);

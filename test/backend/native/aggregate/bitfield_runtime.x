@@ -98,7 +98,7 @@ global i32 bitfield_entry() {
     if ($::alignof(struct flags) != 4) return 102;
     if (sizeof(struct tiny_flags) != 1 &&
         sizeof(struct tiny_flags) != 2) return 103;
-    if (sizeof(struct packed_flags) != 6) return 104;
+    if (sizeof(struct packed_flags) != 3) return 104;
     if (sizeof(struct layout_width_flags) != 4) return 105;
     if (sizeof(struct crossing_flags) != 8) return 106;
     if (sizeof(struct padding_flags) != 1) return 107;

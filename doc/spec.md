@@ -1053,8 +1053,9 @@ promotion, arithmetic, bit-fields, and ABI follow the underlying type.
 A bit-field base is `bool`, an integer, or an enumeration. Width is a
 nonnegative integer constant no greater than the base width; zero width requires
 an unnamed field. Its declared type fixes signedness and shall not request
-alignment. Atomic bit-fields are invalid; allocation, ordering, crossing, and
-zero-width effects are target ABI facts.
+alignment. Atomic bit-fields are invalid; allocation, ordering, crossing,
+zero-width effects, and whether an unnamed bit-field counts for the alignment
+of its structure are target ABI facts.
 
 ### Flexible array members
 
@@ -1690,8 +1691,9 @@ size is its largest member rounded to union alignment.
 Packing is not recursive: a nested record keeps its internal layout even if its
 containing member is under-aligned. Such rooted member access is valid and uses
 an unaligned-safe sequence. Packed non-zero-width bit-fields have one-bit
-minimum allocation alignment; zero-width fields and all allocation-unit details
-follow the target bit-field ABI.
+minimum allocation alignment, and one-byte alignment under rules that give
+bit-fields whole units of their type; zero-width fields and all allocation-unit
+details follow the target bit-field ABI.
 
 `packed` and `aligned(N)` may be combined: packing controls members while
 alignment controls the completed record. Repeated `packed` is idempotent;
@@ -2584,8 +2586,8 @@ the type in a type position and the operation when followed by `(`.
 | `$::meta::bits(t)`, `$::meta::is_signed(t)` | The width in bits, as `u32`, and the signedness of a scalar or enumeration type. |
 | `$::meta::member_count(t)` | The number of members of a complete record or union, as `uptr`, counting embedded members and unnamed bit-fields. |
 | `$::meta::member_name(t, i)` | The name of member `i` in declaration order as an identifier token, or no tokens for an anonymous embedded member or an unnamed bit-field. |
-| `$::meta::member_type(t, i)`, `$::meta::member_offset(t, i)` | Its type, and its byte offset as `uptr`; for a bit-field, the offset of the naturally aligned unit of its declared type that contains it. |
-| `$::meta::member_bit_offset(t, i)`, `$::meta::member_bit_width(t, i)` | For a bit-field, the position of its least significant bit when that unit is read as its declared type, and its width, both as `u32`; zero width for other members. |
+| `$::meta::member_type(t, i)`, `$::meta::member_offset(t, i)` | Its type, and its byte offset as `uptr`; for a bit-field, the offset of the naturally aligned unit of its declared type that contains it, or, if the bit-field is packed, of the first byte that holds one of its bits. |
+| `$::meta::member_bit_offset(t, i)`, `$::meta::member_bit_width(t, i)` | For a bit-field, the position of its least significant bit when that unit, or the bytes that hold a packed bit-field, are read as one integer, and its width, both as `u32`; zero width for other members. |
 | `$::meta::element(t)`, `$::meta::count(t)` | The element type and length of an array, which is 0 for an array without a bound, the lane type and lane count of a fixed vector, the pointee of a pointer with count 1, or the underlying type of an enumeration with count 0; `count` is a `uptr`. |
 | `$::meta::enumerator_count(t)`, `$::meta::enumerator_name(t, i)` | The enumerators of an enumeration in declaration order; the name is an identifier token. |
 | `$::meta::type_tokens(t)` | Tokens that denote `t` wherever they are spliced, with the hygiene of a name written in a quote. |

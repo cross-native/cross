@@ -52,7 +52,7 @@ endforeach()
 
 include("${CMAKE_CURRENT_LIST_DIR}/native_link.cmake")
 execute_process(
-    COMMAND "${HOST_CXX}" ${native_link_flags} "-DCROSS_ENTRY=${ENTRY}" "${RUNNER}"
+    COMMAND "${HOST_CXX}" ${native_link_flags} ${RUNNER_FLAGS} "-DCROSS_ENTRY=${ENTRY}" "${RUNNER}"
             ${objects} -o "${OUTPUT}.exe"
     RESULT_VARIABLE link_result
     OUTPUT_VARIABLE link_stdout

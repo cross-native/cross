@@ -41,7 +41,7 @@ if mode == "structure":
     info = run(dump, "--debug-info", obj)
     records = re.split(r"DW_TAG_(?:structure_type|union_type)", info)[1:]
     expected = {"Native": [0, 5, 32], "Big": [0, 5, 16, 32],
-                "Little": [0, 5, 16, 32], "Choice": [0]}
+                "Little": [0, 5, 16, 32], "Choice": [0], "Packed": [0, 5, 35, 42]}
     for record in records:
         name = re.search(r'DW_AT_name\s+\("(\w+)"\)', record)[1]
         fields = record.split("NULL")[0]
@@ -60,11 +60,11 @@ else:
                          "none", "-kernel", str(image), "-display", "none", "-serial",
                          "none", "-monitor", "none", "-no-reboot", "-S", "-gdb", "stdio"))
     commands = ["set confirm off", f"target remote | exec {remote}", "break entry", "continue"]
-    for name in ("native_fields", "big_fields", "little_fields", "union_field"):
+    for name in ("native_fields", "big_fields", "little_fields", "union_field", "packed_fields"):
         commands.append(f"print {name}.first")
         if name != "union_field":
             commands.extend((f"print {name}.second", f"print (unsigned int) {name}.third"))
-        if name in ("big_fields", "little_fields"):
+        if name in ("big_fields", "little_fields", "packed_fields"):
             commands.append(f"print {name}.fourth")
     # Some QEMU versions close the pipe before GDB finishes sending kill.
     cleanup = "python exec('try:\\n gdb.execute(\"kill\")\\nexcept gdb.error:\\n pass')"
@@ -72,4 +72,4 @@ else:
                  *(arg for command in commands + [cleanup] for arg in ("-ex", command)))
     assert "Breakpoint 1, entry" in output, output
     values = re.findall(r"^\$\d+ = (-?\d+)$", output, re.MULTILINE)
-    assert list(map(int, values)) == [19, -257, 357] + [19, -257, 357, 275] * 2 + [19], output
+    assert list(map(int, values)) == [19, -257, 357] + [19, -257, 357, 275] * 2 + [19] + [19, -257, 101, 275], output

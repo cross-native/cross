@@ -217,6 +217,7 @@ TargetInfo make_target() {
                             floating::NanPropagation::FirstSignaling,
                             floating::NanPropagation::FirstSignaling,
                             floating::NanPropagation::FirstSignaling}}};
+    result.data_layout.unnamed_bit_field_alignment = true;
     result.registers = target_registers();
     result.patch_value_materializers = {
         {"i8", 8, "base", PatchAddressRepresentation::FlatUptr, false, true},

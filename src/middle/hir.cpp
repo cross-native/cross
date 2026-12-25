@@ -11,6 +11,7 @@
 
 #include <algorithm>
 #include <array>
+#include <bit>
 #include <cstdint>
 #include <limits>
 #include <map>
@@ -275,13 +276,22 @@ bool layout_view_matches_records(const Module& module, const Program& program,
     return true;
 }
 
+// Windows compilers place bit-fields by Microsoft's rules, others by those of
+// System V, unless the option decides.
+bool uses_microsoft_bit_fields(const CompilerOptions& options) {
+    const auto* option = find_resolved_option(options, "m.ms-bitfields");
+    return option && option->origin != OptionOrigin::Default ? std::get<bool>(option->value)
+        : format_for_triple(options.target) == ObjectFormat::Coff;
+}
+
 class Builder {
 public:
     Builder(Program& program, const CompilerOptions& options,
             const TargetInfo& target, Diagnostics& diagnostics,
             Module seed = {}, RecordSourceProofs* proofs = nullptr)
         : program_(program), options_(options), target_(target), diagnostics_(diagnostics),
-          record_source_proofs_(proofs ? proofs : &own_record_source_proofs_) {
+          record_source_proofs_(proofs ? proofs : &own_record_source_proofs_),
+          microsoft_bit_fields_(uses_microsoft_bit_fields(options)) {
         if (seed.evaluation_layout_scope && seed.evaluation_layout_scope == program_.evaluation_layout_scope) {
             module_ = std::move(seed);
             seeded_records_ = module_.records.size();
@@ -568,7 +578,7 @@ private:
                 const auto* selected = builder.module_.member(*type.record, name);
                 if (!selected) co_return {};
                 co_return EvaluationMemberLayout{selected->offset, selected->alignment,
-                    selected->bit_width, selected->bit_offset};
+                    selected->bit_width, selected->bit_offset, selected->unit_bytes};
             };
             program.evaluation_initializer_plan = [&builder, previous = initializer_plan, location](
                 const Expr& expression, const TypePtr& destination)
@@ -1126,14 +1136,30 @@ private:
         const bool packed = parse_packed(definition->attributes, "a record definition", true);
         const auto name_space = source_namespace(definition->name);
         unsigned alignment = (co_await parse_alignment_async(definition->attributes, "a record definition", name_space));
+        bool after_bits = false;
         for (const auto& member : definition->members) {
             if (resource_failed()) co_return std::nullopt;
             const bool member_packed = parse_packed(member.attributes, "a record member");
             const auto requested = (co_await parse_alignment_async(member.attributes, "a record member", name_space));
             const auto natural = (co_await required_alignment_async(member.type, member.location));
             if (!natural) co_return {};
-            // This is the same placement-alignment rule as full layout. Width,
-            // including a zero-width field, does not change that rule.
+            // These are the placement-alignment rules of full layout.
+            if (member.bit_width) {
+                const bool named = !member.name.empty();
+                bool empty = false;
+                if (!named && (microsoft_bit_fields_ ||
+                               (target_.data_layout.unnamed_bit_field_alignment && (packed || member_packed)))) {
+                    const auto width = co_await bit_field_width_async(*member.bit_width, name_space);
+                    if (!width) co_return {};
+                    empty = width->value == UInt128{};
+                }
+                const auto field = bit_field_alignment(named, packed || member_packed, empty,
+                                                       definition->is_union, after_bits, *natural, requested);
+                if (field.counts) alignment = std::max(alignment, field.bytes);
+                after_bits = !empty;
+                continue;
+            }
+            after_bits = false;
             const auto kept = packed || member_packed
                 ? std::max(1U, hir::requested_alignment(module_, intern_type(member.type))) : *natural;
             alignment = std::max(alignment, std::max(requested, kept));
@@ -1198,17 +1224,41 @@ private:
         co_return co_await evaluate(queries.first, queries.second);
     }
 
+    // The alignment at which a bit-field starts anew, and whether it counts
+    // for its record. System V leaves unnamed fields out, unless the target
+    // counts them, and does not pack those of zero width (EMPTY). Microsoft's
+    // rules count every field of a structure and none of a union, and ignore
+    // an empty one that does not follow another bit-field's bits.
+    struct BitFieldAlignment {
+        unsigned bytes{1};
+        bool counts{};
+    };
+
+    [[nodiscard]] BitFieldAlignment bit_field_alignment(bool named, bool packed, bool empty, bool in_union,
+                                                        bool after_bits, unsigned natural,
+                                                        unsigned requested) const {
+        const auto bytes = std::max(
+            {1U, requested, packed && (!empty || microsoft_bit_fields_) ? 1U : natural});
+        if (microsoft_bit_fields_) return {bytes, !in_union && (!empty || after_bits)};
+        return {bytes, named || target_.data_layout.unnamed_bit_field_alignment};
+    }
+
+    ContinuationTask<std::optional<Expr::IntegerConstant>> bit_field_width_async(
+        const Expr& expression, std::string_view source_namespace) {
+        co_return co_await with_record_layout_async(expression.location,
+            [&](const LayoutQuery& size_of, const LayoutQuery& align_of) -> ContinuationTask<std::optional<Expr::IntegerConstant>> {
+                co_return co_await evaluate_target_integer_constant_async(program_, expression, diagnostics_,
+                    size_of, align_of, source_namespace);
+            });
+    }
+
     ContinuationTask<bool> resolve_bit_field_width_async(RecordMember& member,
                                  std::string_view source_namespace) {
         if (resource_failed()) co_return false;
         if (!member.pending_bit_width) co_return member.bit_width.has_value();
         const auto* expression = member.pending_bit_width;
         member.pending_bit_width = nullptr;
-        const auto evaluated = co_await with_record_layout_async(expression->location,
-            [&](const LayoutQuery& size_of, const LayoutQuery& align_of) -> ContinuationTask<std::optional<Expr::IntegerConstant>> {
-                co_return co_await evaluate_target_integer_constant_async(program_, *expression, diagnostics_,
-                    size_of, align_of, source_namespace);
-            });
+        const auto evaluated = co_await bit_field_width_async(*expression, source_namespace);
         if (!evaluated) co_return false;
         co_return co_await set_bit_field_width_async(member, *evaluated, member.location);
     }
@@ -1323,18 +1373,36 @@ private:
         std::uint64_t extent{};
         unsigned record_alignment = 1;
         bool valid = diagnostics_.errors() == errors;
-        struct ActiveBitFieldUnit {
-            std::uint64_t offset{};
-            unsigned bits{};
-            unsigned used{};
-            unsigned alignment{1};
-        };
-        std::optional<ActiveBitFieldUnit> active_bit_field;
-        std::optional<BitFieldOrder> preceding_field_order;
-        // A bit-field takes the first unallocated bit that keeps it within a
-        // naturally aligned unit of its type, the unit used for access and
-        // ABI transport; packed bit-fields share units of one size.
+        // The bit after the last member, or the open unit of Microsoft's rules.
         std::uint64_t next_bit{};
+        struct BitFieldUnit {
+            std::uint64_t offset{};
+            unsigned bits{}, used{};
+        };
+        std::optional<BitFieldUnit> unit;
+        // System V fields by member and first bit. Their storage is known
+        // with the size of the record.
+        std::vector<std::pair<std::size_t, std::uint64_t>> placed_bits;
+        std::optional<BitFieldOrder> preceding_field_order;
+        const auto field_order = [&](const RecordMember& member) {
+            const auto order = module_.type(member.type).byte_order
+                ? module_.type(member.type).byte_order : record.byte_order;
+            return order && *order != target_.data_layout.byte_order
+                ? (*order == ByteOrder::Big ? BitFieldOrder::MostSignificantFirst
+                                            : BitFieldOrder::LeastSignificantFirst)
+                : target_.data_layout.bit_field_order;
+        };
+        // Records that WIDTH bits from the one numbered FIRST up in memory
+        // order hold MEMBER, in the BYTES bytes at OFFSET.
+        const auto set_storage = [&](RecordMember& member, std::uint64_t offset, unsigned bytes,
+                                     std::uint64_t first) {
+            const auto within = static_cast<unsigned>(first - offset * 8U);
+            member.offset = offset;
+            member.unit_bytes = bytes;
+            member.first_bit = first;
+            member.bit_offset = field_order(member) == BitFieldOrder::LeastSignificantFirst
+                ? within : bytes * 8U - within - *member.bit_width;
+        };
         const auto current_namespace = source_namespace(record.source_name);
         const bool flexible_array = record.definition->has_flexible_array();
         for (auto& member : record.members) {
@@ -1358,183 +1426,84 @@ private:
                 (co_await storage_layout_async(member.type, member.location, flexible));
             if (resource_failed()) { layout_state_[id.value] = 3; co_return false; }
             if (flexible ? diagnostics_.errors() != errors : size == 0) valid = false;
+            const auto overflow = [&] {
+                diagnostics_.error(member.location, "record layout overflows target storage");
+                valid = false;
+            };
             const auto requested_alignment = member.alignment;
-            const auto placement_alignment =
-                std::max(member.alignment,
-                         (record.packed || member.packed)
-                             ? std::max(1U, hir::requested_alignment(module_, member.type))
-                             : natural_alignment);
-            member.alignment = placement_alignment;
-            record_alignment = std::max(record_alignment,
-                                        placement_alignment);
+            const bool packed = record.packed || member.packed;
             if (member.bit_width) {
-                const auto order = module_.type(member.type).byte_order
-                    ? module_.type(member.type).byte_order : record.byte_order;
-                const auto field_order = order && *order != target_.data_layout.byte_order
-                    ? (*order == ByteOrder::Big ? BitFieldOrder::MostSignificantFirst
-                                                : BitFieldOrder::LeastSignificantFirst)
-                    : target_.data_layout.bit_field_order;
-                const auto unit_bits = size <=
-                                               std::numeric_limits<unsigned>::max() /
-                                                   8U
-                                           ? static_cast<unsigned>(size * 8U)
-                                           : 0U;
                 const auto width = *member.bit_width;
-                const auto shared_byte = [&](std::uint64_t first_bit) {
-                    if (first_bit % 8 == 0 || !preceding_field_order ||
-                        *preceding_field_order == field_order) return false;
-                    diagnostics_.error(member.location, "bit-fields with different byte orders share a byte");
-                    valid = false;
-                    return true;
-                };
-                if (width == 0) {
-                    active_bit_field.reset();
-                    if (record.is_union) {
-                        member.offset = 0;
-                    } else if (const auto offset =
-                                   align_up(extent, placement_alignment)) {
-                        member.offset = *offset;
-                        extent = *offset;
-                        if (extent >
-                            std::numeric_limits<std::uint64_t>::max() / 8U) {
-                            diagnostics_.error(
-                                member.location,
-                                "record layout overflows target storage");
-                            valid = false;
-                        } else {
-                            next_bit = extent * 8U;
-                        }
-                    } else {
-                        diagnostics_.error(
-                            member.location,
-                            "record layout overflows target storage");
-                        valid = false;
-                    }
-                    continue;
-                }
+                constexpr auto last_byte = std::numeric_limits<std::uint64_t>::max() / 16U;
+                const auto unit_bits = size <= 16U ? static_cast<unsigned>(size * 8U) : 0U;
                 if (unit_bits == 0 || width > unit_bits) {
                     valid = false;
                     continue;
                 }
-                if (record.is_union) {
-                    member.offset = 0;
-                    member.bit_offset =
-                        field_order ==
-                                BitFieldOrder::LeastSignificantFirst
-                            ? 0U
-                            : unit_bits - width;
-                    extent = std::max(extent, size);
-                    continue;
-                }
-                if (!record.packed && !member.packed) {
-                    active_bit_field.reset();
-                    auto start = next_bit;
-                    if (requested_alignment > 1) {
-                        if (requested_alignment >
-                            std::numeric_limits<unsigned>::max() / 8U) {
-                            diagnostics_.error(
-                                member.location,
-                                "record layout overflows target storage");
-                            valid = false;
-                            continue;
-                        }
-                        const auto aligned = align_up(
-                            start, requested_alignment * 8U);
-                        if (!aligned) {
-                            diagnostics_.error(
-                                member.location,
-                                "record layout overflows target storage");
-                            valid = false;
-                            continue;
-                        }
-                        start = *aligned;
-                    }
-                    const auto unit_start =
-                        (start / unit_bits) * unit_bits;
-                    if (width > unit_bits - (start - unit_start)) {
-                        if (unit_start >
-                            std::numeric_limits<std::uint64_t>::max() -
-                                unit_bits) {
-                            diagnostics_.error(
-                                member.location,
-                                "record layout overflows target storage");
-                            valid = false;
-                            continue;
-                        }
-                        start = unit_start + unit_bits;
-                    }
-                    if (start >
-                        std::numeric_limits<std::uint64_t>::max() - width) {
-                        diagnostics_.error(
-                            member.location,
-                            "record layout overflows target storage");
-                        valid = false;
-                        continue;
-                    }
-                    if (shared_byte(start)) continue;
-                    preceding_field_order = field_order;
-                    const auto storage_start =
-                        (start / unit_bits) * unit_bits;
-                    member.offset = storage_start / 8U;
-                    const auto within_unit =
-                        static_cast<unsigned>(start - storage_start);
-                    member.bit_offset =
-                        field_order ==
-                                BitFieldOrder::LeastSignificantFirst
-                            ? within_unit
-                            : unit_bits - within_unit - width;
-                    next_bit = start + width;
-                    extent = next_bit / 8U +
-                             static_cast<std::uint64_t>(next_bit % 8U != 0);
-                    continue;
-                }
-                const bool shares =
-                    active_bit_field &&
-                    active_bit_field->alignment == placement_alignment &&
-                    active_bit_field->bits == unit_bits &&
-                    width <= active_bit_field->bits -
-                                 active_bit_field->used;
-                if (!shares) {
-                    const auto offset = align_up(extent, placement_alignment);
-                    if (!offset || *offset >
-                                       std::numeric_limits<std::uint64_t>::max() -
-                                           size) {
-                        diagnostics_.error(
-                            member.location,
-                            "record layout overflows target storage");
-                        valid = false;
-                        active_bit_field.reset();
-                        continue;
-                    }
-                    active_bit_field = ActiveBitFieldUnit{
-                        *offset, unit_bits, 0, placement_alignment};
-                    extent = *offset + size;
-                    if (extent >
-                        std::numeric_limits<std::uint64_t>::max() / 8U) {
-                        diagnostics_.error(
-                            member.location,
-                            "record layout overflows target storage");
-                        valid = false;
-                    } else {
+                const auto field = bit_field_alignment(!member.name.empty(), packed, width == 0, record.is_union,
+                                                       unit.has_value(), natural_alignment, requested_alignment);
+                member.alignment = field.bytes;
+                if (field.counts) record_alignment = std::max(record_alignment, field.bytes);
+                if (width == 0) {
+                    if (!record.is_union && (!microsoft_bit_fields_ || unit)) {
+                        const auto aligned = align_up(extent, field.bytes);
+                        if (!aligned || *aligned > last_byte) { overflow(); continue; }
+                        extent = *aligned;
                         next_bit = extent * 8U;
+                    } else if (unit) {
+                        extent = std::max(extent, size);
                     }
+                    member.offset = record.is_union ? 0 : extent;
+                    unit.reset();
+                    continue;
                 }
-                if (shared_byte(active_bit_field->used)) continue;
-                preceding_field_order = field_order;
-                member.offset = active_bit_field->offset;
-                member.bit_offset =
-                    field_order ==
-                            BitFieldOrder::LeastSignificantFirst
-                        ? active_bit_field->used
-                        : active_bit_field->bits -
-                              active_bit_field->used - width;
-                active_bit_field->used += width;
-                if (active_bit_field->used == active_bit_field->bits) {
-                    active_bit_field.reset();
+                auto start = record.is_union ? 0 : next_bit;
+                if (microsoft_bit_fields_) {
+                    // Fields of types of one size share whole units of it.
+                    if (record.is_union || !unit || unit->bits != unit_bits || width > unit_bits - unit->used) {
+                        const auto offset = record.is_union ? std::optional<std::uint64_t>{0}
+                                                            : align_up(extent, field.bytes);
+                        if (!offset || *offset > last_byte) { overflow(); continue; }
+                        unit = BitFieldUnit{*offset, unit_bits, 0};
+                        extent = std::max(extent, *offset + size);
+                    }
+                    start = unit->offset * 8U + unit->used;
+                    unit->used += width;
+                    next_bit = extent * 8U;
+                } else if (record.is_union) {
+                    extent = std::max<std::uint64_t>(extent, (width + 7U) / 8U);
+                } else {
+                    // The next bits that do not leave an aligned unit of the
+                    // field's type; a packed field has no unit to keep to.
+                    if (member.aligned) {
+                        const auto aligned = align_up((start + 7U) / 8U, requested_alignment);
+                        if (!aligned || *aligned > last_byte) { overflow(); continue; }
+                        start = *aligned * 8U;
+                    }
+                    if (!packed && start % unit_bits + width > unit_bits) start += unit_bits - start % unit_bits;
+                    next_bit = start + width;
+                    extent = (next_bit + 7U) / 8U;
+                    if (extent > last_byte) { overflow(); continue; }
                 }
+                const auto order = field_order(member);
+                if (start % 8 != 0 && preceding_field_order && *preceding_field_order != order) {
+                    diagnostics_.error(member.location, "bit-fields with different byte orders share a byte");
+                    valid = false;
+                    continue;
+                }
+                preceding_field_order = order;
+                if (microsoft_bit_fields_) set_storage(member, unit->offset, unit_bits / 8U, start);
+                else placed_bits.emplace_back(static_cast<std::size_t>(&member - record.members.data()), start);
                 continue;
             }
-            active_bit_field.reset();
+            const auto placement_alignment =
+                std::max(member.alignment,
+                         packed ? std::max(1U, hir::requested_alignment(module_, member.type))
+                                : natural_alignment);
+            member.alignment = placement_alignment;
+            record_alignment = std::max(record_alignment,
+                                        placement_alignment);
+            unit.reset();
             if (record.is_union) {
                 member.offset = 0;
                 extent = std::max(extent, size);
@@ -1544,22 +1513,13 @@ private:
             if (!offset || *offset >
                                std::numeric_limits<std::uint64_t>::max() -
                                    size) {
-                diagnostics_.error(member.location,
-                                   "record layout overflows target storage");
-                valid = false;
+                overflow();
                 continue;
             }
             member.offset = *offset;
             extent = *offset + size;
-            if (extent >
-                std::numeric_limits<std::uint64_t>::max() / 8U) {
-                diagnostics_.error(
-                    member.location,
-                    "record layout overflows target storage");
-                valid = false;
-            } else {
-                next_bit = extent * 8U;
-            }
+            if (extent > std::numeric_limits<std::uint64_t>::max() / 8U) overflow();
+            else next_bit = extent * 8U;
         }
         record_alignment = std::max(record_alignment,
                                     record.explicit_alignment);
@@ -1571,6 +1531,26 @@ private:
         }
         record.alignment = record_alignment;
         record.size = rounded.value_or(0);
+        // A field is accessed in the unit of its type that contains it. A
+        // packed one may have none, and its record may end before one would:
+        // only the bytes that hold it are accessed.
+        for (const auto [index, first] : placed_bits) {
+            auto& member = record.members[index];
+            auto bytes = static_cast<unsigned>(layout_size(module_, member.type, target_).value_or(1));
+            auto offset = first / 8U / bytes * bytes;
+            if (record.packed || member.packed || offset + bytes > record.size) {
+                offset = first / 8U;
+                bytes = static_cast<unsigned>((first % 8U + *member.bit_width + 7U) / 8U);
+                member.alignment = static_cast<unsigned>(std::min<std::uint64_t>(
+                    record_alignment, offset ? std::uint64_t{1} << std::countr_zero(offset) : record_alignment));
+            }
+            if (bytes > 16U) {
+                diagnostics_.error(member.location, "a packed bit-field that 17 bytes hold is not supported");
+                valid = false;
+                continue;
+            }
+            set_storage(member, offset, bytes, first);
+        }
         if (flexible_array) {
             record.flexible = std::move(record.members.back());
             record.members.pop_back();
@@ -1628,6 +1608,8 @@ private:
             }
             member.packed = parse_packed(source.attributes,
                                          "a record member");
+            member.aligned = std::ranges::any_of(source.attributes,
+                [](const Attribute& attribute) { return attribute.name == "aligned"; });
             member.alignment = co_await parse_alignment_async(source.attributes,
                                                "a record member",
                                                source_namespace(record.source_name));
@@ -3014,6 +2996,7 @@ private:
     std::vector<unsigned char> layout_state_;
     bool required_layout_query_{};
     std::unordered_set<NominalTypeKey, NominalTypeKeyHash> alignment_active_;
+    const bool microsoft_bit_fields_;
     std::unordered_map<std::string, FunctionId> function_keys_;
     std::unordered_map<std::string, ObjectId> object_keys_;
     std::optional<FreshRanks> fresh_ranks_;
@@ -4651,6 +4634,31 @@ std::optional<std::uint64_t> layout_size(const Module& module, TypeId id,
     if (!alignment) return std::nullopt;
     const auto storage = requested_storage({*size, *alignment}, requested);
     return storage ? std::optional{storage->size} : std::nullopt;
+}
+
+std::vector<RecordPart> record_parts(const Module& module, const Record& record, const TargetInfo& target) {
+    std::vector<RecordPart> result;
+    result.reserve(record.members.size());
+    std::optional<std::pair<std::uint64_t, unsigned>> unit;
+    std::uint64_t bytes_end = 0;
+    for (const auto& member : record.members) {
+        if (member.bit_width == 0U) continue;
+        if (!member.bit_width) {
+            unit.reset();
+        } else if (member.unit_bytes != layout_size(module, member.type, target) ||
+                   member.offset % member.unit_bytes != 0) {
+            for (auto at = std::max(member.offset, bytes_end); at < member.offset + member.unit_bytes; ++at)
+                result.push_back({*module.builtin(BuiltinType::U8), at, 1, true});
+            bytes_end = std::max(bytes_end, member.offset + member.unit_bytes);
+            continue;
+        } else if (!record.is_union) {
+            const auto shared = std::pair{member.offset, member.unit_bytes};
+            if (unit == shared) continue;
+            unit = shared;
+        }
+        result.push_back({member.type, member.offset, member.alignment, member.bit_width.has_value()});
+    }
+    return result;
 }
 
 std::optional<std::uint64_t> layout_alignment(

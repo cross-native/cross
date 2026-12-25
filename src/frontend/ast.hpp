@@ -779,6 +779,7 @@ struct EvaluationMemberLayout {
     unsigned alignment{1};
     std::optional<unsigned> bit_width;
     unsigned bit_offset{};
+    unsigned unit_bytes{};
 };
 
 // A part of an aggregate value that its destination takes: `size` bytes at

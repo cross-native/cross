@@ -2285,6 +2285,33 @@ and `mem2 { *(.mem2) };`. Calls between these regions use linker thunks.
 Dolphin identifies a Wii DOL by an `mtspr 1011,%r0` instruction in its
 code; a branch can skip this HID4 write.
 
+## Bit-fields
+
+Structures place bit-fields as the C compilers of the platform do, by one of
+three sets of rules. Bits are numbered from the least significant bit of a
+byte on little-endian targets and from the most significant bit on big-endian
+ones.
+
+| Rules | Targets | A bit-field starts at | Unnamed bit-fields |
+| --- | --- | --- | --- |
+| System V | x86-64, MIPS, PowerPC | the next bit from which it does not leave an aligned unit of its type | do not count for the alignment of the structure |
+| AAPCS64 | AArch64 | the same | count like named ones |
+| Microsoft | Windows targets (COFF) | the next bit of the open unit, if the previous member is a bit-field of a type of the same size and the unit has room; otherwise it opens an aligned unit, which stays reserved as a whole | count like named ones |
+
+A bit-field of width zero ends the unit: the next member is aligned for its
+type. Under Microsoft's rules it does nothing unless it follows a bit-field
+with bits, and the bit-fields of a union do not count for its alignment.
+
+A `packed` bit-field takes the next bit, whatever unit it leaves, and only the
+bytes that hold it are read and written; `{ u8 a; u32 n : 5; u8 b; }` packed is
+3 bytes. Packing does not change bit-fields of width zero. Under Microsoft's
+rules, packing only lets a unit start at any byte, and it applies to width
+zero as well; compilers for Windows disagree about such structures.
+
+`-mms-bitfields` selects Microsoft's rules on any target and
+`-mno-ms-bitfields` those of the architecture on Windows, as in GCC and Clang.
+All units that share a structure need the same choice.
+
 ## Bit intrinsics
 
 `$::clz`, `$::ctz`, `$::popcount`, `$::rotl`, `$::rotr`, and `$::bswap`

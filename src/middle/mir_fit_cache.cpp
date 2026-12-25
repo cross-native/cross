@@ -178,7 +178,7 @@ void layout_facts(KeyWriter& out, const hir::Module& hir) {
             record.alignment, record.members.size());
         for (const auto& member : record.members)
             out(member.name, member.type, member.offset, member.alignment, member.bit_width,
-                member.bit_offset, member.packed, member.embedded);
+                member.bit_offset, member.unit_bytes, member.packed, member.embedded);
         out(record.flexible.has_value());
         if (record.flexible) out(record.flexible->type, record.flexible->offset);
     }

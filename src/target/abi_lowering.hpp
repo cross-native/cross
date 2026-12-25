@@ -72,6 +72,8 @@ struct AbiValue {
     ValueTransport transport{ValueTransport::Direct};
     std::uint32_t alignment_bits{};
     std::uint32_t element_count{};
+    // An element that stands for bit-fields is aligned wherever it lies.
+    bool bits{};
     std::vector<AbiValue> elements;
     std::vector<std::uint32_t> element_offsets_bits;
     // An aggregate that is a union rather than a structure.

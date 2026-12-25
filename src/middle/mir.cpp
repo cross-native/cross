@@ -1020,9 +1020,11 @@ private:
         bool is_volatile{};
     };
 
+    // WIDTH bits from OFFSET up in the integer that BYTES bytes hold.
     struct BitFieldAccess {
         unsigned width{};
         unsigned offset{};
+        unsigned bytes{};
     };
 
     struct DesignatorAddress {
@@ -2165,10 +2167,12 @@ private:
                                    owner.is_volatile, owner.may_alias);
     }
 
-    hir::TypeId bit_field_storage_type(hir::TypeId member_type) {
+    // The unsigned type through which code accesses a bit-field that BYTES
+    // bytes hold; u8 where no one type covers them.
+    hir::TypeId bit_field_storage_type(hir::TypeId member_type, unsigned bytes) {
         const auto& source = hir_.type(member_type);
         BuiltinType storage = BuiltinType::U8;
-        switch (type_bits(hir_, member_type)) {
+        switch (bytes * 8U) {
         case 8: storage = BuiltinType::U8; break;
         case 16: storage = BuiltinType::U16; break;
         case 32: storage = BuiltinType::U32; break;
@@ -2383,7 +2387,7 @@ private:
                     expression.location);
             }
             const auto address_type = member->bit_width
-                                          ? bit_field_storage_type(member_type)
+                                          ? bit_field_storage_type(member_type, member->unit_bytes)
                                           : member_type;
             address = cast(address, hir_.pointer_to(address_type, space), expression.location);
             const auto& owner = hir_.type(base->type);
@@ -2397,7 +2401,8 @@ private:
             }
             auto begin = base->record_begin, end = base->record_end;
             if (member_offset) {
-                const auto size = hir::layout_size(hir_, member->type, target_).value_or(0);
+                const auto size = member->bit_width ? member->unit_bytes
+                    : hir::layout_size(hir_, member->type, target_).value_or(0);
                 const bool known = !outside && *member_offset + size <= std::numeric_limits<std::uint32_t>::max();
                 begin = known ? static_cast<std::uint32_t>(*member_offset) : 0;
                 end = known ? static_cast<std::uint32_t>(*member_offset + size) : 0;
@@ -2408,7 +2413,7 @@ private:
                                      member->alignment)),
                 member->bit_width
                     ? std::optional<BitFieldAccess>(BitFieldAccess{
-                          *member->bit_width, member->bit_offset})
+                          *member->bit_width, member->bit_offset, member->unit_bytes})
                     : std::nullopt,
                 outside ? std::nullopt : base->record ? base->record : owner.record,
                 outside ? std::nullopt : member_offset, begin, end};
@@ -3153,57 +3158,110 @@ private:
         return result;
     }
 
+    // The type in which code shifts and masks the storage of bit-fields: at
+    // least a word, since few targets have narrower operations.
+    hir::TypeId bit_field_arithmetic_type(hir::TypeId storage) {
+        return type_bits(hir_, storage) < 32 ? *hir_.builtin(BuiltinType::U32)
+            : hir_.with_byte_order(hir_.unqualified(storage), std::nullopt);
+    }
+
     ValueId extract_bit_field(ValueId storage, hir::TypeId logical_type,
                               BitFieldAccess field,
                               SourceLocation location) {
-        const auto storage_type =
-            hir_.unqualified(current_.values[storage.value].type);
-        storage = cast(storage, storage_type, location);
-        const auto bits = type_bits(hir_, storage_type);
-        if (field.offset != 0) {
-            const auto amount = constant(field.offset, storage_type,
-                                         location);
-            storage = integer_binary(BinaryOperation::ShiftRightLogical,
-                                     storage_type, storage, amount,
-                                     location);
+        const auto storage_type = current_.values[storage.value].type;
+        const auto storage_bits = type_bits(hir_, storage_type);
+        const auto type = bit_field_arithmetic_type(storage_type);
+        const auto bits = type_bits(hir_, type);
+        storage = cast(storage, type, location);
+        const auto shifted = [&](BinaryOperation operation, ValueId value, unsigned amount) {
+            const auto of = current_.values[value.value].type;
+            return amount == 0 ? value
+                : integer_binary(operation, of, value, constant(amount, of, location), location);
+        };
+        if (signed_type(hir_, logical_type)) {
+            // The field moves to the top, which its sign then fills.
+            storage = shifted(BinaryOperation::ShiftLeft, storage, bits - field.offset - field.width);
+            const auto signed_storage = *hir_.builtin(bits == 32 ? BuiltinType::I32 : bits == 64 ? BuiltinType::I64
+                                                                                                 : BuiltinType::I128);
+            return cast(shifted(BinaryOperation::ShiftRightArithmetic, cast(storage, signed_storage, location),
+                                bits - field.width), logical_type, location);
         }
-        if (field.width < bits) {
-            const auto mask = constant(
-                mask_to(bit_not(UInt128{}), field.width), storage_type,
-                location);
-            storage = integer_binary(BinaryOperation::BitAnd, storage_type,
-                                     storage, mask, location);
-        }
-        if (!signed_type(hir_, logical_type) || field.width == bits) {
-            return cast(storage, logical_type, location);
-        }
-        const auto shift = bits - field.width;
-        const auto amount = constant(shift, storage_type, location);
-        storage = integer_binary(BinaryOperation::ShiftLeft, storage_type,
-                                 storage, amount, location);
-        auto signed_value = cast(storage, logical_type, location);
-        // Narrow integers can live in wider physical registers. Widening the
-        // signed, shifted value first makes its sign bit observable before the
-        // arithmetic shift on targets such as MIPS32.
-        const auto arithmetic_type = bits < 32
-                                         ? *hir_.builtin(BuiltinType::I32)
-                                         : logical_type;
-        signed_value = cast(signed_value, arithmetic_type, location);
-        const auto signed_amount = constant(shift, arithmetic_type, location);
-        return cast(integer_binary(BinaryOperation::ShiftRightArithmetic,
-                                   arithmetic_type, signed_value,
-                                   signed_amount, location),
-                    logical_type, location);
+        storage = shifted(BinaryOperation::ShiftRightLogical, storage, field.offset);
+        if (field.offset + field.width < storage_bits)
+            storage = integer_binary(BinaryOperation::BitAnd, type, storage,
+                                     constant(mask_to(bit_not(UInt128{}), field.width), type, location), location);
+        return cast(storage, logical_type, location);
     }
 
+    // The unsigned type with the values of a bit-field declared as TYPE.
+    hir::TypeId bit_field_value_type(hir::TypeId type) {
+        const auto bytes = static_cast<unsigned>(type_bits(hir_, type) / 8U);
+        return hir_.with_byte_order(hir_.unqualified(bit_field_storage_type(type, bytes)), std::nullopt);
+    }
+
+    // STORAGE is absent for a field without one storage type.
     struct LoadedBitField {
         ValueId value;
-        ValueId storage;
+        std::optional<ValueId> storage;
     };
+
+    // A packed field that 3, 5 to 7, or 9 to 15 bytes hold is accessed as its
+    // low bits and the SHIFT-th ones up, in two integers of the next smaller
+    // size, which may overlap. Each is an unsigned field of its own.
+    struct BitFieldPart {
+        DesignatorAddress place;
+        unsigned shift{};
+    };
+
+    std::array<BitFieldPart, 2> bit_field_parts(const DesignatorAddress& whole, SourceLocation location) {
+        const auto field = *whole.bit_field;
+        const auto bytes = std::bit_floor(field.bytes);
+        const bool little = hir_.type(whole.type).byte_order.value_or(target_.data_layout.byte_order) ==
+                            ByteOrder::Little;
+        const auto space = hir_.type(current_.values[whole.address.value].type).address_space;
+        const auto value_type = bit_field_value_type(whole.type);
+        const auto storage = bit_field_storage_type(whole.type, bytes);
+        const auto part = [&](bool high, BitFieldAccess access, unsigned shift) {
+            auto place = whole;
+            const auto offset = high == little ? field.bytes - bytes : 0U;
+            if (offset != 0) {
+                place.address = indexed_address(place.address,
+                    constant(offset, *hir_.builtin(BuiltinType::Uptr), location),
+                    *hir_.type(current_.values[place.address.value].type).pointee, location);
+                place.alignment = std::min(place.alignment, 1U << std::countr_zero(offset));
+                if (place.record_offset) *place.record_offset += offset;
+            }
+            if (place.record_end) {
+                place.record_begin += offset;
+                place.record_end = place.record_begin + bytes;
+            }
+            place.address = cast(place.address, hir_.pointer_to(storage, space), location);
+            place.type = value_type;
+            place.bit_field = access;
+            return BitFieldPart{place, shift};
+        };
+        const auto low = bytes * 8U - field.offset;
+        return {part(false, {low, field.offset, bytes}, 0),
+                part(true, {field.width - low, (2U * bytes - field.bytes) * 8U, bytes}, low)};
+    }
 
     std::optional<LoadedBitField> load_bit_field(
         const DesignatorAddress& designator, SourceLocation location) {
         if (!designator.bit_field) return std::nullopt;
+        if (!std::has_single_bit(designator.bit_field->bytes)) {
+            std::optional<ValueId> value;
+            const auto type = bit_field_value_type(designator.type);
+            for (const auto& [place, shift] : bit_field_parts(designator, location)) {
+                const auto part = load_bit_field(place, location);
+                if (!part) return std::nullopt;
+                auto bits = cast(part->value, type, location);
+                if (shift) bits = integer_binary(BinaryOperation::ShiftLeft, type, bits,
+                                                 constant(shift, type, location), location);
+                value = value ? integer_binary(BinaryOperation::BitOr, type, *value, bits, location) : bits;
+            }
+            return LoadedBitField{extract_bit_field(*value, designator.type,
+                                                    {designator.bit_field->width, 0, 0}, location), std::nullopt};
+        }
         auto storage = load_pointer(designator.address, location,
                                     designator.alignment, accessed_record(designator));
         if (!storage) return std::nullopt;
@@ -3225,33 +3283,43 @@ private:
         std::optional<ValueId> loaded_storage = std::nullopt) {
         if (!designator.bit_field) return std::nullopt;
         source = assignment_cast(source, designator.type, location);
+        if (!std::has_single_bit(designator.bit_field->bytes)) {
+            const auto type = bit_field_value_type(designator.type);
+            const auto bits = cast(source, type, location);
+            for (const auto& [place, shift] : bit_field_parts(designator, location)) {
+                const auto part = shift ? integer_binary(BinaryOperation::ShiftRightLogical, type, bits,
+                                                         constant(shift, type, location), location) : bits;
+                if (!store_bit_field(place, part, location)) return std::nullopt;
+            }
+            return extract_bit_field(bits, designator.type, {designator.bit_field->width, 0, 0}, location);
+        }
         const auto& pointer =
             hir_.type(current_.values[designator.address.value].type);
         if (pointer.kind != hir::Type::Kind::Pointer || !pointer.pointee) {
             return std::nullopt;
         }
         const auto storage_type = hir_.unqualified(*pointer.pointee);
-        auto source_bits = cast(source, storage_type, location);
+        const auto type = bit_field_arithmetic_type(storage_type);
         const auto storage_bits = type_bits(hir_, storage_type);
+        // The mask below does what a conversion to a narrower type did.
+        auto unconverted = source;
+        if (const auto& conversion = current_.values[source.value];
+            conversion.kind == ValueKind::Cast && conversion.cast == CastOperation::Truncate &&
+            designator.bit_field->width < storage_bits) unconverted = conversion.operands.front();
+        auto source_bits = cast(unconverted, type, location);
         const auto field = *designator.bit_field;
         const auto value_mask_bits =
             mask_to(bit_not(UInt128{}), field.width);
         if (field.width < storage_bits) {
-            const auto value_mask = constant(value_mask_bits, storage_type,
-                                             location);
-            source_bits = integer_binary(BinaryOperation::BitAnd,
-                                         storage_type, source_bits,
-                                         value_mask, location);
+            source_bits = integer_binary(BinaryOperation::BitAnd, type, source_bits,
+                                         constant(value_mask_bits, type, location), location);
         }
         auto inserted = source_bits;
         if (field.offset != 0) {
-            const auto amount = constant(field.offset, storage_type,
-                                         location);
-            inserted = integer_binary(BinaryOperation::ShiftLeft,
-                                      storage_type, inserted, amount,
-                                      location);
+            inserted = integer_binary(BinaryOperation::ShiftLeft, type, inserted,
+                                      constant(field.offset, type, location), location);
         }
-        if (field.width != storage_bits || field.offset != 0) {
+        if (field.width != storage_bits) {
             auto previous = loaded_storage;
             if (!previous) {
                 previous = load_pointer(designator.address, location,
@@ -3262,19 +3330,14 @@ private:
                 }
             }
             if (!previous) return std::nullopt;
-            *previous = cast(*previous, storage_type, location);
-            const auto field_mask = shift_left(value_mask_bits,
-                                               field.offset);
-            const auto clear_mask = constant(
-                mask_to(bit_not(field_mask), storage_bits), storage_type,
-                location);
+            const auto clear = mask_to(bit_not(shift_left(value_mask_bits, field.offset)), storage_bits);
             const auto cleared = integer_binary(
-                BinaryOperation::BitAnd, storage_type, *previous,
-                clear_mask, location);
-            inserted = integer_binary(BinaryOperation::BitOr, storage_type,
+                BinaryOperation::BitAnd, type, cast(*previous, type, location),
+                constant(clear, type, location), location);
+            inserted = integer_binary(BinaryOperation::BitOr, type,
                                       cleared, inserted, location);
         }
-        const auto stored = store_pointer(designator.address, inserted,
+        const auto stored = store_pointer(designator.address, cast(inserted, storage_type, location),
                                           location, designator.alignment,
                                           accessed_record(designator));
         if (!stored) {
@@ -3284,7 +3347,7 @@ private:
             mir::ManagedValue::BitFieldRegion{field.width, field.offset};
         current_.values[stored->value].type_classes = 0;
         return extract_bit_field(source_bits, designator.type,
-                                 BitFieldAccess{field.width, 0}, location);
+                                 BitFieldAccess{field.width, 0, 0}, location);
     }
 
     bool initialize_string_array(const LocalBinding& binding,
@@ -3841,7 +3904,7 @@ private:
                 // The carrier keeps its zero for the code that merges a
                 // field into it.
                 const auto value = constant_entry_bits(*item.expression, item.type);
-                const auto carrier = type_bits(hir_, item.type) / 8U;
+                const auto carrier = item.unit_bytes;
                 if (!value || carrier == 0 || carrier > 8 || item.offset + carrier > size) continue;
                 const auto field = shift_left(mask_to(*value, *item.bit_width), item.bit_offset);
                 constants.push_back({index, item.offset, encoded(field, carrier, item.type)});
@@ -4065,7 +4128,7 @@ private:
         const auto initialization_type = entry_type(object_volatile, item);
         const auto address_type = item.bit_width
                                       ? bit_field_storage_type(
-                                            initialization_type)
+                                            initialization_type, item.unit_bytes)
                                       : initialization_type;
         const auto offset = constant(item.offset, uptr,
                                      item.expression->location);
@@ -4091,7 +4154,7 @@ private:
         if (item.bit_width) {
             const DesignatorAddress designator{
                 destination.address, destination.type, item.alignment,
-                BitFieldAccess{*item.bit_width, item.bit_offset}};
+                BitFieldAccess{*item.bit_width, item.bit_offset, item.unit_bytes}};
             if (!store_bit_field(designator, value, item.expression->location)) {
                 failed_ = true;
             }

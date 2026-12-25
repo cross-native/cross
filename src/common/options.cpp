@@ -1074,6 +1074,10 @@ std::span<const OptionDefinition> common_option_definitions() {
          OptionCategory::CodeGeneration, false,
          OptionImplementation::Partial,
          "debug model entry whose information is emitted; empty for none"},
+        {"m.ms-bitfields", {}, OptionValueKind::Boolean, false, {}, 0, 0,
+         OptionCategory::Semantic, false,
+         OptionImplementation::Implemented,
+         "place bit-fields as Microsoft compilers do; the default on Windows targets"},
         // Every target accepts it; a target without base-relative data
         // rejects a selection.
         {"m.data-bases", {}, OptionValueKind::Text, std::string("none"), {},

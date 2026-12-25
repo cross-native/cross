@@ -621,17 +621,10 @@ private:
                                            writer_.string(member.name)});
             add_type(item, member.type);
             if (member.bit_width) {
-                const auto order = module_.type(member.type).byte_order.value_or(
-                    source.byte_order.value_or(target_.data_layout.byte_order));
-                // HIR counts from the low end of the storage integer. DWARF
-                // counts from the start of the record in memory.
-                const auto bit = order == ByteOrder::Big
-                    ? size(member.type) * 8U - member.bit_offset - *member.bit_width
-                    : member.bit_offset;
                 item.attributes.push_back({dw::at_bit_size, dw::form_udata,
                                            udata(*member.bit_width)});
                 item.attributes.push_back({dw::at_data_bit_offset, dw::form_udata,
-                                           udata(member.offset * 8U + bit)});
+                                           udata(member.first_bit)});
             } else {
                 item.attributes.push_back({dw::at_data_member_location, dw::form_udata,
                                            udata(member.offset)});

@@ -757,6 +757,8 @@ struct TargetDataLayout {
     floating::NanEncoding nan_encoding{};
     std::string_view nan2008_feature{};
     floating::NanEncoding nan2008_encoding{};
+    // Whether unnamed bit-fields count for the alignment of their structure.
+    bool unnamed_bit_field_alignment{};
 };
 
 // Target-independent optimizations describe the value they need priced;

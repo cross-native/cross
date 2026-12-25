@@ -280,6 +280,7 @@ cc tables.x -o table=table.h         # runs tables.x, writes table.h
 | `-mmangling=NAME` | Link-name encoding: `cross` (default), `plain` (`cross` with `static` and group-local definitions named by their source names, as C compilers name them; the `n64` profile's choice), `simple`, `itanium`, or `msvc`. `itanium` and `msvc` match C++ names only for scalar and pointer-to-scalar types. |
 | `-mprofile=NAME` | A profile: target, ABI, mangling, optimization preset, and options together. |
 | `-mdata-bases=NAME[,NAME...]` | `data_base` model entries ([models.md](models.md#data-base-entries)): small objects placed where one register reaches them, on MIPS through `$gp` and on PowerPC through `r13` or `r2`; `-mdata-bases=none` selects none. Targets without base-relative data addressing, such as x86-64, reject an entry. |
+| `-mms-bitfields`, `-mno-ms-bitfields` | Place bit-fields by the rules of Microsoft's compilers, the default on Windows targets, or by those of the architecture's ABI ([Bit-fields](targets.md#bit-fields)). |
 
 A `-march` modifier enables a feature, as `-mFEATURE` would, or disables
 one together with the features that require it, as `-mno-FEATURE` would,

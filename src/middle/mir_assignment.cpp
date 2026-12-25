@@ -312,8 +312,12 @@ std::optional<BitRange> access_bits(const ManagedFunction& function,
     std::uint64_t begin = *address.bytes * 8;
     std::uint64_t end{};
     if (value.bit_field_region) {
-        begin += value.bit_field_region->offset;
-        end = begin + value.bit_field_region->width;
+        const auto& unit = write && value.operands.size() >= 2
+            ? function.values[value.operands[1].value].type : value.type;
+        const auto& region = *value.bit_field_region;
+        const bool little = module.type(unit).byte_order.value_or(target.data_layout.byte_order) == ByteOrder::Little;
+        begin += little ? region.offset : type_bits(module, unit) - region.offset - region.width;
+        end = begin + region.width;
     } else {
         const auto type = write && value.operands.size() >= 2
             ? function.values[value.operands[1].value].type
@@ -369,8 +373,7 @@ std::string part_name(const hir::Module& module, const TargetInfo& target,
             if (record.is_union) return name;
             const auto inner = std::find_if(record.members.begin(), record.members.end(),
                 [&](const hir::RecordMember& member) {
-                    const auto begin = base + member.offset * 8 +
-                                       (member.bit_width ? member.bit_offset : 0);
+                    const auto begin = base + (member.bit_width ? member.first_bit : member.offset * 8);
                     const auto end = member.bit_width
                         ? begin + *member.bit_width
                         : begin + storage_size(module, member.type, target) * 8;

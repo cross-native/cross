@@ -4808,6 +4808,7 @@ struct EvalMetaPointer {
     struct BitField {
         unsigned width{};
         unsigned offset{};
+        std::size_t bytes{}; // That hold the field.
         TypePtr owner;
         std::size_t owner_offset{};
     };
@@ -13224,11 +13225,12 @@ private:
             destination->is_const = false; // Initialization, not a modifying const access.
             pointer.type = pointer_type(destination);
             pointer.edit().meta_pointer->view_offset = static_cast<std::size_t>(item.layout.offset);
-            pointer.edit().meta_pointer->view_length = (co_await meta_object_size_async(destination)).value_or(0);
+            pointer.edit().meta_pointer->view_length = item.layout.bit_width ? item.layout.unit_bytes
+                : (co_await meta_object_size_async(destination)).value_or(0);
             pointer.edit().meta_pointer->access_alignment = item.layout.alignment;
             pointer.edit().meta_pointer->union_member_view = true; // Destination types already stamped.
             if (item.layout.bit_width) pointer.edit().meta_pointer->bit_field = EvalMetaPointer::BitField{
-                *item.layout.bit_width, item.layout.bit_offset, {}, 0};
+                *item.layout.bit_width, item.layout.bit_offset, item.layout.unit_bytes, {}, 0};
             if (item.type->kind == Type::Kind::Array && item.expression->kind == Expr::Kind::String) {
                 if (item.replaced) continue;
                 auto nested = (co_await initialize_object_async(*item.expression, item.type));
@@ -14553,15 +14555,21 @@ private:
         }
     }
 
+    // The bytes that an access through the pointer VALUE touches.
     std::size_t meta_scalar_size(const EvalValue& value) const {
+        if (const auto& pointer = value.extra().meta_pointer; pointer && pointer->bit_field)
+            return pointer->bit_field->bytes;
         return static_cast<std::size_t>(builtin_storage_size(value.type->pointee->builtin,
             program_.address_bits, program_.evaluation_layout.f80_storage_bytes).value_or(0));
     }
 
+    static UInt128 meta_bit_field_mask(unsigned width, unsigned offset) {
+        return shift_left(mask_to(bit_not(UInt128{}), width), offset);
+    }
+
     static UInt128 meta_bit_field_mask(
         const EvalMetaPointer::BitField& field) {
-        return shift_left(mask_to(bit_not(UInt128{}), field.width),
-                          field.offset);
+        return meta_bit_field_mask(field.width, field.offset);
     }
 
     UInt128 extract_meta_bit_field(UInt128 storage,
@@ -15020,19 +15028,19 @@ private:
             if (program_.evaluation_member_layout)
                 layout = co_await program_.evaluation_member_layout.async(type, member.member_name());
             if (layout && layout->bit_width) {
-                const auto unit = co_await meta_object_size_async(member.type);
-                if (!unit || layout->offset > *size || *unit > *size - layout->offset ||
-                    *layout->bit_width == 0 || *layout->bit_width > *unit * 8 ||
-                    layout->bit_offset > *unit * 8 - *layout->bit_width) {
+                const std::size_t unit = layout->unit_bytes;
+                if (layout->offset > *size || unit > *size - layout->offset ||
+                    *layout->bit_width == 0 || *layout->bit_width > unit * 8 ||
+                    layout->bit_offset > unit * 8 - *layout->bit_width) {
                     fail(location, "meta bit-field has invalid target layout");
                     co_return false;
                 }
-                const auto mask = meta_bit_field_mask({*layout->bit_width, layout->bit_offset, {}, 0});
+                const auto mask = meta_bit_field_mask(*layout->bit_width, layout->bit_offset);
                 // A target allocation unit can overlap a preceding ordinary
                 // member. Stamp only bytes touched by the actual field bits.
-                for (std::size_t byte = 0; byte < *unit; ++byte) {
+                for (std::size_t byte = 0; byte < unit; ++byte) {
                     const auto lane = child->byte_order.value_or(program_.evaluation_layout.byte_order) ==
-                        EvaluationByteOrder::Little ? byte : *unit - 1 - byte;
+                        EvaluationByteOrder::Little ? byte : unit - 1 - byte;
                     if ((shift_right(mask, static_cast<unsigned>(lane * 8)).low & 0xffU) != 0)
                         storage.effective_type[offset + layout->offset + byte] =
                             static_cast<std::uint8_t>(member.type->builtin) + 1;
@@ -15082,7 +15090,8 @@ private:
                 }
             }
             if (!frame.size) {
-                frame.size = co_await meta_object_size_async(frame.type);
+                if (frame.field) frame.size = frame.field->bytes;
+                else frame.size = co_await meta_object_size_async(frame.type);
                 if (!frame.size || frame.offset > value.extra().object->assigned.size() ||
                     *frame.size > value.extra().object->assigned.size() - frame.offset) {
                     fail(location, "meta output cell has invalid target layout");
@@ -15135,7 +15144,8 @@ private:
                 if (!layout || layout->offset > *frame.size) co_return false;
                 next.offset = frame.offset + static_cast<std::size_t>(layout->offset);
                 if (layout->bit_width)
-                    next.field = EvalMetaPointer::BitField{*layout->bit_width, layout->bit_offset, {}, 0};
+                    next.field = EvalMetaPointer::BitField{*layout->bit_width, layout->bit_offset,
+                                                           layout->unit_bytes, {}, 0};
             } else {
                 if (frame.next == frame.type->lanes) {
                     finish(true);
@@ -15227,7 +15237,8 @@ private:
                 std::optional<std::size_t> member_alignment;
                 if (meta_object_type(member.type))
                     member_alignment = co_await meta_object_alignment_async(member.type);
-                const auto member_size = (co_await meta_object_size_async(member.type));
+                auto member_size = (co_await meta_object_size_async(member.type));
+                if (layout && layout->bit_width) member_size = layout->unit_bytes;
                 if (!layout || !member_alignment || !member_size || layout->offset > *frame.size ||
                     *member_size > *frame.size - layout->offset) {
                     fail(location, "meta aggregate requires supported complete object members");
@@ -15240,7 +15251,7 @@ private:
                         co_return false;
                     }
                     field = EvalMetaPointer::BitField{*layout->bit_width,
-                        layout->bit_offset, clone_type(type), *frame.index};
+                        layout->bit_offset, layout->unit_bytes, clone_type(type), *frame.index};
                 }
                 child = member_storage_type(program_, member.type,
                     record_byte_order(*frame.record, type));
@@ -15319,7 +15330,8 @@ private:
                                                   bool write = false) {
         if (!(co_await sized_meta_pointer_async(base, location))) co_return std::nullopt;
         const auto& pointer = *base.extra().meta_pointer;
-        const auto size = *(co_await meta_object_size_async(base.type->pointee));
+        const auto size = pointer.bit_field ? pointer.bit_field->bytes
+            : *(co_await meta_object_size_async(base.type->pointee));
         if (pointer.position > pointer.view_length ||
             size > pointer.view_length - pointer.position) {
             fail(location, write ? "meta pointer write is outside its view"
@@ -15452,7 +15464,8 @@ private:
             co_return std::nullopt;
         }
         std::optional<std::size_t> member_size = 0;
-        if (!flexible) member_size = co_await meta_object_size_async(member->type);
+        if (layout->bit_width) member_size = layout->unit_bytes;
+        else if (!flexible) member_size = co_await meta_object_size_async(member->type);
         const auto record_size = (co_await meta_object_size_async(base.type->pointee));
         if (!member_size || !record_size ||
             layout->offset > *record_size ||
@@ -15520,7 +15533,7 @@ private:
                 return std::nullopt;
             }
             pointer.bit_field = EvalMetaPointer::BitField{
-                *projection.layout.bit_width, projection.layout.bit_offset,
+                *projection.layout.bit_width, projection.layout.bit_offset, projection.layout.unit_bytes,
                 clone_type(base.type->pointee), record_offset};
         } else {
             pointer.bit_field.reset();

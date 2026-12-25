@@ -73,8 +73,8 @@ bool initialized_type(const hir::Module& module, hir::TypeId id,
             const auto& member = record.members[frame.cursor++];
             const auto member_base = frame.base_bits + member.offset * 8;
             if (member.bit_width) {
-                completed = covers(assigned, member_base + member.bit_offset,
-                                   member_base + member.bit_offset + *member.bit_width);
+                const auto first = frame.base_bits + member.first_bit;
+                completed = covers(assigned, first, first + *member.bit_width);
             } else frames.push_back({member.type, member_base});
             continue;
         }

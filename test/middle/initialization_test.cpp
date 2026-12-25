@@ -110,15 +110,15 @@ int main() {
         for (const bool high_bits : {false, true}) {
             auto first = member("first", integer, 0);
             first.bit_width = 3;
-            first.bit_offset = high_bits ? 29 : 0;
+            first.first_bit = high_bits ? 29 : 0;
             auto second = member("second", integer, 0);
             second.bit_width = 5;
-            second.bit_offset = high_bits ? 16 : 8;
+            second.first_bit = high_bits ? 16 : 8;
             auto unnamed = member("", integer, 0);
             unnamed.bit_width = 7;
             const auto bits = add_record({first, second, unnamed, member("value", integer, word)}, 2 * word);
-            const auto a = InitializedBitRange{first.bit_offset, first.bit_offset + *first.bit_width};
-            const auto b = InitializedBitRange{second.bit_offset, second.bit_offset + *second.bit_width};
+            const auto a = InitializedBitRange{first.first_bit, first.first_bit + *first.bit_width};
+            const auto b = InitializedBitRange{second.first_bit, second.first_bit + *second.bit_width};
             std::vector<InitializedBitRange> assigned = high_bits
                 ? std::vector<InitializedBitRange>{b, a, {word * 8, word * 16}}
                 : std::vector<InitializedBitRange>{a, b, {word * 8, word * 16}};

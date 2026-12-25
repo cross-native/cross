@@ -387,7 +387,7 @@ FunctionCache::FunctionCache(const hir::Module& hir, const Subtarget& target,
                    r.alignment_complete,
                    r.explicit_alignment, r.size, r.alignment, r.members.size());
         for (const auto& m : r.members)
-            out.fields(m.name, m.type, m.offset, m.alignment, m.bit_width, m.bit_offset, m.packed, m.embedded);
+            out.fields(m.name, m.type, m.offset, m.alignment, m.bit_width, m.bit_offset, m.unit_bytes, m.packed, m.embedded);
         out.number(r.flexible.has_value());
         if (r.flexible) out.fields(r.flexible->type, r.flexible->offset);
     }

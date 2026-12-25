@@ -296,7 +296,7 @@ int main() {
             const auto* member = layout.member(*record, name);
             if (!member) return {};
             return EvaluationMemberLayout{member->offset, member->alignment,
-                                         member->bit_width, member->bit_offset};
+                                         member->bit_width, member->bit_offset, member->unit_bytes};
         };
         require(expand_semantics(program, diagnostics, false, "default", abi));
         unsigned instances = 0;

@@ -4470,6 +4470,18 @@ if(BUILD_TESTING)
         set_tests_properties(${name} PROPERTIES
             LABELS "check.runtime;arch.mips;backend.native;feature.abi;feature.records;profile.o32;isa.vr4300;isa.r3000;endian.big;endian.little;opt.${level}"
             SKIP_REGULAR_EXPRESSION "skipping MIPS")
+        add_test(NAME cross_mips_bit_field_rules_${level} COMMAND "${CMAKE_COMMAND}"
+            -DCC=$<TARGET_FILE:cross_cc>
+            -DSOURCE=${CMAKE_SOURCE_DIR}/test/backend/native/aggregate/bit_field_rules.x
+            -DSTARTUP=${CMAKE_SOURCE_DIR}/test/support/mips_entry_start.s
+            -DGCC_SOURCE=${CMAKE_SOURCE_DIR}/test/backend/native/aggregate/bit_field_rules.c
+            -DGCC_FLAGS=-G0
+            -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/mips-bit-field-rules-${level}
+            -DEXPECTED=P "-DCC_FLAGS=-${level};-fcheck-machine-writes"
+            -P "${CMAKE_SOURCE_DIR}/test/language/semantics/mips.cmake")
+        set_tests_properties(cross_mips_bit_field_rules_${level} PROPERTIES
+            LABELS "check.runtime;arch.mips;backend.native;feature.abi;feature.records;profile.o32;isa.vr4300;isa.r3000;endian.big;endian.little;opt.${level}"
+            SKIP_REGULAR_EXPRESSION "skipping MIPS")
     endforeach()
     # o32 floating values in integer registers arrive as sign-extended words
     # on 64-bit CPUs; the startup checks the registers as it receives them.
@@ -20057,6 +20069,42 @@ if(BUILD_TESTING)
                     -P "${CMAKE_SOURCE_DIR}/test/support/run_native.cmake")
         set_tests_properties(cross_runtime_native_bitfields_${level} PROPERTIES
             LABELS "check.runtime;arch.x86_64;backend.native;feature.records;opt.${level}")
+    endforeach()
+    # Unnamed, zero-width, and packed fields go where the C compiler of the
+    # platform puts them, and each side reads what the other wrote.
+    foreach(rules system_v microsoft)
+        set(rules_options)
+        if(rules STREQUAL "microsoft")
+            set(rules_options -mms-bitfields -DUNPACKED)
+        endif()
+        foreach(level O0 O2 Os)
+            string(REPLACE "_" "-" rules_output "${rules}-${level}")
+            add_test(NAME cross_runtime_native_bit_field_rules_${rules}_${level}
+                COMMAND "${CMAKE_COMMAND}"
+                        -DCC=$<TARGET_FILE:cross_cc>
+                        -DHOST_CXX=${CMAKE_CXX_COMPILER}
+                        -DSOURCE=${CMAKE_SOURCE_DIR}/test/backend/native/aggregate/bit_field_rules.x
+                        -DRUNNER=${CMAKE_SOURCE_DIR}/test/backend/native/aggregate/bit_field_rules.cpp
+                        -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/bit-field-rules-${rules_output}
+                        -DENTRY=test_entry -DEXPECTED=0
+                        "-DCC_FLAGS=-${level};-fcheck-machine-writes;${rules_options}"
+                        "-DRUNNER_FLAGS=${rules_options}"
+                        -P "${CMAKE_SOURCE_DIR}/test/support/run_native.cmake")
+            set_tests_properties(cross_runtime_native_bit_field_rules_${rules}_${level} PROPERTIES
+                LABELS "check.runtime;arch.x86_64;backend.native;feature.abi;feature.records;opt.${level}")
+        endforeach()
+    endforeach()
+    foreach(rules "1;x86_64;x86_64-unknown-linux-gnu" "2;aarch64;aarch64-unknown-linux-gnu" "1;mips;mips-unknown-elf"
+            "1;mips;mipsel-unknown-elf" "1;powerpc;powerpc-unknown-elf" "3;x86_64;x86_64-w64-windows-gnu"
+            "3;x86_64;x86_64-unknown-linux-gnu;-mms-bitfields" "1;x86_64;x86_64-w64-windows-gnu;-mno-ms-bitfields")
+        list(POP_FRONT rules rules_set rules_arch rules_triple)
+        string(REPLACE ";" "" rules_name "${rules_triple}${rules}")
+        add_test(NAME cross_bit_field_rules_${rules_name}
+            COMMAND $<TARGET_FILE:cross_cc> -target ${rules_triple} ${rules} -DEXPECT=${rules_set} -S
+                    "${CMAKE_SOURCE_DIR}/test/backend/native/aggregate/bit_field_rules.x"
+                    -o "${CMAKE_CURRENT_BINARY_DIR}/bit-field-rules-${rules_name}.s")
+        set_tests_properties(cross_bit_field_rules_${rules_name} PROPERTIES
+            LABELS "check.compile;arch.${rules_arch};backend.native;feature.abi;feature.records;opt.O2")
     endforeach()
     cross_target_tests(cross_bitfield_targets "${CMAKE_SOURCE_DIR}/test/backend/native/aggregate/bitfield_targets.cmake"
         ARCHS x86_64 mips

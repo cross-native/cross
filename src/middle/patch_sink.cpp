@@ -152,7 +152,8 @@ bool explicitly_initialized(const Selection& sink, const hir::Module& module,
     return std::any_of(
         plan.items.begin(), plan.items.end(),
         [&](const initializer::Item& item) {
-            const auto item_size = hir::layout_size(module, item.type, target);
+            const auto item_size = item.bit_width ? std::optional<std::uint64_t>{item.unit_bytes}
+                : hir::layout_size(module, item.type, target);
             if (!item_size) return true;
             return item.offset < sink.offset + *sink_size &&
                    sink.offset < item.offset + *item_size;

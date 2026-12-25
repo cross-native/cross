@@ -116,7 +116,8 @@ int main(int argc, char** argv) {
         if (!record) co_return {};
         const auto* member = layout->member(*record, name);
         if (!member) co_return {};
-        co_return EvaluationMemberLayout{member->offset, member->alignment, member->bit_width, member->bit_offset};
+        co_return EvaluationMemberLayout{member->offset, member->alignment, member->bit_width, member->bit_offset,
+                                         member->unit_bytes};
     };
     program.evaluation_initializer_plan = [&](const Expr& expression, const TypePtr& type)
         -> ContinuationTask<EvaluationInitializerPlan> {
@@ -281,7 +282,8 @@ int main(int argc, char** argv) {
         if (!record) co_return {};
         const auto* member = layout.member(*record, name);
         if (!member) co_return {};
-        co_return EvaluationMemberLayout{member->offset, member->alignment, member->bit_width, member->bit_offset};
+        co_return EvaluationMemberLayout{member->offset, member->alignment, member->bit_width, member->bit_offset,
+                                         member->unit_bytes};
     };
     const auto tail_alignment = std::min(bits / 8, alignment_limit());
     isolation_program.evaluation_required_integer = [&](const Expr&, Diagnostics&,

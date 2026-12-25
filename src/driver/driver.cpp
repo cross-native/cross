@@ -182,7 +182,7 @@ void install_evaluation_layout_queries(Program& current, const TargetInfo* targe
         if (!member) co_return std::nullopt;
         co_return EvaluationMemberLayout{
             member->offset, member->alignment,
-            member->bit_width, member->bit_offset};
+            member->bit_width, member->bit_offset, member->unit_bytes};
     };
     current.evaluation_initializer_plan = [layout_for, target, &current](
         const Expr& expression, const TypePtr& destination) -> ContinuationTask<EvaluationInitializerPlan> {

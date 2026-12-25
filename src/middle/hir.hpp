@@ -132,15 +132,30 @@ struct RecordMember {
     std::uint64_t offset{};
     unsigned alignment{1};
     std::optional<unsigned> bit_width;
+    // A bit-field is WIDTH bits from `bit_offset` up in the integer that the
+    // `unit_bytes` bytes at `offset` hold; `first_bit` counts from the start
+    // of the record in memory order.
     unsigned bit_offset{};
+    unsigned unit_bytes{};
+    std::uint64_t first_bit{};
     const Expr* pending_bit_width{};
     TypePtr pending_source_type{};
     bool packed{};
+    bool aligned{};
     std::shared_ptr<const FreshIdentifier> fresh;
     bool embedded{};
     [[nodiscard]] MemberName member_name() const { return {name, fresh}; }
     // Initializers fill every member except an unnamed bit-field.
     [[nodiscard]] bool initialized() const { return !name.empty() || embedded; }
+};
+
+// A value whose type and place classify a record in calls.
+struct RecordPart {
+    TypeId type;
+    std::uint64_t offset{};
+    unsigned alignment{1};
+    // It stands for bits, which no place misaligns.
+    bool bits{};
 };
 
 // A member of an embedded record found by name from an enclosing record: its
@@ -705,6 +720,10 @@ void number_repeated_local_names(std::span<Module* const> modules, const Compile
 // type requests, which may lower it, and the size rounded up to that alignment.
 [[nodiscard]] std::optional<std::uint64_t>
 layout_size(const Module& module, TypeId type, const TargetInfo& target);
+// The members of a record, with one part for the bit-fields of a unit and
+// one for each byte of packed bit-fields, whose type would take in others.
+[[nodiscard]] std::vector<RecordPart>
+record_parts(const Module& module, const Record& record, const TargetInfo& target);
 // Prepared AST types used by raw lowering share the same storage contract.
 [[nodiscard]] std::optional<std::uint64_t>
 layout_size(const Module& module, const TypePtr& type, const TargetInfo& target);

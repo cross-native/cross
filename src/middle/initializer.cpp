@@ -8,6 +8,7 @@
 #include "target/target.hpp"
 
 #include <algorithm>
+#include <bit>
 #include <cstdint>
 #include <limits>
 #include <optional>
@@ -268,6 +269,7 @@ private:
         Position direct_index;
         std::optional<unsigned> bit_width;
         unsigned bit_offset{};
+        unsigned unit_bytes{};
     };
 
     // The initializer a brace list applies to a scalar or u8 array `type`:
@@ -297,7 +299,7 @@ private:
         result_.items.push_back(
             {&value, selection.type, *selection.offset,
              offset_alignment(natural, *selection.offset),
-             selection.bit_width, selection.bit_offset});
+             selection.bit_width, selection.bit_offset, selection.unit_bytes});
         item_nodes_.emplace_back(node, destinations_.generation(node));
     }
 
@@ -392,7 +394,7 @@ private:
             return Selection{member->type,
                              parent_offset ? std::optional(*parent_offset + member->offset) : std::nullopt,
                              std::move(path), position, member->bit_width,
-                             member->bit_offset};
+                             member->bit_offset, member->unit_bytes};
         }
         error(location,
                            "initializer designator requires an aggregate destination");
@@ -462,7 +464,7 @@ private:
         return Selection{selected.type,
                          parent_offset ? std::optional(*parent_offset + selected.offset) : std::nullopt,
                          std::move(path), Position{static_cast<std::uint64_t>(logical_index)},
-                         selected.bit_width, selected.bit_offset};
+                         selected.bit_width, selected.bit_offset, selected.unit_bytes};
     }
 
     // Whether each step of a destination path selects a union member.
@@ -530,11 +532,18 @@ private:
     void bit_field_region(const hir::RecordMember& member, std::uint64_t offset,
                           std::vector<InitializerValueRegion>& regions) const {
         auto mask = shift_left(mask_to(bit_not(UInt128{}), *member.bit_width), member.bit_offset);
-        const auto order = module_.type(member.type).byte_order;
-        const auto size = value_size(member.type);
-        if (order && *order != target_.data_layout.byte_order)
-            mask = byte_swap(mask, static_cast<unsigned>(size * 8));
-        regions.push_back({offset + member.offset, size, mask, 1, 0});
+        const auto order = module_.type(member.type).byte_order.value_or(target_.data_layout.byte_order);
+        const auto size = member.unit_bytes;
+        if (std::has_single_bit(size)) {
+            if (order != target_.data_layout.byte_order) mask = byte_swap(mask, size * 8);
+            regions.push_back({offset + member.offset, size, mask, 1, 0});
+            return;
+        }
+        // Code copies such bytes one by one.
+        for (unsigned byte = 0; byte < size; ++byte)
+            regions.push_back({offset + member.offset + byte, 1,
+                               mask_to(shift_right(mask, 8 * (order == ByteOrder::Little ? byte : size - 1 - byte)), 8),
+                               1, 0});
     }
 
     // The regions of `count` elements of `type`, `stride` bytes apart from
@@ -578,7 +587,8 @@ private:
                 // A union takes the representation of its largest member.
                 std::uint64_t size = 0;
                 for (const auto& member : record.members)
-                    size = std::max(size, hir::layout_size(module_, member.type, target_).value_or(0));
+                    size = std::max(size, member.bit_width ? member.unit_bytes
+                        : hir::layout_size(module_, member.type, target_).value_or(0));
                 regions.push_back({offset, size, {}, 1, 0});
                 return;
             }
@@ -679,7 +689,7 @@ private:
         if (evaluated_paths_) evaluated_paths_->push_back(selection.path);
         result_.items.push_back({&value, selection.type, *selection.offset,
             offset_alignment(static_cast<unsigned>(natural), *selection.offset),
-            std::nullopt, 0, !string, {}});
+            std::nullopt, 0, 0, !string, {}});
         item_nodes_.emplace_back(node, destinations_.generation(node));
     }
 
@@ -957,7 +967,7 @@ EvaluationInitializerPlan build_for_evaluation(
         const auto found = source_types.find(item.type);
         if (found == source_types.end()) { result.valid = false; break; }
         result.items.push_back({item.expression, found->second,
-            {item.offset, item.alignment, item.bit_width, item.bit_offset}, item.whole, item.regions,
+            {item.offset, item.alignment, item.bit_width, item.bit_offset, item.unit_bytes}, item.whole, item.regions,
             item.replaced});
         if (!has_unions) continue;
         auto parent = type;
