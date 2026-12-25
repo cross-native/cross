@@ -2861,6 +2861,11 @@ private:
         }
         const bool pointer = op == Op::PointerLoad || op == Op::PointerStore ||
                              op == Op::FpointerLoad || op == Op::FpointerStore;
+        if (op == Op::Store && value_.uses.empty()) {
+            const auto& home = std::get<machine::StackSlotOperand>(value_.operands.front());
+            form(integer_move(home.mode.bits), {value_.operands.back()}, home);
+            return;
+        }
         const bool read = op == Op::Load || op == Op::Fload || op == Op::PointerLoad || op == Op::FpointerLoad;
         const bool fp = op == Op::Fload || op == Op::Fstore || op == Op::FpointerLoad || op == Op::FpointerStore;
         const auto reg = read ? value_.defs.front() : value_.uses.back();
@@ -2881,7 +2886,7 @@ private:
                 pop.uses.push_back(st(0));
                 pop.clobbers = {st(0)};
             } else {
-                const auto work = pointer && bits != 128 ? color(reg).value_or(xmm(0, bits)) : xmm(0, bits);
+                const auto work = bits != 128 ? color(reg).value_or(xmm(0, bits)) : xmm(0, bits);
                 if (read) {
                     form(float_move(width), {address}, r(work));
                     store_float(reg, work);
@@ -2893,6 +2898,18 @@ private:
             return;
         }
         const auto width = pointer ? bits : std::get<machine::StackSlotOperand>(address).mode.bits;
+        if (!pointer && width <= 64) {
+            const auto work = color(reg).value_or(rax);
+            if (read) {
+                form(width < 32 ? extension(width, 32, false) : integer_move(width), {address},
+                     r(view(work, std::max<unsigned>(width, 32))));
+                store_integer(reg, work);
+                return;
+            }
+            load_integer(reg, work);
+            form(integer_move(width), {r(view(work, width))}, address);
+            return;
+        }
         const auto low = pointer ? rdx : rax;
         const auto high = pointer ? rcx : rdx;
         if (read) {
@@ -3498,6 +3515,11 @@ private:
                             : (sign ? (qword ? Op::SimdMovswq : Op::ScalarMovswl) : Op::SimdMovzwl);
             form(load, {address}, r(view(dest, qword ? 64 : 32))).may_trap = value_.may_trap;
             store_integer(target, dest);
+            return;
+        }
+        if (op == Op::GlobalStore && value_.uses.empty()) {
+            const auto& literal = std::get<machine::ImmediateOperand>(value_.operands.back());
+            form(integer_move(literal.mode.bits), {literal}, address);
             return;
         }
         const bool read = op == Op::GlobalLoad || op == Op::FglobalLoad || op == Op::AggregateGlobalLoad;
@@ -9491,6 +9513,16 @@ private:
         instruction.may_load = true;
     }
 
+    // A local slot and a register exchange up to 64 bits directly.
+    void declare_slot_staging(machine::Instruction& instruction, machine::Register value) {
+        if (value.mode.bits <= 64) {
+            declare_home_staging(instruction);
+            return;
+        }
+        append_fixed_clobber(instruction, "rax", machine::i64);
+        append_fixed_clobber(instruction, "rdx", machine::i64);
+    }
+
     // An instruction that stages home-resident values through `scratch`
     // declares the registers its boundary preserves, so that preservation
     // planning saves them; allocation handles the staging itself.
@@ -10462,7 +10494,7 @@ private:
             instruction.operands.push_back(stack_operand(*result_pointer_home_, machine::i64));
             instruction.defs.push_back(reg(value.id));
             instruction.may_load = true;
-            append_fixed_clobber(instruction, "rax", machine::i64);
+            declare_home_staging(instruction);
             return instruction;
         }
         if (value.kind == ValueKind::SlotAddress) {
@@ -10646,11 +10678,7 @@ private:
             instruction.has_side_effects = value.is_volatile_access;
             if (instruction.opcode == Opcode::AggregateLoad)
                 declare_record_copy_loop(instruction, value_size(hir_, value.type));
-            if (instruction.opcode == Opcode::Load) {
-                append_fixed_clobber(instruction, "rax", machine::i64);
-                if (reg(value.id).mode.bits > 64)
-                    append_fixed_clobber(instruction, "rdx", machine::i64);
-            }
+            if (instruction.opcode == Opcode::Load) declare_slot_staging(instruction, reg(value.id));
             return instruction;
         }
         if (value.kind == ValueKind::Store || (frame && value.kind == ValueKind::PointerStore)) {
@@ -10678,11 +10706,7 @@ private:
             instruction.has_side_effects = true;
             if (instruction.opcode == Opcode::AggregateStore)
                 declare_record_copy_loop(instruction, value_size(hir_, source_->values[data.value].type));
-            if (instruction.opcode == Opcode::Store) {
-                append_fixed_clobber(instruction, "rax", machine::i64);
-                if (source.mode.bits > 64)
-                    append_fixed_clobber(instruction, "rdx", machine::i64);
-            }
+            if (instruction.opcode == Opcode::Store) declare_slot_staging(instruction, source);
             return instruction;
         }
         if (value.kind == ValueKind::PointerLoad) {
@@ -21208,8 +21232,9 @@ private:
                     opcode == Opcode::LifetimeEnd ||
                     opcode == Opcode::Load || opcode == Opcode::Store ||
                     // A scalar pointer load stages a spilled address or
-                    // result in the accumulator, even when both spill.
-                    (opcode == Opcode::PointerLoad && options_.optimize_for == OptimizationGoal::Speed) ||
+                    // result in the accumulator, even when both spill. A
+                    // store declares its scratches as effects of its homes.
+                    opcode == Opcode::PointerLoad || opcode == Opcode::PointerStore ||
                     opcode == Opcode::IndexedLoad ||
                     opcode == Opcode::ZextLoad || opcode == Opcode::SextLoad ||
                     opcode == Opcode::GlobalLoad ||
@@ -21421,6 +21446,7 @@ private:
                     (item->kind == machine::InstructionKind::Target && !memory_class &&
                      ((item->opcode == Opcode::Reinterpret && !has_operand_of_class(
                           *item, machine::VirtualRegisterClass::Floating)) ||
+                      item->opcode == Opcode::Load || item->opcode == Opcode::Store ||
                       item->opcode == Opcode::IncomingLoad ||
                         item->opcode == Opcode::OutgoingStore ||
                         item->opcode == Opcode::PrepareCall ||
@@ -21475,7 +21501,8 @@ private:
                         effect.units = {{rax->storage_id}};
                     } else if (!wide_form && item->kind == machine::InstructionKind::Target &&
                         (item->opcode == Opcode::Constant || item->opcode == Opcode::ExtractField || item->opcode == Opcode::Neg ||
-                         item->opcode == Opcode::Not ||
+                         item->opcode == Opcode::Not || item->opcode == Opcode::Load || item->opcode == Opcode::Store ||
+                         item->opcode == Opcode::PointerLoad ||
                          (!has_property(item->opcode, OpcodeProperty::Memory) &&
                           !scalar_arithmetic(base).empty() &&
                           (base != Opcode::Mul || item->defs.front().mode.bits >= 16)) ||
@@ -21505,6 +21532,9 @@ private:
                         if (std::erase(item->clobbers, scratch)) deferred_compare_scratch.push_back(item);
                     }
                 }
+                // A spilled address moves to R10 when the stored value is in RAX.
+                if (r10 && !wide_form && item->opcode == Opcode::PointerStore && stages_integer(item->uses.front()))
+                    item->home_register_effects.push_back({{{r10->storage_id}}, {{item->uses.front().id}}});
                 // Scalar indexed stores stage only a spilled data operand
                 // through R10. The second scratch is for the high word.
                 bool scalar_store = false;
@@ -23577,7 +23607,8 @@ private:
                 native::walk_liveness(block, live.blocks[live.index(block.id)], unit, phi_instruction,
                     [&](std::size_t index, const auto&, const auto& after) {
                         const auto& store = block.instructions[index];
-                        if (store.opcode != Opcode::PointerStore && store.opcode != Opcode::IndexedStore) return;
+                        if (store.opcode != Opcode::PointerStore && store.opcode != Opcode::IndexedStore &&
+                            store.opcode != Opcode::Store && store.opcode != Opcode::GlobalStore) return;
                         const auto color = unit(store.uses.back());
                         dead_store_source[index] = !color || !after.contains(*color);
                     });
@@ -24281,6 +24312,34 @@ private:
                     continue;
                 }
                 const auto opcode = operation.opcode;
+                // An immediate store saves the instruction that constructs
+                // its only data operand. Zeroing a register can be shorter.
+                const auto stored_immediate = [&](machine::Register target) -> std::optional<machine::ImmediateOperand> {
+                    if (!dead_store_source[static_cast<std::size_t>(&operation - block.instructions.data())] ||
+                        code.empty() || code.back().opcode != Opcode::Constant ||
+                        target.kind != machine::RegisterKind::Virtual || reads[target.id] != 1 ||
+                        code.back().defs.size() != 1 || code.back().defs.front() != target ||
+                        code.back().patch || operation.patch || code.back().has_side_effects) return std::nullopt;
+                    auto immediate = std::get<machine::ImmediateOperand>(code.back().operands.front());
+                    const auto bits = target.mode.bits;
+                    if ((optimizing_for_size(options_) && bits >= 32 && !immediate.value) || bits > 64 ||
+                        (bits == 64 && !std::in_range<std::int32_t>(static_cast<std::int64_t>(immediate.value))))
+                        return std::nullopt;
+                    bind_debug_constant(target, immediate);
+                    immediate.is_signed = bits == 64;
+                    return immediate;
+                };
+                if (opcode == Opcode::Store || opcode == Opcode::GlobalStore) {
+                    if (auto immediate = stored_immediate(operation.uses.front())) {
+                        immediate->mode = operation.uses.front().mode;
+                        operation.operands.back() = *immediate;
+                        operation.uses.clear();
+                        code.back() = std::move(operation);
+                    } else {
+                        code.push_back(std::move(operation));
+                    }
+                    continue;
+                }
                 const bool load = opcode == Opcode::PointerLoad || opcode == Opcode::IndexedLoad;
                 const bool store = opcode == Opcode::PointerStore || opcode == Opcode::IndexedStore;
                 const bool indexed = opcode == Opcode::IndexedLoad || opcode == Opcode::IndexedStore;
@@ -24348,50 +24407,30 @@ private:
                         continue;
                     }
                 } else {
-                    // An immediate store saves the instruction that constructs
-                    // its only data operand. Zeroing a register can be shorter.
-                    const auto store_index = static_cast<std::size_t>(&operation - block.instructions.data());
-                    if (dead_store_source[store_index] &&
-                        !code.empty() && code.back().opcode == Opcode::Constant &&
-                        target.kind == machine::RegisterKind::Virtual && reads[target.id] == 1 &&
-                        code.back().defs.size() == 1 && code.back().defs.front() == target &&
-                        !code.back().patch && !operation.patch && !code.back().has_side_effects) {
-                        auto immediate = std::get<machine::ImmediateOperand>(code.back().operands.front());
+                    if (const auto immediate = stored_immediate(target)) {
                         const auto bits = target.mode.bits;
-                        const bool cheaper_zero = optimizing_for_size(options_) && bits >= 32 && !immediate.value;
-                        if (!cheaper_zero && (bits != 64 ||
-                            std::in_range<std::int32_t>(static_cast<std::int64_t>(immediate.value)))) {
-                            for (auto& state : current_.debug_states) {
-                                for (auto& binding : state) {
-                                    if (binding.value == target) {
-                                        binding.value.reset();
-                                        binding.constant = immediate;
-                                    }
-                                }
-                            }
-                            immediate.is_signed = bits == 64;
-                            const auto at = indexed ? 2U : 1U;
-                            operation.uses.pop_back();
-                            operation.operands.erase(operation.operands.begin() + at);
-                            for (unsigned i = 0; i < at; ++i) {
-                                operation.uses[i] = *assigned(operation.uses[i]);
-                                operation.operands[i] = register_operand(operation.uses[i]);
-                            }
-                            operation.operands.insert(operation.operands.begin(), immediate);
-                            if (operation.operands.size() == (indexed ? 4U : 2U))
-                                operation.operands.push_back(immediate_operand(0, 0, machine::i64));
-                            operation.opcode = bits == 8 ? Opcode::ScalarIndexedMovb :
-                                bits == 16 ? Opcode::ScalarIndexedMovw :
-                                bits == 32 ? Opcode::ScalarIndexedMovl : Opcode::ScalarIndexedMovq;
-                            code.back() = std::move(operation);
-                            continue;
+                        const auto at = indexed ? 2U : 1U;
+                        operation.uses.pop_back();
+                        operation.operands.erase(operation.operands.begin() + at);
+                        for (unsigned i = 0; i < at; ++i) {
+                            operation.uses[i] = *assigned(operation.uses[i]);
+                            operation.operands[i] = register_operand(operation.uses[i]);
                         }
+                        operation.operands.insert(operation.operands.begin(), *immediate);
+                        if (operation.operands.size() == (indexed ? 4U : 2U))
+                            operation.operands.push_back(immediate_operand(0, 0, machine::i64));
+                        operation.opcode = bits == 8 ? Opcode::ScalarIndexedMovb :
+                            bits == 16 ? Opcode::ScalarIndexedMovw :
+                            bits == 32 ? Opcode::ScalarIndexedMovl : Opcode::ScalarIndexedMovq;
+                        code.back() = std::move(operation);
+                        continue;
                     }
                     operation.opcode = indexed ? Opcode::ScalarIndexedStore : Opcode::ScalarPointerStore;
                     const auto value_at = indexed ? 2U : 1U;
                     // A dword store can read the low view of an assigned qword.
                     // Keep the cast when it also defines a live register or
                     // when address preparation separates it from the store.
+                    const auto store_index = static_cast<std::size_t>(&operation - block.instructions.data());
                     if (narrow_stores && color && dead_store_source[store_index] && !operation.patch &&
                         target.kind == machine::RegisterKind::Virtual && target.mode == machine::i32 &&
                         reads[target.id] == 1 &&

@@ -41,10 +41,9 @@ for flags in (["-O2"], ["-O3"], ["-O3", "-fno-schedule-insns2"],
         before, after = body("accumulate").split("call\tadjust", 1)
         assert "(%rsp)" not in before.rstrip().splitlines()[-1], body("accumulate")
         assert "(%rsp)" not in after.splitlines()[1], body("accumulate")
-    if flags in (["-O2"], ["-Os"]):
+    if flags == ["-O2"]:
         leaf = asm.split("_pick:\n", 1)[1].split(".size ", 1)[0]
-        copy = re.search(r"movq\s+%\w+, %\w+", leaf)
-        assert bool(copy) == (flags == ["-Os"]), leaf
+        assert not re.search(r"movq\s+%\w+, %\w+", leaf), leaf
     if flags[0] == "-O2" and "-fno-register-allocation" not in flags:
         if len(flags) == 1 or "-fno-machine-combine" in flags:
             folded = re.search(r"movslq\s+\d*\(", body("advance"))
