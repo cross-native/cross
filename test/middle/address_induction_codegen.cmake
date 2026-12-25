@@ -240,8 +240,9 @@ if(NOT TEST_ARCH STREQUAL "aarch64")
     return()
 endif()
 
-# A pair of lanes can use one writeback. The checked index and the
-# inner walk under call pressure should stay in word registers.
+# A pair of lanes can use one writeback. The checked index should stay
+# in a word register, and the inner walk under call pressure should load
+# both of its columns at once.
 foreach(mode enabled disabled no_writeback)
     set(control "")
     if(mode STREQUAL disabled)
@@ -263,15 +264,18 @@ foreach(mode enabled disabled no_writeback)
     elseif(mode STREQUAL disabled AND unpack MATCHES "${writeback}")
         message(FATAL_ERROR "unexpected output recurrence with -fno-ivopts\n${unpack}")
     endif()
-    if(mode STREQUAL no_writeback AND NOT unpack MATCHES "str w[0-9]+, \\[x[0-9]+, w[0-9]+, sxtw #2\\]")
-        message(FATAL_ERROR "credited an unavailable writeback\n${unpack}")
+    if(mode STREQUAL no_writeback AND
+       (unpack MATCHES "${writeback}" OR NOT unpack MATCHES "str w[0-9]+, \\[x[0-9]+, #4\\]"))
+        message(FATAL_ERROR "the two stores do not share one plain address\n${unpack}")
     endif()
-    foreach(name checked_cells row_scores)
-        body("${assembly}" "${name}" checked)
-        if(NOT checked MATCHES "ldr w[0-9]+, \\[x[0-9]+, w[0-9]+, sxtw #2\\]")
-            message(FATAL_ERROR "lost the checked or live lane index\n${checked}")
-        endif()
-    endforeach()
+    body("${assembly}" checked_cells checked)
+    if(NOT checked MATCHES "ldr w[0-9]+, \\[x[0-9]+, w[0-9]+, sxtw #2\\]")
+        message(FATAL_ERROR "lost the checked lane index\n${checked}")
+    endif()
+    body("${assembly}" row_scores scores)
+    if(NOT mode STREQUAL no_writeback AND NOT scores MATCHES "ldp w[0-9]+, w[0-9]+, \\[x[0-9]+, #4\\]")
+        message(FATAL_ERROR "the two columns of a step need two loads\n${scores}")
+    endif()
 endforeach()
 
 # Even when an indexed load is free, the pointer can replace the whole

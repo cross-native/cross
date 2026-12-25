@@ -18167,6 +18167,15 @@ if(BUILD_TESTING)
         ARCHS mips aarch64 x86_64
         LABELS check.codegen middle backend.native feature.optimization
         ARGS $<TARGET_FILE:cross_cc> "${CMAKE_SOURCE_DIR}/test/middle/private_objects.x")
+    add_native_matrix_runtime(index_sums index-sums middle "middle;feature.optimization")
+    foreach(sum_arch x86_64 aarch64)
+        add_test(NAME cross_index_sums_codegen_${sum_arch}
+            COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/test/middle/index_sums_codegen.py"
+                    $<TARGET_FILE:cross_cc> "${CMAKE_SOURCE_DIR}/test/middle/index_sums.x" ${sum_arch}
+                    ${CMAKE_CXX_COMPILER} "${CMAKE_SOURCE_DIR}/test/support/native_entry.cpp")
+        set_tests_properties(cross_index_sums_codegen_${sum_arch} PROPERTIES
+            LABELS "check.codegen;middle;backend.native;arch.${sum_arch};feature.optimization;opt.O1;opt.O2;opt.Os")
+    endforeach()
     add_native_matrix_runtime(partial_load_joins partial-load-joins middle "middle;feature.optimization")
     add_native_matrix_runtime(adapter_pointer_identity adapter-pointer-identity frontend "frontend;feature.evaluation")
     add_native_matrix_runtime(out_union_members out-union-members frontend "frontend;feature.semantics")

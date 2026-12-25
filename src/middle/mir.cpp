@@ -19938,21 +19938,65 @@ std::optional<UInt128> unsigned_bound_in_block(
 // Widens `zext(x + c)` to `zext(x) + c` where the bound a mask or a
 // dominating branch proves for x keeps x + c from wrapping, so the constant
 // can join an address displacement: `i < 64 ? t[i + 1] : ...` reads
-// `t[zext(i)]` and the element after it. Lineage: LLVM InstCombine on
-// `zext(add nuw)`, which proves the no-wrap flag from ranges.
-bool widen_bounded_index_additions(ManagedFunction& function,
-                                   const hir::Module& hir_module,
-                                   unsigned selected_bits,
-                                   bool use_operand_width) {
+// `t[zext(i)]` and the element after it. A signed sum does not overflow
+// without -fwrapv: `sext(x + c)` and `sext(x - c)` widen where they only
+// index addresses and that saves an instruction. Lineage: LLVM InstCombine on
+// `zext(add nuw)`, which proves the no-wrap flag from ranges, and on
+// `sext(add nsw)`.
+bool widen_index_additions(ManagedFunction& function,
+                           const hir::Module& hir_module,
+                           const CompilerOptions& options,
+                           unsigned selected_bits,
+                           bool use_operand_width) {
     std::optional<DominatorTree> dominance;
+    // A displacement takes the constant along with an indexed address, so a
+    // sum that only the extension reads goes, as does an extension that
+    // another index shares. A load/store target adds the base and the index
+    // once for the constants of several addresses.
+    const bool displaced = options.risc_cisc_balance > 50;
+    std::optional<UseLists> uses;
+    std::unordered_map<std::uint32_t, unsigned> extensions;
+    std::map<std::pair<std::uint32_t, std::uint32_t>, unsigned> addresses;
+    const auto variable_part = [&](const ManagedValue& extension) {
+        const auto source = extension.operands[0];
+        const auto& sum = function.values[source.value];
+        return sum.kind == ValueKind::Binary &&
+                       (sum.binary == BinaryOperation::Add || sum.binary == BinaryOperation::Subtract) &&
+                       function.values[sum.operands[1].value].kind == ValueKind::ConstantInteger
+                   ? sum.operands[0] : source;
+    };
+    const auto worthwhile = [&](ValueId id, ValueId sum, ValueId variable) {
+        if (!uses) {
+            uses.emplace(function);
+            for (const auto& block : function.blocks) {
+                for (const auto at : block.values) {
+                    const auto& value = function.values[at.value];
+                    if (value.kind == ValueKind::Cast && value.cast == CastOperation::SignExtend) {
+                        ++extensions[variable_part(value).value];
+                    } else if (value.kind == ValueKind::IndexedAddress || value.kind == ValueKind::IndexedLoad) {
+                        const auto& index = function.values[value.operands[1].value];
+                        if (index.kind == ValueKind::Cast && index.cast == CastOperation::SignExtend)
+                            ++addresses[{value.operands[0].value, variable_part(index).value}];
+                    }
+                }
+            }
+        }
+        return std::ranges::all_of(uses->uses(id), [&](const ValueUse& use) {
+            if (use.kind != UseKind::Operand || use.index != 1 || !use.user) return false;
+            const auto& user = function.values[use.user->value];
+            return (user.kind == ValueKind::IndexedAddress || user.kind == ValueKind::IndexedLoad) &&
+                   (displaced || addresses[{user.operands[0].value, variable.value}] > 1);
+        }) && (!displaced || uses->uses(sum).size() == 1 || extensions[variable.value] > 1);
+    };
     bool changed = false;
     for (auto& block : function.blocks) {
         for (std::size_t position = 0; position < block.values.size();
              ++position) {
             const auto id = block.values[position];
             const auto& cast = function.values[id.value];
+            const bool sign = cast.cast == CastOperation::SignExtend;
             if (cast.kind != ValueKind::Cast ||
-                cast.cast != CastOperation::ZeroExtend ||
+                (!sign && cast.cast != CastOperation::ZeroExtend) ||
                 cast.operands.size() != 1) {
                 continue;
             }
@@ -19961,42 +20005,49 @@ bool widen_bounded_index_additions(ManagedFunction& function,
             const auto wide = type_bits(hir_module, cast.type);
             // After wide expansion a boundary cast may still join words.
             // Keep its addition in the narrow type if the target split it.
+            const bool subtracts = sign && sum.binary == BinaryOperation::Subtract;
             if (wide > selected_bits || sum.kind != ValueKind::Binary ||
-                sum.binary != BinaryOperation::Add ||
+                (sum.binary != BinaryOperation::Add && !subtracts) ||
                 sum.operands.size() != 2 ||
-                !unsigned_integer_type(hir_module, sum.type) ||
+                unsigned_integer_type(hir_module, sum.type) == sign ||
                 sum.type == hir_module.builtin(BuiltinType::Bool) ||
-                narrow == 0 || narrow >= wide || wide > 64) {
+                narrow == 0 || narrow >= wide || wide > 64 || (sign && options.wrapv)) {
                 continue;
             }
             const auto constant_side =
                 function.values[sum.operands[1].value].kind ==
                         ValueKind::ConstantInteger
                     ? 1U
-                    : function.values[sum.operands[0].value].kind ==
+                    : !subtracts && function.values[sum.operands[0].value].kind ==
                               ValueKind::ConstantInteger
                           ? 0U
                           : 2U;
             if (constant_side == 2U) continue;
             const auto& constant = function.values[sum.operands[constant_side].value];
-            const auto addend = mask_to(UInt128{constant.integer,
-                                                constant.integer_high},
-                                        narrow);
+            auto addend = mask_to(UInt128{constant.integer,
+                                          constant.integer_high},
+                                  narrow);
             const auto variable = sum.operands[1U - constant_side];
-            if (!dominance) dominance.emplace(function);
-            const auto bound = unsigned_bound_in_block(
-                function, hir_module, *dominance, block.id, variable,
-                use_operand_width);
-            // Every value below the bound plus the addend fits the type.
-            if (!bound || *bound == UInt128{} ||
-                range_modulus(narrow) <
-                    add(subtract(*bound, UInt128{1}), addend) ||
-                range_modulus(narrow) ==
-                    add(subtract(*bound, UInt128{1}), addend)) {
-                continue;
+            if (sign) {
+                if (!worthwhile(id, sum.id, variable)) continue;
+                const auto high = shift_left(UInt128{1}, narrow - 1U);
+                addend = subtract(bit_xor(addend, high), high);
+                addend = mask_to(subtracts ? negate(addend) : addend, wide);
+            } else {
+                if (!dominance) dominance.emplace(function);
+                const auto bound = unsigned_bound_in_block(
+                    function, hir_module, *dominance, block.id, variable,
+                    use_operand_width);
+                // Every value below the bound plus the addend fits the type.
+                if (!bound || *bound == UInt128{} ||
+                    range_modulus(narrow) <
+                        add(subtract(*bound, UInt128{1}), addend) ||
+                    range_modulus(narrow) ==
+                        add(subtract(*bound, UInt128{1}), addend)) {
+                    continue;
+                }
             }
-            auto extended = make_cast(function, hir_module, cast.type,
-                                      CastOperation::ZeroExtend, variable);
+            auto extended = make_cast(function, hir_module, cast.type, cast.cast, variable);
             extended.id = {static_cast<std::uint32_t>(function.values.size())};
             extended.location = cast.location;
             extended.inline_site = cast.inline_site;
@@ -42689,8 +42740,8 @@ void optimize_after_inlining(ManagedModule& module, hir::Module& hir_context,
             [&](ManagedFunction& function, FunctionAnalysisManager&) {
                 simplify_integer_operations(function, hir_module, subtarget, options, size_goal);
                 const auto indexed_displacement = subtarget.target().cost_model.indexed_displacement;
-                if (widen_bounded_index_additions(function, hir_module, subtarget.selected_integer_bits(),
-                                                  indexed_displacement && indexed_displacement(1, 1)) &&
+                if (widen_index_additions(function, hir_module, options, subtarget.selected_integer_bits(),
+                                          indexed_displacement && indexed_displacement(1, 1)) &&
                     options.tree_fre) {
                     // The widened operand is often extended already.
                     eliminate_fully_redundant_expressions(

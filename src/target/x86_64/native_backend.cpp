@@ -16640,33 +16640,24 @@ private:
                         &additive.operands[1]);
                 if (!scale || scale->value == 0 || !immediate ||
                     immediate->high != 0 ||
-                    immediate->value > static_cast<std::uint64_t>(
-                        std::numeric_limits<std::int64_t>::max()) ||
                     scale->value > static_cast<std::uint64_t>(
                                        std::numeric_limits<std::int32_t>::max())) {
                     continue;
                 }
-                const auto elements =
-                    static_cast<std::int64_t>(immediate->value);
-                const auto signed_elements =
-                    additive.opcode == Opcode::SubImm ? -elements : elements;
-                if (signed_elements >
-                        std::numeric_limits<std::int32_t>::max() /
-                            static_cast<std::int64_t>(scale->value) ||
-                    signed_elements <
-                        std::numeric_limits<std::int32_t>::min() /
-                            static_cast<std::int64_t>(scale->value)) {
+                const __int128 elements = static_cast<std::int64_t>(immediate->value);
+                const auto displacement = (additive.opcode == Opcode::SubImm ? -elements : elements) *
+                                          static_cast<__int128>(scale->value);
+                if (displacement > std::numeric_limits<std::int32_t>::max() ||
+                    displacement < std::numeric_limits<std::int32_t>::min()) {
                     continue;
                 }
-                const auto displacement =
-                    signed_elements * static_cast<std::int64_t>(scale->value);
                 consumer.uses[1] = additive.uses.front();
                 consumer.operands[1] = additive.operands.front();
                 if (!explicit_scale) {
                     consumer.operands.push_back(implicit_scale);
                 }
                 consumer.operands.push_back(machine::ImmediateOperand{
-                    static_cast<std::uint64_t>(displacement), 0,
+                    static_cast<std::uint64_t>(static_cast<std::int64_t>(displacement)), 0,
                     machine::i64, true});
                 fold_scale();
                 // The same index+constant commonly feeds a paired load and
@@ -16688,6 +16679,44 @@ private:
             }
         }
         fold_indexed_base_offsets(keep);
+        if (options_.optimize_for != OptimizationGoal::Speed) fold_address_index_offsets();
+    }
+
+    // The constant part of a formed address's index becomes LEA's displacement.
+    // With three parts LEA is shorter than two instructions, but no faster on
+    // several processors.
+    void fold_address_index_offsets() {
+        std::unordered_map<std::uint32_t, std::pair<machine::Register, __int128>> sums;
+        for (const auto& block : current_.blocks) {
+            for (const auto& add : block.instructions) {
+                if ((add.opcode != Opcode::AddImm && add.opcode != Opcode::SubImm) || add.patch ||
+                    add.defs.size() != 1 || add.uses.size() != 1 || add.operands.size() != 2 ||
+                    add.defs[0].kind != machine::RegisterKind::Virtual || add.defs[0].mode != machine::i64 ||
+                    add.uses[0].mode != machine::i64) continue;
+                const auto* literal = std::get_if<machine::ImmediateOperand>(&add.operands[1]);
+                if (!literal) continue;
+                const __int128 bytes = static_cast<std::int64_t>(literal->value);
+                sums[add.defs[0].id] = {add.uses[0], add.opcode == Opcode::SubImm ? -bytes : bytes};
+            }
+        }
+        if (sums.empty()) return;
+        for (auto& block : current_.blocks) {
+            for (auto& address : block.instructions) {
+                if (address.opcode != Opcode::IndexedAddress || address.patch || address.uses.size() != 2 ||
+                    address.operands.size() != 3 || address.uses[1].kind != machine::RegisterKind::Virtual) continue;
+                const auto sum = sums.find(address.uses[1].id);
+                const auto* scale = std::get_if<machine::ImmediateOperand>(&address.operands[2]);
+                if (sum == sums.end() || !scale || !std::has_single_bit(scale->value) || scale->value > 8) continue;
+                const auto [index, elements] = sum->second;
+                const auto bytes = elements * static_cast<__int128>(scale->value);
+                if (bytes < std::numeric_limits<std::int32_t>::min() ||
+                    bytes > std::numeric_limits<std::int32_t>::max()) continue;
+                address.uses[1] = index;
+                address.operands[1] = register_operand(index);
+                address.operands.push_back(immediate_operand(
+                    static_cast<std::uint64_t>(static_cast<std::int64_t>(bytes)), 0, machine::i64));
+            }
+        }
     }
 
     // `base + constant`, such as the address of an array member, joins the
@@ -24588,35 +24617,6 @@ private:
             for (const auto unit : saves) add_preserved_storage(unit);
     }
 
-    void finalize_frame() {
-        const bool dynamic_stack = has_dynamic_stack(current_);
-        if (options_.optimize_sibling_calls) {
-            (void)native::duplicate_tail_returns(current_,
-                [](const auto& instruction) { return instruction.opcode == Opcode::Phi; },
-                [&](auto left, auto right) { return same_storage(current_, left, right); },
-                [&](const auto& code, std::size_t index) {
-                    return tail_call_failure(hir_, manual_plans_, dynamic_plans_, subtarget_,
-                        options_, dynamic_stack, current_, code, index).empty();
-                });
-        }
-        select_sibling_calls(dynamic_stack);
-        prepare_edge_programs();
-        if (options_.reorder_blocks && options_.optimize_for == OptimizationGoal::Speed &&
-            std::ranges::find(current_.virtual_register_classes, machine::VirtualRegisterClass::Vector) ==
-                current_.virtual_register_classes.end())
-            native::rotate_copy_free_latches(current_);
-        std::size_t largest_outgoing = 0;
-        std::size_t largest_outgoing_alignment = 16;
-        bool has_call = false;
-        for (const auto& block : current_.blocks) {
-            for (std::size_t index = 0; index < block.instructions.size(); ++index) {
-                const auto& instruction = block.instructions[index];
-                if (instruction.kind != machine::InstructionKind::Call) continue;
-                const bool tail = instruction.tail_transfer;
-                has_call |= !tail;
-                if (tail) continue;
-                const auto area = call_outgoing_area(instruction, nullptr, true);
-                if (!area) continue;
     // A stack address has a one-byte displacement up to 127 and a four-byte one
     // beyond. The storage with the most references per byte goes first where
     // that shortens the code and costs at most one more stack unit.
@@ -24672,6 +24672,35 @@ private:
         return machine::place_frame_slots(current_, order, begin);
     }
 
+    void finalize_frame() {
+        const bool dynamic_stack = has_dynamic_stack(current_);
+        if (options_.optimize_sibling_calls) {
+            (void)native::duplicate_tail_returns(current_,
+                [](const auto& instruction) { return instruction.opcode == Opcode::Phi; },
+                [&](auto left, auto right) { return same_storage(current_, left, right); },
+                [&](const auto& code, std::size_t index) {
+                    return tail_call_failure(hir_, manual_plans_, dynamic_plans_, subtarget_,
+                        options_, dynamic_stack, current_, code, index).empty();
+                });
+        }
+        select_sibling_calls(dynamic_stack);
+        prepare_edge_programs();
+        if (options_.reorder_blocks && options_.optimize_for == OptimizationGoal::Speed &&
+            std::ranges::find(current_.virtual_register_classes, machine::VirtualRegisterClass::Vector) ==
+                current_.virtual_register_classes.end())
+            native::rotate_copy_free_latches(current_);
+        std::size_t largest_outgoing = 0;
+        std::size_t largest_outgoing_alignment = 16;
+        bool has_call = false;
+        for (const auto& block : current_.blocks) {
+            for (std::size_t index = 0; index < block.instructions.size(); ++index) {
+                const auto& instruction = block.instructions[index];
+                if (instruction.kind != machine::InstructionKind::Call) continue;
+                const bool tail = instruction.tail_transfer;
+                has_call |= !tail;
+                if (tail) continue;
+                const auto area = call_outgoing_area(instruction, nullptr, true);
+                if (!area) continue;
                 largest_outgoing = std::max(largest_outgoing, area->size);
                 largest_outgoing_alignment =
                     std::max(largest_outgoing_alignment, area->alignment);
