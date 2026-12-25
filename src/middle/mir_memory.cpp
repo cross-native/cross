@@ -457,6 +457,14 @@ void summarize_body(const ManagedFunction& function, const hir::Module& hir_modu
         if (direct_store && object) kind.defined = defined_object(hir_module, target, *object);
         write_object(object, kind);
     };
+    // Another thread or a handler may write and read every object here,
+    // private ones too.
+    const auto synchronize = [&] {
+        write_other(effects, {});
+        effects.private_reads.reset();
+        effects.private_writes.reset();
+        effects.memory_barrier = true;
+    };
     for (const auto& block : function.blocks) {
         if (block.terminator.value) {
             keep(*block.terminator.value);
@@ -465,10 +473,7 @@ void summarize_body(const ManagedFunction& function, const hir::Module& hir_modu
         if (block.terminator.kind == TerminatorKind::Trap) effects.memory_barrier = true;
         for (const auto id : block.values) {
             const auto& value = function.values[id.value];
-            if (value.is_volatile_access) {
-                write_other(effects, {});
-                effects.memory_barrier = true;
-            }
+            if (value.is_volatile_access) synchronize();
             effects.memory_barrier |= value.kind == ValueKind::PatchValue ||
                 traps_in_place(value, function, hir_module, environment);
             switch (value.kind) {
@@ -504,11 +509,8 @@ void summarize_body(const ManagedFunction& function, const hir::Module& hir_modu
                                          ? &callee_effects(value.callee->value)
                                          : nullptr;
                 if (!callee) {
-                    write_other(effects, {});
+                    synchronize();
                     effects.read_objects.reset();
-                    effects.private_reads.reset();
-                    effects.private_writes.reset();
-                    effects.memory_barrier = true;
                 } else {
                     effects.reads_inaccessible |= callee->reads_inaccessible;
                     effects.writes_inaccessible |= callee->writes_inaccessible;
@@ -584,9 +586,8 @@ void summarize_body(const ManagedFunction& function, const hir::Module& hir_modu
                 // Any other effect, atomics and machine instructions among
                 // them, may write anything and keep any pointer it is given.
                 if (value.effect_input || value.effect_output) {
-                    write_other(effects, {});
+                    synchronize();
                     effects.read_objects.reset();
-                    effects.memory_barrier = true;
                     for (const auto operand : value.operands) write(operand, {});
                 }
                 for (const auto operand : value.operands) keep(operand);

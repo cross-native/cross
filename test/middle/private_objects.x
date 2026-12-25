@@ -151,6 +151,51 @@ static u32 [[used]] kept;
     *p = v;
     return x + kept;
 }
+// Another thread or a handler may write any object where a called function
+// takes a lock, fences, or reads a volatile object.
+static volatile u32 raised;
+static u32 shared;
+[[noinline]] static void fence() { $::atomic_signal_fence($::memory::seq_cst); }
+#if $::has_feature($::feature::atomics)
+static u32 [[atomic]] lock;
+[[noinline]] static void acquire() { while ($::atomic_exchange(&lock, 1u32, $::memory::acquire) != 0u32) {} }
+[[noinline]] static void release() { $::atomic_store(&lock, 0u32, $::memory::release); }
+#else
+[[noinline]] static void acquire() { $::atomic_signal_fence($::memory::acquire); }
+[[noinline]] static void release() { $::atomic_signal_fence($::memory::release); }
+#endif
+[[noinline]] static bool look() { return raised != 0u32; }
+[[noinline]] static void locked_fence() { fence(); }
+
+[[noinline]] global u32 twice_locked() {
+    acquire();
+    const u32 x = shared;
+    release();
+    acquire();
+    const u32 y = shared;
+    release();
+    return x + y;
+}
+[[noinline]] global u32 twice_fenced() {
+    const u32 x = shared;
+    locked_fence();
+    return x + shared;
+}
+[[noinline]] global u32 twice_volatile() {
+    const u32 x = shared;
+    const bool seen = look();
+    return seen ? x : x + shared;
+}
+// The read stays between the lock and its release.
+[[noinline]] global u32 once_waiting() {
+    for (;;) {
+        acquire();
+        const u32 seen = shared;
+        release();
+        if (seen != 0u32) return seen;
+    }
+}
+
 [[noinline]] global u32 walk(in u32 n, in u32 v) {
     u32 x = walked[2];
     for (u32 *p = walked; p != walked + n; p++) *p += v;
@@ -200,6 +245,9 @@ global i32 test_entry() {
     kept = 1u32;
     if (twice_kept(&cell, 9u32) != 2u32) return 14i32;
     if (walk(8u32, 3u32) != 9u32) return 15i32;
+    shared = 5u32;
+    if (twice_locked() != 10u32 || twice_fenced() != 10u32 || twice_volatile() != 10u32) return 22i32;
+    if (once_waiting() != 5u32) return 23i32;
     if (state.scale != 2.0f32 || state.items[0] != 0u32) return 16i32;
     return 0i32;
 }

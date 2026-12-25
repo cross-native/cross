@@ -19,6 +19,9 @@ LOAD = {
 }
 
 
+CALL = r"^\t(?:call|bl|jal)\b"
+
+
 def loads(*flags):
     """The number of loads of each function that names it."""
     text = subprocess.check_output([cc, "-S", "-O2", "-fno-eval-calls", *FLAGS[arch], *flags, source, "-o", "-"],
@@ -26,12 +29,19 @@ def loads(*flags):
     bodies = re.findall(r"^((?:once|twice)_\w+):\n(.*?)^\.size", text, re.M | re.S)
     counts = {name: len(re.findall(LOAD[arch], body, re.M)) for name, body in bodies}
     counts["twice_listed"] -= 1  # The pointer itself comes from the list.
+    # Only the first of the two calls precedes the read under the lock,
+    # which on MIPS may fill the delay slot of the second.
+    waiting = dict(bodies)["once_waiting"]
+    before = waiting[:re.search(LOAD[arch], waiting, re.M).start()].splitlines()
+    if arch == "mips" and re.match(CALL, before[-1]):
+        before.pop()
+    assert sum(bool(re.match(CALL, line)) for line in before) == 1, waiting
     return counts
 
 
 found = loads()
-assert len(found) == 17, found
+assert len(found) == 21, found
 assert all(count == 1 for name, count in found.items() if name.startswith("once_")), found
 assert all(count == 2 for name, count in found.items() if name.startswith("twice_")), found
 kept = loads("-fno-ipa-reference-addressable")
-assert all(count == 2 for count in kept.values()), kept
+assert all(count == 2 for name, count in kept.items() if name != "once_waiting"), kept
