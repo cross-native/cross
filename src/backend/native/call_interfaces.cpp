@@ -8,7 +8,6 @@
 #include "target/subtarget.hpp"
 
 #include <algorithm>
-#include <unordered_set>
 
 namespace cross::native {
 namespace {
@@ -174,28 +173,14 @@ bool propagate_call_constants(mir::ManagedModule& managed, const hir::Module& mo
 }
 
 bool settle_private_calls(mir::ManagedModule& managed, hir::Module& module, const Subtarget& subtarget,
-                          const CompilerOptions& options, Diagnostics& diagnostics, bool rerun) {
+                          const CompilerOptions& options, Diagnostics& diagnostics) {
     if (!options.private_abi || !options.ipa_ra) return true;
     auto cleanup = options;
     cleanup.inline_functions = false;
     cleanup.inline_unit_limit = 0;
     cleanup.ipa_cp_clone = false;
-    // A constant that inlining already knew counts for the second run if its
-    // function is still called.
-    const auto still_agreed = [&] {
-        std::unordered_set<std::uint32_t> called;
-        for (const auto& function : managed.functions)
-            for (const auto& block : function.blocks)
-                for (const auto id : block.values)
-                    if (const auto& value = function.values[id.value]; value.kind == mir::ValueKind::Call && value.callee)
-                        called.insert(value.callee->value);
-        return std::ranges::any_of(managed.agreed_arguments,
-                                   [&](const auto& argument) { return called.contains(argument.function.value); });
-    };
-    for (unsigned round = 0; round < 4; ++round) {
-        const bool first = rerun && round == 0 && still_agreed();
-        if (!propagate_call_constants(managed, module, options.call_interfaces.get()) && !first) break;
-        if (rerun && round == 0) managed.unsettled.clear();
+    for (unsigned round = 0;
+         round < 4 && propagate_call_constants(managed, module, options.call_interfaces.get()); ++round) {
         mir::optimize(managed, module, subtarget, cleanup, diagnostics);
         managed.unsettled.clear();
         if (!mir::verify(managed, module, diagnostics, options.jobs)) return false;

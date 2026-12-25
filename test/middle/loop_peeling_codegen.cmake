@@ -559,10 +559,12 @@ foreach(target IN LISTS ranges_${TEST_ARCH})
     else()
         expect(aarch64-ranges "ldr w[^\n]*uxtw #2" TRUE)
     endif()
-    # The count is exact, so the two reads have fixed offsets.
+    # The count is exact, so the two reads have fixed offsets, or take the
+    # bytes that the path stored.
     set(function fill_pair)
     compile(${target}-pair -O3 ${${target}})
-    expect_count(${target}-pair "(movzbl|ldrb)" 2)
+    expect(${target}-pair "\tmovzbl\t[^\n]*,%[^\n]*[)],|\tldrb [^\n]*, [wx][0-9]+" FALSE)
+    expect(${target}-pair "\tmovzbl\t1[(]|\tldrb [^\n]*, #1\\]" TRUE)
 
     set(function accumulate_columns)
     compile(${target}-nested -O3 -ffp-contract=off ${${target}})
@@ -579,7 +581,7 @@ if(TEST_ARCH STREQUAL "mips")
             set(flags -O3 -target ${triple} -mabi=o32 -march=${cpu} -ffp-contract=off)
             set(function fill_pair)
             compile(${label}-pair ${flags})
-            expect(${label}-pair "\tlbu\t[^\n]*,1[(]" TRUE)
+            expect(${label}-pair "\tsb\t[^\n]*,1[(]" TRUE)
             expect(${label}-pair "\tlbu\t[^\n]*,-1[(]" FALSE)
 
             set(function accumulate_columns)

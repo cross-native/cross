@@ -383,7 +383,7 @@ public:
         const bool machine_code = options.emit != EmitKind::LlvmTextDebug &&
             options.emit != EmitKind::GimpleTextDebug && options.emit != EmitKind::GimpleRtlTextDebug;
         if (machine_code &&
-            !native::settle_private_calls(managed_module, hir_module, subtarget, options, diagnostics, false))
+            !native::settle_private_calls(managed_module, hir_module, subtarget, options, diagnostics))
             return false;
         auto manual_plans = build_manual_abi_plans(
             hir_module, target, subtarget, options, diagnostics,

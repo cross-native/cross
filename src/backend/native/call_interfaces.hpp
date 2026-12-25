@@ -40,10 +40,9 @@ bool propagate_call_constants(mir::ManagedModule& managed, const hir::Module& mo
 
 // What all calls of a private function agree on becomes part of its body: a
 // constant that each of them passes, which the body then may pass on in its
-// own calls, and a result that none of them reads. With `rerun`, a change
-// runs the MIR passes on every body once more: some targets gain from what
-// the first run exposes too late for its own order. False after an error.
+// own calls, and a result that none of them reads. The bodies that change go
+// through the MIR passes once more. False after an error.
 bool settle_private_calls(mir::ManagedModule& managed, hir::Module& module, const Subtarget& subtarget,
-                          const CompilerOptions& options, Diagnostics& diagnostics, bool rerun);
+                          const CompilerOptions& options, Diagnostics& diagnostics);
 
 } // namespace cross::native

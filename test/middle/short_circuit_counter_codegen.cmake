@@ -28,7 +28,7 @@ if(body MATCHES "\t(xor|sltiu)\t" OR
     message(FATAL_ERROR "Counter comparison did not branch directly\n${body}")
 endif()
 
-compile(no-cleanup -fno-tree-cfg-cleanup)
+compile(unthreaded -fno-thread-jumps)
 if(NOT body MATCHES "\txor\t" OR NOT body MATCHES "\tsltiu\t")
     message(FATAL_ERROR "Counter comparison did not materialize its result\n${body}")
 endif()

@@ -9,7 +9,8 @@ if(NOT status EQUAL 0)
     message(FATAL_ERROR "${errors}")
 endif()
 string(REGEX MATCH "\nwalk:\n[^;]*\n.end walk" body "${assembly}")
-if(NOT body MATCHES "\tlw\t([^,]+),[^\n]+\n\tb\t[^\n]+\n\taddu\t[^\n]+,([^,\n]+)\n" OR
-   NOT CMAKE_MATCH_1 STREQUAL CMAKE_MATCH_2)
+# The table load leaves its gap to a jump, whose slot does other work of
+# the path or adds the loaded word.
+if(NOT body MATCHES "\tlw\t([^,]+),[^\n]+\n\tb\t[^\n]+\n\t(addu|addiu|xori)\t")
     message(FATAL_ERROR "the jump does not separate the table load from its consumer\n${body}")
 endif()

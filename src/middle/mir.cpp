@@ -21681,17 +21681,18 @@ std::optional<BinaryOperation> combined_bitwise_test(
 // conditions; the common successor's phis must take one value from both
 // paths into it. Under -ftree-reassoc, two comparisons of one integer with
 // constants become one range test whatever their budget, as long as the
-// second block does no other work than the budget allows; with
-// `conditions` false, only range tests combine. Lineage: GCC
-// tree-ssa-ifcombine.cc and tree-ssa-reassoc.cc optimize_range_tests, LLVM
-// SimplifyCFG FoldBranchToCommonDest.
+// second block does no other work than the budget allows. TESTS leaves only
+// range tests, or only bit tests that one operation joins and that need no
+// other work. Lineage: GCC tree-ssa-ifcombine.cc and tree-ssa-reassoc.cc
+// optimize_range_tests, LLVM SimplifyCFG FoldBranchToCommonDest.
+enum class CombinedTests { All, Ranges, Bits };
 bool combine_branch_conditions(
     ManagedFunction& function, const hir::Module& hir_module,
     const Subtarget& subtarget, std::size_t owner_index,
     const CompilerOptions& options,
     std::unordered_map<std::uint32_t, EffectId>& forwarded,
-    std::optional<LoopForest>* loops) {
-    const bool conditions = loops != nullptr;
+    CombinedTests tests, std::optional<LoopForest>* loops = nullptr) {
+    const bool conditions = tests == CombinedTests::All;
     const auto& owner = function.blocks[owner_index];
     const auto boolean = hir_module.builtin(BuiltinType::Bool);
     if (owner.terminator.kind != TerminatorKind::ConditionalBranch ||
@@ -21753,7 +21754,7 @@ bool combine_branch_conditions(
                 return from(owner_id) != from(inner_id);
             });
         if (distinguishes) continue;
-        const auto range = options.tree_reassoc
+        const auto range = options.tree_reassoc && tests != CombinedTests::Bits
             ? combined_range(function, hir_module,
                              *function.blocks[owner_index].terminator.value,
                              *inner.terminator.value, side == 0)
@@ -21764,15 +21765,15 @@ bool combine_branch_conditions(
             range->length != range_modulus(range->bits) &&
             modular_multiply_type(hir_module,
                                   function.values[range->tested.value].type);
-        const auto masked = options.tree_reassoc && !range_test ? masked_equality(
+        const auto masked = options.tree_reassoc && tests != CombinedTests::Bits && !range_test ? masked_equality(
             function, hir_module, subtarget.target().cost_model,
             *owner.terminator.value, *inner.terminator.value, side == 0) : std::nullopt;
-        if (!conditions && !range_test && !masked) continue;
+        if (tests == CombinedTests::Ranges && !range_test && !masked) continue;
         const auto first_test = bitwise_test(
             function, hir_module, *owner.terminator.value);
         const auto second_test = bitwise_test(
             function, hir_module, *inner.terminator.value);
-        const auto bitwise = conditions ? combined_bitwise_test(
+        const auto bitwise = tests != CombinedTests::Ranges ? combined_bitwise_test(
             function, first_test, second_test, side == 0)
             : std::nullopt;
         const auto factored = bitwise ? factored_bitwise_constant(
@@ -21837,6 +21838,7 @@ bool combine_branch_conditions(
         // operands need no extra work, after factoring a common mask.
         // Otherwise charge the entire combination to the normal budget.
         const bool cheap_bitwise = replaces_comparisons && other_cost == 0;
+        if (tests == CombinedTests::Bits && !cheap_bitwise) continue;
         // At the fused compare/branch end of the cost scale a predictable
         // loop exit buys no budget for materializing two flags and testing
         // their combination. Keep single-test folds and explicit budgets.
@@ -22001,7 +22003,7 @@ bool if_convert_diamonds(
                                           counts, index, hoisted_constants, price_size,
                                           dominance, options, forwarded) ||
                    (!price_size && combine_branch_conditions(
-                       function, hir_module, subtarget, index, options, forwarded, &loops))) {
+                       function, hir_module, subtarget, index, options, forwarded, CombinedTests::All, &loops))) {
                 loops.reset();
                 dominance.reset();
                 converted = changed = true;
@@ -22015,16 +22017,16 @@ bool if_convert_diamonds(
     return changed;
 }
 
-// Combines only range tests, for presets without if-conversion.
-bool combine_range_tests(ManagedFunction& function,
-                         const hir::Module& hir_module,
-                         const Subtarget& subtarget,
-                         const CompilerOptions& options) {
+// Combines only such tests, whether or not a preset converts branches.
+bool combine_tests(ManagedFunction& function,
+                   const hir::Module& hir_module,
+                   const Subtarget& subtarget,
+                   const CompilerOptions& options, CombinedTests tests) {
     std::unordered_map<std::uint32_t, EffectId> forwarded;
     bool changed = false;
     for (std::size_t index = 0; index < function.blocks.size(); ++index) {
         while (combine_branch_conditions(function, hir_module, subtarget,
-                                         index, options, forwarded, nullptr)) {
+                                         index, options, forwarded, tests)) {
             changed = true;
         }
     }
@@ -23571,10 +23573,19 @@ bool sink_partially_dead_stores(ManagedFunction& function, const hir::Module& hi
             if (std::any_of(phi.incoming.begin(), phi.incoming.end(), [&](const PhiIncoming& incoming) {
                     return incoming.value != phi.incoming.front().value;
                 })) {
-                phi.id = ValueId{static_cast<std::uint32_t>(function.values.size())};
-                function.values[kept.value].operands.back() = phi.id;
-                function.values.push_back(std::move(phi));
-                join.values.insert(join.values.begin(), function.values.back().id);
+                // The join may merge the values already.
+                const auto same = std::ranges::find_if(join.values, [&](ValueId id) {
+                    const auto& value = function.values[id.value];
+                    return value.kind == ValueKind::Phi && value.type == phi.type && value.incoming == phi.incoming;
+                });
+                if (same != join.values.end()) {
+                    function.values[kept.value].operands.back() = *same;
+                } else {
+                    phi.id = ValueId{static_cast<std::uint32_t>(function.values.size())};
+                    function.values[kept.value].operands.back() = phi.id;
+                    function.values.push_back(std::move(phi));
+                    join.values.insert(join.values.begin(), function.values.back().id);
+                }
             }
             for (std::size_t position = 1; position < stores.size(); ++position) {
                 take_from_block(function, stores[position], join.predecessors[position]);
@@ -38905,7 +38916,7 @@ bool peel_packed_loop(ManagedFunction& function, hir::Module& module,
             if (!folded) break;
         }
         const auto remaining = trial.blocks.size() - count + 1;
-        (void)merge_block_chains(trial, false, std::span(trial.blocks).subspan(first, count));
+        (void)merge_block_chains(trial, ChainMerge::All, std::span(trial.blocks).subspan(first, count));
         if (trial.blocks.size() != remaining) continue;
         const BlockId packed{first};
         if (options.tree_fre) {
@@ -42281,6 +42292,18 @@ void optimize_after_inlining(ManagedModule& module, hir::Module& hir_context,
         for (const auto space : spaces)
             byte_pointers.emplace(space, hir_context.pointer_to(byte, space));
     }
+    const auto number = [&](ManagedFunction& function) {
+        eliminate_fully_redundant_expressions(function, hir_module, subtarget, options, byte_pointers);
+    };
+    const auto forward = [&](ManagedFunction& function) {
+        const auto room = call_register_room(function, hir_module, subtarget, options);
+        if (!forward_memory_values(function, hir_module, subtarget.target(), group_effects, &room,
+                                   &options.floating_environment)) return false;
+        (void)bind_calls(function);
+        // Forwarded values can make later operations and tests equal.
+        number(function);
+        return true;
+    };
 
     FunctionPassManager pipeline;
     if (options.tree_dse) {
@@ -42359,21 +42382,11 @@ void optimize_after_inlining(ManagedModule& module, hir::Module& hir_context,
                     options, byte_pointers, options.ipa_pure_const ? &group_effects_table : nullptr);
                 return PassResult::changed_values();
             });
+        // Threading needs the shared predicates of identical tests.
         pipeline.add(
             PassId::MemoryValueForwarding,
             [&](ManagedFunction& function, FunctionAnalysisManager&) {
-                const auto room = call_register_room(function, hir_module, subtarget, options);
-                if (!forward_memory_values(function, hir_module, subtarget.target(), group_effects, &room,
-                                           &options.floating_environment)) {
-                    return PassResult::unchanged();
-                }
-                (void)bind_calls(function);
-                // Forwarded loads can make later tests identical. Number
-                // them before threading needs the shared predicate.
-                eliminate_fully_redundant_expressions(
-                    function, hir_module, subtarget,
-                    options, byte_pointers);
-                return PassResult::changed_values();
+                return forward(function) ? PassResult::changed_values() : PassResult::unchanged();
             });
     }
     if (options.tree_ccp) {
@@ -42419,8 +42432,8 @@ void optimize_after_inlining(ManagedModule& module, hir::Module& hir_context,
         pipeline.add(
             PassId::RangeTestCombining,
             [&](ManagedFunction& function, FunctionAnalysisManager&) {
-                return combine_range_tests(function, hir_module, subtarget,
-                                           options)
+                return combine_tests(function, hir_module, subtarget,
+                                     options, CombinedTests::Ranges)
                     ? PassResult::changed_cfg()
                     : PassResult::unchanged();
             });
@@ -42497,11 +42510,13 @@ void optimize_after_inlining(ManagedModule& module, hir::Module& hir_context,
     // Preserve complete diamonds until if-conversion has had the opportunity
     // to form semantic selects. Forwarding one empty arm first would turn a
     // diamond into a triangle and hide the target-independent conversion.
+    // An arm of two blocks, which a decided branch leaves, hides it as well.
     if (options.tree_cfg_cleanup) {
         pipeline.add(
             PassId::ForwardingBlockElimination,
             [](ManagedFunction& function, FunctionAnalysisManager&) {
-                return eliminate_forwarding_blocks(function)
+                const bool forwarded = eliminate_forwarding_blocks(function);
+                return merge_block_chains(function, ChainMerge::KeepLatches) || forwarded
                     ? PassResult::changed_cfg()
                     : PassResult::unchanged();
             });
@@ -42518,9 +42533,7 @@ void optimize_after_inlining(ManagedModule& module, hir::Module& hir_context,
         pipeline.add(
             PassId::RedundantExpressionElimination,
             [&](ManagedFunction& function, FunctionAnalysisManager&) {
-                eliminate_fully_redundant_expressions(
-                    function, hir_module, subtarget,
-                    options, byte_pointers);
+                number(function);
                 return PassResult::changed_values();
             });
         pipeline.add(
@@ -42895,9 +42908,7 @@ void optimize_after_inlining(ManagedModule& module, hir::Module& hir_context,
         pipeline.add(
             PassId::RedundantExpressionElimination,
             [&](ManagedFunction& function, FunctionAnalysisManager&) {
-                eliminate_fully_redundant_expressions(
-                    function, hir_module, subtarget,
-                    options, byte_pointers);
+                number(function);
                 return PassResult::changed_values();
             });
         // Peeled and unrolled copies access memory at constant offsets, and
@@ -42906,16 +42917,7 @@ void optimize_after_inlining(ManagedModule& module, hir::Module& hir_context,
         pipeline.add(
             PassId::MemoryValueForwarding,
             [&](ManagedFunction& function, FunctionAnalysisManager&) {
-                const auto room = call_register_room(function, hir_module, subtarget, options);
-                if (!forward_memory_values(function, hir_module, subtarget.target(), group_effects, &room,
-                                           &options.floating_environment)) {
-                    return PassResult::unchanged();
-                }
-                (void)bind_calls(function);
-                eliminate_fully_redundant_expressions(
-                    function, hir_module, subtarget,
-                    options, byte_pointers);
-                return PassResult::changed_values();
+                return forward(function) ? PassResult::changed_values() : PassResult::unchanged();
             });
     }
     // The copies of a store to one place overwrite each other.
@@ -43148,39 +43150,56 @@ void optimize_after_inlining(ManagedModule& module, hir::Module& hir_context,
     // LICM, and induction selection. Rotate only their surviving scalar CFGs
     // late, when a bottom test removes the repeated header transfer without
     // hiding those higher-level loop shapes.
-    if (options.tree_loop_rotate) {
+    if (options.tree_loop_rotate || options.thread_jumps) {
         pipeline.add(
             PassId::LoopRotation,
             [&](ManagedFunction& function, FunctionAnalysisManager&) {
-                // Every accepted copy serves a surviving exit read. Rebuild
-                // loop information after each change, within the original
-                // block budget just as for guarded rotation.
-                bool copied = false;
-                for (auto left = function.blocks.size(); left > 0; --left) {
-                    if (!copy_loaded_loop_test(function, module, hir_module, subtarget, options,
-                                               byte_pointers, group_effects)) break;
-                    copied = true;
+                bool changed = false;
+                if (options.tree_loop_rotate) {
+                    // Every accepted copy serves a surviving exit read. Rebuild
+                    // loop information after each change, within the original
+                    // block budget just as for guarded rotation.
+                    for (auto left = function.blocks.size(); left > 0; --left) {
+                        if (!copy_loaded_loop_test(function, module, hir_module, subtarget, options,
+                                                   byte_pointers, group_effects)) break;
+                        changed = true;
+                    }
+                    const auto price = [&](const NaturalLoop& loop, std::span<const ValueId> guard,
+                                           unsigned live_outs, unsigned carried_copies) {
+                        return profitable_loop_rotation(function, module, hir_module, subtarget, options,
+                                                        loop, guard, live_outs, carried_copies);
+                    };
+                    changed |= rotate_guarded_loops(function, hir_module, size_goal, nullptr, price);
+                    if (changed) simplify_rotated_loop(function, hir_module, subtarget, options, size_goal);
                 }
-                const auto price = [&](const NaturalLoop& loop, std::span<const ValueId> guard,
-                                       unsigned live_outs, unsigned carried_copies) {
-                    return profitable_loop_rotation(function, module, hir_module, subtarget, options,
-                                                    loop, guard, live_outs, carried_copies);
-                };
-                const bool changed = rotate_guarded_loops(function, hir_module, size_goal, nullptr,
-                                                          price);
-                if (copied || changed)
-                    simplify_rotated_loop(function, hir_module, subtarget, options, size_goal);
-                return copied || changed ? PassResult::changed_cfg()
-                               : PassResult::unchanged();
-            });
-    }
-    if (options.thread_jumps && options.thread_jumps_limit) {
-        pipeline.add(PassId::BranchThreading,
-            [&](ManagedFunction& function, FunctionAnalysisManager&) {
-                if (!thread_loop_latches(function, module, hir_module, subtarget, options))
-                    return PassResult::unchanged();
-                if (options.tree_copy_prop) propagate_trivial_copies(function, hir_module);
-                if (options.tree_cfg_cleanup) (void)merge_block_chains(function);
+                // A test in front of a loop decides others on the way around it.
+                if (options.thread_jumps) {
+                    const bool latches = options.thread_jumps_limit &&
+                        thread_loop_latches(function, module, hir_module, subtarget, options);
+                    const bool decided = thread_decided_branches(function, module, hir_module, subtarget, options);
+                    if (decided) (void)fold_constant_branches(function);
+                    if (latches || decided) {
+                        if (options.tree_copy_prop) propagate_trivial_copies(function, hir_module);
+                        if (options.tree_ccp) (void)propagate_constants(function);
+                        if (options.tree_cfg_cleanup) (void)merge_block_chains(function);
+                        changed = true;
+                    }
+                }
+                if (!changed) return PassResult::unchanged();
+                // The first pass through a loop now has blocks of its own, whose
+                // values and loads the code around it may know, and a load that
+                // every pass makes can leave the loop.
+                if (options.tree_fre) {
+                    number(function);
+                    (void)forward(function);
+                    if (options.tree_copy_prop) propagate_trivial_copies(function, hir_module);
+                }
+                if (options.move_loop_invariants) {
+                    const DominatorTree dominators(function);
+                    const LoopForest forest(function, dominators);
+                    (void)move_loop_invariants(function, module, hir_module, subtarget, options,
+                                               forest.canonical_loops(), group_effects);
+                }
                 return PassResult::changed_cfg();
             });
     }
@@ -43287,11 +43306,36 @@ void optimize_after_inlining(ManagedModule& module, hir::Module& hir_context,
             });
     }
 
+    // The paths that are apart since the loops changed shape can choose
+    // constants or test bits of one word. Only now does nothing dead hide it.
+    pipeline.add(PassId::BranchFolding,
+        [&](ManagedFunction& function, FunctionAnalysisManager&) {
+            bool changed = false;
+            if (options.thread_jumps && options.tree_copy_prop &&
+                thread_boolean_phi_branches(function, module, hir_module, subtarget, options)) {
+                propagate_trivial_copies(function, hir_module);
+                (void)fold_constant_branches(function);
+                changed = true;
+            }
+            if (options.tree_ccp) changed |= replace_conditional_constants(function, hir_module, nullptr);
+            if (if_conversion && options.tree_reassoc)
+                changed |= combine_tests(function, hir_module, subtarget, options, CombinedTests::Bits);
+            if (!changed) return PassResult::unchanged();
+            if (options.tree_copy_prop) propagate_trivial_copies(function, hir_module);
+            if (options.tree_ccp) (void)propagate_constants(function);
+            if (options.tree_dce) eliminate_dead_values(function, hir_module, options.floating_environment);
+            if (options.tree_cfg_cleanup) (void)eliminate_forwarding_blocks(function);
+            if (options.tree_sink && sink_code(function, hir_module, subtarget.target(),
+                                               options.floating_environment, group_effects) && options.tree_dce)
+                eliminate_dead_values(function, hir_module, options.floating_environment);
+            return PassResult::changed_cfg();
+        });
     if (options.tree_cfg_cleanup) {
         pipeline.add(
             PassId::ForwardingBlockElimination,
             [](ManagedFunction& function, FunctionAnalysisManager&) {
-                return merge_block_chains(function, /*test_only=*/true)
+                const bool forwarded = eliminate_forwarding_blocks(function);
+                return merge_block_chains(function, ChainMerge::Tests) || forwarded
                     ? PassResult::changed_cfg()
                     : PassResult::unchanged();
             });

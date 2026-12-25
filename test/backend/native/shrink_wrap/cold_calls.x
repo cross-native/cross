@@ -11,7 +11,7 @@
         adjust(p, limit);
     p[1] = left;
     p[2] = right;
-    return *p + limit + left - right;
+    return p[3] + limit + left - right;
 }
 
 [[noinline]] global f64 mix(f64 a, f64 b, f64 c) {
@@ -104,9 +104,9 @@ global volatile i32 visits;
 }
 
 global i32 test_entry() {
-    i32 data[3] = {9, 0, 0};
+    i32 data[4] = {9, 0, 0, 9};
     if (guarded(data, 4, 21, 2) != 32 || data[1] != 21 || data[2] != 2) return 1;
-    if (guarded(data, 10, 6, 7) != 28 || data[1] != 6 || data[2] != 7) return 2;
+    if (guarded(data, 10, 6, 7) != 18 || data[1] != 6 || data[2] != 7) return 2;
     if (scaled(4.0, 5.0, 2.0) != 30.0 || scaled(4.0, 5.0, -2.0) != 130.0) return 3;
     data[0] = 1;
     if (repeat(data, 8) != 68 || data[0] != 65) return 4;

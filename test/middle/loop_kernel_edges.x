@@ -72,7 +72,9 @@ struct Row {
 static struct Row rows[12];
 
 // A record with two-byte alignment and a key read from its merged image.
-[[noinline]] global void order_rows(in u32 size) {
+// Counts by how many places the records moved.
+[[noinline]] global u32 order_rows(in u32 size) {
+    u32 moved = 0;
     for (u32 next = 1; next < size; ++next) {
         struct Row saved = rows[next];
         u32 key = ((u32)saved.minor << 16) | (u32)saved.major;
@@ -83,7 +85,9 @@ static struct Row rows[12];
             --at;
         }
         rows[at] = saved;
+        moved += next - at;
     }
+    return moved;
 }
 
 [[noinline]] global u32 affine_steps(in u32 seed) {
@@ -137,9 +141,9 @@ global i32 test_entry() {
     rows[3] = (struct Row){30, 0, 68, 104, 204};
     rows[4] = (struct Row){9, 2, 85, 105, 205};
     rows[5] = (struct Row){91, 3, 102, 106, 206};
-    order_rows(0);
+    if (order_rows(0) != 0) return 12;
     if (rows[0].tag != 17 || rows[4].tag != 85) return 13;
-    order_rows(5);
+    if (order_rows(5) != 4) return 12;
     if (rows[0].tag != 34 || rows[1].tag != 68 ||
         rows[2].tag != 51 || rows[3].tag != 17 ||
         rows[4].tag != 85 || rows[5].tag != 102 ||

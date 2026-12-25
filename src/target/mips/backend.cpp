@@ -468,7 +468,7 @@ public:
             }
         }
         if (diagnostics.errors() != 0) return false;
-        if (!native::settle_private_calls(managed_module, hir_module, subtarget, options, diagnostics, true))
+        if (!native::settle_private_calls(managed_module, hir_module, subtarget, options, diagnostics))
             return false;
         if (mir::schedule_loop_test_loads(managed_module, hir_module, subtarget, options) &&
             !mir::verify(managed_module, hir_module, diagnostics, options.jobs)) {

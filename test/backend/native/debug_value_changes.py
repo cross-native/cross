@@ -21,9 +21,9 @@ targets = {
 }
 
 
-def compile_case(target, level="-O2", source=source):
+def compile_case(target, level="-O2", source=source, options=()):
     obj = Path(source.stem + "-" + target + level + ".o")
-    subprocess.run([cc, "-c", "-g", level, *targets[target], source, "-o", obj], check=True)
+    subprocess.run([cc, "-c", "-g", level, *options, *targets[target], source, "-o", obj], check=True)
     subprocess.run([dump, "--verify", obj], check=True)
     text = subprocess.check_output([disassemble, "-d", "--no-show-raw-insn", obj], text=True)
     info = subprocess.check_output([dump, "--debug-info", obj], text=True)
@@ -106,7 +106,8 @@ if arch == "x86_64":
     assert at(field, min(starts)) == [f"DW_OP_reg4 R{reg.upper()}"], field
 
 if arch == "aarch64":
-    text, info = compile_case(arch, "-O1", edges)
+    # With the empty block behind both arms, each arm restores for itself.
+    text, info = compile_case(arch, "-O1", edges, ["-fno-tree-cfg-cleanup"])
     arg = variable(info, "arg")
     body = body_of(text, "separated")
     _, (reg,) = instruction(text, "separated", r"mov\s+w(\d+), w0\b")

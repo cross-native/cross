@@ -111,6 +111,35 @@ static u8 channel(in i32 x) {
     }
 }
 
+// The same with a clamp of nested tests, as stb_image writes it.
+static u8 nested(in i32 x) {
+    if ((u32)x > 255u32) {
+        if (x < 0) return 0;
+        if (x > 255) return 255;
+    }
+    return (u8)x;
+}
+
+[[noinline, runtime_only]] global void clamped(in const volatile i32 *src, in u8 *dst, in i32 step) {
+    i32 local[96];
+    for (i32 j = 0; j < 96; ++j) local[j] = src[j];
+    i32 *p = local;
+    u8 *d = dst;
+    for (i32 i = 0; i < RECORDS; ++i, p += 8, d += step) {
+        i32 a = p[1] * 13 + p[3];
+        i32 c = p[4], e = p[5], f = p[6];
+        i32 b = c - p[7];
+        d[2] = nested((a + b) >> 5);
+        d[5] = nested((a - b) >> 5);
+        d[0] = nested(p[0]);
+        d[7] = nested(p[2]);
+        d[4] = nested((e + a) >> 3);
+        d[3] = nested((f - b) >> 3);
+        d[6] = nested((e + f) >> 2);
+        d[1] = nested(c);
+    }
+}
+
 static u8 bounded(in i32 x) {
     if (x < 0) return 0;
     if (x > 255) return 255;
@@ -131,7 +160,8 @@ static i32 verify_rows() {
         for (i32 j = 0; j < RECORDS; ++j) x[j*8] = edges[(j+k)%8];
         for (i32 j = 0; j < 512; ++j) actual[j] = expected[j] = 77u8;
         i32 stride = steps[k%8];
-        differences(x, actual+247, stride);
+        if (k & 8) clamped(x, actual+247, stride);
+        else differences(x, actual+247, stride);
         for (i32 j = 0; j < RECORDS; ++j) {
             const volatile i32 *p = x+j*8;
             u8 *d = expected+247+j*stride;

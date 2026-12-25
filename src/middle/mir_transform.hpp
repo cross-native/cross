@@ -66,9 +66,13 @@ BlockId insert_edge_block(ManagedFunction& function, BlockId from, BlockId to);
 [[nodiscard]] bool canonicalize_loops(ManagedFunction& function, const hir::Module& module,
                                       const Subtarget& subtarget, const floating::Environment& environment,
                                       const LoopForest& forest, const DominatorTree& dominators);
+// Which of the blocks that continue their only predecessor join it: all,
+// those that hold nothing but a test, or all but the latches of loops, which
+// the loop passes expect apart from the body.
+enum class ChainMerge { All, Tests, KeepLatches };
 // Merges each block into its predecessor when that is the block's only
 // predecessor and the block its only successor.
-[[nodiscard]] bool merge_block_chains(ManagedFunction& function, bool test_only = false,
+[[nodiscard]] bool merge_block_chains(ManagedFunction& function, ChainMerge merge = ChainMerge::All,
                                       std::span<const ManagedBlock> region = {});
 // Computes a comparison again in each other block that reads it, when only
 // branches, selects and the logic in front of them do: its answer is in flags

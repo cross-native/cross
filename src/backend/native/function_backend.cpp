@@ -364,7 +364,7 @@ bool FunctionBackend::prepare_managed(mir::ManagedModule& managed, hir::Module& 
     if (diagnostics.errors()) return false;
     if (options.emit == EmitKind::LlvmTextDebug || options.emit == EmitKind::GimpleTextDebug ||
         options.emit == EmitKind::GimpleRtlTextDebug) return diagnostics.errors() == 0;
-    if (!settle_private_calls(managed, module, subtarget, options, diagnostics, true)) return false;
+    if (!settle_private_calls(managed, module, subtarget, options, diagnostics)) return false;
     bool changed = false;
     const auto classify = [&](const hir::Function& entity) {
         const auto* abi = abi_model(entity.abi, subtarget.target());

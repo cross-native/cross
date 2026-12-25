@@ -2804,13 +2804,24 @@ bool canonicalize_loops(ManagedFunction& function, const hir::Module& module, co
     return changed;
 }
 
-bool merge_block_chains(ManagedFunction& function, bool test_only,
+bool merge_block_chains(ManagedFunction& function, ChainMerge merge,
                         std::span<const ManagedBlock> region) {
     const auto inside = [&](BlockId id) {
         return region.empty() || (id.value >= region.front().id.value && id.value <= region.back().id.value);
     };
     std::vector<bool> labeled(function.blocks.size());
     for (const auto& label : function.labels) labeled[label.block.value] = true;
+    // Merging keeps the dominance between the blocks that remain.
+    std::optional<DominatorTree> dominators;
+    const auto kept = [&](const ManagedBlock& block) {
+        if (merge == ChainMerge::Tests)
+            return !block.values.empty() || block.terminator.kind != TerminatorKind::ConditionalBranch;
+        if (merge == ChainMerge::All) return false;
+        if (!dominators) dominators.emplace(function);
+        return std::ranges::any_of(block.terminator.successors, [&](BlockId next) {
+            return dominators->dominates(next, block.id);
+        });
+    };
     std::vector<bool> merged(function.blocks.size());
     ValueReplacements replacements;
     std::unordered_map<std::uint32_t, EffectId> forwarded;
@@ -2821,9 +2832,7 @@ bool merge_block_chains(ManagedFunction& function, bool test_only,
             const auto next_id = head.terminator.successors.front();
             auto& next = function.blocks[next_id.value];
             if (!inside(next_id) || next_id == head.id || next_id == function.entry ||
-                labeled[next_id.value] || next.predecessors.size() != 1 ||
-                (test_only && (!next.values.empty() ||
-                               next.terminator.kind != TerminatorKind::ConditionalBranch))) {
+                labeled[next_id.value] || next.predecessors.size() != 1 || kept(next)) {
                 break;
             }
             append_debug_bindings(function, head, next_id);

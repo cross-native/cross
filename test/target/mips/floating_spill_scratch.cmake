@@ -42,7 +42,7 @@ endforeach()
 get_filename_component(source_dir "${SOURCE}" DIRECTORY)
 execute_process(
     COMMAND "${CC}" -S -O2 "--model=${source_dir}/floating_spill_scratch.xm"
-            -mprofile=floating-spill -fno-eval-calls
+            -mprofile=floating-spill -fno-eval-calls -fthread-jumps-limit=0
             --print-machine-after=allocation "${SOURCE}" -o "${OUTPUT}.forced.s"
     RESULT_VARIABLE status OUTPUT_VARIABLE stdout ERROR_VARIABLE dump)
 if(NOT status EQUAL 0)

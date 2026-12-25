@@ -39,14 +39,8 @@ if(NOT ccp_assembly MATCHES "addsd" OR ccp_assembly MATCHES "mulsd")
         "CCP should fold multiplication by one and keep addition of positive zero\n"
         "${ccp_assembly}")
 endif()
-string(REGEX MATCHALL "[\t ]j(e|ne)[\t ]" strict_branches
-       "${strict_assembly}")
-string(REGEX MATCHALL "[\t ]j(e|ne)[\t ]" ccp_branches
-       "${ccp_assembly}")
-list(LENGTH strict_branches strict_branch_count)
-list(LENGTH ccp_branches ccp_branch_count)
-math(EXPR expected_strict_branches "${ccp_branch_count} + 1")
-if(NOT strict_branch_count EQUAL expected_strict_branches)
+set(constant_branch "\noptimization_constant_branch:\n[^@]*[\t ]j(e|ne)[\t ][^@]*[.]size optimization_constant_branch,")
+if(NOT strict_assembly MATCHES "${constant_branch}" OR ccp_assembly MATCHES "${constant_branch}")
     message(FATAL_ERROR
         "CCP did not fold the constant CFG edge\n${ccp_assembly}")
 endif()
