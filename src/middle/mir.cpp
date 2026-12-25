@@ -34940,13 +34940,66 @@ UInt128 possible_ones(const ManagedFunction& function, const hir::Module& hir_mo
     }
 }
 
+// The byte offset of an element of 2^POWER bytes whose index is a shift of
+// SOURCE under a mask that nothing else reads: SOURCE moved LEFT places up,
+// or down where that is negative, under MASK, in the index's extension if it
+// has one. None where the target takes as many instructions for that as for
+// the index and its scale.
+struct MaskedOffset {
+    ValueId source;
+    int left{};
+    std::uint64_t mask{};
+    std::optional<ValueId> extension;
+};
+std::optional<MaskedOffset> shifted_and_masked_index(const ManagedFunction& function, const hir::Module& hir_module,
+                                                     const Subtarget& subtarget, const UseLists& uses,
+                                                     ValueId index, unsigned power) {
+    const auto instructions = subtarget.target().cost_model.shifted_mask;
+    if (!instructions || uses.uses(index).size() != 1) return std::nullopt;
+    const auto constant = [&](ValueId id) -> std::optional<std::uint64_t> {
+        const auto& value = function.values[id.value];
+        if (value.kind != ValueKind::ConstantInteger || value.integer_high || value.rare->patch_sink) return std::nullopt;
+        return value.integer;
+    };
+    std::optional<ValueId> extension;
+    auto masked = index;
+    if (const auto& cast = function.values[index.value]; cast.kind == ValueKind::Cast && !cast.rare->patch_sink &&
+        (cast.cast == CastOperation::ZeroExtend || cast.cast == CastOperation::SignExtend ||
+         cast.cast == CastOperation::Reinterpret)) {
+        extension = index;
+        masked = cast.operands.front();
+    }
+    const auto& mask = function.values[masked.value];
+    const auto bits = type_bits(hir_module, mask.type);
+    if (mask.kind != ValueKind::Binary || mask.binary != BinaryOperation::BitAnd || mask.rare->patch_sink ||
+        (bits != 32 && bits != 64) || bits > subtarget.integer_register_bits() || uses.uses(masked).size() != 1)
+        return std::nullopt;
+    const auto& shift = function.values[mask.operands[0].value];
+    const auto kept = constant(mask.operands[1]);
+    const bool up = shift.kind == ValueKind::Binary && shift.binary == BinaryOperation::ShiftLeft;
+    const bool down = shift.kind == ValueKind::Binary && (shift.binary == BinaryOperation::ShiftRightLogical ||
+                                                          shift.binary == BinaryOperation::ShiftRightArithmetic);
+    const auto count = up || down ? constant(shift.operands[1]) : std::nullopt;
+    // The offset stays nonnegative, so either extension gives it.
+    if (!kept || !*kept || !count || !*count || *count >= bits || shift.rare->patch_sink ||
+        uses.uses(shift.id).size() != 1 || *kept >> (bits - 1U - power)) return std::nullopt;
+    const auto by = up ? static_cast<int>(*count) : -static_cast<int>(*count);
+    // A shift down that brings copies of the sign under the mask stays one.
+    if (shift.binary == BinaryOperation::ShiftRightArithmetic && *kept >> (bits - *count)) return std::nullopt;
+    const MaskedOffset result{shift.operands[0], by + static_cast<int>(power), *kept << power, extension};
+    if (instructions(subtarget, bits, result.left, result.mask) > instructions(subtarget, bits, by, *kept))
+        return std::nullopt;
+    return result;
+}
+
 // An element index `x >> s`, where the element size is 2^k with k <= s,
 // is the byte offset `x >> (s - k)` when the k bits below bit s of x are
 // clear: `tab16[(m & 0x3f0000) >> 16]` reads byte `(m & 0x3f0000) >> 15`.
 // Likewise `x << s`, as wide as an address, is the byte offset `x << (s + k)`.
-// It applies where the target pays for scaling an index and the shift, or
-// its zero extension to the index width, has no other use, so the scale's
-// shift goes and nothing is added.
+// A mask m after the shift moves with it: `tab16[x >> 8 & 63]` reads byte
+// `x >> 7 & 126`. It applies where the target pays for scaling an index and
+// the shift, or its zero extension to the index width, has no other use, so
+// the scale's shift goes and nothing is added.
 bool fold_shifted_index_scales(ManagedFunction& function, const hir::Module& hir_module,
                                const Subtarget& subtarget, const CompilerOptions& options,
                                const BytePointers& byte_pointers) {
@@ -34979,6 +35032,66 @@ bool fold_shifted_index_scales(ManagedFunction& function, const hir::Module& hir
             }
             const auto index_id = source.operands[1];
             const auto& index = function.values[index_id.value];
+            const auto location = source.location;
+            const auto inline_site = source.inline_site;
+            const auto bytes_type = byte_pointers.at(pointer->address_space);
+            const auto element_base = source.operands[0];
+            const auto append = [&](ManagedValue value) {
+                value.id = ValueId{static_cast<std::uint32_t>(function.values.size())};
+                value.location = location;
+                value.inline_site = inline_site;
+                const auto appended = value.id;
+                function.values.push_back(std::move(value));
+                rewritten.push_back(appended);
+                return appended;
+            };
+            const auto address_at = [&](ValueId offset) {
+                ManagedValue base;
+                base.kind = ValueKind::Cast;
+                base.cast = CastOperation::Reinterpret;
+                base.type = bytes_type;
+                base.operands = {element_base};
+                ManagedValue address;
+                address.kind = ValueKind::IndexedAddress;
+                address.type = bytes_type;
+                address.operands = {append(std::move(base)), offset};
+                const auto byte_address = append(std::move(address));
+                auto& replacement = function.values[id.value];
+                replacement.kind = ValueKind::Cast;
+                replacement.cast = CastOperation::Reinterpret;
+                replacement.operands = {byte_address};
+                rewritten.push_back(id);
+                changed = true;
+            };
+            const auto power = static_cast<unsigned>(std::countr_zero(size));
+            if (const auto masked = shifted_and_masked_index(function, hir_module, subtarget, uses, index_id, power)) {
+                const auto type = function.values[masked->source.value].type;
+                const auto apply = [&](BinaryOperation operation, ValueId value, std::uint64_t number) {
+                    ManagedValue literal;
+                    literal.kind = ValueKind::ConstantInteger;
+                    literal.type = type;
+                    literal.integer = number;
+                    ManagedValue result;
+                    result.kind = ValueKind::Binary;
+                    result.binary = operation;
+                    result.type = type;
+                    result.operands = {value, append(std::move(literal))};
+                    return append(std::move(result));
+                };
+                auto offset = masked->source;
+                if (masked->left > 0)
+                    offset = apply(BinaryOperation::ShiftLeft, offset, static_cast<unsigned>(masked->left));
+                else if (masked->left < 0)
+                    offset = apply(BinaryOperation::ShiftRightLogical, offset, static_cast<unsigned>(-masked->left));
+                offset = apply(BinaryOperation::BitAnd, offset, masked->mask);
+                if (masked->extension) {
+                    auto extension = function.values[masked->extension->value];
+                    extension.operands = {offset};
+                    offset = append(std::move(extension));
+                }
+                address_at(offset);
+                continue;
+            }
             const bool converted = index.kind == ValueKind::Cast && index.operands.size() == 1;
             const bool widened = converted && index.cast == CastOperation::ZeroExtend;
             const auto shift_id = widened || (converted && index.cast == CastOperation::Reinterpret)
@@ -34994,7 +35107,6 @@ bool fold_shifted_index_scales(ManagedFunction& function, const hir::Module& hir
                     uses.uses(index_id).size() == 1 && uses.uses(shift_id).size() == 1
                 ? folded_integer_constant(function, hir_module, shift.operands[1])
                 : std::nullopt;
-            const auto power = static_cast<unsigned>(std::countr_zero(size));
             // When the shift equals the scale, the offset is x itself; the
             // address extends it like the index only if the index is unsigned
             // or zero-extended to a wider type.
@@ -35008,21 +35120,8 @@ bool fold_shifted_index_scales(ManagedFunction& function, const hir::Module& hir
                 rewritten.push_back(id);
                 continue;
             }
-            const auto location = source.location;
-            const auto inline_site = source.inline_site;
-            const auto bytes_type = byte_pointers.at(pointer->address_space);
-            const auto element_base = source.operands[0];
             auto shorter = shift;
             auto extension = index;
-            const auto append = [&](ManagedValue value) {
-                value.id = ValueId{static_cast<std::uint32_t>(function.values.size())};
-                value.location = location;
-                value.inline_site = inline_site;
-                const auto appended = value.id;
-                function.values.push_back(std::move(value));
-                rewritten.push_back(appended);
-                return appended;
-            };
             auto offset = shorter.operands[0];
             if (left || amount->low != power) {
                 ManagedValue count;
@@ -35036,22 +35135,7 @@ bool fold_shifted_index_scales(ManagedFunction& function, const hir::Module& hir
                 extension.operands = {offset};
                 offset = append(std::move(extension));
             }
-            ManagedValue base;
-            base.kind = ValueKind::Cast;
-            base.cast = CastOperation::Reinterpret;
-            base.type = bytes_type;
-            base.operands = {element_base};
-            ManagedValue address;
-            address.kind = ValueKind::IndexedAddress;
-            address.type = bytes_type;
-            address.operands = {append(std::move(base)), offset};
-            const auto byte_address = append(std::move(address));
-            auto& replacement = function.values[id.value];
-            replacement.kind = ValueKind::Cast;
-            replacement.cast = CastOperation::Reinterpret;
-            replacement.operands = {byte_address};
-            rewritten.push_back(id);
-            changed = true;
+            address_at(offset);
         }
         block.values = std::move(rewritten);
     }
