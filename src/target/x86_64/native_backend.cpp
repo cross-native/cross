@@ -2304,8 +2304,7 @@ public:
                 const auto& bound = std::get<machine::ImmediateOperand>(value_.operands.back());
                 // The predicates read the same flags from either form.
                 // A register test omits the encoded zero.
-                if (!in_frame && bound.value == 0 && bound.high == 0 &&
-                    (optimizing_for_size(options_) || base == Op::CmpSlt || base == Op::CmpSge)) {
+                if (!in_frame && bound.value == 0 && bound.high == 0) {
                     form(test(bits), {r(left_reg), r(left_reg)}).defs = {flags()};
                 } else {
                     compare(cmp, imm(bound.value, bits == 64), lhs(bits));

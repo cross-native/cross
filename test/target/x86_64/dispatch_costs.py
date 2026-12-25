@@ -74,7 +74,7 @@ for flags in (["-O2"], ["-O3"], ["-O3", "-fno-schedule-insns2"],
     if "-fno-fold-memory-operands" in flags:
         assert "movzbl" in body("lookup"), body("lookup")
     if flags[0] == "-O3":
-        entry = body("choose").split("cmpl", 1)[0]
+        entry = re.split("cmpl|testl", body("choose"))[0]
         assert "andl" not in entry and "leaq" not in entry, body("choose")
 
     obj, exe = directory / "probe.o", directory / "probe"
