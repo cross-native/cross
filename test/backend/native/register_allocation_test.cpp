@@ -590,6 +590,51 @@ bool overwritten_input_test() {
     return ok;
 }
 
+bool exchanged_color_test() {
+    using machine::PhysicalRegisterId;
+    enum Range { result, input, holder, blocker, count };
+    const auto file = tiny_file(2);
+    machine::Function function;
+    function.virtual_registers.assign(count, machine::i64);
+    function.blocks.resize(1);
+    auto& copy = function.blocks[0].instructions.emplace_back();
+    copy.kind = machine::InstructionKind::Copy;
+    copy.defs = {reg(result)};
+    copy.uses = {reg(input)};
+    native::AllocationProblem problem;
+    problem.values.resize(count);
+    for (auto& value : problem.values) {
+        value.active = true;
+        value.candidates = {{0}, {1}};
+        value.forbidden = native::DenseSet(2);
+    }
+    const auto interfere = [&](unsigned a, unsigned b) {
+        problem.values[a].neighbors.push_back(b);
+        problem.values[b].neighbors.push_back(a);
+    };
+    interfere(input, holder);
+    interfere(result, blocker);
+    native::AllocationPolicy policy;
+    policy.is_phi = is_phi;
+    const auto exchanged = [&] {
+        const PhysicalRegisterId a{0}, b{1};
+        function.virtual_register_assignments = {a, b, a, b};
+        native::recolor_copies(function, file, {{0, 0}}, policy, problem, {});
+        const auto& now = function.virtual_register_assignments;
+        return now[result] == a && now[input] == a && now[holder] == b && now[blocker] == b;
+    };
+    bool ok = expect(exchanged(), "a web gives up the color that joins two others");
+    // Its new color does not survive a call that the old one does.
+    problem.calls = {{0, 0, {{64, 0}}}};
+    problem.values[holder].calls = {0};
+    ok &= expect(!exchanged(), "an exchange must not save another value around a call");
+    problem.values[input].calls = {0};
+    ok &= expect(exchanged(), "either of two values can be the one saved around a call");
+    problem.values[holder].forbidden.insert(1);
+    ok &= expect(!exchanged(), "an exchange respects the constraints of the third web");
+    return ok;
+}
+
 bool endpoint_backedge_test() {
     enum Range { result, initial, update, induction, accumulator, count };
     const auto file = tiny_file(2);
@@ -1463,4 +1508,4 @@ bool preservation_test() {
                   p.preserves({1}, 32) && !p.preserves({2}, 64), "preserved view widths");
 }
 }
-int main() { return liveness_test() && allocation_operands_test() && home_register_effect_test() && fixed_operands_test() && fixed_boundary_verifier_test() && reservation_test() && preservation_test() && register_file_test() && pair_candidate_test() && verifier_test() && phi_value_test() && dead_phi_test() && allocation_test() && constraint_test() && degree_eviction_test() && selection_inputs_test() && edge_program_cost_test() && common_copy_color_test() && overwritten_input_test() && endpoint_backedge_test() && shared_save_cost_test() && spill_priority_test() && loop_split_test() && phi_entry_cost_test() && dispatch_split_test() && spill_footprint_test() && split_eviction_test() && phi_cycle_test(false) && phi_cycle_test(true) && mixed_phi_cycle_test(false) && mixed_phi_cycle_test(true) && unswappable_phi_cycle_test() && parallel_verifier_test() && home_verifier_test() && spill_contract_test() && home_color_test() ? 0 : 1; }
+int main() { return liveness_test() && allocation_operands_test() && home_register_effect_test() && fixed_operands_test() && fixed_boundary_verifier_test() && reservation_test() && preservation_test() && register_file_test() && pair_candidate_test() && verifier_test() && phi_value_test() && dead_phi_test() && allocation_test() && constraint_test() && degree_eviction_test() && selection_inputs_test() && edge_program_cost_test() && common_copy_color_test() && overwritten_input_test() && exchanged_color_test() && endpoint_backedge_test() && shared_save_cost_test() && spill_priority_test() && loop_split_test() && phi_entry_cost_test() && dispatch_split_test() && spill_footprint_test() && split_eviction_test() && phi_cycle_test(false) && phi_cycle_test(true) && mixed_phi_cycle_test(false) && mixed_phi_cycle_test(true) && unswappable_phi_cycle_test() && parallel_verifier_test() && home_verifier_test() && spill_contract_test() && home_color_test() ? 0 : 1; }

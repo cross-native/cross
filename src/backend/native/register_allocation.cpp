@@ -1344,6 +1344,10 @@ static void coalesce_colored_copies(machine::Function& function, const RegisterF
                     for (const auto& tie : ties)
                         consider(overwritten, instruction.defs[tie.definition], instruction.uses[tie.use], block.id);
             }
+            // In one register such an extension emits nothing.
+            for (const auto& operand : instruction.allocation_operands)
+                if (operand.kind == machine::AllocationOperand::Kind::PreserveLowBits)
+                    consider(copies, instruction.defs[operand.pair.definition], instruction.uses[operand.pair.use], block.id);
         }
     }
     // The copies that run most often choose first.
@@ -1387,7 +1391,8 @@ static void coalesce_colored_copies(machine::Function& function, const RegisterF
     for (const auto& effect : problem.home_effects)
         if (effect.triggers.empty() || std::ranges::any_of(effect.triggers, [&](auto id) { return !colors[id.value]; }))
             scratches.push_back(&effect);
-    const auto fits = [&](std::uint32_t from, RegisterCandidate color) {
+    // Whether a web can take a color; with `leaving` after that web gives it up.
+    const auto fits = [&](std::uint32_t from, RegisterCandidate color, std::optional<std::uint32_t> leaving = {}) {
         const auto old = *colors[from];
         if (old.count != 1 || color.count != 1) return false;
         const auto& web = members[group[from]];
@@ -1397,12 +1402,13 @@ static void coalesce_colored_copies(machine::Function& function, const RegisterF
                 endpoint_rank(value, old.first) > endpoint_rank(value, color.first) ||
                 std::ranges::find(value.candidates, color) == value.candidates.end() ||
                 file.intersects(value.forbidden, color) ||
-                problem.needs_call_split(id, color, function.virtual_registers[id].bits) ||
+                (!leaving && problem.needs_call_split(id, color, function.virtual_registers[id].bits)) ||
                 std::ranges::any_of(scratches, [&](const auto* effect) {
                     return effect->affected.contains(id) && file.intersects(effect->units, color);
                 }) ||
                 std::ranges::any_of(value.neighbors, [&](auto other) {
-                    return colors[other] && file.overlaps(color, *colors[other]);
+                    return colors[other] && file.overlaps(color, *colors[other]) &&
+                        (!leaving || group[other] != *leaving);
                 })) return false;
         }
         return true;
@@ -1413,7 +1419,39 @@ static void coalesce_colored_copies(machine::Function& function, const RegisterF
             function.virtual_register_assignments[id] = machine::PhysicalRegisterId{color.first};
         }
     };
-    for (const auto& [dst, src, weight] : moves) {
+    // The weight of the calls that a web in this color must be saved around.
+    const auto splits = [&](std::uint32_t from, RegisterCandidate color) {
+        std::uint64_t sum = 0;
+        for (auto id : members[group[from]]) {
+            for (auto index : problem.values[id].calls) {
+                const auto& call = problem.calls[index];
+                if (call.preservation.preserves(color, function.virtual_registers[id].bits)) continue;
+                const auto block = function.blocks[call.block].id.value;
+                sum += block < weights.size() ? weights[block] : 1;
+            }
+        }
+        return sum;
+    };
+    // A third web that holds the color `from` needs to join `to` takes the
+    // one that `from` gives up, if no more values are saved around calls.
+    const auto exchange = [&](std::uint32_t from, std::uint32_t to) {
+        const auto old = *colors[from], color = *colors[to];
+        std::optional<std::uint32_t> holder;
+        for (auto id : members[group[from]]) {
+            for (auto other : problem.values[id].neighbors) {
+                if (!colors[other] || !file.overlaps(color, *colors[other])) continue;
+                if (colors[other] != color || (holder && *holder != group[other])) return false;
+                holder = group[other];
+            }
+        }
+        if (!holder || !fits(from, color, holder) || !fits(*holder, old, group[from]) ||
+            splits(from, color) + splits(*holder, old) > splits(from, old) + splits(*holder, color)) return false;
+        paint(from, color);
+        paint(*holder, old);
+        return true;
+    };
+    const auto merge = [&](const Move& move) {
+        const auto [dst, src, weight] = move;
         if (colors[src] != colors[dst]) {
             if (fits(src, *colors[dst])) paint(src, *colors[dst]);
             else if (fits(dst, *colors[src])) paint(dst, *colors[src]);
@@ -1424,18 +1462,27 @@ static void coalesce_colored_copies(machine::Function& function, const RegisterF
                     return std::ranges::any_of(problem.values[id].neighbors,
                         [&](auto other) { return group[other] == group[dst]; });
                 });
-                if (interfere) continue;
+                if (interfere) return false;
                 const auto& candidates = problem.values[dst].candidates;
                 const auto shared = std::ranges::find_if(candidates, [&](auto c) {
                     return c.count == 1 && used_colors.contains(c.first) && !own.preserved_bits[c.first] &&
                         fits(src, c) && fits(dst, c);
                 });
-                if (shared == candidates.end()) continue;
-                paint(src, *shared);
-                paint(dst, *shared);
+                if (shared != candidates.end()) {
+                    paint(src, *shared);
+                    paint(dst, *shared);
+                } else if (!exchange(src, dst) && !exchange(dst, src)) {
+                    return false;
+                }
             }
         }
         join(src, dst);
+        return true;
+    };
+    // A merged copy can free the color that an earlier one needed.
+    for (std::size_t left = 0; left != moves.size();) {
+        left = moves.size();
+        std::erase_if(moves, merge);
     }
 }
 

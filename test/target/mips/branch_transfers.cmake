@@ -49,13 +49,18 @@ foreach(mode O2 Os Oz no-slots)
            (entry STREQUAL "" OR NOT assembly MATCHES "\n\tbc1[ft]l\t${entry}\n\tmove\t"))
             message(FATAL_ERROR "neither the exit operation nor the loop-carried rotate filled its slot")
         endif()
+        # Copies that stay leave more values without a register.
+        execute_process(
+            COMMAND "${CC}" -S -mprofile=vr4300-o32 ${flags} -fno-machine-cse -fno-cprop-registers
+                    "${SOURCE}" -o "${OUTPUT}-homes.s" COMMAND_ERROR_IS_FATAL ANY)
+        file(READ "${OUTPUT}-homes.s" homes)
         string(REGEX MATCH "[.]ent ([^\r\n]*_transfer_edge_homes)\n"
-            home_declaration "${assembly}")
+            home_declaration "${homes}")
         set(home_symbol "${CMAKE_MATCH_1}")
-        string(FIND "${assembly}" "\n${home_symbol}:\n" home_first)
-        string(FIND "${assembly}" "\n.end ${home_symbol}" home_last)
+        string(FIND "${homes}" "\n${home_symbol}:\n" home_first)
+        string(FIND "${homes}" "\n.end ${home_symbol}" home_last)
         math(EXPR home_length "${home_last} - ${home_first}")
-        string(SUBSTRING "${assembly}" ${home_first} ${home_length} home_body)
+        string(SUBSTRING "${homes}" ${home_first} ${home_length} home_body)
         if(NOT home_body MATCHES "\n\tb\t[^\n]+\n\tlw\t[^\n]*[(][$]sp[)]")
             message(FATAL_ERROR "missing edge frame-home load in a jump slot")
         endif()
