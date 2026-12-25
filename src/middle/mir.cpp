@@ -34217,7 +34217,7 @@ std::pair<bool, bool> clean_early_peel_trial(
         };
     }
     const auto room = call_register_room(trial, module, subtarget, options);
-    if (forward_memory_values(trial, module, subtarget.target(), nullptr, &room, forwarded))
+    if (forward_memory_values(trial, module, subtarget.target(), nullptr, &room, nullptr, forwarded))
         eliminate_fully_redundant_expressions(trial, module, subtarget, options, byte_pointers);
     return {check_floats && float_ops() < before, serves_exit};
 }
@@ -41467,7 +41467,7 @@ static bool copy_loaded_loop_test(ManagedFunction& function, const ManagedModule
             served.emplace_back(b, issue + delay(trial.values[load.value]));
         };
         const auto room = call_register_room(trial, hir_module, subtarget, options);
-        (void)forward_memory_values(trial, hir_module, target, effects, &room, forwarded);
+        (void)forward_memory_values(trial, hir_module, target, effects, &room, nullptr, forwarded);
         if (served.empty()) continue;
         if (options.tree_dce) eliminate_dead_values(trial, hir_module, options.floating_environment);
         const auto frequency = block_frequencies(module, function, hir_module, 1U << 20);
@@ -42363,8 +42363,8 @@ void optimize_after_inlining(ManagedModule& module, hir::Module& hir_context,
             PassId::MemoryValueForwarding,
             [&](ManagedFunction& function, FunctionAnalysisManager&) {
                 const auto room = call_register_room(function, hir_module, subtarget, options);
-                if (!forward_memory_values(function, hir_module,
-                                           subtarget.target(), group_effects, &room)) {
+                if (!forward_memory_values(function, hir_module, subtarget.target(), group_effects, &room,
+                                           &options.floating_environment)) {
                     return PassResult::unchanged();
                 }
                 (void)bind_calls(function);
@@ -42527,8 +42527,8 @@ void optimize_after_inlining(ManagedModule& module, hir::Module& hir_context,
             PassId::MemoryValueForwarding,
             [&](ManagedFunction& function, FunctionAnalysisManager&) {
                 const auto room = call_register_room(function, hir_module, subtarget, options);
-                return forward_memory_values(function, hir_module,
-                                             subtarget.target(), group_effects, &room)
+                return forward_memory_values(function, hir_module, subtarget.target(), group_effects, &room,
+                                             &options.floating_environment)
                     ? PassResult::changed_values()
                     : PassResult::unchanged();
             });
@@ -42907,8 +42907,8 @@ void optimize_after_inlining(ManagedModule& module, hir::Module& hir_context,
             PassId::MemoryValueForwarding,
             [&](ManagedFunction& function, FunctionAnalysisManager&) {
                 const auto room = call_register_room(function, hir_module, subtarget, options);
-                if (!forward_memory_values(function, hir_module,
-                                           subtarget.target(), group_effects, &room)) {
+                if (!forward_memory_values(function, hir_module, subtarget.target(), group_effects, &room,
+                                           &options.floating_environment)) {
                     return PassResult::unchanged();
                 }
                 (void)bind_calls(function);

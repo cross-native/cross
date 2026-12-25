@@ -527,10 +527,13 @@ struct CallRegisterRoom {
 // that may change it, with that value. With the group's effects, a call
 // changes only what its callee may write; with `room`, the values of each
 // bank that stay known across a call fit what the call leaves room for.
-// Where all predecessors of a join but one know a slot location that a load
-// of the join reads before anything may change it, and that one branches
-// only to the join and closes no cycle, a load at its end makes the location
-// known on every edge: the join's load runs on that edge only.
+// Where all predecessors of a join but one know a location that a load of the
+// join reads before anything may change it, and that one branches only to the
+// join and closes no cycle, a load at its end makes the location known on
+// every edge: the join's load runs on that edge only. A load that may fault,
+// of anything but a slot, moves there only with ENVIRONMENT, when the join
+// makes it before anything that may not return or may trap, and not into the
+// head of a loop.
 // FORWARDED receives the block, removed load and reaching value for each
 // direct load substitution, before compaction renumbers the values.
 [[nodiscard]] bool forward_memory_values(ManagedFunction& function,
@@ -538,6 +541,7 @@ struct CallRegisterRoom {
                                          const TargetInfo& target,
                                          const GroupEffects* effects = nullptr,
                                          const CallRegisterRoom* room = nullptr,
+                                         const floating::Environment* environment = nullptr,
                                          const std::function<void(BlockId, ValueId, ValueId)>& forwarded = {});
 
 // Removes the non-volatile stores whose bytes later stores of their block

@@ -1911,6 +1911,7 @@ bool forward_memory_values(ManagedFunction& function,
                            const TargetInfo& target,
                            const GroupEffects* effects,
                            const CallRegisterRoom* room,
+                           const floating::Environment* environment,
                            const std::function<void(BlockId, ValueId, ValueId)>& forwarded) {
     const AccessAnalysis analysis(function, hir_module, target, effects);
     std::vector<std::optional<Access>> accesses(function.values.size());
@@ -2293,19 +2294,24 @@ bool forward_memory_values(ManagedFunction& function,
                 joined[id.value].push_back({access, phi_id, typed, pathed});
                 added = true;
             }
-            // A slot location that all predecessors but one leave known,
-            // where that one branches only here and closes no cycle, becomes
-            // known there too through a load at its end (no load of a slot
-            // faults), when a load of this block reads it before anything
-            // may write it: that load then runs on that edge only.
+            // A location that all predecessors but one leave known, where
+            // that one branches only here and closes no cycle, becomes known
+            // there too through a load at its end, when a load of this block
+            // reads it before anything may write it: that load then runs on
+            // that edge only. Only a load of a slot cannot fault; another
+            // one needs that nothing before it here can keep it from running,
+            // and is left to the loop passes at the head of a loop.
             std::vector<ValueId> served;
             std::vector<ValueId> writers;
+            bool certain = environment != nullptr;
             for (const auto value_id : block.values) {
                 const auto& value = function.values[value_id.value];
+                certain = certain && !traps_in_place(value, function, hir_module, *environment);
                 if (!value.effect_input && !value.effect_output) continue;
                 const auto& access = accesses[value_id.value];
-                if ((value.kind == ValueKind::Load || value.kind == ValueKind::PointerLoad) &&
-                    access && access->address.base == Address::Base::Slot &&
+                if ((value.kind == ValueKind::Load || value.kind == ValueKind::PointerLoad ||
+                     value.kind == ValueKind::GlobalLoad) &&
+                    access && (access->address.base == Address::Base::Slot || certain) &&
                     !access->address.index && !value.partial_update_read && !value.copy_out_read &&
                     std::none_of(writers.begin(), writers.end(), [&](ValueId writer) {
                         const auto& other = function.values[writer.value];
@@ -2320,7 +2326,10 @@ bool forward_memory_values(ManagedFunction& function,
                     })) {
                     served.push_back(value_id);
                 }
-                if ((!load_kind(value.kind) || !access) && !value.undefines_memory) writers.push_back(value_id);
+                if (value.undefines_memory) continue;
+                if (!load_kind(value.kind) || !access) writers.push_back(value_id);
+                certain = certain && (((load_kind(value.kind) || store_kind(value.kind)) && access) ||
+                                      value.kind == ValueKind::LifetimeStart || value.kind == ValueKind::LifetimeEnd);
             }
             for (const auto load : served) {
                 const auto access = *accesses[load.value];
@@ -2350,7 +2359,11 @@ bool forward_memory_values(ManagedFunction& function,
                     continue;
                 }
                 if (!dominators) dominators.emplace(function);
-                if (dominators->dominates(id, *missing)) continue;
+                if (access.address.base == Address::Base::Slot
+                        ? dominators->dominates(id, *missing)
+                        : std::ranges::any_of(block.predecessors, [&](BlockId from) {
+                              return dominators->dominates(id, from);
+                          })) continue;
                 // The load's address, unless it has none, must reach the end
                 // of that predecessor.
                 // An address that this block forms is formed again before
