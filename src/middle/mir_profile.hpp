@@ -63,6 +63,10 @@ void assign_discriminators(ManagedModule& module, unsigned jobs = 1);
 [[nodiscard]] std::vector<std::optional<BranchPrediction>> predict_branches(
     const ManagedFunction& function);
 
+// The blocks that run only after a branch went against an explicit
+// expectation, and those from which every path ends in a trap.
+[[nodiscard]] std::vector<bool> rare_blocks(const ManagedFunction& function);
+
 // Estimate a zero test reached from the two distinct exits of a loop:
 // exhaustion of the counter, or an early exit after its nonzero test.
 [[nodiscard]] std::optional<std::uint64_t> loop_exit_retest_probability(

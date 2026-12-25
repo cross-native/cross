@@ -1223,6 +1223,43 @@ std::vector<std::optional<BranchPrediction>> predict_branches(
     return predictions;
 }
 
+std::vector<bool> rare_blocks(const ManagedFunction& function) {
+    const auto count = function.blocks.size();
+    std::vector<bool> ends(count), rare(count, true);
+    std::vector<std::size_t> open(count);
+    std::vector<BlockId> pending;
+    const auto end = [&](BlockId block) {
+        ends[block.value] = true;
+        pending.push_back(block);
+    };
+    for (const auto& block : function.blocks) {
+        open[block.id.value] = block.terminator.successors.size();
+        if (block.terminator.kind == TerminatorKind::Trap || block.terminator.kind == TerminatorKind::Unreachable)
+            end(block.id);
+    }
+    while (!pending.empty()) {
+        const auto block = pending.back();
+        pending.pop_back();
+        for (const auto from : function.blocks[block.value].predecessors)
+            if (!ends[from.value] && --open[from.value] == 0) end(from);
+    }
+    const auto enter = [&](BlockId block) {
+        if (!rare[block.value] || ends[block.value]) return;
+        rare[block.value] = false;
+        pending.push_back(block);
+    };
+    enter(function.entry);
+    while (!pending.empty()) {
+        const auto& term = function.blocks[pending.back().value].terminator;
+        pending.pop_back();
+        const auto expected = term.kind == TerminatorKind::ConditionalBranch && term.value && term.successors.size() == 2
+            ? expected_condition(function, *term.value) : std::nullopt;
+        if (expected) enter(term.successors[*expected ? 0 : 1]);
+        else for (const auto next : term.successors) enter(next);
+    }
+    return rare;
+}
+
 std::vector<std::uint64_t> block_frequencies(const ManagedModule& module,
                                              const ManagedFunction& function,
                                              const hir::Module& hir_module,

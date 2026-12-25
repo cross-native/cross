@@ -586,6 +586,14 @@ struct ManagedModule {
     // By position in `functions`, the bodies that a cleanup after the main
     // passes still has to visit; empty when it visits all of them.
     std::vector<bool> unsettled;
+    // The integers that bodies read in place of a parameter.
+    struct AgreedArgument {
+        hir::FunctionId function;
+        std::size_t parameter;
+        hir::TypeId type;
+        UInt128 value;
+    };
+    std::vector<AgreedArgument> agreed_arguments;
     [[nodiscard]] bool settled(const ManagedFunction& function) const {
         return !unsettled.empty() && !unsettled[static_cast<std::size_t>(&function - functions.data())];
     }
@@ -699,11 +707,11 @@ bool specialize_surviving_calls(ManagedModule& module,
 // of the group reach, and to which each of them passes the same constant,
 // with that constant in its body, so that the body no longer reads the
 // parameter. The calls still pass it; a target's dynamic interface may
-// drop it. A constant is a small integer, unless `functions_only`, or a
-// function that the body calls. Marks the changed bodies by their position
-// and returns whether there is one.
+// drop it. A constant is a small integer, which the module's list of agreed
+// arguments keeps, or a function that the body calls. Marks the changed
+// bodies by their position and returns whether there is one.
 bool propagate_constant_arguments(ManagedModule& module, const hir::Module& hir_module,
-                                  std::vector<bool>& changed, bool functions_only = false);
+                                  std::vector<bool>& changed);
 
 // Makes a dynamic function that only direct calls of the group reach return
 // an undefined value when none of them reads its result, so that cleanup can

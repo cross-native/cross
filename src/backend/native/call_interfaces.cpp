@@ -8,6 +8,7 @@
 #include "target/subtarget.hpp"
 
 #include <algorithm>
+#include <unordered_set>
 
 namespace cross::native {
 namespace {
@@ -102,25 +103,7 @@ void check_data_base_calls(const mir::ManagedModule& managed, const hir::Module&
 
 namespace {
 
-// Propagation replaces uses in place and appends literals with no operands.
-// Comparing the same uses on either side distinguishes a replaced read from
-// an already unread parameter to which the callers happen to pass a constant.
-std::vector<mir::ValueId> read_values(const mir::ManagedFunction& function) {
-    std::vector<mir::ValueId> reads;
-    for (const auto& block : function.blocks) {
-        for (const auto id : block.values) {
-            const auto& value = function.values[id.value];
-            reads.insert(reads.end(), value.operands.begin(), value.operands.end());
-            for (const auto& incoming : value.incoming) reads.push_back(incoming.value);
-            for (const auto& argument : value.call_arguments)
-                if (argument.value) reads.push_back(*argument.value);
-        }
-        if (block.terminator.value) reads.push_back(*block.terminator.value);
-    }
-    return reads;
-}
-
-std::string constant_text(const hir::Module& module, const mir::ManagedValue& value) {
+std::string constant_text(const hir::Module& module, const mir::ManagedModule::AgreedArgument& value) {
     const auto& type = module.type(value.type);
     const auto kind = type.builtin;
     const bool signed_type = type.kind == hir::Type::Kind::Builtin &&
@@ -128,7 +111,7 @@ std::string constant_text(const hir::Module& module, const mir::ManagedValue& va
          kind == BuiltinType::I64 || kind == BuiltinType::I128 || kind == BuiltinType::Iptr);
     const unsigned bits = type.kind == hir::Type::Kind::Pointer ? module.address_bits :
         static_cast<unsigned>(*builtin_storage_size(kind, module.address_bits, 16) * 8);
-    const auto literal = mask_to({value.integer, value.integer_high}, bits);
+    const auto literal = mask_to(value.value, bits);
     return signed_type && bit(literal, bits - 1) ? "-" + to_decimal(mask_to(negate(literal), bits))
                                                  : to_decimal(literal);
 }
@@ -182,26 +165,12 @@ bool propagate_call_constants(mir::ManagedModule& managed, const hir::Module& mo
         return any;
     };
     const bool discarded = mir::discard_unread_results(managed, module, changed);
-    if (!listing) return settle(mir::propagate_constant_arguments(managed, module, changed) || discarded);
-    std::vector<std::vector<mir::ValueId>> before;
-    for (const auto& function : managed.functions) before.push_back(read_values(function));
-    if (!mir::propagate_constant_arguments(managed, module, changed)) return settle(discarded);
-    for (std::size_t f = 0; f < managed.functions.size(); ++f) {
-        const auto& function = managed.functions[f];
-        const auto after = read_values(function);
-        for (std::size_t i = 0; i < before[f].size(); ++i) {
-            if (before[f][i] == after[i]) continue;
-            const auto& original = function.values[before[f][i].value];
-            const auto& constant = function.values[after[i].value];
-            if (original.kind == mir::ValueKind::Parameter &&
-                constant.kind == mir::ValueKind::ConstantInteger) {
-                auto& constants = listing->functions[function.source.value].constants;
-                if (!constants.contains(original.parameter_index))
-                    constants.emplace(original.parameter_index, constant_text(module, constant));
-            }
-        }
-    }
-    return settle(true);
+    const bool agreed = mir::propagate_constant_arguments(managed, module, changed);
+    if (listing)
+        for (const auto& argument : managed.agreed_arguments)
+            listing->functions[argument.function.value].constants.try_emplace(
+                argument.parameter, constant_text(module, argument));
+    return settle(agreed || discarded);
 }
 
 bool settle_private_calls(mir::ManagedModule& managed, hir::Module& module, const Subtarget& subtarget,
@@ -211,8 +180,21 @@ bool settle_private_calls(mir::ManagedModule& managed, hir::Module& module, cons
     cleanup.inline_functions = false;
     cleanup.inline_unit_limit = 0;
     cleanup.ipa_cp_clone = false;
-    for (unsigned round = 0;
-         round < 4 && propagate_call_constants(managed, module, options.call_interfaces.get()); ++round) {
+    // A constant that inlining already knew counts for the second run if its
+    // function is still called.
+    const auto still_agreed = [&] {
+        std::unordered_set<std::uint32_t> called;
+        for (const auto& function : managed.functions)
+            for (const auto& block : function.blocks)
+                for (const auto id : block.values)
+                    if (const auto& value = function.values[id.value]; value.kind == mir::ValueKind::Call && value.callee)
+                        called.insert(value.callee->value);
+        return std::ranges::any_of(managed.agreed_arguments,
+                                   [&](const auto& argument) { return called.contains(argument.function.value); });
+    };
+    for (unsigned round = 0; round < 4; ++round) {
+        const bool first = rerun && round == 0 && still_agreed();
+        if (!propagate_call_constants(managed, module, options.call_interfaces.get()) && !first) break;
         if (rerun && round == 0) managed.unsettled.clear();
         mir::optimize(managed, module, subtarget, cleanup, diagnostics);
         managed.unsettled.clear();

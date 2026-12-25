@@ -11280,12 +11280,21 @@ struct KnownArgument {
 };
 
 // The integers that constants, and the constants a call passes for the
-// parameters, decide through casts and unary and binary operations.
+// parameters, decide through casts and unary and binary operations, and
+// through the cell of a parameter up to the first store that changes it.
 class IntegerFolder {
 public:
     IntegerFolder(const ManagedFunction& function, const hir::Module& hir_module,
                   std::span<const KnownArgument> arguments = {})
-        : function_(function), hir_module_(hir_module), arguments_(arguments) {}
+        : function_(function), hir_module_(hir_module), arguments_(arguments) {
+        if (std::ranges::any_of(arguments, &KnownArgument::constant)) find_entry_loads();
+    }
+
+    // What a load reads that no store after the one at the entry reaches.
+    [[nodiscard]] std::optional<ValueId> entry_value(ValueId load) const {
+        const auto found = entry_loads_.find(load.value);
+        return found == entry_loads_.end() ? std::nullopt : std::optional(found->second);
+    }
 
     // The constant a parameter receives, if any.
     [[nodiscard]] const KnownArgument* argument(const ManagedValue& value) const {
@@ -11303,6 +11312,8 @@ public:
             result = mask_to(UInt128{value.integer, value.integer_high}, bits);
         } else if (const auto* passed = argument(value)) {
             result = passed->integer;
+        } else if (const auto stored = entry_value(id)) {
+            result = (*this)(*stored);
         } else if (value.kind == ValueKind::Cast || value.kind == ValueKind::Unary) {
             const auto source = value.operands.front();
             if (const auto operand = (*this)(source)) {
@@ -11330,9 +11341,59 @@ public:
     }
 
 private:
+    void find_entry_loads() {
+        const auto cell = [&](const ManagedValue& value) -> std::optional<std::uint32_t> {
+            if (!value.slot || (value.kind != ValueKind::Load && value.kind != ValueKind::Store)) return {};
+            return value.slot->value;
+        };
+        std::unordered_map<std::uint32_t, ValueId> first;
+        std::unordered_set<std::uint32_t> seen;
+        for (const auto id : function_.blocks[function_.entry.value].values) {
+            const auto& value = function_.values[id.value];
+            const auto slot = cell(value);
+            if (!slot || !seen.insert(*slot).second || value.kind != ValueKind::Store ||
+                !promotable_scalar_slot(function_.slots[*slot], hir_module_)) continue;
+            const auto* passed = argument(function_.values[value.operands.back().value]);
+            if (passed && passed->constant) first.emplace(*slot, id);
+        }
+        for (const auto& [slot, store] : first) {
+            // The blocks that another store of the cell can reach.
+            std::vector<bool> changed(function_.blocks.size());
+            std::vector<BlockId> pending;
+            const auto stores = [&](ValueId id) {
+                const auto& value = function_.values[id.value];
+                return value.kind == ValueKind::Store && cell(value) == slot && id != store;
+            };
+            const auto leave = [&](const ManagedBlock& block) {
+                for (const auto next : block.terminator.successors)
+                    if (!changed[next.value]) {
+                        changed[next.value] = true;
+                        pending.push_back(next);
+                    }
+            };
+            for (const auto& block : function_.blocks)
+                if (std::ranges::any_of(block.values, stores)) leave(block);
+            while (!pending.empty()) {
+                const auto next = pending.back();
+                pending.pop_back();
+                leave(function_.blocks[next.value]);
+            }
+            const auto stored = function_.values[store.value].operands.back();
+            for (const auto& block : function_.blocks) {
+                if (changed[block.id.value]) continue;
+                for (const auto id : block.values) {
+                    if (stores(id)) break;
+                    const auto& value = function_.values[id.value];
+                    if (value.kind == ValueKind::Load && cell(value) == slot) entry_loads_.emplace(id.value, stored);
+                }
+            }
+        }
+    }
+
     const ManagedFunction& function_;
     const hir::Module& hir_module_;
     std::span<const KnownArgument> arguments_;
+    std::unordered_map<std::uint32_t, ValueId> entry_loads_;
     std::unordered_map<std::uint32_t, std::optional<UInt128>> folded_;
 };
 
@@ -11379,7 +11440,7 @@ std::size_t estimated_instructions(const ManagedFunction& function, const hir::M
     const std::function<bool(ValueId)> constant = [&](ValueId id) {
         if (folds[id.value] < 0) {
             const auto& value = values[id.value];
-            const auto* passed = known.argument(value);
+            const auto* passed = known.argument(values[known.entry_value(id).value_or(id).value]);
             folds[id.value] =
                 value.kind == ValueKind::ConstantInteger ||
                 value.kind == ValueKind::ConstantFloating || (passed && passed->constant) ||
@@ -12738,6 +12799,7 @@ std::vector<std::optional<std::size_t>> inline_managed_calls(ManagedModule& modu
         std::unordered_map<std::uint32_t, std::string> failures;
         std::vector<unsigned> loop_depth;
         std::vector<std::uint64_t> visits;
+        std::vector<bool> rare;
         bool changed{};
         bool indirect{};
         bool bound{};
@@ -13125,6 +13187,11 @@ std::vector<std::optional<std::size_t>> inline_managed_calls(ManagedModule& modu
                 !(credit_discard && hint > 1 && returns_across_call(*callee, hir_module) &&
                   UseLists(caller).uses(call_id).empty()))
                 return reject("outside-loop", &candidate);
+            // A call that hardly ever runs is worth no growth.
+            if (!hot && growth > 0 && overall > 0 && !module.sample_profile) {
+                if (state.rare.empty()) state.rare = rare_blocks(caller);
+                if (state.rare[block_index]) return reject("cold", &candidate);
+            }
             if (budget && !explain) measure();
         }
         return candidate;
@@ -13170,6 +13237,7 @@ std::vector<std::optional<std::size_t>> inline_managed_calls(ManagedModule& modu
         state.changed = true;
         state.loop_depth.clear();
         state.visits.clear();
+        state.rare.clear();
         state.size += static_cast<std::ptrdiff_t>(cost) - static_cast<std::ptrdiff_t>(own);
         if (sites && update_sites) {
             --sites->calls[callee->source.value];
@@ -13200,6 +13268,8 @@ std::vector<std::optional<std::size_t>> inline_managed_calls(ManagedModule& modu
         blockers[caller.source.value].reset();
         state.layout.clear();
         state.loop_depth.clear();
+        state.visits.clear();
+        state.rare.clear();
         state.changed = false;
     };
     const auto initial_walk = [&](Caller& state) {
@@ -41908,18 +41978,20 @@ void inline_calls(ManagedModule& module, hir::Module& hir_context,
         revisit.resize(hir_context.functions.size());
     }
     const CallBinder binder(module, hir_context, subtarget, options, data_module);
-    if (binder.enabled) {
-        const auto bind = [&] {
-            run_jobs(module.functions.size(), options.jobs, [&](std::size_t index) {
-                auto& function = module.functions[index];
-                if (has_indirect_calls(function) && !binder(function).empty()) binder.clean(function);
-            });
-        };
-        bind();
-        // A function that is always passed the same function calls it. A
-        // body may pass its own argument on, so go down the call graph.
+    const auto bind = [&] {
+        if (!binder.enabled) return;
+        run_jobs(module.functions.size(), options.jobs, [&](std::size_t index) {
+            auto& function = module.functions[index];
+            if (has_indirect_calls(function) && !binder(function).empty()) binder.clean(function);
+        });
+    };
+    bind();
+    // A function reads the constant that all its calls pass, or calls the
+    // function, before its own calls are priced. A body may pass its own
+    // argument on, so go down the call graph.
+    if (data_module && options.tree_ccp) {
         std::vector<bool> changed(module.functions.size());
-        while (data_module && propagate_constant_arguments(module, hir_context, changed, true)) bind();
+        while (propagate_constant_arguments(module, hir_context, changed)) bind();
     }
     const auto prices = inline_managed_calls(module, hir_context, subtarget, options, diagnostics,
                                              data_module, call_transport, binder, spend, usage);
@@ -43485,7 +43557,7 @@ bool small_constant(const hir::Module& hir_module, const ManagedValue& constant)
 } // namespace
 
 bool propagate_constant_arguments(ManagedModule& module, const hir::Module& hir_module,
-                                  std::vector<bool>& changed, bool functions_only) {
+                                  std::vector<bool>& changed) {
     // The direct calls of each function, by its caller's index.
     std::unordered_map<std::uint32_t, std::vector<std::pair<std::size_t, ValueId>>> calls;
     std::unordered_set<std::uint32_t> tail_called;
@@ -43549,7 +43621,6 @@ bool propagate_constant_arguments(ManagedModule& module, const hir::Module& hir_
             const bool called = std::ranges::any_of(function.values, [&](const ManagedValue& value) {
                 return value.kind == ValueKind::Call && value.call_signature && value.operands.front() == channel;
             });
-            if (functions_only && !called) continue;
             const ManagedValue* constant = nullptr;
             bool uniform = true;
             for (const auto& [caller, call] : found->second) {
@@ -43562,7 +43633,7 @@ bool propagate_constant_arguments(ManagedModule& module, const hir::Module& hir_
                     : nullptr;
                 const bool address = passed && passed->kind == ValueKind::FunctionAddress && called;
                 if (!passed || passed->type != incoming.type ||
-                    (!address && (functions_only || passed->kind != ValueKind::ConstantInteger ||
+                    (!address && (passed->kind != ValueKind::ConstantInteger ||
                                   !small_constant(hir_module, *passed))) ||
                     (constant && (passed->kind != constant->kind || passed->callee != constant->callee ||
                                   passed->integer != constant->integer ||
@@ -43573,6 +43644,9 @@ bool propagate_constant_arguments(ManagedModule& module, const hir::Module& hir_
                 constant = passed;
             }
             if (!uniform || !constant) continue;
+            if (constant->kind == ValueKind::ConstantInteger)
+                module.agreed_arguments.push_back({function.source, parameter, constant->type,
+                                                   {constant->integer, constant->integer_high}});
             auto value = *constant;
             value.id = {static_cast<std::uint32_t>(function.values.size())};
             value.location = incoming.location;
