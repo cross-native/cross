@@ -675,6 +675,9 @@ void convert_switches(ManagedModule& module, hir::Module& hir, data::Module& dat
                       const native::JumpTableCosts& costs);
 void lower_linear_recurrences(ManagedModule& module, hir::Module& hir, data::Module& data,
                               const Subtarget& subtarget, const CompilerOptions& options);
+// Drops masks and extensions that clear or fill only bits known to be clear,
+// once no pass looks for steps on narrow integers.
+void clear_known_bits(ManagedModule& module, const hir::Module& hir, const CompilerOptions& options);
 void share_immutable_aggregates(ManagedModule& module, hir::Module& hir_module,
                                 data::Module& data_module, const Subtarget& subtarget,
                                 const CompilerOptions& options);

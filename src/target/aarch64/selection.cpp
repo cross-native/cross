@@ -1107,12 +1107,14 @@ private:
             if (a.source == b.source && !a.shift && !b.shift && logical_immediate(mask, bits)) {
                 form = {Opcode::AndImmediate, {}, a.source, 0, 0, mask};
             } else {
-                if (a.shift || !b.shift) std::swap(a, b);
+                if (a.shift || (!b.shift && (a.mask & 1U))) std::swap(a, b);
                 if (a.shift || b.shift < 0 || b.shift >= static_cast<int>(bits) ||
                     !b.mask || (a.mask & b.mask) || mask != all) return false;
-                // A narrower zero-extended base already clears the field.
-                // ORR then folds the shift without a destructive destination.
-                if (a.mask == low_mask(bits_of(a.source))) return false;
+                // The instruction that computes a narrower base clears the
+                // field. ORR then folds the shift without a destructive
+                // destination. A parameter's register can have any upper bits.
+                if (a.mask == low_mask(bits_of(a.source)) &&
+                    value(a.source).kind != mir::ValueKind::Parameter) return false;
                 const auto start = static_cast<unsigned>(b.shift);
                 const auto width = static_cast<unsigned>(std::countr_one(b.mask >> start));
                 if (width == 0 || (low_mask(width) << start) != b.mask) return false;

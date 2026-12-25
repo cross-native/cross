@@ -61,6 +61,12 @@ public:
         return append(std::move(result));
     }
 
+    // The bits of VALUE under NUMBER; the low word of a doubleword is a conversion.
+    ValueId mask(ValueId value, std::uint64_t number) {
+        if (bits(value) == 64 && number == ones(32)) return convert(convert(value, 32), 64);
+        return binary(B::BitAnd, value, number);
+    }
+
     ValueId byte_swap(ValueId value) {
         ManagedValue result;
         result.kind = K::Intrinsic;
@@ -380,7 +386,7 @@ private:
         if (plan.move != Plan::Move::None)
             value = to.binary(plan.move == Plan::Move::Left ? B::ShiftLeft : plan.move == Plan::Move::Right
                               ? B::ShiftRightLogical : B::RotateLeft, value, 8 * plan.count);
-        return plan.mask ? to.binary(B::BitAnd, value, plan.mask) : value;
+        return plan.mask ? to.mask(value, plan.mask) : value;
     }
 
     ManagedFunction& function_;
@@ -556,8 +562,12 @@ private:
         if (inside_[id.value]) return std::nullopt;
         const bool negates = value.kind == K::Unary && value.unary == UnaryOperation::Negate;
         if (!negates && !combines(value)) return std::nullopt;
+        if (value.kind == K::Binary && value.binary == B::BitAnd && bits(id) == 64 && !value.rare->patch_sink &&
+            subtarget_.integer_register_bits() == 64 && constant(function_, value.operands[1]) == ones(32))
+            return Field{value.operands[0], 64, 0, ones(32)};
         const auto& inner = function_.values[viewed(value.operands.front()).value];
-        if (value.kind != K::Cast && !combines(inner)) return std::nullopt;
+        const bool masks = value.kind == K::Binary && value.binary == B::BitAnd;
+        if (value.kind != K::Cast && !masks && !combines(inner)) return std::nullopt;
         std::optional<Field> found;
         unsigned fresh = 0;
         if (negates) {
@@ -572,7 +582,19 @@ private:
             ++found->operations;
         } else {
             found = field(id);
-            if (found) fresh = cost(*found);
+            if (!found) return std::nullopt;
+            fresh = cost(*found);
+            // The mask need not clear bits that the source leaves clear.
+            if (fresh > 1 && found->mask != reach(*found)) {
+                auto tight = *found;
+                const auto from = ones(bits(found->source) - known_leading_zeros(function_, module_, found->source));
+                tight.mask &= found->left >= 0 ? from << found->left : from >> -found->left;
+                if (tight.mask && cost(tight) < fresh) {
+                    fresh = cost(tight);
+                    found = tight;
+                    ++found->operations;
+                }
+            }
         }
         if (!found || found->signs || found->operations < 2 || fresh >= found->cost) return std::nullopt;
         // Everything between has one reader.
@@ -594,7 +616,7 @@ private:
         }
         value = to.convert(value, field.bits);
         if (field.left > 0) value = to.binary(B::ShiftLeft, value, static_cast<unsigned>(field.left));
-        return field.mask != reach(field) ? to.binary(B::BitAnd, value, field.mask) : value;
+        return field.mask != reach(field) ? to.mask(value, field.mask) : value;
     }
 
     ManagedFunction& function_;

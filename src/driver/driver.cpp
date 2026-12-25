@@ -2331,8 +2331,10 @@ int run_cc(int argc, char** argv, Diagnostics& diagnostics, CompilerOptions& opt
                 return backend->call_transport(hir_module, *subtarget, group_options, callee);
             }, usage, native_output && (group_options.tree_switch_conversion || group_options.bit_tests)
                 ? &switches : nullptr);
-        if (native_output)
+        if (native_output) {
             mir::lower_linear_recurrences(managed_mir, hir_module, data_module, *subtarget, group_options);
+            mir::clear_known_bits(managed_mir, hir_module, group_options);
+        }
         mir::share_immutable_aggregates(managed_mir, hir_module, data_module,
                                         *subtarget, group_options);
         if (!mir::verify(managed_mir, hir_module, messages, group_options.jobs)) return false;

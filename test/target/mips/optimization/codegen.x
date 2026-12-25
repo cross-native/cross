@@ -933,7 +933,7 @@ global void mips_matrix_rows(in const i32 *matrix, in i32 *sums,
 // A low-word mask and a shifted run of ones start from ADDIU -1.
 [[abi("o32"), noinline]]
 global void mips_wide_masks(in u64 *result, in u64 x) {
-    *result = (x & 0x00000000ffffffffu64) ^ (x + 0x0fffffffff000000u64);
+    *result = (x | 0x00000000ffffffffu64) ^ (x + 0x0fffffffff000000u64);
 }
 
 // The inner loop's exit test, which heads it, moves to its latch, where a

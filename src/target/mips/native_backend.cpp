@@ -14847,6 +14847,14 @@ private:
                     for (const auto reg : *registers)
                         if (reg.kind == machine::RegisterKind::Virtual) ++uses[reg.id];
 
+        // select_bit_fields extracts the word instead of shifting twice.
+        const auto extends_word = [](const machine::Instruction& value) {
+            const auto field = [&](std::size_t index) {
+                return std::get<machine::ImmediateOperand>(value.operands[index]).value;
+            };
+            return value.opcode == Opcode::Zext ||
+                   (value.opcode == Opcode::Extract && field(1) == 0 && field(2) == 32);
+        };
         bool changed = false;
         for (auto& block : function.blocks) {
             auto& code = block.instructions;
@@ -14854,7 +14862,7 @@ private:
                 auto& load = code[i - 1];
                 const auto& extend = code[i];
                 if (load.opcode != Opcode::GlobalLoadUnsigned || load.defs.size() != 1 ||
-                    extend.opcode != Opcode::Zext || extend.defs.front().mode.bits != 64 ||
+                    !extends_word(extend) || extend.defs.front().mode.bits != 64 ||
                     extend.uses.front() != load.defs.front()) continue;
                 const auto word = load.defs.front();
                 const auto* symbol = std::get_if<machine::SymbolOperand>(&load.operands.front());
@@ -15822,6 +15830,7 @@ private:
         };
         // The source and mask of an AND with a constant, which a register
         // holds when ANDI cannot encode it; `constant` names that register.
+        // A word extended with zeros is such a mask of its doubleword.
         struct Masked {
             machine::Register source;
             std::uint64_t mask{};
@@ -15829,6 +15838,17 @@ private:
         };
         const auto masked = [&](const machine::Instruction& value,
                                 unsigned bits) -> std::optional<Masked> {
+            if (value.opcode == Opcode::Zext && bits == 64 && value.uses.size() == 1 &&
+                integer(value.uses.front(), 32)) {
+                auto source = value.uses.front();
+                if (const auto* word = definitions[source.id];
+                    word && word->kind == machine::InstructionKind::Target && !word->patch &&
+                    (word->opcode == Opcode::Trunc || word->opcode == Opcode::Reinterpret) &&
+                    word->uses.size() == 1 && integer(word->uses.front(), 64)) {
+                    source = word->uses.front();
+                }
+                return Masked{source, low_mask(32), std::nullopt};
+            }
             if (decode_opcode(value.opcode) != Opcode::And) return std::nullopt;
             if (value.uses.size() == 1 && value.operands.size() == 2) {
                 const auto* immediate =
@@ -15855,6 +15875,12 @@ private:
             }
             return std::nullopt;
         };
+        // The mask that only one reader reads.
+        const auto single_mask = [&](machine::Register value, unsigned bits) {
+            const auto* found = single(value, Opcode::And, bits);
+            if (!found) found = single(value, Opcode::Zext, bits);
+            return found ? masked(*found, bits) : std::nullopt;
+        };
         const auto field_operands = [](unsigned position, unsigned size) {
             const auto immediate = [](unsigned value) {
                 return machine::ImmediateOperand{value, 0, machine::i32, false};
@@ -15871,12 +15897,10 @@ private:
                 const auto output_mask = left ? low << amount : low;
                 if (const auto* shifted = single(reg, shift, bits);
                     shifted && amount_of(*shifted, bits) == amount) {
-                    const auto* in = single(shifted->uses.front(), Opcode::And, bits);
-                    if (const auto value = in ? masked(*in, bits) : std::nullopt;
+                    if (const auto value = single_mask(shifted->uses.front(), bits);
                         value && value->mask == input_mask) return value->source;
                 }
-                const auto* out = single(reg, Opcode::And, bits);
-                if (const auto value = out ? masked(*out, bits) : std::nullopt;
+                if (const auto value = single_mask(reg, bits);
                     value && value->mask == output_mask) {
                     const auto* shifted = single(value->source, shift, bits);
                     if (shifted && amount_of(*shifted, bits) == amount) return shifted->uses.front();
@@ -15997,11 +16021,12 @@ private:
                     if (octeon && (opcode == Opcode::Shl || opcode == Opcode::ShrS)) {
                         const auto amount = amount_of(instruction, bits);
                         const auto shift = opcode == Opcode::Shl;
-                        const auto* inner = amount ? single(instruction.uses.front(),
-                            shift ? Opcode::And : Opcode::Shl, bits) : nullptr;
-                        if (inner && shift) {
-                            const auto low = masked(*inner, bits);
-                            if (low && low->mask != 0 && std::has_single_bit(low->mask + 1)) {
+                        const auto low = amount && shift
+                            ? single_mask(instruction.uses.front(), bits) : std::nullopt;
+                        const auto* inner = amount && !shift
+                            ? single(instruction.uses.front(), Opcode::Shl, bits) : nullptr;
+                        if (low) {
+                            if (low->mask != 0 && std::has_single_bit(low->mask + 1)) {
                                 const auto size = static_cast<unsigned>(std::popcount(low->mask));
                                 using I = Instruction;
                                 if (size <= 32 && *amount + size < (bits == 32 ? 32U : 65U) &&
@@ -16027,7 +16052,7 @@ private:
                             }
                         }
                     }
-                    if (opcode == Opcode::And) {
+                    if (opcode == Opcode::And || opcode == Opcode::Zext) {
                         const auto mask = masked(instruction, bits);
                         if (octeon && mask && mask->mask == 255) {
                             using I = Instruction;
@@ -16078,10 +16103,7 @@ private:
                         continue;
                     }
                     for (unsigned side = 0; side < instruction.uses.size(); ++side) {
-                        const auto* clear =
-                            single(instruction.uses[side], Opcode::And, bits);
-                        const auto base_mask =
-                            clear ? masked(*clear, bits) : std::nullopt;
+                        const auto base_mask = single_mask(instruction.uses[side], bits);
                         if (!base_mask) continue;
                         const auto field = ~base_mask->mask & low_mask(bits);
                         if (field == 0) continue;
@@ -16135,8 +16157,7 @@ private:
                             // The value must be zero above the field unless
                             // the shift already drops those bits.
                             if (position + size != bits) {
-                                const auto* low = single(source, Opcode::And, bits);
-                                const auto low_bits = low ? masked(*low, bits) : std::nullopt;
+                                const auto low_bits = single_mask(source, bits);
                                 if (!low_bits || low_bits->mask != low_mask(size)) continue;
                                 source = low_bits->source;
                             }

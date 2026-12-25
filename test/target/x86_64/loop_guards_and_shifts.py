@@ -47,7 +47,8 @@ for flags, guard, shift in (
                                          "fuse-compare-branches"), "scan")
         assert ('"guard.continue"' in combined) == guard, (abi, flags)
         assert combined.count("conditional-branch") == (3 if guard else 2), (abi, flags)
-    words = function(machine_pass(flags, "fold-shifted-truncations"), "carry_words")
+    # MIR drops the extension of the carry when it knows its upper bits.
+    words = function(machine_pass([*flags, "-fno-tree-bit-ccp"], "fold-shifted-truncations"), "carry_words")
     assert has_shifted_carrier(words) == shift, (abi, flags)
 
 if not {"avx2", "bmi2", "fma"} <= set(Path("/proc/cpuinfo").read_text().split()):

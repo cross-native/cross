@@ -264,7 +264,7 @@ if arch == "x86-64" and abi == "sysv_abi":
     # Keep a proven mask in the allocator's input so destructive operations
     # receive the same register preferences. Remove it when both colors match.
     points = "--print-machine-after=select-binary-immediates,eliminate-identity-copies"
-    dump = subprocess.run([*flags, "-O2", points, "-S", src, "-o", os.devnull],
+    dump = subprocess.run([*flags, "-O2", "-fno-tree-bit-ccp", points, "-S", src, "-o", os.devnull],
                           check=True, stderr=subprocess.PIPE, text=True).stderr
     for name, literal, retained in (("shifted_field", "1048575", False),
                                     ("partial_field", "524287", True),

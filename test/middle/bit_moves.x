@@ -73,6 +73,18 @@
 [[noinline]] global i32 past_top(i32 a) { return a >> 28 & 0xff; }
 [[noinline]] global i32 cast_up(u32 a) { return (i32)(u8)(a >> 16) << 8; }
 [[noinline]] global u32 cast_long(u64 a) { return (u32)(u16)(a >> 40) << 4; }
+// Bits that are clear already, and the low word of a doubleword.
+[[noinline]] global u32 cast_back(u32 a) { return (u8)(a >> 24); }
+[[noinline]] global i32 cast_signed(u8 a) { return (i8)(a >> 1); }
+[[noinline]] global i32 clear_low(const u8 *p) { return *p & -8; }
+[[noinline]] global i32 clear_moved(const u8 *p) { return (*p >> 4 & 15) << 4; }
+[[noinline]] global u64 low_word(u64 a) { return a & 0xffffffffu64; }
+[[noinline]] global u64 low_product(u64 a, u64 b) { return (a & 0xffffffffu64) * (b & 0xffffffffu64); }
+[[noinline]] global i32 low_parts(i32 a, i32 b) { return (b & 0xff) + (a & 0xffff); }
+[[noinline]] global u32 low_sum(u64 a, u64 b) { return (u32)a + (u32)b; }
+[[noinline]] global u64 join_low(u64 a, u64 b) { return (a & ~0xffffffffu64) | (b & 0xffffffffu64); }
+[[noinline]] global u64 join_halves(u32 a, u32 b) { return (u64)a | (u64)b << 32; }
+[[noinline]] global u64 join_middle(u64 a, u32 b) { return (a & ~(0xffffffffu64 << 8)) | (u64)b << 8; }
 [[noinline]] global i32 cast_twice(i32 a, u8 *p) {
     const u8 top = (u8)(a >> 24);
     *p = top;
@@ -181,6 +193,17 @@ global u32 test_main() {
         expect(upper_half((i32)a) == (i32)bits(a, 16, 16, 0));
         expect(past_top((i32)a) == (i32)((u32)bits(a, 28, 4, 0) | ((a >> 31) != 0 ? 0xf0u32 : 0u32)));
         expect(cast_up(a) == (i32)bits(a, 16, 8, 8) && cast_long(wide) == (u32)bits(wide, 40, 16, 4));
+
+        const u8 byte = (u8)a;
+        expect(cast_back(a) == (u32)top && cast_signed(byte) == (i32)bits(a, 1, 7, 0));
+        expect(clear_low(&byte) == (i32)bits(a, 3, 5, 3) && clear_moved(&byte) == (i32)bits(a, 4, 4, 4));
+        expect(low_word(wide) == bits(wide, 0, 32, 0) && low_word(~wide) == 0xffffffffu64 - bits(wide, 0, 32, 0));
+        expect(low_product(wide, seed) == bits(wide, 0, 32, 0) * bits(seed, 0, 32, 0));
+        expect(low_parts((i32)a, (i32)wide) == (i32)(bits(a, 0, 16, 0) + bits(wide, 0, 8, 0)));
+        expect(low_sum(wide, seed) == (u32)(bits(wide, 0, 32, 0) + bits(seed, 0, 32, 0)));
+        expect(join_low(wide, seed) == bits(wide, 32, 32, 32) + bits(seed, 0, 32, 0));
+        expect(join_halves(a, (u32)seed) == bits(a, 0, 32, 0) + bits(seed, 0, 32, 32));
+        expect(join_middle(wide, a) == bits(wide, 40, 24, 40) + bits(a, 0, 32, 8) + bits(wide, 0, 8, 0));
 
         expect(left_thirteen(a) == (u32)turned(a, 13, 32) && left_five(a) == (u32)turned(a, 5, 32));
         for (u32 n = 1; n < 32; ++n) {

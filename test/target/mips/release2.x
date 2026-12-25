@@ -42,8 +42,8 @@ struct fields {
     return (x >> 3u32) & 0xfffffu64;
 }
 [[noinline, runtime_only]] global u64 dext_0_40(in u64 x) { return x & 0xffffffffffu64; }
-[[noinline, runtime_only]] global u64 dext_20_44(in u64 x) {
-    return (x >> 20u32) & 0xfffffffffffu64;
+[[noinline, runtime_only]] global u64 dext_10_44(in u64 x) {
+    return (x >> 10u32) & 0xfffffffffffu64;
 }
 [[noinline, runtime_only]] global u64 dext_63_1(in u64 x) { return (x >> 63u32) & 1u64; }
 [[noinline, runtime_only]] global u64 dext_1_63(in u64 x) {
@@ -141,7 +141,7 @@ global u32 test_entry() {
     if (dext_37_12(0x0123456789abcdefu64) != 0xa2bu64) wrong = wrong + 1u32;
     if (dext_3_20(0x0123456789abcdefu64) != 0x579bdu64) wrong = wrong + 1u32;
     if (dext_0_40(0x0123456789abcdefu64) != 0x6789abcdefu64) wrong = wrong + 1u32;
-    if (dext_20_44(0x0123456789abcdefu64) != 0x123456789au64) wrong = wrong + 1u32;
+    if (dext_10_44(0x0123456789abcdefu64) != 0x8d159e26af3u64) wrong = wrong + 1u32;
     if (dext_63_1(0xfedcba9876543210u64) != 1u64) wrong = wrong + 1u32;
     if (dext_1_63(0x0123456789abcdefu64) != 0x0091a2b3c4d5e6f7u64) wrong = wrong + 1u32;
 

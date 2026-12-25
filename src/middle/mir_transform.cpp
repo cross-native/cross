@@ -3,6 +3,7 @@
 
 #include "middle/mir_transform.hpp"
 
+#include "common/workers.hpp"
 #include "middle/mir_analysis.hpp"
 #include "target/subtarget.hpp"
 #include "target/target.hpp"
@@ -2379,7 +2380,43 @@ bool eliminate_redundant_bit_masks(ManagedFunction& function, const hir::Module&
         return result;
     };
     ValueReplacements replacements;
-    for (const auto& value : function.values) {
+    bool changed = false;
+    std::optional<UseLists> uses;
+    // A comparison of two narrow integers needs neither extension.
+    const auto compared_narrow = [&](ValueId extension, unsigned narrow) {
+        if (!uses) uses.emplace(function);
+        const auto& readers = uses->uses(extension);
+        return !readers.empty() && std::ranges::all_of(readers, [&](const ValueUse& use) {
+            if (use.kind != UseKind::Operand) return false;
+            const auto& test = function.values[use.user->value];
+            if (test.kind != ValueKind::Binary || !is_comparison(test.binary)) return false;
+            const auto& other = function.values[test.operands[1U - use.index].value];
+            return other.kind == ValueKind::Cast && other.cast == CastOperation::ZeroExtend &&
+                   bits_of(other.operands.front()) == narrow;
+        });
+    };
+    for (auto& value : function.values) {
+        // An extension of the low bits of a value that has no others.
+        if (value.kind == ValueKind::Cast && !value.rare->patch_sink &&
+            (value.cast == CastOperation::ZeroExtend || value.cast == CastOperation::SignExtend)) {
+            const auto& cut = function.values[value.operands.front().value];
+            const auto bits = bits_of(value.id), narrow = bits_of(cut.id);
+            if (cut.kind != ValueKind::Cast || cut.cast != CastOperation::Truncate || cut.rare->patch_sink ||
+                !bits || !narrow || !bits_of(cut.operands.front())) continue;
+            const auto source = cut.operands.front();
+            const auto low = mask_to(bit_not(UInt128{}), narrow - (value.cast == CastOperation::SignExtend));
+            if (bit_and(nonzero(nonzero, source, 0), bit_not(low)) != UInt128{} ||
+                compared_narrow(value.id, narrow)) continue;
+            if (function.values[source.value].type == value.type) {
+                replacements.add(value.id, source);
+                continue;
+            }
+            value.cast = bits_of(source) < bits ? CastOperation::ZeroExtend
+                         : bits_of(source) > bits ? CastOperation::Truncate : CastOperation::Reinterpret;
+            value.operands = {source};
+            changed = true;
+            continue;
+        }
         if (value.kind != ValueKind::Binary || value.binary != BinaryOperation::BitAnd ||
             value.operands.size() != 2 || bits_of(value.id) == 0) continue;
         for (unsigned side = 0; side < 2; ++side) {
@@ -2393,7 +2430,17 @@ bool eliminate_redundant_bit_masks(ManagedFunction& function, const hir::Module&
         }
     }
     replacements.apply(function);
-    return !replacements.empty();
+    return changed || !replacements.empty();
+}
+
+void clear_known_bits(ManagedModule& module, const hir::Module& hir, const CompilerOptions& options) {
+    if (!options.tree_bit_ccp) return;
+    run_jobs(module.functions.size(), options.jobs, [&](std::size_t index) {
+        auto& function = module.functions[index];
+        if (!eliminate_redundant_bit_masks(function, hir)) return;
+        remove_dead_values(function, hir, options.floating_environment);
+        refresh_debug_bindings(function);
+    });
 }
 
 bool factor_zero_extended_bitwise_chains(

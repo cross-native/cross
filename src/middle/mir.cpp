@@ -43261,9 +43261,11 @@ void optimize_after_inlining(ManagedModule& module, hir::Module& hir_context,
             [&](ManagedFunction& function,
                 FunctionAnalysisManager&) {
                 const bool moved = simplify_byte_moves(function, hir_module, subtarget);
-                return canonicalize_bitwise_operations(function, hir_module, subtarget) || moved
-                    ? PassResult::changed_values()
-                    : PassResult::unchanged();
+                if (!canonicalize_bitwise_operations(function, hir_module, subtarget) && !moved)
+                    return PassResult::unchanged();
+                // What they replaced no longer counts as a reader.
+                if (options.tree_dce) eliminate_dead_values(function, hir_module, options.floating_environment);
+                return PassResult::changed_values();
             });
         pipeline.add(
             PassId::BitwiseCanonicalization,

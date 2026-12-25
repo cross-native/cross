@@ -59,6 +59,7 @@ canonicalize_bitwise_operations(ManagedFunction& function, const hir::Module& hi
 [[nodiscard]] bool narrow_bitwise_values(
     ManagedFunction& function, hir::Module& hir_module,
     const TargetInfo& target);
+// Drops masks and extensions that clear or fill only bits known to be clear.
 [[nodiscard]] bool eliminate_redundant_bit_masks(
     ManagedFunction& function, const hir::Module& module);
 // Combine equal-width narrow operands before one shared zero extension. This
