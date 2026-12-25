@@ -5559,7 +5559,8 @@ private:
         const auto input = color(source).value_or(dest);
         load_integer(source, input);
         if (value_.opcode == Op::Bswap) {
-            move(integer_move(bits), input, dest);
+            const auto whole = std::max<unsigned>(bits, 32);
+            move(integer_move(whole), view(input, whole), view(dest, whole));
             if (bits == 16)
                 wide_form(Op::ScalarRolw, {imm(8)}, r(dest), true);
             else
@@ -26630,6 +26631,27 @@ public:
             if (options_.cprop_registers) elide_repeated_copies(function);
             if (options_.machine_combine) reuse_integer_flags(function);
             compact_integer_forms(function);
+            if (options_.peephole2) widen_copies(function);
+        }
+    }
+
+    // A copy of a whole dword, unlike one of its low byte or word, does not
+    // wait for the old upper bits of its destination.
+    static void widen_copies(machine::Function& function) {
+        const auto widen = [](machine::Instruction& op) {
+            if ((op.opcode != Opcode::SimdMovb && op.opcode != Opcode::SimdMovw) || op.patch ||
+                op.defs.size() != 1 || op.uses.size() != 1 || op.operands.size() != 2) return;
+            auto* from = std::get_if<machine::RegisterOperand>(&op.operands[0]);
+            auto* to = std::get_if<machine::RegisterOperand>(&op.operands[1]);
+            if (!from || !to || from->value.kind != machine::RegisterKind::Physical ||
+                to->value.kind != machine::RegisterKind::Physical) return;
+            op.opcode = Opcode::SimdMovl;
+            for (auto* reg : {&from->value, &to->value, &op.defs.front(), &op.uses.front()}) reg->mode = machine::i32;
+        };
+        for (auto& block : function.blocks) {
+            for (auto& op : block.instructions) widen(op);
+            for (auto& program : block.edge_programs)
+                for (auto& op : program.instructions) widen(op);
         }
     }
 
@@ -26877,6 +26899,12 @@ public:
     static bool integer_move_form(machine::TargetOpcodeId op) {
         return op == Opcode::SimdMovb || op == Opcode::SimdMovw ||
                op == Opcode::SimdMovl || op == Opcode::SimdMovq;
+    }
+
+    static bool extension_form(machine::TargetOpcodeId op) {
+        return op == Opcode::FrameMovzbl || op == Opcode::SimdMovzwl || op == Opcode::ScalarMovsbl ||
+               op == Opcode::ScalarMovswl || op == Opcode::SimdMovsbq || op == Opcode::SimdMovswq ||
+               op == Opcode::SimdMovslq;
     }
 
     static bool lea_form(machine::TargetOpcodeId op) {
@@ -28193,7 +28221,7 @@ private:
         // prepare_edge_programs has already placed all physical phi copies.
         if (phi_instruction(op)) return Effect::Phi;
         const auto form = op.opcode;
-        if (integer_move_form(form) || lea_form(form) || form == Opcode::IntrinsicNoop ||
+        if (integer_move_form(form) || extension_form(form) || lea_form(form) || form == Opcode::IntrinsicNoop ||
             form == Opcode::ScalarCmovl || form == Opcode::ScalarCmovq || form == Opcode::ScalarSetcc ||
             form == Opcode::ScalarIndexedLoad || form == Opcode::ScalarPointerLoad ||
             form == Opcode::ScalarIndexedStore || form == Opcode::ScalarPointerStore ||
