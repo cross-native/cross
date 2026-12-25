@@ -15479,6 +15479,8 @@ bool floating_zero(const ManagedValue& value, unsigned bits);
 bool shared_across_blocks(const ManagedFunction& function, const hir::Module& hir_module,
                           const Subtarget& subtarget, const ManagedValue& value) {
     const auto bits = type_bits(hir_module, value.type);
+    // Only the pieces of an integer that spans registers are computed.
+    if (integer_type(hir_module, value.type) && bits > subtarget.selected_integer_bits()) return false;
     if (value.kind == ValueKind::ConstantInteger) {
         return subtarget.integer_constant_materialization_cost(
                    {bits, value.integer, value.integer_high,

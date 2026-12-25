@@ -17913,6 +17913,24 @@ if(BUILD_TESTING)
         "feature.register-allocation;feature.calls")
     add_native_matrix_runtime(dispatch_pressure dispatch-pressure backend/native
         "feature.register-allocation;feature.calls" -fno-register-allocation)
+    add_native_matrix_runtime(many_arguments many-arguments backend/native
+        "feature.register-allocation;feature.calls")
+    add_native_matrix_runtime(many_arguments many-arguments backend/native
+        "feature.register-allocation;feature.calls" -O1)
+    foreach(level O1 O2)
+        add_test(NAME cross_runtime_many_arguments_vr4300_x32_${level}
+            COMMAND "${CMAKE_COMMAND}"
+                    -DCC=$<TARGET_FILE:cross_cc>
+                    -DSOURCE=${CMAKE_SOURCE_DIR}/test/backend/native/many_arguments.x
+                    -DSTARTUP=${CMAKE_SOURCE_DIR}/test/support/mips_entry_start.s
+                    -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/many-arguments-vr4300-x32-${level}
+                    -DMIPS_CPUS=vr4300 -DMIPS_ENDIANS=b -DMIPS_SINGLE_CASE=ON -DQEMU_CPU=R4000
+                    "-DCC_FLAGS=-mabi=x32;-${level}" -DEXPECTED=P
+                    -P "${CMAKE_SOURCE_DIR}/test/language/semantics/mips.cmake")
+        set_tests_properties(cross_runtime_many_arguments_vr4300_x32_${level} PROPERTIES
+            LABELS "check.runtime;backend.native;feature.register-allocation;feature.calls;arch.mips;isa.vr4300;endian.big;opt.${level}"
+            SKIP_REGULAR_EXPRESSION "skipping MIPS")
+    endforeach()
     foreach(mode on off)
         set(flags "")
         if(mode STREQUAL off)

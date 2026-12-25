@@ -11534,7 +11534,8 @@ private:
                         // has no local point at which to restore them.
                         if (color == colors.end() && local_splits && !frame_values &&
                             (instruction.kind == machine::InstructionKind::Target ||
-                             instruction.kind == machine::InstructionKind::Copy || branch)) {
+                             instruction.kind == machine::InstructionKind::Copy || branch ||
+                             (indirect_call && !instruction.must_tail && &selected == &reads))) {
                             color = std::ranges::find_if(colors, [&](auto c) {
                                 return permitted(c) && !file.intersects(operands, c) && !file.intersects(fixed[i], c);
                             });
@@ -11649,6 +11650,7 @@ private:
                     restore.may_load = true;
                     restores.push_back(std::move(restore));
                     if (branch) restored_values.push_back(work);
+                    std::erase(instruction.live_across_call, work);
                 }
                 for (const auto& [old, color] : reads) {
                     const auto reg = branch_sources.contains(old.id) ? Reg::physical_register({color}, old.mode)
