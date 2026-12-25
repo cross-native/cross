@@ -20846,7 +20846,97 @@ private:
         return candidates;
     }
 
+    // Names in debug information that VALUE held keep its constant.
+    void bind_debug_constant(machine::Register value, const machine::ImmediateOperand& immediate) {
+        for (auto& state : current_.debug_states) {
+            for (auto& binding : state) {
+                if (binding.value != value) continue;
+                binding.value.reset();
+                binding.constant = immediate;
+            }
+        }
+    }
+
+    // A copy that carries an integer constant to an argument, a result, or
+    // another fixed register becomes the constant itself, so that the value
+    // needs no register up to there, least of all a saved one across calls.
+    void place_fixed_constants() {
+        if (!options_.rematerialize || !allocates_registers()) return;
+        struct Constant { const machine::Instruction* recipe{}; unsigned uses{}, copies{}, far{}, segment{}; };
+        std::vector<Constant> constants(current_.virtual_registers.size());
+        const auto constant = [&](machine::Register reg) -> Constant* {
+            return reg.kind == machine::RegisterKind::Virtual && constants[reg.id].recipe ? &constants[reg.id] : nullptr;
+        };
+        bool found = false;
+        machine::for_each_instruction(current_, [&](const machine::Instruction& op) {
+            if (op.opcode != Opcode::Constant || op.patch || op.defs.size() != 1 || op.operands.size() != 1 ||
+                op.defs.front().kind != machine::RegisterKind::Virtual || op.defs.front().mode.bits > 64 ||
+                current_.virtual_register_classes[op.defs.front().id] != machine::VirtualRegisterClass::Integer) return;
+            constants[op.defs.front().id].recipe = &op;
+            found = true;
+        });
+        if (!found) return;
+        const auto integer_copy = [](const machine::Instruction& op) {
+            if (!fixed_register_copy(op)) return false;
+            const auto* view = canonical_storage_view({op.defs.front().id});
+            return view && view->register_class == RegisterClass::integer;
+        };
+        // Copies that a call or a block boundary separates from the
+        // definition are far from it.
+        const auto visit = [&](auto read) {
+            unsigned segment = 0;
+            for (auto& block : current_.blocks) {
+                ++segment;
+                for (auto& op : block.instructions) {
+                    for (std::size_t i = 0; i < op.uses.size(); ++i)
+                        if (auto* value = constant(op.uses[i])) read(op, op.uses[i], *value, value->segment != segment);
+                    if (op.kind == machine::InstructionKind::Call) ++segment;
+                    if (op.opcode == Opcode::Constant && op.defs.size() == 1)
+                        if (auto* value = constant(op.defs.front())) value->segment = segment;
+                }
+            }
+        };
+        visit([&](const auto& op, auto, Constant& value, bool far) {
+            ++value.uses;
+            if (!integer_copy(op)) return;
+            ++value.copies;
+            value.far += far;
+        });
+        const bool size = optimizing_for_size(options_);
+        const auto placed = [&](const Constant& value, bool far) {
+            const auto literal = std::get<machine::ImmediateOperand>(value.recipe->operands.front()).value;
+            if (literal > std::numeric_limits<std::uint32_t>::max() &&
+                !std::in_range<std::int32_t>(static_cast<std::int64_t>(literal))) return false;
+            const bool only_copied = value.uses == value.copies;
+            // Near its definition the value can be in the copy's register for
+            // its other readers as well.
+            if (!size) return far || only_copied;
+            // Three bytes more than a register move pay for a register that
+            // the value no longer needs. Zero costs as much as the move.
+            return literal == 0 || (only_copied && value.copies <= 2) || (far && value.far <= 3);
+        };
+        std::vector<std::uint32_t> dead;
+        visit([&](auto& op, auto reg, Constant& value, bool far) {
+            if (!integer_copy(op) || !placed(value, far)) return;
+            op.kind = machine::InstructionKind::Target;
+            op.opcode = Opcode::Constant;
+            op.operands = value.recipe->operands;
+            op.uses.clear();
+            if (--value.uses == 0) dead.push_back(reg.id);
+        });
+        for (const auto id : dead) {
+            const auto reg = constants[id].recipe->defs.front();
+            bind_debug_constant(reg, std::get<machine::ImmediateOperand>(constants[id].recipe->operands.front()));
+        }
+        for (auto& block : current_.blocks)
+            std::erase_if(block.instructions, [&](const machine::Instruction& op) {
+                return op.opcode == Opcode::Constant && !op.defs.empty() && constant(op.defs.front()) &&
+                    !constants[op.defs.front().id].uses && constants[op.defs.front().id].copies;
+            });
+    }
+
     void allocate_registers() {
+        place_fixed_constants();
         const auto implicit = native::place_implicit_defs(current_, phi_instruction);
         allocate_values();
         if (implicit) native::erase_implicit_defs(current_);
