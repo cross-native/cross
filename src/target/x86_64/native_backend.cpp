@@ -2534,6 +2534,27 @@ private:
         }
     }
 
+    // At speed goals a mask of the sign bit is a constant in memory. A size
+    // goal forms it in RAX, which takes fewer bytes than the constant.
+    bool literal_masks() const {
+        return double_literal_pool(options_) && !optimizing_for_size(options_);
+    }
+
+    static Operand sign_mask(unsigned bits, bool inverted = false) {
+        auto word = bits == 32 ? 0x8000000080000000U : 0x8000000000000000U;
+        if (inverted) word = ~word;
+        return machine::LiteralPoolOperand{{word, word, machine::i128}, {}, 0, machine::LiteralPoolKind::Vector};
+    }
+
+    void masked(Op sse, Op vex, Reg input, const Operand& mask, Reg dest) {
+        if (avx()) {
+            form(vex, {mask, r(input)}, r(dest));
+        } else {
+            move(Op::SimdMovaps, input, dest);
+            form(sse, {mask}, r(dest), true);
+        }
+    }
+
     void float_negate() {
         const auto source = value_.uses.front();
         const auto target = value_.defs.front();
@@ -2543,6 +2564,12 @@ private:
         const auto mask = xmm(1, source.mode.bits);
         const auto word = gpr("rax", source.mode.bits);
         load_float(source, input);
+        if (literal_masks()) {
+            masked(single ? Op::SimdXorps : Op::SimdXorpd, single ? Op::SimdVxorps : Op::SimdVxorpd,
+                   input, sign_mask(source.mode.bits), dest);
+            store_float(target, dest);
+            return;
+        }
         form(single ? Op::SimdMovl : Op::SimdMovabsq,
              {imm(std::uint64_t{1} << (source.mode.bits - 1), !single)}, r(word));
         form(single ? Op::SimdMovd : Op::SimdMovq, {r(word)}, r(mask));
@@ -5680,6 +5707,15 @@ private:
         }
         if (op == Op::Fabs || op == Op::Fcopysign) {
             const bool sign = op == Op::Fcopysign;
+            if (literal_masks()) {
+                const auto dest = color(target).value_or(x2);
+                const auto value = operand(x, x0);
+                if (sign) masked(and_op, vand, operand(value_.uses[1], x1), sign_mask(bits), x1);
+                masked(and_op, vand, value, sign_mask(bits, true), dest);
+                if (sign) binary(or_op, vor, x1, dest, dest);
+                store_float(target, dest);
+                return;
+            }
             const auto mask = sign ? std::uint64_t{1} << (bits - 1)
                                    : (std::uint64_t{1} << (bits - 1)) - 1;
             const auto acc = gpr("rax", bits);
