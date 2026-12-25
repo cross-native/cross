@@ -21,6 +21,13 @@ std::optional<UInt128> unsigned_upper_bound_at_exit(const ManagedFunction& funct
 [[nodiscard]] ReturnPaths return_paths(const ManagedFunction& function, const hir::Module& module);
 bool has_reachable_return(const ManagedFunction& function);
 
+// Whether the dynamic loader may bind a definition to another one.
+[[nodiscard]] inline bool interposable(Linkage linkage, hir::SymbolVisibility visibility,
+                                       const CompilerOptions& options) {
+    return linkage == Linkage::Global && visibility == hir::SymbolVisibility::Default &&
+           options.position_independent && !options.pie && options.semantic_interposition;
+}
+
 std::unordered_set<std::string_view> alias_targets(const hir::Module& module);
 [[nodiscard]] bool private_direct_entry(const hir::Function& function,
                                         const std::unordered_set<std::string_view>& aliases);

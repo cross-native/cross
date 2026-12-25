@@ -892,6 +892,8 @@ bool eligible_function(const hir::Module& module, const hir::Function& function,
 }
 
 bool fold_constant_branches(ManagedFunction& function);
+void eliminate_unreachable_blocks(ManagedFunction& function);
+void compact_effects(ManagedFunction& function);
 
 class ManagedLowerer {
 public:
@@ -10997,6 +10999,96 @@ static bool has_memory_intrinsics(const ManagedFunction& function) {
     });
 }
 
+// Ends each block at its first call that ENDS says never returns.
+template<class Ends>
+static void end_blocks_at_calls(ManagedFunction& function, Ends ends) {
+    if (!function.labels.empty()) return;
+    bool changed = false;
+    for (auto& block : function.blocks) {
+        const auto call = std::ranges::find_if(block.values, [&](ValueId id) {
+            const auto& value = function.values[id.value];
+            return !value.must_tail && ends(value);
+        });
+        auto& terminator = block.terminator;
+        if (call == block.values.end() ||
+            (std::next(call) == block.values.end() && terminator.kind == TerminatorKind::Unreachable)) continue;
+        terminator.effect = *function.values[call->value].effect_output;
+        block.values.erase(std::next(call), block.values.end());
+        for (const auto successor : std::exchange(terminator.successors, {})) {
+            auto& next = function.blocks[successor.value];
+            std::erase(next.predecessors, block.id);
+            const auto leaves = [&](const auto& incoming) { return incoming.predecessor == block.id; };
+            std::erase_if(function.effects[next.effect.value].incoming, leaves);
+            for (const auto id : next.values) std::erase_if(function.values[id.value].incoming, leaves);
+        }
+        terminator.kind = TerminatorKind::Unreachable;
+        terminator.value.reset();
+        changed = true;
+    }
+    if (!changed) return;
+    eliminate_unreachable_blocks(function);
+    compact_effects(function);
+    compact_managed_values(function);
+    refresh_debug_bindings(function);
+}
+
+// A call of a function without a path to a return ends its block, as one of
+// a [[noreturn]] function does.
+static void end_blocks_at_final_calls(ManagedModule& module, const hir::Module& hir_module,
+                                      const CompilerOptions& options) {
+    // A function whose body binds its calls returns once a path to a return
+    // turns up that passes only calls that return.
+    std::vector<bool> returns(hir_module.functions.size(), true);
+    std::vector<const ManagedFunction*> bodies(returns.size());
+    std::vector<std::vector<std::uint32_t>> callers(returns.size());
+    std::vector<std::uint32_t> pending;
+    for (const auto& function : module.functions) {
+        const auto& entity = hir_module.function(function.source);
+        const auto id = function.source.value;
+        for (const auto& value : function.values) {
+            if (value.kind != ValueKind::Call || !value.callee) continue;
+            auto& known = callers[value.callee->value];
+            if (known.empty() || known.back() != id) known.push_back(id);
+        }
+        if (entity.naked || entity.weak || entity.alias_target || entity.weakref_target ||
+            entity.returns_twice() || interposable(entity.linkage, entity.visibility, options)) continue;
+        returns[id] = false;
+        bodies[id] = &function;
+        pending.push_back(id);
+    }
+    const auto ends = [&](const ManagedValue& value) {
+        return value.kind == ValueKind::Call && value.callee && !returns[value.callee->value];
+    };
+    const auto reaches_return = [&](const ManagedFunction& function) {
+        std::vector<bool> seen(function.blocks.size());
+        std::vector<BlockId> paths{function.entry};
+        while (!paths.empty()) {
+            const auto& block = function.blocks[paths.back().value];
+            paths.pop_back();
+            if (seen[block.id.value]) continue;
+            seen[block.id.value] = true;
+            if (std::ranges::any_of(block.values, [&](ValueId id) { return ends(function.values[id.value]); }))
+                continue;
+            const auto kind = block.terminator.kind;
+            if (kind == TerminatorKind::Return || kind == TerminatorKind::IndirectBranch) return true;
+            paths.insert(paths.end(), block.terminator.successors.begin(), block.terminator.successors.end());
+        }
+        return false;
+    };
+    while (!pending.empty()) {
+        const auto id = pending.back();
+        pending.pop_back();
+        if (returns[id] || !reaches_return(*bodies[id])) continue;
+        returns[id] = true;
+        for (const auto caller : callers[id])
+            if (!returns[caller]) pending.push_back(caller);
+    }
+    if (std::ranges::all_of(returns, std::identity{})) return;
+    run_jobs(module.functions.size(), options.jobs, [&](std::size_t index) {
+        end_blocks_at_calls(module.functions[index], ends);
+    });
+}
+
 ManagedModule lower_managed(hir::Module& hir_module,
                             const Subtarget& subtarget,
                             const CompilerOptions& options,
@@ -11049,6 +11141,7 @@ ManagedModule lower_managed(hir::Module& hir_module,
             check_assignment(function, diagnostics);
         } else assignments[index].replay(diagnostics);
     }
+    if (options.ipa_modref) end_blocks_at_final_calls(module, hir_module, options);
     return module;
 }
 

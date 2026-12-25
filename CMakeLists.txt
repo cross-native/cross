@@ -18174,6 +18174,11 @@ if(BUILD_TESTING)
         ARCHS mips aarch64 x86_64
         LABELS check.codegen middle backend.native feature.optimization
         ARGS $<TARGET_FILE:cross_cc> "${CMAKE_SOURCE_DIR}/test/middle/private_objects.x")
+    add_native_matrix_runtime(final_calls final-calls middle "middle;feature.optimization")
+    cross_target_tests(cross_final_calls_codegen "${CMAKE_SOURCE_DIR}/test/middle/final_calls_codegen.py"
+        ARCHS mips aarch64 x86_64
+        LABELS check.codegen middle backend.native feature.optimization
+        ARGS $<TARGET_FILE:cross_cc> "${CMAKE_SOURCE_DIR}/test/middle/final_calls.x")
     add_native_matrix_runtime(index_sums index-sums middle "middle;feature.optimization")
     foreach(sum_arch x86_64 aarch64)
         add_test(NAME cross_index_sums_codegen_${sum_arch}

@@ -279,12 +279,6 @@ bool defined_storage(const hir::Object& entity) {
            !entity.alias_target && !entity.weakref_target && !entity.fixed_address;
 }
 
-bool interposable(Linkage linkage, hir::SymbolVisibility visibility,
-                  const CompilerOptions& options) {
-    return linkage == Linkage::Global && visibility == hir::SymbolVisibility::Default &&
-           options.position_independent && !options.pie && options.semantic_interposition;
-}
-
 // The records that the object holds whose address `object` is, for one
 // that a definition names, as MemoryAccess::defined holds them.
 std::optional<hir::DefinedRecords> defined_object(const hir::Module& module,
