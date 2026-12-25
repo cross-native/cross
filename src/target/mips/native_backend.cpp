@@ -17691,6 +17691,13 @@ private:
             return source;
         };
         std::vector<std::uint64_t> demand(count);
+        std::vector<const machine::ImmediateOperand*> constants(count);
+        for (const auto& block : function.blocks)
+            for (const auto& instruction : block.instructions)
+                if (instruction.opcode == Opcode::Constant && !instruction.patch && instruction.defs.size() == 1 &&
+                    integer(instruction.defs.front()))
+                    constants[instruction.defs.front().id] =
+                        std::get_if<machine::ImmediateOperand>(&instruction.operands.back());
         const auto observed = [&](const machine::Instruction& instruction,
                                   std::size_t index) -> std::uint64_t {
             const auto use = instruction.uses[index];
@@ -17738,6 +17745,15 @@ private:
             }
             case Opcode::And:
                 return immediate && immediate->high == 0 ? wanted & immediate->value : wanted;
+            case Opcode::Shl: {
+                // SLL reads any register and extends the sign of its word.
+                const auto* amount = instruction.uses.size() == 2 && integer(instruction.uses[1])
+                    ? constants[instruction.uses[1].id] : immediate;
+                const auto bits = def.mode.bits;
+                if (index != 0 || !amount || amount->high != 0 || amount->value >= bits || (bits != 32 && bits != 64))
+                    return all;
+                return extended(wanted, bits, bits == 32) >> amount->value;
+            }
             case Opcode::Or:
             case Opcode::Xor:
             case Opcode::Reinterpret:
