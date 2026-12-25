@@ -125,6 +125,11 @@ struct GroupEffects {
     // Objects that no pointer reaches: each function only names them in
     // accesses and compares their addresses.
     std::vector<bool> private_objects;
+    // Whether a call does nothing but read memory, so that an equal one gives
+    // the same result while that memory stays as it is, and whether the
+    // function of such a call reads none.
+    [[nodiscard]] bool only_reads(const ManagedValue& call) const;
+    [[nodiscard]] bool reads_nothing(hir::FunctionId id) const;
 };
 [[nodiscard]] GroupEffects infer_group_effects(const ManagedModule& module,
                                                const hir::Module& hir_module,
@@ -334,7 +339,8 @@ public:
     // declaration only uncaptured slots not passed to the call are safe.
     [[nodiscard]] bool call_may_read(const ManagedValue& call,
                                      const MemoryAccess& access) const;
-    // Whether an effect can change an input of a declared read-only call.
+    // Whether an effect can change an input of a call that only reads memory,
+    // by its declaration or the callee's body.
     [[nodiscard]] bool clobbers_call_inputs(const ManagedValue& op,
                                             const ManagedValue& call) const;
     // A summarized call both leaves the bytes alone and cannot expose

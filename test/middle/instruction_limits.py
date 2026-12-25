@@ -18,6 +18,14 @@ OPTIONS = {
 # For each function, the most instructions besides the return and an empty
 # delay slot, and mnemonics that must be among them: `NAME*N` exactly N times.
 LIMITS = {
+    ("inferred_calls", "x86_64"): """twice_computed 8 call*1, twice_looked_up 9 call*1, twice_in_branches 16 call*2,
+        twice_global 8 call*1, changed_global 14 call*3, stored_global 14 call*2, twice_through 8 call*1,
+        changed_through 16 call*2, twice_counted 12 call*2""",
+    ("inferred_calls", "vr4300"): "twice_computed 11 jal*1, twice_looked_up 15 jal*1, changed_global 24 jal*3",
+    ("inferred_calls", "aarch64"): "twice_computed 4 bl*1, twice_looked_up 8 bl*1, changed_global 12 bl*3, changed_through 14 bl*2",
+    ("unwritten_objects", "x86_64"): "folded_number 1 leal, folded_element 1 movl, read_written 1, read_later 6, read_kept 1",
+    ("unwritten_objects", "aarch64"): "folded_number 1 add, folded_element 1 movz, folded_real 2 fmov, read_written 2 ldr",
+    ("unwritten_objects", "vr4300"): "folded_element 1 li, read_written 2 lw",
     ("forwarded_constants", "x86_64"): "add_twice 1 movl, add_through 1 movl, members 3 movl, around_branch 5, decides 2 movl",
     ("forwarded_constants", "aarch64"): "add_twice 3 ldr*0, add_through 2 ldr*0, members 6 ldr*0, decides 4 ldr*0",
     ("forwarded_constants", "vr4300"): "add_twice 3 lw*0, add_through 2 lw*0, decides 4 lw*0",

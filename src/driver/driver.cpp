@@ -1701,8 +1701,6 @@ void internalize_whole_program(
                 continue;
             if (!storage.used && !storage.retain) object.linkage = Linkage::Group;
         }
-        if (group->options.tree_ccp && group->options.ipa_reference_addressable)
-            mir::find_invariant_objects(lowered.managed, module, lowered.raw, lowered.data);
     }
 }
 
@@ -2244,8 +2242,12 @@ int run_cc(int argc, char** argv, Diagnostics& diagnostics, CompilerOptions& opt
     // about functions that were not lowered.
     const auto settle = [&](CompilationGroup& group) {
         mir::prepare_sample_lines(group.lowered->managed, *group.hir, group.options, diagnostics);
-        if (group.options.ipa_reference_addressable)
-            mir::find_managed_objects(group.lowered->managed, *group.hir, group.lowered->raw, group.lowered->data);
+        if (group.options.ipa_reference_addressable) {
+            auto& lowered = *group.lowered;
+            mir::find_managed_objects(lowered.managed, *group.hir, lowered.raw, lowered.data);
+            if (group.options.tree_ccp)
+                mir::find_invariant_objects(lowered.managed, *group.hir, lowered.raw, lowered.data);
+        }
         auto& program = group.program;
         for (auto& object : program.objects) object->initializer.reset();
         if (group.options.debug_info) return;

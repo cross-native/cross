@@ -14713,7 +14713,7 @@ if(BUILD_TESTING)
     set_tests_properties(cross_range_tests_codegen PROPERTIES
         LABELS "check.compile;arch.x86_64;middle;backend.native;feature.optimization;opt.O2")
     # Values that one operation, no operation, or no memory access gives.
-    foreach(short_source forwarded_constants)
+    foreach(short_source inferred_calls unwritten_objects forwarded_constants)
         set(short_file "${CMAKE_SOURCE_DIR}/test/middle/${short_source}.x")
         string(REPLACE "_" "-" short_output ${short_source})
         foreach(level O0 O2 O3 Os)

@@ -24,7 +24,7 @@ string(CONCAT macro_definition
 string(CONCAT unit_a
     "#include \"api.h\"\n"
     "static i32 a_counter = 1;\n"
-    "static const u8 *a_text = \"alpha\";\n"
+    "[[used]] static const u8 *a_text = \"alpha\";\n"
     "global const u8 a_file[] = $::source::file;\n"
     "static i32 a_scale<i32 N>(in i32 x) { return x * N; }\n"
     "static i32 a_late(in i32 x);\n"
@@ -36,24 +36,24 @@ string(CONCAT unit_b
     "${macro_definition}"
     "hidden_cell! {}\n"
     "static i32 bee_counter = 2;\n"
-    "static i64 bee_zero;\n"
-    "static const u8 *bee_text = \"beta\";\n"
+    "[[used]] static i64 bee_zero;\n"
+    "[[used]] static const u8 *bee_text = \"beta\";\n"
     "static i32 bee_add<i32 N>(in i32 x) { return x + N; }\n"
     "static i32 bee_bump(in i32 x) { bee_counter = bee_counter * x; return bee_counter; }\n"
     "i32 bee_helper(in i32 x) { return bee_bump(x) + bee_add::<9>(x) + (i32)bee_zero; }\n"
     "global i32 bee_entry(in i32 x) { return bee_helper(x) + bee_text[1]; }\n")
 string(CONCAT unit_c
-    "static i64 sea_zero;\n"
-    "static i64 sea_data = 7;\n"
-    "static const u8 *sea_text = \"gamma\";\n"
+    "[[used]] static i64 sea_zero;\n"
+    "[[used]] static i64 sea_data = 7;\n"
+    "[[used]] static const u8 *sea_text = \"gamma\";\n"
     "static i32 sea_helper(in i32 x) { return x + 1; }\n"
     "global i32 sea_entry(in i32 x) { return sea_helper(x) + (i32)sea_data + (i32)sea_zero + sea_text[2]; }\n")
 # The same group with definitions added before unit a's own.
 string(CONCAT added_a
     "${macro_definition}"
     "hidden_cell! {}\n"
-    "static i32 extra_counter = 4;\n"
-    "static const u8 *extra_text = \"extra\";\n"
+    "[[used]] static i32 extra_counter = 4;\n"
+    "[[used]] static const u8 *extra_text = \"extra\";\n"
     "static i32 extra_sub<i32 N>(in i32 x) { return x - N; }\n"
     "global i32 extra_entry(in i32 x) { return extra_sub::<4>(x) + extra_counter + extra_text[0]; }\n"
     "${unit_a}")

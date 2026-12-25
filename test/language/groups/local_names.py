@@ -37,7 +37,7 @@ global u32 keep_b(u32 x) { return choose(x, 0) + choose(x + 1, 0); }
 """,
     # Names that the next file refers to in group a.
     "own": """static u32 run_a(u32 x) { return x + total; }
-static u32 total = 2;
+[[used]] static u32 total = 2;
 global u32 own(u32 x) { return run_a(x); }
 """,
     # Each group counts by itself: 5, 6, 12.

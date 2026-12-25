@@ -99,7 +99,7 @@ struct Object {
     std::optional<std::string> string_literal;
     std::optional<hir::FunctionId> string_function;
     bool read_only{};
-    // Whole-program analysis proved that no execution can change the initializer.
+    // No execution can change the initializer (mir::find_invariant_objects).
     bool invariant{};
     bool retain{};
     bool used{};

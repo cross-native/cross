@@ -426,7 +426,14 @@ void summarize_body(const ManagedFunction& function, const hir::Module& hir_modu
     const auto is_private = [&](std::optional<hir::ObjectId> object) {
         return object && group.private_objects[object->value];
     };
+    const auto constant = [&](auto&& self, hir::TypeId id) -> bool {
+        const auto& type = hir_module.type(id);
+        if (type.is_volatile || type.is_atomic) return false;
+        return type.is_const || (type.kind == hir::Type::Kind::Array && type.element && self(self, *type.element));
+    };
     const auto read_object = [&](std::optional<hir::ObjectId> object) {
+        // Nothing writes a constant.
+        if (object && constant(constant, hir_module.object(*object).type)) return;
         if (is_private(object)) add_effect_object(effects.private_reads, object);
         else add_effect_object(effects.read_objects, named(object));
     };
@@ -593,6 +600,24 @@ void summarize_body(const ManagedFunction& function, const hir::Module& hir_modu
 }
 
 } // namespace
+
+bool GroupEffects::only_reads(const ManagedValue& call) const {
+    if (!call.callee || call.callee->value >= functions.size() || call.slot) return false;
+    const auto& effects = functions[call.callee->value];
+    // What the callee does with an argument beyond its parameters is unknown.
+    return effects.known && !effects.memory_barrier && !effects.writes_other && !effects.writes_inaccessible &&
+           effects.private_writes && effects.private_writes->empty() &&
+           std::ranges::find(effects.writes_through, true) == effects.writes_through.end() &&
+           call.call_arguments.size() <= effects.writes_through.size() &&
+           std::ranges::none_of(call.call_arguments, [](const CallArgument& argument) { return argument.cell.has_value(); });
+}
+
+bool GroupEffects::reads_nothing(hir::FunctionId id) const {
+    const auto& effects = functions[id.value];
+    return !effects.reads_inaccessible && effects.read_objects && effects.read_objects->empty() &&
+           effects.private_reads && effects.private_reads->empty() &&
+           std::ranges::find(effects.reads_through, true) == effects.reads_through.end();
+}
 
 GroupEffects infer_group_effects(const ManagedModule& module,
                                  const hir::Module& hir_module,
@@ -1872,14 +1897,17 @@ bool sink_stores(ManagedFunction& function, const hir::Module& hir_module,
 
 bool AccessAnalysis::clobbers_call_inputs(const ManagedValue& op,
                                            const ManagedValue& call) const {
-    const auto reads = module_.function(*call.callee).effects->reads;
+    const auto& reader = module_.function(*call.callee).effects;
     if (op.is_volatile_access) return true;
     if (load_kind(op.kind)) return false;
     if (store_kind(op.kind)) {
         const auto write = access(op);
-        return !write || call_may_read(call, *write);
+        return !write || (reader ? call_may_read(call, *write) : !call_preserves(call, *write));
     }
     if (op.kind != ValueKind::Call || !op.callee) return true;
+    if (effects_ && effects_->only_reads(op)) return false;
+    if (!reader) return true;
+    const auto reads = reader->reads;
     const auto& contract = module_.function(*op.callee).effects;
     if (!contract) return true;
     if (contract->writes.inaccessible) {
@@ -3512,10 +3540,13 @@ void find_invariant_objects(const ManagedModule& module, const hir::Module& hir,
                             const RawModule& raw, data::Module& data) {
     using Node = std::size_t;
     constexpr Node exposed = 0;
-    constexpr Node transported = 1;
-    const auto address = [](hir::ObjectId id) -> Node { return 2 + id.value; };
+    const auto aliases = alias_targets(hir);
+    if (std::ranges::all_of(data.objects, [&](const data::Object& object) {
+            return object.read_only || reached_from_outside(object, hir.object(object.source), aliases);
+        })) return;
+    const auto address = [](hir::ObjectId id) -> Node { return 1 + id.value; };
     const auto contents = [&](hir::ObjectId id) { return hir.objects.size() + address(id); };
-    Node next = 2 + 2 * hir.objects.size();
+    Node next = 1 + 2 * hir.objects.size();
     struct FunctionNodes {
         const ManagedFunction* body{};
         Node values{}, slots{}, result{};
@@ -3533,7 +3564,6 @@ void find_invariant_objects(const ManagedModule& module, const hir::Module& hir,
     // A node depends on the pointer values that could reach it. Walk these
     // edges from possible writes/escapes and from calls, returns and stores.
     std::vector<std::vector<Node>> sources(next);
-    const auto aliases = alias_targets(hir);
     const auto observe = [&](Node node) { sources[exposed].push_back(node); };
     const auto take_address = [&](hir::ObjectId id, Node use) {
         sources[use].push_back(address(id));
@@ -3548,7 +3578,6 @@ void find_invariant_objects(const ManagedModule& module, const hir::Module& hir,
         const auto relocation = [&](const data::AddressConstant& value) {
             if (value.object) {
                 take_address(*value.object, contents(object.source));
-                take_address(*value.object, transported);
                 observe(contents(*value.object));
             }
         };
@@ -3611,7 +3640,6 @@ void find_invariant_objects(const ManagedModule& module, const hir::Module& hir,
                     const auto kind = function.blocks[use.block.value].terminator.kind;
                     const bool private_result = kind == TerminatorKind::Return && private_body(function.source);
                     sources[private_result ? frame.result : exposed].push_back(node);
-                    if (private_result) sources[transported].push_back(node);
                     continue;
                 }
                 const auto& user = function.values[use.user->value];
@@ -3629,7 +3657,6 @@ void find_invariant_objects(const ManagedModule& module, const hir::Module& hir,
                     const auto& callee = nodes[user.callee->value];
                     if (use.index < callee.body->parameters.size()) {
                         sources[callee.values + callee.body->parameters[use.index].value].push_back(node);
-                        sources[transported].push_back(node);
                         continue;
                     }
                 }
@@ -3644,34 +3671,22 @@ void find_invariant_objects(const ManagedModule& module, const hir::Module& hir,
                     destination = contents(*user.object);
                 else if (user.kind == ValueKind::Store && !user.is_volatile_access)
                     destination = frame.slots + user.slot->value;
-                if (destination != exposed && (user.kind == ValueKind::PointerStore ||
-                    user.kind == ValueKind::GlobalStore || user.kind == ValueKind::Store))
-                    sources[transported].push_back(node);
                 sources[destination].push_back(node);
             }
         }
     }
-    const auto reachable = [&](Node root) {
-        std::vector<bool> seen(next);
-        std::vector<Node> pending{root};
-        seen[root] = true;
-        while (!pending.empty()) {
-            const auto use = pending.back();
-            pending.pop_back();
-            for (const auto source : sources[use]) {
-                if (seen[source]) continue;
-                seen[source] = true;
-                pending.push_back(source);
-            }
+    std::vector<bool> unsafe(next);
+    std::vector<Node> pending{exposed};
+    while (!pending.empty()) {
+        const auto use = pending.back();
+        pending.pop_back();
+        for (const auto source : sources[use]) {
+            if (unsafe[source]) continue;
+            unsafe[source] = true;
+            pending.push_back(source);
         }
-        return seen;
-    };
-    const auto unsafe = reachable(exposed);
-    const auto carried = reachable(transported);
-    for (auto& object : data.objects) {
-        const auto node = address(object.source);
-        object.invariant = carried[node] && !unsafe[node];
     }
+    for (auto& object : data.objects) object.invariant = !unsafe[address(object.source)];
 }
 
 bool discard_write_only_objects(ManagedModule& module,

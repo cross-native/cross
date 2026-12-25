@@ -4,7 +4,7 @@
 #ifdef WP_START
 u32 wp_peer(in u32 value);
 u32 wp_input [[link_name("wp_listed_object")]];
-global u32 wp_shared = 7u32;
+global u32 wp_shared = 5u32;
 
 global volatile u32 wp_local_storage;
 global u32 wp_written[2];
@@ -76,6 +76,7 @@ global u32 wp_provider(in u32 value) {
     wp_local_storage = value;
     u32 other;
     const u32 result = wp_local(wp_local_storage, value, other);
+    wp_shared = wp_input + 4u32;
     return result + other + wp_peer(wp_input);
 }
 #endif

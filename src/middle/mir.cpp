@@ -15698,7 +15698,8 @@ void eliminate_fully_redundant_expressions(
                 continue;
             }
             if (call_effects && value.kind == ValueKind::Call && value.callee &&
-                hir_module.function(*value.callee).read_only() && !value.slot && !value.must_tail &&
+                (hir_module.function(*value.callee).read_only() || call_effects->only_reads(value)) &&
+                !value.slot && !value.must_tail &&
                 std::ranges::none_of(value.call_arguments, [](const auto& a) { return a.cell.has_value(); })) {
                 calls.push_back(id);
                 continue;
@@ -15807,7 +15808,8 @@ void eliminate_fully_redundant_expressions(
                 const auto changed = [&](const ManagedValue& op) {
                     return analysis.clobbers_call_inputs(op, call);
                 };
-                if (hir_module.function(*call.callee).effects->reads.empty() ||
+                const auto& declared = hir_module.function(*call.callee).effects;
+                if ((declared ? declared->reads.empty() : call_effects->reads_nothing(*call.callee)) ||
                     effects.unchanged(*function.values[prior.value].effect_output, *call.effect_input, changed)) {
                     shared_calls.add(id, prior);
                     removed.insert(id.value);

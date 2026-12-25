@@ -58,7 +58,10 @@ foreach(level Os Oz)
 endforeach()
 
 # The runtime fixture also has many early exits with a value in the jump slot.
-execute_process(COMMAND "${CC}" -S -O2 -mprofile=vr4300-o32 "${MANY_EXITS}" -o "${OUTPUT}-many.s"
+# Its equal calls stay apart, so that one more saved register does not make
+# every local return too long.
+execute_process(COMMAND "${CC}" -S -O2 -fno-ipa-pure-const -mprofile=vr4300-o32 "${MANY_EXITS}"
+                        -o "${OUTPUT}-many.s"
     RESULT_VARIABLE status ERROR_VARIABLE error)
 if(NOT status EQUAL 0)
     message(FATAL_ERROR "MIPS epilogue compilation failed: ${error}")

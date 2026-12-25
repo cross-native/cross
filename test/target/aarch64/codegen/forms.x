@@ -11,7 +11,7 @@ struct triple {
 };
 
 global u32 g_word = 7u32;
-static u16 g_half = 9u16;
+[[used]] static u16 g_half = 9u16;
 
 global u32 index_scaled(in u32 *p, in u64 i) { return p[i]; }
 global u32 index_multiplied(in struct triple *p, in u64 i) { return p[i].b; }

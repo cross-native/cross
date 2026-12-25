@@ -82,7 +82,7 @@ string(CONCAT unit_b
     "static const u32 b_table[4] = {5u32, 6u32, 7u32, 8u32};\n"
     "global u32 b_pick(in u32 i) { return b_table[i & 3u32]; }\n")
 string(CONCAT unit_c
-    "static i64 c_data = 7;\n"
+    "[[used]] static i64 c_data = 7;\n"
     "${c_constants}"
     "global i64 c_entry(in i64 x) { return x + c_data; }\n")
 
