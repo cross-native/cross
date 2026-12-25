@@ -149,6 +149,8 @@ Opcode inverse_flags(machine::TargetOpcodeId predicate) {
     case Opcode::FlagsNotSign: return Opcode::FlagsSign;
     case Opcode::FlagsParity: return Opcode::FlagsNotParity;
     case Opcode::FlagsNotParity: return Opcode::FlagsParity;
+    case Opcode::FlagsFloatEq: return Opcode::FlagsFloatNe;
+    case Opcode::FlagsFloatNe: return Opcode::FlagsFloatEq;
     default: return Opcode::Invalid;
     }
 }
@@ -2232,6 +2234,7 @@ public:
         }
         if (has_property(op, OpcodeProperty::Floating)) {
             const bool swap = op == Op::FcmpLt || op == Op::FcmpLe;
+            const bool quiet = op == Op::FcmpEq || op == Op::FcmpNe;
             const auto left = value_.uses[swap ? 1 : 0];
             const auto right = value_.uses[swap ? 0 : 1];
             const auto first = color(left).value_or(xmm(0, left.mode.bits));
@@ -2239,12 +2242,16 @@ public:
             load_float(left, first);
             if (right != left) load_float(right, second);
             const bool single = left.mode.bits == 32;
-            auto& cmp = form(avx() ? (single ? Op::SimdVcomiss : Op::SimdVcomisd)
-                                   : (single ? Op::SimdComiss : Op::SimdComisd),
-                             {r(second), r(first)});
+            auto& cmp = form(
+                quiet ? (avx() ? (single ? Op::ScalarVucomiss : Op::ScalarVucomisd)
+                               : (single ? Op::SimdUcomiss : Op::SimdUcomisd))
+                      : (avx() ? (single ? Op::SimdVcomiss : Op::SimdVcomisd)
+                               : (single ? Op::SimdComiss : Op::SimdComisd)),
+                {r(second), r(first)});
             cmp.defs = {flags()};
             cmp.may_trap = true;
-            return op == Op::FcmpGt || op == Op::FcmpLt ? Op::FlagsUgt : Op::FlagsUge;
+            return quiet ? (op == Op::FcmpEq ? Op::FlagsFloatEq : Op::FlagsFloatNe)
+                : op == Op::FcmpGt || op == Op::FcmpLt ? Op::FlagsUgt : Op::FlagsUge;
         }
 
         const auto left = value_.uses.front();
@@ -14503,12 +14510,14 @@ private:
             const bool iszero = definition->opcode == Opcode::Iszero;
             // An ordered relational f32/f64 comparison branches on the
             // flags of COMISS/COMISD, which leave every such test false on
-            // an unordered pair.
+            // an unordered pair. An equality takes a second branch on it.
             const bool floating =
                 (definition->opcode == Opcode::FcmpGt ||
                  definition->opcode == Opcode::FcmpGe ||
                  definition->opcode == Opcode::FcmpLt ||
-                 definition->opcode == Opcode::FcmpLe) &&
+                 definition->opcode == Opcode::FcmpLe ||
+                 definition->opcode == Opcode::FcmpEq ||
+                 definition->opcode == Opcode::FcmpNe) &&
                 definition->uses.size() == 2 &&
                 definition->operands.size() == 2;
             if (!comparison && !iszero && !floating && !has_property(base, OpcodeProperty::Test)) continue;
@@ -14520,6 +14529,10 @@ private:
                 terminator.operands = {definition->operands[0], truth, falsity,
                                        definition->operands[1]};
                 terminator.clobbers = definition->clobbers;
+                // No condition byte, so no scratch for its parity.
+                std::erase_if(terminator.clobbers, [](machine::Register reg) {
+                    return reg.id == fixed_gpr("rdx", machine::i64).id;
+                });
                 for (const auto name : {"xmm0", "xmm1"}) {
                     append_fixed_clobber(terminator, name, machine::i128);
                 }
@@ -31075,8 +31088,22 @@ private:
         const auto jump = [&](machine::BlockId target) {
             code.push_back(layout_branch(transfer, machine::BlockOperand{target}));
         };
+        const auto branch_to = [&](const machine::Operand& target, machine::TargetOpcodeId predicate) {
+            // Unordered operands set both ZF and PF.
+            if (predicate == Opcode::FlagsFloatNe) {
+                code.push_back(layout_branch(transfer, target, Opcode::FlagsNe));
+                code.push_back(layout_branch(transfer, target, Opcode::FlagsParity));
+            } else if (predicate == Opcode::FlagsFloatEq) {
+                const auto skip = immediate_operand(next_label++, 0, machine::i64);
+                code.push_back(layout_branch(transfer, skip, Opcode::FlagsParity));
+                code.push_back(layout_branch(transfer, target, Opcode::FlagsEq));
+                code.emplace_back(layout_step(transfer, Opcode::LayoutLabel)).operands = {skip};
+            } else {
+                code.push_back(layout_branch(transfer, target, predicate));
+            }
+        };
         const auto branch = [&](machine::BlockId target, machine::TargetOpcodeId predicate) {
-            code.push_back(layout_branch(transfer, machine::BlockOperand{target}, predicate));
+            branch_to(machine::BlockOperand{target}, predicate);
         };
         const auto fallthrough_or_jump = [&](machine::BlockId target) {
             if (target != next) jump(target);
@@ -31180,7 +31207,7 @@ private:
         }
         const bool true_fallthrough = next == truth && truth != falsity;
         const auto label = immediate_operand(next_label++, 0, machine::i64);
-        code.push_back(layout_branch(transfer, label, true_fallthrough ? true_pred : false_pred));
+        branch_to(label, true_fallthrough ? true_pred : false_pred);
         const auto first = true_fallthrough ? falsity : truth;
         const auto second = true_fallthrough ? truth : falsity;
         copy_edge(first);
