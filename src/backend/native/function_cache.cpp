@@ -211,9 +211,11 @@ public:
     }
     void put(const mir::FunctionEffects& node) {
         const auto& [known, reads_inaccessible, writes_inaccessible, writes_other, other_kinds,
-                     other_objects, writes_through, captures, reads_through, read_objects, memory_barrier] = node;
+                     other_objects, writes_through, captures, reads_through, read_objects,
+                     private_reads, private_writes, memory_barrier] = node;
         fields(known, reads_inaccessible, writes_inaccessible, writes_other, other_kinds,
-               other_objects, writes_through, captures, reads_through, read_objects, memory_barrier);
+               other_objects, writes_through, captures, reads_through, read_objects,
+               private_reads, private_writes, memory_barrier);
     }
     void put(const mir::WrittenKind& node) {
         const auto& [type_classes, record, range, defined] = node;

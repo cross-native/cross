@@ -102,6 +102,10 @@ struct FunctionEffects {
     // object set means the function may read any object.
     std::vector<bool> reads_through;
     std::optional<std::vector<hir::ObjectId>> read_objects{std::in_place};
+    // The private objects (GroupEffects) that it reads and writes, which the
+    // facts above leave out. A missing set means any.
+    std::optional<std::vector<hir::ObjectId>> private_reads{std::in_place};
+    std::optional<std::vector<hir::ObjectId>> private_writes{std::in_place};
     // May synchronize with another thread or observe effects on a trap.
     bool memory_barrier{};
     friend bool operator==(const FunctionEffects&, const FunctionEffects&) = default;

@@ -41,6 +41,24 @@ static f32 rate;
     return x + rate;
 }
 
+// A call that writes elsewhere leaves it known as well, and one that writes
+// only private objects what pointers read.
+static u32 quiet;
+static u32 ticks;
+[[noinline]] global void poke(in u32 *p, in u32 v) { *p = v; ticks++; }
+[[noinline]] global void poke_twice(in u32 *p, in u32 v) { poke(p, v); poke(p + 1, v); }
+[[noinline]] global void tick() { ticks++; }
+[[noinline]] global u32 once_call(in u32 *p, in u32 v) {
+    const u32 x = quiet;
+    poke_twice(p, v);
+    return x + quiet;
+}
+[[noinline]] global u32 once_tick(in const u32 *p) {
+    const u32 x = *p;
+    tick();
+    return x + *p;
+}
+
 // The total leaves memory for the loop.
 [[noinline]] global void sum(in const u32 *p, in u32 n) {
     for (u32 i = 0u32; i < n; i++) total += p[i];
@@ -108,6 +126,16 @@ static u32 [[used]] kept;
     *p = v;
     return x + returned;
 }
+[[noinline]] global u32 twice_tick() {
+    const u32 x = ticks;
+    tick();
+    return x + ticks;
+}
+[[noinline]] global u32 twice_unknown(in void (*run)()) {
+    const u32 x = ticks;
+    run();
+    return x + ticks;
+}
 [[noinline]] global u32 twice_grid(in u32 i, in u32 j, in u32 v) {
     const u32 x = grid[1][2];
     grid[i][j] = v;
@@ -149,6 +177,11 @@ global i32 test_entry() {
     rate = 0.5f32;
     if (once_float(&real, 3.0f32) != 1.0f32 || real != 3.0f32) return 7i32;
     if (step(8u32) != 21u32) return 17i32;
+    quiet = 6u32;
+    u32 two[2] = { 1u32, 2u32 };
+    if (once_call(two, 9u32) != 12u32 || two[0] != 9u32 || two[1] != 9u32 || ticks != 2u32) return 19i32;
+    if (once_tick(two) != 18u32 || ticks != 3u32) return 20i32;
+    if (twice_tick() != 7u32 || twice_unknown(tick) != 9u32) return 21i32;
 
     pass(3u32);
     if (twice_passed(&cell, 2u32) != 6u32) return 8i32;

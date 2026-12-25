@@ -158,7 +158,8 @@ struct KeyWriter {
         (*this)(effects.known, effects.reads_inaccessible, effects.writes_inaccessible,
                 effects.writes_other, effects.other_kinds, effects.other_objects,
                 effects.writes_through, effects.captures, effects.reads_through,
-                effects.read_objects, effects.memory_barrier);
+                effects.read_objects, effects.private_reads, effects.private_writes,
+                effects.memory_barrier);
     }
 };
 

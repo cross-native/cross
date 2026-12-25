@@ -30,7 +30,7 @@ def loads(*flags):
 
 
 found = loads()
-assert len(found) == 13, found
+assert len(found) == 17, found
 assert all(count == 1 for name, count in found.items() if name.startswith("once_")), found
 assert all(count == 2 for name, count in found.items() if name.startswith("twice_")), found
 kept = loads("-fno-ipa-reference-addressable")

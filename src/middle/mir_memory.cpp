@@ -257,6 +257,12 @@ void add_effect_object(std::optional<std::vector<hir::ObjectId>>& objects,
         objects->push_back(*object);
 }
 
+void merge_effect_objects(std::optional<std::vector<hir::ObjectId>>& into,
+                          const std::optional<std::vector<hir::ObjectId>>& from) {
+    if (!from) into.reset();
+    else for (const auto object : *from) add_effect_object(into, object);
+}
+
 void write_other(FunctionEffects& effects, const WrittenKind& kind,
                  std::optional<hir::ObjectId> object = std::nullopt) {
     write_other_kind(effects, kind);
@@ -265,11 +271,7 @@ void write_other(FunctionEffects& effects, const WrittenKind& kind,
 
 void merge_other_writes(FunctionEffects& into, const FunctionEffects& from) {
     for (const auto& kind : from.other_kinds) write_other_kind(into, kind);
-    if (!from.other_objects) {
-        add_effect_object(into.other_objects, std::nullopt);
-    } else {
-        for (const auto object : *from.other_objects) add_effect_object(into.other_objects, object);
-    }
+    merge_effect_objects(into.other_objects, from.other_objects);
 }
 
 bool defined_storage(const hir::Object& entity) {
@@ -427,11 +429,22 @@ void summarize_body(const ManagedFunction& function, const hir::Module& hir_modu
     const auto named = [&](std::optional<hir::ObjectId> object) {
         return object && group.named_objects[object->value] ? object : std::nullopt;
     };
+    const auto is_private = [&](std::optional<hir::ObjectId> object) {
+        return object && group.private_objects[object->value];
+    };
+    const auto read_object = [&](std::optional<hir::ObjectId> object) {
+        if (is_private(object)) add_effect_object(effects.private_reads, object);
+        else add_effect_object(effects.read_objects, named(object));
+    };
+    const auto write_object = [&](std::optional<hir::ObjectId> object, const WrittenKind& kind) {
+        if (is_private(object)) add_effect_object(effects.private_writes, object);
+        else write_other(effects, kind, named(object));
+    };
     const auto read = [&](ValueId address) {
         if (argument[address.value]) {
             set(effects.reads_through, *argument[address.value]);
         } else if (!own[address.value]) {
-            add_effect_object(effects.read_objects, named(object_at(function, hir_module, address)));
+            read_object(object_at(function, hir_module, address));
         }
     };
     const auto write = [&](ValueId address, WrittenKind kind, bool direct_store = false) {
@@ -442,7 +455,7 @@ void summarize_body(const ManagedFunction& function, const hir::Module& hir_modu
         if (own[address.value]) return;
         const auto object = object_at(function, hir_module, address);
         if (direct_store && object) kind.defined = defined_object(hir_module, target, *object);
-        write_other(effects, kind, named(object));
+        write_object(object, kind);
     };
     for (const auto& block : function.blocks) {
         if (block.terminator.value) {
@@ -464,7 +477,7 @@ void summarize_body(const ManagedFunction& function, const hir::Module& hir_modu
             case ValueKind::LifetimeEnd:
                 break;
             case ValueKind::GlobalLoad:
-                add_effect_object(effects.read_objects, named(value.object));
+                read_object(value.object);
                 break;
             case ValueKind::PointerLoad:
             case ValueKind::IndexedLoad:
@@ -481,9 +494,8 @@ void summarize_body(const ManagedFunction& function, const hir::Module& hir_modu
                 keep(value.operands[0]);
                 break;
             case ValueKind::GlobalStore:
-                write_other(effects, {value.type_classes, value.access_record, std::nullopt,
-                                      defined_object(hir_module, target, *value.object)},
-                            named(value.object));
+                write_object(value.object, {value.type_classes, value.access_record, std::nullopt,
+                                            defined_object(hir_module, target, *value.object)});
                 keep(value.operands[0]);
                 break;
             case ValueKind::Call: {
@@ -494,14 +506,16 @@ void summarize_body(const ManagedFunction& function, const hir::Module& hir_modu
                 if (!callee) {
                     write_other(effects, {});
                     effects.read_objects.reset();
+                    effects.private_reads.reset();
+                    effects.private_writes.reset();
                     effects.memory_barrier = true;
                 } else {
                     effects.reads_inaccessible |= callee->reads_inaccessible;
                     effects.writes_inaccessible |= callee->writes_inaccessible;
                     if (callee->writes_other) merge_other_writes(effects, *callee);
-                    if (!callee->read_objects) effects.read_objects.reset();
-                    else for (const auto object : *callee->read_objects)
-                        add_effect_object(effects.read_objects, object);
+                    merge_effect_objects(effects.read_objects, callee->read_objects);
+                    merge_effect_objects(effects.private_reads, callee->private_reads);
+                    merge_effect_objects(effects.private_writes, callee->private_writes);
                     effects.memory_barrier |= callee->memory_barrier;
                 }
                 for (std::size_t index = 0; index < value.call_arguments.size(); ++index) {
@@ -625,7 +639,10 @@ GroupEffects infer_group_effects(const ManagedModule& module,
         effects.known = true;
         effects.reads_inaccessible = contract->reads.inaccessible;
         effects.writes_inaccessible = contract->writes.inaccessible;
-        if (contract->reads_any) effects.read_objects.reset();
+        if (contract->reads_any) {
+            effects.read_objects.reset();
+            effects.private_reads.reset();
+        }
         const auto count = entity.parameters.size();
         effects.reads_through.resize(count);
         effects.writes_through.resize(count);
@@ -1158,6 +1175,10 @@ bool AccessAnalysis::call_accesses(const ManagedValue& call, const MemoryAccess&
     if (!effects) return true;
     if ((read ? effects->reads_inaccessible : effects->writes_inaccessible) &&
         may_be_inaccessible(module_, at)) return true;
+    if (at.base == MemoryAddress::Base::Object && private_object({at.id})) {
+        const auto& objects = read ? effects->private_reads : effects->private_writes;
+        return !objects || std::ranges::find(*objects, hir::ObjectId{at.id}) != objects->end();
+    }
     // A later load may read only what a write of a kind it may read stored,
     // as may_read_written tells a load from an earlier store; a write to an
     // object may give it any kind.
@@ -1249,6 +1270,8 @@ bool AccessAnalysis::call_preserves(const ManagedValue& call,
     if (at.base == MemoryAddress::Base::Slot ||
         module_.function(*call.callee).effects)
         return !call_may_read(call, access);
+    if (at.base == MemoryAddress::Base::Object && private_object({at.id}))
+        return !call_accesses(call, access, false, true);
     if (at.base != MemoryAddress::Base::Object || !effects_->named_objects[at.id] ||
         !effects->read_objects ||
         (effects->reads_inaccessible && may_be_inaccessible(module_, at)) ||
