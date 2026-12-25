@@ -855,9 +855,9 @@ bool FunctionPlanner::single_delay_slot_instruction(
                               function, candidate.defs.front(),
                               candidate.uses.front()));
     }
-    // Selected SLT(U) and SLTI(U) words include branch tests with
+    // Selected SLT(U), SLTI(U), and XORI words include branch tests with
     // an explicit physical destination and parts of split comparisons.
-    if (order_test(candidate)) return !candidate.may_trap;
+    if (order_test(candidate) || opcode == Opcode::Xori || opcode == Opcode::XorWord) return !candidate.may_trap;
     if (opcode >= Opcode::CmpEq && opcode <= Opcode::CmpUge) {
         const auto* immediate = candidate.operands.size() == 2
             ? std::get_if<machine::ImmediateOperand>(

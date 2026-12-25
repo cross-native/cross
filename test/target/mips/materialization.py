@@ -98,8 +98,8 @@ for opcode in ("sltu", "slt", "xori", "xor.word", "sltiu", "dsll32", "dsrl32"):
     assert re.search(rf"mips\.{re.escape(opcode)}[ \n]", machine), machine
 disassembly = run("llvm-objdump", "-d", "-r", scheduled).stdout
 for name, *words in (
-        ("compare_unsigned", "sltu", "xori"),
-        ("compare_signed", "slt", "xori"),
+        ("compare_unsigned", "sltu", "jr", "xori"),
+        ("compare_signed", "slt", "jr", "xori"),
         ("compare_equal", "xor", "jr", "sltiu"),
         ("compare_immediate", "addiu", "jr", "sltiu"),
         ("extend_word", "dsll32", "dsrl32")):
