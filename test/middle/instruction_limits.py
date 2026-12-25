@@ -18,6 +18,11 @@ OPTIONS = {
 # For each function, the most instructions besides the return and an empty
 # delay slot, and mnemonics that must be among them: `NAME*N` exactly N times.
 LIMITS = {
+    ("returned_selects", "x86_64"): """lesser 3 cmovll, ten_or_twenty 4 cmovll, order 5 cmpl*1, sign_early 5 testl*1,
+        absolute 4 maxss, absolute_greater 4 maxss, absolute_long 4 maxsd, negative 4 minss, negative_greater 4 minss""",
+    ("returned_selects", "aarch64"): """lesser 2 csel, lesser_next 2 csinc, ten_or_twenty 4 csel, nine_or_eight 3 cinc,
+        one_or 2 csinc, ones_or 2 csinv, one_or_long 2 csinc""",
+    ("returned_selects", "vr4300"): "nine_or_eight 2 slt",
     ("inferred_calls", "x86_64"): """twice_computed 8 call*1, twice_looked_up 9 call*1, twice_in_branches 16 call*2,
         twice_global 8 call*1, changed_global 14 call*3, stored_global 14 call*2, twice_through 8 call*1,
         changed_through 16 call*2, twice_counted 12 call*2""",

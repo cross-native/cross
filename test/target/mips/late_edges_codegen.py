@@ -42,7 +42,7 @@ for cpu in ("r3000", "vr4300", "mips32r2"):
     at = next(i for i, word in enumerate(status) if word.startswith("mtc0\t"))
     read = next(i for i in range(at + 1, len(status)) if status[i].startswith("mfc0\t"))
     assert status[at + 1:read] == (["ehb"] if cpu == "mips32r2" else ["nop"] * 4), status
-    compare = instructions("late_hazard_edges.x", "compare_products", *flags)
+    compare = instructions("late_hazard_edges.x", "compare_products", *flags, "-fno-if-conversion")
     comparisons = [i for i, word in enumerate(compare) if word.startswith("c.lt.s\t")]
     assert len(comparisons) == 2, compare
     for at in comparisons:

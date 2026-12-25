@@ -14713,7 +14713,7 @@ if(BUILD_TESTING)
     set_tests_properties(cross_range_tests_codegen PROPERTIES
         LABELS "check.compile;arch.x86_64;middle;backend.native;feature.optimization;opt.O2")
     # Values that one operation, no operation, or no memory access gives.
-    foreach(short_source inferred_calls unwritten_objects forwarded_constants)
+    foreach(short_source returned_selects inferred_calls unwritten_objects forwarded_constants)
         set(short_file "${CMAKE_SOURCE_DIR}/test/middle/${short_source}.x")
         string(REPLACE "_" "-" short_output ${short_source})
         foreach(level O0 O2 O3 Os)
@@ -19168,6 +19168,21 @@ if(BUILD_TESTING)
                             "${CMAKE_CURRENT_BINARY_DIR}/${selected_test}")
                 set_tests_properties(${selected_test} PROPERTIES
                     LABELS "check.runtime;check.codegen;arch.x86_64;backend.native;feature.addressing;feature.select;opt.${level}")
+            endforeach()
+        endforeach()
+        foreach(level O0 O2 Os)
+            foreach(cpu x86-64 x86-64-v3)
+                set(absolute_test cross_runtime_absolute_values_${cpu}_${level})
+                add_test(NAME ${absolute_test}
+                    COMMAND "${CMAKE_COMMAND}"
+                        -DCC=$<TARGET_FILE:cross_cc> -DHOST_CXX=${CMAKE_CXX_COMPILER}
+                        -DSOURCE=${CMAKE_SOURCE_DIR}/test/target/x86_64/absolute_values.x
+                        -DRUNNER=${CMAKE_SOURCE_DIR}/test/support/native_entry.cpp
+                        -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/${absolute_test} -DENTRY=test_entry -DEXPECTED=0
+                        "-DCC_FLAGS=-${level};-march=${cpu};-fno-eval-calls"
+                        -P "${CMAKE_SOURCE_DIR}/test/support/run_native.cmake")
+                set_tests_properties(${absolute_test} PROPERTIES
+                    LABELS "check.runtime;arch.x86_64;backend.native;feature.floating;feature.select;opt.${level}")
             endforeach()
         endforeach()
         set(named_source "${CMAKE_SOURCE_DIR}/test/target/x86_64/named_operands.x")

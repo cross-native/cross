@@ -134,7 +134,7 @@ model.write_text('''cpu "slow-jump" {
 ''')
 for flags in ([], ["--model=" + str(model), "-mtune=slow-jump"],
               ["--model=" + str(model), "-mtune=slow-jump", "-fno-schedule-insns2"]):
-    cmd = [cc, "-target", "x86_64-unknown-linux-gnu", "-mabi=sysv_abi", "-O3",
+    cmd = [cc, "-target", "x86_64-unknown-linux-gnu", "-mabi=sysv_abi", "-O3", "-fno-if-conversion",
            "-fcheck-machine-writes", "-fno-eval-calls", *flags, source]
     asm = subprocess.check_output([*cmd, "-S", "-o", "-"], text=True)
     # A speculative literal would break the load and branch fold.

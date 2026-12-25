@@ -67,9 +67,9 @@ BlockId insert_edge_block(ManagedFunction& function, BlockId from, BlockId to);
                                       const Subtarget& subtarget, const floating::Environment& environment,
                                       const LoopForest& forest, const DominatorTree& dominators);
 // Which of the blocks that continue their only predecessor join it: all,
-// those that hold nothing but a test, or all but the latches of loops, which
-// the loop passes expect apart from the body.
-enum class ChainMerge { All, Tests, KeepLatches };
+// those that hold nothing but a test, those that return, or all but the
+// latches of loops, which the loop passes expect apart from the body.
+enum class ChainMerge { All, Tests, Returns, KeepLatches };
 // Merges each block into its predecessor when that is the block's only
 // predecessor and the block its only successor.
 [[nodiscard]] bool merge_block_chains(ManagedFunction& function, ChainMerge merge = ChainMerge::All,
@@ -163,6 +163,9 @@ using RotationPrice = std::function<bool(const NaturalLoop&, std::span<const Val
                                            const hir::Module& hir_module,
                                            const Subtarget& subtarget,
                                            const CompilerOptions& options);
+// The same for branches that every path to them decides, without copies.
+bool fold_decided_branches(ManagedFunction& function, const ManagedModule& module, const hir::Module& hir_module,
+                           const Subtarget& subtarget, const CompilerOptions& options);
 
 [[nodiscard]] bool profitable_thread_growth(std::uint64_t instructions, std::uint64_t runs,
                                              std::uint64_t entries, const Subtarget& subtarget,

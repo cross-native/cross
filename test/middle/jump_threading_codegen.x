@@ -6,13 +6,13 @@
 global u32 data[16];
 
 // x < 10 bounds y to at most 27, so the second test is folded.
-global u32 dominated(in u32 x) {
+global u32 dominated(in u32 x, in const volatile u32 *limit) {
     if (x < 10u32) {
         const u32 y = x * 3u32;
-        if (y > 30u32) return 99u32;
+        if (y > 30u32) return limit[1];
         return y;
     }
-    return 1000u32;
+    return *limit;
 }
 
 [[noinline]] global u32 unexpected_relation(in u32 x) {

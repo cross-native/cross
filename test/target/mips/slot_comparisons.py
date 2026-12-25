@@ -12,7 +12,7 @@ cc, source = sys.argv[1:]
 
 def check(target, cpu, mode):
     flags = ["-target", target, "-march=" + cpu, "-mabi=o32", "-O2",
-             "-fno-eval-calls", mode]
+             "-fno-eval-calls", "-fno-if-conversion", mode]
     asm = subprocess.check_output([cc, "-S", *flags, source, "-o", "-"], text=True)
 
     def expect(name, pattern):

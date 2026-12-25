@@ -245,7 +245,10 @@ protected:
         }
         // A parameter returned in its incoming register can satisfy both
         // copies with one color. Give that agreement priority over a
-        // different argument competing for the result register.
+        // different argument competing for the result register. Where several
+        // blocks return and nothing is called, a parameter that only arrives
+        // there keeps it too: its copy would always run, but one before a
+        // return not.
         if (options.optimize_for == OptimizationGoal::Speed && !entity.naked && body.entry.value < body.blocks.size()) {
             using K = machine::RegisterKind;
             std::unordered_map<unsigned, unsigned> incoming;
@@ -254,17 +257,26 @@ protected:
                     i.uses[0].kind != K::Physical || i.defs[0].kind != K::Virtual) break;
                 incoming.emplace(i.defs[0].id, i.uses[0].id);
             }
+            std::unordered_map<unsigned, unsigned> returned;
+            bool calls = false;
             for (const auto& block : body.blocks) {
+                calls |= std::ranges::any_of(block.instructions, [](const machine::Instruction& i) {
+                    return i.kind == machine::InstructionKind::Call;
+                });
                 if (block.instructions.empty() || block.instructions.back().kind != machine::InstructionKind::Return)
                     continue;
                 for (const auto& i : block.instructions) {
                     if (i.kind != machine::InstructionKind::Copy || i.uses.size() != 1 || i.defs.size() != 1 ||
                         i.uses[0].kind != K::Virtual || i.defs[0].kind != K::Physical) continue;
+                    ++returned[i.defs[0].id];
                     const auto arg = incoming.find(i.uses[0].id);
                     if (arg != incoming.end() && arg->second == i.defs[0].id)
                         endpoints[arg->first].push_back({static_cast<std::uint16_t>(arg->second), 3});
                 }
             }
+            for (const auto& [parameter, unit] : incoming)
+                if (const auto found = returned.find(unit); !calls && found != returned.end() && found->second > 1)
+                    endpoints[parameter].push_back({static_cast<std::uint16_t>(unit), 3});
         }
         if (options.optimize_for == OptimizationGoal::Speed && options.register_allocation &&
             options.cprop_registers && options.schedule_insns && !entity.naked) {

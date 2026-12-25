@@ -129,14 +129,15 @@ KnownBits known_result(const Instruction& instruction, const std::vector<KnownBi
         return plain_copy(instruction) ? source(0) : KnownBits{};
     }
     switch (decode_opcode(instruction.opcode)) {
-    case Opcode::Csel: {
+    case Opcode::Csel:
+    case Opcode::Csinc: {
         const auto upper_bound_bits = [&](std::size_t index) {
             const auto reg = std::get<machine::RegisterOperand>(instruction.operands[index]).value;
             if (virtual_register(reg)) return known[reg.id].zero;
             return reg.id == zero_register ? 0U : 64U;
         };
         return unsigned_value(std::min(word ? 32U : 64U,
-            std::max(upper_bound_bits(0), upper_bound_bits(1))));
+            std::max(upper_bound_bits(0), upper_bound_bits(1) + (instruction.opcode == Opcode::Csinc))));
     }
     case Opcode::MovImmediate: {
         const auto value = immediate(0);

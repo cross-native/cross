@@ -2814,6 +2814,15 @@ private:
             return conditional(unary_is(arm, mir::UnaryOperation::Negate) ? Opcode::Csneg : Opcode::Csinv,
                                holds, {zero_or_register(other), reg(value(arm).operands[0])});
         }
+        // One and all ones are the zero register incremented and inverted.
+        if (options_.machine_combine) {
+            for (const auto& [known, other, when] : {std::tuple{known_truth, falsity, invert(condition)},
+                                                     std::tuple{known_falsity, truth, condition}}) {
+                if (!known || ((*known & mask) != 1 && (*known & mask) != mask)) continue;
+                return conditional((*known & mask) == 1 ? Opcode::Csinc : Opcode::Csinv, when,
+                                   {zero_or_register(other), gpr(zero_register, operation_bits(bits_of(item.id)))});
+            }
+        }
         conditional(Opcode::Csel, condition, {zero_or_register(truth), zero_or_register(falsity)});
     }
 

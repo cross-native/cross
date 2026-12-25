@@ -40,7 +40,7 @@ def check(target, *flags):
                re.split(r"^bb\d+ ", disabled("choose"), flags=re.M)), flags
 
     if target == "x86":
-        value, pointer = r"cmov(?:b|ae)l", r"cmov(?:b|ae)q"
+        value, pointer = r"cmov(?:a|b|ae|be)l", r"cmov(?:a|b|ae|be)q"
         assert "movzwl\t4(" in follow and "movzwl\t6(" in follow, flags
         for name in ("follow", "visits", "slot", "insert"):
             assert re.search(value, asm(name)), (flags, name)
@@ -109,4 +109,4 @@ if test_arch == "x86_64":
 ''')
             asm, _ = compile_case("-target", "x86_64-unknown-linux-gnu", "-O2", f"--model={model}",
                                   "-mtune=walk", "-fif-conversion-limit=16")
-            assert re.search("sbbq" if latency == 4 else r"cmov(?:b|ae)l", asm("follow")), latency
+            assert re.search("sbbq" if latency == 4 else r"cmov(?:a|b|ae|be)l", asm("follow")), latency

@@ -19455,6 +19455,22 @@ bool expose_floating_branch_conditions(ManagedFunction& function,
     return changed;
 }
 
+// BLOCK always takes one of its two successors. Blocks may become unreachable.
+void keep_successor(ManagedFunction& function, ManagedBlock& block, bool second) {
+    auto& terminator = block.terminator;
+    const auto selected = terminator.successors[second];
+    auto& discarded = function.blocks[terminator.successors[!second].value];
+    terminator.kind = TerminatorKind::Branch;
+    terminator.value.reset();
+    terminator.successors = {selected};
+    const auto leaves = [&](const auto& incoming) { return incoming.predecessor == block.id; };
+    std::erase(discarded.predecessors, block.id);
+    std::erase_if(function.effects[discarded.effect.value].incoming, leaves);
+    for (const auto id : discarded.values)
+        if (auto& value = function.values[id.value]; value.kind == ValueKind::Phi)
+            std::erase_if(value.incoming, leaves);
+}
+
 bool fold_constant_branches(ManagedFunction& function) {
     bool changed = false;
     for (auto& block : function.blocks) {
@@ -19468,7 +19484,6 @@ bool fold_constant_branches(ManagedFunction& function) {
 
         const bool truth = condition.integer != 0 ||
                            condition.integer_high != 0;
-        const auto selected = terminator.successors[truth ? 0U : 1U];
         const auto discarded = terminator.successors[truth ? 1U : 0U];
         const auto prospective =
             reachable_blocks(function, block.id, discarded);
@@ -19478,24 +19493,7 @@ bool fold_constant_branches(ManagedFunction& function) {
                 return !prospective[label.block.value];
             });
         if (would_discard_label) continue;
-        terminator.kind = TerminatorKind::Branch;
-        terminator.value.reset();
-        terminator.successors = {selected};
-
-        auto& discarded_block = function.blocks[discarded.value];
-        std::erase(discarded_block.predecessors, block.id);
-        auto& entry_effect = function.effects[discarded_block.effect.value];
-        std::erase_if(entry_effect.incoming,
-                      [&](const EffectIncoming& incoming) {
-                          return incoming.predecessor == block.id;
-                      });
-        for (const auto value_id : discarded_block.values) {
-            auto& value = function.values[value_id.value];
-            if (value.kind != ValueKind::Phi) continue;
-            std::erase_if(value.incoming, [&](const PhiIncoming& incoming) {
-                return incoming.predecessor == block.id;
-            });
-        }
+        keep_successor(function, block, !truth);
         changed = true;
     }
     if (changed) eliminate_unreachable_blocks(function);
@@ -21283,10 +21281,28 @@ bool if_convert_one_diamond(ManagedFunction& function,
         }
         return cost.value_or(1U) * cost_scale;
     };
+    // How often a sample profile saw each path. A triangle's join counts
+    // both, so measure its arm against the owner.
+    const auto observed_paths = [&]() -> std::optional<std::pair<std::uint64_t, std::uint64_t>> {
+        if (counts.empty()) return std::nullopt;
+        const auto& first = counts[arms.front()->id.value];
+        const auto& other = counts[arms.size() == 2 ? falsity_id.value : owner.id.value];
+        if (!first.observed || !other.observed || (!first.executions && !other.executions)) return std::nullopt;
+        if (arms.size() == 2) return std::pair{first.executions, other.executions};
+        if (first.executions > other.executions) return std::nullopt;
+        return std::pair{first.executions, other.executions - first.executions};
+    };
     const auto profitable = [&](unsigned cost, bool single_result) {
+        const auto observed = observed_paths();
+        const auto balanced = [](std::uint64_t a, std::uint64_t b, std::uint64_t ratio) {
+            return std::min(a, b) > std::max(a, b) / ratio;
+        };
         const unsigned limit = selects_branch && !options.if_conversion_limit_explicit
             ? 0U : options.if_conversion_limit * cost_scale;
-        if (cost <= limit) return true;
+        // Work of a path that hardly ever runs is cheaper behind its branch.
+        if (cost <= limit)
+            return cost <= cost_scale || price_size || options.if_conversion_limit_explicit || !observed ||
+                   balanced(observed->first, observed->second, 64);
         if (cost > options.if_conversion_memory_limit * cost_scale ||
             ((price_size || selects_branch) && !options.if_conversion_memory_limit_explicit))
             return false;
@@ -21300,22 +21316,10 @@ bool if_convert_one_diamond(ManagedFunction& function,
             return false;
 
         // At 8:1 or stronger, predicting the common path misses at most
-        // once in nine. Prefer observed counts to static odds. A triangle's
-        // join counts both paths, so measure its arm against the owner.
-        const auto balanced = [](std::uint64_t a, std::uint64_t b) {
-            return std::min(a, b) > std::max(a, b) / 8;
-        };
-        if (!counts.empty()) {
-            const auto& first = counts[arms.front()->id.value];
-            const auto& other = counts[arms.size() == 2 ? falsity_id.value : owner.id.value];
-            if (first.observed && other.observed && (first.executions || other.executions)) {
-                if (arms.size() == 2) return balanced(first.executions, other.executions);
-                if (first.executions <= other.executions)
-                    return balanced(first.executions, other.executions - first.executions);
-            }
-        }
+        // once in nine. Prefer observed counts to static odds.
+        if (observed) return balanced(observed->first, observed->second, 8);
         const auto odds = condition_probability(function, condition);
-        return balanced(odds, branch_certain - odds);
+        return balanced(odds, branch_certain - odds, 8);
     };
     const auto arm_cost = [&](const ManagedBlock& arm) {
         unsigned result{};
@@ -22282,12 +22286,29 @@ bool replace_conditional_constants(ManagedFunction& function,
         }
         const auto merge_id = *destination[0];
         const auto& merge = function.blocks[merge_id.value];
-        if (merge.predecessors.size() != 2 ||
-            std::find(merge.predecessors.begin(), merge.predecessors.end(),
+        if (std::find(merge.predecessors.begin(), merge.predecessors.end(),
                       via[0]) == merge.predecessors.end() ||
             std::find(merge.predecessors.begin(), merge.predecessors.end(),
                       via[1]) == merge.predecessors.end()) {
             return false;
+        }
+        if (merge.predecessors.size() != 2) {
+            // Other paths join here as well, but these two may pass the same values.
+            const auto passes = [&](const ManagedValue& phi, BlockId from) -> const ManagedValue* {
+                const auto edge = std::ranges::find(phi.incoming, from, &PhiIncoming::predecessor);
+                return edge == phi.incoming.end() ? nullptr : &function.values[edge->value.value];
+            };
+            if (!std::ranges::all_of(merge.values, [&](ValueId id) {
+                    const auto& phi = function.values[id.value];
+                    if (phi.kind != ValueKind::Phi) return true;
+                    const auto* first = passes(phi, via[0]);
+                    const auto* second = passes(phi, via[1]);
+                    return first && second && (first == second ||
+                        (first->kind == ValueKind::ConstantInteger && second->kind == ValueKind::ConstantInteger &&
+                         first->integer == second->integer && first->integer_high == second->integer_high));
+                })) return false;
+            keep_successor(function, function.blocks[index], via[1] == owner_id);
+            return true;
         }
         bool convertible = true;
         std::vector<std::pair<ValueId, ValueId>> results;
@@ -42396,6 +42417,20 @@ void optimize_after_inlining(ManagedModule& module, hir::Module& hir_context,
             [&](ManagedFunction& function, FunctionAnalysisManager&) {
                 return forward(function);
             });
+    }
+    // An early return leaves an empty block before the rest, which hides that
+    // both sides of its test return. The tests before may decide that one, and
+    // a select between the values would no longer see them.
+    if (options.tree_cfg_cleanup) {
+        pipeline.add(PassId::ForwardingBlockElimination, [&](ManagedFunction& function, FunctionAnalysisManager&) {
+            if (!merge_block_chains(function, ChainMerge::Returns)) return PassResult::unchanged();
+            if (options.thread_jumps && fold_decided_branches(function, module, hir_module, subtarget, options)) {
+                (void)fold_constant_branches(function);
+                if (options.tree_copy_prop) propagate_trivial_copies(function, hir_module);
+                (void)merge_block_chains(function, ChainMerge::Returns);
+            }
+            return PassResult::changed_cfg();
+        });
     }
     if (options.tree_ccp) {
         pipeline.add(

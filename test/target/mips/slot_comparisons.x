@@ -44,7 +44,7 @@
     u32 value = *p;
     if (flag != 0) {
         if (value < x) return 9;
-        return 10;
+        return 20;
     }
     return value;
 }
@@ -93,7 +93,7 @@ global u32 test_entry() {
         imm_u(1, 32767, data) != 9) return 4;
     if (chain(-1, 0, 112, data) != 65 || chain(-1, 0, 113, data) != 37 ||
         chain(1, 0, 112, data) != 51) return 5;
-    if (limit(0, data, 66) != 65 || limit(1, data, 65) != 10 ||
+    if (limit(0, data, 66) != 65 || limit(1, data, 65) != 20 ||
         limit(1, data, 66) != 9) return 6;
     if (split(0, 1, 77) != 77 || split(1, 77, 77) != 1 || split(1, 1, 77) != 0 ||
         other_edge(0, 1, 2, data) != 65 || other_edge(1, 1, 2, data) != 0 ||

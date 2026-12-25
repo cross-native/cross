@@ -3509,6 +3509,11 @@ bool thread_decided_branches(ManagedFunction& function,
         .run({module, subtarget, options, {}});
 }
 
+bool fold_decided_branches(ManagedFunction& function, const ManagedModule& module, const hir::Module& hir_module,
+                           const Subtarget& subtarget, const CompilerOptions& options) {
+    return JumpThreader(function, hir_module, 0).run({module, subtarget, options, {}});
+}
+
 bool thread_loop_latches(ManagedFunction& function, const ManagedModule& module,
                          const hir::Module& hir_module, const Subtarget& subtarget,
                          const CompilerOptions& options) {

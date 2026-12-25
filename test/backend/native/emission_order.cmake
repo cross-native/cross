@@ -69,10 +69,11 @@ set(unit_a "${unit_a_head}${a_scale}${unit_a_tail}")
 set(added_a "${unit_a_head}${a_scale_added}${a_extra}${unit_a_tail}")
 string(CONCAT unit_b
     "global void b_begin() {}\n"
+    "static volatile i64 b_bias = 3i64;\n"
     "[[noinline]]\n"
     "static i64 b_target(in i64 selector, in i64 value) {\n"
     "    if (selector == 1i64) { return value + 10i64; }\n"
-    "    return value - 3i64;\n"
+    "    return value - b_bias;\n"
     "}\n"
     "global i64 b_first(in i64 selector, in i64 value) {\n"
     "    return $::runtime(b_target(1i64, value) + b_target(selector, value));\n"

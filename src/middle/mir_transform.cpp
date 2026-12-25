@@ -2804,6 +2804,40 @@ bool canonicalize_loops(ManagedFunction& function, const hir::Module& module, co
     return changed;
 }
 
+namespace {
+
+// Whether BLOCK follows the last of several comparisons of one value with
+// constants, which may become a table while the blocks stay apart.
+bool continues_equality_tests(const ManagedFunction& function, const ManagedBlock& block) {
+    const auto tested = [&](BlockId id) -> std::optional<ValueId> {
+        const auto& terminator = function.blocks[id.value].terminator;
+        if (terminator.kind != TerminatorKind::ConditionalBranch) return std::nullopt;
+        const auto& test = function.values[terminator.value->value];
+        if (test.kind != ValueKind::Binary || test.binary != BinaryOperation::Equal ||
+            function.values[test.operands[1].value].kind != ValueKind::ConstantInteger) return std::nullopt;
+        return test.operands[0];
+    };
+    auto at = block.id;
+    std::optional<ValueId> value;
+    unsigned count = 0;
+    // An unreachable block may follow itself.
+    for (std::size_t steps = 0; steps < function.blocks.size(); ++steps) {
+        const auto& predecessors = function.blocks[at.value].predecessors;
+        if (predecessors.size() != 1) return false;
+        const auto before = predecessors.front();
+        if (function.blocks[before.value].terminator.kind == TerminatorKind::ConditionalBranch) {
+            const auto found = tested(before);
+            if (!found || (value && *found != *value)) return false;
+            value = found;
+            if (++count == 2) return true;
+        }
+        at = before;
+    }
+    return false;
+}
+
+} // namespace
+
 bool merge_block_chains(ManagedFunction& function, ChainMerge merge,
                         std::span<const ManagedBlock> region) {
     const auto inside = [&](BlockId id) {
@@ -2816,6 +2850,8 @@ bool merge_block_chains(ManagedFunction& function, ChainMerge merge,
     const auto kept = [&](const ManagedBlock& block) {
         if (merge == ChainMerge::Tests)
             return !block.values.empty() || block.terminator.kind != TerminatorKind::ConditionalBranch;
+        if (merge == ChainMerge::Returns)
+            return block.terminator.kind != TerminatorKind::Return || continues_equality_tests(function, block);
         if (merge == ChainMerge::All) return false;
         if (!dominators) dominators.emplace(function);
         return std::ranges::any_of(block.terminator.successors, [&](BlockId next) {

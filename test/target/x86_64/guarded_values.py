@@ -33,13 +33,17 @@ for flags, enable in (
     (["-O3", "-fno-machine-combine"], False),
     (["-Os"], False), (["-Oz"], False),
 ):
-    listing = dump("fold-narrow-loads", flags)
+    listing = dump("fold-narrow-loads", [*flags, "-fno-if-conversion"])
     for name, mask in (("byte_guard", 128), ("word_guard", 49152)):
         body = function(listing, name)
         assert ("x86.zext.load" in body) == enable, (abi, flags, name)
         test = re.search(rf"\b{mask}:u(?:32|64) predicate x86.test.eq.imm\b", body)
         assert bool(test) == enable, (abi, flags, name)
     assert "x86.zext.load" not in function(listing, "raw_byte"), (abi, flags)
+    # A select uses the flags of the test as well.
+    asm = subprocess.check_output([*args, "-S", *flags, source, "-o", "-"], text=True)
+    for name in ("byte_guard", "word_guard"):
+        assert "sete" not in asm.split("\n" + name + ":\n", 1)[1].split("\n.size ", 1)[0], (abi, flags, name)
 
 
 def range_guard(listing):

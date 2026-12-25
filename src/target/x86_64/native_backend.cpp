@@ -15310,7 +15310,9 @@ private:
                     !has_property(base, OpcodeProperty::Floating) &&
                     !has_property(base, OpcodeProperty::Vector);
                 const bool iszero = definition.opcode == Opcode::Iszero;
-                if (!comparison && !iszero) continue;
+                const bool mask_test = definition.opcode == Opcode::TestEqImm ||
+                                       definition.opcode == Opcode::TestNeImm;
+                if (!comparison && !iszero && !mask_test) continue;
 
                 const auto truth = selection.uses[1];
                 const auto falsity = selection.uses[2];
@@ -15786,8 +15788,16 @@ private:
     void fuse_compare_float_selects() {
         if (!options_.compare_select_fusion) return;
         std::vector<unsigned> uses(current_.virtual_registers.size());
+        std::vector<bool> zeros(current_.virtual_registers.size());
         for (const auto& block : current_.blocks) {
             for (const auto& instruction : block.instructions) {
+                if (instruction.opcode == Opcode::Fconstant && !instruction.patch &&
+                    instruction.defs.front().kind == machine::RegisterKind::Virtual) {
+                    const auto* literal = std::get_if<machine::ImmediateOperand>(&instruction.operands.front());
+                    const auto bits = instruction.defs.front().mode.bits;
+                    zeros[instruction.defs.front().id] = literal && !literal->high && (bits == 32 || bits == 64) &&
+                        !(literal->value & ~(std::uint64_t{1} << (bits - 1U)));
+                }
                 for (const auto& use : instruction.uses) {
                     if (use.kind == machine::RegisterKind::Virtual &&
                         use.id < uses.size()) {
@@ -15849,8 +15859,28 @@ private:
                 }
                 const auto truth = selection.uses[1];
                 const auto falsity = selection.uses[2];
-                if (const auto minimum = select_minimum(comparison, selection);
-                    minimum && (truth.mode.bits == 32 || truth.mode.bits == 64)) {
+                // x < 0 where x < -x: an absolute value is the greater one of
+                // x and -x, and its negation the lesser one.
+                const auto absolute = [&]() -> std::optional<bool> {
+                    if ((opcode != Opcode::FcmpLt && opcode != Opcode::FcmpGt) || comparison.may_trap ||
+                        comparison.has_side_effects || selection.patch ||
+                        std::ranges::any_of(comparison.uses, [](const machine::Register& use) {
+                            return use.kind != machine::RegisterKind::Virtual;
+                        })) return {};
+                    const bool swapped = zeros[comparison.uses[0].id];
+                    if (!swapped && !zeros[comparison.uses[1].id]) return {};
+                    const auto x = comparison.uses[swapped];
+                    const auto negated = truth == x ? falsity : falsity == x ? truth : machine::Register{};
+                    const auto definition = definitions.find(negated.id);
+                    if (negated.kind != machine::RegisterKind::Virtual || definition == definitions.end() ||
+                        instructions[definition->second].opcode != Opcode::Fneg ||
+                        instructions[definition->second].uses.front() != x) return {};
+                    const bool negative = (opcode == Opcode::FcmpLt) != swapped;
+                    return (truth == x) == negative;
+                };
+                auto minimum = select_minimum(comparison, selection);
+                if (!minimum) minimum = absolute();
+                if (minimum && (truth.mode.bits == 32 || truth.mode.bits == 64)) {
                     selection.opcode = *minimum ? Opcode::FselectMin : Opcode::FselectMax;
                     selection.uses = {truth, falsity};
                     selection.operands = {register_operand(truth), register_operand(falsity)};
@@ -17509,12 +17539,16 @@ private:
                     instruction.defs[0].kind == machine::RegisterKind::Virtual) {
                     definitions[instruction.defs[0].id] = &instruction;
                 }
-                if (instruction.kind == machine::InstructionKind::ConditionalBranch &&
-                    !instruction.patch && instruction.uses.size() == 1 &&
+                const bool tests = instruction.kind == machine::InstructionKind::ConditionalBranch
+                    ? instruction.uses.size() == 1
+                    : instruction.opcode == Opcode::Select && instruction.uses.size() == 3 &&
+                          instruction.uses[0] != instruction.uses[1] && instruction.uses[0] != instruction.uses[2];
+                if (tests && !instruction.patch && instruction.operands.size() >= 2 &&
                     instruction.uses[0].kind == machine::RegisterKind::Virtual &&
                     (instruction.condition_predicate == Opcode::CmpEqImm ||
                      instruction.condition_predicate == Opcode::CmpNeImm)) {
-                    const auto* imm = std::get_if<machine::ImmediateOperand>(&instruction.operands.back());
+                    const auto* imm = std::get_if<machine::ImmediateOperand>(
+                        instruction.opcode == Opcode::Select ? &instruction.operands[1] : &instruction.operands.back());
                     if (imm && !imm->value && !imm->high)
                         zero_tests[instruction.uses[0].id] = &instruction;
                 }
@@ -17617,7 +17651,8 @@ private:
                     const auto wide = load.defs.front();
                     test->uses.front() = wide;
                     test->operands.front() = machine::RegisterOperand{wide};
-                    std::get<machine::ImmediateOperand>(test->operands.back()).mode = wide.mode;
+                    std::get<machine::ImmediateOperand>(test->opcode == Opcode::Select
+                        ? test->operands[1] : test->operands.back()).mode = wide.mode;
                 }
                 merged.insert(&extension);
             }
