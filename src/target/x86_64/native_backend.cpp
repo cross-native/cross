@@ -21381,8 +21381,7 @@ private:
                 }
                 if (rax && rcx && rdx && folded_compare(*item) && stages_integer(item->uses.front())) {
                     item->home_register_effects.push_back({{{rdx->storage_id}}, {{item->uses.front().id}}});
-                    if (options_.optimize_for == OptimizationGoal::Speed &&
-                        item->kind == machine::InstructionKind::ConditionalBranch) {
+                    if (item->kind == machine::InstructionKind::ConditionalBranch) {
                         const auto scratch = machine::Register::physical_register({rdx->storage_id}, machine::i64);
                         if (std::erase(item->clobbers, scratch)) deferred_compare_scratch.push_back(item);
                     }
@@ -21391,8 +21390,7 @@ private:
                 // through R10. The second scratch is for the high word.
                 bool scalar_store = false;
                 if (r10 && !wide_form && item->opcode == Opcode::IndexedStore &&
-                    item->uses.size() == 3 && stages_integer(item->uses.back()) &&
-                    options_.optimize_for == OptimizationGoal::Speed) {
+                    item->uses.size() == 3 && stages_integer(item->uses.back())) {
                     const auto scratch = machine::Register::physical_register({r10->storage_id}, machine::i64);
                     if (std::erase(item->clobbers, scratch)) {
                         scalar_store = true;
@@ -24619,6 +24617,61 @@ private:
                 if (tail) continue;
                 const auto area = call_outgoing_area(instruction, nullptr, true);
                 if (!area) continue;
+    // A stack address has a one-byte displacement up to 127 and a four-byte one
+    // beyond. The storage with the most references per byte goes first where
+    // that shortens the code and costs at most one more stack unit.
+    std::uint32_t place_local_slots(const std::vector<machine::StackSlotId>& order,
+                                    std::uint32_t begin) {
+        const auto end = machine::place_frame_slots(current_, order, begin);
+        if (!options_.register_allocation || end <= 128 || has_dynamic_stack(current_)) return end;
+        const auto& slots = current_.stack_slots;
+        const auto storage = machine::frame_slot_alias_roots(current_, slots.size());
+        const auto shapes = machine::frame_color_shapes(current_);
+        std::vector<std::optional<machine::StackSlotId>> homes(current_.virtual_registers.size());
+        for (const auto& slot : slots)
+            if (slot.spill_for && !slot.elided) homes[slot.spill_for->value] = slot.id;
+        std::vector<machine::StackSlotOperand> references;
+        std::vector<std::uint64_t> counts(slots.size());
+        const auto refer = [&](const machine::StackSlotOperand& slot) {
+            if (!slots[slot.slot.value].frame_offset) return;
+            references.push_back(slot);
+            ++counts[storage[slot.slot.value]];
+        };
+        const auto refer_home = [&](machine::Register reg, bool saved) {
+            if (reg.kind != machine::RegisterKind::Virtual || !homes[reg.id] ||
+                (!saved && current_.virtual_register_assignments[reg.id])) return;
+            refer({*homes[reg.id], 0});
+        };
+        for (const auto& block : current_.blocks) {
+            for (const auto& instruction : block.instructions) {
+                for (const auto& operand : instruction.operands)
+                    if (const auto* slot = std::get_if<machine::StackSlotOperand>(&operand)) refer(*slot);
+                for (const auto reg : instruction.uses) refer_home(reg, false);
+                for (const auto reg : instruction.defs) refer_home(reg, false);
+                for (const auto reg : instruction.live_across_call) refer_home(reg, true);
+            }
+        }
+        const auto displacement_bytes = [&] {
+            std::size_t bytes = 0;
+            for (const auto& reference : references) {
+                const auto offset = std::int64_t{*slots[reference.slot.value].frame_offset} + reference.offset;
+                bytes += offset == 0 ? 0 : std::in_range<std::int8_t>(offset) ? 1 : 4;
+            }
+            return bytes;
+        };
+        const auto before = displacement_bytes();
+        const auto density = [&](machine::StackSlotId id) {
+            const auto& slot = slots[id.value];
+            const auto size = slot.frame_color ? shapes.at(*slot.frame_color).size : slot.size;
+            return counts[storage[id.value]] * 4096 / std::max(1U, size);
+        };
+        auto dense = order;
+        std::ranges::stable_sort(dense, std::ranges::greater{}, density);
+        const auto reordered = machine::place_frame_slots(current_, dense, begin);
+        if (reordered <= end + 16 && displacement_bytes() < before) return reordered;
+        return machine::place_frame_slots(current_, order, begin);
+    }
+
                 largest_outgoing = std::max(largest_outgoing, area->size);
                 largest_outgoing_alignment =
                     std::max(largest_outgoing_alignment, area->alignment);
@@ -24781,7 +24834,7 @@ private:
                 static_alignment = std::max(static_alignment, slot.alignment);
                 order.push_back(slot.id);
             }
-            offset = machine::place_frame_slots(current_, order, offset);
+            offset = place_local_slots(order, offset);
             current_.frame.stack_alignment = dynamic_stack
                 ? static_alignment
                 : std::max(static_alignment,

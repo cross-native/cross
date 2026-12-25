@@ -10347,6 +10347,13 @@ if(BUILD_TESTING)
                 $<TARGET_FILE:cross_cc> ${CMAKE_CXX_COMPILER} "${CMAKE_SOURCE_DIR}/test/support/native_entry.cpp")
     set_tests_properties(cross_x86_64_indexed_offsets PROPERTIES
         LABELS "check.codegen;check.runtime;arch.x86_64;backend.native;feature.memory;feature.optimization;opt.O1;opt.O2;opt.Os;opt.Oz")
+    file(MAKE_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/x86-frame-order")
+    add_test(NAME cross_x86_64_frame_order
+        WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/x86-frame-order"
+        COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/test/backend/native/x86_frame_order.py"
+                $<TARGET_FILE:cross_cc> ${CMAKE_CXX_COMPILER} "${CMAKE_SOURCE_DIR}/test/support/native_entry.cpp")
+    set_tests_properties(cross_x86_64_frame_order PROPERTIES
+        LABELS "check.codegen;check.runtime;arch.x86_64;backend.native;feature.optimization;opt.O1;opt.O2;opt.Os;opt.Oz")
     add_test(NAME cross_x86_64_sustained_pressure
         COMMAND "${CMAKE_COMMAND}"
                 -DCC=$<TARGET_FILE:cross_cc> -DHOST_CXX=${CMAKE_CXX_COMPILER}
