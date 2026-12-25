@@ -2471,8 +2471,7 @@ private:
                 } else {
                     // A distinct dword destination clears its upper half,
                     // including when other readers still need the source.
-                    const bool dword_truncation = value_.opcode == Op::Trunc && to == 32 &&
-                        from == 64 && options_.optimize_for == OptimizationGoal::Speed;
+                    const bool dword_truncation = value_.opcode == Op::Trunc && to == 32 && from == 64;
                     const auto width = memory || dword_truncation ? to : from;
                     form(integer_move(width), {memory ? operand : r(view(*input, width))}, r(view(*output, width)));
                 }
@@ -3796,7 +3795,7 @@ private:
             }
         }
         if (peephole && !flags_needed && bits >= 32 && base == Op::And && input &&
-            input->id != dest.id && (immediate.value == 255 || immediate.value == 65535)) {
+            (immediate.value == 255 || immediate.value == 65535)) {
             const unsigned width = immediate.value == 255 ? 8 : 16;
             form(extension(width, 32, false), {r(view(*input, width))}, r(view(dest, 32)));
             store_integer(target, dest);
@@ -28463,7 +28462,7 @@ private:
                         if (def.kind == machine::RegisterKind::Virtual && def.mode.bits == 32)
                             zero_extended_dwords.insert(def.id);
                 }
-                if (value.opcode == Opcode::Trunc && options_.optimize_for == OptimizationGoal::Speed &&
+                if (value.opcode == Opcode::Trunc &&
                     value.uses.size() == 1 && value.uses[0].mode.bits == 64 && value.defs.size() == 1 &&
                     value.defs[0].mode.bits == 32 && value.defs[0].kind == machine::RegisterKind::Virtual) {
                     const auto input = register_unit(function, value.uses[0]);
