@@ -11930,34 +11930,6 @@ std::ptrdiff_t inline_growth(const ManagedFunction& caller, const ManagedFunctio
     return growth;
 }
 
-// Before scalar promotion, a wrapper can save one call's result in a
-// local, make a second call, then return the saved value. A caller that
-// ignores it can end that live range before the second call.
-bool returns_across_call(const ManagedFunction& function, const hir::Module& module) {
-    for (const auto& block : function.blocks) {
-        const auto& term = block.terminator;
-        if (term.kind != TerminatorKind::Return || !term.value || term.in_memory) continue;
-        const auto& result = function.values[term.value->value];
-        if (result.kind != ValueKind::Load ||
-            !promotable_scalar_slot(function.slots[result.slot->value], module)) continue;
-        bool saved = false, crossed = false;
-        for (const auto id : block.values) {
-            if (id == result.id) {
-                if (crossed) return true;
-                break;
-            }
-            const auto& value = function.values[id.value];
-            if (value.kind == ValueKind::Store && value.slot == result.slot) {
-                saved = function.values[value.operands.back().value].kind == ValueKind::Call;
-                crossed = false;
-            } else if (saved && value.kind == ValueKind::Call) {
-                crossed = true;
-            }
-        }
-    }
-    return false;
-}
-
 bool allocates_dynamic_stack(const ManagedFunction& function) {
     return std::any_of(function.values.begin(), function.values.end(),
                        [](const ManagedValue& value) {
@@ -12735,14 +12707,6 @@ std::vector<std::optional<std::size_t>> inline_managed_calls(ManagedModule& modu
         inline_limit && inline_limit->origin == OptionOrigin::Preset &&
         (options.tree_loop_vectorize || options.tree_slp_vectorize) &&
         !subtarget.vector_widths().empty();
-    const auto preset = [&](std::string_view key) {
-        const auto* option = find_resolved_option(options, key);
-        return option && option->origin == OptionOrigin::Preset;
-    };
-    const bool credit_discard = options.optimize_for == OptimizationGoal::Speed &&
-        !module.sample_profile && options.tree_copy_prop && inline_limit &&
-        inline_limit->origin == OptionOrigin::Preset && preset("f.inline-growth-outside-loops") &&
-        preset("f.inline-callee-growth");
     const auto outside_limit =
         static_cast<std::size_t>(options.inline_growth_outside_loops);
     const auto callee_limit = static_cast<std::size_t>(options.inline_callee_growth);
@@ -12843,13 +12807,20 @@ std::vector<std::optional<std::size_t>> inline_managed_calls(ManagedModule& modu
     };
     auto& budget = spend.group;
     const bool relative = data_module && options.inline_functions &&
-                          !options.inline_group_growth && options.inline_unit_growth;
+                          !options.inline_group_growth && options.inline_unit_growth &&
+                          (budget || revisit.empty());
     if (relative && revisit.empty()) budget = 0;
     const auto visits = [&](hir::FunctionId caller) {
         return revisit.empty() || revisit[caller.value].has_value();
     };
     std::vector<std::size_t> revisions(budget ? hir_module.functions.size() : 0);
     std::vector<std::optional<std::size_t>> body_costs(revisions.size());
+    // The estimated instructions that a call of the body runs, times
+    // `entry_visits`, with the loop estimate for its blocks.
+    constexpr std::uint64_t entry_visits = 1024, most_visits = std::uint64_t{1} << 30;
+    std::vector<std::optional<std::uint64_t>> run_times(revisions.size());
+    // The cost of a body at a revision with the constants that a call passes.
+    std::map<std::vector<std::uint64_t>, std::size_t> constant_costs;
     std::vector<std::optional<bool>> required_edges(revisions.size());
     // What keeps an optional call from taking a body, while that stands.
     std::vector<std::optional<std::optional<std::string>>> blockers(hir_module.functions.size());
@@ -12871,6 +12842,18 @@ std::vector<std::optional<std::size_t>> inline_managed_calls(ManagedModule& modu
             cost = estimated_instructions(body, hir_module, subtarget, options);
         }
         return *cost;
+    };
+    const auto run_time = [&](const ManagedFunction& body) {
+        auto& time = run_times[body.source.value];
+        if (time) return *time;
+        std::vector<std::optional<std::size_t>> costs(body.blocks.size());
+        (void)estimated_instructions(body, hir_module, subtarget, options, {}, {}, costs);
+        const auto visited = block_frequencies(module, body, hir_module, entry_visits);
+        std::uint64_t sum = entry_visits;
+        for (std::size_t block = 0; block < costs.size(); ++block)
+            if (costs[block]) sum += *costs[block] * std::min(visited[block], most_visits);
+        time = std::min(sum, most_visits * entry_visits);
+        return *time;
     };
     const auto no_body = module.functions.size();
     // Initial body prices read immutable inputs. Each splice still invalidates
@@ -13029,9 +13012,19 @@ std::vector<std::optional<std::size_t>> inline_managed_calls(ManagedModule& modu
         const auto price = [&](std::size_t revision) {
             const auto estimate = [&] {
                 const auto arguments = known_arguments(caller, call, hir_module);
-                return std::ranges::any_of(arguments, &KnownArgument::constant)
-                    ? estimated_instructions(*callee, hir_module, subtarget, options, arguments)
-                    : body_cost(*callee);
+                if (std::ranges::none_of(arguments, &KnownArgument::constant)) return body_cost(*callee);
+                const auto priced = [&] {
+                    return estimated_instructions(*callee, hir_module, subtarget, options, arguments);
+                };
+                if (!budget) return priced();
+                std::vector<std::uint64_t> key{callee->source.value, revisions[callee->source.value]};
+                for (const auto& argument : arguments) {
+                    key.push_back(argument.integer ? 2 : argument.constant);
+                    if (argument.integer) key.insert(key.end(), {argument.integer->low, argument.integer->high});
+                }
+                const auto [found, added] = constant_costs.try_emplace(std::move(key));
+                if (added) found->second = priced();
+                return found->second;
             };
             const auto cost = [&] {
                 if (!original || revision || revisions[caller.source.value]) return estimate();
@@ -13117,21 +13110,21 @@ std::vector<std::optional<std::size_t>> inline_managed_calls(ManagedModule& modu
             }
             candidate.bytes = static_cast<std::uint64_t>(std::max<std::ptrdiff_t>(0, group_growth)) *
                               instruction_bytes;
-            auto count = sampled ? *sampled :
-                std::uint64_t{1} << (3 * std::min(7U, loop_depth(state, block_index)));
-            // A splice in a shared caller can save a call on each path
-            // into it. Use direct calls as an entry estimate only for
-            // an unsampled site competing for unit growth.
-            if (relative && !sampled && sites) {
-                // A splice can expose conditional work in a loop. Limit
-                // its loop weight to the visits that reach the call.
-                if (call.inline_site && count > 1 && !module.sample_profile) {
-                    if (state.visits.empty())
-                        state.visits = block_frequencies(module, caller, hir_module, 1);
-                    count = std::min(count, state.visits[block_index]);
-                }
-                count *= std::max(1U, sites->calls[caller.source.value]);
+            if (relative && sites && !module.sample_profile) {
+                // Without counts, how often a function runs is unknown, but
+                // the less it does the more of its time goes to the call.
+                // Rank by that share, and take each direct call of the
+                // caller for one entry.
+                if (state.visits.empty())
+                    state.visits = block_frequencies(module, caller, hir_module, entry_visits);
+                const auto visited = std::min(state.visits[block_index], most_visits);
+                const auto total = run_time(caller) + visited * (run_time(*callee) / entry_visits);
+                const auto entries = std::min<std::uint64_t>(std::max(1U, sites->calls[caller.source.value]), 256);
+                candidate.benefit = ((std::min<std::uint64_t>(own, 256) * entries * visited) << 16) / total;
+                return;
             }
+            const auto count = sampled ? *sampled :
+                std::uint64_t{1} << (3 * std::min(7U, loop_depth(state, block_index)));
             candidate.benefit = std::min(count, std::numeric_limits<std::uint64_t>::max() / own) *
                                 own;
         };
@@ -13183,9 +13176,7 @@ std::vector<std::optional<std::size_t>> inline_managed_calls(ManagedModule& modu
             if (!hot && growth > 0 &&
                 weighted(static_cast<std::size_t>(growth)) > outside_limit * hint && overall > 0 &&
                 weighted(static_cast<std::size_t>(overall)) > callee_limit * hint &&
-                !loop_depth(state, block_index) &&
-                !(credit_discard && hint > 1 && returns_across_call(*callee, hir_module) &&
-                  UseLists(caller).uses(call_id).empty()))
+                !loop_depth(state, block_index))
                 return reject("outside-loop", &candidate);
             // A call that hardly ever runs is worth no growth.
             if (!hot && growth > 0 && overall > 0 && !module.sample_profile) {
@@ -13229,6 +13220,7 @@ std::vector<std::optional<std::size_t>> inline_managed_calls(ManagedModule& modu
             state.prices.clear();
             ++revisions[caller.source.value];
             body_costs[caller.source.value].reset();
+            run_times[caller.source.value].reset();
             required_edges[caller.source.value].reset();
         }
         state.layout.insert(std::find(state.layout.begin(), state.layout.end(),
@@ -13425,11 +13417,15 @@ std::vector<std::optional<std::size_t>> inline_managed_calls(ManagedModule& modu
         affected.insert(next.caller);
         for (const auto [id, delta] : changed_counts) {
             if (!delta) continue;
+            const auto before = sites->calls[id];
             if (delta < 0)
                 sites->calls[id] -= static_cast<unsigned>(-delta);
             else
                 sites->calls[id] += static_cast<unsigned>(delta);
-            affected.insert(called_by[id].begin(), called_by[id].end());
+            // The rank of a call depends on how many others reach its callee
+            // only near the last one, which can take the body along.
+            if (!relative || std::min(before, sites->calls[id]) <= 2)
+                affected.insert(called_by[id].begin(), called_by[id].end());
             if ((relative || !sites->kept[id]) && body_index[id] != no_body)
                 affected.insert(body_index[id]);
         }
@@ -42068,9 +42064,13 @@ void inline_calls(ManagedModule& module, hir::Module& hir_context,
     if (std::ranges::any_of(revisit, [](const auto& site) { return site.has_value(); }))
         inline_managed_calls(module, hir_context, subtarget, options, diagnostics,
                              data_module, call_transport, binder, spend, usage, revisit);
-    if (partial)
+    if (partial) {
+        // The short path of a helper that a loop calls needs no share of the
+        // percentage, which the ranked calls have used up.
+        if (!options.inline_group_growth) spend.group.reset();
         inline_guarded_returns(module, hir_context, subtarget, options, diagnostics, *data_module,
                                call_transport, binder, spend, usage);
+    }
 }
 
 void optimize_after_inlining(ManagedModule& module, hir::Module& hir_context,

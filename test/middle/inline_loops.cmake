@@ -2,8 +2,8 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 
 # A call outside every loop of its caller is inlined only within
-# -finline-growth-outside-loops (8 at -O2, 16 at -O3) or, for its callee's
-# calls together, -finline-callee-growth, and a call in a loop within
+# -finline-growth-outside-loops (40 from -O2) or, for its callee's calls
+# together, -finline-callee-growth, and a call in a loop within
 # -finline-limit.
 
 cmake_minimum_required(VERSION 3.20)
@@ -47,9 +47,9 @@ function(check label kept_once kept_loop)
     endforeach()
 endfunction()
 
-check(O2 TRUE FALSE -O2)
+check(O2 FALSE FALSE -O2)
 check(O3 FALSE FALSE -O3)
-check(O2-growth FALSE FALSE -O2 -finline-growth-outside-loops=64)
+check(O2-little-growth TRUE FALSE -O2 -finline-growth-outside-loops=8)
 check(O3-no-growth TRUE FALSE -O3 -finline-growth-outside-loops=0 -finline-callee-growth=0)
 check(Os TRUE TRUE -Os)
 
@@ -62,6 +62,6 @@ check(O3-unit TRUE FALSE -O3 ${unit})
 check(O3-tight TRUE TRUE -O3 -finline-unit-growth=1 -flarge-unit-insns=900)
 check(O3-bytes TRUE TRUE -O3 ${unit} -finline-group-allowance=64)
 
-# With room for two calls, prefer the second unconditional loop call
-# over the guarded call exposed earlier by inlining.
-check(O3-guard TRUE FALSE -O3 -finline-unit-growth=1 -flarge-unit-insns=2000)
+# With room for three calls, the guarded call that inlining exposes stays:
+# it takes the smallest share of its function's time.
+check(O3-guard FALSE FALSE -O3 -finline-unit-growth=1 -flarge-unit-insns=3000)

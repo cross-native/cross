@@ -12,7 +12,8 @@
 # a call counts by the callee's record, and a call kept where it inlined
 # one by the inlined call's entries, so hot/cold splitting leaves both in
 # place. Without the profile, with -finline-hot-limit=0, and at
-# -Os, which sets no hot limit, hot calls keep the static rules.
+# -Os, which sets no hot limit, hot calls keep the static rules. The static
+# limits are small here, and no budget ranks the calls.
 
 cmake_minimum_required(VERSION 3.20)
 
@@ -90,6 +91,7 @@ foreach(config IN LISTS configs_${TEST_ARCH})
     list(GET fields 1 call)
     list(GET fields 2 jump)
     list(REMOVE_AT fields 0 1 2)
+    list(APPEND fields -fno-inline-unit-growth -finline-limit=36 -finline-growth-outside-loops=8)
     set(pattern "${call}|${jump}")
     check(${name}-hot "${pattern}" FLAGS -O2 ${fields} ${profile}
           CALLS ${hot_kept} INLINED ${hot_inlined} WHOLE bits_once)
@@ -145,7 +147,8 @@ if(TEST_ARCH STREQUAL "mips")
 
     # A zstd-compressed profile reads the same.
     file(ARCHIVE_CREATE OUTPUT "${OUTPUT}.profile.zst" PATHS "${PROFILE}" FORMAT raw COMPRESSION Zstd)
-    check(mips-hot-zstd "jal|j" FLAGS -O2 -mprofile=vr4300-o32 "-fprofile-sample-use=${OUTPUT}.profile.zst"
+    check(mips-hot-zstd "jal|j" FLAGS -O2 -mprofile=vr4300-o32 -fno-inline-unit-growth
+          -finline-limit=36 -finline-growth-outside-loops=8 "-fprofile-sample-use=${OUTPUT}.profile.zst"
           CALLS ${hot_kept} INLINED ${hot_inlined} WHOLE bits_once)
     file(READ "${OUTPUT}.mips-hot.s" plain)
     file(READ "${OUTPUT}.mips-hot-zstd.s" compressed)

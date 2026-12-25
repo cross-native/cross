@@ -18241,10 +18241,6 @@ if(BUILD_TESTING)
         ARCHS mips aarch64 x86_64
         LABELS check.codegen middle backend.native feature.optimization feature.loop
         ARGS $<TARGET_FILE:cross_cc> "${CMAKE_SOURCE_DIR}/test/middle/zero_scan.x")
-    cross_target_tests(cross_inline_discard_codegen "${CMAKE_SOURCE_DIR}/test/middle/inline_discard_codegen.py"
-        ARCHS mips aarch64 x86_64
-        LABELS check.codegen middle backend.native feature.optimization feature.inline feature.calls
-        ARGS $<TARGET_FILE:cross_cc> "${CMAKE_SOURCE_DIR}/test/middle/inline_discard.x")
     cross_target_tests(cross_inline_cycle_codegen "${CMAKE_SOURCE_DIR}/test/middle/inline_cycle_codegen.py"
         ARCHS mips aarch64 x86_64
         LABELS check.codegen middle backend.native feature.optimization

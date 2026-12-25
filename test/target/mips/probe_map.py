@@ -239,7 +239,9 @@ for name, text, taken in (
 ):
     samples = output / (name + ".prof")
     samples.write_text(text)
-    result = compile_object(name, inline_source, f"-fprofile-sample-use={samples}", "--print-inlining")
+    # Small static limits, so that only a hot call grows its caller.
+    result = compile_object(name, inline_source, f"-fprofile-sample-use={samples}", "--print-inlining",
+                            "-finline-limit=36", "-finline-growth-outside-loops=8")
     decisions = [line.split("\t") for line in result.stderr.splitlines()
                  if line.startswith("inline-call\thot_once\tscramble\t")]
     assert any(record[6] == "taken" for record in decisions) == taken, decisions

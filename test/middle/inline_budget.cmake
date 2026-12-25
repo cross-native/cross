@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 
 # What inlining adds to its caller and to the group, on x86-64, MIPS, and
-# AArch64 at -O2: a loop's helper is inlined into a small caller and stays a
+# AArch64 at -O2 with small limits and no budget: a loop's helper is inlined into a small caller and stays a
 # call in a caller larger than -finline-large-function, also when the loop
 # comes from an always_inline function. Outside loops, a small helper that
 # six functions call is inlined for its small growth at each call, a larger
@@ -39,7 +39,8 @@ set(targets_aarch64 "-target\;aarch64-none-elf")
 foreach(target IN LISTS targets_${TEST_ARCH})
     string(REGEX REPLACE "[^a-z0-9]+" "-" name "${target}")
     foreach(variant O2 unlimited per-call0 per-callee0)
-        set(flags -O2)
+        set(flags -O2 -finline-limit=36 -finline-growth-outside-loops=8 -finline-callee-growth=14
+                  -finline-large-function=1024 -fno-inline-unit-growth)
         if(variant STREQUAL "unlimited")
             list(APPEND flags -finline-large-function=1048576)
         elseif(variant STREQUAL "per-call0")

@@ -10,7 +10,8 @@ work = Path(directory)
 inc = work / "src"
 inc.mkdir(parents=True, exist_ok=True)
 flags = ["-mprofile=vr4300-o32"] if target.startswith("mips") else ["-target", target]
-flags += ["-S", "-O2", "-fno-eval-calls", "-fno-inline-functions-called-once",
+# Without a budget the listing also covers functions that nothing references.
+flags += ["-S", "-O2", "-fno-eval-calls", "-fno-inline-functions-called-once", "-fno-inline-unit-growth",
           "-finline-limit=1", "-finline-hot-limit=200", "--print-inlining",
           "-fprofile-sample-use=sample.prof", "-Isrc", "-ffile-prefix-map=src=./lib/./dir%"]
 

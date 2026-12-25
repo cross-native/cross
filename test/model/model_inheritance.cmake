@@ -131,7 +131,7 @@ if(TEST_ARCH STREQUAL "x86_64")
         --print-options=all)
     expect(tuned "${stdout}"
         "\nm[.]tune  type: text  value: znver3  origin: preset  "
-        "\nf[.]inline-limit  type: [^\n]*  value: 36  origin: preset  ")
+        "\nf[.]inline-limit  type: [^\n]*  value: 48  origin: preset  ")
     run(print-optimizations "--model=${model}" --print-optimizations)
     expect(print-optimizations "${stdout}" "\ntuned  inherits: O2, tuning  targets: x86-64\n")
     execute_process(COMMAND "${CC}" "--model=${model}"

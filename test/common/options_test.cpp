@@ -133,11 +133,11 @@ int main() {
                     o2->ipa_pure_const &&
                     o2->ipa_reference_addressable &&
                     o2->private_abi && !o2->ipa_cp_clone &&
-                    o2->inline_unit_limit == 36 &&
-                    o2->inline_growth_outside_loops == 8 &&
-                    o2->inline_callee_growth == 14 &&
+                    o2->inline_unit_limit == 48 &&
+                    o2->inline_growth_outside_loops == 40 &&
+                    o2->inline_unit_growth == 30U &&
                     o2->inline_hot_limit == 72 &&
-                    o2->inline_large_function == 1024 &&
+                    o2->inline_large_function == 2700 &&
                     o2->ccp_rounds == 2 &&
                     o2->machine_combine && o2->machine_cse &&
                     o2->machine_load_cse && o2->machine_dce &&
@@ -238,6 +238,10 @@ int main() {
                     hot_explicit->inline_hot_limit == 40,
                 "-finline-hot-limit does not resolve its presets and overrides") &&
          ok;
+    const auto unranked = parse({"cc", "-fno-inline-unit-growth", "-O3"});
+    const auto no_growth = parse({"cc", "-finline-unit-growth=0", "-O2"});
+    ok = expect(unranked && !unranked->inline_unit_growth && no_growth && no_growth->inline_unit_growth == 0U,
+                "-fno-inline-unit-growth does not unset the budget") && ok;
 
     const auto peel_o2 = parse({"cc", "-O2"});
     const auto peel_o3 = parse({"cc", "-O3"});

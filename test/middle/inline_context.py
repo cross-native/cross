@@ -41,21 +41,23 @@ def check(label, flags, loop_calls, straight_calls, required_calls, late_reason=
                    for row in calls), (label, result.stderr)
 
 
+# Limits per call without a budget, which leave work to called-once inlining.
+RULES = ["-O2", "-fno-inline-unit-growth", "-finline-growth-outside-loops=8", "-finline-limit=36"]
 leaf = {"boundary"}
 both = {"mix", "boundary"}
 check("O1", ["-O1"], leaf, leaf, set())
-check("O2", ["-O2"], leaf, both, {"mix"}, "taken")
+check("O2", RULES, leaf, both, {"mix"}, "taken")
 check("O3", ["-O3"], leaf, leaf, set())
 check("Os", ["-Os"], both, both, {"mix"}, "limit")
 check("Oz", ["-Oz"], both, both, {"mix"}, "limit")
-check("limit", ["-O2", "-finline-limit=0"], both, both, {"mix"}, "limit")
-check("growth", ["-O2", "-finline-growth-outside-loops=32"], leaf, leaf, set())
-check("no called-once", ["-O2", "-fno-inline-functions-called-once"], {"bridge"}, both, {"mix"})
-check("no ordinary", ["-O2", "-fno-inline-functions"], both, both, {"mix"})
-check("no inline", ["-O2", "-fno-inline"], {"bridge"}, {"straight_bridge"}, {"mix"})
-check("zero allowance", ["-O2", "-finline-group-allowance=0"], both, both, {"mix"}, "budget")
-check("positive allowance", ["-O2", "-finline-group-allowance=4096"], leaf, both, {"mix"}, "taken")
-check("profile", ["-O2", "-finline-hot-limit=0", "-fno-reorder-blocks-and-partition", profile], both, both, {"mix"}, "cold")
+check("limit", [*RULES, "-finline-limit=0"], both, both, {"mix"}, "limit")
+check("growth", [*RULES, "-finline-growth-outside-loops=32"], leaf, leaf, set())
+check("no called-once", [*RULES, "-fno-inline-functions-called-once"], {"bridge"}, both, {"mix"})
+check("no ordinary", [*RULES, "-fno-inline-functions"], both, both, {"mix"})
+check("no inline", [*RULES, "-fno-inline"], {"bridge"}, {"straight_bridge"}, {"mix"})
+check("zero allowance", [*RULES, "-finline-group-allowance=0"], both, both, {"mix"}, "budget")
+check("positive allowance", [*RULES, "-finline-group-allowance=4096"], leaf, both, {"mix"}, "taken")
+check("profile", [*RULES, "-finline-hot-limit=0", "-fno-reorder-blocks-and-partition", profile], both, both, {"mix"}, "cold")
 
 
 def check_state(flags, call, memory):

@@ -327,6 +327,8 @@ std::optional<OptionValue> coerce_value(const OptionDefinition& definition,
         } else if (const auto* flag = std::get_if<bool>(&input)) {
             const auto* policy =
                 std::get_if<std::uint64_t>(&definition.default_value);
+            // An option that is unset by default can be unset again.
+            if (!*flag && !policy) return OptionValue{false};
             value = *flag ? (policy ? *policy : 1U) : 0U;
         } else if (const auto* text = std::get_if<std::string>(&input)) {
             const auto parsed = std::from_chars(
