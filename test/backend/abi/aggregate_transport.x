@@ -8,6 +8,12 @@ struct mixed32 { f32 floating; i32 integer; };
 struct split_mixed { u64 integer; f64 floating; };
 struct triple_i64 { i64 first; i64 second; i64 third; };
 struct packed_i64 [[packed]] { u8 tag; u64 value; };
+// The word is aligned in its own structure but not in the outer one.
+struct low_i64 [[packed, aligned(2)]] { u64 value; };
+struct odd_nested { u16 tag; struct low_i64 inner; u16 end; };
+// Bit-fields are integers wherever they lie.
+struct inner_bits { u32 low : 5; u32 high : 27; };
+struct odd_bits [[packed]] { u8 tag; struct inner_bits inner; u8 end; };
 struct three_bytes { u8 first; u8 second; u8 third; };
 struct wrapped_f80 { f80 value; };
 struct bitfield_u32 { u32 ready : 1; u32 mode : 3; };
@@ -133,6 +139,22 @@ global struct packed_i64 sysv_packed_i64(in struct packed_i64 value) {
     struct packed_i64 result = value;
     result.tag = value.tag + 1u8;
     result.value = value.value + 2u64;
+    return result;
+}
+
+[[abi("sysv_abi"), link_name("cross_sysv_odd_nested"), noinline]]
+global struct odd_nested sysv_odd_nested(in struct odd_nested value, u32 after) {
+    struct odd_nested result = value;
+    result.inner.value += after;
+    result.end = value.tag;
+    return result;
+}
+
+[[abi("sysv_abi"), link_name("cross_sysv_odd_bits"), noinline]]
+global struct odd_bits sysv_odd_bits(in struct odd_bits value, u32 after) {
+    struct odd_bits result = value;
+    result.inner.high += after;
+    result.end = value.tag;
     return result;
 }
 

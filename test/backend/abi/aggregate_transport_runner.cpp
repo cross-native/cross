@@ -32,6 +32,14 @@ struct triple_i64 { std::int64_t first, second, third; };
 #pragma pack(push, 1)
 struct packed_i64 { std::uint8_t tag; std::uint64_t value; };
 #pragma pack(pop)
+struct inner_bits { std::uint32_t low : 5; std::uint32_t high : 27; };
+#pragma pack(push, 1)
+struct odd_bits { std::uint8_t tag; inner_bits inner; std::uint8_t end; };
+#pragma pack(pop)
+#pragma pack(push, 2)
+struct low_i64 { std::uint64_t value; };
+struct odd_nested { std::uint16_t tag; low_i64 inner; std::uint16_t end; };
+#pragma pack(pop)
 
 struct three_bytes { std::uint8_t first, second, third; };
 struct wrapped_f80 { long double value; };
@@ -70,6 +78,8 @@ extern "C" CROSS_SYSV mixed32 cross_sysv_mixed32(mixed32);
 extern "C" CROSS_SYSV split_mixed cross_sysv_split_mixed(split_mixed);
 extern "C" CROSS_SYSV triple_i64 cross_sysv_triple_i64(triple_i64);
 extern "C" CROSS_SYSV packed_i64 cross_sysv_packed_i64(packed_i64);
+extern "C" CROSS_SYSV odd_nested cross_sysv_odd_nested(odd_nested, unsigned);
+extern "C" CROSS_SYSV odd_bits cross_sysv_odd_bits(odd_bits, unsigned);
 extern "C" CROSS_SYSV wrapped_f80 cross_sysv_wrapped_f80(wrapped_f80);
 extern "C" CROSS_SYSV integer_or_float cross_sysv_union(integer_or_float);
 extern "C" CROSS_SYSV bitfield_u32 cross_sysv_bitfield_u32(bitfield_u32);
@@ -108,6 +118,8 @@ int main() {
     const auto split = cross_sysv_split_mixed({7, 8.5});
     const auto large = cross_sysv_triple_i64({7, 8, 9});
     const auto packed = cross_sysv_packed_i64({10, 11});
+    const auto nested = cross_sysv_odd_nested({12, {0x123456789abull}, 13}, 5);
+    const auto bits = cross_sysv_odd_bits({12, {9, 0x7123456}, 13}, 5);
 #if CROSS_HOST_SYSV_X87_RESULT
     const auto f80 = cross_sysv_wrapped_f80({1.25L});
 #endif
@@ -148,6 +160,10 @@ int main() {
     check(large.first == 8 && large.second == 10 && large.third == 12,
           "SysV memory");
     check(packed.tag == 11 && packed.value == 13, "SysV packed");
+    check(nested.tag == 12 && nested.inner.value == 0x123456789b0ull && nested.end == 12,
+          "SysV member misaligned by its structure's place");
+    check(bits.tag == 12 && bits.inner.low == 9 && bits.inner.high == 0x712345b && bits.end == 12,
+          "SysV bit-fields at an odd byte");
 #if CROSS_HOST_SYSV_X87_RESULT
     check(f80.value == 2.25L, "SysV x87 aggregate in st0");
 #endif

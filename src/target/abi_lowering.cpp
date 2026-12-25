@@ -110,32 +110,30 @@ bool feature_match(const AbiRule& rule, AbiFeatureSet features) {
                });
 }
 
-bool naturally_aligned(const AbiValue& value, unsigned depth = 0) {
+// Whether every scalar is aligned at its place in the whole value, in which
+// VALUE starts at bit BASE. A record of a lower alignment can hold them.
+bool naturally_aligned(const AbiValue& value, std::uint32_t base = 0, unsigned depth = 0) {
     if (depth >= 64) return false;
-    std::uint32_t running{};
+    const auto aligned = [&](const AbiValue& element, std::uint32_t offset) {
+        return (element.bits || element.alignment_bits == 0 || offset % element.alignment_bits == 0) &&
+               naturally_aligned(element, offset, depth + 1);
+    };
+    std::uint32_t running = base;
     for (std::size_t index = 0; index < value.elements.size(); ++index) {
         const auto& element = value.elements[index];
         const auto offset = index < value.element_offsets_bits.size()
-                                ? value.element_offsets_bits[index]
+                                ? base + value.element_offsets_bits[index]
                                 : running;
-        if (element.alignment_bits != 0 &&
-            offset % element.alignment_bits != 0) {
-            return false;
-        }
-        if (!naturally_aligned(element, depth + 1)) return false;
+        if (!aligned(element, offset)) return false;
         running = offset + element.mode.bits;
     }
     if (value.mode.kind == ScalarKind::Array &&
         value.element_count > value.elements.size() &&
         value.elements.size() == 1) {
+        // Places repeat their alignment after the largest one, 64 bytes.
         const auto& element = value.elements.front();
-        for (std::uint32_t index = 1; index < value.element_count; ++index) {
-            const auto offset = index * element.mode.bits;
-            if (element.alignment_bits != 0 &&
-                offset % element.alignment_bits != 0) {
-                return false;
-            }
-        }
+        for (std::uint32_t index = 1; index < std::min(value.element_count, 64U); ++index)
+            if (!aligned(element, base + index * element.mode.bits)) return false;
     }
     return true;
 }
