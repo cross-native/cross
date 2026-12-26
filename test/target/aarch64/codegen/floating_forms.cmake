@@ -61,6 +61,7 @@ compile(O0 -O0)
 compile(contract -O2 -ffp-contract=fast)
 compile(fast -O2 -ffast-math)
 compile(traps -O2 --model=${MODEL} -mprofile=trapping-fp -ffp-exception-behavior=strict)
+compile(inexact -O2 --model=${MODEL} -mprofile=flush-inexact-fp -ffp-contract=fast)
 compile(unwind -O2 -funwind-tables)
 compile(record_unwind -O2 -fno-omit-frame-pointer -funwind-tables)
 
@@ -97,6 +98,11 @@ reject(O0 fused "fmsub")
 # An unused division is removed unless it may trap, and a trapped invalid
 # operation makes minNum compare twice instead of with fccmp.
 reject(O2 unused_quotient "fdiv")
+expect(traps before_status "\tfcmpe [^\n]+\n.*\tbl status\n")
+expect(traps before_store "\tfcmpe [^\n]+\n.*\tstr w")
+expect(traps before_branch "\tfcmpe [^\n]+\n.*\tstr w")
+expect(inexact scaled_store "\tucvtf [^\n]+\n.*\tstr w")
+expect(inexact fused_store "\tfmul [^\n]+\n.*\tstr w")
 expect(traps unused_quotient "\tfdiv d${r}, d0, d1\n")
 reject(traps minimum "fccmp")
 expect(traps minimum "\tfcmp d1, d0\n\tfcsel d${r}, d1, d0, mi\n\tfcmp d0, d0\n\tfcsel d0, d1, d${r}, vs\n")
@@ -107,7 +113,7 @@ expect(unwind keep "\tfmov d8, d0\n")
 
 find_program(PYTHON NAMES python3 python)
 find_program(LLVM_MC NAMES llvm-mc)
-foreach(name O2 O0 contract fast traps unwind record_unwind)
+foreach(name O2 O0 contract fast traps inexact unwind record_unwind)
     execute_process(COMMAND "${AS}" -target aarch64-none-elf "${OUTPUT}/${name}.s"
                             -o "${OUTPUT}/${name}.o"
                     RESULT_VARIABLE status ERROR_VARIABLE err)

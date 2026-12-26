@@ -56,6 +56,12 @@ for name, used in {"load_word": "lwbrx", "half_at": "lhbrx", "store_at": "stwbrx
 # The bytes of a value with two readers are exchanged in registers.
 assert "brx" not in bodies["both"] and "cmplw" not in bodies["clamp"], (bodies["both"], bodies["clamp"])
 
+model = root.parents[2] / "middle/floating_environment/environments.xm"
+text = subprocess.check_output([cc, *target, f"-mabi={abi}", "-O2", f"--model={model}", "-mprofile=trapping-fp",
+                                "-ffp-exception-behavior=strict", "-S", root / "floating.x", "-o", "-"], text=True)
+branch = text.split("\nbefore_branch:\n")[1].split(".size")[0]
+assert 0 <= branch.find("\tfcmp") < branch.find("\tstw "), branch
+
 if abi == "x":
     tests = root.parents[2]
     start = (root / "start.s").read_text()

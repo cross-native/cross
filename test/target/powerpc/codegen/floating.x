@@ -56,3 +56,11 @@ global i32 test() {
     if (unread(2.5f64, 6u32) + unread(1.0f64, 7u32) != 15u32) return 10;
     return 0;
 }
+
+// A strict comparison must precede the store even when only a branch reads it.
+global u32 before_branch(f32 x, f32 y, volatile u32 *flag) {
+    bool less = x < y;
+    *flag = 1;
+    if (less) *flag = 2;
+    return *flag;
+}

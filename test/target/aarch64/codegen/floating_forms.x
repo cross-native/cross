@@ -35,3 +35,37 @@ global f64 unused_quotient(in f64 x, in f64 y) {
 
 // x lives across the call in a register that calls preserve.
 global f64 keep(in f64 x) { return opaque(x + 1.0) + x; }
+
+// Strict comparisons must run before a later call or volatile store.
+u32 status();
+
+global u32 before_status(f32 x, f32 y) {
+    bool less = x < y;
+    u32 observed = status();
+    return less ? 23 : observed;
+}
+
+global u32 before_store(f32 x, f32 y, volatile u32 *flag) {
+    bool less = x < y;
+    *flag = 1;
+    return (u32)less;
+}
+
+global u32 before_branch(f32 x, f32 y, volatile u32 *flag) {
+    bool less = x < y;
+    *flag = 1;
+    if (less) *flag = 2;
+    return *flag;
+}
+
+[[fp_exceptions(strict)]] global f32 scaled_store(u32 x, volatile u32 *flag) {
+    f32 z = (f32)x;
+    *flag = 1;
+    return z * 0.125f32;
+}
+
+[[fp_exceptions(strict)]] global f32 fused_store(f32 x, f32 y, f32 z, volatile u32 *flag) {
+    f32 product = x * y;
+    *flag = 1;
+    return product + z;
+}

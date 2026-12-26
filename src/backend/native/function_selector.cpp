@@ -340,7 +340,8 @@ void FunctionSelector::find_fused_comparisons() {
         const auto& compare = value(condition);
         return compare.kind == mir::ValueKind::Binary && mir::is_comparison(compare.binary) &&
                uses_[condition.value] == 1 && block_of(condition) == block && compare.operands.size() == 2 &&
-               compared_type(value(compare.operands[0]).type);
+               compared_type(value(compare.operands[0]).type) &&
+               !mir::traps_in_place(compare, *source_, hir_, options_.floating_environment);
     };
     for (const auto& block : source_->blocks) {
         for (const auto id : block.values) {

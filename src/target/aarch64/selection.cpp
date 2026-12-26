@@ -830,7 +830,8 @@ private:
                !carry_steps_.suppressed.contains(id.value) &&
                (item.kind == mir::ValueKind::Binary || item.kind == mir::ValueKind::Unary ||
                 item.kind == mir::ValueKind::Cast || low_floating_lane(id)) &&
-               read_only_here(id, user);
+               read_only_here(id, user) &&
+               !mir::traps_in_place(item, *source_, hir_, options_.floating_environment);
     }
 
     // z + ((x << k) - y) uses SUB z,y and ADD with a shifted second
