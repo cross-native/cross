@@ -29110,7 +29110,8 @@ private:
     // to I that formed it and are no longer needed.
     unsigned fold_symbol_address(const machine::Function& function, std::vector<machine::Instruction>& code,
                                  std::size_t i, const std::vector<bool>& removed,
-                                 const std::vector<native::LiveSet>& after) const {
+                                 const std::vector<native::LiveSet>& after,
+                                 const std::unordered_set<std::uint32_t>& repeated_stores) const {
         const auto& address = code[i];
         if ((address.opcode != Opcode::RelocMovl && address.opcode != Opcode::RelocLeaq) || address.may_load ||
             address.patch || address.defs.empty()) return 0;
@@ -29139,6 +29140,13 @@ private:
                 if (readers.size() == limit ||
                     !name_base_symbol(function, named, *base, *symbol, absolute_indexed_address(subtarget_, options_)))
                     return 0;
+                // Folding a symbol into a store saves a byte but makes
+                // every exit storing a different address end differently.
+                if (named.opcode == Opcode::SimdMovq && named.may_store && named.operands.size() == 2 &&
+                    std::holds_alternative<machine::SymbolOperand>(named.operands[0])) {
+                    const auto* dest = std::get_if<machine::SymbolOperand>(&named.operands[1]);
+                    if (dest && dest->object && repeated_stores.contains(dest->object->value)) return 0;
+                }
                 readers.emplace_back(j, std::move(named));
                 // The access may leave its result in the register.
                 if (std::ranges::any_of(op.defs, same)) break;
@@ -29539,6 +29547,16 @@ private:
         const auto unit = [&](auto reg) { return register_unit(function, reg); };
         std::vector<bool> dropped(function.virtual_registers.size());
         native::DenseSet lost(flags_storage.value + 1);
+        std::unordered_set<std::uint32_t> repeated_stores;
+        if (options_.crossjumping && options_.fold_memory_operands && options_.combine_addresses &&
+            optimizing_for_size(options_) && function.blocks.size() > 1) {
+            std::unordered_set<std::uint32_t> stores;
+            for (const auto& block : function.blocks) for (const auto& op : block.instructions) {
+                if (!symbol_store(op) || op.opcode != Opcode::SimdMovq) continue;
+                const auto object = std::get<machine::SymbolOperand>(op.operands.back()).object;
+                if (object && !stores.insert(object->value).second) repeated_stores.insert(object->value);
+            }
+        }
         for (auto& block : function.blocks) {
             auto& code = block.instructions;
             if (code.empty()) continue;
@@ -29628,7 +29646,8 @@ private:
                 walk();
                 for (std::size_t i = 0; i < code.size(); ++i) {
                     if (removed[i]) continue;
-                    auto unneeded = options_.combine_addresses ? fold_symbol_address(function, code, i, removed, after) : 0U;
+                    auto unneeded = options_.combine_addresses ? fold_symbol_address(
+                        function, code, i, removed, after, repeated_stores) : 0U;
                     if (!unneeded && fold_stored_constant(function, code, i, removed, after)) unneeded = 1;
                     while (unneeded) discard(i - --unneeded);
                 }

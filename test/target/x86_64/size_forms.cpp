@@ -3,6 +3,9 @@
 #include <cstdint>
 
 extern "C" {
+extern thread_local uint32_t *error_code;
+extern uint32_t first, second, third, fourth;
+uint32_t choose_error(uint32_t);
 int feed(int64_t x, int n) { return static_cast<int>(x >> 32) + n; }
 int negative_call(int64_t);
 uint64_t zero_extended();
@@ -17,4 +20,9 @@ int main() {
     if (last_arg(1, 2, 3, 4, 0x123456789abcdef0ULL) != 0x123456789abcdef0ULL) return 3;
     if (negative_call(INT64_C(0x300000001)) != 2) return 4;
     if (zero_extended() != UINT32_MAX - 1) return 5;
+    if (choose_error(0) || error_code != &first) return 6;
+    if (choose_error(6) || error_code != &second) return 7;
+    if (choose_error(9) || error_code != &third) return 8;
+    if (choose_error(14) || error_code != &fourth) return 9;
+    if (choose_error(11) != 11 || error_code != &fourth) return 10;
 }
