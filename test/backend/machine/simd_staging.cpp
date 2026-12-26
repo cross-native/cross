@@ -42,6 +42,9 @@ ABI double simd_abc(double, double, double);
 ABI double simd_right(double, double, double);
 ABI double simd_choose(double, double, double, int);
 ABI double simd_pressure(volatile double*);
+ABI int simd_round(float*);
+ABI float simd_live(float*);
+ABI void simd_reciprocals(float*, float*, int);
 ABI void simd_compare();
 ABI void simd_shuffle();
 ABI float simd_lanes(std::uintptr_t, float);
@@ -53,6 +56,11 @@ ABI std::uint32_t simd_reduce_octet(std::uint32_t);
 }
 
 int main() {
+    float p[] = {2.75f, -2.75f}, q[] = {-4.0f, 8.0f};
+    if (simd_round(p) != 3 || simd_round(p + 1) != -3) return 1;
+    if (simd_live(p) != 5.5f || simd_live(p + 1) != -6.5f) return 1;
+    simd_reciprocals(p, q, 2);
+    if (p[0] != 1.0f / 5.5f || p[1] != -1.0f / 5.5f || q[0] != -0.125f || q[1] != 0.0625f) return 1;
     double data[16];
     for (int i = 0; i < 16; ++i) data[i] = i + 1;
     if (simd_pressure(data) != 136.0 || simd_call(3, -4, 13) != 28) return 1;

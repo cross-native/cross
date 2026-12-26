@@ -115,3 +115,22 @@ global f64 simd_pressure(volatile f64 *p) {
 global f64 simd_call(in f64 x, in f64 y, in f64 z) {
     return simd_varargs(z, x, y) + x;
 }
+
+global i32 simd_round(f32* p) {
+    const f32 x = *p;
+    return (i32)(x < 0.0f32 ? x - 0.5f32 : x + 0.5f32);
+}
+
+global f32 simd_live(f32* p) {
+    const f32 x = *p;
+    const f32 a = x - 0.5f32;
+    const f32 b = x + 0.5f32;
+    return (x < 0.0f32 ? a : b) + a;
+}
+
+global void simd_reciprocals(f32* p, f32* q, in i32 n) {
+    for (i32 i = 0; i < n; ++i) {
+        p[i] = 1.0f32 / (p[i] * 2.0f32);
+        q[i] = 1.0f32 / (q[i] * 2.0f32);
+    }
+}

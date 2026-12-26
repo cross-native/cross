@@ -59,13 +59,26 @@ for mode, flags in (("colored", []), ("spilled", ["-fno-register-allocation"])):
         run(args.cc, "-target", "x86_64-unknown-linux-gnu", f"-mabi={args.abi}", "-O3",
             "-fno-eval-calls", "-fcheck-machine-writes", "-S", fixture / f"{stem}.x", "-o", asm)
         text = asm.read_text()
-        abc = text.split("\nsimd_abc:\n")[1].split("\n.size simd_abc,")[0]
+        def body(name):
+            return text.split(f"\n{name}:\n")[1].split(f"\n.size {name},")[0]
+
+        abc = body("simd_abc")
         assert "movaps" not in abc and all(f"%xmm{i}" in abc for i in range(3)), abc
-        call = text.split("\nsimd_call:\n")[1].split("\n.size simd_call,")[0]
+        call = body("simd_call")
         assert re.search(r"movb\s+\$3, %al", call), call
+        pressure = body("simd_pressure")
+        assert len(set(re.findall(r"%xmm[0-9]+", pressure))) == 16, pressure
         if args.abi == "sysv_abi":
-            pressure = text.split("\nsimd_pressure:\n")[1].split("\n.size simd_pressure,")[0]
-            assert len(set(re.findall(r"%xmm[0-9]+", pressure))) == 16 and "%rsp" not in pressure, pressure
+            assert "%rsp" not in pressure, pressure
+            rounded = body("simd_round")
+            assert "cmpltss" in rounded and "andnps" in rounded, rounded
+            assert "movaps" not in rounded.split("cmpltss")[1], rounded
+            reciprocals = body("simd_reciprocals")
+            assert "divss" in reciprocals and "movaps" not in reciprocals, reciprocals
+        else:
+            for i in range(6, 16):
+                save = re.search(rf"movdqu\s+%xmm{i}, (\d+\(%rsp\))", pressure)
+                assert save and re.search(rf"movdqu\s+{re.escape(save[1])}, %xmm{i}\b", pressure), pressure
     for form in forms:
         assert f"x86.simd.{form}" in dump, f"{mode} {args.isa} lacks {form}\n{dump}"
     assert not re.search(r"x86\.(vcmp\.|vreduce\.|vextract |vinsert |vsplat[ .]|vbroadcast\.|vbswap16)", dump)

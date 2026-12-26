@@ -23028,6 +23028,30 @@ private:
                 }
             }
 
+            // A shared SSE dividend or minuend needs a copy at every
+            // destructive use unless one result took its register. In
+            // that case keep the literal. Otherwise materialize it in
+            // the results directly and drop the hoisted load.
+            if (!avx && options_.optimize_for == OptimizationGoal::Speed) {
+                auto& colors = current_.virtual_register_assignments;
+                for (std::uint32_t id = 0; id < count; ++id) {
+                    auto& range = problem.values[id];
+                    if (!colors[id] || !current_.rematerialized_immediates[id] ||
+                        !defining[id] || defining[id]->opcode != Opcode::Fconstant ||
+                        range.uses < 2 || range.destructive.size() != range.uses) continue;
+                    if (std::ranges::all_of(range.destructive, [&](auto other) {
+                        const auto* use = defining[other];
+                        return colors[other] && colors[other] != colors[id] && use &&
+                            (use->opcode == Opcode::Fdiv || use->opcode == Opcode::Fsub) &&
+                            use->uses.front().id == id;
+                    })) {
+                        colors[id].reset();
+                        // A home-effect retry must leave the recipe in place.
+                        range.active = false;
+                        range.candidates.clear();
+                    }
+                }
+            }
             native::settle_home_register_effects(current_, file, own, policy, problem);
             if (options_.cprop_registers) {
                 problem.home_effects = home_effects;
@@ -23735,15 +23759,20 @@ private:
             : native::MachineLiveness{};
         const auto unit = [&](auto reg) { return register_unit(current_, reg); };
         for (auto& block : current_.blocks) {
-            std::vector<bool> dead_store_source(block.instructions.size());
+            std::vector<bool> dead_input(block.instructions.size());
             if (immediate_stores) {
                 native::walk_liveness(block, live.blocks[live.index(block.id)], unit, phi_instruction,
                     [&](std::size_t index, const auto&, const auto& after) {
                         const auto& store = block.instructions[index];
+                        if (store.opcode == Opcode::Fselect && store.uses.size() == 4) {
+                            const auto truth = unit(store.uses[2]);
+                            dead_input[index] = truth && !after.contains(*truth);
+                            return;
+                        }
                         if (store.opcode != Opcode::PointerStore && store.opcode != Opcode::IndexedStore &&
                             store.opcode != Opcode::Store && store.opcode != Opcode::GlobalStore) return;
                         const auto color = unit(store.uses.back());
-                        dead_store_source[index] = !color || !after.contains(*color);
+                        dead_input[index] = !color || !after.contains(*color);
                     });
             }
             std::vector<machine::Instruction> code;
@@ -24118,6 +24147,25 @@ private:
                         auto right = operation.uses[1];
                         const auto pred = operation.condition_predicate;
                         if (pred == Opcode::FcmpGt || pred == Opcode::FcmpGe) std::swap(left, right);
+                        // SSE2 can consume a dead true arm in place. The
+                        // comparison overwrites the other accumulator and
+                        // its mask is still intact when ANDN reads it.
+                        const auto index = static_cast<std::size_t>(&operation - block.instructions.data());
+                        if (!avx && !subtarget_.has_feature(Feature::Sse41) && dead_input[index] &&
+                            destination && destination == assigned(left)) {
+                            const auto truth = assigned(operation.uses[2]);
+                            const auto falsity = assigned(operation.uses[3]);
+                            if (truth && falsity && truth != destination && falsity != destination &&
+                                truth != falsity) {
+                                const auto rhs = place(right, x1);
+                                emit(Opcode::ScalarMaskCompare, *destination, {left, rhs}, true);
+                                code.back().condition_predicate = pred;
+                                emit(Opcode::ScalarMaskAnd, *truth, {operation.uses[2], *destination}, true);
+                                emit(Opcode::ScalarMaskAndNot, *destination, {*destination, operation.uses[3]}, true);
+                                emit(Opcode::ScalarMaskOr, target, {*destination, *truth}, true);
+                                continue;
+                            }
+                        }
                         const auto lhs = avx ? place(left, x1) : move_to(left, x0);
                         const auto rhs = place(right, avx ? x2 : x1);
                         emit(Opcode::ScalarMaskCompare, x0, {lhs, rhs}, !avx);
@@ -24454,7 +24502,7 @@ private:
                 // An immediate store saves the instruction that constructs
                 // its only data operand. Zeroing a register can be shorter.
                 const auto stored_immediate = [&](machine::Register target) -> std::optional<machine::ImmediateOperand> {
-                    if (!dead_store_source[static_cast<std::size_t>(&operation - block.instructions.data())] ||
+                    if (!dead_input[static_cast<std::size_t>(&operation - block.instructions.data())] ||
                         code.empty() || code.back().opcode != Opcode::Constant ||
                         target.kind != machine::RegisterKind::Virtual || reads[target.id] != 1 ||
                         code.back().defs.size() != 1 || code.back().defs.front() != target ||
@@ -24570,7 +24618,7 @@ private:
                     // Keep the cast when it also defines a live register or
                     // when address preparation separates it from the store.
                     const auto store_index = static_cast<std::size_t>(&operation - block.instructions.data());
-                    if (narrow_stores && color && dead_store_source[store_index] && !operation.patch &&
+                    if (narrow_stores && color && dead_input[store_index] && !operation.patch &&
                         target.kind == machine::RegisterKind::Virtual && target.mode == machine::i32 &&
                         reads[target.id] == 1 &&
                         !code.empty() && code.back().opcode == Opcode::Trunc) {
