@@ -1157,9 +1157,13 @@ public:
         }
         if (store) {
             if (!stores_.empty()) follows(stores_.back());
-            for (const auto load : loads_) {
-                if (overlap(load, index)) follows(load);
-            }
+            // Stores form a chain. The first overlapping store orders
+            // this load before every subsequent store as well.
+            std::erase_if(loads_, [&](auto load) {
+                if (!overlap(load, index)) return false;
+                follows(load);
+                return true;
+            });
             stores_.push_back(index);
         } else if (current.may_load) {
             const auto last = std::find_if(
