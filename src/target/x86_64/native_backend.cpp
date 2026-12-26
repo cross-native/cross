@@ -29479,6 +29479,34 @@ private:
         return true;
     }
 
+    // XCHG with the accumulator saves the ModRM byte. It destroys
+    // the source, so require a last use and an unpreserved register.
+    void compact_accumulator_copy(const machine::Function& function, machine::Instruction& op,
+                                  const native::LiveSet& after) const {
+        const bool wide = op.opcode == Opcode::SimdMovq;
+        if ((!wide && op.opcode != Opcode::SimdMovl) || op.patch || op.has_side_effects ||
+            op.may_load || op.may_store || op.frame_effect || !op.clobbers.empty() ||
+            !op.register_reservations.empty() || op.operands.size() != 2 ||
+            op.defs.empty() || op.uses.size() != 1) return;
+        const auto* from = std::get_if<machine::RegisterOperand>(&op.operands.front());
+        const auto* to = std::get_if<machine::RegisterOperand>(&op.operands.back());
+        if (!from || !to) return;
+        const auto* src = selected_view(function, from->value);
+        const auto* dst = selected_view(function, to->value);
+        if (!src || !dst || src->register_class != RegisterClass::integer ||
+            dst->register_class != RegisterClass::integer || src->storage_id == dst->storage_id ||
+            src->storage_name == "rsp" || dst->storage_name == "rsp" ||
+            (src->encoding_number && dst->encoding_number) || after.contains(src->storage_id) ||
+            !same_storage(function, from->value, op.uses.front()) ||
+            !std::ranges::all_of(op.defs, [&](auto def) { return same_storage(function, to->value, def); }) ||
+            (wide && stack_move_bytes(function, op) == 2) ||
+            !boundary_may_clobber(hir_, dynamic_plans_, function.source, *canonical_storage_view({src->storage_id})) ||
+            register_reserved(subtarget_.target(), options_, *abi_model(function.abi), src->storage_name))
+            return;
+        op.opcode = wide ? Opcode::ScalarXchgq : Opcode::ScalarXchgl;
+        op.clobbers.push_back(machine::Register::physical_register({src->storage_id}, machine::i64));
+    }
+
     void compact_integer_forms(machine::Function& function) const {
         if (!options_.peephole2 && !options_.fold_memory_operands) return;
         const auto live = native::unit_liveness(function, flags_storage.value + 1, phi_instruction, true);
@@ -29578,6 +29606,11 @@ private:
                     if (!unneeded && fold_stored_constant(function, code, i, removed, after)) unneeded = 1;
                     while (unneeded) discard(i - --unneeded);
                 }
+            }
+            if (options_.peephole2 && optimizing_for_size(options_) && !hir_.function(function.source).naked) {
+                walk();
+                for (std::size_t i = 0; i < code.size(); ++i)
+                    if (!removed[i]) compact_accumulator_copy(function, code[i], after[i]);
             }
             std::size_t index = 0;
             std::erase_if(code, [&](const auto&) { return removed[index++]; });
@@ -31981,6 +32014,9 @@ private:
             else size += std::in_range<std::int8_t>(static_cast<std::int64_t>(*literal)) ||
                 (*literal >> 7U) == 0x1FFFFFF ? 1U : name.ends_with('w') ? 2U : 4U;
         }
+        if ((op.opcode == Opcode::ScalarXchgl || op.opcode == Opcode::ScalarXchgq) &&
+            registers.size() == 2 && !op.may_store && !op.may_load)
+            return 1U + rex;
         if (op.opcode == Opcode::DividendSign) return bits == 64 ? 2 : 1;
         return size + rex + address + displacement;
     }
