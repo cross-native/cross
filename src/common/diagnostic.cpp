@@ -115,10 +115,14 @@ void DiagnosticBuffer::replay(Diagnostics& diagnostics, Errors errors) const {
     bool suppress_notes = false;
     for (const auto& report : reports_) {
         if (report.level != DiagnosticLevel::Note) {
-            suppress_notes = errors == Errors::OncePerLocation &&
-                report.level == DiagnosticLevel::Error && report.location.valid() &&
-                !seen.emplace(report.location.file, report.location.offset, report.location.line,
-                              report.location.column, report.message).second;
+            suppress_notes = false;
+            if (errors == Errors::OncePerLocation &&
+                report.level == DiagnosticLevel::Error && report.location.valid()) {
+                // A macro can supply many tokens at the same invocation.
+                const auto site = report.location.file->logical_location(report.location);
+                suppress_notes = !seen.emplace(site.file, site.offset, site.line, site.column,
+                                                report.message).second;
+            }
         }
         if (suppress_notes) continue;
         if (report.warning) diagnostics.warning(*report.warning, report.location, report.message);

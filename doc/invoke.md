@@ -910,6 +910,8 @@ dependencies, or evaluation output. Scripts run their usual evaluation checks.
 A source or evaluation error still stops stages that require valid input.
 `-Wfatal-errors` stops at the first error, including a promoted warning.
 `-Wno-fatal-errors` restores the usual handling.
+If several tokens in a macro expansion cause the same machine selection
+error, the compiler reports it once at that invocation.
 
 An unknown `-WNAME` is an error. As in GCC, an unknown `-Wno-NAME` is accepted
 and noted only when the compilation reports a diagnostic that it may have been
