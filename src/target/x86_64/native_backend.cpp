@@ -7369,7 +7369,12 @@ public:
           options_(options),
           diagnostics_(diagnostics) {}
 
-    machine::Module run() {
+    machine::Module run(const mir::ManagedFunction* only) {
+        if (only) {
+            machine::Module result;
+            if (auto body = lower_function(*only)) result.functions.push_back(std::move(*body));
+            return result;
+        }
         const auto jobs = options_.print_machine_after.empty() ? options_.jobs : 1;
         std::vector<std::optional<machine::Function>> lowered(managed_.functions.size());
         native::run_function_jobs(lowered.size(), jobs, diagnostics_,
@@ -34324,10 +34329,11 @@ machine::Module lower_managed_machine(const mir::ManagedModule& managed,
                                       const DynamicAbiPlans& dynamic_plans,
                                       const Subtarget& subtarget,
                                       const CompilerOptions& options,
-                                      Diagnostics& diagnostics) {
+                                      Diagnostics& diagnostics,
+                                      const mir::ManagedFunction* only) {
     auto result = MachineLowerer(
         managed, hir_module, manual_plans, dynamic_plans, subtarget, options,
-        diagnostics).run();
+        diagnostics).run(only);
     if (diagnostics.errors() == 0) {
         AssemblyEmitter emitter(result, hir_module, manual_plans, dynamic_plans, subtarget,
                                 options, diagnostics);

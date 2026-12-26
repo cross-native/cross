@@ -2482,6 +2482,9 @@ int run_cc(int argc, char** argv, Diagnostics& diagnostics, CompilerOptions& opt
         } else if (group_options.measure_inline_sizes) {
             for (const auto& f : functions) append_extent(hir_module.function(f.function), f, sizes);
         }
+        output.constant_store_packs = managed_mir.has_constant_store_packs;
+        if (!debug.active()) managed_mir = {};
+        raw_mir = {};
         if (measure_rows) {
             for (const auto& body : functions) {
                 const auto& entity = hir_module.function(body.function);
@@ -2540,9 +2543,6 @@ int run_cc(int argc, char** argv, Diagnostics& diagnostics, CompilerOptions& opt
         }
         auto text = native::emit_module_assembly(codegen_module, std::move(functions),
                                                  *subtarget, group_options, messages);
-        output.constant_store_packs = managed_mir.has_constant_store_packs;
-        if (!debug.active()) managed_mir = {};
-        raw_mir = {};
         output.body = debug.finish(std::move(text));
         output.header = std::move(managed.header) + debug_files.directives();
         return messages.errors() == 0;

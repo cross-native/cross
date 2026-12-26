@@ -559,6 +559,8 @@ void note_uncached(const CompilerOptions& options, Diagnostics& diagnostics, std
 bool cacheable_functions(const TargetBackend& backend, const mir::ManagedModule& managed,
                          const hir::Module& hir, const Subtarget& target,
                          const CompilerOptions& options, Diagnostics& diagnostics) {
+    if (!options.whole_program || !options.function_sections ||
+        (!options.fit_function_cache && resolved_text(options, "f.incremental-cache").empty())) return false;
     // The driver notes the reasons that hold for every group.
     if (!uncached_job(options, target, options.group_sections != nullptr).empty()) return false;
     std::string reason;

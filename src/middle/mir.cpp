@@ -937,10 +937,14 @@ public:
             result_.functions.push_back(std::move(*lowered));
             function.ownership = hir::BodyOwnership::ManagedMir;
         };
+        const auto lower = [&](hir::Function& function) {
+            auto body = lower_if_eligible(function);
+            if (body && release) release(function);
+            publish(function, std::move(body));
+        };
         if (options_.jobs == 1) {
             for (auto& function : hir_.functions)
-                if (function.ownership == hir::BodyOwnership::ManagedAst)
-                    publish(function, lower_if_eligible(function));
+                if (function.ownership == hir::BodyOwnership::ManagedAst) lower(function);
             return std::move(result_);
         }
         std::vector<hir::Function*> bodies;
@@ -949,7 +953,7 @@ public:
                 bodies.push_back(&function);
         const auto workers = worker_count(bodies.size(), options_.jobs);
         if (workers < 2) {
-            for (auto* function : bodies) publish(*function, lower_if_eligible(*function));
+            for (auto* function : bodies) lower(*function);
             return std::move(result_);
         }
         if (!hir_.alias_cache_mutex)
@@ -982,7 +986,7 @@ public:
             for (std::size_t offset = 0; offset < count; ++offset) {
                 auto& function = *bodies[first + offset];
                 auto& result = pending[offset];
-                if (result.retry) publish(function, lower_if_eligible(function));
+                if (result.retry) lower(function);
                 else {
                     result.messages.replay(diagnostics_);
                     publish(function, std::move(result.body));

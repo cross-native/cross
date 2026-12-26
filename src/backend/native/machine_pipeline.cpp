@@ -50,13 +50,10 @@ mir::ManagedAssembly run_machine_pipeline(
     const CompilerOptions& options, DebugInfo& debug, Diagnostics& diagnostics) {
     DiagnosticBuffer buffer;
     Diagnostics selection(diagnostics, buffer);
-    if (options.whole_program && options.function_sections &&
-        (options.fit_function_cache || !resolved_text(options, "f.incremental-cache").empty())) {
-        if (auto result = backend.incremental_assembly(managed_module, hir_module, subtarget,
-                                                       options, debug, selection)) {
-            buffer.replay(diagnostics, DiagnosticBuffer::Errors::OncePerLocation);
-            return std::move(*result);
-        }
+    if (auto result = backend.incremental_assembly(managed_module, hir_module, subtarget,
+                                                   options, debug, selection)) {
+        buffer.replay(diagnostics, DiagnosticBuffer::Errors::OncePerLocation);
+        return std::move(*result);
     }
     auto module = backend.lower_machine(managed_module, hir_module, subtarget, options, selection);
     auto assembly = finish_machine_pipeline(std::move(module), backend, managed_module, hir_module,

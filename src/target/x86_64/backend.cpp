@@ -476,9 +476,20 @@ public:
     std::optional<mir::ManagedAssembly> incremental_assembly(
         mir::ManagedModule& managed, hir::Module& hir_module, const Subtarget& subtarget,
         const CompilerOptions& options, native::DebugInfo&, Diagnostics& diagnostics) const override {
-        if (!native::cacheable_functions(*this, managed, hir_module, subtarget, options, diagnostics)) return {};
-        native::FunctionCache cache(hir_module, subtarget, options);
-        if (!cache.active()) return {};
+        std::optional<native::FunctionCache> cache;
+        if (native::cacheable_functions(*this, managed, hir_module, subtarget, options, diagnostics)) {
+            cache.emplace(hir_module, subtarget, options);
+            if (!cache->active()) return {};
+        } else {
+            // The same jobs can print directly without a cache key. Keep
+            // module-wide state and ordered side outputs on the module path.
+            if (managed.functions.size() < 2 || options.debug_info || options.group_sections ||
+                !options.print_machine_after.empty() || !managed.probe_functions.empty() ||
+                subtarget.lacks_instructions()) return {};
+            for (const auto& body : managed.functions)
+                for (const auto& value : body.values)
+                    if (value.rare.get() && value.rare->patch_sink) return {};
+        }
         DiagnosticBuffer messages;
         Diagnostics local(diagnostics, messages);
         const auto manual = build_manual_abi_plans(hir_module, subtarget.target(), subtarget, options, local, &managed);
@@ -493,36 +504,39 @@ public:
             lower_jobs(managed, hir_module, dynamic, options, local,
                        [&](std::size_t index, Diagnostics& worker, bool summarize) -> std::optional<native::PrivateCallSummary> {
                 const auto& body = managed.functions[index];
-                const auto& entity = hir_module.function(body.source);
-                const native::FunctionInputs inputs{body, hir_module, subtarget, options, nullptr, false,
-                    mir::sample_block_counts(managed, body, hir_module), {}};
-                auto key = cache.key(inputs);
-                DynamicAbiKey plans;
-                for (auto id : key.functions) plans.put(dynamic.find({id}));
-                key.append(plans.bytes);
-                functions[index] = cache.evaluate(key, entity, worker, hits[index],
-                    [&](Diagnostics& fresh) -> std::optional<native::FunctionResult> {
-                        mir::ManagedModule single;
-                        single.functions.push_back(body);
-                        single.sample_profile = managed.sample_profile;
-                        auto module = lower_managed_machine(single, hir_module, manual, dynamic,
-                                                            subtarget, options, fresh);
-                        if (!native::prepare_machine_assembly(module, *this, hir_module, subtarget, options, fresh))
-                            return {};
-                        auto emitted = x86_64::emit_managed_machine_assembly(
-                            module, hir_module, manual, dynamic, subtarget, options, fresh);
-                        if (emitted.functions.size() != 1) return {};
-                        auto assembly = std::move(emitted.functions.front());
-                        std::optional<native::PrivateCallSummary> summary;
-                        if (summarize) summary = written_registers(module.functions.front());
-                        if (assembly.unit_literals) pooled[index] = std::move(module.functions.front());
-                        return native::FunctionResult{std::move(assembly), std::move(summary), {}};
-                    });
+                const auto compile = [&](Diagnostics& fresh) -> std::optional<native::FunctionResult> {
+                    auto module = lower_managed_machine(managed, hir_module, manual, dynamic,
+                                                        subtarget, options, fresh, &body);
+                    if (!native::prepare_machine_assembly(module, *this, hir_module, subtarget, options, fresh))
+                        return {};
+                    auto emitted = x86_64::emit_managed_machine_assembly(
+                        module, hir_module, manual, dynamic, subtarget, options, fresh);
+                    if (emitted.functions.size() != 1) return {};
+                    auto assembly = std::move(emitted.functions.front());
+                    std::optional<native::PrivateCallSummary> summary;
+                    if (summarize) summary = written_registers(module.functions.front());
+                    // Functions sharing literals must see earlier entries in unit order.
+                    if (assembly.unit_literals) pooled[index] = std::move(module.functions.front());
+                    return native::FunctionResult{std::move(assembly), std::move(summary), {}};
+                };
+                if (!cache) {
+                    functions[index] = compile(worker);
+                } else {
+                    const native::FunctionInputs inputs{body, hir_module, subtarget, options, nullptr, false,
+                        mir::sample_block_counts(managed, body, hir_module), {}};
+                    auto key = cache->key(inputs);
+                    DynamicAbiKey plans;
+                    for (auto id : key.functions) plans.put(dynamic.find({id}));
+                    key.append(plans.bytes);
+                    functions[index] = cache->evaluate(key, hir_module.function(body.source), worker,
+                                                       hits[index], compile);
+                }
                 return functions[index] ? functions[index]->summary : std::nullopt;
             });
         } catch (const native::UnmodeledCacheRead&) {
             return {};
         }
+        // Replay diagnostics in phase order through the ordinary pipeline.
         if (!messages.empty() || std::ranges::any_of(functions, [](const auto& f) { return !f; })) return {};
 
         machine::Module shared;
@@ -542,7 +556,7 @@ public:
             list_call_interfaces(managed, hir_module, manual, dynamic, subtarget, options);
         mir::ManagedAssembly result;
         for (auto& function : functions) result.functions.push_back(std::move(function->assembly));
-        cache.report(hits);
+        if (cache) cache->report(hits);
         return result;
     }
 

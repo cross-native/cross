@@ -58,7 +58,8 @@ machine::Module lower_managed_machine(const mir::ManagedModule& managed,
                                       const DynamicAbiPlans& dynamic_plans,
                                       const Subtarget& subtarget,
                                       const CompilerOptions& options,
-                                      Diagnostics& diagnostics);
+                                      Diagnostics& diagnostics,
+                                      const mir::ManagedFunction* only = nullptr);
 
 // Whether argument `index` of a managed call, a record, can be read from
 // memory as the call starts: its ABI places it on the stack, or passes the
