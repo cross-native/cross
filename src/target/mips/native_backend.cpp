@@ -18,6 +18,7 @@
 #include "backend/native/private_registers.hpp"
 #include "backend/native/register_allocation.hpp"
 #include "backend/native/register_verifier.hpp"
+#include "backend/native/variable_locations.hpp"
 #include "common/control_flow.hpp"
 #include "model/model.hpp"
 #include "middle/known_extension.hpp"
@@ -16356,9 +16357,9 @@ private:
         const unsigned register_bits = mips3 ? 64U : 32U;
         std::vector<const machine::Instruction*> definitions(count);
         std::vector<unsigned> uses(count);
-        std::vector<std::vector<const machine::Instruction*>> readers(count);
-        for (const auto& block : function.blocks) {
-            for (const auto& instruction : block.instructions) {
+        std::vector<std::vector<machine::Instruction*>> readers(count);
+        for (auto& block : function.blocks) {
+            for (auto& instruction : block.instructions) {
                 for (const auto definition : instruction.defs) {
                     if (definition.kind == machine::RegisterKind::Virtual &&
                         definition.id < count) {
@@ -16881,7 +16882,51 @@ private:
             return demanded;
         };
 
+        // The high bits of a narrow load matter to an extension but not
+        // to a zero test. A full low mask after a sign extension also asks
+        // for zero extension. Let the load supply it for all readers.
         bool changed = false;
+        std::vector<bool> masked(count);
+        for (auto& block : function.blocks) {
+            for (auto& load : block.instructions) {
+                if (!load.may_load || load.patch || load.defs.size() != 1) continue;
+                const auto source = load.defs.front();
+                if (!integer(source) || (source.mode.bits != 8 && source.mode.bits != 16) ||
+                    uses[source.id] != readers[source.id].size()) continue;
+                Opcode replacement;
+                switch (decode_opcode(load.opcode)) {
+                case Opcode::LoadSigned: replacement = Opcode::LoadUnsigned; break;
+                case Opcode::PointerLoadSigned: replacement = Opcode::PointerLoadUnsigned; break;
+                case Opcode::IndexedLoadSigned: replacement = Opcode::IndexedLoadUnsigned; break;
+                case Opcode::GlobalLoadSigned: replacement = Opcode::GlobalLoadUnsigned; break;
+                default: continue;
+                }
+                bool needed = false;
+                const auto accepts = [&](const machine::Instruction* use) {
+                    if (use->patch || use->kind != machine::InstructionKind::Target) return false;
+                    if (use->opcode == Opcode::CmpEq || use->opcode == Opcode::CmpNe)
+                        return right_constant(*use) == 0;
+                    if (use->opcode == Opcode::Sext && use->defs.size() == 1 && integer(use->defs.front())) {
+                        const auto id = use->defs.front().id;
+                        if (uses[id] != 1 || readers[id].empty()) return false;
+                        const auto& mask = *readers[id].front();
+                        if (mask.patch || mask.opcode != Opcode::And ||
+                            right_constant(mask) != low_mask(source.mode.bits)) return false;
+                    } else if (use->opcode != Opcode::Zext) return false;
+                    needed = true;
+                    return true;
+                };
+                if (!std::ranges::all_of(readers[source.id], accepts) || !needed) continue;
+                load.opcode = replacement;
+                for (auto* use : readers[source.id]) {
+                    if (use->opcode != Opcode::Sext) continue;
+                    masked[use->defs.front().id] = true;
+                    use->opcode = Opcode::Zext;
+                }
+                changed = true;
+            }
+        }
+        if (changed) native::discard_debug_values(function, masked);
         // A rewrite may leave a truncation the only reader of a value,
         // so truncations are visited again until nothing changes.
         for (bool progress = true; progress;) {

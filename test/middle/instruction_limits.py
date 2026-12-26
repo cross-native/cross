@@ -52,7 +52,7 @@ LIMITS = {
     ("narrow_shifts", "x86_64"): "loaded_half 3 shr*0, loaded_byte 3",
     ("narrow_shifts", "aarch64"): "loaded_half 2 ubfx, loaded_byte 2 ubfx",
     ("narrow_shifts", "vr4300"): """loaded_half 3 srl, loaded_byte 3 srl, top_bit 3 srl, set_byte 3, set_signed 7,
-        is_minus 4, same_low 5""",
+        is_minus 4, same_low 5, as_byte 1 lbu, as_half 1 lhu, masked_half 1 lhu, tagged_half 6 lhu andi*0""",
     ("range_values", "x86_64"): """letter 4 setbe, early_letter 5 setbe, not_letter 4 seta, outside 3 seta,
         adjacent 4 setbe, nested 6 setbe, chosen 4 setbe, either_case 4 andl, neither_case 4 andl, all 1, none 1""",
     ("range_values", "aarch64"): """letter 3 cset*1, early_letter 4 cset*1, not_letter 3 cset*1, outside 3 cset*1,

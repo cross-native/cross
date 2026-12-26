@@ -22,6 +22,23 @@
 [[noinline]] global bool same_low(i32 a, i32 b) { return (u8)a == (u8)b; }
 [[noinline]] global bool same_mixed(const i8 *p, i32 b) { return (u8)*p == (u8)b; }
 
+// A zero test accepts either extension. A signed comparison does not.
+[[noinline]] global u32 as_byte(const i8 *p) { return (u8)*p; }
+[[noinline]] global u16 as_half(const i16 *p) { return (u16)*p; }
+[[noinline]] global u32 masked_half(const i16 *p) {
+    const i32 wide = *p;
+    return wide & 65535;
+}
+[[noinline]] global u32 tagged_half(const i16 *p, u32 tag) {
+    const i16 x = *p;
+    return x ? tag | (u16)x : 0;
+}
+[[noinline]] global i32 signed_and_unsigned(const i16 *p) {
+    const i16 x = *p;
+    return x < 0 ? 65536 + (u16)x : (u16)x;
+}
+[[noinline]] global u32 partial(const i16 *p) { return (u32)*p & 0xffffffu32; }
+
 struct halves { u16 low : 5; u16 middle : 7; u16 high : 4; };
 union shared { i16 whole; struct halves parts; u8 bytes[2]; };
 [[noinline]] global i32 sum_parts(const union shared *p) {
@@ -37,6 +54,8 @@ static i32 below(i32 value, i32 modulus) {
 }
 
 global u32 test_entry() {
+    const i16 zero = 0;
+    if (tagged_half(&zero, 65536u32) != 0) return 20;
     union shared one;
     one.whole = 1;
     const bool little = one.bytes[0] == 1;
@@ -44,6 +63,13 @@ global u32 test_entry() {
         const i16 half = (i16)v;
         const i8 byte = (i8)(v / 7);
         const i32 number = byte;
+        if (as_byte(&byte) != (u32)below(number, 256)) return 15;
+        const u32 raw = (u32)below(v, 65536);
+        if (as_half(&half) != raw) return 21;
+        if (masked_half(&half) != raw) return 16;
+        if (tagged_half(&half, 65536u32) != (v ? raw + 65536u32 : 0u32)) return 17;
+        if (signed_and_unsigned(&half) != (i32)raw + (v < 0 ? 65536 : 0)) return 18;
+        if (partial(&half) != (u32)below(v, 16777216)) return 19;
         if (loaded_half(&half) != (u32)(below(v, 65536) / 32)) return 1;
         if (loaded_word(&half) != (u32)(below(v, 65536) / 32)) return 2;
         if (loaded_byte(&byte) != (u32)(below(number, 256) / 8)) return 3;

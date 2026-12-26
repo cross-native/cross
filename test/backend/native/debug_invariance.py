@@ -87,6 +87,9 @@ def check_locations(cc, arch, flags, tests, directory):
         values = variables(source, [*flags, "-O3", "-fpeel-loops", "-fpeel-limit=300"])
         for step in range(3):
             assert f"DW_OP_constu 0x{step}, DW_OP_stack_value" in values["j"], values["j"]
+        # The unsigned load no longer holds the signed intermediate.
+        wide = variables("middle/narrow_shifts.x", [*flags, "-O2"])["wide"]
+        assert "DW_AT_location" not in wide and "DW_AT_const_value" not in wide, wide
         tied = variables(source, [*MIPS32R2, "-O2"])
         # The incoming argument is still in a0 before INS. Its replacement
         # travels across the call in a saved register, never via the staging copy.
@@ -140,7 +143,7 @@ def main():
     if args.arch in ("mips", "powerpc"):
         cases.append("middle/index_sums.x")
     cases.extend({
-        "mips": ["backend/native/shrink_wrap/mips.x", "middle/loop_shapes.x"],
+        "mips": ["backend/native/shrink_wrap/mips.x", "middle/loop_shapes.x", "middle/narrow_shifts.x"],
         "aarch64": ["target/aarch64/codegen/tail_frames.x",
                     "target/aarch64/codegen/schedule_loads.x",
                     "target/aarch64/codegen/preschedule.x", "middle/call_restores.x",
