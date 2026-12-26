@@ -751,18 +751,23 @@ private:
             }
             return result;
         }
+        // Recursive queries can rehash the table, but references stay
+        // valid. A new path changes the bounds, never the SSA type.
+        auto& memo = memo_[id.value];
+        if (memo.bounds.bits && memo.generation == generation_) return memo.bounds;
         const auto& value = function_.values[id.value];
-        const auto bits = integer_bits(value.type);
+        const auto bits = memo.bounds.bits ? memo.bounds.bits : integer_bits(value.type);
         if (bits == 0) return std::nullopt;
-        if (const auto found = memo_.find(id.value);
-            found != memo_.end() && found->second.generation == generation_) {
-            return found->second.bounds;
+        // A depth-limited query must still install the type bounds. Only
+        // a previous exact answer can stand for the constant itself.
+        if (value.kind == ValueKind::ConstantInteger && depth < depth_limit &&
+            memo.bounds.bits && exact(memo.bounds)) {
+            memo.generation = generation_;
+            return memo.bounds;
         }
-        auto result = depth < depth_limit ? compute(id, bits, depth)
-                                          : type_bounds(value.type, bits);
-        if (const auto narrowed = meet(result, type_bounds(value.type, bits))) {
-            result = *narrowed;
-        }
+        const auto type = type_bounds(value.type, bits);
+        auto result = depth < depth_limit ? compute(id, bits, depth, memo) : type;
+        if (const auto narrowed = meet(result, type)) result = *narrowed;
         if (const auto known = known_.find(id.value); known != known_.end()) {
             if (const auto narrowed = meet(result, known->second)) {
                 result = *narrowed;
@@ -771,7 +776,8 @@ private:
                 result = known->second;
             }
         }
-        memo_.insert_or_assign(id.value, Memo{generation_, result});
+        memo.generation = generation_;
+        memo.bounds = result;
         return result;
     }
 
@@ -823,7 +829,13 @@ private:
         return *plain_;
     }
 
-    Bounds compute(ValueId id, unsigned bits, unsigned depth) {
+    struct Memo {
+        std::uint64_t generation{};
+        Bounds bounds;
+        bool active{};
+    };
+
+    Bounds compute(ValueId id, unsigned bits, unsigned depth, Memo& memo) {
         const auto& value = function_.values[id.value];
         const auto full = full_bounds(bits);
         const auto operand = [&](std::size_t index) {
@@ -988,7 +1000,8 @@ private:
                                                            : full;
         }
         case ValueKind::Phi: {
-            if (!active_.insert(id.value).second) return full;
+            if (memo.active) return full;
+            memo.active = true;
             std::optional<Bounds> result;
             for (const auto& incoming : value.incoming) {
                 const auto next = incoming_bounds(id, incoming, depth);
@@ -999,7 +1012,7 @@ private:
                 }
                 result = result ? join(*result, *next) : *next;
             }
-            active_.erase(id.value);
+            memo.active = false;
             return result.value_or(full);
         }
         case ValueKind::Intrinsic:
@@ -1619,10 +1632,8 @@ private:
     std::vector<OffsetFact> offset_facts_;
     // One shared bound across both recursive arms of a boolean expression.
     unsigned short_circuit_budget_{};
-    struct Memo { std::uint64_t generation; Bounds bounds; };
     std::uint64_t generation_{};
     std::unordered_map<std::uint32_t, Memo> memo_;
-    std::unordered_set<std::uint32_t> active_;
     bool infeasible_{};
     std::unique_ptr<RangeContext> plain_;
 };
