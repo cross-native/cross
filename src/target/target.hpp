@@ -1000,6 +1000,9 @@ struct TargetCostModel {
     BitOperationInstructions bit_operation{};
     IntegerRegisterBits integer_register_bits{};
     SelectInstructions select{};
+    // Cost of an ordered floating comparison and a select of its two
+    // inputs in one operation. Equality and unordered take the false arm.
+    std::optional<unsigned> (*ordered_extremum_cost)(unsigned bits){};
     VectorOperationInstructions vector_operation{};
     // Allocation colors and emitter headroom for MIR loop profitability.
     RegisterPressureModel (*register_pressure)(

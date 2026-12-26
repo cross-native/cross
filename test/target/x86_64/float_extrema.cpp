@@ -6,7 +6,10 @@
 #include <cstdint>
 #include <cstring>
 
+template<class T> struct Set { int64_t tag; T item[36]; };
+
 #define DECLARE(T, S) \
+extern "C" T read_low_##S(Set<T>*, Set<T>*, int), read_high_##S(Set<T>*, Set<T>*, int); \
 extern "C" T lesser_##S(T, T), greater_##S(T, T), reversed_##S(T, T), tied_##S(T, T); \
 extern "C" void low_##S(T*, const T*, uintptr_t), high_##S(T*, const T*, uintptr_t);
 DECLARE(float, f32)
@@ -21,15 +24,21 @@ template<class T, class U> T bits(U source) {
 
 template<class T, class U>
 void check(U quiet, U signaling, T (*lesser)(T, T), T (*greater)(T, T),
+           T (*read_low)(Set<T>*, Set<T>*, int), T (*read_high)(Set<T>*, Set<T>*, int),
            T (*reversed)(T, T), T (*tied)(T, T),
            void (*low)(T*, const T*, uintptr_t), void (*high)(T*, const T*, uintptr_t)) {
     const T values[] = {T(-4), T(2), T(-0.0), T(0), bits<T>(quiet), bits<T>(signaling)};
     alignas(64) T a[36], b[36], c[36];
+    Set<T> first{}, second{};
     unsigned i = 0;
     for (T x : values) {
         for (T y : values) {
             a[i] = c[i] = x;
-            b[i++] = y;
+            first.item[i] = x;
+            second.item[i] = b[i] = y;
+            assert(bits<U>(read_low(&first, &second, i)) == (x < y ? bits<U>(x) : bits<U>(y)));
+            assert(bits<U>(read_high(&first, &second, i)) == (x > y ? bits<U>(x) : bits<U>(y)));
+            ++i;
             std::feclearexcept(FE_ALL_EXCEPT);
             const auto result = lesser(x, y);
             const bool invalid = std::fetestexcept(FE_INVALID) != 0;
@@ -53,7 +62,8 @@ void check(U quiet, U signaling, T (*lesser)(T, T), T (*greater)(T, T),
 }
 
 int main() {
-    check(0x7fc00013u, 0x7f800017u, lesser_f32, greater_f32, reversed_f32, tied_f32, low_f32, high_f32);
-    check(0x7ff8000000000013ull, 0x7ff0000000000017ull, lesser_f64, greater_f64, reversed_f64, tied_f64,
-          low_f64, high_f64);
+    check(0x7fc00013u, 0x7f800017u, lesser_f32, greater_f32, read_low_f32, read_high_f32,
+          reversed_f32, tied_f32, low_f32, high_f32);
+    check(0x7ff8000000000013ull, 0x7ff0000000000017ull, lesser_f64, greater_f64,
+          read_low_f64, read_high_f64, reversed_f64, tied_f64, low_f64, high_f64);
 }

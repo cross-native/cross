@@ -21847,6 +21847,16 @@ bool if_convert_one_diamond(ManagedFunction& function,
             (!floating && !if_conversion_scalar_type(hir_module, type))) {
             return std::nullopt;
         }
+        const bool ordered_extremum =
+            floating && condition_value.kind == ValueKind::Binary &&
+            (condition_value.binary == BinaryOperation::SignedLess ||
+             condition_value.binary == BinaryOperation::SignedGreater) &&
+            condition_value.operands.size() == 2 &&
+            ((condition_value.operands[0] == first && condition_value.operands[1] == second) ||
+             (condition_value.operands[0] == second && condition_value.operands[1] == first)) &&
+            local_condition() &&
+            exception_behavior(function, hir_module, options.floating_environment) ==
+                floating::ExceptionBehavior::Ignore;
         if (price_size) {
             if (first == second) return 0U;
             const auto selected = std::pair{first, second};
@@ -21856,21 +21866,17 @@ bool if_convert_one_diamond(ManagedFunction& function,
                 arms.size() == 2,
                 selects_decrement(first, type) || selects_decrement(second, type),
                 sign_adjustment(first, second, type),
-                floating && condition_value.kind == ValueKind::Binary &&
-                    (condition_value.binary == BinaryOperation::SignedLess ||
-                     condition_value.binary == BinaryOperation::SignedGreater) &&
-                    condition_value.operands.size() == 2 &&
-                    ((condition_value.operands[0] == first && condition_value.operands[1] == second) ||
-                     (condition_value.operands[0] == second && condition_value.operands[1] == first)) &&
-                    local_condition() &&
-                    exception_behavior(function, hir_module, options.floating_environment) ==
-                        floating::ExceptionBehavior::Ignore,
+                ordered_extremum,
             };
             const auto delta = subtarget.target().cost_model.select_size_delta(
                 subtarget, options, query);
             if (!delta || *delta > 0) return std::nullopt;
             size_selection = selected;
             return cost_scale;
+        }
+        const auto price = subtarget.target().cost_model.ordered_extremum_cost;
+        if (ordered_extremum && options.compare_select_fusion && price) {
+            if (const auto cost = price(bits)) return *cost * cost_scale;
         }
         if (floating && first != second && can_skip_negation(first, second))
             return std::nullopt;

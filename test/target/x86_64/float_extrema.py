@@ -18,7 +18,7 @@ def body(text, name):
     return text.split(f"\n{name}:\n", 1)[1].split(f"\n.size {name},", 1)[0]
 
 
-for mode, flags in (("sse", ["-O3"]), ("avx", ["-O3", "-mavx2"]), ("size", ["-Os"]),
+for mode, flags in (("speed", ["-O2"]), ("sse", ["-O3"]), ("avx", ["-O3", "-mavx2"]), ("size", ["-Os"]),
                     ("strict", ["-O3", f"--model={model}", "-mprofile=trapping-fp",
                                 "-ffp-exception-behavior=strict"])):
     code = subprocess.check_output([*args, *flags, "-S", source, "-o", "-"], text=True)
@@ -37,7 +37,15 @@ for mode, flags in (("sse", ["-O3"]), ("avx", ["-O3", "-mavx2"]), ("size", ["-Os
             asm = body(code, f"{func}_{name}")
             assert f"\t{prefix}{op}s{suffix}\t" in asm, asm
         assert "max" not in body(code, f"tied_{name}")
-        if mode != "size":
+        if mode == "speed":
+            for func, op in (("read_low", "min"), ("read_high", "max")):
+                asm = body(code, f"{func}_{name}")
+                assert f"\t{op}s{suffix}\t" in asm, asm
+        elif mode != "size":
             for func, op in (("low", "min"), ("high", "max")):
                 asm = body(code, f"{func}_{name}")
                 assert f"\t{prefix}{op}p{suffix}\t" in asm, asm
+
+for flag in ("-fno-compare-select-fusion", "-fno-if-conversion", "-fif-conversion-limit=0"):
+    code = subprocess.check_output([*args, "-O2", flag, "-S", source, "-o", "-"], text=True)
+    assert not re.search(r"\b(?:min|max)s[sd]\b", code), flag

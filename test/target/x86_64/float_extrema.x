@@ -2,6 +2,14 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 #define EXTREMA(T) \
+struct Set_##T { i64 tag; T item[36]; }; \
+global T read_low_##T(in struct Set_##T *a, in struct Set_##T *b, in i32 i) { \
+    return a->item[i] < b->item[i] ? a->item[i] : b->item[i]; \
+} \
+global T read_high_##T(in struct Set_##T *a, in struct Set_##T *b, in i32 i) { \
+    if (a->item[i] > b->item[i]) return a->item[i]; \
+    return b->item[i]; \
+} \
 global T lesser_##T(in T x, in T y) { return x < y ? x : y; } \
 global T greater_##T(in T x, in T y) { return x > y ? x : y; } \
 global T reversed_##T(in T x, in T y) { return x < y ? y : x; } \

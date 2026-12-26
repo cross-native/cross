@@ -747,6 +747,10 @@ TargetInfo target = with_target_properties({
      .bit_operation = x86_64::bit_operation_instructions,
      .integer_register_bits = integer_register_bits,
      .select = x86_64::select_instructions,
+     .ordered_extremum_cost = [](unsigned bits) -> std::optional<unsigned> {
+         if (bits == 32 || bits == 64) return 1U; // MINSS/MAXSS or MINSD/MAXSD
+         return std::nullopt;
+     },
      .vector_operation = x86_64::vector_operation_instructions,
      .polynomial_byte = polynomial_byte,
      .shifted_mask = x86_64::shifted_mask_instructions,
