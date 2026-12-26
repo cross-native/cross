@@ -23,6 +23,10 @@ def body(text, name):
 
 for level in ("-Os", "-Oz", "-O2", "-O3"):
     code = assembly(level)
+    for name, literal in (("stack_test", 0), ("stack_cmp", 31)):
+        if literal == 0 and level in ("-O2", "-O3"):
+            continue
+        assert re.search(rf"\tcmpl\s+\${literal}, .*\(%rsp\)", body(code, name)), body(code, name)
     obj = out / (level[1:] + ".o")
     subprocess.run([*args, level, "-g", "-c", source, "-o", obj], check=True)
     exe = obj.with_suffix("")

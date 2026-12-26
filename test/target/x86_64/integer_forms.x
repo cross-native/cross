@@ -180,3 +180,13 @@ global i32 guarded_arms(Fields *p, i32 mode) {
     p->count = 73;
     return observe(&m) + 11;
 }
+
+global i32 stack_test(i32 n) {
+    observe(&n);
+    return n ? 45 : -2;
+}
+
+global i32 stack_cmp(i32 n) {
+    observe(&n);
+    return n == 31;
+}

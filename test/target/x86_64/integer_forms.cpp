@@ -11,6 +11,8 @@ struct Fields {
     int32_t step;
 };
 extern "C" {
+int stack_test(int);
+int stack_cmp(int);
 extern uint32_t storage;
 uint32_t* address();
 int minus_one();
@@ -72,6 +74,10 @@ void wide_literal(Fields*);
 }
 
 int main() {
+    for (int n = -64; n <= 64; ++n) {
+        assert(stack_test(n) == (n ? 45 : -2));
+        assert(stack_cmp(n) == (n == 31));
+    }
     assert(address() == &storage && minus_one() == -1);
     assert(fetch() == 0 && fetch() == 3);
     for (unsigned i = 0; i < 65536; ++i) {

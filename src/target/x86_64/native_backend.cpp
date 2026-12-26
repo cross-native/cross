@@ -28596,16 +28596,24 @@ private:
             return IntegerLoad{machine::FrameAddressOperand{reg, static_cast<std::int32_t>(pointer_displacement(load, 1))},
                                reg, load.defs.front().mode.bits, *result};
         }
+        if (load.opcode == Opcode::SpillRestore && load.operands.size() == 1 &&
+            std::holds_alternative<machine::StackSlotOperand>(load.operands.front())) {
+            const auto bits = load.defs.front().mode.bits;
+            if (bits == 32 || bits == 64) return IntegerLoad{load.operands.front(), {}, bits, *result};
+            return {};
+        }
         if (load.operands.size() != 2) return {};
         const auto& address = load.operands.front();
         const auto* frame = std::get_if<machine::FrameAddressOperand>(&address);
         const auto base = frame ? std::optional{frame->base} : std::nullopt;
-        if (!frame && (!load.uses.empty() || !std::holds_alternative<machine::SymbolOperand>(address))) return {};
+        if (!frame && (!load.uses.empty() ||
+                       (!std::holds_alternative<machine::SymbolOperand>(address) &&
+                        !std::holds_alternative<machine::StackSlotOperand>(address)))) return {};
         const auto access = [&](unsigned bits) { return IntegerLoad{address, base, bits, *result}; };
         if (load.opcode == Opcode::FrameMovzbl || load.opcode == Opcode::SimdMovzbq) return access(8);
         if (load.opcode == Opcode::SimdMovzwl || load.opcode == Opcode::SimdMovzwq) return access(16);
-        if (!frame && load.opcode == Opcode::SimdMovl) return access(32);
-        if (!frame && load.opcode == Opcode::SimdMovq) return access(64);
+        if (load.opcode == Opcode::SimdMovl) return access(32);
+        if (load.opcode == Opcode::SimdMovq) return access(64);
         return {};
     }
 
