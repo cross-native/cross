@@ -16570,12 +16570,12 @@ private:
         std::map<std::pair<std::uint32_t, std::uint32_t>, machine::Register> sums;
         std::optional<native::MachineLiveness> live;
         std::unordered_map<std::uint32_t, IndexedAddress> addresses;
+        const bool reuse_sums = options_.optimize_for == OptimizationGoal::Speed && allocates_registers();
         for (const auto& block : current_.blocks) {
             for (std::size_t index = 0;
                  index < block.instructions.size(); ++index) {
                 const auto& instruction = block.instructions[index];
-                if (options_.optimize_for == OptimizationGoal::Speed && allocates_registers() &&
-                    instruction.opcode == Opcode::Add && !instruction.patch &&
+                if (reuse_sums && instruction.opcode == Opcode::Add && !instruction.patch &&
                     instruction.defs.size() == 1 && wide(instruction.defs.front()) &&
                     instruction.uses.size() == 2 && wide(instruction.uses[0]) && wide(instruction.uses[1]))
                     sums.emplace(sum_key(instruction.uses[0], instruction.uses[1]), instruction.defs.front());
