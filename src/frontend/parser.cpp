@@ -293,6 +293,8 @@ const Token& Parser::recognition_current(std::size_t lookahead) const {
 }
 
 bool Parser::CursorRead::await_ready() {
+    // A call expander runs later. Reading a token here cannot suspend.
+    if (!parser_.syntax_ || !parser_.syntax_->execution()->parser_expansion()) return true;
     if (parser_.resource_failed()) return true;
     if (!parser_.raw_token_depth_ && parser_.probing_header_type_ && parser_.macro_start())
         throw HeaderProbeInvocation{parser_.public_input_indices_[parser_.index_], true};
@@ -479,7 +481,7 @@ EvaluationTask<bool> Parser::parse_syntax_registration_async(Program* program) {
 
 bool Parser::macro_start() const {
     // A keyword never names a macro: `return !(x)` negates.
-    if (!syntax_) return false;
+    if (!syntax_ || !syntax_->execution()->parser_expansion()) return false;
     const bool absolute = current().is("::");
     // A fragment can expose a separator after an already written name.
     // Let name normalization assemble the complete qualified invocation.
@@ -495,8 +497,8 @@ bool Parser::macro_start() const {
 }
 
 const SyntaxDefinition* Parser::active_syntax(bool item) const {
-    if (!syntax_ || current().kind != TokenKind::Identifier ||
-        current(1).is("::") || current(1).is(":") || macro_start()) return nullptr;
+    if (!syntax_ || !syntax_->execution()->parser_expansion() ||
+        current().kind != TokenKind::Identifier || current(1).is("::") || current(1).is(":") || macro_start()) return nullptr;
     return syntax_->selected(current(), item);
 }
 

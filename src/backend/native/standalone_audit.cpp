@@ -45,6 +45,17 @@ bool audit_standalone(const machine::Module& machine_module,
                         if (symbol->is_function && symbol->function == label.owner &&
                             symbol->name == expected && (label.definition || label.is_global)) continue;
                     }
+                    // A canonical reference usually names its declaration
+                    // directly. Keep the spelling search for aliases and
+                    // for target-generated operands with no source ID.
+                    if (!symbol->label) {
+                        if (symbol->is_function && symbol->function &&
+                            symbol->function->value < hir_module.functions.size() &&
+                            hir_module.functions[symbol->function->value].link_symbol == symbol->name) continue;
+                        if (!symbol->is_function && symbol->object &&
+                            symbol->object->value < hir_module.objects.size() &&
+                            hir_module.objects[symbol->object->value].link_symbol == symbol->name) continue;
+                    }
                     const bool declared_label = std::any_of(
                         hir_module.labels.begin(), hir_module.labels.end(),
                         [&](const hir::Label& candidate) {

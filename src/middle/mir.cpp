@@ -11967,7 +11967,7 @@ std::size_t estimated_instructions(const ManagedFunction& function, const hir::M
                 ((value.kind == ValueKind::Cast || value.kind == ValueKind::Unary ||
                   value.kind == ValueKind::Binary) &&
                  !is_effectful_value(value) &&
-                 std::all_of(value.operands.begin(), value.operands.end(), constant));
+                 std::all_of(value.operands.begin(), value.operands.end(), std::cref(constant)));
         }
         return folds[id.value] != 0;
     };
@@ -12001,10 +12001,9 @@ std::size_t estimated_instructions(const ManagedFunction& function, const hir::M
         return folded_addresses[id.value] != 0;
     };
     // The earlier value that value numbering below finds a value to be.
-    std::unordered_map<std::uint32_t, std::uint32_t> same;
+    std::vector<std::uint32_t> same;
     const auto canonical = [&](std::uint32_t id) {
-        const auto found = same.find(id);
-        return found == same.end() ? id : found->second;
+        return same.empty() ? id : same[id];
     };
     const auto loaded = [&](ValueId id) {
         const auto& value = values[canonical(id.value)];
@@ -12142,7 +12141,7 @@ std::size_t estimated_instructions(const ManagedFunction& function, const hir::M
         case ValueKind::Splat:
         case ValueKind::ExtractElement:
         case ValueKind::InsertElement:
-            return std::all_of(value.operands.begin(), value.operands.end(), constant) ? 0 : 1;
+            return std::all_of(value.operands.begin(), value.operands.end(), std::cref(constant)) ? 0 : 1;
         case ValueKind::Load:
             return promotable_scalar_slot(function.slots[value.slot->value], hir_module)
                        ? 0 : memory(value.type, 0, false);
@@ -12276,6 +12275,8 @@ std::size_t estimated_instructions(const ManagedFunction& function, const hir::M
         std::vector<std::pair<MemoryAccess, std::uint32_t>> available;
         std::map<std::uint32_t, std::uint32_t> cells;
     };
+    same.resize(values.size());
+    std::iota(same.begin(), same.end(), 0U);
     std::vector<std::optional<Flow>> ends(function.blocks.size());
     std::map<std::vector<std::uint64_t>, std::uint32_t> done;
     const DominatorTree dominators(function);
@@ -12284,18 +12285,18 @@ std::size_t estimated_instructions(const ManagedFunction& function, const hir::M
     // The operation of a value without effects that only its operands and
     // symbol decide; a constant operand counts by its value.
     const auto operation = [&](const ManagedValue& value) -> std::optional<std::vector<std::uint64_t>> {
-        std::vector<std::uint64_t> key{static_cast<std::uint64_t>(value.kind), value.type.value};
+        const auto kind = static_cast<std::uint64_t>(value.kind);
+        std::optional<std::uint64_t> opcode;
         switch (value.kind) {
         case ValueKind::GlobalAddress:
         case ValueKind::FunctionAddress:
         case ValueKind::SlotAddress:
-            key.push_back(value.object ? value.object->value
-                          : value.callee ? value.callee->value
-                          : value.slot ? value.slot->value : UINT32_MAX);
-            return key;
-        case ValueKind::Unary: key.push_back(static_cast<std::uint64_t>(value.unary)); break;
-        case ValueKind::Binary: key.push_back(static_cast<std::uint64_t>(value.binary)); break;
-        case ValueKind::Cast: key.push_back(static_cast<std::uint64_t>(value.cast)); break;
+            return std::vector<std::uint64_t>{kind, value.type.value,
+                value.object ? value.object->value : value.callee ? value.callee->value
+                : value.slot ? value.slot->value : UINT32_MAX};
+        case ValueKind::Unary: opcode = static_cast<std::uint64_t>(value.unary); break;
+        case ValueKind::Binary: opcode = static_cast<std::uint64_t>(value.binary); break;
+        case ValueKind::Cast: opcode = static_cast<std::uint64_t>(value.cast); break;
         case ValueKind::IndexedAddress:
         case ValueKind::Select:
         case ValueKind::Splat:
@@ -12304,6 +12305,11 @@ std::size_t estimated_instructions(const ManagedFunction& function, const hir::M
         default: return std::nullopt;
         }
         if (is_effectful_value(value)) return std::nullopt;
+        std::vector<std::uint64_t> key;
+        key.reserve(3 + 5 * value.operands.size());
+        key.push_back(kind);
+        key.push_back(value.type.value);
+        if (opcode) key.push_back(*opcode);
         for (const auto operand : value.operands) {
             const auto& source = values[canonical(operand.value)];
             if (source.kind == ValueKind::ConstantInteger ||
@@ -12323,13 +12329,13 @@ std::size_t estimated_instructions(const ManagedFunction& function, const hir::M
         std::uint32_t block{};
         bool leave{};
     };
-    std::vector<std::vector<std::vector<std::uint64_t>>> added(function.blocks.size());
+    std::vector<std::vector<decltype(done)::iterator>> added(function.blocks.size());
     std::vector<Visit> visits{{function.entry.value, false}};
     while (!visits.empty()) {
         const auto [index, leave] = visits.back();
         visits.pop_back();
         if (leave) {
-            for (const auto& key : added[index]) done.erase(key);
+            for (const auto entry : added[index]) done.erase(entry);
             continue;
         }
         visits.push_back({index, true});
@@ -12376,12 +12382,12 @@ std::size_t estimated_instructions(const ManagedFunction& function, const hir::M
                 continue;
             }
             if (auto key = operation(value)) {
-                const auto [found, first] = done.emplace(*key, id.value);
+                const auto [found, first] = done.try_emplace(std::move(*key), id.value);
                 if (!first) {
                     same[id.value] = found->second;
                     continue;
                 }
-                added[index].push_back(std::move(*key));
+                added[index].push_back(found);
                 total += cost(id);
                 continue;
             }
@@ -12437,6 +12443,8 @@ std::ptrdiff_t inline_growth(const ManagedFunction& caller, const ManagedFunctio
                              const ManagedValue& call, std::size_t cost, std::size_t call_cost,
                              const hir::Module& hir_module) {
     auto growth = static_cast<std::ptrdiff_t>(cost) - static_cast<std::ptrdiff_t>(call_cost);
+    if (std::ranges::none_of(call.call_arguments, [](const auto& argument) { return argument.cell.has_value(); }))
+        return growth;
     for (const auto& block : callee.blocks) {
         for (const auto id : block.values) {
             const auto& value = callee.values[id.value];
@@ -13039,9 +13047,8 @@ void compact_effects(ManagedFunction& function) {
         if (!used[index]) continue;
         const EffectId id{static_cast<std::uint32_t>(effects.size())};
         remap[index] = id;
-        auto effect = function.effects[index];
+        auto& effect = effects.emplace_back(std::move(function.effects[index]));
         effect.id = id;
-        effects.push_back(std::move(effect));
     }
     const auto map = [&](EffectId id) {
         return *remap[id.value];

@@ -2481,20 +2481,26 @@ void ValueReplacements::apply(ManagedFunction& function) {
 }
 
 void compact_managed_values(ManagedFunction& function) {
-    std::vector<bool> used(function.values.size());
-    for (const auto& block : function.blocks) {
-        for (const auto value : block.values) used[value.value] = true;
-    }
-    std::vector<std::optional<ValueId>> remap(function.values.size());
-    std::vector<ManagedValue> values;
-    values.reserve(function.values.size());
-    for (std::size_t index = 0; index < function.values.size(); ++index) {
-        if (!used[index]) continue;
-        const ValueId id{static_cast<std::uint32_t>(values.size())};
+    auto& values = function.values;
+    std::vector<std::optional<ValueId>> remap(values.size());
+    for (const auto& block : function.blocks)
+        for (const auto id : block.values) remap[id.value] = id;
+
+    // Keep value order. The destination never passes the source, so
+    // operands can stay in their original allocations throughout.
+    std::size_t kept = 0;
+    for (std::size_t index = 0; index < values.size(); ++index) {
+        if (!remap[index]) continue;
+        const ValueId id{static_cast<std::uint32_t>(kept)};
         remap[index] = id;
-        auto value = function.values[index];
-        value.id = id;
-        values.push_back(std::move(value));
+        if (kept != index) values[kept] = std::move(values[index]);
+        values[kept++].id = id;
+    }
+    values.resize(kept);
+    if (values.capacity() > kept + kept / 2) values.shrink_to_fit();
+    if (kept == remap.size()) {
+        remap_debug_values(function, remap);
+        return;
     }
     const auto map = [&](ValueId id) {
         return *remap[id.value];
@@ -2518,7 +2524,6 @@ void compact_managed_values(ManagedFunction& function) {
         }
     }
     for (auto& parameter : function.parameters) parameter = map(parameter);
-    function.values = std::move(values);
     remap_debug_values(function, remap);
 }
 

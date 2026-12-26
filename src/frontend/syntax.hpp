@@ -269,6 +269,7 @@ public:
     void resource_error(SourceLocation location, std::string_view message, std::string_view note = {});
     void resource_note(SourceLocation location, std::string_view message);
     std::uint64_t resource_errors() const { return declarations_.evaluation_resource_errors; }
+    bool parser_expansion() const { return parser_expansion_; }
     bool work(SourceLocation location, std::uint64_t amount = 1);
     std::shared_ptr<const SyntaxContext> call_context(SourceLocation location,
         std::string_view name_space, const std::vector<std::string>& imports,
@@ -370,7 +371,7 @@ public:
         ParseFragment parse_fragment = {},
         std::function<std::shared_ptr<const SyntaxContext>(SourceLocation)> capture_context = {},
         MatchMode mode = MatchMode::Required) const;
-    std::shared_ptr<SyntaxExecution> execution() const { return execution_; }
+    const std::shared_ptr<SyntaxExecution>& execution() const { return execution_; }
 private:
     std::optional<SyntaxEntityId> lookup(std::string_view name, std::string_view name_space,
         const std::vector<std::vector<std::string>>& imports, SourceLocation location,

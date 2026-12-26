@@ -31,7 +31,7 @@ void join_attribute_brackets(std::vector<Token>& tokens) {
     std::vector<bool> attribute;
     std::size_t kept = 0;
     for (std::size_t index = 0; index < tokens.size(); ++index) {
-        auto token = tokens[index];
+        auto token = std::move(tokens[index]);
         const bool open = punctuator(token, "[");
         if (open || punctuator(token, "]")) {
             const bool delimiter = open && kept >= 2 && punctuator(tokens[kept - 1], "!") &&
