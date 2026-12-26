@@ -22848,7 +22848,10 @@ private:
                 if (!bound && plan && ordered_stores &&
                     schedule_pointer_updates(function, block, begin, end, *plan)) {
                     changed = true;
-                    if (renaming) renaming->block.reset();
+                    if (renaming) {
+                        renaming->block.reset();
+                        renaming->last_reads.reset();
+                    }
                 }
                 if (plan && renaming) {
                     changed = rename_allocated_region(function, block, begin,
@@ -23392,10 +23395,11 @@ private:
                 issue) {
                 continue;
             }
-            if (stop < code.size()) {
+            auto read_stop = stop;
+            if (stop < code.size() || stop - index > 32) {
                 if (!state.last_reads) {
                     state.last_reads.emplace();
-                    for (auto at = stop; at < code.size(); ++at) {
+                    for (auto at = index + 1; at < code.size(); ++at) {
                         for (const auto use : code[at].uses) {
                             if (use.kind == machine::RegisterKind::Virtual) {
                                 (*state.last_reads)[read_key(use)] = at;
@@ -23403,16 +23407,17 @@ private:
                         }
                     }
                 }
-                // Earlier regions can rewrite or reorder reads, but only
-                // the untouched suffix can rule out this candidate here.
+                // Regions advance in order. Their scheduled prefixes cannot
+                // change any later reads, and a pointer update in the
+                // current region invalidates the index before renaming.
                 const auto last_read = state.last_reads->find(read_key(value));
-                if (last_read != state.last_reads->end() && last_read->second >= stop) {
-                    continue;
-                }
+                if (last_read == state.last_reads->end() ||
+                    last_read->second <= index || last_read->second >= stop) continue;
+                read_stop = last_read->second + 1;
             }
             std::optional<std::size_t> last;
             bool readable = true;
-            for (std::size_t at = index + 1; at < stop && readable;
+            for (std::size_t at = index + 1; at < read_stop && readable;
                  ++at) {
                 const auto& reader = code[at];
                 if (std::find(reader.uses.begin(), reader.uses.end(), value) ==
