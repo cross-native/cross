@@ -4201,10 +4201,10 @@ private:
     // only its parent's comparison and select read it, and the order of
     // the choices: narrow lanes compare as their extensions, in the order
     // of the comparison for sign extensions (which keep both orders) and
-    // unsigned for zero extensions; a node of a narrowed choice compares
-    // as the extension of its truncation, which is the node itself. The
-    // tree's other nodes, comparisons, conversions, and lane extracts are
-    // `members`.
+    // unsigned for zero extensions. A truncation followed by the same
+    // extension preserves a choice only if it keeps every lane bit.
+    // The tree's other nodes, comparisons, conversions, and lane extracts
+    // are `members`.
     std::optional<std::pair<mir::ValueId, Choice>> choice_tree(mir::ValueId root, std::vector<mir::ValueId>& members) {
         auto kind = choice_of(root);
         if (!kind) return std::nullopt;
@@ -4212,6 +4212,7 @@ private:
         std::optional<mir::ValueId> vector;
         std::vector<bool> seen;
         unsigned count = 0;
+        unsigned kept = bits_of(root);
         std::vector<mir::ValueId> pending{root};
         while (!pending.empty()) {
             const auto node = pending.back();
@@ -4251,6 +4252,7 @@ private:
                     const auto& narrowed = value(child);
                     if (narrowed.kind == mir::ValueKind::Cast && narrowed.cast == mir::CastOperation::Truncate &&
                         bits_of(narrowed.operands.front()) == wide && through(mir::CastOperation::Truncate)) {
+                        kept = std::min(kept, bits_of(narrowed.id));
                         pending.push_back(child);
                         continue;
                     }
@@ -4276,7 +4278,7 @@ private:
                 members.push_back(child);
             }
         }
-        if (!vector || count != seen.size()) return std::nullopt;
+        if (!vector || count != seen.size() || shape_of(*vector)->element_bits > kept) return std::nullopt;
         if (kind->extension == mir::CastOperation::ZeroExtend) kind->is_signed = false;
         return std::pair{*vector, *kind};
     }

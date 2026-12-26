@@ -283,6 +283,14 @@ global u8 g_bytes[40] [[aligned(16)]];
     return total;
 }
 
+[[noinline]] static i32 narrowed_min(i32x4 x) {
+    i32 lo = x[0] < x[1] ? x[0] : x[1];
+    i32 hi = x[2] < x[3] ? x[2] : x[3];
+    i32 left = (i8)lo;
+    i32 right = (i8)hi;
+    return left < right ? left : right;
+}
+
 global i32 test_main() {
     const u32 x = v_u32;
     const u64 y = v_u64;
@@ -419,6 +427,11 @@ global i32 test_main() {
         return 72;
     const i32x4 common = any_bits(c4, splat_u32(1u32));
     if (common[0] != 0 || common[1] != -1 || common[2] != 0 || common[3] != -1) return 73;
+    i32x4 candidates = (i32x4)400;
+    candidates[1] = 385;
+    candidates[2] = 7;
+    candidates[3] = 8;
+    if (narrowed_min(candidates) != -127) return 75;
     // Memory.
     store_global(c4);
     if (load_global()[3] != x + 3u32 || g_vector[1] != x + 1u32) return 61;
