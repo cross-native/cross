@@ -27,10 +27,11 @@ function(check name options)
 endfunction()
 
 # 17185, -8 and 4662 belong to the last statements of `put`, of `note` and of
-# the arm that `scan` enters once per call; -1, 4661 and 8 to the others.
+# the arm that `scan` enters once per call. Use the counter step (1) for
+# the end of that loop, since its bound (8) may be loaded before the loop.
 set(profile "-fprofile-sample-use=${PROFILE}")
 check(plain "-mprofile=vr4300-o32" note,4661,-8)
-check(profile "-mprofile=vr4300-o32;${profile}" put,17185,-1 note,-8,4661 scan,4662,8)
+check(profile "-mprofile=vr4300-o32;${profile}" put,17185,-1 note,-8,4661 scan,4662,1)
 check(original "-mprofile=vr4300-o32;${profile};-fno-reorder-blocks" put,-1,17185 note,4661,-8)
 # Without cache facts only transfers and their slots decide.
 check(uncached "-target;mips-unknown-elf;-march=mips3;${profile}" put,-1,17185 note,4661,-8)

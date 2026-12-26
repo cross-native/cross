@@ -23,11 +23,12 @@ LOOPS = {
     "loop_shapes": {"copy": {"mips": (6, 0), "powerpc": (5, 0), "aarch64": (4, 0), "x86_64": (7, 0)},
                     "sum": {"mips": (5, 0), "powerpc": (3, 0), "aarch64": (5, 0), "x86_64": (4, 0)},
                     "count_after": {"mips": (5, 0)}, "last_index": {"mips": (6, 0), "powerpc": (5, 0)},
+                    "fixed_sum": {"mips": (5, 0)},
                     "cap": {"mips": (7, 0), "powerpc": (7, 0), "x86_64": (5, 0)}},
 }
 FUNCTIONS = {
     "address_rows": {"signed_sum": {"mips": 11, "powerpc": 10}, "signed_between": {"mips": 18, "powerpc": 17}},
-    "loop_shapes": {},
+    "loop_shapes": {"downward": {"mips": 10}, "upward": {"mips": 11}},
 }
 
 

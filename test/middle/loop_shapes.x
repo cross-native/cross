@@ -107,9 +107,49 @@ again:
     return total + n;
 }
 
+// A fixed bound can disappear when only the test needs the counter.
+[[noinline]] global u32 fixed_sum(in const u32 *p) {
+    u32 total = 0;
+    for (i32 i = -3; i < 5; ++i) total += *p++;
+    return total;
+}
+
+// A branch on the sign alone needs no register for the bound.
+[[noinline]] global u32 downward(in const u32 *p) {
+    u32 total = 0;
+    for (i32 i = 7; i > -1; --i) total += *p++ ^ (u32)i;
+    return total;
+}
+
+[[noinline]] global u32 upward(in const u32 *p) {
+    u32 total = 0;
+    for (i32 i = -7; i < 1; ++i) total += *p++ ^ (u32)-i;
+    return total;
+}
+
+[[noinline]] global u32 fixed_scan(in const u32 *p) {
+    u32 total = 0;
+    for (i32 i = 0; i < 8; ++i) {
+        u32 x = *p++;
+        if (x > 255) return total + (u32)i;
+        if (x & 1) continue;
+        total += x;
+    }
+    return total;
+}
+
+[[noinline]] global u32 stepped(in const u32 *p, i32 start) {
+    u32 total = 0;
+    for (i32 i = start; i < 7; i += 2) total += *p++;
+    return total;
+}
+
 global u32 test_entry() {
     u32 values[8] = {4u32, 7u32, 300u32, 10u32, 1u32, 2u32, 200u32, 6u32};
     u32 copied[8] = {};
+    if (fixed_sum(values) != 530 || fixed_scan(values) != 6) return 15;
+    if (downward(values) != 524 || upward(values) != 524) return 18;
+    if (stepped(values, 0) != 321 || stepped(values, 8) != 0) return 16;
     if (copy(copied, values, 8u32) != copied + 8 || copied[0] != 4u32 || copied[7] != 6u32) return 1;
     if (copy(copied, values + 1, 0u32) != copied || copied[0] != 4u32) return 2;
     i32 signs[5] = {3, -4, 5, -6, 7};
@@ -121,6 +161,7 @@ global u32 test_entry() {
         skip_odd(values, 0u32) != 0u32) return 6;
     cap(copied, 8u32, 9u32);
     for (u32 i = 0u32; i < 8u32; ++i) if (copied[i] != (values[i] > 9u32 ? 9u32 : values[i])) return 7;
+    if (fixed_scan(copied) != 12) return 17;
     cap(copied, 0u32, 0u32);
     if (copied[0] != 4u32) return 8;
     const u8 bytes[6] = {1u8, 2u8, 9u8, 3u8, 2u8, 5u8};

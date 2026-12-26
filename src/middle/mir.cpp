@@ -27463,16 +27463,28 @@ bool test_counters_for_equality(ManagedFunction& function, const hir::Module& hi
             counter.incoming.size() != 2 || !integer_type(hir_module, counter.type) ||
             (!constant && definitions[bound.value] && loop.blocks.contains(definitions[bound.value]->value)))
             continue;
-        const auto& carried = counter.incoming[counter.incoming[0].predecessor == loop.preheader ? 1 : 0];
+        const unsigned entry_side = counter.incoming[0].predecessor == loop.preheader ? 0 : 1;
+        const auto& carried = counter.incoming[1 - entry_side];
         const auto& step = function.values[carried.value.value];
         if (step.kind != ValueKind::Binary || step.operands[0] != counter.id ||
             (step.binary != BinaryOperation::Add && step.binary != BinaryOperation::Subtract)) continue;
         const auto stride = folded_integer_constant(function, hir_module, step.operands[1]);
         const auto minus_one = mask_to(bit_not(UInt128{}), type_bits(hir_module, counter.type));
         if (!stride || *stride != (rises == (step.binary == BinaryOperation::Add) ? UInt128{1} : minus_one)) continue;
-        // A constant other than zero takes a register for the comparison.
-        if (constant && !costs.count_register) continue;
+        // A fixed trip count can count down to zero without a bound
+        // register. Keep the immediate comparison if it needs a guard.
+        const bool fixed = constant && !costs.count_register;
+        if (fixed) {
+            if (options.optimize_for != OptimizationGoal::Speed || !options.compare_branch_fusion ||
+                function.values[counter.incoming[entry_side].value.value].kind != ValueKind::ConstantInteger)
+                continue;
+            // Tests against zero, i < 1 and i > -1 already branch
+            // directly, without materializing the bound.
+            const auto limit = folded_integer_constant(function, hir_module, bound);
+            if (limit == UInt128{} || limit == (rises ? UInt128{1} : minus_one)) continue;
+        }
         if (!first_test_continues(function, hir_module, dominators, loop.preheader, loop.header, *test.value, false)) {
+            if (fixed) continue;
             if (options.optimize_for != OptimizationGoal::Speed || !options.tree_loop_rotate) continue;
             const auto added = [&](BlockId block, BlockId from, BlockId to) {
                 for (auto& outer : loops)
