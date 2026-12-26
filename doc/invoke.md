@@ -978,6 +978,8 @@ language-specific data. Encoding 255 omits the pointer. `as -g` (also `--gdwarf-
 instructions and a compilation unit describing their code ranges. Macro
 expansions use the invocation line. Preprocessor line markers set the logical
 source position, and numbered `.file` directives select explicit `.loc` rows.
+Data emitted in a non-code section does not consume a pending instruction
+location.
 A `.loc` with `view NAME` emits a row at the current address and gives NAME
 the number of earlier rows at that address since the last reset. `view 0`
 asserts that the count is zero. `view -0` starts the count again at zero.

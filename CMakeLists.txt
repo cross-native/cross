@@ -517,7 +517,7 @@ if(BUILD_TESTING)
         ARGS -DCC=$<TARGET_FILE:cross_cc>)
     cross_target_tests(cross_profile_addresses "${CMAKE_SOURCE_DIR}/test/backend/native/profile_addresses.cmake"
         ARCHS x86_64 aarch64 mips powerpc
-        LABELS feature.profile feature.codegen check.compile
+        LABELS feature.profile feature.codegen feature.assembler feature.debug check.compile
         ARGS -DCC=$<TARGET_FILE:cross_cc> -DSOURCE=${CMAKE_SOURCE_DIR}/test/target/mips/hot_cold.x
              -DPROFILE=${CMAKE_SOURCE_DIR}/test/target/mips/hot_cold.prof)
     add_test(NAME cross_doc_examples

@@ -3668,7 +3668,8 @@ void Assembler::Impl::source_row() {
 }
 
 void Assembler::Impl::materialize_row(SourceLocation location) {
-    if (!pending_row) return;
+    // A .loc can precede a temporary switch to literal or profile data.
+    if (!pending_row || !as.section(as.current_).code) return;
     auto row = *pending_row;
     pending_row.reset();
     row.label = as.temporary_label();

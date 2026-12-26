@@ -17,3 +17,8 @@ execute_process(COMMAND "${READELF}" -Wr profile.o OUTPUT_VARIABLE relocations
 if(NOT relocations MATCHES "Relocation section '[.]rela?[.]debug_cross_block_profile'")
     message(FATAL_ERROR "missing profile addresses: ${relocations}")
 endif()
+string(REPLACE "Symbol's" "Symbol" relocations "${relocations}")
+string(REGEX MATCH "Relocation section '[.]rela?[.]debug_line'[^']*" lines "${relocations}")
+if(NOT lines MATCHES "[.]text" OR lines MATCHES "debug_cross_block_profile")
+    message(FATAL_ERROR "line rows must describe instructions: ${lines}")
+endif()
