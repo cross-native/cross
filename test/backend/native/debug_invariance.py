@@ -156,7 +156,7 @@ def main():
                     "middle/loaded_loop_bounds.x", "middle/floating_identities.x", BRANCH_LOOP],
         "x86_64": ["middle/wide_division_policy.x", "backend/native/debug_info.x",
                    "backend/native/debug_info_copies.x", "backend/machine/loop_constants.x",
-                   "target/x86_64/integer_forms.x",
+                   "target/x86_64/integer_forms.x", "target/x86_64/phi_homes.x",
                    "target/x86_64/float_extrema.x", "backend/machine/simd_staging.x"],
         "powerpc": ["middle/loop_shapes.x", "middle/address_rows.x", "middle/wide_division_policy.x",
                     "backend/machine/red_zone.x", "backend/machine/loop_constants.x",

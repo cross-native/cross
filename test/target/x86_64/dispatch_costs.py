@@ -134,3 +134,17 @@ for level in ("-Os", "-Oz"):
         subprocess.run([*command, "-c", fixture, "-o", obj], check=True)
         subprocess.run([cxx, "-no-pie", "-DCROSS_ENTRY=run_pressure", runner, obj, "-o", exe], check=True)
         subprocess.run([exe], check=True)
+
+# A latch PHI that forwards a spilled accumulator can use its home
+# directly. Reloading the two unchanged values on each arm adds more
+# than 30 stack references across the switch.
+fixture = source.with_name("phi_homes.x")
+for extra in ([], ["-fno-cprop-registers"]):
+    flags = [*args, "-O2", *extra]
+    asm = subprocess.check_output([*flags, "-S", fixture, "-o", "-"], text=True)
+    path = body("update")
+    if not extra:
+        assert re.search(r"jmp\s+\*", path) and path.count("(%rsp)") < 35, path
+    subprocess.run([*flags, "-c", fixture, "-o", obj], check=True)
+    subprocess.run([cxx, "-no-pie", "-DCROSS_ENTRY=test_entry", runner, obj, "-o", exe], check=True)
+    subprocess.run([exe], check=True)

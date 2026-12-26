@@ -22627,6 +22627,7 @@ private:
             for (auto reg : op.uses)
                 if (std::ranges::find(op.defs, reg) == op.defs.end()) price_rex(reg);
         });
+        std::vector<const machine::Instruction*> defining(count);
         const auto problem = [&] {
             const auto identity = [](std::string_view name) -> std::optional<machine::PhysicalRegisterId> {
                 if (const auto* view = find_register_view(name)) return machine::PhysicalRegisterId{view->storage_id};
@@ -22977,7 +22978,6 @@ private:
                 return cost;
             };
             (void)native::color_registers(current_, file, own, policy, problem);
-            std::vector<const machine::Instruction*> defining(count);
             for (const auto& block : current_.blocks)
                 for (const auto& value : block.instructions)
                     for (const auto reg : value.defs)
@@ -23167,8 +23167,35 @@ private:
                 spill_order.push_back(id);
             }
         }
-        const auto spill_colors = native::color_spill_homes(current_, problem, std::move(spill_order),
-                                                           machine::next_frame_color(current_), !for_size);
+        auto spill_colors = native::color_spill_homes(current_, problem, std::move(spill_order),
+                                                     machine::next_frame_color(current_), !for_size);
+        // When a latch PHI only feeds a spilled header PHI, a register
+        // reloads the unchanged state on each incoming edge and stores
+        // it back on the latch. Use the header home on both sides of the
+        // join. Only edge copies change, never an instruction's scratch.
+        if (options_.cprop_registers) {
+            for (std::uint32_t id = 0; id < count; ++id) {
+                const auto* header = defining[id];
+                if (!spill_colors[id] || current_.virtual_register_assignments[id] ||
+                    !header || header->opcode != Opcode::Phi || !general(id)) continue;
+                const auto result = header->defs.front();
+                for (auto input : header->uses) {
+                    if (input.kind != machine::RegisterKind::Virtual || input.mode != result.mode ||
+                        !current_.virtual_register_assignments[input.id]) continue;
+                    const auto& range = problem.values[input.id];
+                    const auto* latch = defining[input.id];
+                    if (range.uses != 1 || range.unspillable || !range.calls.empty() ||
+                        std::ranges::find(range.backedges, id) == range.backedges.end() ||
+                        !latch || latch->opcode != Opcode::Phi ||
+                        std::ranges::count(latch->uses, result) <= std::ssize(latch->uses) / 2 ||
+                        std::ranges::any_of(range.neighbors, [&](auto other) {
+                            return spill_colors[other] == spill_colors[id];
+                        })) continue;
+                    current_.virtual_register_assignments[input.id].reset();
+                    spill_colors[input.id] = spill_colors[id];
+                }
+            }
+        }
         for (auto& slot : current_.stack_slots) {
             if (slot.spill_for &&
                 slot.spill_for->value < spill_colors.size() &&
