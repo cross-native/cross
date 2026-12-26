@@ -72,6 +72,9 @@ protected:
     // or none after a diagnostic.
     [[nodiscard]] virtual std::optional<unsigned> lower_function(FunctionLowering& lowering) const = 0;
 
+    // Whether the final code of a function depends on the others'.
+    [[nodiscard]] virtual bool shares_code(const CompilerOptions&) const { return false; }
+
     // Checks the manual, naked, and interrupt interfaces of a module.
     void validate_interfaces(const hir::Module& hir_module, const Subtarget& subtarget,
                              Diagnostics& diagnostics) const;
@@ -79,7 +82,7 @@ protected:
     const TargetFacts& facts_;
 
 private:
-    struct CachedFunctions;
+    struct PrintedFunctions;
 
     std::optional<SelectedFunction> select_body(const mir::ManagedFunction& function,
                                                 std::span<const sample::BlockCount> counts,
@@ -89,7 +92,7 @@ private:
                                  const CompilerOptions& options) const;
     machine::Module lower_functions(const mir::ManagedModule& managed_module, const hir::Module& hir_module,
                                     const Subtarget& subtarget, const CompilerOptions& options,
-                                    Diagnostics& diagnostics, CachedFunctions* cached = nullptr) const;
+                                    Diagnostics& diagnostics, PrintedFunctions* printed = nullptr) const;
 };
 
 // Whether direct calls of a function defined here may keep what its

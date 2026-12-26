@@ -314,11 +314,15 @@ void select_final_words(machine::Function& function, const Subtarget& subtarget,
     for (auto& block : function.blocks) epilogue_prefixes(block.instructions);
 }
 
+bool shares_epilogues(const CompilerOptions& options) {
+    return options.crossjumping && options.register_allocation && !options.function_sections &&
+        options.code_model != CodeModel::Large && options.optimize_for != OptimizationGoal::Speed;
+}
+
 // Share a complete restore sequence only within the same ordinary text
 // section. Each jump arrives with exactly the host's frame and unwind state.
 void share_epilogues(machine::Module& module, const hir::Module& hir_module, const CompilerOptions& options) {
-    if (options.function_sections || options.code_model == CodeModel::Large ||
-        options.optimize_for == OptimizationGoal::Speed) return;
+    if (!shares_epilogues(options)) return;
     using Key = std::vector<std::int64_t>;
     std::map<Key, hir::FunctionId> exits;
     // Leave headroom for prefixes, alignment and branch relaxation.

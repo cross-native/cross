@@ -33,6 +33,11 @@ mir::ManagedAssembly finish_machine_pipeline(
     const hir::Module& hir_module, const Subtarget& subtarget, const CompilerOptions& options,
     DebugInfo& debug, Diagnostics& diagnostics);
 
+// Whether each job may select, allocate and print its function without the
+// others: neither module-wide state nor an ordered listing needs them.
+[[nodiscard]] bool prints_functions_alone(const mir::ManagedModule& managed, const Subtarget& subtarget,
+                                          const CompilerOptions& options);
+
 // Architecture-independent production path. A target supplies selection,
 // legality, allocation policy, and assembly printing through TargetBackend;
 // the common driver owns structural verification and the standalone audit.

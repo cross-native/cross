@@ -477,15 +477,8 @@ public:
         if (native::cacheable_functions(*this, managed, hir_module, subtarget, options, diagnostics)) {
             cache.emplace(hir_module, subtarget, options);
             if (!cache->active()) return {};
-        } else {
-            // The same jobs can print directly without a cache key. Keep
-            // module-wide state and ordered side outputs on the module path.
-            if (managed.functions.size() < 2 || options.debug_info || options.group_sections ||
-                !options.print_machine_after.empty() || !managed.probe_functions.empty() ||
-                subtarget.lacks_instructions()) return {};
-            for (const auto& body : managed.functions)
-                for (const auto& value : body.values)
-                    if (value.rare.get() && value.rare->patch_sink) return {};
+        } else if (!native::prints_functions_alone(managed, subtarget, options)) {
+            return {};
         }
         DiagnosticBuffer messages;
         Diagnostics local(diagnostics, messages);

@@ -2969,9 +2969,10 @@ using native::UnmodeledCacheRead;
 
 struct RetryBranchBases {};
 
-struct CachedJobs {
+// Jobs that each print their function, or take it from the cache if any.
+struct PrintedJobs {
     const TargetBackend& backend;
-    const FunctionCache& cache;
+    const FunctionCache* cache;
     native::DebugInfo& debug;
     std::vector<FunctionResult> functions;
     std::vector<unsigned char> hits;
@@ -3017,7 +3018,7 @@ public:
     }
 
     machine::Module run(const std::unordered_set<std::uint32_t>& branch_bases,
-                        CachedJobs* cached = nullptr) {
+                        PrintedJobs* printed = nullptr) {
         const auto count = managed_.functions.size();
         LoweringGroup group(branch_bases);
         group.positions.resize(hir_.functions.size(), count);
@@ -3071,7 +3072,7 @@ public:
         native::FunctionJobs work(order);
         for (std::size_t rank = 0; rank < count; ++rank)
             group.ranks[managed_.functions[order[rank]].source.value] = rank;
-        if (!cached && options_.call_interfaces) {
+        if (!printed && options_.call_interfaces) {
             for (const auto& function : managed_.functions)
                 options_.call_interfaces->functions.try_emplace(function.source.value);
         }
@@ -3086,9 +3087,9 @@ public:
             }
         }
 
-        if (cached) {
+        if (printed) {
             work.run(jobs, diagnostics_, [&](std::size_t index, Diagnostics& local) {
-                cached_function(index, group, *cached, local);
+                print_function(index, group, *printed, local);
             });
             group_ = nullptr;
             return {};
@@ -3131,7 +3132,7 @@ public:
     }
 
 private:
-    void cached_function(std::size_t index, LoweringGroup& group, CachedJobs& jobs, Diagnostics& local) {
+    void print_function(std::size_t index, LoweringGroup& group, PrintedJobs& jobs, Diagnostics& local) {
         const auto& body = managed_.functions[index];
         const auto id = body.source.value;
         FunctionInputs inputs{body, hir_, subtarget_, options_,
@@ -3147,17 +3148,20 @@ private:
         }
         auto trial = loop_load_pre_trial(body, inputs.effects);
         std::optional<FunctionInputs> trial_inputs;
-        auto key = jobs.cache.key(inputs);
+        std::optional<native::FunctionKey> key;
+        if (jobs.cache) key = jobs.cache->key(inputs);
         if (trial) {
             trial_inputs.emplace(FunctionInputs{*trial, hir_, subtarget_, options_,
                 inputs.effects, inputs.called, mir::sample_block_counts(managed_, *trial, hir_),
                 inputs.callees});
-            auto trial_key = jobs.cache.key(*trial_inputs);
-            key.append(trial_key.bytes);
-            key.functions.merge(trial_key.functions);
-            key.objects.merge(trial_key.objects);
-            key.labels.merge(trial_key.labels);
-            key.signatures.merge(trial_key.signatures);
+            if (key) {
+                auto trial_key = jobs.cache->key(*trial_inputs);
+                key->append(trial_key.bytes);
+                key->functions.merge(trial_key.functions);
+                key->objects.merge(trial_key.objects);
+                key->labels.merge(trial_key.labels);
+                key->signatures.merge(trial_key.signatures);
+            }
         }
         const bool together = jobs.hazard_members.contains(id);
         const auto lower = [&](Diagnostics& fresh) -> std::optional<FunctionResult> {
@@ -3207,8 +3211,8 @@ private:
                 return FunctionResult{std::move(assembly.functions.front()), std::move(worker.summary_),
                                       std::move(worker.allocated_interface_)};
             };
-        auto result = together ? lower(local)
-            : jobs.cache.evaluate(key, hir_.function(body.source), local, jobs.hits[index], lower);
+        auto result = together || !key ? lower(local)
+            : jobs.cache->evaluate(*key, hir_.function(body.source), local, jobs.hits[index], lower);
         if (result) {
             group.summaries[id] = result->summary;
             jobs.functions[index] = std::move(*result);
@@ -29861,13 +29865,19 @@ std::optional<mir::ManagedAssembly> incremental_managed_assembly(
     const TargetBackend& backend, mir::ManagedModule& managed, hir::Module& hir,
     const Subtarget& subtarget, const CompilerOptions& options, native::DebugInfo& debug,
     Diagnostics& diagnostics) {
-    if (!native::cacheable_functions(backend, managed, hir, subtarget, options, diagnostics)) return {};
-    FunctionCache cache(hir, subtarget, options);
-    if (!cache.active()) return {};
+    std::optional<FunctionCache> cache;
+    if (native::cacheable_functions(backend, managed, hir, subtarget, options, diagnostics)) {
+        cache.emplace(hir, subtarget, options);
+        if (!cache->active()) return {};
+    } else if (pic_model(subtarget, options) == PicModel::Pic ||
+               !native::prints_functions_alone(managed, subtarget, options)) {
+        // A far branch in PIC can need a GOT base, which changes other frames.
+        return {};
+    }
     const auto count = managed.functions.size();
-    CachedJobs jobs{backend, cache, debug, std::vector<FunctionResult>(count),
-                    std::vector<unsigned char>(count), std::vector<std::optional<machine::Function>>(count),
-                    hazard_group(managed, subtarget)};
+    PrintedJobs jobs{backend, cache ? &*cache : nullptr, debug, std::vector<FunctionResult>(count),
+                     std::vector<unsigned char>(count), std::vector<std::optional<machine::Function>>(count),
+                     hazard_group(managed, subtarget)};
     DiagnosticBuffer buffer;
     Diagnostics local(diagnostics, buffer);
     try {
@@ -29905,7 +29915,7 @@ std::optional<mir::ManagedAssembly> incremental_managed_assembly(
             publish_interface(f.interface, options.call_interfaces->functions[f.assembly.function.value]);
         result.functions.push_back(std::move(f.assembly));
     }
-    cache.report(jobs.hits);
+    if (cache) cache->report(jobs.hits);
     return result;
 }
 

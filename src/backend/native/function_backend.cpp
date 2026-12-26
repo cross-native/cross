@@ -57,8 +57,9 @@ void narrow_call_clobbers(
 
 } // namespace
 
-struct FunctionBackend::CachedFunctions {
-    const FunctionCache& cache;
+// Each job prints its function, or takes it from the cache if there is one.
+struct FunctionBackend::PrintedFunctions {
+    const FunctionCache* cache;
     DebugInfo& debug;
     std::vector<std::optional<FunctionResult>> results;
     std::vector<unsigned char> hits;
@@ -469,14 +470,18 @@ machine::Module FunctionBackend::lower_machine(const mir::ManagedModule& managed
 std::optional<mir::ManagedAssembly> FunctionBackend::incremental_assembly(
     mir::ManagedModule& managed, hir::Module& hir_module, const Subtarget& subtarget,
     const CompilerOptions& options, DebugInfo& debug, Diagnostics& diagnostics) const {
-    if (!cacheable_functions(*this, managed, hir_module, subtarget, options, diagnostics)) return {};
-    FunctionCache cache(hir_module, subtarget, options);
-    if (!cache.active()) return {};
+    std::optional<FunctionCache> cache;
+    if (cacheable_functions(*this, managed, hir_module, subtarget, options, diagnostics)) {
+        cache.emplace(hir_module, subtarget, options);
+        if (!cache->active()) return {};
+    } else if (shares_code(options) || !prints_functions_alone(managed, subtarget, options)) {
+        return {};
+    }
     DiagnosticBuffer messages;
     Diagnostics local(diagnostics, messages);
     const auto count = managed.functions.size();
-    CachedFunctions jobs{cache, debug, std::vector<std::optional<FunctionResult>>(count),
-                         std::vector<unsigned char>(count)};
+    PrintedFunctions jobs{cache ? &*cache : nullptr, debug, std::vector<std::optional<FunctionResult>>(count),
+                          std::vector<unsigned char>(count)};
     try {
         lower_functions(managed, hir_module, subtarget, options, local, &jobs);
     } catch (const UnmodeledCacheRead&) {
@@ -492,20 +497,26 @@ std::optional<mir::ManagedAssembly> FunctionBackend::incremental_assembly(
                 options.call_interfaces->functions[function->assembly.function.value]);
         result.functions.push_back(std::move(function->assembly));
     }
-    cache.report(jobs.hits);
+    if (cache) cache->report(jobs.hits);
     return result;
 }
 
 machine::Module FunctionBackend::lower_functions(const mir::ManagedModule& managed_module,
                                                  const hir::Module& hir_module, const Subtarget& subtarget,
                                                  const CompilerOptions& options, Diagnostics& diagnostics,
-                                                 CachedFunctions* cached) const {
+                                                 PrintedFunctions* printed) const {
     machine::Module result;
     const MachinePrinter printer(options, machine_names(), hir_module, diagnostics);
     printer.check(selected_passes());
+    // Without a cache a job selects its function itself, so that no more
+    // machine functions than workers exist at a time.
+    const auto* cached = printed && printed->cache ? printed : nullptr;
+    const bool alone = printed && !cached;
     std::vector<FunctionKey> keys;
     std::vector<SelectedFunction> selected;
-    if (cached) {
+    if (alone) {
+        selected.resize(managed_module.functions.size());
+    } else if (cached) {
         const auto count = managed_module.functions.size();
         keys.resize(count);
         std::vector<std::optional<SelectedFunction>> prepared(count);
@@ -514,7 +525,7 @@ machine::Module FunctionBackend::lower_functions(const mir::ManagedModule& manag
             FunctionInputs inputs{body, hir_module, subtarget, options, nullptr, false,
                                           mir::sample_block_counts(managed_module, body, hir_module), {}};
             auto& key = keys[index];
-            key = cached->cache.key(inputs);
+            key = cached->cache->key(inputs);
             FunctionKey::ReadScope scope(key);
             prepared[index] = select_body(body, inputs.counts, hir_module, subtarget, options, local);
             if (scope.reads.outside) throw UnmodeledCacheRead{};
@@ -541,8 +552,18 @@ machine::Module FunctionBackend::lower_functions(const mir::ManagedModule& manag
     const bool summaries = options.ipa_ra && options.register_allocation;
     DirectCalls calls(selected.size());
     for (std::size_t i = 0; i < selected.size(); ++i)
-        calls.define(selected[i].function.source.value, i);
-    if (summaries) {
+        calls.define(alone ? managed_module.functions[i].source.value : selected[i].function.source.value, i);
+    if (summaries && alone) {
+        for (std::size_t i = 0; i < selected.size(); ++i) {
+            const auto& body = managed_module.functions[i];
+            for (const auto& block : body.blocks) {
+                for (const auto id : block.values) {
+                    const auto& value = body.values[id.value];
+                    if (value.kind == mir::ValueKind::Call && value.callee) calls.call(i, value.callee->value);
+                }
+            }
+        }
+    } else if (summaries) {
         for (std::size_t i = 0; i < selected.size(); ++i) {
             machine::for_each_instruction(selected[i].function, [&](const auto& op) {
                 if (op.kind == machine::InstructionKind::Call && op.direct_callee)
@@ -552,7 +573,7 @@ machine::Module FunctionBackend::lower_functions(const mir::ManagedModule& manag
     }
     const auto work = calls.callee_first();
     const auto jobs = options.print_machine_after.empty() ? options.jobs : 1;
-    if (!cached && options.call_interfaces) {
+    if (!printed && options.call_interfaces) {
         for (const auto& body : selected)
             options.call_interfaces->functions.try_emplace(body.function.source.value);
     }
@@ -602,7 +623,7 @@ machine::Module FunctionBackend::lower_functions(const mir::ManagedModule& manag
             }
             std::ranges::sort(written, {}, &machine::PhysicalRegisterId::value);
             written.erase(std::unique(written.begin(), written.end()), written.end());
-            if (cached || options.call_interfaces) {
+            if (printed || options.call_interfaces) {
                 const auto layout = classify_function(hir_module, entity, subtarget, *abi);
                 for (const auto& name : abi->call_clobbers) {
                     const auto unit = facts_.unit(name);
@@ -616,7 +637,29 @@ machine::Module FunctionBackend::lower_functions(const mir::ManagedModule& manag
         }
         lowered[position] = std::move(function.function);
     };
+    const auto print_one = [&](std::size_t position, Diagnostics& local) -> std::optional<FunctionResult> {
+        AllocatedInterface interface;
+        lower_one(position, local, interface);
+        if (!lowered[position]) return {};
+        machine::Module module;
+        module.functions.push_back(std::move(*lowered[position]));
+        lowered[position].reset();
+        auto emitted = finish_machine_pipeline(std::move(module), *this, managed_module,
+            hir_module, subtarget, options, printed->debug, local);
+        if (emitted.functions.size() != 1) return {};
+        return FunctionResult{std::move(emitted.functions.front()), summary[position], std::move(interface)};
+    };
     work.run(jobs, diagnostics, [&](std::size_t position, Diagnostics& local) {
+        if (alone) {
+            const auto& body = managed_module.functions[position];
+            const auto counts = mir::sample_block_counts(managed_module, body, hir_module);
+            auto function = select_body(body, counts, hir_module, subtarget, options, local);
+            if (!function) return;
+            selected[position] = std::move(*function);
+            printed->results[position] = print_one(position, local);
+            selected[position] = {};
+            return;
+        }
         const auto id = selected[position].function.source;
         if (!cached) {
             AllocatedInterface interface;
@@ -644,23 +687,12 @@ machine::Module FunctionBackend::lower_functions(const mir::ManagedModule& manag
             }
         }
         key.append(callees);
-        auto& cached_result = cached->results[position];
-        cached_result = cached->cache.evaluate(key, hir_module.function(id), local, cached->hits[position],
-            [&](Diagnostics& fresh) -> std::optional<FunctionResult> {
-                AllocatedInterface interface;
-                lower_one(position, fresh, interface);
-                if (!lowered[position]) return {};
-                machine::Module module;
-                module.functions.push_back(std::move(*lowered[position]));
-                auto emitted = finish_machine_pipeline(std::move(module), *this, managed_module,
-                    hir_module, subtarget, options, cached->debug, fresh);
-                if (emitted.functions.size() != 1) return {};
-                return FunctionResult{std::move(emitted.functions.front()), summary[position],
-                                              std::move(interface)};
-            });
+        auto& cached_result = printed->results[position];
+        cached_result = cached->cache->evaluate(key, hir_module.function(id), local, printed->hits[position],
+            [&](Diagnostics& fresh) { return print_one(position, fresh); });
         if (cached_result) summary[position] = cached_result->summary;
     });
-    if (cached) return {};
+    if (printed) return {};
     for (auto& function : lowered) {
         if (function) result.functions.push_back(std::move(*function));
     }

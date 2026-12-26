@@ -73,6 +73,7 @@ protected:
     }
 
     std::span<const native::MachinePassInfo> selected_passes() const override { return powerpc::selected_passes(); }
+    bool shares_code(const CompilerOptions& options) const override { return shares_epilogues(options); }
 
     std::optional<unsigned> lower_function(native::FunctionLowering& lowering) const override {
         auto& selected = lowering.selected;
@@ -276,8 +277,7 @@ private:
             if (options.schedule_insns2 && options.optimize_for == OptimizationGoal::Speed && !entity.naked)
                 schedule_words(function, subtarget);
         }
-        if (options.crossjumping && options.register_allocation)
-            share_epilogues(module, hir_module, options);
+        share_epilogues(module, hir_module, options);
         for (auto& function : module.functions) relax_branches(function);
         return diagnostics.errors() == 0;
     }
