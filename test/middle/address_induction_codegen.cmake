@@ -292,7 +292,11 @@ endforeach()
 # Even when an indexed load is free, the pointer can replace the whole
 # count. A wider store through a pointer view uses its own access width.
 foreach(source ../language/semantics/subscripts interleaved)
-    execute_process(COMMAND "${CC}" -S -target aarch64-none-elf -O2 -ffp-contract=off
+    set(control "")
+    if(source MATCHES "subscripts")
+        set(control -fno-tree-loop-vectorize)
+    endif()
+    execute_process(COMMAND "${CC}" -S -target aarch64-none-elf -O2 -ffp-contract=off ${control}
         "${CMAKE_CURRENT_LIST_DIR}/${source}.x" -o -
         RESULT_VARIABLE status OUTPUT_VARIABLE assembly ERROR_VARIABLE stderr)
     if(NOT status EQUAL 0)

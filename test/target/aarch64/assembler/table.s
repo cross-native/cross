@@ -1010,6 +1010,24 @@
 	sub v1.2s, v18.2s, v31.2s // sub/v2s
 	sub v1.4s, v18.4s, v31.4s // sub/v4s
 	sub v1.2d, v18.2d, v31.2d // sub/v2d
+	urhadd v1.8b, v18.8b, v31.8b // urhadd/v8b
+	urhadd v1.16b, v18.16b, v31.16b // urhadd/v16b
+	urhadd v1.4h, v18.4h, v31.4h // urhadd/v4h
+	urhadd v1.8h, v18.8h, v31.8h // urhadd/v8h
+	urhadd v1.2s, v18.2s, v31.2s // urhadd/v2s
+	urhadd v1.4s, v18.4s, v31.4s // urhadd/v4s
+	sabd v1.8b, v18.8b, v31.8b // sabd/v8b
+	sabd v1.16b, v18.16b, v31.16b // sabd/v16b
+	sabd v1.4h, v18.4h, v31.4h // sabd/v4h
+	sabd v1.8h, v18.8h, v31.8h // sabd/v8h
+	sabd v1.2s, v18.2s, v31.2s // sabd/v2s
+	sabd v1.4s, v18.4s, v31.4s // sabd/v4s
+	uabd v1.8b, v18.8b, v31.8b // uabd/v8b
+	uabd v1.16b, v18.16b, v31.16b // uabd/v16b
+	uabd v1.4h, v18.4h, v31.4h // uabd/v4h
+	uabd v1.8h, v18.8h, v31.8h // uabd/v8h
+	uabd v1.2s, v18.2s, v31.2s // uabd/v2s
+	uabd v1.4s, v18.4s, v31.4s // uabd/v4s
 	mul v1.8b, v18.8b, v31.8b // mul/v8b
 	mul v1.16b, v18.16b, v31.16b // mul/v16b
 	mul v1.4h, v18.4h, v31.4h // mul/v4h
@@ -1311,6 +1329,8 @@
 	ins v1.d[1], x18 // ins/d-general
 	ins v1.d[1], v18.d[0] // ins/d-element
 	umov x1, v18.d[1] // umov/x-d
+	uaddlp v1.8h, v18.16b // uaddlp/v8h
+	uaddlp v1.4s, v18.8h // uaddlp/v4s
 	addv b1, v18.8b // addv/b-v8b
 	addv b1, v18.16b // addv/b-v16b
 	addv h1, v18.4h // addv/h-v4h
@@ -1821,6 +1841,7 @@
 	smull v27.8h, v18.8b, v31.8b // smull/v8h-v8b
 	smull v27.4s, v18.4h, v31.4h // smull/v4s-v4h
 	smull v27.2d, v18.2s, v31.2s // smull/v2d-v2s
+	smull2 v27.4s, v18.8h, v31.8h // smull2/v4s-v8h
 	umull v27.8h, v18.8b, v31.8b // umull/v8h-v8b
 	umull v27.4s, v18.4h, v31.4h // umull/v4s-v4h
 	umull v27.2d, v18.2s, v31.2s // umull/v2d-v2s

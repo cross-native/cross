@@ -187,7 +187,7 @@ for level in ("-O2", "-O3"):
     if level == "-O3" and arch == "x86-64-v3" and abi == "sysv_abi":
         blend = body("fixture_blend")
         first_store = re.search(r"\tvmovdqu\s+%ymm\d+, \(%\w+,%\w+,8\)", blend)
-        assert first_store and re.search(r"\tvmovdqu\s+96\(%\w+,%\w+,8\)", blend[:first_store.start()]), blend
+        assert first_store and re.search(r"\tvmovdqu\s+32\(%\w+,%\w+,8\)", blend[:first_store.start()]), blend
     width = {"x86-64": 4, "x86-64-v3": 8, "x86-64-v4": 16}.get(arch)
     if level == "-O3" and width:
         for kind, packed in (("sum", "paddd"), ("all", "pand"), ("any", "por"), ("parity", "pxor")):
@@ -205,18 +205,14 @@ for level in ("-O2", "-O3"):
     blend = body("fixture_blend")
     if arch != "x86-64":
         lanes = 8 if arch == "x86-64-v4" else 4
-        # The odd group and the next even group read the same index.
+        # Each group reads the index of the one before it, one stride on.
         # Follow the literal operands so this also checks the latch stride.
         sources = {}
         for label, reg in re.findall(r"\tvpbroadcastq\s+([.\w]+)\(%rip\), (%\w+)", blend):
             literal = re.search(r"^" + re.escape(label) + r":\n\s*\.quad (\d+)$", asm, re.M)
             if literal:
                 sources[int(literal[1])] = set(re.findall(r"\tvpaddq\s+" + reg + r", (%\w+),", blend))
-        if abi == "ms_abi":
-            # The second stride would need another nonvolatile SIMD register.
-            assert sources.get(lanes) and 2 * lanes not in sources, blend
-        else:
-            assert sources.get(lanes, set()) & sources.get(2 * lanes, set()), blend
+        assert sources.get(lanes) and 2 * lanes not in sources, blend
     dot = body("fixture_dot")
     if arch == "x86-64":
         assert not re.search(r"\t(?:v\w+|mulpd\s+[^%][^\n]*\()", dot), dot

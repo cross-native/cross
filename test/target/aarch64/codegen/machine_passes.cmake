@@ -146,8 +146,9 @@ expect(passes copy_words "stp q[0-9]+, q[0-9]+, \\[x[0-9]+\\], #64\n")
 expect(passes copy_words "ldr q[0-9]+, \\[x[0-9]+\\], #16\n\tstr q[0-9]+, \\[x[0-9]+\\], #16\n")
 reject(passes copy_words "eor x")
 expect(passes sum_bytes "ldrb w[0-9]+, \\[x[0-9]+\\], #1\n")
-# The only explicit increments count words in the main and cleanup loops.
-count(passes copy_words "add x[0-9]+, x[0-9]+, #" 2)
+# The only explicit steps count words down in the main and cleanup loops.
+count(passes copy_words "sub x[0-9]+, x[0-9]+, #(16|4)\n" 2)
+reject(passes copy_words "add x[0-9]+, x[0-9]+, #")
 reject(passes sum_bytes "add x[0-9]+, x[0-9]+, #")
 foreach(function copy_words sum_bytes)
     reject(nopeephole ${function} "\\], #")

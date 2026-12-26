@@ -329,6 +329,9 @@ inline std::vector<InstructionCostId> vector_operation_instructions(
         if (query.uniform_shift) return {I::VectorUshr};
         return {I::VectorNeg, I::VectorUshl};
     case O::Compare: return {I::VectorCmgt};
+    case O::Extremum: // SMAX and its kin issue like a comparison.
+        if (query.element_bits <= 32) return {I::VectorCmgt};
+        return {};
     default: return {};
     }
 }

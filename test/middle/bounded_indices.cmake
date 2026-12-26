@@ -17,7 +17,7 @@ endforeach()
 
 function(compile name)
     execute_process(
-        COMMAND "${CC}" -S -O2 -fno-eval-calls ${ARGN} "${SOURCE}"
+        COMMAND "${CC}" -S -O2 -fno-eval-calls -fno-tree-loop-vectorize ${ARGN} "${SOURCE}"
                 -o "${OUTPUT}.${name}.s"
         RESULT_VARIABLE status OUTPUT_VARIABLE stdout ERROR_VARIABLE stderr)
     if(NOT status EQUAL 0)

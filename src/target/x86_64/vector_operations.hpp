@@ -198,6 +198,16 @@ inline std::vector<InstructionCostId> vector_operation_instructions(
         cost.insert(cost.end(), moves, I::Movdqa);
         return cost;
     }
+    if (query.operation == O::Extremum) {
+        // SSE2 has PMINUB, PMINSW and their maxima, and takes a saturated
+        // difference of unsigned words off, or adds it.
+        const bool sse41 = subtarget.has_feature(Feature::Sse41);
+        const bool narrow = query.element_bits == 16 || (query.unsigned_order && query.element_bits == 8);
+        if (query.floating || query.element_bits > 32 || !(narrow || sse41) ||
+            query.vector_bits > (subtarget.has_feature(Feature::Avx2) ? 256U : 128U)) return {};
+        if (query.unsigned_order && query.element_bits == 16 && !sse41) return {I::Paddusw, I::Psubw};
+        return {I::Pminub};
+    }
     if (query.operation == O::Select) {
         // VBLENDV (VPBLENDVB for narrow lanes, which needs AVX2), else the
         // SSE mask logic.
@@ -250,7 +260,10 @@ inline std::vector<InstructionCostId> vector_operation_instructions(
     case O::BitAnd:
     case O::BitOr:
     case O::BitXor: return {I::Pand};
-    case O::Compare: return {I::Pcmpgtd};
+    case O::Compare:
+        // Below AVX-512 the packed order is signed, after flipping signs.
+        if (query.unsigned_order && query.vector_bits < 512) return {I::Pxor, I::Pxor, I::Pcmpgtd};
+        return {I::Pcmpgtd};
     case O::ShiftLeft:
     case O::ShiftRightArithmetic:
     case O::ShiftRightLogical:

@@ -598,6 +598,145 @@ typedef f32 ByteAligned [[aligned(1)]];
     }
 }
 
+// The starts of stepped lanes, at each width.
+[[noinline]] global void scaled_bytes(u8 *restrict d, u32 n, u32 start, u32 step) {
+    for (u32 i = 0; i < n; ++i) d[i] = (u8)(step * i + start);
+}
+
+[[noinline]] global void stepped_words(u32 *restrict d, u32 n, u32 start, u32 step) {
+    u32 x = start;
+    for (u32 i = 0; i < n; ++i) {
+        d[i] = x;
+        x += step;
+    }
+}
+
+[[noinline]] global void fixed_steps(u16 *restrict d, u32 n, u32 start) {
+    for (u32 i = 0; i < n; ++i) d[i] = (u16)(1300u32 * i + start);
+}
+
+[[noinline]] global void scaled_wide(u64 *restrict d, uptr n, u64 start, u64 step) {
+    for (uptr i = 0; i < n; ++i) d[i] = step * (u64)i + start;
+}
+
+static i32 check_steps() {
+    u8 bytes[201];
+    u16 words[201];
+    u32 dwords[201];
+    u64 wide[201];
+    for (u32 n = 0; n <= 200; ++n) {
+        const u32 start = n * 23421u32, step = n * 77773u32 + 5u32;
+        for (u32 i = 0; i <= 200; ++i) {
+            bytes[i] = 99;
+            words[i] = 99;
+            wide[i] = 99;
+        }
+        volatile u32 x = start;
+        scaled_bytes(bytes, n, start, step);
+        fixed_steps(words, n, start);
+        scaled_wide(wide, n, start, (u64)step << 30);
+        for (u32 i = 0; i < n; ++i) {
+            if (bytes[i] != (u8)x) return 90;
+            if (words[i] != (u16)(1300u32 * i + start)) return 91;
+            if (wide[i] != (u64)start + (u64)i * ((u64)step << 30)) return 92;
+            x += step;
+        }
+        if (bytes[n] != 99 || words[n] != 99 || wide[n] != 99) return 93;
+        x = start;
+        stepped_words(dwords, n, start, step);
+        for (u32 i = 0; i < n; ++i) {
+            if (dwords[i] != x) return 94;
+            x += step;
+        }
+    }
+    return 0;
+}
+
+// The value of an enclosing loop is an invariant of the inner one.
+[[noinline]] global u64 outer_value(const u64 *a, uptr n, u64 rounds) {
+    u64 sum = 0;
+    for (u64 r = 0; r < rounds; ++r) {
+        for (uptr i = 0; i < n; ++i) {
+            const u64 v = a[i] + r;
+            sum += v < 0x8000000000000000u64 ? v * 5u64 : v ^ 0x9e3779b97f4a7c15u64;
+        }
+    }
+    return sum;
+}
+
+[[noinline]] global void clamp_wide(u64 *restrict d, const u64 *a, u64 low, uptr n) {
+    for (uptr i = 0; i < n; ++i) {
+        u64 v = a[i];
+        if (v < low) v = low;
+        if (v > 0xbfffffffffffffffu64) v = 0xbfffffffffffffffu64;
+        d[i] = v;
+    }
+}
+
+// Constants extend from the lanes of a promoted comparison too.
+[[noinline]] global void bright(u8 *restrict d, const u8 *a, u8 x, uptr n) {
+    for (uptr i = 0; i < n; ++i) d[i] = a[i] < 200u8 ? (u8)(a[i] + x) : (u8)(a[i] ^ x);
+}
+
+[[noinline]] global void below(i16 *restrict d, const i16 *a, i16 x, uptr n) {
+    for (uptr i = 0; i < n; ++i) d[i] = a[i] > -7i16 ? (i16)(a[i] - x) : x;
+}
+
+// Extracting lanes must not disturb the other values of a known count.
+[[noinline]] global u32 known_count(const u32 *a) {
+    u32 x = 625175845u32, sum = 3133584888u32;
+    for (u64 i = 0; i < 94; ++i) {
+        sum += a[i] ^ x;
+        x += 2931156861u32;
+    }
+    return sum;
+}
+
+static i32 check_orders() {
+    u64 wide[131], clamped[131];
+    u8 bytes[131], lit[131];
+    i16 words[131], low[131];
+    u32 dwords[94];
+    for (u32 i = 0; i < 131; ++i) {
+        const u64 x = (u64)i * 0x9e3779b97f4a7c15u64;
+        wide[i] = i % 5u32 == 0 ? 0x7fffffffffffffffu64 + (u64)(i % 3u32) : x;
+        bytes[i] = (u8)(i * 37u32);
+        words[i] = (i16)((i32)(i % 40u32) - 26);
+    }
+    for (u32 i = 0; i < 94; ++i) dwords[i] = i * 827453u32 + 151u32;
+    volatile u32 x = 625175845u32, known = 3133584888u32;
+    for (u32 i = 0; i < 94; ++i) {
+        known += dwords[i] ^ x;
+        x += 2931156861u32;
+    }
+    if (known_count(dwords) != known) return 95;
+    for (uptr n = 0; n <= 130; ++n) {
+        volatile u64 sum = 0;
+        for (u64 r = 0; r < 3; ++r)
+            for (uptr i = 0; i < n; ++i) {
+                const u64 v = wide[i] + r;
+                if ((v >> 63) == 0) sum += v * 5u64;
+                else sum += v ^ 0x9e3779b97f4a7c15u64;
+            }
+        if (outer_value(wide, n, 3) != sum) return 96;
+        clamped[n] = 1;
+        lit[n] = 1;
+        low[n] = 1;
+        const u64 floor = 0x4000000000000000u64 + (u64)n;
+        clamp_wide(clamped, wide, floor, n);
+        bright(lit, bytes, (u8)n, n);
+        below(low, words, (i16)n, n);
+        for (uptr i = 0; i < n; ++i) {
+            const u64 high = 0xbfffffffffffffffu64;
+            if (clamped[i] != (wide[i] < floor ? floor : wide[i] > high ? high : wide[i])) return 97;
+            if (lit[i] != (u8)(bytes[i] < 200 ? bytes[i] + (u8)n : bytes[i] ^ (u8)n)) return 98;
+            if (low[i] != (words[i] > -7 ? (i16)(words[i] - (i16)n) : (i16)n)) return 99;
+        }
+        if (clamped[n] != 1 || lit[n] != 1 || low[n] != 1) return 100;
+    }
+    return 0;
+}
+
 global i32 test_main() {
     u8 actual[344];
     volatile u8 reference[344];
@@ -734,6 +873,10 @@ global i32 test_main() {
     if (fraction_status) return fraction_status;
     i32 partial_status = check_partials();
     if (partial_status) return partial_status;
+    i32 step_status = check_steps();
+    if (step_status) return step_status;
+    i32 order_status = check_orders();
+    if (order_status) return order_status;
     i32 product_status = check_products();
     if (product_status) return product_status;
     u16 extrema[201];

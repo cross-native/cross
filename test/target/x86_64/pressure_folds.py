@@ -29,7 +29,9 @@ for fixture in (tests / "backend/native/scratch_colors.x",
     source.write_text(fixture.read_text() +
                       '\n[[abi("sysv_abi")]] global u32 check_pressure() { return (u32)test_entry(); }\n')
     flags = {"scratch_colors": ["-g"], "loop_operand_folds": ["-march=x86-64-v3"],
-             "memory_intrinsics": ["-g", "-I", str(fixture.parent)], "pressure_folds": ["-fno-register-allocation"]}[fixture.stem]
+             # Its loops have to stay scalar.
+             "memory_intrinsics": ["-g", "-I", str(fixture.parent), "-fno-tree-loop-vectorize"],
+             "pressure_folds": ["-fno-register-allocation"]}[fixture.stem]
     if fixture.stem == "memory_intrinsics":
         # With the normal palette the array address now stays in the
         # same preserved register across the call and both loops.

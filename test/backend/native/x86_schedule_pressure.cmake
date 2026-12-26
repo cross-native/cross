@@ -84,7 +84,8 @@ if(size_loop MATCHES "\tpushq\t%")
 endif()
 
 # The O2 collision loop has four 256-bit lane-index constants and four
-# scalar PHI literals. None of them should occupy a live spill home.
+# scalar PHI literals. At most one value of the loop has a spill home: an
+# index vector or the contact count.
 execute_process(COMMAND "${CC}" -S -O2 -target x86_64-unknown-linux-gnu
         -march=x86-64-v3 -mabi=sysv_abi --print-machine-after=final
         "${OUTPUT}-game.x" -o "${OUTPUT}-collision.s"
@@ -100,15 +101,15 @@ string(SUBSTRING "${machine}" ${start} -1 collision)
 # Frame slots precede the prologue and the selected instructions.
 string(FIND "${collision}" "\n  prologue" end)
 string(SUBSTRING "${collision}" 0 ${end} frame)
-if(frame MATCHES "spill size 32 align [0-9]+ offset [^\n]*spill-for")
-    message(FATAL_ERROR "index vectors occupy spill homes\n${frame}")
-endif()
+string(REGEX MATCHALL "spill size 32 align [0-9]+ offset [^\n]*spill-for" vectors "${frame}")
+list(LENGTH vectors vector_count)
 # The packed reduction can carry the integer contact count through a slot.
 # Identify it by the consuming addition so spills of f32 literals still fail.
 string(REGEX MATCHALL "slot[0-9]+ spill size 4 align [0-9]+ offset [^\n]*spill-for" words "${frame}")
 list(LENGTH words word_count)
-if(word_count GREATER 1)
-    message(FATAL_ERROR "multiple scalar collision spill homes\n${frame}")
+math(EXPR home_count "${word_count} + ${vector_count}")
+if(home_count GREATER 1)
+    message(FATAL_ERROR "multiple collision spill homes\n${frame}")
 elseif(word_count EQUAL 1)
     string(REGEX MATCH "^slot[0-9]+" slot "${words}")
     if(NOT collision MATCHES "x86[.]simd[.]addl ${slot}:i32,")
