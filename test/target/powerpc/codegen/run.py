@@ -73,10 +73,40 @@ if abi == "x":
     run(ld, work / "wide-start.o", work / "wide.o", "-o", work / "wide")
     if qemu:
         run(qemu, "-cpu", "750", work / "wide")
-    for convention in ("sysv_ppc", "eabi_ppc"):
-        result = subprocess.run([cc, *target, f"-mabi={convention}", "-S", source, "-o", "-"],
-                                capture_output=True, text=True, timeout=60)
-        assert result.returncode == 1 and "passes by reference" in result.stderr, result.stderr
+else:
+    # Independent caller. r3 points to the result, r4 and r5 to the
+    # copies. A carry into the third word also checks memory order.
+    start = (root / "start.s").read_text()
+    (work / "wide.s").write_text(start.replace("bl test", """stwu 1,-80(1)
+        addi 3,1,16
+        addi 4,1,32
+        addi 5,1,48
+        li 6,0
+        li 7,1
+        li 8,-1
+        stw 7,0(4)
+        stw 8,4(4)
+        stw 8,8(4)
+        stw 8,12(4)
+        stw 6,0(5)
+        stw 6,4(5)
+        stw 6,8(5)
+        stw 7,12(5)
+        bl add
+        lwz 3,16(1)
+        lwz 4,20(1)
+        lwz 5,24(1)
+        lwz 6,28(1)
+        xori 3,3,2
+        or 3,3,4
+        or 3,3,5
+        or 3,3,6"""))
+    run(assembler, *target, work / "wide.s", "-o", work / "wide-start.o")
+    run(cc, *target, f"-mabi={abi}", "-O2", "-c", root.parents[2] / "target/mips/int128_codegen.x",
+        "-o", work / "wide.o")
+    run(ld, work / "wide-start.o", work / "wide.o", "-o", work / "wide")
+    if qemu:
+        run(qemu, "-cpu", "750", work / "wide")
 
 for source in sorted(root.glob("*.x")):
     if source.name == "frames.x":

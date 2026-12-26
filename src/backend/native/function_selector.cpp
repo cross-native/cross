@@ -1319,6 +1319,13 @@ void FunctionSelector::flush_phi_copies() {
     pending_phi_copies_.clear();
 }
 
+// A single address carries the complete value. Its register chunks are
+// already in memory order, independently of the ABI's register order.
+static bool whole_indirect(const auto& assignment, unsigned bits) {
+    return assignment.indirect && assignment.pieces.size() == 1 &&
+           assignment.pieces.front().indirect_value_bits == bits;
+}
+
 void FunctionSelector::memory_value(mir::ValueId id, const Address& address, bool read) {
     const auto type = value(id).type;
     const auto alignment = aggregate_alignment(type);
@@ -2090,8 +2097,7 @@ void FunctionSelector::lower_parameter(const mir::ManagedValue& item) {
         return;
     }
     if (const auto parts = vector_parts_.find(item.id.value); parts != vector_parts_.end()) {
-        if (assignment.indirect && assignment.pieces.size() == 1 &&
-            assignment.pieces.front().indirect_value_bits == bits_of(item.id)) {
+        if (whole_indirect(assignment, bits_of(item.id))) {
             const auto address = incoming_piece(assignment.pieces.front(), word_bits_, item.location);
             if (address) vector_memory(item.id, Address::at(*address), true, aggregate_alignment(item.type));
         } else if (vector_register_pieces(item.id, assignment)) {
@@ -2102,6 +2108,11 @@ void FunctionSelector::lower_parameter(const mir::ManagedValue& item) {
             lower_aggregate_parameter(item, assignment, slot);
             vector_memory(item.id, Address::in_slot(slot), true, 16);
         }
+        return;
+    }
+    if (whole_indirect(assignment, bits_of(item.id))) {
+        const auto address = incoming_piece(assignment.pieces.front(), word_bits_, item.location);
+        if (address) memory_value(item.id, Address::at(*address), true);
         return;
     }
     if (assignment.indirect) {
@@ -2448,6 +2459,23 @@ void FunctionSelector::lower_call(const mir::ManagedValue& item) {
             std::optional<machine::StackSlotId> slot;
             if (vector_parts_.contains(id.value)) slot = vector_slot(id, true);
             else if (const auto found = aggregates_.find(id.value); found != aggregates_.end()) slot = found->second;
+            if (!slot && !argument.in_memory && whole_indirect(assignment, bits_of(id))) {
+                const auto& pointer = assignment.pieces.front();
+                if (const auto buffer = buffers.find(&pointer); buffer != buffers.end()) {
+                    memory_value(id, Address::at(buffer->second), false);
+                    placements.push_back({buffer->second, &pointer});
+                } else if (!tail) {
+                    const auto copy = temporary_slot(aggregate_bytes(argument.type), aggregate_alignment(argument.type),
+                                                     "$argument.copy", item.location);
+                    memory_value(id, Address::in_slot(copy), false);
+                    for (const auto* piece : argument_pieces(assignment))
+                        placements.push_back({slot_address(copy, 0), piece});
+                } else {
+                    unsupported(item.location, "by-address tail arguments without surviving copy storage");
+                    return;
+                }
+                continue;
+            }
             if (slot || argument.in_memory) {
                 const auto source = slot ? Address::in_slot(*slot) : record_source(id);
                 if (!aggregate_argument(item, argument, source, assignment, argument_area, buffers, placements)) return;
@@ -2518,8 +2546,10 @@ void FunctionSelector::lower_call(const mir::ManagedValue& item) {
         else if (vector_result && !vector_register_pieces(item.id, layout.results.front()))
             result_slot = vector_slot(item.id, false);
     }
-    const bool memory_result = manual_register(signature->result_location) && !layout.results.empty() &&
-        (layout.results.front().indirect || layout.results.front().pieces.front().location.kind == LocationKind::Stack);
+    const bool memory_result = !layout.results.empty() &&
+        ((manual_register(signature->result_location) && (layout.results.front().indirect ||
+          layout.results.front().pieces.front().location.kind == LocationKind::Stack)) ||
+         (has_result(item) && !result_slot && whole_indirect(layout.results.front(), bits_of(item.id))));
     if (memory_result && !tail && layout.results.front().indirect && !result_slot)
         result_slot = temporary_slot(aggregate_bytes(item.type), aggregate_alignment(item.type), "$result", item.location);
     if (result_slot && layout.results.front().indirect) {
@@ -3074,6 +3104,12 @@ void FunctionSelector::lower_terminator(const mir::ManagedTerminator& terminator
                 move(destination, source);
                 result.uses.push_back(destination);
             }
+        } else if (terminator.value && !tail_call_ && !terminator.in_memory &&
+                   !aggregates_.contains(terminator.value->value) && !vector_parts_.contains(terminator.value->value) &&
+                   layout_->results.size() == 1 && whole_indirect(layout_->results.front(), bits_of(*terminator.value))) {
+            if (result_addresses_.empty()) return;
+            memory_value(*terminator.value, Address::at(result_addresses_.front().first), false);
+            return_result_address(result);
         } else if (terminator.value && !tail_call_ && manual_register(hir_.function(source_->source).result_location) &&
             !layout_->results.empty() && (layout_->results.front().indirect ||
                 layout_->results.front().pieces.front().location.kind == LocationKind::Stack)) {
@@ -3182,6 +3218,16 @@ void FunctionSelector::lower_terminator(const mir::ManagedTerminator& terminator
     emit(std::move(result));
 }
 
+void FunctionSelector::return_result_address(Instruction& result) {
+    const auto& name = layout_->results.front().indirect_result_reg;
+    if (name.empty() || result_addresses_.empty()) return;
+    if (const auto physical = facts_.unit(name)) {
+        const auto destination = hard_register(*physical, word_bits_);
+        copy(destination, result_addresses_.front().first);
+        result.uses.push_back(destination);
+    }
+}
+
 bool FunctionSelector::return_aggregate(const mir::ManagedTerminator& terminator, Instruction& result, Address source) {
     if (layout_->results.size() != 1) return false;
     const auto& assignment = layout_->results.front();
@@ -3195,17 +3241,7 @@ bool FunctionSelector::return_aggregate(const mir::ManagedTerminator& terminator
                        (piece->indirect_value_bits + 7U) / 8U,
                        std::min(16U, aggregate_alignment(type)));
         }
-        if (!assignment.indirect_result_reg.empty() && !result_addresses_.empty()) {
-            if (const auto physical = facts_.unit(assignment.indirect_result_reg)) {
-                const auto destination = hard_register(*physical, word_bits_);
-                Instruction place;
-                place.kind = machine::InstructionKind::Copy;
-                place.defs = {destination};
-                place.uses = {result_addresses_.front().first};
-                emit(std::move(place));
-                result.uses.push_back(destination);
-            }
-        }
+        return_result_address(result);
         return true;
     }
     std::vector<std::pair<Register, std::uint32_t>> placed;

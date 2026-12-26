@@ -9996,7 +9996,7 @@ if(BUILD_TESTING)
                 "${CMAKE_CURRENT_BINARY_DIR}/powerpc/small")
     set_tests_properties(cross_powerpc_small PROPERTIES
         LABELS "arch.powerpc;check.compile;endian.big;backend.native;feature.codegen")
-    foreach(abi x sysv_ppc)
+    foreach(abi x sysv_ppc eabi_ppc)
         add_test(NAME cross_powerpc_codegen_${abi}
             COMMAND "${Python3_EXECUTABLE}" -B "${powerpc_tests}/codegen/run.py"
                     $<TARGET_FILE:cross_cc> $<TARGET_FILE:cross_as> $<TARGET_FILE:cross_ld> ${abi}

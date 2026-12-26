@@ -488,6 +488,7 @@ protected:
     // Returns a record or array value: its pieces in the result registers,
     // or a copy at the addresses the caller passed, which an ABI that
     // returns the address takes back.
+    void return_result_address(Instruction& result);
     bool return_aggregate(const mir::ManagedTerminator& terminator, Instruction& result, Address source);
     // The final cells that the function returns: what the block's copy-out
     // stores, or an `inout` cell's initial value where it stores nothing.

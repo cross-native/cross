@@ -168,6 +168,7 @@ def main():
         linux = ["-target", "powerpc-unknown-linux-gnu"]
         variants.append(("backend/native/tls_models.x", linux))
         variants.append(("middle/wide_division.x", linux))
+        variants.append(("target/powerpc/codegen/indirect_integer.x", [*linux, "-mabi=sysv_ppc"]))
         variants.append(("target/powerpc/codegen/memory.x", [*linux, "-fPIC"]))
         variants.append(("middle/frame_addresses.x", [*linux, "-fPIC"]))
     variants.append(("backend/native/shrink_wrap/cold_calls.x", [*flags, "-fno-ipa-ra", "-fno-eval-calls"]))

@@ -2201,8 +2201,9 @@ The Cross ABI passes an `i128` or `u128` as four 32-bit words, most
 significant first. Arguments use the remaining registers through `r10`
 and continue on the stack. Results occupy `r3` through `r6`. The compiler
 expands operations on these integers inline, including division, remainder
-and conversions. The C ABIs select indirect passing for such
-parameters and results, which the backend diagnoses as unsupported.
+and conversions. The two C ABIs pass each such argument by address
+in a caller-owned copy. For a result the caller supplies its address as
+the first argument in `r3`. Memory holds the most significant word first.
 
 Integer and `f64` vectors, software floating point and atomics wider than
 32 bits are unsupported.

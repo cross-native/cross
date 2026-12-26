@@ -24,8 +24,6 @@ OTHERS = {
         backend/native/variadic/unnamed_caller""",
     "identities that keep the bits of a NaN": "middle/floating_identities",
 }
-if abi != "x":
-    OTHERS["128-bit parameters and results"] = "middle/bitwise_conditions middle/constant_additions middle/wide_division"
 others = {name for names in OTHERS.values() for name in names.split()}
 qemu = shutil.which("qemu-ppc") or shutil.which("qemu-ppc-static")
 if not qemu:
