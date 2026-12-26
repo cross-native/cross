@@ -154,6 +154,23 @@ daddiu $2, $2, %lo(place)
 ]=])
 link_error(high "high[.]o:[(][.]text[+]0x0[)]: R_MIPS_HI16 cannot form the address of 'place' [(]0x120000000[)]"
            -Ttext=0x10000000 --defsym place=0x120000000 "${OUTPUT}/high.o")
+# Four parts for one expression do not extend the reach of another.
+assemble(mixed "-target mips64-unknown-elf -mabi=64" [=[.text
+lui $2, %highest(place)
+daddiu $2, $2, %higher(place)
+dsll $2, $2, 16
+daddiu $2, $2, %hi(place)
+dsll $2, $2, 16
+daddiu $2, $2, %lo(place)
+lui $3, %hi(place+8)
+daddiu $3, $3, %lo(place+8)
+lui $4, %hi(next)
+daddiu $4, $4, %lo(next)
+]=])
+link_error(mixed "R_MIPS_HI16 cannot form the address of 'place' [(]0x120000008[)]"
+           -Ttext=0x10000000 --defsym place=0x120000000 --defsym next=0x10000 "${OUTPUT}/mixed.o")
+link_error(mixed-symbol "R_MIPS_HI16 cannot form the address of 'next'"
+           -Ttext=0x10000000 --defsym place=0x10000 --defsym next=0x120000000 "${OUTPUT}/mixed.o")
 foreach(link IN ITEMS "high|0x7fff7fff" "high|0xffffffff80001000" "parts|0x120000000")
     string(REPLACE "|" ";" link "${link}")
     list(GET link 0 object)

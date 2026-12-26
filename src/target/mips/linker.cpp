@@ -10,6 +10,7 @@
 #include <cstdio>
 #include <functional>
 #include <map>
+#include <set>
 #include <string>
 
 namespace cross::mips {
@@ -1515,14 +1516,14 @@ void MipsLinker::relocate(const linker::RelocationContext& context,
     const bool dead_code = !section.alloc() || section.name == ".eh_frame";
     const auto tombstone = context.tombstone();
     const bool wide = output_.elf64;
-    // Code that forms addresses from four parts also uses %hi and %lo.
-    const bool whole_addresses = std::ranges::any_of(relocations, [](const auto& relocation) {
-        const auto names = [&](std::uint32_t type) {
-            return (relocation.type & 0xffU) == type || (relocation.type >> 8U & 0xffU) == type ||
-                (relocation.type >> 16U & 0xffU) == type;
-        };
-        return names(r_mips_higher) || names(r_mips_highest);
-    });
+    // Four-part addresses also use %hi and %lo. Match the full expression
+    // since even two offsets from one section symbol can differ in reach.
+    std::set<std::pair<std::uint32_t, std::int64_t>> whole_addresses;
+    if (wide) for (const auto& relocation : relocations) {
+        const auto type = relocation.type & 0xffU;
+        if (type == r_mips_higher || type == r_mips_highest)
+            whole_addresses.emplace(relocation.symbol.value, relocation.addend);
+    }
     for (std::size_t index = 0; index < relocations.size(); ++index) {
         const auto& relocation = relocations[index];
         const auto type = relocation.type & 0xffU;
@@ -1833,8 +1834,8 @@ void MipsLinker::relocate(const linker::RelocationContext& context,
             replace(high16(value), 0xffffU);
             break;
         case r_mips_hi16:
-            if (wide && !whole_addresses && !symbol.undefined &&
-                (signed_value < -0x80008000LL || signed_value > 0x7fff7fffLL)) {
+            if (wide && !symbol.undefined && (signed_value < -0x80008000LL || signed_value > 0x7fff7fffLL) &&
+                !whole_addresses.contains({relocation.symbol.value, relocation.addend})) {
                 context.error(offset, relocation_name(store_type) + " cannot form the address of '" + name + "' (" +
                                           hex(value) + ") with %lo alone; link below 2 GiB or compile with -mcmodel=large");
                 continue;
