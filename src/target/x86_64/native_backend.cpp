@@ -22552,8 +22552,12 @@ private:
                         return reg.kind == machine::RegisterKind::Virtual && reg.id == id;
                     })) exempt = machine::VirtualRegisterId{id};
                 }
+                // A packed expansion can write its result before it is done
+                // with the scratches.
+                const bool packed = has_property(op.opcode, OpcodeProperty::Vector);
                 for (const auto unit : scratches) {
                     reserve(op, unit, {Scope::Across});
+                    if (packed) reserve(op, unit, {Scope::Defs});
                     reserve(op, unit, {Scope::Uses}, exempt);
                     if (is_phi(op)) reserve(op, unit, {Scope::PhiUses, Scope::PhiDefs});
                 }
