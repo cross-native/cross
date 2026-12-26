@@ -45,6 +45,17 @@ global const f32 quiet = constant_f32(0x7fc00000u32);
     }
     return h;
 }
+
+// Either predecessor determines the second branch. A threaded path
+// through the join still executes the division.
+global volatile u32 seen;
+[[noinline]] global u32 strict_split(in u32 n, in f32 x) {
+    if (n < 9) seen = n + 1;
+    else seen = n + 2;
+    0.0f32 / x;
+    if (n >= 9) return n + 100;
+    return n * 7;
+}
 }
 
 #if !defined(TRAPPING)
@@ -60,6 +71,7 @@ global f32 magnitude(in f32 a);
 global f32 root(in f32 a);
 global void discard(in f32 a, in f32 b);
 global u32 strict_test(in u32 n);
+global u32 strict_split(in u32 n, in f32 x);
 global bool constant_less();
 global f32 constant_product();
 }
@@ -213,6 +225,10 @@ global u32 test_entry() {
     if ($::runtime(trapping::strict_test(3)) != 171 || !(raised() & invalid)) return 30u32;
     clear(flushing);
     if ($::runtime(trapping::strict_test(4)) != 1200 || !(raised() & invalid)) return 31u32;
+    clear(flushing);
+    if ($::runtime(trapping::strict_split(3, 0.0f32)) != 21 || raised() != invalid) return 32u32;
+    clear(flushing);
+    if ($::runtime(trapping::strict_split(9, 0.0f32)) != 109 || raised() != invalid) return 33u32;
     clear(gradual);
     return 0u32;
 }

@@ -2391,7 +2391,8 @@ public:
                 changed |= specialize_returns(dominators, uses, costs, ranges);
                 break;
             }
-            apply(*path, Copy::Path, kept_values(*path, uses).values);
+            apply(*path, Copy::Path,
+                  kept_values(*path, uses, costs.options.floating_environment).values);
             prune_unreachable_blocks(function_);
             changed = true;
         }
@@ -2742,7 +2743,8 @@ private:
     // start and end the same objects as its original on that path. The
     // conditions of the decided branches, and what only they read, are not
     // copied.
-    KeptValues kept_values(const ThreadPath& path, const UseLists& uses) const {
+    KeptValues kept_values(const ThreadPath& path, const UseLists& uses,
+                           const floating::Environment& environment) const {
         std::unordered_set<std::uint32_t> blocks;
         for (const auto block : path.blocks) blocks.insert(block.value);
         const auto on_path = [&](ValueId id) {
@@ -2773,7 +2775,11 @@ private:
         unsigned merged{};
         for (const auto block : path.blocks) {
             for (const auto id : function_.blocks[block.value].values) {
-                if (function_.values[id.value].effect_output) keep(id);
+                // Strict floating operations can raise without an effect edge.
+                const auto& value = function_.values[id.value];
+                if (value.effect_output || traps_in_place(value, function_, module_, environment)) {
+                    keep(id);
+                }
                 const auto& value_uses = uses.uses(id);
                 if (std::any_of(value_uses.begin(), value_uses.end(),
                                 [&](const ValueUse& use) {
@@ -2984,7 +2990,7 @@ private:
     }
 
     bool affordable(const ThreadPath& path, const UseLists& uses, Costs& costs, bool exit) const {
-        const auto kept = kept_values(path, uses);
+        const auto kept = kept_values(path, uses, costs.options.floating_environment);
         std::vector<ValueId> copied;
         for (const auto block : path.blocks) {
             for (const auto id : function_.blocks[block.value].values) {
