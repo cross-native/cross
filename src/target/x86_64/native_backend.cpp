@@ -17150,7 +17150,12 @@ private:
                         consumer.operands.push_back(offset);
                     }
                 }
-                if (uses[address_id] == 1 && found->second.block == block.id) {
+                // Once every local use folded, the address no longer
+                // needs its base. Drop it before checking whether all
+                // accesses can absorb a common displacement.
+                if (found->second.block == block.id &&
+                    (options_.optimize_for == OptimizationGoal::Speed ?
+                     --uses[address_id] == 0 : uses[address_id] == 1)) {
                     removed.insert(found->second.index);
                 }
             }

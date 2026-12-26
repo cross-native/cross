@@ -146,6 +146,9 @@ for level in ("-O2", "-O3"):
         assert len(re.findall(r"\tvpmuludq\s", body("qword_scale_word"))) == 2, body("qword_scale_word")
     if arch == "x86-64-v4":
         assert "vpmullq" in body("qword_scale"), body("qword_scale")
+    pair = body("add_neighbors")
+    for offset in (8, 12):
+        assert len(re.findall(rf"\b{offset}\(%\w+,%\w+,4\)", pair)) == 3, pair
     neighbor = body("neighboring_words")
     assert not re.search(r"\taddl\s+\$2, (%\w+)\n\tmovl\s+\1,", neighbor), neighbor
     assert not re.search(r"\tand[lq]\s", body("shifted_field")), body("shifted_field")

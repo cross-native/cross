@@ -33,7 +33,15 @@ extern "C" uint64_t tested_field(uint64_t, uint32_t);
 extern "C" void checked_offsets(uint64_t, uint64_t, uint64_t*);
 extern "C" uint64_t checked_limit(const uint64_t*, uintptr_t, uintptr_t);
 
+struct Row { int64_t key; uint32_t values[10]; };
+extern "C" void add_neighbors(Row*, Row*, uintptr_t);
+
 int main() {
+    Row accum{77, {3, 7, 1, 11, 9}}, source{88, {5, 8, 13, 2, 15}};
+    add_neighbors(&accum, &source, 2);
+    add_neighbors(&accum, &accum, 1);
+    if (accum.key != 77 || accum.values[0] != 3 || accum.values[1] != 14 || accum.values[2] != 28 ||
+        accum.values[3] != 13 || accum.values[4] != 9) return 1;
     alignas(32) std::array<uint64_t, 8> offsets;
     for (uint64_t base : {UINT64_C(0), UINT64_C(7), UINT64_MAX}) {
         const uint64_t other = ~base;

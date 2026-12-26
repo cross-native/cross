@@ -1,6 +1,12 @@
 // Copyright (C) 2026 Cross contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+struct Row { i64 key; u32 values[10]; };
+[[abi("sysv_abi"), noinline]] global void add_neighbors(in struct Row *p, in struct Row *q, in uptr i) {
+    p->values[i] += q->values[i];
+    p->values[i+1] += q->values[i+1];
+}
+
 [[noinline]] global u64 sum_offset(in u64 x, in u64 y) { return (x - 101u64) + y; }
 [[noinline]] global u32 sum_wrap(in u32 x, in u32 y) { return (x + 0x80000000u32) + y; }
 [[noinline]] global u64 sum_large(in u64 x, in u64 y) { return (x + 0x80000000u64) + y; }
