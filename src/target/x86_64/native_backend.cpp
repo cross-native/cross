@@ -13729,6 +13729,8 @@ private:
                    opcode == Opcode::ShrU;
         }
         if (immediate.high != 0 || bits > 64) return false;
+        // A dword AND clears the high half of the result.
+        if (opcode == Opcode::And && immediate.value <= UINT32_MAX) return true;
         if (opcode == Opcode::Shl || opcode == Opcode::ShrS ||
             opcode == Opcode::ShrU || opcode == Opcode::Rotl ||
             opcode == Opcode::Rotr || bits <= 32) {

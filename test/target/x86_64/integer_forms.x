@@ -195,3 +195,6 @@ global i32 signed_below(in i8 *p) { return (i32)*p < -37; }
 global i32 above_byte(in i8 *p) { return (i32)*p < 154; }
 global i32 above_word(in i16 *p) { return (i32)*p > 700; }
 global void add_three(in i16 *p) { *p += 3; }
+
+global u64 low_mask(in u64 x) { return x & 4294967292u64; }
+global bool high_bit(in u64 x) { return (x & 2147483648u64) != 0u64; }

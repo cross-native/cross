@@ -23,6 +23,7 @@ def body(text, name):
 
 for level in ("-Os", "-Oz", "-O2", "-O3"):
     code = assembly(level)
+    assert "andl" in body(code, "low_mask"), body(code, "low_mask")
     for name, op in (("signed_below", "cmpb"), ("above_word", "cmpw"), ("add_three", "addw")):
         assert re.search(rf"\t{op}\s+[^\n]*\(%", body(code, name)), body(code, name)
     for name, literal in (("stack_test", 0), ("stack_cmp", 31)):

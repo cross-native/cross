@@ -11,6 +11,8 @@ struct Fields {
     int32_t step;
 };
 extern "C" {
+uint64_t low_mask(uint64_t);
+bool high_bit(uint64_t);
 int signed_below(int8_t*);
 int above_byte(int8_t*);
 int above_word(int16_t*);
@@ -78,6 +80,9 @@ void wide_literal(Fields*);
 }
 
 int main() {
+    assert(low_mask(~0ULL) == 0xfffffffcULL);
+    assert(low_mask(0x7fffffff1234567bULL) == 0x12345678ULL);
+    assert(!high_bit(0xffffffff7fffffffULL) && high_bit(0x80000000ULL));
     for (int n = -128; n < 128; ++n) {
         auto byte = int8_t(n);
         auto word = int16_t(n * 250);
