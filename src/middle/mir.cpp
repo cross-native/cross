@@ -13249,6 +13249,43 @@ CallSites count_call_sites(const ManagedModule& module, const hir::Module& hir_m
     return sites;
 }
 
+// Follow only ordinary paths from possible outside entries. Recursion
+// alone does not make a cold group of private functions hot.
+void infer_cold_functions(const ManagedModule& module, hir::Module& hir, const data::Module& data) {
+    const auto sites = count_call_sites(module, hir, data);
+    std::vector<const ManagedFunction*> bodies(hir.functions.size());
+    std::vector<bool> warm(hir.functions.size());
+    std::vector<const ManagedFunction*> pending;
+    const auto visit = [&](hir::FunctionId id) {
+        if (!bodies[id.value] || warm[id.value] ||
+            hir.function(id).temperature == hir::FunctionTemperature::Cold) return;
+        warm[id.value] = true;
+        pending.push_back(bodies[id.value]);
+    };
+    for (const auto& body : module.functions) {
+        const auto id = body.source;
+        const auto& entity = hir.function(id);
+        bodies[id.value] = &body;
+        if (sites.kept[id.value] || !sites.calls[id.value] || entity.address_taken || entity.mergeable ||
+            entity.temperature == hir::FunctionTemperature::Hot) visit(id);
+    }
+    while (!pending.empty()) {
+        const auto& body = *pending.back();
+        pending.pop_back();
+        if (sites.edges[body.source.value].empty()) continue;
+        const auto rare = rare_blocks(body, hir);
+        for (const auto& block : body.blocks) {
+            if (rare[block.id.value]) continue;
+            for (const auto id : block.values) {
+                const auto& value = body.values[id.value];
+                if (value.kind == ValueKind::Call && value.callee) visit(*value.callee);
+            }
+        }
+    }
+    for (const auto& body : module.functions)
+        if (!warm[body.source.value]) hir.function(body.source).temperature = hir::FunctionTemperature::Cold;
+}
+
 void eliminate_dead_stores(ManagedFunction& function);
 
 // Makes calls direct where inlining shows what function a pointer holds.
@@ -13808,7 +13845,7 @@ std::vector<std::optional<std::size_t>> inline_managed_calls(ManagedModule& modu
             }
             // A call that hardly ever runs is worth no growth.
             if (!hot && growth > 0 && overall > 0 && !module.sample_profile) {
-                if (state.rare.empty()) state.rare = rare_blocks(caller);
+                if (state.rare.empty()) state.rare = rare_blocks(caller, hir_module);
                 if (state.rare[block_index]) return reject("cold", &candidate);
             }
             if (budget && !explain) measure();
@@ -27538,7 +27575,7 @@ bool promote_loop_loads(ManagedFunction& function, const ManagedModule& module,
                         const auto samples = sample_block_counts(module, function, hir_module);
                         predictions = !samples.empty() && samples[function.entry.value].executions
                             ? std::vector<std::optional<BranchPrediction>>{}
-                            : predict_branches(function);
+                            : predict_branches(function, hir_module);
                     }
                     if (predictions->empty() || !(*predictions)[from.value]) return result;
                     const auto& prediction = *(*predictions)[from.value];
@@ -27777,7 +27814,7 @@ bool floating_placement_fits(const ManagedFunction& function, const hir::Module&
 
 // A split edge executes less often than its source. Subtract the other
 // arm when it has a single predecessor, including with sample counts.
-std::uint64_t floating_edge_frequency(const ManagedFunction& function,
+std::uint64_t floating_edge_frequency(const ManagedFunction& function, const hir::Module& module,
                                       std::span<const std::uint64_t> counts,
                                       BlockId from, BlockId to) {
     const auto& targets = function.blocks[from.value].terminator.successors;
@@ -27786,7 +27823,7 @@ std::uint64_t floating_edge_frequency(const ManagedFunction& function,
     const auto upper = std::min(counts[from.value], counts[to.value]);
     if (function.blocks[other.value].predecessors.size() == 1)
         return std::min(upper, counts[from.value] - std::min(counts[from.value], counts[other.value]));
-    const auto prediction = predict_branches(function)[from.value];
+    const auto prediction = predict_branches(function, module)[from.value];
     if (!prediction) return upper / 2;
     const auto odds = prediction->truth == to.value ? prediction->taken
                                                     : branch_certain - prediction->taken;
@@ -27916,7 +27953,7 @@ bool distribute_floating_operations(ManagedFunction& function, const ManagedModu
         Cost hottest_work = 0;
         for (std::size_t i = 0; i < edges.size(); ++i) {
             const Cost weight = select ? (i ? branch_certain - truth : truth)
-                : floating_edge_frequency(function, frequency, edges[i].predecessor, *owner);
+                : floating_edge_frequency(function, module, frequency, edges[i].predecessor, *owner);
             if (skip[i]) {
                 saved += weight * (arithmetic + dies);
                 added += weight * (bypass_moves + static_cast<std::size_t>(prefix_cost));
@@ -29714,7 +29751,7 @@ bool reduce_affine_address_inductions(
                 forest.innermost_loop(*recover) != forest.innermost_loop(loop.header)) continue;
             // Two LEAs set up the endpoints. Each direct latch traversal
             // avoids the destructive subtract and its input copy.
-            const auto prediction = predict_branches(function)[body.value];
+            const auto prediction = predict_branches(function, hir_module)[body.value];
             const auto direct = !prediction ? branch_certain / 2 :
                 prediction->truth == induction->latch.value ? prediction->taken
                                                              : branch_certain - prediction->taken;
@@ -35193,7 +35230,7 @@ bool profitable_exit_copies(const ManagedFunction& function, const ManagedFuncti
         old_size += rolled[member];
         old_tests += block.terminator.kind == TerminatorKind::ConditionalBranch;
     }
-    const auto predictions = predict_branches(function);
+    const auto predictions = predict_branches(function, module);
     std::vector<sample::BlockCount> counts;
     if (managed.sample_profile) {
         counts = sample_block_counts(managed, function, module, true);
@@ -40802,6 +40839,8 @@ void inline_calls(ManagedModule& module, hir::Module& hir_context,
         std::vector<bool> changed(module.functions.size());
         while (propagate_constant_arguments(module, hir_context, changed)) bind();
     }
+    if (data_module && !module.sample_profile && options.optimize_for != OptimizationGoal::Debug)
+        infer_cold_functions(module, hir_context, *data_module);
     const auto prices = inline_managed_calls(module, hir_context, subtarget, options, diagnostics,
                                              data_module, call_transport, binder, spend, usage);
     if (!data_module || (!options.print_inlining && !options.inline_functions_called_once && !partial)) return;

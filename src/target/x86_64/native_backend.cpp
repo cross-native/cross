@@ -12385,7 +12385,7 @@ private:
                 }, carry_preserving_value)
             : mir::CarrySelection{};
         const auto counts = mir::sample_block_counts(managed_, source, hir_);
-        const auto predictions = mir::predict_branches(source);
+        const auto predictions = mir::predict_branches(source, hir_);
         current_.blocks.reserve(source.blocks.size());
         for (const auto& block : source.blocks) {
             word_products_.reset();

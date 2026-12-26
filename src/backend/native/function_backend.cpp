@@ -453,7 +453,7 @@ std::optional<SelectedFunction> FunctionBackend::select_body(
     const Subtarget& subtarget, const CompilerOptions& options, Diagnostics& diagnostics) const {
     auto body = select_function(function, module, subtarget, options, diagnostics);
     if (!body) return {};
-    const auto predictions = mir::predict_branches(function);
+    const auto predictions = mir::predict_branches(function, module);
     for (auto& block : body->function.blocks) {
         if (block.id.value < counts.size()) block.count = counts[block.id.value];
         if (block.id.value < predictions.size()) block.prediction = predictions[block.id.value];

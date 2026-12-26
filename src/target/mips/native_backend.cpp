@@ -7941,7 +7941,7 @@ private:
         const auto indexed = combine_frame && options_.delayed_branch
             ? accesses.indexed_frame_slots() : std::vector<bool>{};
         const auto counts = inputs_ ? inputs_->counts : mir::sample_block_counts(managed_, source, hir_);
-        const auto predictions = mir::predict_branches(source);
+        const auto predictions = mir::predict_branches(source, hir_);
         for (const auto& block : source.blocks) {
             block_cells_.clear();
             machine::Block target;

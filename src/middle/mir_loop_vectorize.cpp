@@ -1083,7 +1083,7 @@ constexpr unsigned cold_entry_ratio = 8;
 bool cold_preheader(const Map& map, const ManagedModule& managed) {
     const auto block = map.loop.preheader;
     if (block == map.f.entry) return false;
-    if (rare_blocks(map.f)[block.value]) return true;
+    if (rare_blocks(map.f, map.m)[block.value]) return true;
     const auto counts = sample_block_counts(managed, map.f, map.m);
     const auto entries = counts.empty() ? 0 : counts[map.f.entry.value].executions;
     return entries && counts[block.value].executions <= (entries - 1) / cold_entry_ratio;

@@ -1207,8 +1207,39 @@ std::optional<std::uint64_t> loop_exit_retest_probability(
     return std::nullopt;
 }
 
+// A cycle with an exit to a cold call need not take that exit. Start
+// at the calls and traps, adding a predecessor only on its last edge.
+static std::vector<bool> cold_paths(const ManagedFunction& function, const hir::Module& module) {
+    const auto count = function.blocks.size();
+    std::vector<bool> ends(count);
+    std::vector<std::size_t> open(count);
+    std::vector<BlockId> pending;
+    const auto end = [&](BlockId block) {
+        ends[block.value] = true;
+        pending.push_back(block);
+    };
+    for (const auto& block : function.blocks) {
+        open[block.id.value] = block.terminator.successors.size();
+        if (block.terminator.kind == TerminatorKind::Trap ||
+            block.terminator.kind == TerminatorKind::Unreachable ||
+            std::ranges::any_of(block.values, [&](ValueId id) {
+                const auto& value = function.values[id.value];
+                if (value.kind != ValueKind::Call || !value.callee) return false;
+                const auto& callee = module.function(*value.callee);
+                return callee.temperature == hir::FunctionTemperature::Cold || callee.noreturn();
+            })) end(block.id);
+    }
+    while (!pending.empty()) {
+        const auto block = pending.back();
+        pending.pop_back();
+        for (const auto from : function.blocks[block.value].predecessors)
+            if (!ends[from.value] && --open[from.value] == 0) end(from);
+    }
+    return ends;
+}
+
 std::vector<std::optional<BranchPrediction>> predict_branches(
-    const ManagedFunction& function) {
+    const ManagedFunction& function, const hir::Module& module) {
     const auto count = function.blocks.size();
     std::vector<std::optional<BranchPrediction>> predictions(count);
     if (function.entry.value >= count ||
@@ -1231,16 +1262,14 @@ std::vector<std::optional<BranchPrediction>> predict_branches(
                 innermost[block] = &loop;
         }
     }
+    const auto cold = cold_paths(function, module);
     struct BlockEvidence {
-        bool trap{};
         bool calls{};
         bool stores{};
     };
     std::vector<BlockEvidence> evidence(count);
     for (const auto& block : function.blocks) {
         auto& facts = evidence[block.id.value];
-        facts.trap = block.terminator.kind == TerminatorKind::Trap ||
-                     block.terminator.kind == TerminatorKind::Unreachable;
         for (const auto id : block.values) {
             const auto kind = function.values[id.value].kind;
             facts.calls |= kind == ValueKind::Call;
@@ -1281,8 +1310,10 @@ std::vector<std::optional<BranchPrediction>> predict_branches(
         const auto& second = evidence[falsity];
         if (const auto expected = expected_condition(function, *term.value)) {
             probability = towards(*expected, 9 * branch_certain / 10);
-        } else if (first.trap != second.trap) {
-            probability = towards(second.trap, branch_certain - 1);
+        } else if (cold[truth] != cold[falsity]) {
+            const auto target = cold[truth] ? truth : falsity;
+            const bool trap = function.blocks[target].terminator.kind == TerminatorKind::Trap;
+            probability = towards(cold[falsity], trap ? branch_certain - 1 : 99 * branch_certain / 100);
         } else if (loop && loop->members[truth] != loop->members[falsity]) {
             probability = towards(loop->members[truth],
                                   branch_certain - branch_certain / static_loop_iterations);
@@ -1308,26 +1339,11 @@ std::vector<std::optional<BranchPrediction>> predict_branches(
     return predictions;
 }
 
-std::vector<bool> rare_blocks(const ManagedFunction& function) {
+std::vector<bool> rare_blocks(const ManagedFunction& function, const hir::Module& module) {
     const auto count = function.blocks.size();
-    std::vector<bool> ends(count), rare(count, true);
-    std::vector<std::size_t> open(count);
+    const auto ends = cold_paths(function, module);
+    std::vector<bool> rare(count, true);
     std::vector<BlockId> pending;
-    const auto end = [&](BlockId block) {
-        ends[block.value] = true;
-        pending.push_back(block);
-    };
-    for (const auto& block : function.blocks) {
-        open[block.id.value] = block.terminator.successors.size();
-        if (block.terminator.kind == TerminatorKind::Trap || block.terminator.kind == TerminatorKind::Unreachable)
-            end(block.id);
-    }
-    while (!pending.empty()) {
-        const auto block = pending.back();
-        pending.pop_back();
-        for (const auto from : function.blocks[block.value].predecessors)
-            if (!ends[from.value] && --open[from.value] == 0) end(from);
-    }
     const auto enter = [&](BlockId block) {
         if (!rare[block.value] || ends[block.value]) return;
         rare[block.value] = false;
@@ -1358,7 +1374,7 @@ std::vector<std::uint64_t> block_frequencies(const ManagedModule& module,
     }
     const auto count = function.blocks.size();
     if (function.entry.value >= count) return std::vector<std::uint64_t>(count, 1);
-    const auto predictions = predict_branches(function);
+    const auto predictions = predict_branches(function, hir_module);
     const auto successors = [&](std::uint32_t block) -> const auto& {
         return function.blocks[block].terminator.successors;
     };

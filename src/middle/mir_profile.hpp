@@ -72,11 +72,11 @@ void apply_path_hints(ManagedFunction& function, std::span<const PathHint> hints
 
 // Predictions for two-way branches, indexed by the source block.
 [[nodiscard]] std::vector<std::optional<BranchPrediction>> predict_branches(
-    const ManagedFunction& function);
+    const ManagedFunction& function, const hir::Module& module);
 
 // The blocks that run only after a branch went against an explicit
-// expectation, and those from which every path ends in a trap.
-[[nodiscard]] std::vector<bool> rare_blocks(const ManagedFunction& function);
+// expectation, a cold or non-returning call, or a trap.
+[[nodiscard]] std::vector<bool> rare_blocks(const ManagedFunction& function, const hir::Module& module);
 
 // Estimate a zero test reached from the two distinct exits of a loop:
 // exhaustion of the counter, or an early exit after its nonzero test.

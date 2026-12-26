@@ -499,6 +499,9 @@ Other rules:
   rejects a function or array returned by value, including through a typedef.
 - `inline` permits inlining; it never changes linkage. `[[always_inline]]`,
   `[[noinline]]`, `[[hot]]`, `[[cold]]`, and `[[noreturn]]` work as in GCC.
+  A path that must call a `[[cold]]` function is unlikely. Without
+  a sample profile, the optimizer can also treat a
+  private function as cold when all its calls are on rare paths.
   A `[[noreturn]]` function cannot contain a `return` statement. The compiler
   warns by default if control can reach the closing brace.
   A `noreturn` call performs no copy-out, so the compiler warns about each
