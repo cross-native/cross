@@ -1113,6 +1113,12 @@ bool allocated_crossjump_test() {
         auto copy = target(22, {reg(5)}, {reg(i == 1 ? 2 : 4)});
         edges.blocks[i].edge_programs.push_back({machine::BlockId{3}, {copy}});
     }
+    for (const bool framed : {true, false}) {
+        auto early = edges;
+        early.frame.early_epilogues.push_back({1});
+        ok &= expect(!native::crossjump_final_tails(early, policy, {false, framed, framed, true}),
+                     "an early epilogue must not move ahead of a shared suffix");
+    }
     auto regions = edges;
     ok &= expect(!native::crossjump_final_tails(regions, policy, {false, false, true, true}),
                  "do not share an edge copy across frame states");

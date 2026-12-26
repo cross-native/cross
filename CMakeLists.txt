@@ -8485,7 +8485,11 @@ if(BUILD_TESTING)
             LABELS "check.runtime;arch.aarch64;backend.native;feature.vector;feature.abi;opt.${runtime_level}")
     endforeach()
     foreach(runtime_case calls memory control bits noreturn records vla quad tail_frames aligned_channels manual_channels naked_endpoints)
-        foreach(runtime_level O0 O2)
+        set(runtime_levels O0 O2)
+        if(runtime_case STREQUAL "tail_frames")
+            list(APPEND runtime_levels Os Oz)
+        endif()
+        foreach(runtime_level IN LISTS runtime_levels)
             add_test(NAME cross_aarch64_codegen_${runtime_case}_${runtime_level}
                 COMMAND "${CMAKE_COMMAND}"
                         -DCC=$<TARGET_FILE:cross_cc>
@@ -8517,7 +8521,8 @@ if(BUILD_TESTING)
     set_property(TEST cross_aarch64_codegen_noreturn_O0 cross_aarch64_codegen_noreturn_O2
                  APPEND PROPERTY LABELS "feature.frame;feature.calls")
     set_property(TEST cross_aarch64_codegen_tail_frames_O0 cross_aarch64_codegen_tail_frames_O2
-                 APPEND PROPERTY LABELS "feature.abi;feature.calls;feature.musttail")
+                      cross_aarch64_codegen_tail_frames_Os cross_aarch64_codegen_tail_frames_Oz
+                 APPEND PROPERTY LABELS "feature.abi;feature.calls;feature.musttail;feature.frame")
     set_property(TEST cross_aarch64_codegen_quad_O0 cross_aarch64_codegen_quad_O2
                  APPEND PROPERTY LABELS "feature.floating;feature.abi")
     foreach(record_profile vr4300-o32 n64)

@@ -1050,7 +1050,12 @@ bool crossjump_final_tails(machine::Function& function, CrossjumpPolicy policy,
     const auto cost = policy.instruction_cost;
     for (const bool frame : {true, false}) {
         if (std::ranges::find(framed, frame) == framed.end()) continue;
-        policy.shares = [&](machine::BlockId id) { return id.value >= framed.size() || framed[id.value] == frame; };
+        // Splitting off a suffix leaves an early restore in the original
+        // block. That suffix needs the frame up to the restore, so neither
+        // pass may select the block, even when only part of it matches.
+        policy.shares = [&](machine::BlockId id) {
+            return !function.frame.ends_at(id) && (id.value >= framed.size() || framed[id.value] == frame);
+        };
         if (return_teardown) {
             policy.instruction_cost = [&](const machine::Instruction& op) {
                 return cost(op) + (frame && op.kind == machine::InstructionKind::Return ? return_teardown : 0U);
