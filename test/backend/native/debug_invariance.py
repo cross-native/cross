@@ -148,8 +148,9 @@ def main():
     if args.arch in ("mips", "powerpc"):
         cases.append("middle/index_sums.x")
     cases.extend({
-        "mips": ["backend/native/shrink_wrap/mips.x", "middle/loop_shapes.x", "middle/narrow_shifts.x"],
-        "aarch64": ["target/aarch64/codegen/vla.x", "target/aarch64/codegen/tail_frames.x",
+        "mips": ["backend/native/shrink_wrap/mips.x", "middle/loop_shapes.x", "middle/narrow_shifts.x",
+                 "target/mips/crossjumping.x"],
+        "aarch64": ["target/aarch64/codegen/vla.x", "target/aarch64/codegen/tail_frames.x", "target/mips/crossjumping.x",
                     "target/aarch64/codegen/schedule_loads.x",
                     "target/aarch64/codegen/preschedule.x", "middle/call_restores.x",
                     "middle/partial_inline.x",
@@ -159,6 +160,7 @@ def main():
                    "backend/native/debug_info_copies.x", "backend/machine/loop_constants.x",
                    "target/x86_64/integer_forms.x", "target/x86_64/phi_homes.x",
                    "target/x86_64/register_extensions.x", "target/x86_64/dispatch_costs.x",
+                   "backend/native/x86_frame_order.x",
                    "target/x86_64/float_extrema.x", "backend/machine/simd_staging.x"],
         "powerpc": ["middle/loop_shapes.x", "middle/address_rows.x", "middle/wide_division_policy.x",
                     "backend/machine/red_zone.x", "backend/machine/loop_constants.x",

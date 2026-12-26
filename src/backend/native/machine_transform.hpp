@@ -136,6 +136,10 @@ struct SkippedCode {
     std::span<const machine::BlockId> layout,
     const std::function<std::vector<machine::BlockId>(machine::BlockId)>& successors);
 
+// Match direct branches to fallthrough successors before slot scheduling
+// and branch relaxation. Leave addressable and partitioned layouts alone.
+[[nodiscard]] bool compact_fallthroughs(machine::Function& function);
+
 // The final jump may be the terminator itself or a selected instruction
 // immediately before the logical terminator. Prefix costs are in half
 // operations. An absent price forbids duplication.
@@ -226,6 +230,12 @@ struct CrossjumpPolicy {
 void share_rare_tails(CrossjumpPolicy& policy, const machine::Function& function);
 [[nodiscard]] bool crossjump_allocated_tails(
     machine::Function& function, const CrossjumpPolicy& policy);
+
+// After all spill offsets and edge copies have been assigned, compare
+// equivalent storage only between blocks with the same frame state.
+[[nodiscard]] bool crossjump_final_tails(
+    machine::Function& function, CrossjumpPolicy policy, std::vector<bool> framed,
+    unsigned return_teardown = 0);
 
 // The number of natural loops that contain each block, by block id.
 [[nodiscard]] std::vector<unsigned>

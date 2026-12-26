@@ -192,6 +192,7 @@ enum class LoweringPass : std::uint16_t {
     MaterializePhiEdges,
     SplitLocalSpills,
     MaterializeCallSplits,
+    CompactFrameLayout,
 };
 
 // Physical GPR identities use the architectural register numbers.  Machine
@@ -26028,50 +26029,53 @@ private:
                 (void)select_integer_branches(function, changed);
                 return changed;
             });
+        const auto tail_policy = [this](machine::Function& function) {
+            native::CrossjumpPolicy policy;
+            policy.is_phi = phi_instruction;
+            policy.eligible = [&](const machine::Instruction& value) {
+                if (emits_nothing(function, value)) return false;
+                if (value.kind != machine::InstructionKind::Target) {
+                    return value.kind == machine::InstructionKind::Branch ||
+                        value.kind == machine::InstructionKind::ConditionalBranch ||
+                        value.kind == machine::InstructionKind::Return ||
+                        value.kind == machine::InstructionKind::Call ||
+                        value.kind == machine::InstructionKind::Copy;
+                }
+                switch (decode_opcode(value.opcode)) {
+                case Opcode::Phi:
+                case Opcode::Parameter:
+                case Opcode::Fparameter:
+                case Opcode::Machine:
+                case Opcode::LifetimeStart:
+                case Opcode::LifetimeEnd:
+                case Opcode::IntrinsicNoop: return false;
+                default: return true;
+                }
+            };
+            // A lower bound suffices: never trade a shorter shared tail
+            // for a longer transfer, including an unfilled delay slot.
+            policy.instruction_cost = [](const machine::Instruction&) { return 1U; };
+            // Release 6 still uses the emitter's legacy jump and slot.
+            policy.jump_cost = 2U;
+            policy.condition_is_pure = [](const machine::Instruction& branch) {
+                const auto predicate = decode_opcode(branch.condition_predicate);
+                return (predicate >= Opcode::Beq && predicate <= Opcode::Bnez) ||
+                    predicate == Opcode::Iszero || (predicate >= Opcode::CmpEq && predicate <= Opcode::CmpUge);
+            };
+            // Rare code jumps to the tail that it shares with a hot path.
+            if (options_.optimize_for == OptimizationGoal::Speed) {
+                policy.frequencies = native::estimated_block_frequencies(function, 65536);
+                policy.margin = 4;
+            }
+            return policy;
+        };
         passes.add(
             {{LoweringPass::CrossjumpAllocatedTails}, Stage::ControlFlow,
              "crossjump-allocated-tails"},
-            [this](machine::Function& function) {
+            [this, tail_policy](machine::Function& function) {
                 if (!options_.crossjumping || !options_.register_allocation ||
                     naked_ || has_dynamic_stack(function)) return false;
-                native::CrossjumpPolicy policy;
-                policy.is_phi = phi_instruction;
-                policy.eligible = [&](const machine::Instruction& value) {
-                    if (emits_nothing(function, value)) return false;
-                    if (value.kind != machine::InstructionKind::Target) {
-                        return value.kind == machine::InstructionKind::Branch ||
-                            value.kind == machine::InstructionKind::ConditionalBranch ||
-                            value.kind == machine::InstructionKind::Return ||
-                            value.kind == machine::InstructionKind::Call ||
-                            value.kind == machine::InstructionKind::Copy;
-                    }
-                    switch (decode_opcode(value.opcode)) {
-                    case Opcode::Phi:
-                    case Opcode::Parameter:
-                    case Opcode::Fparameter:
-                    case Opcode::Machine:
-                    case Opcode::LifetimeStart:
-                    case Opcode::LifetimeEnd:
-                    case Opcode::IntrinsicNoop: return false;
-                    default: return true;
-                    }
-                };
-                // A lower bound suffices: never trade a shorter shared tail
-                // for a longer transfer, including an unfilled delay slot.
-                policy.instruction_cost = [](const machine::Instruction&) { return 1U; };
-                // Release 6 still uses the emitter's legacy jump and slot.
-                policy.jump_cost = 2U;
-                policy.condition_is_pure = [](const machine::Instruction& branch) {
-                    const auto predicate = decode_opcode(branch.condition_predicate);
-                    return (predicate >= Opcode::Beq && predicate <= Opcode::Bnez) ||
-                        predicate == Opcode::Iszero || (predicate >= Opcode::CmpEq && predicate <= Opcode::CmpUge);
-                };
-                // Rare code jumps to the tail that it shares with a hot path.
-                if (options_.optimize_for == OptimizationGoal::Speed) {
-                    policy.frequencies = native::estimated_block_frequencies(function, 65536);
-                    policy.margin = 4;
-                }
-                return native::crossjump_allocated_tails(function, policy);
+                return native::crossjump_allocated_tails(function, tail_policy(function));
             });
         passes.add(
             {{LoweringPass::ScheduleAllocatedBody},
@@ -26119,6 +26123,25 @@ private:
                 if (changed) record_private_clobbers(function);
                 return changed;
             });
+        // Edge programs and frame offsets are final. The jump cost still
+        // includes an empty delay slot. Schedule and relax the new order.
+        if (options_.optimize_for == OptimizationGoal::Size ||
+            options_.optimize_for == OptimizationGoal::MinimumSize) {
+            passes.add(
+                {{LoweringPass::CompactFrameLayout}, Stage::ControlFlow, "compact-frame-layout"},
+                [this, tail_policy](machine::Function& function) {
+                    if (naked_) return false;
+                    bool changed = false;
+                    if (options_.crossjumping && options_.register_allocation &&
+                        function.frame.program && function.frame.components.empty() &&
+                        !function.frame.regional() && !has_dynamic_stack(function) &&
+                        std::ranges::none_of(function.blocks, &machine::Block::cold))
+                        changed = native::crossjump_final_tails(
+                            function, tail_policy(function), machine::framed_blocks(function));
+                    if (options_.reorder_blocks) changed |= native::compact_fallthroughs(function);
+                    return changed;
+                });
+        }
         passes.add(
             {{LoweringPass::ScheduleAllocatedInstructions},
              Stage::Scheduling, "schedule-allocated-instructions"},

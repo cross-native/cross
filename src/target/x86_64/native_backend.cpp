@@ -32199,18 +32199,8 @@ private:
             code.push_back(std::move(transfer));
         }
 
-        // Whole-block redirection must keep the destinations of already
-        // lowered edge copies. Their blocks may still branch to a shared tail.
-        std::vector<bool> edge_destinations(function.blocks.size());
-        for (const auto& block : function.blocks)
-            for (const auto& program : block.edge_programs)
-                if (program.target) edge_destinations[program.target->value] = true;
         native::CrossjumpPolicy policy;
         policy.is_phi = phi_instruction;
-        policy.final_storage = true;
-        policy.is_addressable = [&](machine::BlockId id) {
-            return id.value < edge_destinations.size() && edge_destinations[id.value];
-        };
         policy.eligible = [&](const auto& op) {
             using K = machine::InstructionKind;
             if (op.kind == K::Scratch || op.source_parameter || op.opcode == Opcode::LateLabel ||
@@ -32224,15 +32214,7 @@ private:
             return instruction_bytes(function, op);
         };
         policy.jump_cost = jump_bytes;
-        // A tail runs either with the frame or without it.
-        bool changed = false;
-        for (const bool frame : {true, false}) {
-            if (std::ranges::find(framed, frame) == framed.end()) continue;
-            policy.shares = [&](machine::BlockId id) { return id.value >= framed.size() || framed[id.value] == frame; };
-            changed |= native::crossjump_allocated_tails(function, policy);
-            framed.resize(function.blocks.size(), frame);
-        }
-        return changed;
+        return native::crossjump_final_tails(function, std::move(policy), std::move(framed));
     }
 
     void select_block_transfer(machine::Function& function, const machine::Block& owner,

@@ -1043,10 +1043,35 @@ void share_rare_tails(CrossjumpPolicy& policy, const machine::Function& function
     policy.pays = [entries](unsigned cost, std::uint64_t runs) { return runs * 32 <= entries * cost; };
 }
 
+bool crossjump_final_tails(machine::Function& function, CrossjumpPolicy policy,
+                           std::vector<bool> framed, unsigned return_teardown) {
+    policy.final_storage = true;
+    bool changed = false;
+    const auto cost = policy.instruction_cost;
+    for (const bool frame : {true, false}) {
+        if (std::ranges::find(framed, frame) == framed.end()) continue;
+        policy.shares = [&](machine::BlockId id) { return id.value >= framed.size() || framed[id.value] == frame; };
+        if (return_teardown) {
+            policy.instruction_cost = [&](const machine::Instruction& op) {
+                return cost(op) + (frame && op.kind == machine::InstructionKind::Return ? return_teardown : 0U);
+            };
+        }
+        changed |= crossjump_allocated_tails(function, policy);
+        framed.resize(function.blocks.size(), frame);
+    }
+    return changed;
+}
+
 bool crossjump_allocated_tails(machine::Function& function,
                                const CrossjumpPolicy& policy) {
     const AllocatedStorage storage(function, policy.final_storage);
     std::unordered_set<std::uint32_t> address_taken;
+    // Whole-block redirection must keep the destinations of lowered
+    // edge copies. Their blocks may still branch to a shared tail.
+    if (policy.final_storage)
+        for (const auto& block : function.blocks)
+            for (const auto& program : block.edge_programs)
+                if (program.target) address_taken.insert(program.target->value);
     for (const auto& label : function.labels) address_taken.insert(label.block.value);
     for (const auto& table : function.jump_tables) {
         address_taken.insert(table.fallback.value);
@@ -2838,6 +2863,23 @@ void rotate_copy_free_latches(machine::Function& function) {
             has_edge_copies(latch) || has_edge_copies(tail)) continue;
         std::rotate(first, header, end);
     }
+}
+
+bool compact_fallthroughs(machine::Function& function) {
+    if (!function.labels.empty() || function.layout.size() < 3 ||
+        std::ranges::any_of(function.blocks, &machine::Block::cold)) return false;
+    auto order = fewest_jumps(function.layout, [&](machine::BlockId id) {
+        const auto& block = function.blocks[id.value];
+        using Kind = machine::InstructionKind;
+        if (block.instructions.empty() ||
+            (block.instructions.back().kind != Kind::Branch &&
+             block.instructions.back().kind != Kind::ConditionalBranch))
+            return std::vector<machine::BlockId>{};
+        return block.successors;
+    });
+    if (order == function.layout) return false;
+    function.layout = std::move(order);
+    return true;
 }
 
 std::vector<machine::BlockId> fewest_jumps(

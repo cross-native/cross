@@ -991,6 +991,27 @@ bool fallthrough_test() {
                      std::vector<Id>{{0}, {1}, {3}, {4}, {2}}, "augment the fallthrough matching");
     ok &= expect(layout({{}, {{2}}, {{3}}, {{1}}, {{0}}}) == order,
                  "reject a cycle and keep the entry first");
+    auto function = function_with_registers(0);
+    function.layout = order;
+    function.blocks.resize(order.size());
+    for (auto id : order) {
+        auto& block = function.blocks[id.value];
+        block.id = id;
+        block.instructions.emplace_back().kind = machine::InstructionKind::Branch;
+    }
+    function.blocks[0].successors = {{1}};
+    function.blocks[1].successors = {{2}, {3}};
+    function.blocks[1].instructions.back().kind = machine::InstructionKind::ConditionalBranch;
+    function.blocks[4].successors = {{2}};
+    function.blocks[2].cold = true;
+    ok &= expect(!native::compact_fallthroughs(function), "keep cold partitions separate");
+    function.blocks[2].cold = false;
+    function.blocks[4].instructions.back().kind = machine::InstructionKind::IndirectBranch;
+    ok &= expect(!native::compact_fallthroughs(function), "an indirect edge cannot fall through");
+    function.blocks[4].instructions.back().kind = machine::InstructionKind::Branch;
+    ok &= expect(native::compact_fallthroughs(function) &&
+                 function.layout == std::vector<Id>{{0}, {1}, {3}, {4}, {2}},
+                 "use an alternate conditional fallthrough to remove a direct jump");
     return ok;
 }
 
@@ -1092,6 +1113,11 @@ bool allocated_crossjump_test() {
         auto copy = target(22, {reg(5)}, {reg(i == 1 ? 2 : 4)});
         edges.blocks[i].edge_programs.push_back({machine::BlockId{3}, {copy}});
     }
+    auto regions = edges;
+    ok &= expect(!native::crossjump_final_tails(regions, policy, {false, false, true, true}),
+                 "do not share an edge copy across frame states");
+    ok &= expect(native::crossjump_final_tails(regions, policy, {false, false, false, true}),
+                 "equal frameless edge programs can share a tail");
     auto different_edge = edges;
     different_edge.blocks[2].edge_programs.front().instructions.front().opcode = 23;
     ok &= expect(!native::crossjump_allocated_tails(different_edge, policy), "distinct edge programs must not share");
