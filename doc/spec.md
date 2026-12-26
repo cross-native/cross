@@ -2586,12 +2586,20 @@ the type in a type position and the operation when followed by `(`.
 | `$::meta::bits(t)`, `$::meta::is_signed(t)` | The width in bits, as `u32`, and the signedness of a scalar or enumeration type. |
 | `$::meta::member_count(t)` | The number of members of a complete record or union, as `uptr`, counting embedded members and unnamed bit-fields. |
 | `$::meta::member_name(t, i)` | The name of member `i` in declaration order as an identifier token, or no tokens for an anonymous embedded member or an unnamed bit-field. |
-| `$::meta::member_type(t, i)`, `$::meta::member_offset(t, i)` | Its type, and its byte offset as `uptr`; for a bit-field, the offset of the naturally aligned unit of its declared type that contains it, or, if the bit-field is packed, of the first byte that holds one of its bits. |
-| `$::meta::member_bit_offset(t, i)`, `$::meta::member_bit_width(t, i)` | For a bit-field, the position of its least significant bit when that unit, or the bytes that hold a packed bit-field, are read as one integer, and its width, both as `u32`; zero width for other members. |
+| `$::meta::member_type(t, i)`, `$::meta::member_offset(t, i)` | Its type and byte offset as `uptr`. For a bit-field, the offset is that of its storage unit as described below. |
+| `$::meta::member_bit_offset(t, i)`, `$::meta::member_bit_width(t, i)` | For a bit-field, the position of its least significant bit in the storage unit and its width, both as `u32`. Other members have width zero. |
 | `$::meta::element(t)`, `$::meta::count(t)` | The element type and length of an array, which is 0 for an array without a bound, the lane type and lane count of a fixed vector, the pointee of a pointer with count 1, or the underlying type of an enumeration with count 0; `count` is a `uptr`. |
 | `$::meta::enumerator_count(t)`, `$::meta::enumerator_name(t, i)` | The enumerators of an enumeration in declaration order; the name is an identifier token. |
 | `$::meta::type_tokens(t)` | Tokens that denote `t` wherever they are spliced, with the hygiene of a name written in a quote. |
 | `$::meta::type_spelling(t)` | The spelling of `t` for messages, such as `const u8 *`, as `$::meta::bytes`. |
+
+For these queries, read the storage unit as one integer in the field's
+byte order. Under [Microsoft's rules](targets.md#bit-fields), the unit is
+the whole allocation unit of the declared type, even for a packed field.
+Under the other rules, use the naturally aligned unit of the declared
+type that contains the field. If the field is packed or that unit would
+extend past the end of the record, use only the bytes containing bits of
+the field, starting at the first such byte.
 
 A query sees a type as complete where the evaluation runs, so an item macro
 invoked after a record's definition can inspect it. An incomplete type where

@@ -128,7 +128,7 @@ including a block-scope one, can inspect it.
 | `size(t)`, `align(t)` | `sizeof` and `$::alignof` of a complete type. |
 | `bits(t)`, `is_signed(t)` | The width and signedness of a scalar or enumeration type. |
 | `member_count(t)`, `member_name(t, i)`, `member_type(t, i)`, `member_offset(t, i)` | The members of a complete record or union in declaration order, including embedded members and unnamed bit-fields; an unnamed member's name is empty. |
-| `member_bit_offset(t, i)`, `member_bit_width(t, i)` | A bit-field's lowest bit in the unit at its offset, read as its declared type in the target's byte order, and its width; zero width for other members. |
+| `member_bit_offset(t, i)`, `member_bit_width(t, i)` | A bit-field's lowest bit in its [storage unit](spec.md#type-reflection), read in the field's byte order, and its width. Other members have width zero. |
 | `element(t)`, `count(t)` | Array element and length, vector lane and lane count, pointer pointee and 1, or enumeration underlying type and 0. |
 | `enumerator_count(t)`, `enumerator_name(t, i)` | The enumerators of an enumeration; a name is resolved at the invocation. |
 | `type_tokens(t)` | Tokens that denote the type wherever they are spliced, even where its name is hidden. |
