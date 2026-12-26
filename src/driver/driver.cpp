@@ -2186,7 +2186,32 @@ int run_cc(int argc, char** argv, Diagnostics& diagnostics, CompilerOptions& opt
         group.align_of = [&group, target](const TypePtr& type) {
             return hir::layout_alignment(*group.hir, group.hir->intern_type(type), *target);
         };
-        return finalize_target_constants(program, diagnostics, group.size_of, group.align_of);
+        if (!finalize_target_constants(program, diagnostics, group.size_of, group.align_of))
+            return false;
+        if (!group_options.debug_info && program.eval_items.empty()) {
+            // No later evaluation or debug scopes need the source lookup
+            // tables, typedefs or enumerators. Drop them before the next
+            // group builds HIR.
+            program.enumerator_index = {};
+            program.function_index = {};
+            program.object_index = {};
+            program.record_index = {};
+            program.enumerations = std::vector<EnumDecl>();
+            program.static_assertions = std::vector<StaticAssertDecl>();
+            program.required_types = std::vector<TypeRequirement>();
+            for (auto& declaration : program.functions) {
+                if (declaration->body) continue;
+                const auto* function = group.hir->function(*declaration);
+                // Naked contracts compare every endpoint. Data and raw
+                // lowering consult the definition or the last prototype.
+                if (!function || function->naked ||
+                    (!function->definition && function->declarations.back() == declaration.get()))
+                    continue;
+                declaration->parameters = std::vector<ParameterDecl>();
+                declaration->return_type.reset();
+            }
+        }
+        return true;
     };
 
     std::shared_ptr<const sample::Profile> sample_profile;
