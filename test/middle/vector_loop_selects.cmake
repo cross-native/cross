@@ -80,10 +80,10 @@ check(scalar ordered_dot "" "${multiply}|${horizontal}")
 # Inspect the loop vectorizer's rounded limits before scalar unrolling.
 if(LEVEL STREQUAL "O2")
     if("${TARGET}" MATCHES "^aarch64")
-        set(cleanup_mask 14)
+        set(cleanup_mask 18446744073709551614)
         set(masks 18446744073709551614 18446744073709551612 18446744073709551608)
     else()
-        set(cleanup_mask 12)
+        set(cleanup_mask 18446744073709551612)
         set(masks 18446744073709551612 18446744073709551608 18446744073709551600)
     endif()
     foreach(cap IN ITEMS 1 2 3 4 8)
@@ -97,7 +97,8 @@ if(LEVEL STREQUAL "O2")
         file(READ "${OUTPUT}/cap-${cap}.ll" ir)
         string(REGEX MATCH "define[^\n]*@\"window_sum\"[^}]*}" body "${ir}")
         if(cap EQUAL 8)
-            # This range amortizes a wide group and a one-vector epilogue.
+            # The epilogue starts at the main limit and tests against the
+            # absolute trip count rounded down to a whole vector.
             if(NOT body MATCHES "and i64 [^,\n]+, 18446744073709551600" OR
                NOT body MATCHES "and i64 [^,\n]+, ${cleanup_mask}\n")
                 message(FATAL_ERROR "window_sum lacks the priced packed remainder\n${body}")

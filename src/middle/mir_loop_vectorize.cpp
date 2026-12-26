@@ -153,6 +153,9 @@ struct Map {
             const auto width = integer_bits(m, get(v).type);
             return mask(width - known_leading_zeros(f, m, v));
         };
+        // A named bound can introduce qualified and unqualified views
+        // of the same masked length.
+        id = view(id, index_bits);
         const auto& v = get(id);
         if (v.kind == K::Binary && v.binary == B::Add) {
             for (unsigned i = 0; i < 2; ++i) {
@@ -853,7 +856,11 @@ struct Prices {
             static_cast<unsigned>(map.inductions.size() - 1);
         // An unknown cleanup start adds a broadcast and a packed add.
         const auto resume = map.data_index() && !map.trips ? 3U : 0U;
-        const auto setup = main.setup + (cleanup.vf ? 3 + cleanup.setup + resume : 0);
+        // A same-width epilogue reuses the combined accumulator. Charge
+        // the horizontal reduction only once across the two loops.
+        const auto shared = map.fold && cleanup.vf == main.vf;
+        const auto epilogue = shared ? 0U : cleanup.setup;
+        const auto setup = main.setup + (cleanup.vf ? 3 + epilogue + resume : 0);
         const auto added = checks + fixed + setup + main.size + cleanup.size;
         if (added > growth || main.size > budget.growth) return;
         const auto p = guards ? double(success) / trials : 1.0;
@@ -951,6 +958,8 @@ struct Prices {
             for (auto c : shapes) {
                 if (c.ic != 1 || c.vf >= s.step() ||
                     (c.vf != s.vf && c.vf * 2 != s.vf)) continue;
+                // A fold ends in the cleanup, so the cleanup has to run.
+                if (map.trips && *map.trips % s.step() < c.step()) continue;
                 consider(s, c, scalar);
             }
         }
@@ -970,6 +979,7 @@ struct Emit {
     const hir::TypeId truth{*m.builtin(BuiltinType::Bool)};
     const hir::TypeId lane{m.unqualified(map.get(map.result).type)};
     ValueId accumulator{};
+    std::optional<ValueId> partial{};
     std::unordered_map<std::uint32_t, ValueId> hoisted{};
     std::vector<ValueId> bases{};
     BlockId entry{pre};
@@ -1177,14 +1187,15 @@ struct Emit {
         const auto scalar = choice ? accumulator : b.constant(entry, lane,
             fold.operation == B::BitAnd ? mask(map.bits) : 0);
         const auto identity = splat(packed, scalar);
+        const auto first = partial.value_or(identity);
         Carriers result{identity, {}};
         for (unsigned i = 0; i < s.ic; ++i)
-            result.values.push_back(once ? identity : b.phi(body, packed, {{entry, identity}, {body, {}}}));
+            result.values.push_back(once ? first : b.phi(body, packed, {{entry, first}, {body, {}}}));
         return result;
     }
 
     void reduce(Shape s, const Carriers& carriers, std::span<const Group> groups,
-                hir::TypeId packed, BlockId body, BlockId done, bool once, bool optional) {
+                hir::TypeId packed, BlockId body, BlockId done, bool once, bool optional, bool cleanup) {
         const auto& fold = *map.fold;
         const auto identity = carriers.identity;
         const bool choice = is_comparison(fold.operation);
@@ -1198,13 +1209,18 @@ struct Emit {
             }
             const auto next = combine(body, packed, s.vf, carrier, term);
             if (!once) f.values[carrier.value].incoming.back().value = next;
-            outputs.push_back(optional ? b.phi(done, packed, {{entry, identity}, {body, next}}) : next);
+            const auto initial = partial.value_or(identity);
+            outputs.push_back(optional ? b.phi(done, packed, {{entry, initial}, {body, next}}) : next);
         }
         // Join independent accumulators before crossing into scalar
         // registers. An odd number of groups leaves one value unpaired.
         for (unsigned stride = 1; stride < s.ic; stride *= 2)
             for (unsigned i = 0; i + stride < s.ic; i += stride * 2)
                 outputs[i] = combine(done, packed, s.vf, outputs[i], outputs[i + stride]);
+        if (!cleanup && plan.cleanup.vf == s.vf) {
+            partial = outputs[0];
+            return;
+        }
         for (unsigned i = 0; i < s.vf; ++i) {
             const auto item = extract(done, outputs[0], i);
             accumulator = choice && !i ? item : combine(done, lane, 1, accumulator, item);
@@ -1413,7 +1429,7 @@ struct Emit {
             }
             b.operation(body, std::move(v), effect);
         }
-        if (map.fold) reduce(s, carriers, groups, packed, body, done, once, optional);
+        if (map.fold) reduce(s, carriers, groups, packed, body, done, once, optional, cleanup);
         if (advance) {
             const auto units = b.constant(pre, word, s.ic);
             for (unsigned i = 0; i < pointers.size(); ++i) {
