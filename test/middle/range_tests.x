@@ -36,6 +36,30 @@
     return x > 9223372036854775800i64 || x < -9223372036854775800i64;
 }
 
+[[noinline]] global u32 ordered(in u32 x) { return 9u32 + (31u32 & x); }
+[[noinline]] global bool above(in u32 x) { return 30u32 < x; }
+
+// The first ladder can become a range. The second can use a jump table.
+[[noinline]] global i32 short_ladder(in i32 x, in i32 y) {
+    switch (x) {
+    case 10: case 11: case 12: return y * 72;
+    default: return y - 9;
+    }
+}
+
+[[noinline]] global i32 kept(in i32 x, in i32 y) {
+    switch (x) {
+    case 10: case 11: return y * 72;
+    case 12: return y + 41;
+    case 13: return y * 7;
+    case 14: return y * 5;
+    case 15: return y + 31;
+    case 16: return y * 3;
+    case 17: return y - 82;
+    default: return y - 9;
+    }
+}
+
 static const i64 probes[] = {
     0i64, 1i64, 2i64, 3i64, 4i64, 5i64, 6i64, 7i64, 8i64, 9i64, 10i64,
     11i64, 14i64, 15i64, 16i64, 19i64, 20i64, 21i64, -1i64, -4i64, -5i64,
@@ -60,6 +84,7 @@ global u32 test_entry() {
         const u8 small = (u8)wide;
         if (pair(small) != either(small == 3u8, small == 4u8)) ++failures;
         const u32 word = (u32)wide;
+        if (ordered(word) != (word & 31u32) + 9u32 || above(word) != (word > 30u32)) ++failures;
         if (neither(word) != both(word != 0u32, word != 1u32)) ++failures;
         if (ends(word) != either(word < 10u32, word > 4294967280u32)) {
             ++failures;
@@ -84,6 +109,11 @@ global u32 test_entry() {
                                      wide < -9223372036854775800i64)) {
             ++failures;
         }
+    }
+    const i32 expected[] = {-4, 360, 360, 46, 35, 25, 36, 15, -77, -4};
+    for (i32 i = 9; i <= 18; ++i) {
+        if (short_ladder(i, 5) != (10 <= i && i <= 12 ? 360 : -4)) ++failures;
+        if (kept(i, 5) != expected[i - 9]) ++failures;
     }
     return failures;
 }

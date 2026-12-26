@@ -50,6 +50,7 @@ int arms(Fields*, int);
 int bounded(int, int, int);
 int guarded(int, int, int*);
 int test_path(int, int*);
+int flag_users(uint64_t);
 int live_condition(int, int, int*);
 void alias_inc(Fields*, Fields*);
 void alias_dec(Fields*, Fields*);
@@ -108,6 +109,8 @@ int main() {
         assert(p.count == start - 26);
         assert(arms(&p, i % 3) == 51 && p.tag == i % 3 + 1 && p.value == 27 && p.count == 72);
     }
+    assert(flag_users(UINT64_MAX) == 2 && flag_users(0) == 1);
+    assert(flag_users(32) == 1 && flag_users(1) == 0);
     for (int i = -16; i <= 16; ++i) {
         int stored = -99;
         assert(live_condition(i, 0, &stored) == (i < 0));

@@ -16646,6 +16646,19 @@ void simplify_integer_operations(ManagedFunction& function,
         if (value.kind != ValueKind::Binary || value.operands.size() != 2) {
             continue;
         }
+        // Later passes and selection look for a constant on the right.
+        if (function.values[value.operands[0].value].kind == ValueKind::ConstantInteger &&
+            function.values[value.operands[1].value].kind != ValueKind::ConstantInteger &&
+            !value.rare->patch_sink) {
+            const auto operation = value.binary;
+            const bool commutes = operation == BinaryOperation::Add || operation == BinaryOperation::Multiply ||
+                operation == BinaryOperation::BitAnd || operation == BinaryOperation::BitOr ||
+                operation == BinaryOperation::BitXor;
+            if (commutes || comparison(operation)) {
+                std::swap(value.operands[0], value.operands[1]);
+                value.binary = swapped_comparison(operation);
+            }
+        }
         const auto left_id = value.operands[0];
         const auto right_id = value.operands[1];
         const auto& left = function.values[left_id.value];
@@ -16849,25 +16862,7 @@ std::optional<IntegerRange> comparison_range(const ManagedFunction& function,
         constant = constant_of(compare.operands[0]);
         tested = compare.operands[1];
         if (!constant || constant_of(tested)) return std::nullopt;
-        switch (operation) {
-        case BinaryOperation::SignedLess:
-            operation = BinaryOperation::SignedGreater; break;
-        case BinaryOperation::SignedLessEqual:
-            operation = BinaryOperation::SignedGreaterEqual; break;
-        case BinaryOperation::SignedGreater:
-            operation = BinaryOperation::SignedLess; break;
-        case BinaryOperation::SignedGreaterEqual:
-            operation = BinaryOperation::SignedLessEqual; break;
-        case BinaryOperation::UnsignedLess:
-            operation = BinaryOperation::UnsignedGreater; break;
-        case BinaryOperation::UnsignedLessEqual:
-            operation = BinaryOperation::UnsignedGreaterEqual; break;
-        case BinaryOperation::UnsignedGreater:
-            operation = BinaryOperation::UnsignedLess; break;
-        case BinaryOperation::UnsignedGreaterEqual:
-            operation = BinaryOperation::UnsignedLessEqual; break;
-        default: break;
-        }
+        operation = swapped_comparison(operation);
     }
     const auto type = function.values[tested.value].type;
     const auto bits = type_bits(hir_module, type);
@@ -17091,6 +17086,26 @@ bool continues_equality_test(const ManagedFunction& function, const hir::Module&
                              ValueId tested) {
     const auto& predecessors = function.blocks[block.value].predecessors;
     return predecessors.size() == 1 && tests_equality(function, hir_module, predecessors.front(), tested);
+}
+
+// The tests for equality of one integer in a row of blocks: OWNER, INNER,
+// those that lead to OWNER, and those from TARGET on. Zero if neither of the
+// first two is one; counting stops at four, which a jump table can replace.
+unsigned equality_tests(const ManagedFunction& function, const hir::Module& hir_module, BlockId owner,
+                        BlockId inner, BlockId target) {
+    const auto& test = *function.blocks[owner.value].terminator.value;
+    const auto range = comparison_range(function, hir_module, test);
+    if (!range) return 0;
+    const auto equality = [&](BlockId block) { return tests_equality(function, hir_module, block, range->tested); };
+    unsigned count = equality(owner) + equality(inner);
+    if (count == 0) return 0;
+    for (auto at = owner; count < 4 && continues_equality_test(function, hir_module, at, range->tested); ++count)
+        at = function.blocks[at.value].predecessors.front();
+    for (auto at = target; count < 4 && equality(at) && function.blocks[at.value].predecessors.size() == 1; ++count) {
+        const auto& next = function.blocks[at.value].terminator;
+        at = next.successors[function.values[next.value->value].binary == BinaryOperation::NotEqual ? 0 : 1];
+    }
+    return count;
 }
 
 // The unsigned comparison that holds exactly for the values in RANGE,
@@ -21796,10 +21811,11 @@ std::optional<BinaryOperation> combined_bitwise_test(
 // paths into it. Under -ftree-reassoc, two comparisons of one integer with
 // constants become one range test whatever their budget, as long as the
 // second block does no other work than the budget allows. TESTS leaves only
-// range tests, or only bit tests that one operation joins and that need no
-// other work. Lineage: GCC tree-ssa-ifcombine.cc and tree-ssa-reassoc.cc
+// range tests, only those that take no case from a jump table, or only bit
+// tests that one operation joins and that need no other work. Lineage: GCC
+// tree-ssa-ifcombine.cc and tree-ssa-reassoc.cc
 // optimize_range_tests, LLVM SimplifyCFG FoldBranchToCommonDest.
-enum class CombinedTests { All, Ranges, Bits };
+enum class CombinedTests { All, Ranges, LateRanges, Bits };
 bool combine_branch_conditions(
     ManagedFunction& function, const hir::Module& hir_module,
     const Subtarget& subtarget, std::size_t owner_index,
@@ -21868,6 +21884,8 @@ bool combine_branch_conditions(
                 return from(owner_id) != from(inner_id);
             });
         if (distinguishes) continue;
+        if (tests == CombinedTests::LateRanges &&
+            equality_tests(function, hir_module, owner_id, inner_id, target_id) > 3) continue;
         const auto range = options.tree_reassoc && tests != CombinedTests::Bits
             ? combined_range(function, hir_module,
                              *function.blocks[owner_index].terminator.value,
@@ -21887,12 +21905,13 @@ bool combine_branch_conditions(
             if (continues_equality_test(function, hir_module, owner_id, tested) ||
                 tests_equality(function, hir_module, target_id, tested)) masked.reset();
         }
-        if (tests == CombinedTests::Ranges && !range_test && !masked) continue;
+        const bool ranges = tests == CombinedTests::Ranges || tests == CombinedTests::LateRanges;
+        if (ranges && !range_test && !masked) continue;
         const auto first_test = bitwise_test(
             function, hir_module, *owner.terminator.value);
         const auto second_test = bitwise_test(
             function, hir_module, *inner.terminator.value);
-        const auto bitwise = tests != CombinedTests::Ranges ? combined_bitwise_test(
+        const auto bitwise = !ranges ? combined_bitwise_test(
             function, first_test, second_test, side == 0)
             : std::nullopt;
         const auto factored = bitwise ? factored_bitwise_constant(
@@ -43819,6 +43838,8 @@ void optimize_after_inlining(ManagedModule& module, hir::Module& hir_context,
                 changed = true;
             }
             if (options.tree_ccp) changed |= replace_conditional_constants(function, hir_module, subtarget, options, false);
+            if (options.tree_reassoc)
+                changed |= combine_tests(function, hir_module, subtarget, options, CombinedTests::LateRanges);
             if (if_conversion && options.tree_reassoc)
                 changed |= combine_tests(function, hir_module, subtarget, options, CombinedTests::Bits);
             if (!changed) return PassResult::unchanged();

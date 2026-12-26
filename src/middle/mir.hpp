@@ -250,6 +250,21 @@ enum class BinaryOperation : std::uint8_t {
 [[nodiscard]] constexpr bool is_comparison(BinaryOperation operation) {
     return operation >= BinaryOperation::Equal;
 }
+// The comparison that holds for exchanged operands.
+[[nodiscard]] constexpr BinaryOperation swapped_comparison(BinaryOperation operation) {
+    using B = BinaryOperation;
+    switch (operation) {
+    case B::SignedLess: return B::SignedGreater;
+    case B::SignedLessEqual: return B::SignedGreaterEqual;
+    case B::SignedGreater: return B::SignedLess;
+    case B::SignedGreaterEqual: return B::SignedLessEqual;
+    case B::UnsignedLess: return B::UnsignedGreater;
+    case B::UnsignedLessEqual: return B::UnsignedGreaterEqual;
+    case B::UnsignedGreater: return B::UnsignedLess;
+    case B::UnsignedGreaterEqual: return B::UnsignedLessEqual;
+    default: return operation;
+    }
+}
 enum class CastOperation : std::uint8_t {
     SignExtend, ZeroExtend, Truncate, Reinterpret, FloatExtend, FloatTruncate,
     SignedIntegerToFloat, UnsignedIntegerToFloat,

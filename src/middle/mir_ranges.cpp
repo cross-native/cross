@@ -241,22 +241,6 @@ BinaryOperation negated(BinaryOperation operation) {
     }
 }
 
-// The comparison with its operands exchanged.
-BinaryOperation swapped(BinaryOperation operation) {
-    using B = BinaryOperation;
-    switch (operation) {
-    case B::SignedLess: return B::SignedGreater;
-    case B::SignedLessEqual: return B::SignedGreaterEqual;
-    case B::SignedGreater: return B::SignedLess;
-    case B::SignedGreaterEqual: return B::SignedLessEqual;
-    case B::UnsignedLess: return B::UnsignedGreater;
-    case B::UnsignedLessEqual: return B::UnsignedGreaterEqual;
-    case B::UnsignedGreater: return B::UnsignedLess;
-    case B::UnsignedGreaterEqual: return B::UnsignedLessEqual;
-    default: return operation;
-    }
-}
-
 bool implies(BinaryOperation known, BinaryOperation query) {
     using B = BinaryOperation;
     if (known == query) return true;
@@ -316,7 +300,7 @@ std::optional<bool> compare(BinaryOperation operation, const Bounds& left,
     case B::UnsignedGreaterEqual:
     case B::SignedGreater:
     case B::SignedGreaterEqual:
-        return compare(swapped(operation), right, left);
+        return compare(swapped_comparison(operation), right, left);
     case B::Equal:
         if (exact(left) && exact(right) && left.umin == right.umin) {
             return true;
@@ -648,7 +632,7 @@ public:
         }
         if (op == B::SignedGreater || op == B::UnsignedGreater ||
             op == B::SignedGreaterEqual || op == B::UnsignedGreaterEqual) {
-            op = swapped(op);
+            op = swapped_comparison(op);
             std::swap(l, r);
         }
         const bool sign = op == B::SignedLess || op == B::SignedLessEqual;
@@ -1152,7 +1136,7 @@ private:
             if (integer_bits(function_.values[fact.left.value].type) != bits ||
                 integer_bits(function_.values[fact.right.value].type) != bits) continue;
             if (implies(fact.operation, le)) edge(fact.left, fact.right, fact.operation == lt ? -1 : 0);
-            const auto reverse = swapped(fact.operation);
+            const auto reverse = swapped_comparison(fact.operation);
             if (implies(reverse, le)) edge(fact.right, fact.left, reverse == lt ? -1 : 0);
         }
         for (const auto& fact : offset_facts_) {
@@ -1171,7 +1155,7 @@ private:
             if (implies(fact.op, le)) {
                 if (auto bound = checked_add(d, fact.op == lt ? -1 : 0, 64))
                     edge(fact.left, fact.base, *bound);
-            } else if (const auto reverse = swapped(fact.op); implies(reverse, le)) {
+            } else if (const auto reverse = swapped_comparison(fact.op); implies(reverse, le)) {
                 if (auto bound = checked_subtract(reverse == lt ? -1 : 0, d, 64))
                     edge(fact.base, fact.left, *bound);
             }
@@ -1219,7 +1203,7 @@ private:
             has_right |= relation.left == right || relation.right == right;
             auto known = relation.operation;
             if (relation.left == right && relation.right == left) {
-                known = swapped(known);
+                known = swapped_comparison(known);
             } else if (relation.left != left || relation.right != right) {
                 continue;
             }
@@ -1244,7 +1228,7 @@ private:
                 auto known = relation.operation;
                 if (relation.right == step.value) {
                     next = relation.left;
-                    known = swapped(known);
+                    known = swapped_comparison(known);
                 } else if (relation.left != step.value) {
                     continue;
                 }
@@ -1443,7 +1427,7 @@ private:
         case B::UnsignedGreaterEqual:
         case B::SignedGreater:
         case B::SignedGreaterEqual:
-            refine(swapped(operation), right_id, left_id);
+            refine(swapped_comparison(operation), right_id, left_id);
             return;
         default: break;
         }
@@ -1765,7 +1749,7 @@ std::optional<BoundsLoop> bounds_loop(const ManagedFunction& function,
     };
     if (!is_phi(index)) {
         std::swap(index, bound);
-        order = swapped(order);
+        order = swapped_comparison(order);
         if (!is_phi(index)) return std::nullopt;
     }
     using B = BinaryOperation;

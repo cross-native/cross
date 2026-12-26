@@ -120,6 +120,15 @@ global u8 *advance_pointer(u8 *p, uptr n, i32 k) {
     return p;
 }
 
+// Two earlier tests can both try to hoist the last subtraction.
+// OR writes flags between the two possible users.
+global i32 flag_users(u64 x) {
+    i32 result = x == 0xffffffffffffffffu64 || x - 1u64 >= 0xfffffffffffffffeu64;
+    if (0xffffffffffffffffu64 == x || (x & 32u64) == 32u64) result = 0xffffffffffffffffu64 >= x;
+    if (x - 0xffffffffffffffffu64 <= 0u64) result += 1;
+    return result;
+}
+
 global i32 live_condition(i32 a, i32 b, i32 *p) {
     bool less = a < b;
     if (less) *p = a;

@@ -19874,7 +19874,9 @@ private:
                         auto producer = p;
                         if (p > c) {
                             // The immediate update reads only the comparison's old input.
-                            if (arithmetic.uses.size() != 1 ||
+                            // Hoisting a second time could separate an
+                            // existing flag reader from its producer.
+                            if (defines_arithmetic_flags(arithmetic) || arithmetic.uses.size() != 1 ||
                                 std::any_of(at(c + 1), at(p),
                                     [](const auto& value) {
                                         return value.kind != machine::InstructionKind::Target ||
