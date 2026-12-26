@@ -21,6 +21,32 @@ if(TEST_ARCH STREQUAL "aarch64")
     endforeach()
 endif()
 if(TEST_ARCH STREQUAL "aarch64" OR TEST_ARCH STREQUAL "powerpc")
+    file(WRITE "${OUTPUT}/returned.x" [=[
+[[noinline, link_name("adjust")]]
+static void adjust_cell(i32 ignored, i32 offset, inout i32 cell, out i32 copy) {
+    cell = cell + offset;
+    copy = cell ^ 12;
+}
+global i32 apply(i32 x) {
+    i32 copy;
+    adjust_cell(x, -7, x, copy);
+    return x + copy;
+}
+]=])
+    if(TEST_ARCH STREQUAL "aarch64")
+        set(fixed -ffixed-w2 -ffixed-x0)
+        set(returns "=x[02]([,\t]|$)")
+    else()
+        set(fixed -ffixed-r5 -ffixed-r3)
+        set(returns "=r[35]([,\t]|$)")
+    endif()
+    execute_process(COMMAND "${CC}" -target "${TEST_ARCH}-unknown-linux-gnu" -O2 ${fixed}
+                    --print-call-interfaces -S "${OUTPUT}/returned.x" -o "${OUTPUT}/returned.s"
+                    RESULT_VARIABLE status ERROR_VARIABLE interfaces)
+    if(NOT status EQUAL 0 OR NOT interfaces MATCHES "adjust\tprivate[^\n]*returned=2=" OR
+       interfaces MATCHES "returned=[^\t\n]*${returns}")
+        message(FATAL_ERROR "invalid private return register assignment: ${interfaces}")
+    endif()
     file(WRITE "${OUTPUT}/vla.x" [=[
 global u32 init(u32 n) {
     volatile u32 a[n];

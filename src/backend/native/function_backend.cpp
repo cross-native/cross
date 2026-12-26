@@ -322,7 +322,7 @@ bool FunctionBackend::plan_dynamic_interfaces(const mir::ManagedModule& managed,
             returned[index] = true;
             // A register that calls preserve would come back restored.
             const auto& arrival = assignment.pieces.front().location.reg;
-            if (inout &&
+            if (inout && !register_reserved(subtarget.target(), options, *abi, arrival) &&
                 std::find(abi->call_clobbers.begin(), abi->call_clobbers.end(), arrival) !=
                     abi->call_clobbers.end() &&
                 delivered.insert(arrival).second) {
@@ -332,7 +332,8 @@ bool FunctionBackend::plan_dynamic_interfaces(const mir::ManagedModule& managed,
         for (std::size_t index = 0; index < outputs.size(); ++index) {
             if (!returned[index] || !outputs[index].empty()) continue;
             for (const auto name : facts_.cell_registers) {
-                if (delivered.insert(std::string(name)).second) {
+                if (!register_reserved(subtarget.target(), options, *abi, name) &&
+                    delivered.insert(std::string(name)).second) {
                     outputs[index] = name;
                     break;
                 }
