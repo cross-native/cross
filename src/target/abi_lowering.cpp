@@ -630,6 +630,14 @@ unsigned stack_object_alignment(const AbiEntry& abi, const ArgumentAssignment& a
     return alignment;
 }
 
+// A va_list advances over the address slot for an indirect argument.
+// The separate argument copy has the size and alignment of the referent.
+const AbiValue& variadic_stack_value(const AbiValue& value,
+                                     const LoweredValue& lowered) {
+    static const AbiValue address{ScalarMode::pointer(), ValueTransport::ByReference};
+    return lowered.indirect && lowered.pieces.size() == 1 ? address : value;
+}
+
 bool allocate_stack_value(const AbiEntry& abi, const AbiValue& value,
                           const LoweredValue& lowered,
                           AllocationState& state,
@@ -1097,9 +1105,11 @@ SignatureClassificationResult classify_signature_values(
                 auto& work = argument_work[index];
                 auto& assignment = layout.call.arguments[index];
                 if (work.whole_stack) {
+                    const auto& value = arguments[index];
+                    const auto& slot = fixed_argument_count && index >= *fixed_argument_count
+                        ? variadic_stack_value(value, work.lowered) : value;
                     if (!allocate_stack_value(
-                            abi, arguments[index], work.lowered, stack,
-                            assignment)) {
+                            abi, slot, work.lowered, stack, assignment)) {
                         return signature_fail(
                             std::move(layout),
                             ClassificationError::SizeOverflow, index,

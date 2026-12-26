@@ -625,6 +625,19 @@ bool validate_shipped_abis() {
         return false;
     }
 
+    const auto* aapcs = model_registry().find_abi("aarch64", "aapcs64", {});
+    if (!aapcs) return false;
+    const auto large_argument = aggregate(192, {i64, i64, i64});
+    const auto reference = classify_variadic_call_arguments(
+        *aapcs, std::array{i64, i64, i64, i64, i64, i64, i64, i64, large_argument, i64}, 1);
+    if (!reference || !reference.layout.arguments[8].indirect ||
+        !stack_is(reference.layout.arguments[8], 0, 0) ||
+        reference.layout.arguments[8].stack_size != 8 ||
+        !stack_is(reference.layout.arguments[9], 0, 8)) {
+        std::cerr << "AAPCS64 variadic indirect stack slot mismatch\n";
+        return false;
+    }
+
     // A final stack-only parameter leaves earlier register uses intact.
     const auto stacked = classify_variadic_call_arguments(
         *sysv, std::array{i64, f80, i64}, 2);

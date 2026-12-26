@@ -786,7 +786,9 @@ odd single-precision registers.
 
 `stack_alignment`, a power of two, and `stack_size`, both in bytes,
 override the alignment and the minimum size of a value that the rule places
-on the stack. `max_stack_alignment`, a power of two in bytes, caps that
+on the stack. For an unnamed argument passed through one indirect pointer,
+the pointer determines the slot size and alignment. The argument copy has
+its own storage. `max_stack_alignment`, a power of two in bytes, caps that
 alignment, as AAPCS64 starts an argument aligned above 16 bytes at a
 16-byte boundary. The outgoing argument area is aligned to the largest of the
 entry's `stack_alignment` and the alignments of the values on the stack,
