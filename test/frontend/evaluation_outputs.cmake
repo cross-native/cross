@@ -65,7 +65,7 @@ check(eval_only_output "eval_only parameters must use 'in'"
     "[[eval_only]] static void invalid(out u32 value) { value = 1u32; }")
 check(meta_output "eval_only parameters must use 'in'"
     "static $::meta::tokens invalid(out u32 value) { value = 1u32; return $::quote { 1u32 }; }")
-check(noreturn_output "noreturn.*returned normally"
+check(noreturn_output "return statement in noreturn function .bad."
     "[[noreturn]] static void bad(out u32 value) { value = 1u32; return; } static u32 run() { u32 value; bad(value); return 1u32; } ${assert_run}")
 check(failed_body "division by zero"
     "static u32 bad(out u32 value, in u32 divisor) { value = 1u32; return 1u32 / divisor; } static u32 run() { u32 value; return bad(value, 0u32); } ${assert_run}")

@@ -27,6 +27,7 @@ std::span<const WarningInfo, warning_count> warning_table() {
         {"implicit-fallthrough", false,
          "a switch case that falls through into the next label"},
         {"int-to-pointer-cast", false, "explicit pointer casts from integers other than uptr or iptr"},
+        {"invalid-noreturn", true, "control reaching the end of a noreturn function"},
         {"maybe-uninitialized", false,
          "reads of automatic objects that some path leaves unassigned"},
         {"missing-field-initializers", false, "trailing members omitted from a positional record initializer"},

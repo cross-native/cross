@@ -324,7 +324,7 @@ ContinuationTask<std::vector<TokenMacro>> collect_macros_async(const std::vector
         Parser parser(std::move(declaration_tokens), diagnostics, {}, address_bits);
         Program declarations;
         auto function = co_await parser.parse_expansion_declaration_async(context, declarations);
-        if (!function || !validate_expansion_function_declaration(*function, syntax_expander, diagnostics)) {
+        if (!function || !validate_expansion_function_declaration(*function, syntax_expander, declarations, diagnostics)) {
             index = *body_end;
             continue;
         }

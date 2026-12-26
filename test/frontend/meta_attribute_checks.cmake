@@ -341,18 +341,21 @@ foreach(role macro syntax_expander)
         check(${role}_runtime_${name} "requires runtime symbol, ABI transport or entry/exit machinery"
             "[[${role}, ${attribute}]] static $::meta::tokens apply(in ${parameter} input) { ${body} }")
     endforeach()
-    check(${role}_noreturn_unused pass
+    check(${role}_noreturn_unused "return statement in noreturn function"
         "[[${role}, noreturn]] static $::meta::tokens apply(in ${parameter} input) { ${body} }")
     foreach(control return fallthrough)
         set(return_body "")
         if(control STREQUAL return)
             set(return_body "${body}")
+            set(diagnostic "return statement in noreturn function 'apply'")
+        else()
+            set(diagnostic "noreturn function 'apply' returned normally during translation-time evaluation")
         endif()
-        check(${role}_noreturn_${control} "noreturn function 'apply' returned normally during translation-time evaluation"
+        check(${role}_noreturn_${control} "${diagnostic}"
             "[[${role}, noreturn]] static $::meta::tokens apply(in ${parameter} input) { ${return_body} }\n${use}")
     endforeach()
     check(${role}_noreturn_failure "static_assert failed: deliberate failure"
-        "[[${role}, noreturn]] static $::meta::tokens apply(in ${parameter} input) { $::static_assert(0u32, \"deliberate failure\"); ${body} }\n${use}")
+        "[[${role}, noreturn]] static $::meta::tokens apply(in ${parameter} input) { $::static_assert(0u32, \"deliberate failure\"); }\n${use}")
     check(${role}_alias_signature pass
         "typedef ${parameter} Input; typedef $::meta::tokens Output; [[${role}]] static Output apply(in const Input input) { ${body} }\n${use}")
     check(${role}_alias_suffix pass
@@ -378,7 +381,7 @@ foreach(role macro syntax_expander)
 endforeach()
 
 # Semantic contracts use the same evaluator boundary for ordinary/meta/generic
-# helpers. Untaken calls and unevaluated operands cannot violate noreturn.
+# helpers. A return in an unused helper is still a source error.
 foreach(return_form value void empty)
     set(result "u32")
     set(body "return 7u32;")
@@ -392,7 +395,7 @@ foreach(return_form value void empty)
     check(noreturn_helper_${return_form} "noreturn function 'helper' returned normally during translation-time evaluation"
         "[[noreturn]] static ${result} helper(in $::meta::tokens input) { ${body} }\n[[macro]] static $::meta::tokens apply(in $::meta::tokens input) { helper(input); return input; }\n$::static_assert(apply!(7u32) == 7u32, \"result\");")
 endforeach()
-check(noreturn_helper_unselected pass [=[
+check(noreturn_helper_unselected "return statement in noreturn function" [=[
 [[noreturn]] static u32 helper(in $::meta::tokens input) { return 7u32; }
 [[macro]] static $::meta::tokens apply(in $::meta::tokens input) {
     if (0u32) helper(input);
@@ -407,11 +410,11 @@ static u32 helper(in $::meta::tokens input) { return 7u32; }
 [[macro]] static $::meta::tokens apply(in $::meta::tokens input) { helper(input); return input; }
 $::static_assert(apply!(7u32) == 7u32, "result");
 ]=])
-check(noreturn_generic_helper "noreturn function '.*helper.*' returned normally during translation-time evaluation" [=[
+check(noreturn_generic_helper "return statement in noreturn function 'helper'" [=[
 [[noreturn]] static T helper<T>(in T value) { return value; }
 global u32 entry() { return $::eval(helper<u32>(7u32)); }
 ]=])
-check(noreturn_generic_prototype "noreturn function '.*helper.*' returned normally during translation-time evaluation" [=[
+check(noreturn_generic_prototype "return statement in noreturn function 'helper'" [=[
 [[noreturn]] static T helper<T>(in T value);
 static T helper<T>(in T value) { return value; }
 global u32 entry() { return $::eval(helper<u32>(7u32)); }

@@ -776,6 +776,17 @@ endif()
 expect_count(recursive_statics 2)
 expect_clean(recursive_statics_disabled "${recursive_statics}" -Wno-unused-function)
 
+set(falls_through "[[noreturn]] void halt();\nvoid halt() {\n}")
+expect(noreturn_end "${falls_through}"
+    "noreturn_end[.]x:3:1: warning: control reaches end of noreturn function .*invalid-noreturn")
+expect_error(noreturn_end_error "${falls_through}"
+    "error: control reaches end of noreturn function" -Werror=invalid-noreturn)
+expect_clean(noreturn_end_off "${falls_through}" -Wno-invalid-noreturn)
+expect_clean(noreturn_end_trap "[[noreturn]] void halt() { $::trap(); }")
+expect_error(noreturn_return "[[noreturn]] void halt() { if (0) return; }"
+    "error: return statement in noreturn function 'halt'" -w)
+expect_error(noreturn_generic "[[noreturn]] static T halt<T>(T x) { return x; }"
+    "error: return statement in noreturn function 'halt'")
 set(noreturn_outputs [=[
 [[noreturn]] void stop(in u32 reason, out u32 result, inout u32 state);
 [[noreturn]] void spin(in u32 reason) { for (;;) {} }

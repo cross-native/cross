@@ -28,7 +28,7 @@ bool is_known_attribute(std::string_view name);
 // Expansion declarations use ordinary source attribute constraints before
 // registration, including when the expansion is never invoked.
 bool validate_expansion_function_declaration(const FunctionDecl& function,
-    bool syntax_expander, Diagnostics& diagnostics);
+    bool syntax_expander, Program& declarations, Diagnostics& diagnostics);
 
 using GenericPointerResolver = EvaluationPointerQuery;
 using GenericAbiCanonicalizer =

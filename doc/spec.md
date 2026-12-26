@@ -4952,6 +4952,9 @@ No caller resumes after such a call, so its clobbers impose no preservation
 requirements on the caller. Declarations of a `[[noreturn]]` function may
 differ from its definition in clobbers. Each list must name valid resources.
 The ABI, endpoint and other redeclaration checks still apply.
+A `return` statement in such a function is an error, even if unreachable.
+If control can reach the closing brace, the compiler warns by default
+(`-Winvalid-noreturn`). Returning at run time has undefined behavior.
 Mandatory translation-time evaluation diagnoses a reached normal return or
 fallthrough from a `noreturn` function, including an ordinary helper. Failed
 evaluation retains its original failure; it is not a normal return.

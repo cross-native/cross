@@ -511,6 +511,21 @@ void validate_table_attributes(const std::vector<Attribute>& attributes,
     }
 }
 
+// Expansion functions are removed before ordinary semantic validation.
+// Apply the same return constraint while walking either kind of body.
+void check_body_statements(const FunctionDecl& function, bool nonreturning,
+                           Diagnostics& messages, const auto& check) {
+    const auto visit = [&](const auto& self, const Statement& statement) -> void {
+        if (nonreturning && statement.kind == Statement::Kind::Return)
+            messages.error(statement.location, "return statement in noreturn function '" + function.name + "'");
+        check(statement);
+        for (const auto& child : statement.statements) self(self, *child);
+        if (statement.first) self(self, *statement.first);
+        if (statement.second) self(self, *statement.second);
+    };
+    if (function.body) visit(visit, *function.body);
+}
+
 bool validate_attribute_names(const Program& program,
                               Diagnostics& diagnostics, unsigned jobs) {
     enum class Subject { General, Function, Object, Statement };
@@ -554,12 +569,10 @@ bool validate_attribute_names(const Program& program,
             validate(diagnostics, member.attributes);
         }
     }
-    const auto warns_outputs = [&](const FunctionDecl& function) {
-        return std::ranges::any_of(function.parameters, [](const ParameterDecl& parameter) {
-            return parameter.mode != ParameterMode::In;
-        }) && function_entity_attribute(program, function, "noreturn");
+    const auto no_return = [&](const FunctionDecl& function) {
+        return function_entity_attribute(program, function, "noreturn") != nullptr;
     };
-    const auto check = [&](const FunctionDecl& function, bool noreturn_outputs, Diagnostics& messages) {
+    const auto check = [&](const FunctionDecl& function, bool nonreturning, Diagnostics& messages) {
         validate(messages, function.attributes, Subject::Function);
         validate_table_attributes(function.attributes, &function, nullptr, messages);
         if (const auto error = function_attribute_conflict(function))
@@ -573,7 +586,7 @@ bool validate_attribute_names(const Program& program,
                 if (runtime_contract_attribute(attribute.name))
                     messages.error(attribute.location,
                         runtime_contract_error(attribute, "a translation-only helper"));
-        if (noreturn_outputs) {
+        if (nonreturning) {
             for (const auto& parameter : function.parameters)
                 if (parameter.mode != ParameterMode::In)
                     messages.warning(parameter.location, "output of parameter '" + parameter.name +
@@ -590,38 +603,33 @@ bool validate_attribute_names(const Program& program,
                 messages.error(function.location, "a [[checker]] function is a static, nongeneric "
                     "definition with one 'in $::meta::call' parameter and a void result");
         }
-        const auto visit_statement = [&](const auto& self,
-                                         const Statement& statement) -> void {
+        check_body_statements(function, nonreturning, messages, [&](const Statement& statement) {
             validate(messages, statement.attributes, Subject::Statement);
             if (const auto* attribute = malformed_tail_return(statement))
                 messages.error(attribute->location,
                     "musttail requires returning a call expression directly");
-            for (const auto& child : statement.statements) self(self, *child);
-            if (statement.first) self(self, *statement.first);
-            if (statement.second) self(self, *statement.second);
-        };
-        if (function.body) visit_statement(visit_statement, *function.body);
+        });
     };
     if (worker_count(program.source_units.size(), jobs) < 2 || program.functions.empty()) {
         for (const auto& function : program.functions)
-            check(*function, warns_outputs(*function), diagnostics);
+            check(*function, no_return(*function), diagnostics);
     } else {
         // Resolve cross-declaration attributes before workers read the
         // bodies. The group name indexes grow lazily on lookup.
-        std::vector<unsigned char> noreturn_outputs;
+        std::vector<unsigned char> nonreturning;
         std::vector<std::size_t> units{0};
         for (std::size_t i = 0; i < program.functions.size(); ++i) {
             const auto& function = *program.functions[i];
             if (i && function.source_unit != program.functions[i - 1]->source_unit)
                 units.push_back(i);
-            noreturn_outputs.push_back(warns_outputs(function));
+            nonreturning.push_back(no_return(function));
         }
         units.push_back(program.functions.size());
         std::vector<DiagnosticBuffer> reports(units.size() - 1);
         run_jobs(reports.size(), jobs, [&](std::size_t unit) {
             Diagnostics local(diagnostics, reports[unit]);
             for (auto i = units[unit]; i < units[unit + 1]; ++i)
-                check(*program.functions[i], noreturn_outputs[i], local);
+                check(*program.functions[i], nonreturning[i], local);
         });
         for (const auto& report : reports) report.replay(diagnostics);
     }
@@ -22005,11 +22013,15 @@ public:
         for (const auto& attribute : function_.attributes)
             for (const auto& binding : attribute.variadic_bindings)
                 types_.local_types.emplace_back(name_key(binding), binding.type);
-        if (!library_ && diagnostics_.enabled(Warning::ReturnType) && !is_void_type(function_.return_type) &&
-            !function_.attribute("naked")) end_.emplace(program_, function_);
+        const bool nonreturning = function_entity_attribute(program_, function_, "noreturn");
+        const auto warning = nonreturning ? Warning::InvalidNoreturn : Warning::ReturnType;
+        if (!library_ && diagnostics_.enabled(warning) &&
+            (nonreturning || (!is_void_type(function_.return_type) && !function_.attribute("naked"))))
+            end_.emplace(program_, function_);
         co_await statement_async(*function_.body);
         if (end_ && end_->reaches_end(*function_.body))
-            warn(Warning::ReturnType, function_.body->scope_end, "control reaches end of non-void function");
+            warn(warning, function_.body->scope_end, nonreturning
+                ? "control reaches end of noreturn function" : "control reaches end of non-void function");
     }
 
     EvaluationTask<void> root_async(const Expr& expression, const TypePtr& destination = {},
@@ -23183,7 +23195,9 @@ EvaluationTask<bool> expand_evaluation_impl_async(Program& program, Diagnostics&
         if (!(co_await source_validator.validate_source_body_async(*function))) source_validator.diagnose(function->location);
         if (diagnostics.errors() != body_errors) note_instance(diagnostics, *function);
         if (stopped()) co_return false;
-        if (typed_warnings && diagnostics.errors() == errors_before_validation) {
+        if (diagnostics.errors() == errors_before_validation &&
+            (typed_warnings || (diagnostics.enabled(Warning::InvalidNoreturn) &&
+                                function_entity_attribute(program, *function, "noreturn")))) {
             co_await TypedWarnings(program, diagnostics, *function, checkers).run_async();
             if (stopped()) co_return false;
         }
@@ -24549,7 +24563,7 @@ bool run_eval_item(Program& program, std::size_t index, Diagnostics& diagnostics
 }
 
 bool validate_expansion_function_declaration(const FunctionDecl& function,
-    bool syntax_expander, Diagnostics& diagnostics) {
+    bool syntax_expander, Program& declarations, Diagnostics& diagnostics) {
     const auto errors = diagnostics.errors();
     const auto role = syntax_expander ? "syntax_expander" : "macro";
     const auto input = syntax_expander ? Type::Kind::SyntaxMatch : Type::Kind::Tokens;
@@ -24590,6 +24604,13 @@ bool validate_expansion_function_declaration(const FunctionDecl& function,
                 runtime_contract_error(attribute, "an expansion function"));
         else diagnostics.error(attribute.location,
             "attribute '" + attribute.name + "' is not valid on an expansion function");
+    }
+    if (function.attribute("noreturn") && function.body) {
+        check_body_statements(function, true, diagnostics, [](const Statement&) {});
+        if (diagnostics.errors() == errors && diagnostics.enabled(Warning::InvalidNoreturn) &&
+            FunctionEnd(declarations, function).reaches_end(*function.body))
+            diagnostics.warning(Warning::InvalidNoreturn, function.body->scope_end,
+                                "control reaches end of noreturn function");
     }
     return diagnostics.errors() == errors;
 }
