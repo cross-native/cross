@@ -94,3 +94,33 @@ foreach(symbol localData localFunc)
         message(FATAL_ERROR "expected local symbol ${symbol}\n${local_names}")
     endif()
 endforeach()
+
+if(TEST_ARCH STREQUAL "aarch64")
+    set(aarch64 -mprofile=switch)
+    check(switch_tls "profile 'switch' does not support thread_local"
+        "[[thread_local]] u32 unused;")
+    check(switch_local_tls "profile 'switch' does not support thread_local"
+        "global void f() { [[thread_local]] static u32 unused; }")
+    file(WRITE tls.xm [=[
+profile "board" { inherits = "switch"; tls_models = ["local-exec"]; }
+profile "none" { inherits = "board"; tls_models = []; }
+]=])
+    set(aarch64 --model=tls.xm -mprofile=board)
+    check(board_tls "" [=[
+#if !$::has_feature($::feature::thread_local)
+#error board has a thread pointer
+#endif
+[[thread_local]] global u32 counter;
+global u32 read() { return counter; }
+]=])
+    check(board_disallowed "profile 'board' does not support TLS model 'initial-exec'"
+        [=[ [[thread_local, tls_model("initial-exec")]] global u32 counter; ]=])
+    set(aarch64 --model=tls.xm -mprofile=none)
+    check(none_feature "" [=[
+#if $::has_feature($::feature::thread_local)
+#error no thread pointer
+#endif
+global u32 counter;
+]=])
+    check(none_tls "profile 'none' does not support thread_local" "[[thread_local]] global u32 counter;")
+endif()

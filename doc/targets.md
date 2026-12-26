@@ -1534,7 +1534,8 @@ variants of AAPCS64.
 | `switch` | `aarch64-none-elf` | `-march=armv8-a+crc+crypto -mtune=cortex-a57`, with `-fpie` | `x` |
 
 The `switch` profile follows devkitA64's options for Nintendo Switch
-homebrew. It reserves `x18` and describes no thread-local storage.
+homebrew. It reserves `x18` and rejects `[[thread_local]]` declarations
+because the profile defines no thread pointer.
 
 ABIs:
 

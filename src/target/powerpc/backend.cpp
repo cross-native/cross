@@ -9,7 +9,6 @@
 #include "backend/native/register_allocation.hpp"
 #include "backend/native/register_verifier.hpp"
 #include "backend/native/variable_locations.hpp"
-#include "backend/native/tls.hpp"
 #include "target/backend.hpp"
 #include "target/powerpc/emission.hpp"
 #include "target/powerpc/final_words.hpp"
@@ -53,8 +52,6 @@ public:
             diagnostics.command_error("PowerPC position-independent code requires -mdata-bases=none");
         for (const auto& object : hir_module.objects) {
             if (!object.is_thread_local) continue;
-            if (native::uses_tls_descriptor(native::elf_tls_model(object, options)))
-                diagnostics.error(object.location, "PowerPC TLS supports only local-exec and initial-exec");
             if (std::ranges::any_of(options.data_bases, [](const auto& base) { return base.base == "r2"; }))
                 diagnostics.error(object.location, "PowerPC TLS needs r2 as the thread pointer, not a data base");
         }

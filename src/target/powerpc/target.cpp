@@ -135,7 +135,7 @@ TargetInfo make_target() {
     result.places_naked_endpoints = true;
     result.supports_manual_variadic_parameters = true;
     result.supports_manual_tail_outputs = true;
-    result.language_features = {{"variadics", {}}, {"atomics", {}}};
+    result.language_features = {{"variadics", {}}, {"atomics", {}}, {"thread_local", {}}};
     result.lock_free_atomic_widths = {{8, {}}, {16, {}}, {32, {}}};
     // r13 and r2 hold _SDA_BASE_ and _SDA2_BASE_.
     result.data_base_registers = {"r13", "r2"};

@@ -2724,8 +2724,39 @@ private:
             }
             object.tls_model = decode_attribute_string(
                 object_attribute(*representative, "tls_model"));
+            if (object.is_thread_local) check_tls(object, *representative);
             object.literal = representative->literal;
         }
+    }
+
+    void check_tls(Object& object, const ObjectDecl& declaration) {
+        const auto* selection = object_attribute(declaration, "tls_model");
+        const auto location = selection ? selection->location : object_attribute(declaration, "thread_local")->location;
+        const auto* profile = model_registry().find_profile(options_.profile);
+        if (profile && profile->tls_models) {
+            const auto& models = *profile->tls_models;
+            const auto allows = [&](std::string_view name) {
+                return std::ranges::find(models, name) != models.end();
+            };
+            if (models.empty()) {
+                diagnostics_.error(location, "profile '" + options_.profile + "' does not support thread_local");
+                return;
+            }
+            if (selection && !object.tls_model.empty() && !allows(object.tls_model)) {
+                diagnostics_.error(location, "profile '" + options_.profile +
+                    "' does not support TLS model '" + object.tls_model + "'");
+                return;
+            }
+            // A dynamic access is never selected implicitly.
+            if (!selection && !(allows("local-exec") && allows("initial-exec"))) {
+                if (allows("local-exec")) object.tls_model = "local-exec";
+                else if (allows("initial-exec")) object.tls_model = "initial-exec";
+                else diagnostics_.error(location, "profile '" + options_.profile + "' requires an explicit tls_model");
+            }
+        }
+        if (!target_.descriptor_tls && (object.tls_model == "local-dynamic" || object.tls_model == "global-dynamic"))
+            diagnostics_.error(location, "TLS model '" + object.tls_model +
+                "' requires a hidden resolver call on this target, which supports only local-exec and initial-exec");
     }
 
     static bool alias_compatible(const Function& alias,

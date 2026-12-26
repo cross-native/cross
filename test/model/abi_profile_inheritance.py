@@ -27,6 +27,10 @@ def reject(body, *fragments):
 
 
 profile = out / "profile.xm"
+reject('profile "bad" { tls_models = ["unsupported"]; }', "invalid.xm:1:", "unknown TLS model")
+profile.write_text('profile "tls" { tls_models = ["initial-exec"]; }\nprofile "inherited" { inherits = "tls"; }')
+profiles = run(f"--model={profile}", "--print-profiles")
+assert profiles.count(b'tls_models = ["initial-exec"]') == 2 and b"tls_models = []" in profiles
 for setting, error in [
     ("gqr8=0", "unknown register"), ("gqr0=0x100000000", "does not fit"),
     ("gqr0", "register=value"), ("gqr0=23z", "register=value"),

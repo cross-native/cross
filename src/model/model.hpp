@@ -139,6 +139,8 @@ struct ProfileEntry {
         std::uint64_t value;
     };
     std::vector<KnownRegister> known_registers;
+    // Absent inherits the target's models. An empty set disables TLS.
+    std::optional<std::vector<std::string>> tls_models;
     std::optional<std::string> target;
     std::optional<std::string> abi;
     std::optional<std::string> mangling;

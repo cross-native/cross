@@ -57,9 +57,13 @@ std::vector<std::string_view> language_features(const CompilerOptions& options) 
                         return entry.number != 0 && entry.native_lowering;
                     }))
         result.push_back("address_spaces");
-    for (const auto& feature : target->language_features)
+    const auto* profile = model_registry().find_profile(options.profile);
+    for (const auto& feature : target->language_features) {
+        if (feature.name == "thread_local" && profile && profile->tls_models && profile->tls_models->empty())
+            continue;
         if (feature.option.empty() || resolved_bool(options, feature.option))
             result.push_back(feature.name);
+    }
     return result;
 }
 

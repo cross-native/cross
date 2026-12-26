@@ -228,7 +228,7 @@ An entry starts from its bases in list order and applies its own settings.
   union, including when it is empty. These lists are CPU `features`, ABI
   `features`, `call_clobbers`, `pic_call_clobbers`, `call_preserved_views`,
   and `reserved_registers`, and profile `default_for`, `reserved_registers`,
-  `known_registers`, and `fp_traps`. Order is significant for properties such as ABI
+  `known_registers`, `tls_models`, and `fp_traps`. Order is significant for properties such as ABI
   `stack_order` and `variadic_save_banks` and profile `data_bases`. Each
   such list comes intact from its nearest definition.
 - In an ABI, profile, or unwind entry, `remove property;` clears an inherited property
@@ -1356,6 +1356,7 @@ profile "x86_64-kernel" {
 | `inherits` | text or list | none | no |
 | `default_for` | list | `[]` | no |
 | `known_registers` | list | `[]` | no |
+| `tls_models` | list | target models | no |
 | `reserved_registers` | list | `[]` | no |
 | `target` | text | none | no |
 | `abi` | text | none | no |
@@ -1370,6 +1371,13 @@ profile "x86_64-kernel" {
 | `fp_traps` | list | `[]` | no |
 | `fp_denormal_operand` | text | `ieee` | no |
 | `fp_denormal_result` | text | `ieee` | no |
+
+`tls_models` restricts the target's TLS models to the listed names.
+An empty list means the profile has no thread-pointer contract. It rejects
+`[[thread_local]]` even on an unused declaration. If only one static
+model (`local-exec` or `initial-exec`) is listed, it is the default.
+The dynamic models (`local-dynamic`, `global-dynamic`) always require
+an explicit `tls_model` and target support for descriptor access.
 
 `known_registers` states which registers the program keeps at fixed values
 while compiled code runs. For example, `known_registers = ["gqr0=0",

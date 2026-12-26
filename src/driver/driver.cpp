@@ -360,6 +360,16 @@ void print_profiles() {
             std::cout << "    " << option.name << " = "
                       << option_value_text(option.value) << '\n';
         }
+        if (profile.tls_models) {
+            std::cout << "    tls_models = [";
+            bool first = true;
+            for (const auto& model : *profile.tls_models) {
+                if (!first) std::cout << ", ";
+                std::cout << '"' << model << '"';
+                first = false;
+            }
+            std::cout << "]\n";
+        }
         for (const auto& known : profile.known_registers)
             std::cout << "    known_registers: " << known.name << '=' << known.value << '\n';
         using floating::Exception;

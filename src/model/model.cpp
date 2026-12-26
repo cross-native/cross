@@ -3324,6 +3324,16 @@ private:
         if (const auto value = list_property(properties, "reserved_registers")) {
             result.reserved_registers = *value;
         }
+        result.tls_models = list_property(properties, "tls_models");
+        if (result.tls_models) {
+            for (const auto& model : *result.tls_models) {
+                if (model != "local-exec" && model != "initial-exec" &&
+                    model != "local-dynamic" && model != "global-dynamic") {
+                    fail(properties.at("tls_models").line, "unknown TLS model '" + model + "'");
+                    return std::nullopt;
+                }
+            }
+        }
         if (const auto entries = list_property(properties, "known_registers")) {
             const auto line = properties.at("known_registers").line;
             for (const auto& entry : *entries) {
@@ -3360,7 +3370,7 @@ private:
             !collect_option_properties(
                 properties,
                 {"default_for", "reserved_registers", "known_registers", "target", "abi", "mangling", "optimization",
-                 "debug", "unwind", "data_bases", "fp_traps", "fp_denormal_operand",
+                 "debug", "unwind", "data_bases", "tls_models", "fp_traps", "fp_denormal_operand",
                  "fp_denormal_result", "constructors", "destructors"},
                 result.options)) {
             return std::nullopt;

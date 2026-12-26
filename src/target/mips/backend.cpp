@@ -299,16 +299,6 @@ public:
             diagnostics.command_error(
                 "Allegrex VFPU is registered but awaits overlapping scalar/vector/matrix register lowering");
         }
-        for (const auto& object : hir_module.objects) {
-            if (object.is_thread_local &&
-                (object.tls_model == "local-dynamic" ||
-                 object.tls_model == "global-dynamic")) {
-                diagnostics.error(
-                    object.location,
-                    "TLS model '" + object.tls_model +
-                        "' requires a hidden resolver call; standalone Cross supports call-free static TLS models instead");
-            }
-        }
         native::check_data_base_registers(hir_module, subtarget, options, diagnostics);
         check_private_abi(subtarget, options, diagnostics);
         for (const auto& function : hir_module.functions) {

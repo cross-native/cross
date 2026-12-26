@@ -262,7 +262,7 @@ TargetInfo make_target() {
     };
     result.address_spaces = {{0, 0, 0, 0, true, true, true, true, false, true, true}};
     result.language_features = {{"integer128", {}}, {"variadics", {}}, {"atomics", {}},
-                                {"fixed_vectors", "m.simd"}};
+                                {"fixed_vectors", "m.simd"}, {"thread_local", {}}};
     // The models give the instruction table, which Cross's assembler
     // encodes.
     result.instruction_model = &instruction_model;

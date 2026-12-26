@@ -1979,6 +1979,7 @@ profile "switch" {
     inherits = "aarch64-elf";
     default_for = [];
     reserved_registers = ["x18"];
+    tls_models = [];
     f.pie = true;
     m.arch = "armv8-a+crc+crypto";
     m.tune = "cortex-a57";
