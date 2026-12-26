@@ -10335,7 +10335,28 @@ private:
         }
     }
 
-    bool materialize_phi_edges(machine::Function& function) const {
+    // Whether an access to some frame slot may need an address of its own.
+    // A realigned or growing frame has no layout before final selection,
+    // so bound it. Leave room for saves and for the cells that break cycles.
+    bool distant_slots(const machine::Function& function) const {
+        std::int64_t placed = 0, bound = 0, area = 0;
+        for (const auto& slot : function.stack_slots) {
+            if (slot.elided) continue;
+            bound += std::int64_t{slot.size} + slot.alignment;
+            if (slot.frame_offset) placed = std::max(placed, *slot.frame_offset + std::int64_t{slot.size});
+        }
+        if (placed) return placed > INT16_MAX - 1024;
+        machine::for_each_instruction(function, [&](const auto& value) {
+            if (value.kind != machine::InstructionKind::Call) return;
+            if (const auto site = classify_call_site(hir_, subtarget_, options_, value))
+                area = std::max(area, static_cast<std::int64_t>(site->second.call.outgoing_area_size));
+        });
+        return bound + area > INT16_MAX - 1024;
+    }
+
+    // With `distant` slots beyond a displacement, their accesses form an
+    // address in $at. No copy may keep a value there.
+    bool materialize_phi_edges(machine::Function& function, bool distant) const {
         using R = machine::Register;
         using K = machine::InstructionKind;
         using Class = machine::VirtualRegisterClass;
@@ -10446,7 +10467,7 @@ private:
             return R::virtual_register({id}, to.mode);
         };
         std::optional<unsigned> borrow;
-        if (scratch_allowed(1, machine::i32)) borrow = 1;
+        if (!distant && scratch_allowed(1, machine::i32)) borrow = 1;
         else if (!file.classes[0].order.empty()) borrow = file.classes[0].order.front().first;
         bool changed = false;
         for (std::size_t b = 0; b < size; ++b) {
@@ -10542,7 +10563,7 @@ private:
                     const auto free = [&](unsigned unit, bool scratch) -> std::optional<R> {
                         const auto r = R::physical_register({unit}, mode);
                         const auto units = register_units(subtarget_, function, r);
-                        if ((units & busy).any()) return std::nullopt;
+                        if ((units & busy).any() || (distant && unit == 1)) return std::nullopt;
                         if (function.frame.program && own.preserved_bits[unit]) {
                             if (!framed[from.value]) return std::nullopt;
                             for (std::size_t index = 0; index < function.frame.components.size(); ++index) {
@@ -26110,13 +26131,14 @@ private:
             [this, &unframed_phi](machine::Function& function) {
                 if (!unframed_phi) return false;
                 const auto slots = function.stack_slots.size();
-                const bool changed = materialize_phi_edges(function);
+                const bool distant = distant_slots(function);
+                const bool changed = materialize_phi_edges(function, distant);
                 // A register-only edge program changes no frame offsets.
                 // If a cycle needed another cell, include that cell in
                 // frame layout and in the choice of the framed region.
                 if (function.stack_slots.size() != slots) {
                     function = std::move(*unframed_phi);
-                    materialize_phi_edges(function);
+                    materialize_phi_edges(function, distant);
                     frame_lowering_(function);
                 }
                 unframed_phi.reset();
