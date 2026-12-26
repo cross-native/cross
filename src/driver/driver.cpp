@@ -2284,7 +2284,7 @@ int run_cc(int argc, char** argv, Diagnostics& diagnostics, CompilerOptions& opt
         mir::validate_sample_probes(managed_mir, diagnostics, group_options.verbose);
         group.lowered.emplace(LoweredGroup{std::move(data_module), std::move(raw_mir),
                                            std::move(managed_mir)});
-        release_unused_memory();
+        if (options.whole_program || group_options.debug_info) release_unused_memory();
         return true;
     };
     // The last step that needs a group's syntax trees, but for the scopes of
@@ -2307,6 +2307,8 @@ int run_cc(int argc, char** argv, Diagnostics& diagnostics, CompilerOptions& opt
         for (auto* functions : {&program.functions, &program.evaluation_definitions, &program.expansion_definitions})
             for (auto& function : *functions)
                 if (!kept.contains(function.get())) function->body.reset();
+        // Include the bodies containing labels and static initializers.
+        release_unused_memory();
     };
     // Optimize and emit one group's code and data.
     struct InlineBody {

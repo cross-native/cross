@@ -3,7 +3,7 @@
 
 // The global allocation functions of the tools. A compilation makes and
 // frees hundreds of millions of small objects, many of them on different
-// threads. Each thread leases a heap that cuts spans of 64 KiB into objects of
+// threads. Each thread leases a heap that cuts spans of 8 KiB into objects of
 // one size class; an object that another thread frees returns through a list
 // of its heap, and a span without objects can serve any class and heap.
 // Larger objects come from malloc.
@@ -31,12 +31,15 @@
 
 namespace {
 
-constexpr std::size_t span_bits = 16, span_size = std::size_t{1} << span_bits;
-// Reserved address space, and how much of it becomes accessible at a time.
-constexpr std::size_t arena_size = std::size_t{1} << 36, step = std::size_t{1} << 22;
+// A few long-lived declarations can pin spans of otherwise dead syntax.
+// Use the smallest span that holds every size class, keeping the number
+// of descriptors fixed. Allocations beyond the arena fall back to malloc.
+constexpr std::size_t span_bits = 13, span_size = std::size_t{1} << span_bits;
+constexpr std::size_t arena_size = span_size << 20, step = std::size_t{1} << 22;
 
 // Classes 16 bytes apart up to 256, then four for each power of two.
 constexpr std::size_t largest = 8192, class_count = 17 + 4 * 5;
+static_assert(largest <= span_size);
 constexpr std::size_t class_of(std::size_t size) {
     if (size <= 256) return (size + 15) / 16;
     const auto width = static_cast<std::size_t>(std::bit_width(size - 1));
