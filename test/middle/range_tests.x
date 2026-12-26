@@ -47,6 +47,13 @@
     }
 }
 
+[[noinline]] global i32 long_ladder(in i32 x, in i32 y) {
+    switch (x) {
+    case 10: case 11: case 12: case 13: case 14: return y * 72;
+    default: return y - 9;
+    }
+}
+
 [[noinline]] global i32 kept(in i32 x, in i32 y) {
     switch (x) {
     case 10: case 11: return y * 72;
@@ -113,6 +120,7 @@ global u32 test_entry() {
     const i32 expected[] = {-4, 360, 360, 46, 35, 25, 36, 15, -77, -4};
     for (i32 i = 9; i <= 18; ++i) {
         if (short_ladder(i, 5) != (10 <= i && i <= 12 ? 360 : -4)) ++failures;
+        if (long_ladder(i, 5) != (10 <= i && i <= 14 ? 360 : -4)) ++failures;
         if (kept(i, 5) != expected[i - 9]) ++failures;
     }
     return failures;

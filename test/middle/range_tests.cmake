@@ -48,3 +48,9 @@ comparisons(short_ladder 1)
 if(NOT assembly MATCHES "cmpl[ 	]+[$](30|31)," OR NOT assembly MATCHES "jump[.]table")
     message(FATAL_ERROR "expected an immediate comparison and a jump table\n${assembly}")
 endif()
+
+execute_process(
+    COMMAND "${CC}" -S -Os -fno-eval-calls -target x86_64-unknown-linux-gnu
+            "${SOURCE}" -o -
+    OUTPUT_VARIABLE assembly COMMAND_ERROR_IS_FATAL ANY)
+comparisons(long_ladder 1)

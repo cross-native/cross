@@ -17088,24 +17088,30 @@ bool continues_equality_test(const ManagedFunction& function, const hir::Module&
     return predecessors.size() == 1 && tests_equality(function, hir_module, predecessors.front(), tested);
 }
 
-// The tests for equality of one integer in a row of blocks: OWNER, INNER,
-// those that lead to OWNER, and those from TARGET on. Zero if neither of the
-// first two is one; counting stops at four, which a jump table can replace.
-unsigned equality_tests(const ManagedFunction& function, const hir::Module& hir_module, BlockId owner,
-                        BlockId inner, BlockId target) {
+// Keep four or more equalities of the same integer for table selection.
+// At size goals a single destination is better served by a range. Give
+// up on proving this after 32 cases, even in a cyclic chain.
+bool keep_equality_tests(const ManagedFunction& function, const hir::Module& hir_module, BlockId owner,
+                         BlockId inner, BlockId target, BlockId common, bool size) {
     const auto& test = *function.blocks[owner.value].terminator.value;
     const auto range = comparison_range(function, hir_module, test);
-    if (!range) return 0;
+    if (!range) return false;
     const auto equality = [&](BlockId block) { return tests_equality(function, hir_module, block, range->tested); };
     unsigned count = equality(owner) + equality(inner);
-    if (count == 0) return 0;
-    for (auto at = owner; count < 4 && continues_equality_test(function, hir_module, at, range->tested); ++count)
+    if (count == 0) return false;
+    bool uniform = size;
+    for (auto at = owner; count < 4 && continues_equality_test(function, hir_module, at, range->tested); ++count) {
+        uniform = false;
         at = function.blocks[at.value].predecessors.front();
-    for (auto at = target; count < 4 && equality(at) && function.blocks[at.value].predecessors.size() == 1; ++count) {
-        const auto& next = function.blocks[at.value].terminator;
-        at = next.successors[function.values[next.value->value].binary == BinaryOperation::NotEqual ? 0 : 1];
     }
-    return count;
+    for (auto at = target; count < (uniform ? 32U : 4U) && equality(at) &&
+         function.blocks[at.value].predecessors.size() == 1; ++count) {
+        const auto& next = function.blocks[at.value].terminator;
+        const unsigned miss = function.values[next.value->value].binary == BinaryOperation::NotEqual ? 0 : 1;
+        if (next.successors[1U - miss] != common) uniform = false;
+        at = next.successors[miss];
+    }
+    return count >= (uniform ? 32U : 4U);
 }
 
 // The unsigned comparison that holds exactly for the values in RANGE,
@@ -21885,7 +21891,9 @@ bool combine_branch_conditions(
             });
         if (distinguishes) continue;
         if (tests == CombinedTests::LateRanges &&
-            equality_tests(function, hir_module, owner_id, inner_id, target_id) > 3) continue;
+            keep_equality_tests(function, hir_module, owner_id, inner_id, target_id, common_id,
+                                options.optimize_for == OptimizationGoal::Size ||
+                                options.optimize_for == OptimizationGoal::MinimumSize)) continue;
         const auto range = options.tree_reassoc && tests != CombinedTests::Bits
             ? combined_range(function, hir_module,
                              *function.blocks[owner_index].terminator.value,
