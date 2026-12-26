@@ -3175,6 +3175,9 @@ void FunctionSelector::lower_terminator(const mir::ManagedTerminator& terminator
                 }
                 placed.emplace_back(extend_for_piece(*source, piece), *physical);
             }
+            // Nothing reads an undefined result. A return that names its
+            // registers would keep them live from the entry.
+            if (value(*terminator.value).kind == mir::ValueKind::Undefined) placed.clear();
             for (const auto& [source, physical] : placed) {
                 const auto destination = hard_register(physical, source.mode.bits);
                 move(destination, source);

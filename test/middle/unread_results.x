@@ -32,6 +32,48 @@ static i32 seen;
     return a * by;
 }
 
+
+// A result in several registers, in memory or on a register stack.
+[[noinline]] static i64 unread_long(i32 a) {
+    note(a);
+    return (i64)a * 1234567890123;
+}
+[[noinline]] static i128 unread_wide(i32 a) {
+    note(a);
+    if (a > 100) return (i128)a << 77;
+    return (i128)a * 1234567890123;
+}
+[[noinline]] static f64 unread_double(i32 a) {
+    note(a);
+    return (f64)a * 0.75;
+}
+[[noinline]] static i32 *unread_pointer(i32 a) {
+    note(a);
+    return a > 2 ? &seen : (i32 *)0;
+}
+#ifdef __x86_64__
+[[noinline]] static f128 unread_quad(i32 a) {
+    note(a);
+    return (f128)a;
+}
+[[noinline]] static f80 unread_extended(i32 a) {
+    note(a);
+    return (f80)a * (f80)0.75;
+}
+#endif
+
+global void ignore_wide(i32 a) {
+    (void)unread_long(a);
+    (void)unread_wide(a + 1);
+#ifdef __x86_64__
+    (void)unread_quad(0);
+    (void)unread_extended(0);
+    (void)unread_quad(0);
+#endif
+    (void)unread_pointer(a + 2);
+    (void)unread_double(a);
+}
+
 global void ignore(i32 a) {
     (void)unread(a);
     (void)unread(a + 1);
@@ -48,6 +90,13 @@ global i32 test_entry() {
     seen = 0;
     if (read(2) != 2469134 + 10 + 20 || seen != 2 * 9 + 5 * 3 + 5) return 2;
     if (descend(3) != 10) return 3;
+    seen = 0;
+    ignore_wide(1);
+#ifdef __x86_64__
+    if (seen != 729 + 2 * 243 + 3 * 3 + 1) return 4;
+#else
+    if (seen != 27 + 2 * 9 + 3 * 3 + 1) return 4;
+#endif
     return 0;
 }
 

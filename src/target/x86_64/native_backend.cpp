@@ -7681,13 +7681,17 @@ private:
         }
     }
 
+    bool undefined(mir::ValueId id) const {
+        return source_->values[id.value].kind == mir::ValueKind::Undefined;
+    }
+
     // A return passes a result that its ABI model promotes extended; after
     // a tail call the callee's own result stays.
     void promote_result(const mir::ManagedTerminator& terminator,
                         machine::Instruction& result,
                         std::vector<machine::Instruction>& code) {
         if (terminator.kind != mir::TerminatorKind::Return ||
-            !terminator.value || terminator.in_memory ||
+            !terminator.value || terminator.in_memory || undefined(*terminator.value) ||
             (!code.empty() && code.back().must_tail) ||
             manual_plans_.find(current_.source) ||
             dynamic_plans_.find(current_.source)) {
@@ -9686,7 +9690,9 @@ private:
         }
     }
 
-    void place_storage_result(machine::Instruction& result,
+    // An undefined result has no home. Nothing reads it, but the caller pops
+    // the x87 stack.
+    void place_storage_result(machine::Instruction& result, bool undefined,
                              std::vector<machine::Instruction>& code) {
         if ((!result.result_slot && result.uses.empty()) ||
             (!result.uses.empty() && result.uses.front().kind == machine::RegisterKind::Physical))
@@ -9699,6 +9705,7 @@ private:
         const bool in_place = result.result_slot && result.result_slot == result_pointer_home_;
         const bool x87 = assignment->mode.kind == ScalarKind::Floating &&
                          assignment->mode.bits == 80;
+        const bool unread = undefined && !x87;
         std::vector<machine::Instruction> loads;
         std::vector<machine::Instruction> copies;
         result.uses.clear();
@@ -9711,7 +9718,7 @@ private:
             result.operands.push_back(register_operand(endpoint));
         };
         if (assignment->indirect) {
-            for (std::size_t index = 0; !in_place && index < assignment->pieces.size(); ++index) {
+            for (std::size_t index = 0; !in_place && !unread && index < assignment->pieces.size(); ++index) {
                 const auto& piece = assignment->pieces[index];
                 const auto pointer = receive_pointer(result,
                     frame_address(*hidden_result_home(index)), code, piece.value_bits);
@@ -9729,7 +9736,7 @@ private:
                 result.uses.push_back(endpoint);
                 result.operands.push_back(register_operand(endpoint));
             }
-        } else {
+        } else if (!unread) {
             for (const auto& piece : assignment->pieces) {
                 auto from = address;
                 from.offset += piece.value_bit_offset / 8U;
@@ -9788,6 +9795,13 @@ private:
         }
         const auto destination = scalar_endpoint(piece, source);
         if (!destination) return;
+        if (undefined(*terminator.value)) {
+            // Nothing reads the result. A return that names the register
+            // would keep it live from the entry.
+            result.uses.clear();
+            result.operands.clear();
+            return;
+        }
         code.push_back(boundary_copy(*destination, source, result));
         result.uses = {*destination};
         result.operands = {register_operand(*destination)};
@@ -12524,7 +12538,8 @@ private:
                 promote_result(end, terminator, target.instructions);
                 place_result(end, terminator, target.instructions);
                 if (terminator.kind == machine::InstructionKind::Return)
-                    place_storage_result(terminator, target.instructions);
+                    place_storage_result(terminator, end.value && !end.in_memory && undefined(*end.value),
+                                         target.instructions);
             }
             target.instructions.push_back(std::move(terminator));
             if (debug_selection_) debug_selection_->mark(target.instructions, first);

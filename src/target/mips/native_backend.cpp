@@ -7412,8 +7412,11 @@ private:
                              subtarget_.has_feature(Feature::Mips2))
                         ? fpr_id(piece->location.reg)
                         : std::nullopt;
-                if (physical && (returned.kind != mir::ValueKind::Call ||
-                                 returns_cells(hir_.function(current_.source)))) {
+                // Nothing reads an undefined result. A return that names
+                // the register would keep it live from the entry.
+                const bool unread = physical && returned.kind == mir::ValueKind::Undefined;
+                if (physical && !unread && (returned.kind != mir::ValueKind::Call ||
+                                            returns_cells(hir_.function(current_.source)))) {
                     const auto destination =
                         machine::Register::physical_register(*physical, source.mode);
                     machine::Instruction copy;
@@ -7424,8 +7427,10 @@ private:
                     prelude_.push_back(std::move(copy));
                     source = destination;
                 }
-                result.operands.push_back(register_operand(source));
-                result.uses.push_back(source);
+                if (!unread) {
+                    result.operands.push_back(register_operand(source));
+                    result.uses.push_back(source);
+                }
             }
             // A planned function returns its cells beside its result: the
             // block's copy-out, or an inout cell's initial word; an `out`
