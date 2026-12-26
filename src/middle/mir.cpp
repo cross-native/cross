@@ -12599,8 +12599,12 @@ void replace_value_uses(ManagedFunction& function, ValueId from, ValueId to) {
 std::vector<BlockId> inline_call(ManagedFunction& caller, BlockId site,
                                  std::size_t position,
                                  const ManagedFunction& callee,
-                                 const hir::Module& hir_module) {
+                                 const hir::Module& hir_module,
+                                 std::span<const ValueId> removed_calls = {}) {
     const auto call_id = caller.blocks[site.value].values[position];
+    // Slot names use the ID the call would have after compaction.
+    const auto ordinal = call_id.value - static_cast<std::uint32_t>(
+        std::ranges::count_if(removed_calls, [&](ValueId id) { return id.value < call_id.value; }));
     const auto call = caller.values[call_id.value];
     const auto& entry = callee.blocks[callee.entry.value];
 
@@ -12795,7 +12799,7 @@ std::vector<BlockId> inline_call(ManagedFunction& caller, BlockId site,
         slot.id = SlotId{slot_base + source.id.value};
         slot.location = inlined_location(source.location);
         slot.name = "$inline." + std::to_string(callee.source.value) + "." +
-                    std::to_string(call_id.value) + "." + source.name;
+                    std::to_string(ordinal) + "." + source.name;
         slot.source_parameter.reset();
         caller.slots.push_back(std::move(slot));
     }
@@ -13073,6 +13077,30 @@ void compact_effects(ManagedFunction& function) {
     function.effects = std::move(effects);
 }
 
+// A splice replaces its call with an inert value and leaves its effect
+// unreferenced. Once the initial body is clean, subsequent splices can
+// leave these holes until the walk finishes. Keep block order current for
+// the ranking tie break and compact immediately if anything else died.
+struct InlineCleanup {
+    bool clean{};
+    std::vector<ValueId> removed;
+
+    void finish(ManagedFunction& body) {
+        if (clean && removed.empty()) return;
+        compact_effects(body);
+        compact_managed_values(body);
+        removed.clear();
+        clean = true;
+    }
+
+    void splice(ManagedFunction& body, ValueId call, bool other_changes) {
+        const auto blocks = body.blocks.size();
+        prune_unreachable_blocks(body);
+        removed.push_back(call);
+        if (!clean || other_changes || blocks != body.blocks.size()) finish(body);
+    }
+};
+
 // The direct calls of each function of the group, the functions that each
 // one calls, and whether anything but those calls keeps a function's body:
 // its linkage or attributes, an alias, a label that others can reach, a
@@ -13293,11 +13321,12 @@ std::vector<std::optional<std::size_t>> inline_managed_calls(ManagedModule& modu
         std::vector<BlockId> layout;
         std::unordered_map<std::uint32_t, std::string> failures;
         std::vector<unsigned> loop_depth;
-        std::vector<std::uint64_t> visits;
         std::vector<bool> rare;
         bool changed{};
         bool indirect{};
         bool bound{};
+        bool priced{};
+        InlineCleanup cleanup;
 
         Caller(ManagedFunction& function, std::ptrdiff_t estimate) : body(function), size(estimate) {}
     };
@@ -13344,7 +13373,7 @@ std::vector<std::optional<std::size_t>> inline_managed_calls(ManagedModule& modu
     const auto visits = [&](hir::FunctionId caller) {
         return revisit.empty() || revisit[caller.value].has_value();
     };
-    std::vector<std::size_t> revisions(budget ? hir_module.functions.size() : 0);
+    std::vector<std::size_t> revisions(hir_module.functions.size());
     std::vector<std::optional<std::size_t>> body_costs(revisions.size());
     // The estimated instructions that a call of the body runs, times
     // `entry_visits`, with the loop estimate for its blocks.
@@ -13360,45 +13389,54 @@ std::vector<std::optional<std::size_t>> inline_managed_calls(ManagedModule& modu
     auto* original = budget && revisit.empty() && module.fit_cache
         ? &module.fit_cache->inline_prices : nullptr;
     if (original) original->resize(revisions.size());
+    // Size and time use the same estimate. Keep the block contributions
+    // until ranking asks for the frequency-weighted sum, at most once.
+    const bool rank_time = relative && !module.sample_profile;
+    std::vector<std::vector<std::optional<std::size_t>>> contributions(revisions.size());
+    std::vector<std::vector<std::uint64_t>> frequencies(revisions.size());
     const auto body_cost = [&](const ManagedFunction& body) {
-        if (!budget) return estimated_instructions(body, hir_module, subtarget, options);
+        // A partial inline body shares the source ID of the full function.
+        if (headers && !budget && headers->contains(body.source.value))
+            return estimated_instructions(body, hir_module, subtarget, options);
         const auto id = body.source.value;
         auto& cost = body_costs[id];
         if (cost) return *cost;
-        if (original && !revisions[id]) {
-            auto& initial = (*original)[id].body;
-            if (!initial) initial = estimated_instructions(body, hir_module, subtarget, options);
-            cost = initial;
+        auto* initial = original && !revisions[id] ? &(*original)[id].body : nullptr;
+        if (initial && *initial) {
+            cost = *initial;
         } else {
-            cost = estimated_instructions(body, hir_module, subtarget, options);
+            auto& blocks = contributions[id];
+            if (rank_time) blocks.resize(body.blocks.size());
+            cost = estimated_instructions(body, hir_module, subtarget, options, {}, {}, blocks);
+            if (initial) *initial = cost;
         }
         return *cost;
     };
     const auto run_time = [&](const ManagedFunction& body) {
         auto& time = run_times[body.source.value];
         if (time) return *time;
-        std::vector<std::optional<std::size_t>> costs(body.blocks.size());
-        (void)estimated_instructions(body, hir_module, subtarget, options, {}, {}, costs);
-        const auto visited = block_frequencies(module, body, hir_module, entry_visits);
+        const auto id = body.source.value;
+        auto& costs = contributions[id];
+        if (costs.empty()) {
+            costs.resize(body.blocks.size());
+            body_costs[id] = estimated_instructions(body, hir_module, subtarget, options, {}, {}, costs);
+        }
+        auto& visited = frequencies[id];
+        visited = block_frequencies(module, body, hir_module, entry_visits);
         std::uint64_t sum = entry_visits;
         for (std::size_t block = 0; block < costs.size(); ++block)
             if (costs[block]) sum += *costs[block] * std::min(visited[block], most_visits);
+        costs.clear();
         time = std::min(sum, most_visits * entry_visits);
         return *time;
     };
     const auto no_body = module.functions.size();
-    // Initial body prices read immutable inputs. Each splice still invalidates
-    // its caller before the ordered queue reconsiders affected sites.
-    std::vector<std::size_t> initial_costs;
-    if (options.inline_functions && worker_count(no_body, options.jobs) > 1) {
-        if (!budget) initial_costs.resize(no_body);
+    // Only a percentage budget needs every original body size.
+    const bool price_all = relative && revisit.empty();
+    if (price_all && worker_count(no_body, options.jobs) > 1)
         run_jobs(no_body, options.jobs, [&](std::size_t index) {
-            const auto& body = module.functions[index];
-            if (!visits(body.source)) return;
-            const auto cost = body_cost(body);
-            if (!budget) initial_costs[index] = cost;
+            (void)body_cost(module.functions[index]);
         });
-    }
     std::vector<std::size_t> body_index(hir_module.functions.size(), no_body);
     for (std::size_t i = 0; i < module.functions.size(); ++i)
         body_index[module.functions[i].source.value] = i;
@@ -13412,9 +13450,9 @@ std::vector<std::optional<std::size_t>> inline_managed_calls(ManagedModule& modu
     };
     const auto initialize = [&](std::size_t index) {
         auto& caller = module.functions[index];
-        const auto cost = !options.inline_functions || !visits(caller.source) ? 0
-            : initial_costs.empty() ? body_cost(caller) : initial_costs[index];
+        const auto cost = price_all ? body_cost(caller) : 0;
         Caller state{caller, static_cast<std::ptrdiff_t>(cost)};
+        state.priced = price_all || !options.inline_functions;
         state.indirect = binder.enabled && has_indirect_calls(caller);
         if (!spend.expanded_units.empty()) state.expanded_units = spend.expanded_units[caller.source.value];
         return state;
@@ -13539,6 +13577,12 @@ std::vector<std::optional<std::size_t>> inline_managed_calls(ManagedModule& modu
             if (mandatory) state.failures.emplace(call_id.value, *blocker);
             return reject(*blocker);
         }
+        // Price before the first splice, including a mandatory one.
+        // Later growth is charged at the selected site's price.
+        if (!state.priced) {
+            state.size = static_cast<std::ptrdiff_t>(body_cost(caller));
+            state.priced = true;
+        }
         const auto own = call_cost(call);
         const auto price = [&](std::size_t revision) {
             const auto estimate = [&] {
@@ -13547,7 +13591,6 @@ std::vector<std::optional<std::size_t>> inline_managed_calls(ManagedModule& modu
                 const auto priced = [&] {
                     return estimated_instructions(*callee, hir_module, subtarget, options, arguments);
                 };
-                if (!budget) return priced();
                 std::vector<std::uint64_t> key{callee->source.value, revisions[callee->source.value]};
                 for (const auto& argument : arguments) {
                     key.push_back(argument.integer ? 2 : argument.constant);
@@ -13646,10 +13689,9 @@ std::vector<std::optional<std::size_t>> inline_managed_calls(ManagedModule& modu
                 // the less it does the more of its time goes to the call.
                 // Rank by that share, and take each direct call of the
                 // caller for one entry.
-                if (state.visits.empty())
-                    state.visits = block_frequencies(module, caller, hir_module, entry_visits);
-                const auto visited = std::min(state.visits[block_index], most_visits);
-                const auto total = run_time(caller) + visited * (run_time(*callee) / entry_visits);
+                const auto duration = run_time(caller);
+                const auto visited = std::min(frequencies[caller.source.value][block_index], most_visits);
+                const auto total = duration + visited * (run_time(*callee) / entry_visits);
                 const auto entries = std::min<std::uint64_t>(std::max(1U, sites->calls[caller.source.value]), 256);
                 candidate.benefit = ((std::min<std::uint64_t>(own, 256) * entries * visited) << 16) / total;
                 return;
@@ -13746,16 +13788,17 @@ std::vector<std::optional<std::size_t>> inline_managed_calls(ManagedModule& modu
         if (reporting && !mandatory) decision(caller, caller.values[call_id.value], &candidate, "taken");
         const auto* callee = find_body(*caller.values[call_id.value].callee);
         const auto added = inline_call(caller, {block_index}, position,
-                                       *callee, hir_module);
+                                       *callee, hir_module, state.cleanup.removed);
         std::vector<hir::FunctionId> bound;
         state.indirect |= binder.enabled && has_indirect_calls(*callee);
         if (state.indirect) bound = binder(caller);
         state.bound |= !bound.empty();
         blockers[caller.source.value].reset();
+        ++revisions[caller.source.value];
+        body_costs[caller.source.value].reset();
         if (budget) {
             state.prices.clear();
-            ++revisions[caller.source.value];
-            body_costs[caller.source.value].reset();
+            contributions[caller.source.value].clear();
             run_times[caller.source.value].reset();
             required_edges[caller.source.value].reset();
         }
@@ -13764,7 +13807,6 @@ std::vector<std::optional<std::size_t>> inline_managed_calls(ManagedModule& modu
                       added.begin(), added.end());
         state.changed = true;
         state.loop_depth.clear();
-        state.visits.clear();
         state.rare.clear();
         state.size += static_cast<std::ptrdiff_t>(cost) - static_cast<std::ptrdiff_t>(own);
         if (sites && update_sites) {
@@ -13784,19 +13826,23 @@ std::vector<std::optional<std::size_t>> inline_managed_calls(ManagedModule& modu
             if (!spend.expanded_units.empty())
                 spend.expanded_units[caller.source.value] = state.expanded_units;
         }
+        return call_id;
     };
-    const auto compact = [&](Caller& state) {
+    const auto compact = [&](Caller& state, std::optional<ValueId> removed = {}, bool guarded = false) {
         if (!state.changed) return;
         auto& caller = state.body;
-        reorder_blocks(caller, state.layout);
-        prune_unreachable_blocks(caller);
-        compact_effects(caller);
-        compact_managed_values(caller);
+        if (!std::ranges::is_sorted(state.layout, {}, &BlockId::value))
+            reorder_blocks(caller, state.layout);
+        if (removed)
+            state.cleanup.splice(caller, *removed, guarded || state.bound);
+        else {
+            prune_unreachable_blocks(caller);
+            state.cleanup.finish(caller);
+        }
         if (std::exchange(state.bound, false)) binder.clean(caller);
         blockers[caller.source.value].reset();
         state.layout.clear();
         state.loop_depth.clear();
-        state.visits.clear();
         state.rare.clear();
         state.changed = false;
     };
@@ -13850,7 +13896,7 @@ std::vector<std::optional<std::size_t>> inline_managed_calls(ManagedModule& modu
             auto state = initialize(index);
             initial_walk(state);
         }
-        return {};
+        return body_costs;
     }
 
     std::vector<Caller> callers;
@@ -13885,6 +13931,23 @@ std::vector<std::optional<std::size_t>> inline_managed_calls(ManagedModule& modu
     std::vector<std::optional<Candidate>> queued(callers.size());
     using Positions = std::vector<std::pair<BlockId, std::size_t>>;
     std::vector<std::optional<Positions>> direct_calls(callers.size());
+    const auto scan = [&](std::size_t index) -> const Positions& {
+        auto& calls = direct_calls[index];
+        if (calls) return *calls;
+        calls.emplace();
+        const auto& body = callers[index].body;
+        for (const auto& block : body.blocks) {
+            for (std::size_t pos = 0; pos < block.values.size(); ++pos) {
+                const auto& call = body.values[block.values[pos].value];
+                if (call.kind != ValueKind::Call) continue;
+                const auto usual = usual_target(body, call);
+                if (!call.callee && !usual) continue;
+                calls->emplace_back(block.id, pos);
+                called_by[usual ? usual->callee->value : call.callee->value].insert(index);
+            }
+        }
+        return *calls;
+    };
     const auto refresh = [&](std::size_t index) {
         auto& best = queued[index];
         if (best) queue.erase(*best);
@@ -13894,20 +13957,7 @@ std::vector<std::optional<std::size_t>> inline_managed_calls(ManagedModule& modu
         if (!visits(state.body.source) || (!sites->kept[source] && !sites->calls[source])) return;
         // Changing another body or a call count can change this caller's
         // prices, but only a splice into this caller moves its call sites.
-        auto& calls = direct_calls[index];
-        if (!calls) {
-            calls.emplace();
-            for (const auto& block : state.body.blocks) {
-                for (std::size_t pos = 0; pos < block.values.size(); ++pos) {
-                    const auto& call = state.body.values[block.values[pos].value];
-                    const auto usual = usual_target(state.body, call);
-                    if (call.kind != ValueKind::Call || (!call.callee && !usual)) continue;
-                    calls->emplace_back(block.id, pos);
-                    called_by[usual ? usual->callee->value : call.callee->value].insert(index);
-                }
-            }
-        }
-        for (const auto& [block, pos] : *calls) {
+        for (const auto& [block, pos] : scan(index)) {
             auto candidate = evaluate(state, block.value, pos, false, false, true);
             if (!candidate || candidate->mandatory || candidate->bytes > *budget) continue;
             candidate->caller = index;
@@ -13935,20 +13985,20 @@ std::vector<std::optional<std::size_t>> inline_managed_calls(ManagedModule& modu
         for (const auto id : edges) --changed_counts[id.value];
         edges.clear();
         // The budget traversal recounts the actual remaining edges after pruning.
-        splice(state, next, false);
-        compact(state);
+        const auto removed = splice(state, next, false);
+        compact(state, removed, next.guarded);
         direct_calls[next.caller].reset();
         *budget -= next.bytes;
         if (usage && next.bytes) {
             ++usage->growing_sites;
         }
-        for (const auto& block : state.body.blocks)
-            for (const auto id : block.values)
-                if (const auto& value = state.body.values[id.value];
-                    value.kind == ValueKind::Call && value.callee) {
-                    edges.push_back(*value.callee);
-                    ++changed_counts[value.callee->value];
-                }
+        for (const auto& [block, pos] : scan(next.caller)) {
+            const auto id = state.body.blocks[block.value].values[pos];
+            if (const auto target = state.body.values[id.value].callee) {
+                edges.push_back(*target);
+                ++changed_counts[target->value];
+            }
+        }
         std::set<std::size_t> affected = called_by[index];
         affected.insert(next.caller);
         for (const auto [id, delta] : changed_counts) {
@@ -13967,6 +14017,11 @@ std::vector<std::optional<std::size_t>> inline_managed_calls(ManagedModule& modu
         }
         for (const auto caller : affected) refresh(caller);
     }
+    for (auto& state : callers)
+        if (!state.cleanup.removed.empty()) {
+            state.cleanup.finish(state.body);
+            state.prices.clear();
+        }
     // A queue refresh is a trial. Report the surviving decisions once.
     if (reporting || usage) {
         for (auto& state : callers) {
@@ -13985,10 +14040,6 @@ std::vector<std::optional<std::size_t>> inline_managed_calls(ManagedModule& modu
             }
         }
     }
-    // The final listing and called-once pass can use the initial price
-    // for every body the walk left intact.
-    for (const auto& caller : callers)
-        if (revisions[caller.body.source.value]) body_costs[caller.body.source.value].reset();
     return body_costs;
 }
 
@@ -14070,7 +14121,16 @@ void inline_single_call_functions(ManagedModule& module, hir::Module& hir_module
                                   const CallBinder& binder, const std::vector<InlineSize>& original,
                                   std::span<std::optional<InlineSiteId>> revisit) {
     InlineReferenceCache references(hir_module.functions.size());
-    auto current_sizes = original;
+    std::vector<InlineCleanup> cleanup(hir_module.functions.size());
+    std::vector<std::optional<InlineSize>> current_sizes(original.begin(), original.end());
+    const auto size_of = [&](const ManagedFunction& body) -> InlineSize {
+        auto& size = current_sizes[body.source.value];
+        if (!size) {
+            const auto operations = estimated_instructions(body, hir_module, subtarget, options);
+            size = inline_size(body, hir_module, subtarget, operations);
+        }
+        return *size;
+    };
     const auto* inline_limit = find_resolved_option(options, "f.inline-limit");
     const auto wrapper_overhead = options.inline_functions && !options.inline_group_growth &&
         options.optimize_for == OptimizationGoal::MinimumSize &&
@@ -14140,12 +14200,11 @@ void inline_single_call_functions(ManagedModule& module, hir::Module& hir_module
                 const auto* callee = bodies[target.value];
                 if (!callee || kept[target.value]) continue;
                 const bool once = calls[target.value] == 1;
-                const auto body = current_sizes[target.value].operations;
-                if (!once &&
-                    (!wrapper_overhead || body > options.inline_unit_limit + wrapper_overhead ||
-                     !scalar_call_wrapper(*callee, hir_module))) continue;
-                if (!inline_once_growth(caller, call, current_sizes[caller.source.value],
-                                        current_sizes[target.value], target, original, options)) continue;
+                if (!once && !wrapper_overhead) continue;
+                const auto size = size_of(*callee);
+                if (!once && (size.operations > options.inline_unit_limit + wrapper_overhead ||
+                              !scalar_call_wrapper(*callee, hir_module))) continue;
+                if (!inline_once_growth(caller, call, size_of(caller), size, target, original, options)) continue;
                 const auto& entity = hir_module.function(target);
                 if (has_function_attribute(entity, "noinline") ||
                     inline_blocker(*callee, entity, hir_module.function(caller.source),
@@ -14163,6 +14222,7 @@ void inline_single_call_functions(ManagedModule& module, hir::Module& hir_module
                     // All live references must be removable calls of this
                     // caller. A cloned body pays for itself with the wrapper's
                     // original body, frame, and one removed transfer per site.
+                    const auto body = size.operations;
                     unsigned local_calls = 0;
                     std::size_t expanded = 0;
                     for (const auto [other_site, other_position] : direct_calls) {
@@ -14196,21 +14256,20 @@ void inline_single_call_functions(ManagedModule& module, hir::Module& hir_module
                 for (const auto& block : caller.blocks) layout.push_back(block.id);
                 const InlineSiteId next_site{static_cast<std::uint32_t>(caller.inline_sites.size())};
                 bool new_calls = !inline_references(*callee, references).direct_calls.empty();
-                const auto added = inline_call(caller, site, position, *callee, hir_module);
+                auto& pending = cleanup[caller.source.value];
+                const auto call_id = caller.blocks[site.value].values[position];
+                const auto added = inline_call(caller, site, position, *callee, hir_module, pending.removed);
                 const bool bound = binder.enabled && has_indirect_calls(caller) && !binder(caller).empty();
                 new_calls |= bound;
                 if (!revisit.empty() && new_calls && !revisit[caller.source.value])
                     revisit[caller.source.value] = next_site;
                 layout.insert(std::find(layout.begin(), layout.end(), site) + 1, added.begin(), added.end());
-                reorder_blocks(caller, layout);
-                prune_unreachable_blocks(caller);
-                compact_effects(caller);
-                compact_managed_values(caller);
+                if (!added.empty()) reorder_blocks(caller, layout);
+                pending.splice(caller, call_id, bound);
                 if (bound) binder.clean(caller);
                 changed = true;
                 references[caller.source.value].reset();
-                const auto operations = estimated_instructions(caller, hir_module, subtarget, options);
-                current_sizes[caller.source.value] = inline_size(caller, hir_module, subtarget, operations);
+                current_sizes[caller.source.value].reset();
                 collect(caller, after);
                 for (auto* set : {&before, &after})
                     for (auto& part : *set) std::ranges::sort(part);
@@ -14236,6 +14295,8 @@ void inline_single_call_functions(ManagedModule& module, hir::Module& hir_module
         if (!changed) waiting.erase(place);
     }
     discard_unreferenced_functions(module, hir_module, data_module, &references);
+    for (auto& body : module.functions)
+        if (!cleanup[body.source.value].removed.empty()) cleanup[body.source.value].finish(body);
 }
 
 // A floating operation that may raise a trapped exception stays even when
