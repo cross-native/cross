@@ -137,6 +137,8 @@ def main():
              "backend/native/shrink_wrap/cold_calls.x"]
     if args.arch in ("aarch64", "x86_64"):
         cases.extend(("middle/vector_maps.x", "middle/packed_bytes.x", "target/aarch64/codegen/vector_narrow.x"))
+    if args.arch in ("mips", "powerpc"):
+        cases.append("middle/index_sums.x")
     cases.extend({
         "mips": ["backend/native/shrink_wrap/mips.x"],
         "aarch64": ["target/aarch64/codegen/tail_frames.x",

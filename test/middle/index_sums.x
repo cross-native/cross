@@ -20,6 +20,14 @@
 [[noinline]] global iptr signed_offset(in const u8 *p, in i32 i) { return (iptr)&p[i + 1] - (iptr)p; }
 [[noinline]] global iptr unsigned_offset(in const u8 *p, in u32 i) { return (iptr)&p[(i32)(i + 1u32)] - (iptr)p; }
 
+// Scaling by four would bring the shift to or past the width of i.
+[[noinline]] global i32 masked_word(in const i32 *p, in u32 i) {
+    return p[(i << 30) & 15u32];
+}
+[[noinline]] global i32 masked_wide(in const i32 *p, in u64 i) {
+    return p[(i << 63) & 15u64];
+}
+
 static i32 cells[300];
 
 global i32 test_entry() {
@@ -35,6 +43,7 @@ global i32 test_entry() {
     if (signed_offset((const u8 *)cells, 41) != 42 || signed_offset((const u8 *)cells, -9) != -8) return 7;
     if (unsigned_offset((const u8 *)cells, 2147483647u32) != (iptr)(i32)2147483648u32) return 8;
     if (unsigned_offset((const u8 *)cells, 4294967295u32) != 0) return 9;
+    if (masked_word(cells, 4u32) != 0 || masked_wide(cells, 2u64) != 0) return 11;
     return 0;
 }
 

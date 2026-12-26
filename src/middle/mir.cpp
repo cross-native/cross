@@ -35171,9 +35171,12 @@ std::optional<MaskedOffset> shifted_and_masked_index(const ManagedFunction& func
     const bool down = shift.kind == ValueKind::Binary && (shift.binary == BinaryOperation::ShiftRightLogical ||
                                                           shift.binary == BinaryOperation::ShiftRightArithmetic);
     const auto count = up || down ? constant(shift.operands[1]) : std::nullopt;
+    // Keep the combined shift below the operand width. A larger count
+    // could wrap back to zero on the target.
+    if (!count || !*count || power >= bits || *count >= bits - (up ? power : 0U)) return std::nullopt;
     // The offset stays nonnegative, so either extension gives it.
-    if (!kept || !*kept || !count || !*count || *count >= bits || shift.rare->patch_sink ||
-        uses.uses(shift.id).size() != 1 || *kept >> (bits - 1U - power)) return std::nullopt;
+    if (!kept || !*kept || shift.rare->patch_sink || uses.uses(shift.id).size() != 1 ||
+        *kept >> (bits - 1U - power)) return std::nullopt;
     const auto by = up ? static_cast<int>(*count) : -static_cast<int>(*count);
     // A shift down that brings copies of the sign under the mask stays one.
     if (shift.binary == BinaryOperation::ShiftRightArithmetic && *kept >> (bits - *count)) return std::nullopt;
