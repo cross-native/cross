@@ -233,6 +233,42 @@ static i32 check_idioms() {
     return 0;
 }
 
+[[noinline]] global f32 largest(const f32 *a, uptr n, f32 seed) {
+    for (uptr i = 0; i < n; ++i) seed = a[i] > seed ? a[i] : seed;
+    return seed;
+}
+
+[[noinline]] global f32 accumulate(const f32 *a, uptr n, f32 seed) {
+    for (uptr i = 0; i < n; ++i) seed += a[i];
+    return seed;
+}
+
+[[noinline]] global f64 fold_products(const f64 *a, const f64 *b, uptr n, f64 seed) {
+    for (uptr i = 0; i < n; ++i) seed = a[i] * b[i] + seed;
+    return seed;
+}
+
+static i32 check_folds() {
+    f32 v[201];
+    f64 a[201], b[201];
+    for (u32 i = 0; i < 201; ++i) {
+        v[i] = i % 3 == 0 ? 1.0e20f32 : i % 3 == 1 ? 3.0f32 : -1.0e20f32;
+        a[i] = (f64)v[i];
+        b[i] = 0.5;
+    }
+    f32 sum = 19.0f32, high = -7.0f32;
+    f64 dot = 5.0;
+    for (uptr n = 0; n <= 200; ++n) {
+        if (accumulate(v, n, 19.0f32) != sum) return 47;
+        if (fold_products(a, b, n, 5.0) != dot) return 48;
+        if (largest(v, n, -7.0f32) != high) return 49;
+        sum += v[n];
+        dot = a[n] * b[n] + dot;
+        if (v[n] > high) high = v[n];
+    }
+    return 0;
+}
+
 [[noinline]] global void bounded(u8 *restrict d, const u8 *a, u32 n) {
     for (u32 i = 0; i < 16u32 + (n & 15u32); ++i) d[i] = (u8)(a[i] ^ 45);
 }
@@ -418,6 +454,8 @@ global i32 test_main() {
     if (reduction_status) return reduction_status;
     i32 idiom_status = check_idioms();
     if (idiom_status) return idiom_status;
+    i32 float_status = check_folds();
+    if (float_status) return float_status;
     one_group(actual, left);
     short_countdown(actual, left, 11);
     for (i32 i = 0; i < 16; ++i)

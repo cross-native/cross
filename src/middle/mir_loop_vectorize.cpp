@@ -77,6 +77,7 @@ struct Fold {
     B operation;
     std::optional<ValueId> condition{};
     bool invert{};
+    bool ordered{}, term_first{};
 };
 
 struct Pair {
@@ -174,17 +175,26 @@ struct Map {
     // A representation change at the accumulator width does not
     // change a modular update. A promoted choice also needs the two
     // operands of its comparison to have the same extension.
+    unsigned real_width(ValueId id) const {
+        const auto& t = m.type(get(id).type);
+        if (t.kind != hir::Type::Kind::Builtin || t.is_atomic) return 0;
+        return t.builtin == BuiltinType::F32 ? 32 : t.builtin == BuiltinType::F64 ? 64 : 0;
+    }
+
     ValueId view(ValueId id, unsigned width) const {
         while (get(id).kind == K::Cast && get(id).cast == C::Reinterpret &&
-               integer_bits(m, get(id).type) == width &&
-               integer_bits(m, get(get(id).operands[0]).type) == width)
+               (integer_bits(m, get(id).type) == width ?
+                    integer_bits(m, get(get(id).operands[0]).type) == width :
+                    real_width(id) == width && real_width(get(id).operands[0]) == width))
             id = get(id).operands[0];
         return id;
     }
 
     std::optional<Fold> reduction(ValueId id, ValueId seed, ValueId carried) const {
-        const auto width = integer_bits(m, get(id).type);
+        const auto floating = real_width(id);
+        const auto width = floating ? floating : integer_bits(m, get(id).type);
         if (!width) return {};
+        const bool ordered = floating && !floating_reassociation(options);
         auto result_id = view(carried, width);
         if (get(result_id).kind == K::Cast && get(result_id).cast == C::Truncate)
             result_id = get(result_id).operands[0];
@@ -192,6 +202,9 @@ struct Map {
         std::optional<ValueId> when;
         bool invert = false;
         if (result_value.kind == K::Select) {
+            // Equal zeroes and unordered operands make strict choices
+            // sensitive to order even if the comparison itself is pure.
+            if (ordered) return {};
             const auto test_id = result_value.operands[0];
             auto yes = result_value.operands[1], no = result_value.operands[2];
             const auto& cmp = get(test_id);
@@ -207,7 +220,7 @@ struct Map {
                                   cmp.binary == B::UnsignedLess || cmp.binary == B::UnsignedLessEqual;
                 bool sign = cmp.binary < B::UnsignedLess;
                 const bool minimum = less == matches(cmp.operands[0], yes);
-                if (integer_bits(m, get(yes).type) != width) {
+                if (!floating && integer_bits(m, get(yes).type) != width) {
                     if (get(yes).kind != K::Cast || get(no).kind != K::Cast ||
                         get(yes).cast != get(no).cast ||
                         (get(yes).cast != C::ZeroExtend && get(yes).cast != C::SignExtend)) return {};
@@ -223,6 +236,7 @@ struct Map {
                                         : (sign ? B::SignedGreater : B::UnsignedGreater);
                 return Fold{id, seed, yes, op};
             }
+            if (floating) return {};
             invert = view(yes, width) == id;
             if (view(invert ? yes : no, width) != id) return {};
             when = test_id;
@@ -233,9 +247,10 @@ struct Map {
             (update.binary != B::Add && update.binary != B::BitAnd &&
              update.binary != B::BitOr && update.binary != B::BitXor)) return {};
         auto a = update.operands[0], term = update.operands[1];
-        if (view(a, width) != id) std::swap(a, term);
+        const bool term_first = view(a, width) != id;
+        if (term_first) std::swap(a, term);
         if (view(a, width) != id || (invariant(term) && !when)) return {};
-        return Fold{id, seed, term, update.binary, when, invert};
+        return Fold{id, seed, term, update.binary, when, invert, ordered, term_first};
     }
 
     bool shape() {
@@ -361,7 +376,7 @@ struct Map {
             const auto& ptr = m.type(get(iv.phi).type);
             if (hir::layout_size(m, *ptr.pointee, target.target()) != bits / 8) return false;
         }
-        if (fold && (fp || get(fold->phi).type != get(result).type)) return false;
+        if (fold && get(fold->phi).type != get(result).type) return false;
         return !store || stream(*store);
     }
 
@@ -823,6 +838,25 @@ struct Prices {
         }
         if (map.fold) {
             const auto op = map.fold->operation;
+            if (map.fold->ordered) {
+                const bool chain = options.machine_combine && !map.fold->term_first;
+                auto code = chain ? target.vector_operation({O::AddOrdered, map.bits, width, true})
+                                  : std::nullopt;
+                unsigned work = 0;
+                if (!code || code->empty()) {
+                    code = target.vector_operation({O::ExtractOrdered, map.bits, width, true, false, chain});
+                    if (!code || code->empty()) return {};
+                    work = s.vf;
+                }
+                for (auto id : *code) work += std::max(1U, target.instruction_cost(id).issue);
+                s.size += ic * work;
+                s.work += ic * work;
+                // Ordered accumulation keeps the full scalar dependence
+                // chain. Require a saving on the terms and extracts.
+                const auto terms = memory(map.bits / 8, s.step(), false);
+                if (s.work - control >= terms + arithmetic * s.step()) return {};
+                return s;
+            }
             const bool choice = is_comparison(op);
             const auto operation = op == B::Add ? O::Add : op == B::BitAnd ? O::BitAnd :
                                    op == B::BitOr ? O::BitOr : op == B::BitXor ? O::BitXor : O::Compare;
@@ -942,8 +976,8 @@ struct Prices {
         for (const auto& w : target.vector_widths()) {
             if (w.bits > limit || !w.supports(target, map.fp, map.bits) || w.bits < map.bits * 2) continue;
             if (!map.conversions.empty() && w.bits != 64) continue;
-            if (!w.integer_lanes && std::ranges::find(map.recipes, RecipeKind::Compare, &Recipe::kind) !=
-                                    map.recipes.end()) continue;
+            if (!w.integer_lanes && ((map.fold && is_comparison(map.fold->operation)) ||
+                std::ranges::find(map.recipes, RecipeKind::Compare, &Recipe::kind) != map.recipes.end())) continue;
             registers = packed_output_registers(map.f, map.m, target, options, w.bits);
             const auto vf = w.bits / map.bits;
             for (unsigned ic = 1; ic <= options.vector_interleave; ++ic) {
@@ -1181,11 +1215,21 @@ struct Emit {
     Carriers start_fold(Shape s, hir::TypeId packed, BlockId body, bool once) {
         if (!map.fold) return {};
         const auto& fold = *map.fold;
+        if (fold.ordered) {
+            const auto chain = once ? accumulator : b.phi(body, lane, {{entry, accumulator}, {body, {}}});
+            return {accumulator, {chain}};
+        }
         // Idempotent choices can use the incoming value in every lane.
         // For a sum or bit operation include it once after the lanes.
         const bool choice = is_comparison(fold.operation);
-        const auto scalar = choice ? accumulator : b.constant(entry, lane,
-            fold.operation == B::BitAnd ? mask(map.bits) : 0);
+        auto scalar = accumulator;
+        if (!choice) {
+            ManagedValue neutral;
+            neutral.kind = map.fp ? K::ConstantFloating : K::ConstantInteger;
+            neutral.type = lane;
+            if (fold.operation == B::BitAnd) neutral.integer = mask(map.bits);
+            scalar = b.append(entry, std::move(neutral));
+        }
         const auto identity = splat(packed, scalar);
         const auto first = partial.value_or(identity);
         Carriers result{identity, {}};
@@ -1197,6 +1241,22 @@ struct Emit {
     void reduce(Shape s, const Carriers& carriers, std::span<const Group> groups,
                 hir::TypeId packed, BlockId body, BlockId done, bool once, bool optional, bool cleanup) {
         const auto& fold = *map.fold;
+        if (fold.ordered) {
+            const auto start = accumulator;
+            const auto carrier = carriers.values.front();
+            auto result = carrier;
+            for (const auto& group : groups) {
+                const auto term = group.at(fold.term.value);
+                for (unsigned i = 0; i < s.vf; ++i) {
+                    const auto x = extract(body, term, i);
+                    result = fold.term_first ? b.binary(body, lane, B::Add, x, result)
+                                             : b.binary(body, lane, B::Add, result, x);
+                }
+            }
+            if (!once) f.values[carrier.value].incoming.back().value = result;
+            accumulator = optional ? b.phi(done, lane, {{entry, start}, {body, result}}) : result;
+            return;
+        }
         const auto identity = carriers.identity;
         const bool choice = is_comparison(fold.operation);
         std::vector<ValueId> outputs;

@@ -141,6 +141,13 @@ check_map(checked_group OFF "(mov[lq][ \t]+[$]16,|mov[z]?[ \t]+[wx][0-9]+, #0x10
 execute_process(COMMAND "${CC}" ${target} -O2 -emit-llvm "${SOURCE}"
                 -o "${root}/maps.ll" COMMAND_ERROR_IS_FATAL ANY)
 
+execute_process(COMMAND "${CC}" ${target} -O3 -ffast-math -fno-tree-slp-vectorize
+                -S "${SOURCE}" -o "${root}/fast.s" COMMAND_ERROR_IS_FATAL ANY)
+file(READ "${root}/fast.s" asm)
+check_map(largest ON "(maxps|fmax[a-z]* v|fcmgt v)")
+check_map(accumulate ON "(addps|fadd v)")
+check_map(fold_products ON "(mulpd|fmul v|fm[al]+ v|fmadd[0-9]*pd)")
+
 foreach(mode strict maytrap)
     execute_process(COMMAND "${CC}" ${target} -O3 -fno-tree-slp-vectorize
                     "--model=${CMAKE_CURRENT_LIST_DIR}/floating_environment/environments.xm"
