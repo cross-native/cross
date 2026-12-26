@@ -293,6 +293,17 @@ static i32 check_folds() {
     return s;
 }
 
+[[noinline]] global void profiled(u8 *restrict d, const u8 *a, uptr n) {
+    for (uptr i = 0; i < n; ++i)
+        d[i] = (u8)(a[i] ^ 45);
+}
+
+[[noinline]] global u32 twelve_words(const u32 *a) {
+    u32 s = 7;
+    for (uptr i = 0; i < 12; ++i) s += a[i];
+    return s;
+}
+
 [[noinline]] global void bounded(u8 *restrict d, const u8 *a, u32 n) {
     for (u32 i = 0; i < 16u32 + (n & 15u32); ++i) d[i] = (u8)(a[i] ^ 45);
 }
@@ -492,6 +503,9 @@ global i32 test_main() {
         if (scaled_sum(a, n, stride) != q) return 62;
         if (indirect_sum(a, n, 0) != 1u32 + n*a[2]) return 63;
     }
+    volatile u32 twelve = 7;
+    for (u32 i = 0; i < 12; ++i) twelve += a[i];
+    if (twelve_words(a) != twelve) return 64;
     one_group(actual, left);
     short_countdown(actual, left, 11);
     for (i32 i = 0; i < 16; ++i)

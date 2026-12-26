@@ -776,7 +776,7 @@ struct Map {
             }
             return a;
         };
-        if (trips && *trips > safe_trips) return false;
+        if (lower > safe_trips || (trips && *trips > safe_trips)) return false;
         if (upper <= safe_trips) safe_trips = UINT64_MAX;
         upper = std::min(upper, safe_trips);
         if (!store) return !streams.empty() || !sequences.empty();
@@ -849,6 +849,7 @@ struct Prices {
     const LoopInstructionBudget budget{loop_instruction_budget(target, options)};
     unsigned registers{}, growth{};
     bool exact{};
+    std::optional<std::uint64_t> observed{};
     std::optional<Plan> best{};
 
     unsigned memory(unsigned bytes, unsigned count, bool vector) const {
@@ -895,6 +896,11 @@ struct Prices {
             }
         }
         if (map.fold) {
+            // A whole group consumes the bound without a backedge.
+            if (map.trips == s.step()) {
+                s.work -= control;
+                s.size -= control;
+            }
             const auto op = map.fold->operation;
             if (map.fold->ordered) {
                 const bool chain = options.machine_combine && !map.fold->term_first;
@@ -912,7 +918,7 @@ struct Prices {
                 // Ordered accumulation keeps the full scalar dependence
                 // chain. Require a saving on the terms and extracts.
                 const auto terms = memory(map.bits / 8, s.step(), false);
-                if (s.work - control >= terms + arithmetic * s.step()) return {};
+                if (s.work >= terms + arithmetic * s.step() + (map.trips == s.step() ? 0 : control)) return {};
                 return s;
             }
             const bool choice = is_comparison(op);
@@ -996,6 +1002,10 @@ struct Prices {
         if (map.trips) {
             if (*map.trips < step) return;
             gain = saving(*map.trips);
+        } else if (observed) {
+            // A short bypass loses the scalar unroller's savings. If
+            // even the mean entry cannot pay, keep the original loop.
+            gain = saving(std::clamp(*observed, map.lower, map.upper));
         } else {
             const auto first = std::max<std::uint64_t>(1, map.lower);
             if (first > map.upper) return;
@@ -1008,7 +1018,7 @@ struct Prices {
             best = Plan{main, cleanup, minimum, added, gain};
     }
 
-    std::optional<Plan> choose() {
+    std::optional<Plan> choose(const ManagedModule& managed) {
         const auto limit = preferred_vector_bits(target, options, map.fp, map.bits);
         if (!limit) return {};
         growth = static_cast<unsigned>(resolved_unsigned(options, "f.vector-loop-growth"));
@@ -1031,7 +1041,24 @@ struct Prices {
             ? std::bit_floor(std::max(1U, options.unroll_factor)) : 1U;
         const auto scalar_mem = memory(map.bits / 8, copies, false);
         if (!scalar_mem && !map.streams.empty()) return {};
-        const auto scalar = arithmetic + (scalar_mem + 3.0) / copies;
+        auto scalar = arithmetic + (scalar_mem + 3.0) / copies;
+        // A completely peeled scalar fold needs no index or branch.
+        // Price it when all copies fit the scalar peeling budgets.
+        if (map.fold && map.trips && options.peel_loops && *map.trips <= options.peel_times) {
+            const auto n = static_cast<unsigned>(*map.trips);
+            const auto accesses = memory(map.bits / 8, n, false);
+            if (n && (accesses || map.streams.empty()) && arithmetic * n + accesses <= options.peel_limit)
+                scalar = std::min(scalar, arithmetic + double(accesses) / n);
+        }
+        if (!map.trips && managed.sample_profile && sample_record(managed, map.f, map.m)) {
+            auto sampling = map.f;
+            assign_discriminators(sampling);
+            const auto counts = sample_block_counts(managed, sampling, map.m);
+            if (!counts.empty()) {
+                const auto entries = counts[map.loop.preheader.value].executions;
+                if (entries) observed = counts[map.body.value].executions / entries;
+            }
+        }
         scalar_tail = arithmetic + memory(map.bits / 8, 1, false) + 3;
         std::vector<Shape> shapes;
         for (const auto& w : target.vector_widths()) {
@@ -1684,7 +1711,7 @@ unsigned planned_map_lanes(const ManagedFunction& f, const hir::Module& m, const
     const UseLists uses(f);
     Map map{f, m, target, options, loop, uses};
     if (!map.analyze() || cold_preheader(map, managed)) return 0;
-    const auto plan = Prices{map}.choose();
+    const auto plan = Prices{map}.choose(managed);
     return plan ? plan->main.vf : 0;
 }
 
@@ -1696,7 +1723,7 @@ bool vectorize_loop_maps(ManagedFunction& f, hir::Module& m, const Subtarget& ta
     for (const auto& loop : loops) {
         Map map{f, m, target, options, loop, uses};
         if (!map.analyze() || cold_preheader(map, managed)) continue;
-        const auto plan = Prices{map}.choose();
+        const auto plan = Prices{map}.choose(managed);
         if (!plan) continue;
         Emit{f, m, map, *plan}.run();
         return true;
