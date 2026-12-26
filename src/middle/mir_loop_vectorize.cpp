@@ -72,7 +72,14 @@ struct Induction {
     bool pointer;
 };
 
-enum class RecipeKind { Uniform, Induction, Read, View, Unary, Binary, Compare, Select, SignSelect };
+struct Fold {
+    ValueId phi, seed, term;
+    B operation;
+    std::optional<ValueId> condition{};
+    bool invert{};
+};
+
+enum class RecipeKind { Uniform, Induction, Read, View, Unary, Binary, Compare, Flag, Select, SignSelect };
 struct Recipe {
     RecipeKind kind;
     ValueId source;
@@ -96,13 +103,15 @@ struct Map {
     const UseLists& uses;
 
     BlockId body{}, latch{};
-    ValueId index{}, initial{}, bound{}, store{}, result{};
+    ValueId index{}, initial{}, bound{}, result{};
+    std::optional<ValueId> store{};
     B test{};
     unsigned bits{}, index_bits{};
     std::optional<std::uint64_t> trips{};
     std::uint64_t lower{}, upper{UINT64_MAX};
     bool pointer_end{}, countdown{}, fp{};
     std::uint64_t safe_trips{UINT64_MAX}, distance{UINT64_MAX};
+    std::optional<Fold> fold{};
     std::vector<Induction> inductions{};
     std::vector<Stream> streams{}; // Output first, then inputs in execution order.
     std::vector<unsigned> checks{};
@@ -152,6 +161,73 @@ struct Map {
 
     bool data_index() const { return seen.contains(index.value); }
 
+    // A representation change at the accumulator width does not
+    // change a modular update. A promoted choice also needs the two
+    // operands of its comparison to have the same extension.
+    ValueId view(ValueId id, unsigned width) const {
+        while (get(id).kind == K::Cast && get(id).cast == C::Reinterpret &&
+               integer_bits(m, get(id).type) == width &&
+               integer_bits(m, get(get(id).operands[0]).type) == width)
+            id = get(id).operands[0];
+        return id;
+    }
+
+    std::optional<Fold> reduction(ValueId id, ValueId seed, ValueId carried) const {
+        const auto width = integer_bits(m, get(id).type);
+        if (!width) return {};
+        auto result_id = view(carried, width);
+        if (get(result_id).kind == K::Cast && get(result_id).cast == C::Truncate)
+            result_id = get(result_id).operands[0];
+        const auto& result_value = get(result_id);
+        std::optional<ValueId> when;
+        bool invert = false;
+        if (result_value.kind == K::Select) {
+            const auto test_id = result_value.operands[0];
+            auto yes = result_value.operands[1], no = result_value.operands[2];
+            const auto& cmp = get(test_id);
+            // Dropping qualifiers can introduce different views at
+            // the comparison and the select of the same two values.
+            const auto matches = [&](ValueId a, ValueId b) {
+                return view(a, width) == view(b, width);
+            };
+            if (cmp.kind == K::Binary && cmp.binary >= B::SignedLess &&
+                ((matches(cmp.operands[0], yes) && matches(cmp.operands[1], no)) ||
+                 (matches(cmp.operands[0], no) && matches(cmp.operands[1], yes)))) {
+                const bool less = cmp.binary == B::SignedLess || cmp.binary == B::SignedLessEqual ||
+                                  cmp.binary == B::UnsignedLess || cmp.binary == B::UnsignedLessEqual;
+                bool sign = cmp.binary < B::UnsignedLess;
+                const bool minimum = less == matches(cmp.operands[0], yes);
+                if (integer_bits(m, get(yes).type) != width) {
+                    if (get(yes).kind != K::Cast || get(no).kind != K::Cast ||
+                        get(yes).cast != get(no).cast ||
+                        (get(yes).cast != C::ZeroExtend && get(yes).cast != C::SignExtend)) return {};
+                    sign &= get(yes).cast == C::SignExtend;
+                    yes = get(yes).operands[0];
+                    no = get(no).operands[0];
+                    if (integer_bits(m, get(yes).type) != width || integer_bits(m, get(no).type) != width)
+                        return {};
+                }
+                if (view(yes, width) == id) std::swap(yes, no);
+                if (view(no, width) != id) return {};
+                const auto op = minimum ? (sign ? B::SignedLess : B::UnsignedLess)
+                                        : (sign ? B::SignedGreater : B::UnsignedGreater);
+                return Fold{id, seed, yes, op};
+            }
+            invert = view(yes, width) == id;
+            if (view(invert ? yes : no, width) != id) return {};
+            when = test_id;
+            result_id = view(invert ? no : yes, width);
+        }
+        const auto& update = get(result_id);
+        if (update.kind != K::Binary ||
+            (update.binary != B::Add && update.binary != B::BitAnd &&
+             update.binary != B::BitOr && update.binary != B::BitXor)) return {};
+        auto a = update.operands[0], term = update.operands[1];
+        if (view(a, width) != id) std::swap(a, term);
+        if (view(a, width) != id || (invariant(term) && !when)) return {};
+        return Fold{id, seed, term, update.binary, when, invert};
+    }
+
     bool shape() {
         const auto& h = f.blocks[loop.header.value];
         if (f.blocks[loop.preheader.value].terminator.kind != TerminatorKind::Branch) return false;
@@ -194,6 +270,10 @@ struct Map {
             const auto start = incoming_from(phi, loop.preheader);
             const auto next = incoming_from(phi, latch);
             if (!start || !next || !invariant(*start) || phi.incoming.size() != 2) return false;
+            if (id != index && !fold) {
+                fold = reduction(id, *start, *next);
+                if (fold) continue;
+            }
             const auto& update = get(*next);
             if (update.operands.size() != 2) return false;
             const auto& type = m.type(phi.type);
@@ -254,13 +334,13 @@ struct Map {
             if (write) return false;
             write = id;
         }
-        if (!write) return false;
-        store = *write;
-        result = get(store).operands[1];
+        if (!write && !fold) return false;
+        store = write;
+        result = write ? get(*store).operands[1] : fold->phi;
         const auto& cast = get(result);
         if (cast.kind == K::Cast && (cast.cast == C::FloatToSignedInteger || cast.cast == C::FloatToUnsignedInteger) &&
             converting(cast, false)) {
-            conversions.emplace(store.value, result);
+            conversions.emplace(store->value, result);
             result = cast.operands[0];
         }
         fp = !integer_bits(m, get(result).type);
@@ -271,7 +351,8 @@ struct Map {
             const auto& ptr = m.type(get(iv.phi).type);
             if (hir::layout_size(m, *ptr.pointee, target.target()) != bits / 8) return false;
         }
-        return stream(store);
+        if (fold && (fp || get(fold->phi).type != get(result).type)) return false;
+        return !store || stream(*store);
     }
 
     bool converting(const ManagedValue& cast, bool read) const {
@@ -397,6 +478,13 @@ struct Map {
             recipes.push_back({RecipeKind::Read, id});
             return true;
         }
+        if (!fp && v.kind == K::Cast && v.cast == C::ZeroExtend &&
+            m.type(get(v.operands[0]).type).kind == hir::Type::Kind::Builtin &&
+            m.type(get(v.operands[0]).type).builtin == BuiltinType::Bool) {
+            if (!condition(v.operands[0])) return false;
+            recipes.push_back({RecipeKind::Flag, id, O::BitAnd});
+            return true;
+        }
         // Strip views before broadcasting. The same bound can appear
         // with and without qualifiers in a comparison and its select.
         if (v.kind == K::Cast && width_of(get(v.operands[0]).type) >= bits &&
@@ -489,7 +577,9 @@ struct Map {
     }
 
     bool analyze() {
-        if (!shape() || !value(result)) return false;
+        if (!shape()) return false;
+        if (store && !value(result)) return false;
+        if (fold && (!value(fold->term) || (fold->condition && !condition(*fold->condition)))) return false;
         bool written = false;
         for (const auto block : {loop.header, body, latch}) {
             for (const auto id : f.blocks[block.value].values) {
@@ -536,6 +626,7 @@ struct Map {
         if (trips && *trips > safe_trips) return false;
         if (upper <= safe_trips) safe_trips = UINT64_MAX;
         upper = std::min(upper, safe_trips);
+        if (!store) return !streams.empty();
         const auto out = streams.front();
         const auto dst = memory(out);
         const auto to = access.decompose(out.base);
@@ -626,7 +717,8 @@ struct Prices {
         const auto mem = memory(width / 8, ic, true);
         // Keep both the packed data index and its increment live.
         const auto constants = uniforms + (map.data_index() ? 2 : 0);
-        if (!mem || constants + ic * (map.streams.size() - 1) + 1 > registers) return {};
+        const auto live = map.streams.size() - map.store.has_value() + map.fold.has_value();
+        if (!mem || constants + ic * live + 1 > registers) return {};
         // Index update, comparison and branch. Address modes that need
         // explicit additions can instead advance one pointer per stream.
         unsigned control = 3;
@@ -643,6 +735,25 @@ struct Prices {
                 s.work += ic * std::max(1U, target.instruction_cost(id).issue);
                 s.size += ic;
             }
+        }
+        if (map.fold) {
+            const auto op = map.fold->operation;
+            const bool choice = is_comparison(op);
+            const auto operation = op == B::Add ? O::Add : op == B::BitAnd ? O::BitAnd :
+                                   op == B::BitOr ? O::BitOr : op == B::BitXor ? O::BitXor : O::Compare;
+            unsigned work = 0;
+            const auto charge = [&](O kind) {
+                const auto code = target.vector_operation({kind, map.bits, width, map.fp});
+                if (!code || code->empty()) return false;
+                for (auto id : *code) work += std::max(1U, target.instruction_cost(id).issue);
+                s.size += ic * static_cast<unsigned>(code->size());
+                return true;
+            };
+            if (!charge(operation) || ((choice || map.fold->condition) && !charge(O::Select))) return {};
+            s.work += ic * work;
+            // Reduce the carriers, then the lanes. An incoming seed
+            // participates once, except in an idempotent min or max.
+            s.setup += 1 + (ic - 1) * work + 2U * static_cast<unsigned>(std::bit_width(s.vf - 1));
         }
         return s;
     }
@@ -724,9 +835,10 @@ struct Prices {
         for (auto r : map.recipes) {
             arithmetic += r.kind == RecipeKind::Binary || r.kind == RecipeKind::Unary ||
                           r.kind == RecipeKind::Select || r.kind == RecipeKind::Compare ||
-                          r.kind == RecipeKind::SignSelect;
+                          r.kind == RecipeKind::SignSelect || r.kind == RecipeKind::Flag;
             uniforms += r.kind == RecipeKind::Uniform;
         }
+        if (map.fold) arithmetic += 1 + (is_comparison(map.fold->operation) || map.fold->condition);
         // find_unrollable_loop requires an unsigned ascending integer
         // test. Other shapes have only the rolled scalar alternative.
         const auto copies = options.unroll_loops && map.test == B::UnsignedLess &&
@@ -774,6 +886,7 @@ struct Emit {
     const hir::TypeId word{*m.builtin(BuiltinType::Uptr)};
     const hir::TypeId truth{*m.builtin(BuiltinType::Bool)};
     const hir::TypeId lane{m.unqualified(map.get(map.result).type)};
+    ValueId accumulator{};
     std::unordered_map<std::uint32_t, ValueId> hoisted{};
     std::vector<ValueId> bases{};
     BlockId entry{pre};
@@ -812,6 +925,7 @@ struct Emit {
         b.branch(entry, {passed, header}, effect, condition);
         for (auto iv : map.inductions)
             f.values[iv.phi.value].incoming.push_back({entry, iv.start});
+        if (map.fold) f.values[map.fold->phi.value].incoming.push_back({entry, map.fold->seed});
         entry = passed;
     }
 
@@ -935,6 +1049,85 @@ struct Emit {
         return indices;
     }
 
+    hir::TypeId mask_type(unsigned vf) {
+        const auto type = map.bits == 8 ? BuiltinType::I8 : map.bits == 16 ? BuiltinType::I16
+                        : map.bits == 32 ? BuiltinType::I32 : BuiltinType::I64;
+        return m.vector_of(*m.builtin(type), vf);
+    }
+
+    ValueId select(BlockId block, hir::TypeId type, ValueId test, ValueId yes, ValueId no) {
+        ManagedValue choice;
+        choice.kind = K::Select;
+        choice.type = type;
+        choice.operands = {test, yes, no};
+        return b.append(block, std::move(choice));
+    }
+
+    ValueId combine(BlockId block, hir::TypeId type, unsigned vf, ValueId a, ValueId x) {
+        const auto op = map.fold->operation;
+        if (!is_comparison(op)) return b.binary(block, type, op, a, x);
+        const auto choose = b.binary(block, vf == 1 ? truth : mask_type(vf), op, x, a);
+        return select(block, type, choose, x, a);
+    }
+
+    ValueId extract(BlockId block, ValueId vector, unsigned i) {
+        ManagedValue element;
+        element.kind = K::ExtractElement;
+        element.type = lane;
+        element.operands = {vector, b.constant(block, word, i)};
+        return b.append(block, std::move(element));
+    }
+
+    using Group = std::unordered_map<std::uint32_t, ValueId>;
+
+    struct Carriers {
+        ValueId identity{};
+        std::vector<ValueId> values;
+    };
+
+    Carriers start_fold(Shape s, hir::TypeId packed, BlockId body, bool once) {
+        if (!map.fold) return {};
+        const auto& fold = *map.fold;
+        // Idempotent choices can use the incoming value in every lane.
+        // For a sum or bit operation include it once after the lanes.
+        const bool choice = is_comparison(fold.operation);
+        const auto scalar = choice ? accumulator : b.constant(entry, lane,
+            fold.operation == B::BitAnd ? mask(map.bits) : 0);
+        const auto identity = splat(packed, scalar);
+        Carriers result{identity, {}};
+        for (unsigned i = 0; i < s.ic; ++i)
+            result.values.push_back(once ? identity : b.phi(body, packed, {{entry, identity}, {body, {}}}));
+        return result;
+    }
+
+    void reduce(Shape s, const Carriers& carriers, std::span<const Group> groups,
+                hir::TypeId packed, BlockId body, BlockId done, bool once, bool optional) {
+        const auto& fold = *map.fold;
+        const auto identity = carriers.identity;
+        const bool choice = is_comparison(fold.operation);
+        std::vector<ValueId> outputs;
+        for (const auto& group : groups) {
+            const auto carrier = carriers.values[outputs.size()];
+            auto term = group.at(fold.term.value);
+            if (fold.condition) {
+                const auto test = group.at(fold.condition->value);
+                term = select(body, packed, test, fold.invert ? identity : term, fold.invert ? term : identity);
+            }
+            const auto next = combine(body, packed, s.vf, carrier, term);
+            if (!once) f.values[carrier.value].incoming.back().value = next;
+            outputs.push_back(optional ? b.phi(done, packed, {{entry, identity}, {body, next}}) : next);
+        }
+        // Join independent accumulators before crossing into scalar
+        // registers. An odd number of groups leaves one value unpaired.
+        for (unsigned stride = 1; stride < s.ic; stride *= 2)
+            for (unsigned i = 0; i + stride < s.ic; i += stride * 2)
+                outputs[i] = combine(done, packed, s.vf, outputs[i], outputs[i + stride]);
+        for (unsigned i = 0; i < s.vf; ++i) {
+            const auto item = extract(done, outputs[0], i);
+            accumulator = choice && !i ? item : combine(done, lane, 1, accumulator, item);
+        }
+    }
+
     void stage(Shape s, bool cleanup) {
         // A known single group needs neither an induction nor a latch.
         const auto step_limit = plan.main.step();
@@ -974,8 +1167,10 @@ struct Emit {
                 increment = splat(packed, lanes);
             }
         }
+        // PHIs must precede all loop-body operations for liveness.
+        const auto carriers = start_fold(s, packed, body, once);
         auto effect = f.blocks[body.value].effect;
-        std::vector<std::unordered_map<std::uint32_t, ValueId>> groups(s.ic);
+        std::vector<Group> groups(s.ic);
         // When a scaled index costs an extra instruction, advance the
         // pointers instead. Keep adjacent accesses on the same base so
         // the target can form pairs with writeback.
@@ -1005,7 +1200,7 @@ struct Emit {
             const auto broadcast = splat(packed, scalar);
             for (auto& group : groups) group.emplace(r.source.value, broadcast);
         }
-        for (unsigned j = 1; j < map.streams.size(); ++j) {
+        for (unsigned j = map.store.has_value(); j < map.streams.size(); ++j) {
             const auto stream = map.streams[j];
             for (unsigned i = 0; i < s.ic; ++i) {
                 ManagedValue v;
@@ -1076,10 +1271,12 @@ struct Emit {
                     unary.operands = {x};
                     x = b.append(body, std::move(unary));
                 } else if (r.kind == RecipeKind::Compare) {
-                    const auto type = map.bits == 8 ? BuiltinType::I8 : map.bits == 16 ? BuiltinType::I16
-                                    : map.bits == 32 ? BuiltinType::I32 : BuiltinType::I64;
-                    const auto mask_type = m.vector_of(*m.builtin(type), s.vf);
-                    x = b.binary(body, mask_type, r.predicate, x, values.at(source.operands[1].value));
+                    x = b.binary(body, mask_type(s.vf), r.predicate, x, values.at(source.operands[1].value));
+                } else if (r.kind == RecipeKind::Flag) {
+                    x = b.cast(body, packed, C::Reinterpret, x);
+                    const auto one = b.constant(entry, lane, 1);
+                    const auto ones = splat(packed, one);
+                    x = b.binary(body, packed, B::BitAnd, x, ones);
                 } else if (r.kind == RecipeKind::Select) {
                     ManagedValue select;
                     select.kind = K::Select;
@@ -1090,10 +1287,11 @@ struct Emit {
                 }
                 values.emplace(r.source.value, x);
             }
+            if (!map.store) continue;
             ManagedValue v;
             v.kind = K::PointerStore;
-            v.type = map.get(map.store).type;
-            v.location = map.get(map.store).location;
+            v.type = map.get(*map.store).type;
+            v.location = map.get(*map.store).location;
             v.memory_alignment = map.streams[0].alignment;
             v.operands = {address(0, i), values.at(map.result.value)};
             if (const auto conversion = map.streams[0].conversion) {
@@ -1115,6 +1313,7 @@ struct Emit {
             }
             b.operation(body, std::move(v), effect);
         }
+        if (map.fold) reduce(s, carriers, groups, packed, body, done, once, optional);
         if (advance) {
             const auto units = b.constant(pre, word, s.ic);
             for (unsigned i = 0; i < pointers.size(); ++i) {
@@ -1139,7 +1338,7 @@ struct Emit {
     }
 
     bool finish_at_exit() const {
-        if (!map.trips || map.checks.empty()) return false;
+        if (map.fold || !map.trips || map.checks.empty()) return false;
         const auto step = plan.cleanup.vf ? plan.cleanup.step() : plan.main.step();
         if (*map.trips % step) return false;
         // A use on an exit PHI edge is recorded in the predecessor.
@@ -1165,6 +1364,11 @@ struct Emit {
         for (auto iv : map.inductions)
             std::erase_if(f.values[iv.phi.value].incoming,
                           [&](auto e) { return e.predecessor == pre; });
+        if (map.fold) {
+            accumulator = map.fold->seed;
+            std::erase_if(f.values[map.fold->phi.value].incoming,
+                          [&](auto e) { return e.predecessor == pre; });
+        }
         guard();
         consumed = b.constant(pre, word, 0);
         stage(plan.main, false);
@@ -1187,6 +1391,7 @@ struct Emit {
             }
             f.values[iv.phi.value].incoming.push_back({entry, next});
         }
+        if (map.fold) f.values[map.fold->phi.value].incoming.push_back({entry, accumulator});
         b.branch(entry, {header}, f.blocks[entry.value].effect);
     }
 };

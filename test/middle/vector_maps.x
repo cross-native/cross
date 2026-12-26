@@ -85,6 +85,73 @@ static u8 left[128], right[128], output[128];
     for (uptr i = 0; i < n; ++i) d[i] = a[i] << b[i];
 }
 
+[[noinline]] global u16 least(const u16 *a, uptr n, u16 seed) {
+    for (uptr i = 0; i < n; ++i) seed = a[i] < seed ? a[i] : seed;
+    return seed;
+}
+
+[[noinline]] global i32 greatest(const i32 *a, uptr n, i32 seed) {
+    for (uptr i = 0; i < n; ++i) seed = seed < a[i] ? a[i] : seed;
+    return seed;
+}
+
+[[noinline]] global i64 greatest64(const i64 *a, uptr n, i64 seed) {
+    for (uptr i = 0; i < n; ++i) seed = seed > a[i] ? seed : a[i];
+    return seed;
+}
+
+[[noinline]] global i32 conditional(const i32 *a, uptr n, i32 seed) {
+    for (uptr i = 0; i < n; ++i)
+        if (a[i] > 0) seed = (i32)((u32)seed + (u32)a[i]);
+    return seed;
+}
+
+[[noinline]] global u32 has_zero(const i32 *a, uptr n, u32 seed) {
+    for (uptr i = 0; i < n; ++i) seed |= (u32)(a[i] == 0);
+    return seed;
+}
+
+[[noinline]] global u32 wrapping(const u32 *a, uptr n, u32 seed) {
+    for (uptr i = 0; i < n; ++i) seed += a[i];
+    return seed;
+}
+
+[[noinline]] global u32 depends(const u32 *a, uptr n, u32 seed) {
+    for (uptr i = 0; i < n; ++i) seed += a[i] ^ seed;
+    return seed;
+}
+
+static i32 check_reductions() {
+    u16 x[201];
+    i32 y[201];
+    i64 z[201];
+    u32 w[201];
+    for (u32 i = 0; i < 201; ++i) {
+        x[i] = (u16)(65490u32 - i * 321u32);
+        y[i] = i == 117 ? 0 : (i32)(i * 29495371u32 + 17719u32);
+        z[i] = (i64)y[i] * 4294967296i64 + (i64)i;
+        w[i] = 0xfffffffeu32 - i * 1945u32;
+    }
+    u16 lo = 61234;
+    i32 hi = -3;
+    i64 wide = -17;
+    u32 sum = 5, pos = 0x7fffffff, zero = 4, dep = 917;
+    for (uptr n = 0; n <= 200; ++n) {
+        if (least(x, n, 61234) != lo || greatest(y, n, -3) != hi) return 41;
+        if (greatest64(z, n, -17) != wide) return 42;
+        if ((u32)conditional(y, n, 0x7fffffff) != pos || wrapping(w, n, 5) != sum) return 43;
+        if (has_zero(y, n, 4) != zero || depends(w, n, 917) != dep) return 44;
+        if (x[n] < lo) lo = x[n];
+        if (y[n] > hi) hi = y[n];
+        if (z[n] > wide) wide = z[n];
+        sum += w[n];
+        if (y[n] > 0) pos += (u32)y[n];
+        if (y[n] == 0) zero = 5;
+        dep += w[n] ^ dep;
+    }
+    return 0;
+}
+
 [[noinline]] global void bounded(u8 *restrict d, const u8 *a, u32 n) {
     for (u32 i = 0; i < 16u32 + (n & 15u32); ++i) d[i] = (u8)(a[i] ^ 45);
 }
@@ -266,6 +333,8 @@ global i32 test_main() {
     for (u32 i = 0; i < 128; ++i) b[i] = (31u32 - i) & 31u32;
     shift_lanes(d, a, b, 125);
     for (u32 i = 0; i < 125; ++i) if (d[i] != (a[i] << b[i])) return 34;
+    i32 reduction_status = check_reductions();
+    if (reduction_status) return reduction_status;
     one_group(actual, left);
     short_countdown(actual, left, 11);
     for (i32 i = 0; i < 16; ++i)

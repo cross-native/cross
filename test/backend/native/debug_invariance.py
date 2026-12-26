@@ -144,7 +144,8 @@ def main():
     if args.arch != "powerpc":
         cases.append("backend/native/packed_field.x")
     if args.arch in ("aarch64", "x86_64"):
-        cases.extend(("middle/vector_maps.x", "middle/packed_bytes.x", "target/aarch64/codegen/vector_narrow.x"))
+        cases.extend(("middle/runtime_integer_reduction.x",
+                      "middle/vector_maps.x", "middle/packed_bytes.x", "target/aarch64/codegen/vector_narrow.x"))
     if args.arch in ("mips", "powerpc"):
         cases.append("middle/index_sums.x")
     cases.extend({
