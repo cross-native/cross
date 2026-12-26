@@ -455,13 +455,14 @@ std::vector<Preprocessor::Token> Preprocessor::tokenize(std::string_view text) c
         } else if (std::isdigit(static_cast<unsigned char>(text[i])) ||
                    (text[i] == '.' && i + 1 < text.size() &&
                     std::isdigit(static_cast<unsigned char>(text[i + 1])))) {
+            const bool hexadecimal = text.substr(begin, 2) == "0x" || text.substr(begin, 2) == "0X";
             ++i;
             while (i < text.size()) {
                 const auto ch = text[i];
                 if (identifier_continue(ch) || ch == '.' || ch == '\'') ++i;
                 else if ((ch == '+' || ch == '-') &&
-                         (text[i - 1] == 'e' || text[i - 1] == 'E' ||
-                          text[i - 1] == 'p' || text[i - 1] == 'P')) ++i;
+                         (hexadecimal ? text[i - 1] == 'p' || text[i - 1] == 'P'
+                                      : text[i - 1] == 'e' || text[i - 1] == 'E')) ++i;
                 else break;
             }
         } else if (identifier) {

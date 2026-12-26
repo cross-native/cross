@@ -149,6 +149,7 @@ Token Lexer::lex_builtin() {
 Token Lexer::lex_number() {
     const auto start = offset_;
     const SourceLocation location{&source_, offset_, line_, column_};
+    const bool hexadecimal = peek() == '0' && (peek(1) == 'x' || peek(1) == 'X');
     bool floating = false;
     while (std::isalnum(static_cast<unsigned char>(peek())) != 0 || peek() == '_' ||
            peek() == '.') {
@@ -157,14 +158,14 @@ Token Lexer::lex_number() {
     }
     if ((peek() == '+' || peek() == '-') && offset_ > start) {
         const char previous = source_.text[offset_ - 1];
-        if (previous == 'e' || previous == 'E' || previous == 'p' || previous == 'P') {
+        if (hexadecimal ? previous == 'p' || previous == 'P'
+                        : previous == 'e' || previous == 'E') {
             floating = true;
             take();
             while (std::isalnum(static_cast<unsigned char>(peek())) != 0) take();
         }
     }
     const std::string_view spelling(source_.text.data() + start, offset_ - start);
-    const bool hexadecimal = spelling.starts_with("0x") || spelling.starts_with("0X");
     if (hexadecimal) {
         std::size_t index = 2;
         while (index < spelling.size()) {

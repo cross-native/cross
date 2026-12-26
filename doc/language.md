@@ -43,6 +43,8 @@ which discards an `out` argument. `int`, `char`, `long`, `float`, `double`,
 | `"text"` | `const u8[N]`, UTF-8 with a terminating zero. |
 
 Wide or prefixed strings and C's `u`, `l`, `ul` suffixes do not exist.
+A sign belongs to an exponent after `e` in decimal or `p` in hexadecimal.
+In `0x1e+2` the `e` is a digit and the `+` is addition.
 Write `1u32` for an unsigned word and `0.5f32` for single precision.
 The compiler identifies unsupported C suffixes at the literal. A
 minus sign is an operator, so `-128i8` negates `128i8`, which does not fit;

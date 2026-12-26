@@ -354,6 +354,11 @@ if(MODE STREQUAL mips OR MODE STREQUAL mipsel)
 else()
     check(literal_pointer_width pass "${pointer_width}")
 endif()
+check(exponent_sign pass [=[
+#define TWO 2
+$::static_assert(0x1e+TWO == 32 && 0X2E-1 == 45, "hex digits");
+$::static_assert(1e+2 == 100.0 && 0x1p-1 == 0.5, "exponents");
+]=])
 check(literal_bounds pass [=[
 global i8 low() { return -127i8 - 1i8; }
 global i8 high() { return 127i8; }
