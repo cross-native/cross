@@ -2162,7 +2162,9 @@ function that would need to save both the double and the second lane.
 Frame setup and teardown use a free register among `r0`, `r11` and `r12`.
 Distant stack accesses need `r12` or `r11` free of fixed operands. If the
 interface and register reservations leave no suitable temporary for an
-operation, the compiler diagnoses it.
+operation, the compiler diagnoses it. A model can specify the caller link
+word and back chain independently. The back chain needs a distinct word
+at a signed 16-bit offset from the stack pointer.
 
 The generator supports integers through 64 bits, `f32` and `f64` with
 `hard-float`, records and arrays, static data, switch tables, direct and

@@ -179,16 +179,17 @@ private:
         if (e.operation == F::AdjustStack) {
             const bool borrow = i.opcode == Opcode::FrameChainBorrow;
             const bool chain = borrow || i.opcode == Opcode::FrameChain;
-            const auto delta = e.stack_delta;
-            if (fits(delta)) {
+            const auto* abi = native::interfaces::abi_model(function_->abi, subtarget_.target());
+            const auto offset = chain ? *abi->back_chain : 0U;
+            const auto delta = e.stack_delta + static_cast<std::int64_t>(offset);
+            if (fits(e.stack_delta)) {
                 if (chain) line("stwu %r1," + std::to_string(delta) + "(%r1)");
                 else line("addi %r1,%r1," + std::to_string(delta));
             } else if (i.clobbers.empty()) {
                 line("addis %r1,%r1," + std::to_string(delta >> 16));
             } else {
                 const auto tmp = register_name(i.clobbers.front().id);
-                const auto slot = borrow ? std::to_string(
-                    *native::interfaces::abi_model(function_->abi, subtarget_.target())->link_word) : "";
+                const auto slot = borrow ? std::to_string(*abi->link_word) : "";
                 if (!slot.empty()) line("stw " + tmp + "," + slot + "(%r1)");
                 if (delta < 0) {
                     line("lis " + tmp + "," + std::to_string(delta >> 16));
@@ -200,6 +201,8 @@ private:
                     line("lwz " + tmp + "," + slot + "(" + tmp + ")");
                 }
             }
+            // The update form writes the address of the chain word to r1.
+            if (offset) line("addi %r1,%r1,-" + std::to_string(offset));
             return;
         }
         if (e.operation == F::CopyBase) {

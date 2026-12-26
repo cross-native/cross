@@ -124,6 +124,40 @@ for source in sorted(root.glob("*.x")):
             if status:
                 sys.exit(f"{abi} {source.name} -{level}: status {status}")
 
+# Back chains and caller link slots have independent offsets and presence.
+(work / "chain.xm").write_text("""
+abi "moved" { inherits = "sysv_ppc"; argument_stack_base = 32; back_chain = 12; link_word = 8; }
+abi "chain" { architecture = "powerpc"; inherits = "x"; argument_stack_base = 16; back_chain = 0; }
+""")
+(work / "chain.x").write_text("""
+[[noinline, abi("moved")]] global i32 read_chain(uptr caller, u32 n) {
+    stack volatile u32 words[5];
+    words[4] = n;
+    if (*(volatile uptr*)($::stack_address() + 12) != caller) return 1;
+    volatile u32 cells[n];
+    cells[n - 1] = words[4];
+    if (*(volatile uptr*)($::stack_address() + 12) != caller) return 2;
+    if ((uptr)cells - $::stack_address() < 32) return 3;
+    return cells[n - 1] != n;
+}
+[[noinline, abi("chain")]] global i32 forward(uptr caller, u32 n) {
+    volatile i32 result = read_chain($::stack_address(), n);
+    if (*(volatile uptr*)$::stack_address() != caller) return 4;
+    return result;
+}
+global i32 test() {
+    volatile u32 n = 5;
+    volatile i32 result = forward($::stack_address(), n);
+    return result;
+}
+""")
+for level in ("O0", "O2", "Os"):
+    run(cc, *target, f"--model={work / 'chain.xm'}", f"-mabi={abi}", f"-{level}", "-g",
+        "-fcheck-machine-writes", "-c", work / "chain.x", "-o", work / "chain.o")
+    run(ld, work / "start.o", work / "chain.o", "-o", work / "chain")
+    if qemu:
+        run(qemu, "-cpu", "750", work / "chain")
+
 # An ABI that passes floating values in word registers, doubles in two.
 (work / "words.xm").write_text("""abi "words" {
     inherits = "sysv_ppc";

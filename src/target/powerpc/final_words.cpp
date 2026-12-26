@@ -18,12 +18,12 @@ machine::Operand imm(std::int64_t n) { return native::immediate_operand(static_c
 
 class Words final : public native::WordSelector {
 public:
-    Words(machine::Function& function, const Subtarget& subtarget, bool debug, Diagnostics& diagnostics, bool chain)
-        : WordSelector(function, target_facts(), debug, diagnostics), chain_(chain),
+    Words(machine::Function& function, const Subtarget& subtarget, bool debug, Diagnostics& diagnostics, const AbiEntry& abi)
+        : WordSelector(function, target_facts(), debug, diagnostics), abi_(abi),
           flush_reservation_(subtarget.has_feature("dcbst-before-stwcx")), gqr_(float_gqr(subtarget)) {}
 
 private:
-    bool chain_;
+    const AbiEntry& abi_;
     bool flush_reservation_;
     std::optional<unsigned> gqr_;
     unsigned next_label_{};
@@ -140,7 +140,8 @@ private:
         keep_ = false;
         const auto get = [&](unsigned n) { return std::get<machine::ImmediateOperand>(i.operands[n]).value; };
         const auto bytes = static_cast<unsigned>(get(1));
-        const auto align = std::max(16U, static_cast<unsigned>(get(2)));
+        const auto alignment = std::max(16U, abi_.stack_alignment);
+        const auto align = std::max(alignment, static_cast<unsigned>(get(2)));
         const auto sp = hard(stack_pointer), a = i.clobbers[2], b = i.clobbers[1];
         const auto bound = i.uses[0];
         const auto to = i.defs[0];
@@ -161,17 +162,24 @@ private:
         word(Opcode::Tw, {}, {sp, a}, {imm(2), reg(sp), reg(a)});
         binary(Opcode::Sub, a, sp, a);
         word(Opcode::Rlwinm, {a}, {a}, {reg(a), imm(0), imm(0), imm(31 - std::countr_zero(align))});
-        const auto area = (std::max(chain_ ? 8U : 0U, function_.frame.outgoing_argument_size) + 15) & ~15U;
+        const auto outgoing = std::max(abi_.argument_stack_base, function_.frame.outgoing_argument_size);
+        const auto area = (outgoing + alignment - 1) & -alignment;
         if (area) {
             materialize(b, static_cast<std::int32_t>(area));
             word(Opcode::Tw, {}, {a, b}, {imm(2), reg(a), reg(b)});
             binary(Opcode::Sub, a, a, b);
         }
-        if (chain_) {
+        if (abi_.back_chain) {
             const auto fp = hard(frame_base(function_));
+            const auto offset = static_cast<std::int64_t>(*abi_.back_chain);
+            if (offset) {
+                materialize(b, static_cast<std::int32_t>(offset));
+                binary(Opcode::Add, a, a, b);
+            }
             binary(Opcode::Sub, a, a, sp);
-            word(Opcode::Lwz, {b}, {fp}, {reg(fp), imm(0)}).may_load = true;
+            word(Opcode::Lwz, {b}, {fp}, {reg(fp), imm(offset)}).may_load = true;
             word(Opcode::Stwux, {sp}, {b, sp, a}, {reg(b), reg(sp), reg(a)}).may_store = true;
+            if (offset) word(Opcode::Addi, {sp}, {sp}, {reg(sp), imm(-offset)});
         } else word(Opcode::Mr, {sp}, {a}, {reg(a)});
         if (fits(area)) word(Opcode::Addi, {to}, {sp}, {reg(sp), imm(area)});
         else {
@@ -301,8 +309,8 @@ void epilogue_prefixes(std::vector<machine::Instruction>& instructions) {
 } // namespace
 
 void select_final_words(machine::Function& function, const Subtarget& subtarget, bool debug,
-                        Diagnostics& diagnostics, bool chain) {
-    Words(function, subtarget, debug, diagnostics, chain).run();
+                        Diagnostics& diagnostics, const AbiEntry& abi) {
+    Words(function, subtarget, debug, diagnostics, abi).run();
     for (auto& block : function.blocks) epilogue_prefixes(block.instructions);
 }
 
@@ -326,7 +334,7 @@ void share_epilogues(machine::Module& module, const hir::Module& hir_module, con
         const auto& frame = *f.frame.program;
         if (!frame.stack_size || !fits(frame.stack_size) || f.frame.has_frame_pointer) continue;
         Key key{static_cast<std::int64_t>(frame.stack_size)};
-        bool link = false;
+        bool link = false, distant = false;
         for (const auto& i : frame.epilogue) {
             const auto& effect = *i.frame_effect;
             key.push_back(static_cast<std::int64_t>(effect.transfers.size()));
@@ -334,14 +342,15 @@ void share_epilogues(machine::Module& module, const hir::Module& hir_module, con
             for (const auto& t : effect.transfers) {
                 key.insert(key.end(), {t.reg.id, t.reg.mode.bits, t.offset});
                 link |= t.reg.id == link_register;
+                distant |= !fits(t.offset);
             }
         }
-        if (!link) continue;
-        // For these small frames the only prefix word reloads LR into r0.
+        if (!link || distant) continue;
+        // The only prefix word reloads LR into the link temporary.
         const auto count = frame.epilogue.size() + 1;
         for (auto& block : f.blocks) {
             auto& code = block.instructions;
-            if (code.empty() || code.back().opcode != Opcode::Blr ||
+            if (code.size() <= count || code.back().opcode != Opcode::Blr ||
                 !code[code.size() - 2].frame_effect) continue;
             auto first = code.end() - static_cast<std::ptrdiff_t>(count + 1);
             auto [it, inserted] = exits.try_emplace(key, f.source);

@@ -164,7 +164,11 @@ bool finalize_frame(SelectedFunction& selected, const hir::Function& entity, con
     const auto locals = machine::place_frame_slots(f, order, outgoing);
     frame.local_size = locals;
     const bool chain = abi.back_chain.has_value();
-    unsigned top = link && !chain ? 4 : 0;
+    if (chain && (!fits(*abi.back_chain) || abi.back_chain == abi.link_word)) {
+        diagnostics.error(f.location, "PowerPC back chain needs a distinct word within signed 16-bit reach");
+        return false;
+    }
+    unsigned top = link && !abi.link_word ? 4 : 0;
     std::vector<unsigned> depths;
     for (const auto reg : saves) {
         const auto bytes = reg.mode.bits / 8U;
@@ -178,13 +182,17 @@ bool finalize_frame(SelectedFunction& selected, const hir::Function& entity, con
     // Above the ABI alignment the fixed slots use the next aligned address
     // above the frame pointer. Leave room for that gap below the saves.
     const auto padding = program.body_alignment - program.entry_alignment;
-    const auto size = align_up(locals + top + padding, 16);
+    const auto size = align_up(locals + top + padding, std::max(16U, program.entry_alignment));
+    if (link && abi.link_word && *abi.link_word > INT32_MAX - size) {
+        diagnostics.error(f.location, "PowerPC link word exceeds the signed 32-bit offset range");
+        return false;
+    }
     const bool large = !fits(size);
     // Adjusting a large frame precedes even the first save. With a
     // back chain, the caller's link word can hold the temporary until
     // the new stack pointer makes the original one available again.
     const bool borrow = large && (data == unavailable || own.preserved_bits[data]);
-    if (borrow && chain && (!abi.link_word || !fits(*abi.link_word) || *abi.link_word == 0)) {
+    if (borrow && chain && (!abi.link_word || !fits(*abi.link_word))) {
         diagnostics.error(f.location, "PowerPC stack adjustment needs a reachable link word");
         return false;
     }
@@ -249,7 +257,7 @@ bool finalize_frame(SelectedFunction& selected, const hir::Function& entity, con
             it = f.stack_slots.end() - 1;
         }
         it->frame_offset = static_cast<std::int32_t>(offset);
-        if (chain && reg.id == link_register) program.caller_link_slot = it->id;
+        if (abi.link_word && reg.id == link_register) program.caller_link_slot = it->id;
         return it->id;
     };
     const auto save = [&](machine::Register reg, unsigned offset, unsigned count = 1) {
@@ -279,7 +287,7 @@ bool finalize_frame(SelectedFunction& selected, const hir::Function& entity, con
         } else program.epilogue.push_back(transfer(FrameOperation::Restore));
     };
     for (const auto& [reg, offset] : early) save(reg, offset);
-    if (link) save(hard(link_register), chain ? size + *abi.link_word : size - 4);
+    if (link) save(hard(link_register), abi.link_word ? size + *abi.link_word : size - 4);
     for (std::size_t i = 0; i < saves.size(); ++i) {
         unsigned run = 1;
         if (saves[i].id == 31) {
@@ -295,7 +303,7 @@ bool finalize_frame(SelectedFunction& selected, const hir::Function& entity, con
     std::rotate(first, first + static_cast<std::ptrdiff_t>(early.size()), program.epilogue.end());
     resize(program.epilogue, static_cast<int>(size));
     frame.finalized = true;
-    needs_scratch = large || padding || (link && chain && !fits(size + *abi.link_word));
+    needs_scratch = large || padding || (link && abi.link_word && !fits(size + *abi.link_word));
     machine::for_each_instruction(f, [&](const auto& i) {
         for (const auto& operand : i.operands) {
             if (const auto* at = std::get_if<machine::StackSlotOperand>(&operand)) {
