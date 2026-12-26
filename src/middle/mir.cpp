@@ -3231,11 +3231,8 @@ private:
                     constant(offset, *hir_.builtin(BuiltinType::Uptr), location),
                     *hir_.type(current_.values[place.address.value].type).pointee, location);
                 place.alignment = std::min(place.alignment, 1U << std::countr_zero(offset));
+                // A variable subscript keeps the enclosing array's full range.
                 if (place.record_offset) *place.record_offset += offset;
-            }
-            if (place.record_end) {
-                place.record_begin += offset;
-                place.record_end = place.record_begin + bytes;
             }
             place.address = cast(place.address, hir_.pointer_to(storage, space), location);
             place.type = value_type;

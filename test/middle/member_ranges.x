@@ -160,7 +160,20 @@ static struct row table;
     return p->data[255];
 }
 
+// Each piece of the packed field can touch any element of the array.
+struct sample [[packed]] { u32 value:24; };
+struct samples { struct sample data[4]; };
+static struct samples readings;
+
+[[noinline]] global u32 change_sample(u32 i, u32 v) {
+    const u32 before = readings.data[2].value;
+    readings.data[i].value = v;
+    return before + readings.data[2].value;
+}
+
 global i32 test_entry() {
+    if (change_sample(2, 0x123456) != 0x123456) return 26;
+    if (change_sample(1, 0xffffff) != 0x2468ac) return 27;
     if (narrow_object(4) != 4) return 24;
     if (narrow_pointer(&table, &table, 8) != 8) return 25;
     struct record r = { .count = 5u32, .last = 9u32 };
