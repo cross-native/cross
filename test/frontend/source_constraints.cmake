@@ -337,7 +337,10 @@ reject_literal(macro 128i8 "[[macro]] static $::meta::tokens apply(in $::meta::t
 global u32 entry() { return apply!(1u32); }")
 reject_literal(generic_body 300u8 "static T add<T>(in T value) { return value + 300u8; }
 global u8 entry() { return add<u8>(1u8); }")
-reject_literal(float_suffix 0.5f "global f32 entry() { return (f32)0.5f; }" "${floating_error}")
+reject_literal(float_suffix 0.5f "global f32 entry() { return (f32)0.5f; }"
+    "${floating_error}: unsupported suffix 'f', use f32")
+reject_literal(integer_suffix 1uL "global u32 entry() { return 1uL; }"
+    "${literal_error}: unsupported suffix 'uL', use a typed suffix such as u32")
 reject_literal(long_double 1.5L "global f64 entry() { return 1.5L; }" "${floating_error}")
 reject_literal(hex_float_suffix 0x1p3f "global f64 entry() { return 0x1p3f; }" "${floating_error}")
 reject_literal(unselected_float 2.f

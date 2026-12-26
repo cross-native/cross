@@ -199,6 +199,15 @@ constexpr const char* unrepresentable_integer_literal =
 constexpr const char* invalid_floating_literal =
     "floating literal is invalid or not representable";
 
+std::string literal_diagnostic(const Expr& node, std::string_view reason) {
+    const std::string_view text = node.text;
+    const bool floating = node.kind == Expr::Kind::Floating;
+    const auto last = text.find_last_not_of(floating ? "fFlL" : "uUlL");
+    if (last == text.npos || last + 1 == text.size()) return std::string(reason);
+    return std::string(reason) + ": unsupported suffix '" + std::string(text.substr(last + 1)) +
+        (floating ? "', use f32, f64, f80, f128 or fptr" : "', use a typed suffix such as u32 or i64");
+}
+
 bool same_function_entity(const FunctionDecl& left, const FunctionDecl& right) {
     return left.name == right.name && left.fresh == right.fresh &&
         ((left.linkage != Linkage::Static && right.linkage != Linkage::Static) ||
@@ -2184,7 +2193,8 @@ bool deduce_generic_arguments(const FunctionDecl& generic,
             parameter.mode == ParameterMode::In);
         if (!actual) {
             if (const auto* literal = first_unrepresentable_literal(argument, program.address_bits))
-                diagnostics.error(literal->location, source_literal_error(*literal, program.address_bits));
+                diagnostics.error(literal->location,
+                    literal_diagnostic(*literal, source_literal_error(*literal, program.address_bits)));
             else
                 diagnostics.error(argument.location,
                                   "cannot determine generic call argument type");
@@ -7986,7 +7996,7 @@ private:
             }
         }
         if (const auto* reason = source_literal_error(node, program_.address_bits)) {
-            error(node.location, reason);
+            error(node.location, literal_diagnostic(node, reason));
             co_return;
         }
         // A label type remains usable in an unevaluated layout query, but a
@@ -10698,7 +10708,7 @@ public:
             switch (expression.kind) {
             case Expr::Kind::Integer:
                 value = e.integer_literal(expression);
-                if (!value) e.fail(expression.location, unrepresentable_integer_literal);
+                if (!value) e.fail(expression.location, literal_diagnostic(expression, unrepresentable_integer_literal));
                 return true;
             case Expr::Kind::Name:
                 if (const auto* cell = e.lookup_mutable(expression)) {
@@ -10827,7 +10837,7 @@ public:
             co_return std::nullopt;
         case Expr::Kind::Floating: {
             auto value = parse_floating_value(expression, program_.address_bits);
-            if (!value) fail(expression.location, invalid_floating_literal);
+            if (!value) fail(expression.location, literal_diagnostic(expression, invalid_floating_literal));
             co_return value;
         }
         case Expr::Kind::Character: {
@@ -11802,7 +11812,7 @@ private:
                                                                SourceExpressionUse use = SourceExpressionUse::Value) {
         if (use == SourceExpressionUse::Discard) co_return true;
         if (const auto* reason = source_literal_error(node, program_.address_bits)) {
-            fail(node.location, reason);
+            fail(node.location, literal_diagnostic(node, reason));
             co_return false;
         }
         if (const auto issue = source_patch_intrinsic_error(node, program_, current_function_,
@@ -11947,7 +11957,7 @@ private:
                                                      SourceExpressionUse use = SourceExpressionUse::Value) {
         if (use == SourceExpressionUse::Discard) co_return true;
         if (const auto* reason = source_literal_error(node, program_.address_bits)) {
-            fail(node.location, reason);
+            fail(node.location, literal_diagnostic(node, reason));
             co_return false;
         }
         // The other rules concern names and operations.
