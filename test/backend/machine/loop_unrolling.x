@@ -91,7 +91,22 @@ global u64 unroll_store(in const u64 *source, in u64 *destination,
     return result;
 }
 
+// The address advances by four elements per iteration. Reusing the
+// first lane's base and advancing only the index would add just three.
+[[runtime_only, noinline]]
+global u32 lane_walk(u32 *base) {
+    u32 sum = 0;
+    for (u32 i = 0; i < 64; ++i) {
+        sum += base[3 * i];
+        base = base + 1;
+    }
+    return sum;
+}
+
 global i32 loop_unrolling_entry() {
+    u32 values[256];
+    for (u32 i = 0; i < 256; ++i) values[i] = i;
+    if (lane_walk(&values[0]) != 8064) return 0;
     u64 data[5];
     u64 stored[5];
     data[0] = 1;

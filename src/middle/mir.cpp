@@ -31892,6 +31892,10 @@ bool unroll_loop(ManagedFunction& function,
             if ((address.kind != ValueKind::IndexedAddress &&
                  address.kind != ValueKind::IndexedLoad) ||
                 address.is_volatile_access || address.operands.size() != 2) continue;
+            // Later lanes reuse the first address plus the index stride.
+            // That stride cannot account for a changing base pointer.
+            const auto base = definitions[address.operands[0].value];
+            if (!base || pattern.loop.blocks.contains(base->value)) continue;
             const auto& pointer = hir_module.type(function.values[address.operands[0].value].type);
             if (pointer.kind != hir::Type::Kind::Pointer || !pointer.pointee) continue;
             const auto element = storage_size(hir_module, *pointer.pointee, target);
