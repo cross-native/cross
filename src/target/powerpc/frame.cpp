@@ -15,7 +15,38 @@ using machine::StackSlotKind;
 
 constexpr unsigned align_up(unsigned n, unsigned alignment) { return (n + alignment - 1) & -alignment; }
 
+constexpr unsigned unavailable = 32;
+
 } // namespace
+
+void plan_frame_registers(machine::Function& function, const native::RegisterFile& file) {
+    // The address temporary is used throughout the body. The other
+    // temporary carries LR and large adjustments only at entry and exit.
+    auto body = file.reserved;
+    auto boundary = file.reserved;
+    machine::for_each_instruction(function, [&](const auto& i) {
+        for (const auto* regs : {&i.uses, &i.defs}) for (const auto reg : *regs) {
+            if (reg.kind != machine::RegisterKind::Physical) continue;
+            body.insert(reg.id);
+            if (i.kind == machine::InstructionKind::Return || i.tail_transfer || i.must_tail)
+                boundary.insert(reg.id);
+        }
+    });
+    if (body.contains(0) || body.contains(11) || body.contains(12)) {
+        const auto phi = [](const auto& i) { return i.opcode == Opcode::Phi; };
+        const auto live = native::unit_liveness(function, file.units.size(), phi);
+        live.blocks[live.index(function.entry)].in.each([&](auto id) { boundary.insert(id); });
+    }
+    auto& temps = function.expansion_registers.emplace();
+    temps[0].value = !body.contains(12) ? 12 : !body.contains(11) ? 11 : unavailable;
+    temps[1].value = unavailable;
+    for (unsigned reg : {0U, 11U, 12U}) {
+        if (reg != temps[0].value && !boundary.contains(reg)) {
+            temps[1].value = reg;
+            break;
+        }
+    }
+}
 
 bool needs_fp(const machine::Function& function) {
     return function.frame.dynamic_stack || function.frame.cfa_anchor_register ||
@@ -30,7 +61,8 @@ unsigned slot_base(const machine::Function& function, const machine::StackSlot& 
 }
 
 bool finalize_frame(SelectedFunction& selected, const hir::Function& entity, const AbiEntry& abi,
-                    OptimizationGoal goal, Diagnostics& diagnostics, bool& needs_scratch) {
+                    const native::CallPreservation& own, OptimizationGoal goal, Diagnostics& diagnostics, bool& needs_scratch) {
+    const bool reserved_scratch = needs_scratch;
     needs_scratch = false;
     if (entity.naked) {
         auto& function = selected.function;
@@ -67,6 +99,8 @@ bool finalize_frame(SelectedFunction& selected, const hir::Function& entity, con
         if (i.opcode == Opcode::GotBase ||
             (i.kind == machine::InstructionKind::Call && !i.must_tail && !i.tail_transfer)) link = true;
     });
+    const auto address = frame_scratch(f);
+    const auto data = (*f.expansion_registers)[1].value;
     const auto sp = hard(stack_pointer);
     const auto fp = hard(frame_pointer);
     auto& program = frame.program.emplace();
@@ -98,6 +132,19 @@ bool finalize_frame(SelectedFunction& selected, const hir::Function& entity, con
     // stmw and lmw run through r31 in ascending address order.
     std::ranges::sort(saves, std::greater{}, &machine::Register::id);
     if (!order.empty() || !saves.empty()) outgoing = std::max(outgoing, abi.argument_stack_base);
+    // A custom convention can preserve the frame temporaries themselves.
+    // Put their saves within direct reach, before any use and after the
+    // last restore that needs them.
+    std::vector<std::pair<machine::Register, unsigned>> early;
+    const auto protect = [&](unsigned reg) {
+        if (reg == unavailable || !own.preserved_bits[reg]) return;
+        std::erase(saves, hard(reg));
+        outgoing = align_up(outgoing, 4);
+        early.emplace_back(hard(reg), outgoing);
+        outgoing += 4;
+    };
+    if (link) protect(data);
+    if (reserved_scratch) protect(address);
     const auto locals = machine::place_frame_slots(f, order, outgoing);
     frame.local_size = locals;
     const bool chain = abi.back_chain.has_value();
@@ -116,6 +163,20 @@ bool finalize_frame(SelectedFunction& selected, const hir::Function& entity, con
     // above the frame pointer. Leave room for that gap below the saves.
     const auto padding = program.body_alignment - program.entry_alignment;
     const auto size = align_up(locals + top + padding, 16);
+    const bool large = !fits(size);
+    // Adjusting a large frame precedes even the first save. With a
+    // back chain, the caller's link word can hold the temporary until
+    // the new stack pointer makes the original one available again.
+    const bool borrow = large && (data == unavailable || own.preserved_bits[data]);
+    if (borrow && chain && (!abi.link_word || !fits(*abi.link_word) || *abi.link_word == 0)) {
+        diagnostics.error(f.location, "PowerPC stack adjustment needs a reachable link word");
+        return false;
+    }
+    if ((link && data == unavailable) ||
+        std::ranges::any_of(early, [](const auto& save) { return !fits(save.second); })) {
+        diagnostics.error(f.location, "no free PowerPC frame temporary for this interface");
+        return false;
+    }
     program.target_stack_effects = padding != 0;
     program.stack_size = size;
     for (const auto& [slot, offset] : selected.incoming_arguments)
@@ -129,7 +190,12 @@ bool finalize_frame(SelectedFunction& selected, const hir::Function& entity, con
         effect.operation = FrameOperation::AdjustStack;
         effect.stack_delta = delta;
         auto i = instruction(effect, chain && delta < 0 ? Opcode::FrameChain : Opcode::Frame);
-        if (!fits(delta)) i.clobbers.push_back(hard(0));
+        if (!fits(delta)) {
+            if (borrow && chain && delta < 0) {
+                i.clobbers.push_back(hard(address));
+                i.opcode = Opcode::FrameChainBorrow;
+            } else if (!borrow) i.clobbers.push_back(hard(data));
+        }
         return i;
     };
     const auto copy = [&](machine::Register to, machine::Register from) {
@@ -139,7 +205,19 @@ bool finalize_frame(SelectedFunction& selected, const hir::Function& entity, con
         effect.operation = FrameOperation::CopyBase;
         return instruction(effect);
     };
-    if (size) program.prologue.push_back(adjust(-static_cast<int>(size)));
+    const auto resize = [&](auto& code, int delta) {
+        // Split an adjustment that has no scratch into signed low parts
+        // and a multiple of 65536, each with its own frame effect.
+        if (borrow && !(chain && delta < 0)) {
+            while (delta % 65536) {
+                const auto step = std::clamp(delta % 65536, -32768, 32752);
+                code.push_back(adjust(step));
+                delta -= step;
+            }
+        }
+        if (delta) code.push_back(adjust(delta));
+    };
+    resize(program.prologue, -static_cast<int>(size));
     if (frame.has_frame_pointer) program.epilogue.push_back(copy(sp, fp));
     const auto saved_slot = [&](machine::Register reg, unsigned offset) {
         auto it = std::ranges::find_if(f.stack_slots, [&](const auto& s) { return s.saved_register == reg; });
@@ -169,8 +247,8 @@ bool finalize_frame(SelectedFunction& selected, const hir::Function& entity, con
         const auto transfer = [&](FrameOperation operation) {
             effect.operation = operation;
             auto i = instruction(effect);
-            if (reg.id == link_register) i.clobbers.push_back(hard(0));
-            if (!fits(offset)) i.clobbers.push_back(hard(frame_scratch));
+            if (reg.id == link_register) i.clobbers.push_back(hard(data));
+            if (!fits(offset)) i.clobbers.push_back(hard(address));
             return i;
         };
         program.prologue.push_back(transfer(FrameOperation::Save));
@@ -184,6 +262,7 @@ bool finalize_frame(SelectedFunction& selected, const hir::Function& entity, con
             }
         } else program.epilogue.push_back(transfer(FrameOperation::Restore));
     };
+    for (const auto& [reg, offset] : early) save(reg, offset);
     if (link) save(hard(link_register), chain ? size + *abi.link_word : size - 4);
     for (std::size_t i = 0; i < saves.size(); ++i) {
         unsigned run = 1;
@@ -196,9 +275,11 @@ bool finalize_frame(SelectedFunction& selected, const hir::Function& entity, con
         save(saves[i], size - depths[i], run);
     }
     if (frame.has_frame_pointer) program.prologue.push_back(copy(fp, sp));
-    if (size) program.epilogue.push_back(adjust(static_cast<int>(size)));
+    const auto first = program.epilogue.begin() + (frame.has_frame_pointer ? 1 : 0);
+    std::rotate(first, first + static_cast<std::ptrdiff_t>(early.size()), program.epilogue.end());
+    resize(program.epilogue, static_cast<int>(size));
     frame.finalized = true;
-    needs_scratch = size >= 32764 || padding;
+    needs_scratch = large || padding || (link && chain && !fits(size + *abi.link_word));
     machine::for_each_instruction(f, [&](const auto& i) {
         for (const auto& operand : i.operands) {
             if (const auto* at = std::get_if<machine::StackSlotOperand>(&operand)) {
@@ -209,6 +290,10 @@ bool finalize_frame(SelectedFunction& selected, const hir::Function& entity, con
             }
         }
     });
+    if (needs_scratch && address == unavailable) {
+        diagnostics.error(f.location, "no free PowerPC frame address register for this interface");
+        return false;
+    }
     return true;
 }
 

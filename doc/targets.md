@@ -2158,6 +2158,10 @@ and returns up to 16 bytes in `r3`–`r6` or `f1`–`f4`.
 On CPUs without `paired`, a fully custom function saves a floating
 register as a 64-bit double. With `paired`, the compiler diagnoses a
 function that would need to save both the double and the second lane.
+Frame setup and teardown use a free register among `r0`, `r11` and `r12`.
+Distant stack accesses need `r12` or `r11` free of fixed operands. If the
+interface and register reservations leave no suitable temporary for an
+operation, the compiler diagnoses it.
 
 The generator supports integers through 64 bits, `f32` and `f64` with
 `hard-float`, records and arrays, static data, switch tables, direct and

@@ -177,17 +177,28 @@ private:
         const auto& e = *i.frame_effect;
         using F = machine::FrameOperation;
         if (e.operation == F::AdjustStack) {
-            const bool chain = i.opcode == Opcode::FrameChain;
+            const bool borrow = i.opcode == Opcode::FrameChainBorrow;
+            const bool chain = borrow || i.opcode == Opcode::FrameChain;
             const auto delta = e.stack_delta;
             if (fits(delta)) {
                 if (chain) line("stwu %r1," + std::to_string(delta) + "(%r1)");
                 else line("addi %r1,%r1," + std::to_string(delta));
+            } else if (i.clobbers.empty()) {
+                line("addis %r1,%r1," + std::to_string(delta >> 16));
             } else {
+                const auto tmp = register_name(i.clobbers.front().id);
+                const auto slot = borrow ? std::to_string(
+                    *native::interfaces::abi_model(function_->abi, subtarget_.target())->link_word) : "";
+                if (!slot.empty()) line("stw " + tmp + "," + slot + "(%r1)");
                 if (delta < 0) {
-                    line("lis %r0," + std::to_string(delta >> 16));
-                    if (delta & 65535) line("ori %r0,%r0," + std::to_string(delta & 65535));
+                    line("lis " + tmp + "," + std::to_string(delta >> 16));
+                    if (delta & 65535) line("ori " + tmp + "," + tmp + "," + std::to_string(delta & 65535));
                 }
-                line(chain ? "stwux %r1,%r1,%r0" : "add %r1,%r1,%r0");
+                line((chain ? "stwux %r1,%r1," : "add %r1,%r1,") + tmp);
+                if (!slot.empty()) {
+                    line("lwz " + tmp + ",0(%r1)");
+                    line("lwz " + tmp + "," + slot + "(" + tmp + ")");
+                }
             }
             return;
         }
@@ -199,19 +210,19 @@ private:
         const bool load = e.operation == F::Restore;
         const bool lr = transfer.reg.id == link_register;
         if (lr && load) {
-            line("mtlr %r0");
+            line("mtlr " + register_name(i.clobbers.front().id));
             return;
         }
-        if (lr) line("mflr %r0");
+        const auto data = register_name(lr ? i.clobbers.front().id : transfer.reg.id);
+        if (lr) line("mflr " + data);
+        const auto base = fits(transfer.offset) ? "%r1" : register_name(i.clobbers.back().id);
         if (!load && !fits(transfer.offset)) {
             const auto high = (static_cast<std::int64_t>(transfer.offset) + 32768) >> 16;
-            line("addis %r12,%r1," + std::to_string(static_cast<std::int16_t>(high)));
+            line("addis " + base + ",%r1," + std::to_string(static_cast<std::int16_t>(high)));
         }
-        const auto base = fits(transfer.offset) ? "%r1" : "%r12";
         const auto offset = static_cast<std::int16_t>(transfer.offset);
         const auto op = e.transfers.size() > 1 ? (load ? "lmw" : "stmw")
             : opcode_name(access(load, floating(transfer.reg.id), transfer.reg.mode.bits / 8));
-        const auto data = lr ? "%r0" : register_name(transfer.reg.id);
         line(std::string(op) + " " + data + "," + std::to_string(offset) + "(" + base + ")");
     }
     std::optional<Place> slot_place(const machine::Function& f, const machine::StackSlot& slot) const override {

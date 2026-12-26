@@ -47,7 +47,7 @@ private:
         const auto alignment = function_.frame.program->body_alignment;
         if (function_.frame.program->target_stack_effects && slot.kind != machine::StackSlotKind::IncomingArgument &&
             slot.kind != machine::StackSlotKind::OutgoingArgument) {
-            const auto scratch = hard(frame_scratch);
+            const auto scratch = hard(frame_scratch(function_));
             materialize(scratch, static_cast<std::int32_t>(alignment - 1));
             word(Opcode::Add, {scratch}, {base, scratch}, {register_operand(base), register_operand(scratch)});
             word(Opcode::Rlwinm, {scratch}, {scratch},
@@ -55,14 +55,14 @@ private:
             base = scratch;
         }
         if (!fits(offset)) {
-            const auto scratch = hard(frame_scratch);
+            const auto scratch = hard(frame_scratch(function_));
             word(Opcode::Addis, {scratch}, {base},
                  {register_operand(base), imm(static_cast<std::int16_t>((offset + 32768) >> 16))});
             offset = static_cast<std::int16_t>(offset);
             base = scratch;
         }
         if (!fits(decode_opcode(i.opcode), offset)) {
-            const auto scratch = hard(frame_scratch);
+            const auto scratch = hard(frame_scratch(function_));
             word(Opcode::Addi, {scratch}, {base}, {register_operand(base), imm(offset)});
             base = scratch;
             offset = 0;
@@ -257,7 +257,7 @@ void epilogue_prefixes(std::vector<machine::Instruction>& instructions) {
     using F = machine::FrameOperation;
     if (std::ranges::none_of(instructions, [](const auto& i) { return i.frame_effect.has_value(); })) return;
     std::vector<machine::Instruction> code;
-    const auto tmp = hard(0), scratch = hard(frame_scratch), sp = hard(stack_pointer);
+    const auto sp = hard(stack_pointer);
     const auto reg = native::register_operand;
     for (auto& i : instructions) {
         const auto add = [&](Opcode op, machine::Register to, std::initializer_list<machine::Register> uses,
@@ -273,7 +273,8 @@ void epilogue_prefixes(std::vector<machine::Instruction>& instructions) {
             return word;
         };
         if (const auto& effect = i.frame_effect) {
-            if (effect->operation == F::AdjustStack && !fits(effect->stack_delta)) {
+            if (effect->operation == F::AdjustStack && !fits(effect->stack_delta) && !i.clobbers.empty()) {
+                const auto tmp = i.clobbers.front();
                 const auto delta = effect->stack_delta;
                 add(Opcode::Lis, tmp, {}, {imm(delta >> 16)});
                 if (delta & 65535) add(Opcode::Ori, tmp, {tmp}, {reg(tmp), imm(delta & 65535)});
@@ -283,12 +284,13 @@ void epilogue_prefixes(std::vector<machine::Instruction>& instructions) {
                 auto base = sp;
                 const auto offset = static_cast<std::int64_t>(transfer.offset);
                 if (!fits(offset)) {
+                    const auto scratch = i.clobbers.back();
                     const auto high = static_cast<std::int16_t>((offset + 32768) >> 16);
                     add(Opcode::Addis, scratch, {sp}, {reg(sp), imm(high)});
                     base = scratch;
                 }
                 if (lr)
-                    add(Opcode::Lwz, tmp, {base}, {reg(base), imm(static_cast<std::int16_t>(offset))}).may_load = true;
+                    add(Opcode::Lwz, i.clobbers.front(), {base}, {reg(base), imm(static_cast<std::int16_t>(offset))}).may_load = true;
             }
         }
         code.push_back(std::move(i));
@@ -328,6 +330,7 @@ void share_epilogues(machine::Module& module, const hir::Module& hir_module, con
         for (const auto& i : frame.epilogue) {
             const auto& effect = *i.frame_effect;
             key.push_back(static_cast<std::int64_t>(effect.transfers.size()));
+            if (!i.clobbers.empty()) key.push_back(i.clobbers.front().id);
             for (const auto& t : effect.transfers) {
                 key.insert(key.end(), {t.reg.id, t.reg.mode.bits, t.offset});
                 link |= t.reg.id == link_register;

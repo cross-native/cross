@@ -11,10 +11,14 @@
 
 namespace cross::powerpc {
 
-inline constexpr unsigned frame_scratch = 12;
+void plan_frame_registers(machine::Function& function, const native::RegisterFile& file);
+inline unsigned frame_scratch(const machine::Function& function) {
+    return function.expansion_registers->front().value;
+}
 bool needs_fp(const machine::Function& function);
 unsigned slot_base(const machine::Function& function, const machine::StackSlot& slot);
 bool finalize_frame(SelectedFunction& selected, const hir::Function& entity, const AbiEntry& abi,
+                    const native::CallPreservation& own,
                     OptimizationGoal goal, Diagnostics& diagnostics, bool& needs_scratch);
 
 } // namespace cross::powerpc

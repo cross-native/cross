@@ -124,18 +124,21 @@ protected:
             return speed ? costs.use_weight + costs.hottest_use >= 2 * costs.call_weight
                          : costs.uses + 1 >= 2 * costs.calls;
         };
+        plan_frame_registers(function, file);
         native::place_implicit_defs(function, policy.is_phi);
         auto original = selected;
+        bool scratch = false;
         for (;;) {
             if (!native::allocate_registers(function, file, lowering.own, policy, lowering.diagnostics).valid)
                 return std::nullopt;
             reserve_exchange_slot(function, file, lowering.own);
             lowering.printer.print(native::MachinePoint::Allocation, function);
-            bool scratch = false;
-            if (!finalize_frame(selected, entity, lowering.abi, options.optimize_for, lowering.diagnostics, scratch))
+            if (!finalize_frame(selected, entity, lowering.abi, lowering.own, options.optimize_for,
+                                lowering.diagnostics, scratch))
                 return std::nullopt;
-            if (!scratch || file.reserved.contains(frame_scratch)) break;
-            file.reserved.insert(frame_scratch);
+            const auto address = frame_scratch(function);
+            if (!scratch || file.reserved.contains(address)) break;
+            file.reserved.insert(address);
             selected = std::move(original);
         }
         return 32;

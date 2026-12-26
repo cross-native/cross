@@ -44,6 +44,26 @@
     return bytes[0] + halves[2];
 }
 
+[[noinline, abi("sysv_ppc")]] global u32 take_zero(u32 n "r0") -> "r3" {
+    return minus(n, 1u32) + 3u32;
+}
+
+[[noinline, abi("sysv_ppc")]] global u32 give_zero(u32 n "r3") -> "r0" {
+    return minus(n, 1u32) + 3u32;
+}
+
+[[noinline, abi("sysv_ppc")]] global u32 take_address(u32 n "r12") -> "r3" {
+    volatile u32 words[9000];
+    words[8999] = n;
+    return minus(words[8999], 1u32) + 3u32;
+}
+
+[[noinline]] global u32 keep_scratch(u32 n "r12") -> "r3" {
+    volatile u32 words[17000];
+    words[16999] = n;
+    return words[16999] + 2u32;
+}
+
 [[noinline]] global f64 square_plus_one(f64 a "f2") -> "f3" {
     return a * a + 1.0;
 }
@@ -118,6 +138,10 @@ global i32 test() {
     if (aligned(14) != 14) return 7;
     volatile f64 real = 2.0;
     if (square_plus_one(real) != 5.0) return 9;
+    if (take_zero(word) != 5u32) return 30;
+    if (give_zero(word) != 5u32) return 31;
+    if (take_address(word) != 5u32) return 32;
+    if (keep_scratch(word) != 5u32) return 33;
     if (narrow_bounds(0x80000003u32) != 26u32) return 8;
     return 0;
 }
