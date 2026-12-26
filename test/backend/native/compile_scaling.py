@@ -51,10 +51,11 @@ def main(cc, arch):
             sys.exit(run.stderr)
         counts.append(int(match[1]))
         print(source, counts[-1], flush=True)
-    # Allow for allocator and host build differences, but catch a full
-    # scan of the growing function for each new statement.
-    if counts[1] > 3 * counts[0]:
-        sys.exit("doubling the input more than tripled compiler instructions")
+    # GCC and Clang builds use at most 1.86 times the work on copies
+    # and statements, and 2.35 times on address-taken locals.
+    limit = 2.55 if arch == "x86_64" else 2.0
+    if counts[1] > limit * counts[0]:
+        sys.exit(f"doubling the input exceeded {limit:g} times the compiler instructions")
     return 0
 
 
