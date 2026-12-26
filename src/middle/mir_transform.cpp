@@ -1275,7 +1275,8 @@ bool rotate_one_guarded_loop(ManagedFunction& function,
                              const NaturalLoop& loop,
                              const DominatorTree& dominators,
                              const UseLists& uses, bool size_goal,
-                             const floating::Environment* load_scheduling, DominatingEdgeIndex& edges,
+                             const floating::Environment& environment,
+                             bool load_scheduling, DominatingEdgeIndex& edges,
                              const RotationPrice& price) {
     if (!loop.preheader || loop.latches.size() != 1 ||
         loop.header.value >= function.blocks.size()) {
@@ -1303,7 +1304,7 @@ bool rotate_one_guarded_loop(ManagedFunction& function,
         header_snapshot.terminator.successors.size() != 2 ||
         header_snapshot.terminator.successors[0] ==
             header_snapshot.terminator.successors[1] ||
-        has_header_effect != (load_scheduling != nullptr) ||
+        has_header_effect != load_scheduling ||
         latch_snapshot.terminator.kind != TerminatorKind::Branch ||
         latch_snapshot.terminator.successors.size() != 1 ||
         latch_snapshot.terminator.successors.front() != header_id) {
@@ -1408,6 +1409,9 @@ bool rotate_one_guarded_loop(ManagedFunction& function,
     std::optional<ValueId> reload;
     for (const auto id : header_snapshot.values) {
         const auto& value = function.values[id.value];
+        // Rotation need not repeat every header computation on the latch.
+        // A strict exception is observable even for an unused result.
+        if (traps_in_place(value, function, hir_module, environment)) return false;
         if (!value.effect_input && !value.effect_output) continue;
         if (!load_scheduling || size_goal || reload || value.is_volatile_access ||
             value.effect_input != header_snapshot.effect ||
@@ -1426,13 +1430,6 @@ bool rotate_one_guarded_loop(ManagedFunction& function,
         }
     }
     if (load_scheduling && !reload) return false;
-    if (reload && std::any_of(header_snapshot.values.begin(),
-                             header_snapshot.values.end(), [&](ValueId id) {
-            return traps_in_place(function.values[id.value], function, hir_module,
-                                  *load_scheduling);
-        })) {
-        return false;
-    }
     struct StatePhi {
         ValueId header;
         ValueId initial;
@@ -2708,8 +2705,8 @@ bool factor_common_phi_tails(ManagedFunction& function,
 
 bool rotate_guarded_loops(ManagedFunction& function,
                           const hir::Module& hir_module, bool size_goal,
-                          const floating::Environment* load_scheduling,
-                          const RotationPrice& price) {
+                          const floating::Environment& environment,
+                          bool load_scheduling, const RotationPrice& price) {
     // A rotation preserves dominance: every entry still goes through the
     // old header, and the new latch edges shortcut paths through it. Its
     // new loop has a conditional latch and cannot itself rotate again.
@@ -2736,7 +2733,7 @@ bool rotate_guarded_loops(ManagedFunction& function,
                 !dominators.dominates(*previous_header, *loop.preheader) ||
                 !dominators.dominates(*previous_exit, *loop.preheader))) break;
             if (!rotate_one_guarded_loop(function, hir_module, loop, dominators, uses,
-                                         size_goal, load_scheduling, edges, price)) {
+                                         size_goal, environment, load_scheduling, edges, price)) {
                 if (previous_header) break;
                 rejected = true;
                 continue;

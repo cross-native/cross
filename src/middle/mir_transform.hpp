@@ -151,7 +151,8 @@ using RotationPrice = std::function<bool(const NaturalLoop&, std::span<const Val
 [[nodiscard]] bool rotate_guarded_loops(ManagedFunction& function,
                                         const hir::Module& hir_module,
                                         bool size_goal = false,
-                                        const floating::Environment* load_scheduling = nullptr,
+                                        const floating::Environment& environment = {},
+                                        bool load_scheduling = false,
                                         const RotationPrice& price = {});
 
 // Run after interprocedural cleanup, which can make load PRE profitable.

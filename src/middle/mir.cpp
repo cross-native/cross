@@ -40078,7 +40078,7 @@ bool schedule_loop_test_loads(ManagedModule& module, hir::Module& hir_module,
     pipeline.add(PassId::LoopRotation,
         [&](ManagedFunction& function, FunctionAnalysisManager&) {
             if (!rotate_guarded_loops(function, hir_module, false,
-                                      &options.floating_environment)) {
+                                      options.floating_environment, true)) {
                 return PassResult::unchanged();
             }
             // The repeat test now sees the latch's incoming memory by itself.
@@ -41721,7 +41721,8 @@ void optimize_after_inlining(ManagedModule& module, hir::Module& hir_context,
                         return profitable_loop_rotation(function, module, hir_module, subtarget, options,
                                                         loop, guard, live_outs, carried_copies);
                     };
-                    changed |= rotate_guarded_loops(function, hir_module, size_goal, nullptr, price);
+                    changed |= rotate_guarded_loops(function, hir_module, size_goal,
+                                                    options.floating_environment, false, price);
                     if (changed) simplify_rotated_loop(function, hir_module, subtarget, options, size_goal);
                 }
                 // A test in front of a loop decides others on the way around it.

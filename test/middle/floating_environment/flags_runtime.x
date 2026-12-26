@@ -34,6 +34,17 @@ global const f32 quiet = constant_f32(0x7fc00000u32);
 // The product is unused: it still runs where the environment traps it and
 // the behavior is strict.
 [[noinline]] global void discard(in f32 a, in f32 b) { a * b; }
+
+// Only the fourth header visit raises invalid. Test it mid-loop and on exit.
+[[noinline]] global u32 strict_test(in u32 n) {
+    u32 h = 0;
+    for (u32 i = 0; ; ++i) {
+        0.0f32 / (f32)(i - 3);
+        if (i < n) h = h * 7 + 3;
+        else break;
+    }
+    return h;
+}
 }
 
 #if !defined(TRAPPING)
@@ -48,6 +59,7 @@ global f32 negated(in f32 a);
 global f32 magnitude(in f32 a);
 global f32 root(in f32 a);
 global void discard(in f32 a, in f32 b);
+global u32 strict_test(in u32 n);
 global bool constant_less();
 global f32 constant_product();
 }
@@ -195,6 +207,12 @@ global u32 test_entry() {
     // Masked flags are unobservable, so only the values are checked.
     if ($::runtime(masked::constant_less()) ||
         bits_of($::runtime(masked::constant_product())) != 0x00022d84u32) return 28u32;
+    clear(flushing);
+    if ($::runtime(trapping::strict_test(2)) != 24 || (raised() & invalid)) return 29u32;
+    clear(flushing);
+    if ($::runtime(trapping::strict_test(3)) != 171 || !(raised() & invalid)) return 30u32;
+    clear(flushing);
+    if ($::runtime(trapping::strict_test(4)) != 1200 || !(raised() & invalid)) return 31u32;
     clear(gradual);
     return 0u32;
 }
