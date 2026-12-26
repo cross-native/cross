@@ -531,7 +531,10 @@ private:
     // that tear the frame down, where that saves more than a jump. A speed
     // goal shares only what rarely runs.
     static void share_tails(machine::Function& function, bool speed) {
-        const auto framed = machine::framed_blocks(function);
+        auto framed = machine::framed_blocks(function);
+        // An early epilogue stays on the original block. Splitting off
+        // its tail would run that suffix after the frame is gone.
+        for (const auto id : function.frame.early_epilogues) framed[id.value] = false;
         const auto teardown = function.frame.program ? function.frame.program->epilogue.size() : 0U;
         native::CrossjumpPolicy policy;
         policy.is_phi = [](const machine::Instruction& value) { return value.opcode == Opcode::Phi; };
