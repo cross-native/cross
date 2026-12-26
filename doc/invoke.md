@@ -1575,6 +1575,7 @@ symbol with non-default visibility.
 | `--print-export-list=FILE` | Write the whole-program export list to FILE. |
 | `-m EMULATION`, `--oformat=FORMAT`, `-EB`, `-EL` | Select the output explicitly. Windows uses `i386pep`. ELF uses the emulations `elf32btsmip`, `elf32ltsmip`, `elf32ebmip`, `elf32elmip`, `elf64btsmip`, `elf64ltsmip`, `aarch64linux`, `aarch64elf`, `elf32ppclinux`, `elf32ppc`, `elf32ppcsim`, `elf32ppceabi`, and `elf_x86_64`, or the formats `elf32-bigmips`, `elf32-littlemips`, `elf32-tradbigmips`, `elf32-tradlittlemips`, their `elf64-` counterparts, `elf64-littleaarch64`, `elf32-powerpc`, and `elf64-x86-64`. |
 | `--oformat=binary`, `--oformat binary` | Write the final link as a raw image to the ordinary output file. The first byte is at the lowest load address of a nonempty, allocated section with loadable contents. Gaps read as zero. `NOLOAD`, `NOBITS`, and nonallocated sections contribute no bytes. |
+| `--oformat=rpx` | Write a [Wii U executable](#rpx-output) with the embedded `model/rpx.ld` layout. |
 | `--oformat=dol` | Write a [GameCube or Wii](targets.md#gamecube-and-wii) executable with the embedded `model/dol.ld` layout. A `-T` layout can supply its own `image` with `[[format(dol)]]`. |
 | `-z relro`, `-z norelro` | Emit or disable the GNU RELRO segment for protected data. Dynamic links enable it by default. The last option wins. |
 | `-z max-page-size=SIZE` | The alignment of loadable segments in the file: by default 4 KiB on x86-64, 64 KiB on AArch64 and PowerPC, and on MIPS 64 KiB for ELF64, the `ts` emulations and `trad` formats, otherwise 4 KiB. |
@@ -2078,7 +2079,7 @@ or `--include-path=DIR` to add include
 search directories in command-line order. A quoted `#include` also
 searches the including file's directory first. Script identifiers and
 preprocessor macro names can contain `$`. After preprocessing, a script
-containing an `image`, `format`, `output`, `symbols`, `sections`, `fixups` or
+containing an `image`, `format`, `output`, `symbols`, `sections`, `fixups`, `relocations` or
 `link` declaration uses the image language, as does the default Windows
 layout. Other scripts and the default ELF layouts use the GNU language
 below. Diagnostics retain the source locations of included and expanded text.
@@ -2427,7 +2428,7 @@ including `.p` for the file offset and `sections(image)` for the loaded
 image. Parameters, table names and marks are local to the application and
 shadow layout names.
 
-The linker looks up the shipped `pe` and `dol` definitions by name.
+The linker looks up the shipped `pe`, `dol` and [`rpx`](#rpx-output) definitions by name.
 `dol` writes a 256-byte big-endian header, then up to seven code and
 eleven data segments. Align each segment to 32 bytes. Adjacent sections
 of the same kind can share a segment; its file size rounds up to 32 bytes.
@@ -2439,10 +2440,10 @@ definition, write `format NAME(...) [[replaces]] { ... }`. A replacement
 must name a shipped definition. The built-in names `binary`, `elf` and
 `text` cannot be redeclared.
 
-**Section and fixup records.** Declare these tables at top level before
+**Section, fixup and relocation records.** Declare these tables at top level before
 use or inside a format. The statement `sections(app)` still writes
 bytes. A declaration such as `sections parts [[from("app")]];` names a
-table. Both kinds of table accept the following filters.
+table. All three kinds of table accept the following filters.
 
 - `from("GLOB", ...)` matches image or link-scope names. In a format,
   `from(image)` selects just the applied image.
@@ -2462,6 +2463,15 @@ the relocated bytes at the current position. A `[[noload]]` section
 contributes no bytes. An explicit name also applies to a named ELF image.
 The combined ELF keeps the qualified names.
 
+Add `inputs` to a `sections` declaration to visit the input sections of
+each matching output section in placement order. The `section` filter
+still matches output sections. Each row now gives the name, extent,
+flags and relocated bytes of one input section. `crc32` in a section row
+is the CRC-32 of its loaded bytes before encoding, available after layout.
+`contents(zlib_store);` writes those bytes in a zlib stream with stored
+DEFLATE blocks of up to 65535 bytes and an Adler-32 trailer. As with
+`contents();`, a `noload` section writes nothing.
+
 `fixups NAME;` lists absolute address fields in increasing run-address
 order. A relocation contributes a row when it writes a 32- or 64-bit
 address that moves with its section. Absolute constants, unresolved weak
@@ -2469,6 +2479,21 @@ symbols and PC-relative references contribute no rows. `address` is the
 run address of the field, `width` is its size in bytes, and `kind` is
 `abs32` or `abs64`. `target` is the unsigned value stored in the field.
 It becomes available when the target is placed.
+
+`relocations NAME;` lists fields retained for a loader, in address order.
+This table is available in file output after relocation. PowerPC reports
+absolute word and split-address fields and PC-relative word and halfword
+fields, including the address parts of generated long branches. `address`
+and `width` describe the field, `relocation` is its ELF type number,
+`destination` is the address of the referenced output section and `target`
+is the full address including the addend. References resolved relative
+to a small-data register need no loader fixup.
+
+`locate(TABLE, ADDRESS)` gives the first zero-based row index with that
+address or, for a section table, containing it. A missing address is an
+error. `text(substr(name, N));` omits the first N bytes of a row name.
+`when(EXPR) { ... }` emits the enclosed statements only for a nonzero
+expression. Like a fill count, the expression must be known at that point.
 
 All tables support `records(TABLE)`, zero-based `index`, `.count`,
 `.first`, `.last` and `sum(TABLE, EXPR)`. The sum evaluates EXPR in each
@@ -3030,6 +3055,48 @@ symbols stay common unless `-d` makes them `.bss` (MIPS small commons
 executable when an input's is. A GNU section script supplied with `-r -T`
 controls placement, data and symbols in the relocatable object. Its section
 addresses are VMAs and its section-defined symbol values are offsets.
+
+### RPX output
+
+`ld --oformat=rpx start.o app.o -o app.rpx` selects the Wii U layout
+in `model/rpx.ld`. The `rpx` definition in `model/formats.ld` writes a
+big-endian ELF32 section directory without program headers. The entry
+must be in `.text`. The initial addresses for code, data and loader
+tables are `0x02000000`, `0x10000000` and `0xc0000000`. The loader can
+move these areas separately. Input sections must fit the layout. Use
+`-mprofile=wiiu` to enable the [small-data conventions](targets.md#wii-u).
+For a different initial stack or heap, use a copy of the layout with
+`[[format(rpx, stack_size = 131072, heap_size = 65536)]]`. The defaults
+are 65536 and 32768 bytes respectively.
+
+Define an eight-byte slot for each imported function, with one input
+section per library. For example, an assembly file can supply the
+following definitions for calls to two functions from `coreinit`.
+
+```text
+        .section .fimport_coreinit,"ax"
+        .globl OSGetTime,OSGetTick
+        .type OSGetTime,@function
+        .type OSGetTick,@function
+OSGetTime: .space 8
+OSGetTick: .space 8
+```
+
+The format writes the library header and puts the symbol names in
+the string table. Use `.dimport_NAME`, flags `"a"` and `@object` for
+imported data. References to imports must name the slot itself.
+Direct branches use linker-generated long branches. The loader's
+relocation tables cover absolute addresses, their low, high and
+high-adjusted halves, and 32-bit relative references. The latter use
+a pair of Green Hills halfword relocations. The layout expects static
+code without ELF TLS. It does not write RPL libraries or export tables.
+
+Loaded code and data have a big-endian length followed by a zlib stream
+of stored DEFLATE blocks. `.rplcrcs` contains one CRC-32 per section
+over the uncompressed bytes, with a zero for its own entry.
+`.rplfileinfo` describes the three mappings, small-data offsets, stack
+and heap. The format has been checked with a reader and a simulated
+load. Execution by the Wii U loader remains unverified.
 
 ## Inspecting the compiler
 

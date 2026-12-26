@@ -493,3 +493,11 @@ profile "wii" {
     inherits = "gamecube";
     m.arch = "broadway";
 }
+
+profile "wiiu" {
+    inherits = "powerpc-eabi";
+    default_for = [];
+    data_bases = ["ppc-sda", "ppc-sda2"];
+    known_registers = ["gqr0=0"];
+    m.arch = "espresso";
+}

@@ -162,3 +162,156 @@ format dol() {
         assert(address >= zlimit || address + dsize[index] <= zero.first, "DOL zero range overlaps data");
     }
 }
+
+// Cafe OS executable. Section addresses are relative to one of the text,
+// data and loader areas. The file starts with the directory and checksums.
+format rpx(stack_size = 65536, heap_size = 32768) {
+    assert(image.machine == 20, "RPX requires PowerPC input");
+    sections parts [[from(image), where(size && address < 0xc0000000)]];
+    sections modules [[from(image), section("*.imports"), inputs, where(size)]];
+    symbols imports [[from(image), section("*.imports"), sort(address), where(binding != 0)]];
+    relocations moves [[from(image)]];
+    mark(codebase, 0x02000000);
+    mark(database, 0x10000000);
+    mark(loadbase, 0xc0000000);
+    assert(image.entry >= codebase && image.entry < codebase + image.code.size, "RPX entry is outside code");
+    assert(image.code.v == codebase && image.code.size <= database - codebase, "invalid RPX code area");
+    assert(image.bss.v + image.bss.size <= loadbase, "RPX data overlaps loader area");
+
+    u32be(0x7f454c46); u32be(0x010201ca); u8(0xfe); fill(7);
+    u16be(0xfe01); u16be(image.machine); u32be(1); u32be(image.entry);
+    u32be(0); u32be(64); u32be(0); u16be(52); fill(4);
+    u16be(40); u16be(nsections); u16be(symindex + 2);
+    pad(64); fill(40);
+
+    // ELF32 section headers. All the data pages, including constants,
+    // are writable so that the loader can relocate them.
+    records(parts) {
+        assert(address >= database || matches(".text"), "unexpected section in RPX code area");
+        assert(align <= (address < database ? 32 : 4096), "unsupported RPX section alignment");
+        u32be(partname[index]); u32be(loaded ? 1 : 8);
+        u32be((loaded ? 0x08000000 : 0) | (address < database ? 6 : 3));
+        u32be(address); u32be(loaded ? raw[index] : 0);
+        u32be(loaded ? rawend[index] - raw[index] : size);
+        fill(8); u32be(align); u32be(0);
+    }
+    records(modules) {
+        assert(matches(".fimport_?*") || matches(".dimport_?*"), "invalid RPX import section name");
+        assert(!(size & 7), "RPX import slots must be eight bytes");
+        mark(slotbase, address);
+        mark(fimport, matches(".fimport_*"));
+        u32be(modname[index]); u32be(0x80000002); u32be(matches(".fimport_*") ? 6 : 2);
+        u32be(modaddr[index]); u32be(modfile[index]); u32be(modsize[index]);
+        fill(8); u32be(16); u32be(0);
+    }
+    mark(relheaders);
+    records(moves, group(locate(parts, address))) {
+        u32be(partname[locate(parts, address)] - 5); u32be(4); fill(8);
+        u32be(reloff[index]); u32be(relsize[index]); u32be(symindex);
+        u32be(1 + locate(parts, address)); u32be(4); u32be(12);
+    }
+    mark(nrela, (.p - relheaders) / 40);
+    mark(symindex, 1 + parts.count + modules.count + nrela);
+    mark(nsections, symindex + 5);
+    u32be(symname); u32be(2); u32be(2); u32be(symaddr); u32be(symfile); u32be(symsize);
+    u32be(symindex + 1); u32be(1 + parts.count); u32be(4); u32be(16);
+    u32be(strname); u32be(3); u32be(2); u32be(symaddr + symsize); u32be(strfile); u32be(strsize);
+    fill(8); u32be(1); u32be(0);
+    u32be(shname); u32be(3); u32be(2); u32be(symaddr + symsize + strsize); u32be(shfile); u32be(shsize);
+    fill(8); u32be(1); u32be(0);
+    u32be(crcname); u32be(0x80000003); fill(8); u32be(crcfile); u32be(nsections * 4);
+    fill(8); u32be(4); u32be(4);
+    u32be(infoname); u32be(0x80000004); fill(8); u32be(infofile); u32be(96);
+    fill(8); u32be(4); u32be(0);
+
+    pad(align(.p, 64)); mark(crcfile);
+    u32be(0);
+    records(parts) { u32be(crc32); }
+    records(modules) { u32be(checksum(crc32, modfile[index], modfile[index] + modsize[index])); }
+    records(moves, group(locate(parts, address))) {
+        u32be(checksum(crc32, reloff[index], reloff[index] + relsize[index]));
+    }
+    u32be(checksum(crc32, symfile, symfile + symsize));
+    u32be(checksum(crc32, strfile, strfile + strsize));
+    u32be(checksum(crc32, shfile, shfile + shsize));
+    u32be(0); u32be(checksum(crc32, infofile, infofile + 96));
+
+    mark(infofile);
+    u32be(0xcafe0402);
+    u32be(align(image.code.size, 32)); u32be(32);
+    u32be(align(image.bss.v + image.bss.size - database, 4096)); u32be(4096);
+    u32be(align(symaddr + symsize + strsize + shsize - loadbase, 32)); u32be(32);
+    u32be(relend - relfile + 128 * (nrela + 1)); u32be(0);
+    u32be(image.sdata.v - database + 0x8000); u32be(image.sdata2.v - database + 0x8000);
+    u32be(stack_size); u32be(0); u32be(2); u32be(heap_size); u32be(0);
+    u32be(20600); u32be(0); fill(24);
+
+    records(parts) {
+        when(loaded && address >= database) {
+            mark(raw); u32be(size); contents(zlib_store); mark(rawend);
+        }
+    }
+    assert(imports.count * 8 == sum(modules, size), "RPX needs one global symbol per import slot");
+    records(modules) {
+        mark(modfile);
+        u32be(size / 8); u32be(0); text(substr(name, 9)); u8(0);
+        pad(modfile[index] + align(.p - modfile[index], 8));
+        mark(header, .p - modfile[index]); fill(size);
+        mark(modsize, .p - modfile[index]);
+        mark(modaddr, index ? align(modend[index - 1], 16) : loadbase);
+        mark(modend, modaddr[index] + modsize[index]);
+    }
+    mark(symaddr, modules.count ? align(modend[modules.count - 1], 16) : loadbase);
+    mark(symfile);
+    fill(16);
+    records(parts) { u32be(0); u32be(address); u32be(0); u8(3); u8(0); u16be(1 + index); }
+    records(imports) {
+        mark(lib, locate(modules, address));
+        mark(slot, address - slotbase[lib[index]]);
+        assert(!(slot[index] & 7) && (!index || address != previous[index - 1]), "invalid RPX import slot");
+        mark(previous, address);
+        u32be(impname[index]); u32be(modaddr[lib[index]] + header[lib[index]] + slot[index]);
+        assert(!type || type == (fimport[lib[index]] ? 2 : 1), "RPX import has the wrong symbol type");
+        u32be(0); u8(fimport[lib[index]] ? 0x12 : 0x11); u8(0); u16be(1 + parts.count + lib[index]);
+    }
+    mark(symsize, .p - symfile);
+    mark(strfile); u8(0);
+    records(imports) { mark(impname, .p - strfile); text(name); u8(0); }
+    mark(strsize, .p - strfile);
+    mark(shfile); u8(0);
+    records(parts) { text(".rela"); mark(partname, .p - shfile); text(name); u8(0); }
+    records(modules) { mark(modname, .p - shfile); text(name); u8(0); }
+    mark(symname, .p - shfile); text(".symtab"); u8(0);
+    mark(strname, .p - shfile); text(".strtab"); u8(0);
+    mark(shname, .p - shfile); text(".shstrtab"); u8(0);
+    mark(crcname, .p - shfile); text(".rplcrcs"); u8(0);
+    mark(infoname, .p - shfile); text(".rplfileinfo"); u8(0);
+    mark(shsize, .p - shfile);
+    records(parts) {
+        when(loaded && address < database) {
+            mark(raw); u32be(size); contents(zlib_store); mark(rawend);
+        }
+    }
+
+    // REL32 becomes two Green Hills PC-relative halves. The second
+    // half's place is two bytes higher, so adjust its addend too.
+    mark(relfile);
+    records(moves, group(locate(parts, address))) {
+        mark(reloff);
+        records(group) {
+            assert(relocation == 1 || (relocation >= 4 && relocation <= 6) || relocation == 24 ||
+                   relocation == 26, "unsupported RPX relocation");
+            mark(symbol, 1 + (destination >= loadbase ? parts.count + locate(imports, target)
+                                                     : locate(parts, destination)));
+            mark(addend, destination >= loadbase ? 0 : (target - destination) & 0xffffffff);
+            u32be(address);
+            u32be((symbol[index] << 8) | (relocation == 26 ? 252 : relocation == 24 ? 1 : relocation));
+            u32be(addend[index]);
+            when(relocation == 26) {
+                u32be(address + 2); u32be((symbol[index] << 8) | 253); u32be((addend[index] + 2) & 0xffffffff);
+            }
+        }
+        mark(relsize, .p - reloff[index]);
+    }
+    mark(relend);
+}

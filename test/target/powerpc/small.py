@@ -36,7 +36,7 @@ for pattern in [r"lwz %r3,pair\+4@sda21\(%r13\)", r"addi %r3,%r13,pair@sda21",
     assert re.search(pattern, text), (pattern, text)
 assert "lis " not in text, text
 subprocess.run([*flags, "-c", source, "-o", work / "small.o"], check=True)
-for profile, cpu in (("gamecube", "gekko"), ("wii", "broadway")):
+for profile, cpu in (("gamecube", "gekko"), ("wii", "broadway"), ("wiiu", "espresso")):
     explicit = subprocess.check_output([*flags, "-march=" + cpu, "-S", source, "-o", "-"])
     selected = subprocess.check_output([cc, "-mprofile=" + profile, "-O2", "-fdata-sections", "-S", source, "-o", "-"])
     assert selected == explicit, profile

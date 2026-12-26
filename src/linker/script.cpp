@@ -70,7 +70,7 @@ public:
             if (symbol_start(peek())) {
                 const auto name = symbol_name();
                 if (braces == 0 && (name == "image" || name == "link" || name == "symbols" || name == "output" ||
-                                    name == "format" || name == "sections" || name == "fixups")) {
+                                    name == "format" || name == "sections" || name == "fixups" || name == "relocations")) {
                     if (image_name_start(peek())) {
                         image_ = true;
                         break;
@@ -1079,7 +1079,7 @@ private:
                 items.emplace_back(std::move(*check));
                 continue;
             }
-            constexpr std::array statements{"assert", "records", "sections", "contents", "text", "decimal", "hex",
+            constexpr std::array statements{"assert", "when", "records", "sections", "contents", "text", "decimal", "hex",
                                             "mark", "fill", "pad", "suffix", "u16le", "u16be",
                                             "u32le", "u32be", "u64le", "u64be"};
             if (std::ranges::any_of(statements, [&](auto name) { return input_keyword(name); })) {
@@ -1572,6 +1572,7 @@ private:
     std::optional<SymbolTable::Kind> table_declaration() {
         if (declaration("symbols")) return SymbolTable::Kind::Symbols;
         if (declaration("sections")) return SymbolTable::Kind::Sections;
+        if (declaration("relocations")) return SymbolTable::Kind::Relocations;
         if (declaration("fixups")) return SymbolTable::Kind::Fixups;
         return {};
     }
@@ -1592,6 +1593,8 @@ private:
                     if (!expect(")")) return false;
                 } else if (keyword("section")) {
                     if (!string_list(table.sections)) return false;
+                } else if (kind == SymbolTable::Kind::Sections && keyword("inputs")) {
+                    table.inputs = true;
                 } else if (kind != SymbolTable::Kind::Symbols) {
                     if (!keyword("where")) { error(pos_, "unknown table attribute"); return false; }
                     if (!expect("(")) return false;
@@ -1655,6 +1658,10 @@ private:
         const auto op = image_identifier();
         if (failed_) return false;
         emit.location = location(start);
+        if (op == "when") {
+            emit.kind = Kind::When;
+            return output_arguments(emit.args, 1, 1) && expect("{") && emit_statements(emit.body, nest);
+        }
         if (op == "records") {
             emit.kind = Kind::Records;
             if (!expect("(")) return false;
@@ -1687,7 +1694,7 @@ private:
             if (failed_ || !expect(")")) return false;
         } else {
             unsigned min = 1, max = 1;
-            if (op == "contents") { emit.kind = Kind::Contents; min = max = 0; }
+            if (op == "contents") { emit.kind = Kind::Contents; min = 0; }
             else if (op == "text") { emit.kind = Kind::Text; max = 2; }
             else if (op == "decimal") emit.kind = Kind::Decimal;
             else if (op == "hex") { emit.kind = Kind::Hex; max = 2; }
@@ -2157,7 +2164,7 @@ private:
         }
         if (output_expression_) {
             unsigned count = 0;
-            if (fn == "align" || fn == "prefix" || fn == "sum") count = 2;
+            if (fn == "align" || fn == "prefix" || fn == "sum" || fn == "locate" || fn == "substr") count = 2;
             else if (fn == "matches") count = 1;
             else if (fn == "checksum") count = 3;
             if (count != 0) {

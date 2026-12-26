@@ -51,6 +51,11 @@ public:
         fixup.width = width;
         if (!symbol.unplaced) fixup.target = width == 4 ? value & UINT32_MAX : value;
     }
+    void retain(std::uint64_t offset, unsigned width, std::uint32_t relocation,
+                const SymbolValue& symbol, std::uint64_t target) const override {
+        if (!record_ || preview_ || !symbol.output || symbol.absolute || symbol.undefined || symbol.removed) return;
+        section_.output->fixups.push_back({section_.offset + offset, width, target, relocation, symbol.output});
+    }
     void pc_relative(std::uint64_t offset) const override {
         if (sorted_) error(offset, "PC-relative relocation in sorted section '" + section_.output->name + "'");
     }
@@ -144,7 +149,7 @@ void Link::copy_contents(const Placement& placement) {
 
 void Link::relocate_contents(const Placement& placement, bool preview) {
     auto& output = *placement.output;
-    output.fixups.clear();
+    if (preview) output.fixups.clear();
     for (const auto* section : output.sections) {
         if (section->relocations.empty() || section->nobits()) continue;
         const SectionContext view(*this, *section, script_.images || scoped_,
@@ -169,8 +174,10 @@ bool Link::write_contents() {
         }
     }
     relatives_.clear();
-    target_->fill_sections(included_sections(),
-                           [this](const InputSection& section) { return context(section); });
+    for (auto& output : outputs_) output->fixups.clear();
+    target_->fill_sections(included_sections(), [this](const InputSection& section) {
+        return std::make_unique<SectionContext>(*this, section, script_.images || scoped_);
+    });
     for (const auto& step : steps_) {
         auto* placement = step.placement;
         if (!placement || !placement->output || !placement->emitted) continue;

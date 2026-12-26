@@ -54,6 +54,16 @@ std::uint64_t cic_6102(std::span<const std::uint8_t> data) {
     return (std::uint64_t{sum ^ carry ^ bits} << 32U) | (rotated ^ mix ^ total);
 }
 
+std::uint32_t crc32(std::span<const std::uint8_t> data) {
+    std::uint32_t crc = ~std::uint32_t{};
+    for (const auto byte : data) {
+        crc ^= byte;
+        for (unsigned i = 0; i < 8; ++i)
+            crc = (crc >> 1U) ^ (0xedb88320U & (0U - (crc & 1U)));
+    }
+    return ~crc;
+}
+
 bool uses_checksum(const Expr& expression) {
     return (expression.kind == Expr::Kind::Function && expression.name == "checksum") ||
            std::ranges::any_of(expression.operands, [](const auto& child) { return uses_checksum(*child); });
@@ -71,6 +81,12 @@ struct Link::OutputState {
         const OutputSection* section{};
         const Fixup* fixup{};
         bool later{};
+        const InputSection* input{};
+
+        std::span<const std::uint8_t> data() const {
+            if (section->nobits() || !size) return {};
+            return std::span<const std::uint8_t>(section->data).subspan(input ? input->offset : 0, size);
+        }
     };
     using Rows = std::vector<Row>;
     struct Cursor {
@@ -141,6 +157,16 @@ struct Link::OutputState {
         if (expression.kind == Expr::Kind::Symbol && expression.name == "name") {
             if (const auto* row = cursor.row(); row && !row->fixup) return row->name;
         }
+        if (expression.kind == Expr::Kind::Function && expression.name == "substr") {
+            const auto text = string(*expression.operands[0]);
+            const auto start = eval(*expression.operands[1]);
+            if (!text || !start) return {};
+            if (start->value > text->size()) {
+                bad(expression, "start of substring is past the end of the string");
+                return {};
+            }
+            return text->substr(start->value);
+        }
         bad(expression, "expected a string or symbol name");
         return {};
     }
@@ -179,15 +205,7 @@ struct Link::OutputState {
         if (algorithm.name == "sum32") {
             return Value{std::accumulate(data.begin(), data.end(), std::uint32_t{})};
         }
-        if (algorithm.name == "crc32") {
-            std::uint32_t crc = ~std::uint32_t{};
-            for (const auto byte : data) {
-                crc ^= byte;
-                for (unsigned i = 0; i < 8; ++i)
-                    crc = (crc >> 1U) ^ (0xedb88320U & (0U - (crc & 1U)));
-            }
-            return Value{~crc};
-        }
+        if (algorithm.name == "crc32") return Value{crc32(data)};
         if (algorithm.name == "n64_6102") {
             if (data.size() != 0x100000 || lo->value % 4 != 0)
                 return bad(expression, "n64_6102 needs a word-aligned 1 MiB range");
@@ -200,6 +218,19 @@ struct Link::OutputState {
         const auto& name = expr.name;
         if (expr.kind == Expr::Kind::Function) {
             if (name == "checksum") return checksum(expr);
+            if (name == "locate") {
+                const auto& table = *expr.operands[0];
+                if (table.kind != Expr::Kind::Symbol) return bad(expr, "locate requires a table name");
+                const auto* rows = lookup(table.name, table.location);
+                const auto address = link.evaluate(*expr.operands[1]);
+                if (!rows || !address) return {};
+                for (std::size_t i = 0; i < rows->size(); ++i) {
+                    const auto& row = (*rows)[i];
+                    if (row.address == address->value ||
+                        (row.section && address->value - row.address < row.size)) return Value{i};
+                }
+                return bad(expr, "address has no corresponding row in table '" + table.name + "'");
+            }
             if (name == "sum") {
                 const auto& table = *expr.operands[0];
                 if (table.kind != Expr::Kind::Symbol) return bad(table, "sum requires a table name");
@@ -253,6 +284,9 @@ struct Link::OutputState {
             if (name == "address") return Value{row->address};
             if (name == "index") return Value{cursor.ordinal()};
             if (row->fixup) {
+                if (name == "relocation") return Value{row->fixup->relocation};
+                if (name == "destination" && row->fixup->destination)
+                    return Value{row->fixup->destination->address};
                 if (name == "width") return Value{row->fixup->width};
                 if (name == "kind") return Value{row->fixup->width * 8U};
                 if (name == "target") {
@@ -262,11 +296,16 @@ struct Link::OutputState {
             } else {
                 if (name == "size") return Value{row->size};
                 if (const auto* output = row->section) {
-                    if (name == "load") return Value{output->load_address};
-                    if (name == "align") return Value{output->alignment};
+                    const auto flags = row->input ? row->input->flags : output->flags;
+                    if (name == "load") return Value{output->load_address + (row->input ? row->input->offset : 0)};
+                    if (name == "align") return Value{row->input ? row->input->alignment : output->alignment};
                     if (name == "loaded") return Value{!output->nobits()};
-                    if (name == "writable") return Value{(output->flags & elf::shf_write) != 0};
-                    if (name == "executable") return Value{(output->flags & elf::shf_execinstr) != 0};
+                    if (name == "writable") return Value{(flags & elf::shf_write) != 0};
+                    if (name == "executable") return Value{(flags & elf::shf_execinstr) != 0};
+                    if (name == "crc32") {
+                        if (sizing || row->later) return bad(expr, "section contents are not available during layout");
+                        return Value{crc32(row->data())};
+                    }
                 } else {
                     if (name == "binding") return Value{row->binding};
                     if (name == "type") return Value{row->type};
@@ -332,7 +371,9 @@ struct Link::OutputState {
 
     bool make_image_table(const script::SymbolTable& table) {
         Rows rows;
-        const bool fixups = table.kind == script::SymbolTable::Kind::Fixups;
+        const bool relocations = table.kind == script::SymbolTable::Kind::Relocations;
+        if (relocations && container) return fail(table.location, "relocations require final output");
+        const bool fixups = relocations || table.kind == script::SymbolTable::Kind::Fixups;
         const auto collect = [&](const auto& self, Link& source, bool scope, bool later) -> bool {
             for (const auto& step : source.steps_) {
                 if (!scope && step.command) {
@@ -376,10 +417,21 @@ struct Link::OutputState {
                         }
                     }
                     for (const auto& fixup : output.fixups) {
+                        if (relocations != (fixup.relocation != 0)) continue;
                         auto& row = rows.emplace_back();
                         row.address = output.address + fixup.offset;
                         row.fixup = &fixup;
                         row.section = &output;
+                        row.later = later;
+                    }
+                } else if (table.inputs) {
+                    for (const auto* input : output.sections) {
+                        auto& row = rows.emplace_back();
+                        row.name = input->name;
+                        row.address = output.address + input->offset;
+                        row.size = input->size;
+                        row.section = &output;
+                        row.input = input;
                         row.later = later;
                     }
                 } else {
@@ -695,6 +747,39 @@ struct Link::OutputState {
         return append(std::string_view(reinterpret_cast<const char*>(output.data.data()), output.data.size()), at);
     }
 
+    // RFC 1950 with byte-aligned stored blocks (RFC 1951, 3.2.4).
+    bool zlib_store(const Row& row, SourceLocation at) {
+        if (row.section->nobits()) return true;
+        const auto blocks = row.size ? (row.size - 1) / 65535 + 1 : 1;
+        const auto start = position;
+        if (!grow(6 + 5 * blocks, 0, at) || !grow(row.size, 0, at)) return false;
+        if (sizing) return true;
+        auto out = bytes.begin() + static_cast<std::ptrdiff_t>(start);
+        *out++ = 0x78;
+        *out++ = 0x01;
+        std::uint32_t a = 1, b = 0;
+        auto data = row.data();
+        do {
+            const auto length = std::min<std::size_t>(data.size(), 65535);
+            *out++ = length == data.size();
+            for (const auto value : {length, ~length}) {
+                *out++ = static_cast<std::uint8_t>(value);
+                *out++ = static_cast<std::uint8_t>(value >> 8);
+            }
+            for (const auto byte : data.first(length)) {
+                *out++ = byte;
+                a = (a + byte) % 65521;
+                b = (b + a) % 65521;
+            }
+            data = data.subspan(length);
+        } while (!data.empty());
+        for (const auto value : {b, a}) {
+            *out++ = static_cast<std::uint8_t>(value >> 8);
+            *out++ = static_cast<std::uint8_t>(value);
+        }
+        return true;
+    }
+
     bool append_sections(const script::Emit& emit) {
         const auto& name = link.active_format_ && emit.name == "image" ? link.active_format_->name : emit.name;
         if (container && !link.image_values_.contains(name + ".start_p") && !prepare_scope(name)) return false;
@@ -774,6 +859,11 @@ struct Link::OutputState {
         using Kind = script::Emit::Kind;
         for (const auto& emit : body) {
             cursor.offset = position;
+            if (emit.kind == Kind::When) {
+                const auto enabled = eval(*emit.args.front());
+                if (!enabled || (enabled->value && !emit_body(emit.body))) return false;
+                continue;
+            }
             if (emit.kind == Kind::Integer) {
                 if (!sizing) patches.push_back({emit.args.front().get(), emit.width, emit.big_endian, cursor});
                 if (!grow(emit.width, 0, emit.location)) return false;
@@ -802,7 +892,16 @@ struct Link::OutputState {
             if (emit.kind == Kind::Contents) {
                 const auto* row = cursor.row();
                 if (!row || !row->section || row->fixup) return fail(emit.location, "contents requires a section row");
-                if (!contents(*row->section, emit.location)) return false;
+                if (!emit.args.empty()) {
+                    const auto& algorithm = *emit.args.front();
+                    if (algorithm.kind != Expr::Kind::Symbol || algorithm.name != "zlib_store")
+                        return fail(algorithm.location, "unknown contents encoding");
+                    if (!zlib_store(*row, emit.location)) return false;
+                } else if (row->input && !row->section->nobits()) {
+                    const auto start = position;
+                    if (!grow(row->size, 0, emit.location)) return false;
+                    if (!sizing) std::ranges::copy(row->data(), bytes.begin() + static_cast<std::ptrdiff_t>(start));
+                } else if (!contents(*row->section, emit.location)) return false;
                 continue;
             }
             if (sizing && emit.kind == Kind::Assert) continue;

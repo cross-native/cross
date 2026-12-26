@@ -2307,6 +2307,25 @@ and `mem2 { *(.mem2) };`. Calls between these regions use linker thunks.
 Dolphin identifies a Wii DOL by an `mtspr 1011,%r0` instruction in its
 code; a branch can skip this HID4 write.
 
+### Wii U
+
+`-mprofile=wiiu` selects Espresso, including paired singles and the
+`dcbst` sequence before `stwcx.`. It uses the Cross ABI by default.
+Code using paired loads or stores assumes GQR0 is zero. The profile
+does not reserve the other GQRs. Use `[[abi("eabi_ppc")]]` on declarations
+of imported functions that follow the embedded C calling convention.
+
+The linker places both small-data areas in the data mapping. The RPX
+file information gives the offsets of `r13` (writable small data) and
+`r2` (constants) from the start of that mapping, each biased by `0x8000`.
+Code entering a compiled function must preserve those bases. The loader
+must also provide a stack. Cross supplies no start function.
+
+Compile with `cc -mprofile=wiiu -O2 -c main.x -o main.o` and link with
+`ld --oformat=rpx start.o main.o -o app.rpx`. The default entry is
+`_start`. See [RPX output](invoke.md#rpx-output) for import sections and
+the limits of the format.
+
 ## Bit-fields
 
 Structures place bit-fields as the C compilers of the platform do, by one of

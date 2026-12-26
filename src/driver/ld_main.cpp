@@ -42,11 +42,16 @@ constexpr std::array emulations{
 // The layout shipped for an image format that --oformat can name.
 std::optional<std::string> shipped_layout(std::string_view format) {
     using namespace std::string_view_literals;
-    if (format != "dol") return std::nullopt;
     std::string layout;
-    for (const auto part : {
+    if (format == "dol") {
+        for (const auto part : {
 #include "dol_layout.inc"
-    }) layout += part;
+        }) layout += part;
+    } else if (format == "rpx") {
+        for (const auto part : {
+#include "rpx_layout.inc"
+        }) layout += part;
+    } else return std::nullopt;
     return layout;
 }
 
@@ -117,7 +122,7 @@ void print_help() {
   --major-os-version N, --minor-os-version N
                           set PE version fields
   --no-insert-timestamp   set the PE timestamp to zero (default)
-  --oformat=FORMAT        select the output by BFD name, binary, or dol
+  --oformat=FORMAT        select the output by BFD name, binary, dol, or rpx
                           or elf64-x86-64
   -G N                    set the MIPS small common size limit (default 8)
   -EB, -EL                select big- or little-endian output

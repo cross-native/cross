@@ -211,6 +211,7 @@ public:
             if (!key.second) {
                 const auto value = symbol.undefined ? 0 : symbol.value;
                 write_bytes(got_->data, entry.slot, value, 4);
+                context(*got_)->retain(entry.slot, 4, r_ppc_addr32, symbol, value);
                 if (view->position_independent() && moves(symbol))
                     context(*got_)->relative(entry.slot, value, "a GOT entry");
                 continue;
@@ -229,7 +230,12 @@ public:
             write_bytes(data, 0, 0x48000000 | data.size(), 4);
             std::uint64_t at = 4;
             for (const auto& veneer : stub->veneers) {
-                const auto target = branch_target(*context(*veneer.caller), veneer.relocation);
+                const auto caller = context(*veneer.caller);
+                const auto target = branch_target(*caller, veneer.relocation) & UINT32_MAX;
+                const auto symbol = caller->symbol(veneer.relocation.symbol.value);
+                const auto view = context(*stub->section);
+                view->retain(at + 2, 2, r_ppc_addr16_ha, symbol, target);
+                view->retain(at + 6, 2, r_ppc_addr16_lo, symbol, target);
                 write_bytes(data, at, 0x3d800000 | (((target + 0x8000) >> 16) & 0xffff), 4); // lis r12,ha
                 write_bytes(data, at + 4, 0x398c0000 | (target & 0xffff), 4); // addi r12,r12,l
                 write_bytes(data, at + 8, 0x7d8903a6, 4); // mtctr r12
@@ -425,6 +431,13 @@ void PowerPcLinker::relocate(const linker::RelocationContext& context, std::span
             context.error(offset, what + " cannot reach an absolute symbol in position-independent code");
             continue;
         }
+        // An image format can rebase the code, data and import areas
+        // independently. Report the complete address even for halfwords.
+        if (type == r_ppc_addr32 || type == r_ppc_uaddr32 || type == r_ppc_rel32)
+            context.retain(offset, 4, type, symbol, s_a);
+        else if ((type >= r_ppc_addr16 && type <= r_ppc_addr16_ha) ||
+                 (type >= r_ppc_rel16 && type <= r_ppc_rel16_ha))
+            context.retain(offset, 2, type, symbol, s_a);
         switch (type) {
         case r_ppc_addr32:
         case r_ppc_uaddr32:

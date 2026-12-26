@@ -437,7 +437,7 @@ function(cross_linker_formats target path)
     cross_model_text(formats "${path}")
     set(dir "${CMAKE_CURRENT_BINARY_DIR}/generated/${target}")
     file(GENERATE OUTPUT "${dir}/shipped_formats.inc" CONTENT "${formats}")
-    foreach(name windows dol)
+    foreach(name windows dol rpx)
         set(layout "${CMAKE_CURRENT_SOURCE_DIR}/model/${name}.ld")
         set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${layout}")
         cross_model_text(text "${layout}")
@@ -9928,6 +9928,12 @@ if(BUILD_TESTING)
                 $<TARGET_FILE:cross_as> $<TARGET_FILE:cross_ld> "${CMAKE_CURRENT_BINARY_DIR}/powerpc/tls")
     set_tests_properties(cross_powerpc_tls PROPERTIES
         LABELS "arch.powerpc;check.runtime;endian.big;feature.tls;feature.linker;feature.assembler;backend.native"
+        SKIP_REGULAR_EXPRESSION "skipping: qemu-ppc")
+    add_test(NAME cross_powerpc_rpx
+        COMMAND "${Python3_EXECUTABLE}" -B "${powerpc_tests}/rpx.py" $<TARGET_FILE:cross_cc>
+                $<TARGET_FILE:cross_as> $<TARGET_FILE:cross_ld> "${CMAKE_CURRENT_BINARY_DIR}/powerpc/rpx")
+    set_tests_properties(cross_powerpc_rpx PROPERTIES
+        LABELS "arch.powerpc;check.runtime;endian.big;feature.linker;feature.assembler;backend.native;feature.model"
         SKIP_REGULAR_EXPRESSION "skipping: qemu-ppc")
     add_test(NAME cross_powerpc_dol
         COMMAND "${Python3_EXECUTABLE}" -B "${powerpc_tests}/dol.py" $<TARGET_FILE:cross_as>

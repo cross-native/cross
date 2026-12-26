@@ -96,7 +96,7 @@ struct Fill {
 struct Emit {
     enum class Kind : std::uint8_t {
         Integer, Text, Decimal, Hex, Fill, Pad, Sections,
-        Records, Mark, Suffix, Assert, Contents
+        Records, Mark, Suffix, Assert, Contents, When
     };
     Kind kind{};
     std::string name;
@@ -182,7 +182,7 @@ struct LinkScope {
 };
 
 struct SymbolTable {
-    enum class Kind : std::uint8_t { Symbols, Sections, Fixups };
+    enum class Kind : std::uint8_t { Symbols, Sections, Fixups, Relocations };
     Kind kind{};
     bool from_image{};
     enum class Order : std::uint8_t { Input, Name, Address };
