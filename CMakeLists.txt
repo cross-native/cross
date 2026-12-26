@@ -18288,8 +18288,8 @@ if(BUILD_TESTING)
         LABELS check.codegen middle backend.native feature.optimization feature.profile
         ARGS $<TARGET_FILE:cross_cc> "${CMAKE_SOURCE_DIR}/test/middle/usual_targets.x"
              "${CMAKE_SOURCE_DIR}/test/middle/usual_targets.prof")
-    function(record_storage_tests fixture prefix)
-        set(features "middle;feature.optimization;feature.sra;feature.records;${ARGN}")
+    function(native_choice_tests fixture prefix control)
+        set(features "middle;feature.optimization;${ARGN}")
         foreach(level O0 Og O1 O2 O3 Os Oz)
             add_native_matrix_runtime(${fixture} ${prefix} middle
                 "${features}" ${level} -fno-eval-calls)
@@ -18302,14 +18302,15 @@ if(BUILD_TESTING)
                 SKIP_REGULAR_EXPRESSION "skipping:")
         endforeach()
         add_native_matrix_runtime(${fixture} ${prefix} middle
-            "${features}" -fno-tree-sra -fno-eval-calls)
+            "${features}" ${control} -fno-eval-calls)
         cross_target_tests(cross_${fixture}_codegen "${CMAKE_SOURCE_DIR}/test/middle/${fixture}.py"
             ARCHS mips aarch64 x86_64 powerpc
             LABELS check.codegen backend.native ${features}
             ARGS $<TARGET_FILE:cross_cc> "${CMAKE_SOURCE_DIR}/test/middle/${fixture}.x")
     endfunction()
-    record_storage_tests(record_joins record-joins)
-    record_storage_tests(stack_records stack-records feature.abi)
+    native_choice_tests(record_joins record-joins -fno-tree-sra feature.sra feature.records)
+    native_choice_tests(stack_records stack-records -fno-tree-sra feature.sra feature.records feature.abi)
+    native_choice_tests(load_choices load-choices -fno-tree-sink feature.branch)
     add_native_matrix_runtime(member_ranges member-ranges middle "middle;feature.optimization;feature.records")
     cross_target_tests(cross_member_ranges_codegen "${CMAKE_SOURCE_DIR}/test/middle/member_ranges_codegen.py"
         ARCHS mips aarch64 x86_64

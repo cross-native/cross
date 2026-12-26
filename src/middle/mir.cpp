@@ -22136,6 +22136,156 @@ bool if_convert_diamonds(
     return changed;
 }
 
+// Two arms compute the same reads from one varying input. Sink the
+// entire sequence, including its address arithmetic, without speculating
+// any part of either arm. A group needs just one selection.
+bool sink_load_choice(ManagedFunction& function, const hir::Module& module,
+                      const Subtarget& subtarget, const CompilerOptions& options,
+                      ManagedBlock& join, const UseLists& uses,
+                      ValueReplacements& replacements,
+                      std::unordered_set<std::uint32_t>& removed,
+                      std::unordered_set<std::uint32_t>& owners) {
+    auto& left = function.blocks[join.predecessors[0].value];
+    auto& right = function.blocks[join.predecessors[1].value];
+    if (left.id == right.id || left.terminator.kind != TerminatorKind::Branch ||
+        right.terminator.kind != TerminatorKind::Branch ||
+        left.predecessors.size() != 1 || left.predecessors != right.predecessors ||
+        left.values.empty() || left.values.size() != right.values.size()) return false;
+    const auto& owner = function.blocks[left.predecessors.front().value];
+    if (owner.id == join.id || owner.terminator.kind != TerminatorKind::ConditionalBranch ||
+        std::ranges::any_of(function.labels, [&](const ManagedLabel& label) {
+            return label.block == left.id || label.block == right.id || label.block == join.id;
+        })) return false;
+
+    std::optional<std::pair<ValueId, ValueId>> choice;
+    std::unordered_map<std::uint32_t, ValueId> paired;
+    unsigned loads = 0;
+    for (std::size_t i = 0; i < left.values.size(); ++i) {
+        const auto& a = function.values[left.values[i].value];
+        const auto& b = function.values[right.values[i].value];
+        if (a.kind != b.kind || a.type != b.type || a.operands.size() != b.operands.size() ||
+            a.is_volatile_access || b.is_volatile_access)
+            return false;
+        switch (a.kind) {
+        case ValueKind::PointerLoad: case ValueKind::IndexedLoad:
+            if (module.type(a.type).is_atomic || a.memory_alignment != b.memory_alignment ||
+                a.bit_field_region || b.bit_field_region ||
+                a.lane_access || b.lane_access || a.partial_update_read || b.partial_update_read ||
+                a.copy_out_read || b.copy_out_read ||
+                (!if_conversion_scalar_type(module, a.type) && !floating_type(module, a.type))) return false;
+            ++loads;
+            break;
+        case ValueKind::IndexedAddress: break;
+        case ValueKind::Cast:
+            if (a.cast != b.cast || (a.cast != CastOperation::Reinterpret &&
+                a.cast != CastOperation::SignExtend && a.cast != CastOperation::ZeroExtend)) return false;
+            break;
+        case ValueKind::ConstantInteger:
+            if (a.integer != b.integer || a.integer_high != b.integer_high) return false;
+            break;
+        default: return false;
+        }
+        for (std::size_t j = 0; j < a.operands.size(); ++j) {
+            const auto x = a.operands[j], y = b.operands[j];
+            if (x == y) continue;
+            if (const auto at = paired.find(x.value); at != paired.end()) {
+                if (at->second != y) return false;
+                continue;
+            }
+            if (uses.definition_block(x) == left.id || uses.definition_block(y) == right.id ||
+                (choice && *choice != std::pair{x, y}))
+                return false;
+            choice = std::pair{x, y};
+        }
+        paired.emplace(a.id.value, b.id);
+    }
+    if (!choice || !loads) return false;
+    const auto [x, y] = *choice;
+    const auto type = function.values[x.value].type;
+    if (type != function.values[y.value].type || !if_conversion_scalar_type(module, type)) return false;
+    const auto price = subtarget.select_cost({type_bits(module, type)});
+    const bool size_goal = options.optimize_for == OptimizationGoal::Size ||
+                           options.optimize_for == OptimizationGoal::MinimumSize;
+    if (!size_goal && (!price || *price > options.if_conversion_limit)) return false;
+
+    std::vector<std::pair<ValueId, ValueId>> results;
+    for (const auto id : join.values) {
+        const auto& phi = function.values[id.value];
+        if (phi.kind != ValueKind::Phi) continue;
+        if (phi.incoming.size() != 2) return false;
+        const auto n = phi.incoming.front().predecessor == left.id ? 0U : 1U;
+        const auto a = phi.incoming[n].value, b = phi.incoming[1 - n].value;
+        const auto found = paired.find(a.value);
+        if (found == paired.end() || found->second != b) return false;
+        results.emplace_back(id, a);
+    }
+    if (results.empty()) return false;
+    for (const auto* arm : {&left, &right}) {
+        for (const auto id : arm->values) {
+            for (const auto& use : uses.uses(id)) {
+                if (use.block != arm->id || !use.user ||
+                    (use.kind == UseKind::PhiIncoming && uses.definition_block(*use.user) != join.id))
+                    return false;
+            }
+        }
+    }
+    ManagedValue phi;
+    phi.id = {static_cast<std::uint32_t>(function.values.size())};
+    phi.kind = ValueKind::Phi;
+    phi.type = type;
+    phi.location = owner.terminator.location;
+    phi.inline_site = owner.terminator.inline_site;
+    phi.incoming = {{left.id, x}, {right.id, y}};
+    join.values.insert(join.values.begin(), phi.id);
+    function.values.push_back(phi);
+    for (const auto& [id, value] : results) {
+        replacements.add(id, value);
+        removed.insert(id.value);
+    }
+    for (const auto id : right.values) removed.insert(id.value);
+    while (!left.values.empty()) {
+        const auto id = left.values.back();
+        auto& value = function.values[id.value];
+        // The same input can also occur unchanged in both arms.
+        const auto& other = function.values[paired.at(id.value).value];
+        for (std::size_t i = 0; i < value.operands.size(); ++i)
+            if (value.operands[i] == x && other.operands[i] == y) value.operands[i] = phi.id;
+        // No alias information unique to one path survives the choice.
+        value.type_classes = 0;
+        value.access_record.reset();
+        value.access_offset.reset();
+        value.access_begin = value.access_end = 0;
+        move_to_block_start(function, id, left.id, join.id);
+    }
+    owners.insert(owner.id.value);
+    return true;
+}
+
+bool sink_load_choices(ManagedFunction& function, const ManagedModule& managed,
+                       const hir::Module& module, const Subtarget& subtarget,
+                       const CompilerOptions& options, bool convert, bool price_size) {
+    if (module.function(function.source).naked) return false;
+    std::optional<UseLists> uses;
+    std::vector<bool> reachable;
+    ValueReplacements replacements;
+    std::unordered_set<std::uint32_t> removed, owners;
+    for (auto& block : function.blocks) {
+        if (block.predecessors.size() != 2 || block.values.empty() ||
+            function.values[block.values.front().value].kind != ValueKind::Phi) continue;
+        if (!uses) {
+            uses.emplace(function);
+            reachable = mir_reachable_blocks(function);
+        }
+        if (!reachable[block.id.value]) continue;
+        sink_load_choice(function, module, subtarget, options, block, *uses, replacements, removed, owners);
+    }
+    if (owners.empty()) return false;
+    replacements.apply(function);
+    remove_effectful_values(function, removed);
+    if (convert) if_convert_diamonds(function, managed, module, subtarget, options, &owners, false, price_size);
+    return true;
+}
+
 // Combines only such tests, whether or not a preset converts branches.
 bool combine_tests(ManagedFunction& function,
                    const hir::Module& hir_module,
@@ -43589,9 +43739,14 @@ void optimize_after_inlining(ManagedModule& module, hir::Module& hir_context,
                     : PassResult::unchanged();
             });
     }
-    // Values move toward their uses once the CFG cleanup has removed the
-    // forwarding blocks that code moved into them would keep; stores first,
-    // so that a value only a moved store reads can follow it.
+    // The remaining load diamonds can now share a selected address.
+    if (options.tree_sink && (if_conversion || size_goal)) {
+        pipeline.add(PassId::CodeSinking, [&](ManagedFunction& function, FunctionAnalysisManager&) {
+            return sink_load_choices(function, module, hir_module, subtarget, options, if_conversion,
+                                     price_size_selects) ? PassResult::changed_cfg() : PassResult::unchanged();
+        });
+    }
+    // Sink stores first so that a value only a moved store reads can follow it.
     if (options.tree_sink) {
         pipeline.add(
             PassId::CodeSinking,
