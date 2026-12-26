@@ -35,7 +35,12 @@ struct Work {
     void (*run)(void*);
     void* data;
 
-    void operator()() const { run(data); }
+    void operator()() const {
+        run(data);
+        // The compiler entry runs on a worker stack too. Its frame
+        // cache has the same lifetime as the caches of parallel jobs.
+        continuation_frames::clear_cache();
+    }
 };
 
 #if defined(_WIN32)
@@ -121,7 +126,6 @@ void run_jobs(std::size_t count, unsigned jobs,
     };
     Work work{[](void* data) {
         (*static_cast<decltype(drain)*>(data))();
-        continuation_frames::clear_cache();
     }, &drain};
     std::vector<Thread> threads;
     const auto extra = workers - 1;
