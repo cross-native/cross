@@ -615,7 +615,10 @@ private:
     void frame_memory(R data, unsigned bits, bool load, bool sign, R base, std::int64_t offset) {
         const auto last = offset + (fp(data) && bits > 32 && split_fp_access(load) ? 4 : 0);
         if (!std::in_range<std::int16_t>(offset) || !std::in_range<std::int16_t>(last)) {
-            const auto temp = address_reg(scratch_or(0, !load && data.id == 1 ? staging_gpr(function_, 0).value : 1));
+            // A reload can stand between a comparison into $at and its
+            // branch, so it forms the address in its own result.
+            const auto temp = address_reg(load && !fp(data) && data.id != base.id ? data.id
+                : scratch_or(0, !load && data.id == 1 ? staging_gpr(function_, 0).value : 1));
             add_frame_offset(temp, base, offset);
             base = temp;
             offset = 0;

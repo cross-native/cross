@@ -11326,6 +11326,7 @@ private:
             return name;
         };
         std::vector<std::optional<machine::StackSlotId>> eviction_slots(count);
+        const bool distant = local_splits && distant_slots(function);
         struct EdgeReloads {
             machine::BlockId from;
             std::vector<machine::Instruction> code;
@@ -11478,6 +11479,15 @@ private:
                 native::DenseSet operands(file.units.size());
                 const bool branch = instruction.kind == machine::InstructionKind::ConditionalBranch;
                 const auto live_units = occupied[i];
+                // The save of an evicted register and the restore of a floating
+                // one form the address of a distant slot in $at.
+                const auto names_at = [](const auto& registers) {
+                    return std::ranges::any_of(registers, [](machine::Register reg) {
+                        return reg.kind == machine::RegisterKind::Physical && reg.id == 1;
+                    });
+                };
+                const bool reads_at = distant && names_at(instruction.uses);
+                const bool writes_at = distant && names_at(instruction.defs);
                 std::unordered_set<std::uint32_t> branch_sources;
                 const bool simple = keeps_low_scratches(function, instruction);
                 const auto word = decode_opcode(instruction.opcode);
@@ -11614,7 +11624,9 @@ private:
                         // Split a live-through location around one instruction.
                         // Its old bits return before any later use. A branch
                         // has no local point at which to restore them.
-                        if (color == colors.end() && local_splits && !frame_values &&
+                        if (color == colors.end() && local_splits && !frame_values && !reads_at &&
+                            !(writes_at && function.virtual_register_classes[old.id] ==
+                                machine::VirtualRegisterClass::Floating) &&
                             (instruction.kind == machine::InstructionKind::Target ||
                              instruction.kind == machine::InstructionKind::Copy || branch ||
                              (indirect_call && !instruction.must_tail && &selected == &reads))) {

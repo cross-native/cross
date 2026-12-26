@@ -6101,6 +6101,21 @@ if(BUILD_TESTING)
             LABELS "check.runtime;arch.mips;backend.native;feature.optimization;profile.o32;isa.vr4300;isa.r3000;endian.big;endian.little;opt.${level}"
             SKIP_REGULAR_EXPRESSION "skipping MIPS")
     endforeach()
+    foreach(order big little)
+        add_test(NAME cross_mips_distant_compare_${order}
+            COMMAND "${CMAKE_COMMAND}"
+                    -DCC=$<TARGET_FILE:cross_cc>
+                    -DSOURCE=${CMAKE_SOURCE_DIR}/test/target/mips/distant_compare.x
+                    -DSTARTUP=${CMAKE_SOURCE_DIR}/test/support/mips_n64_entry_start.s
+                    -DLINKER=${CMAKE_SOURCE_DIR}/test/target/mips/bare-n64.ld
+                    -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/mips-distant-compare-${order}
+                    -DN64_ENDIAN=${order} -DRUNTIME_TIMEOUT=60
+                    "-DEXTRA_FLAGS=-Os -march=mips64r2"
+                    -P "${CMAKE_SOURCE_DIR}/test/target/mips/n64_runtime.cmake")
+        set_tests_properties(cross_mips_distant_compare_${order} PROPERTIES
+            LABELS "check.runtime;arch.mips;backend.native;feature.register_allocation;profile.n64;isa.mips64;endian.${order};opt.Os"
+            SKIP_REGULAR_EXPRESSION "skipping MIPS")
+    endforeach()
     foreach(frame FIXED REALIGNED)
         add_test(NAME cross_mips_distant_edges_${frame}
             COMMAND "${CMAKE_COMMAND}"
