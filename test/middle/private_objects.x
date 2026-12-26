@@ -136,6 +136,12 @@ static u32 [[used]] kept;
     run();
     return x + ticks;
 }
+[[noinline]] global void put_grid(u32 i, u32 j, u32 v) { grid[i][j] = v; }
+[[noinline]] global u32 change_grid(u32 i, u32 j, u32 v) {
+    const u32 before = grid[i][j];
+    put_grid(i, j, v);
+    return grid[i][j] - before;
+}
 [[noinline]] global u32 twice_grid(in u32 i, in u32 j, in u32 v) {
     const u32 x = grid[1][2];
     grid[i][j] = v;
@@ -240,6 +246,7 @@ global i32 test_entry() {
     if (twice_returned(where(), 6u32) != 10u32) return 11i32;
     grid[1][2] = 3u32;
     if (twice_grid(1u32, 2u32, 8u32) != 11u32 || twice_grid(2u32, 2u32, 1u32) != 16u32) return 12i32;
+    if (change_grid(1, 2, 27) != 19) return 24;
     exported = 2u32;
     if (twice_exported(&exported, 9u32) != 11u32) return 13i32;
     kept = 1u32;

@@ -1195,10 +1195,15 @@ bool AccessAnalysis::call_accesses(const ManagedValue& call, const MemoryAccess&
     if (!effects) return true;
     if ((read ? effects->reads_inaccessible : effects->writes_inaccessible) &&
         may_be_inaccessible(module_, at)) return true;
-    if (at.base == MemoryAddress::Base::Object && private_object({at.id})) {
-        const auto& objects = read ? effects->private_reads : effects->private_writes;
-        return !objects || std::ranges::find(*objects, hir::ObjectId{at.id}) != objects->end();
-    }
+    const auto& private_accesses = read ? effects->private_reads : effects->private_writes;
+    if (at.base == MemoryAddress::Base::Object && private_object({at.id}))
+        return !private_accesses || std::ranges::find(*private_accesses, hir::ObjectId{at.id}) != private_accesses->end();
+    // A second subscript or a pointer induction can hide a private base
+    // from decomposition in this body without changing the callee's summary.
+    if (at.base == MemoryAddress::Base::Value && !held_objects_.empty() &&
+        (!private_accesses || std::ranges::any_of(*private_accesses, [&](hir::ObjectId object) {
+            return held_objects_.contains(object.value);
+        }))) return true;
     // A later load may read only what a write of a kind it may read stored,
     // as may_read_written tells a load from an earlier store; a write to an
     // object may give it any kind.
