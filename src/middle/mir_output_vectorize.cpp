@@ -742,10 +742,11 @@ bool build_output_groups(ManagedFunction& trial, const ManagedFunction& original
     const auto index_bits = integer_bits(module, index_type);
     if (!index_bits || !integer_bits(module, tap_type)) return false;
     ValueId limit;
-    if (!std::has_single_bit(group_lanes)) {
-        const auto& n = original.values[original_bound.value];
-        if (n.kind != ValueKind::ConstantInteger) return false;
+    const auto& n = original.values[original_bound.value];
+    if (n.kind == ValueKind::ConstantInteger) {
         limit = b.constant(pre, index_type, n.integer - n.integer % group_lanes);
+    } else if (!std::has_single_bit(group_lanes)) {
+        return false;
     } else {
         const auto mask = b.constant(pre, index_type, (UINT64_MAX >> (64 - index_bits)) & -std::uint64_t(group_lanes));
         limit = b.binary(pre, index_type, BinaryOperation::BitAnd, *bound, mask);
@@ -850,9 +851,8 @@ bool build_output_groups(ManagedFunction& trial, const ManagedFunction& original
         g.packed_cost + g.address_cost - body_cost + streams * store_cost + 3;
     const auto scalar_work = lanes * (repeats * (scalar_body + (complete ? 0 : 2)) +
                                       g.scalar_cost + g.address_cost - scalar_body + 3);
-    const auto& work_bound = original.values[original_bound.value];
-    const auto groups_estimate = work_bound.kind == ValueKind::ConstantInteger
-        ? work_bound.integer / group_lanes : 1;
+    const auto groups_estimate = n.kind == ValueKind::ConstantInteger
+        ? n.integer / group_lanes : 1;
     const auto pre_size = trial.blocks[pre.value].values.size();
     const auto safe_limit = g.guarded_limit(source_store.operands[0], limit, pre);
     if (!safe_limit || group_cost >= scalar_work) return false;
@@ -884,8 +884,8 @@ bool build_output_groups(ManagedFunction& trial, const ManagedFunction& original
     price.static_work = body_cost + (g.packed_cost + g.address_cost - first_output_cost) +
                         (streams - 1) * store_cost;
     price.streams = streams;
-    if (streams > 1 && work_bound.kind == ValueKind::ConstantInteger) {
-        const auto extra = work_bound.integer % group_lanes - work_bound.integer % lanes;
+    if (streams > 1 && n.kind == ValueKind::ConstantInteger) {
+        const auto extra = n.integer % group_lanes - n.integer % lanes;
         price.group_work += extra * (scalar_work / group_lanes) / groups_estimate;
     }
     trial.blocks[groups.value].copies_priced = true;
@@ -893,7 +893,6 @@ bool build_output_groups(ManagedFunction& trial, const ManagedFunction& original
     const auto next = b.binary(finish, index_type, BinaryOperation::Add, index, step);
     trial.values[index.value].incoming[1].value = next;
 
-    const auto& n = original.values[original_bound.value];
     const bool once = streams > 1 && *safe_limit == limit && n.kind == ValueKind::ConstantInteger &&
                       n.integer / group_lanes == 1;
     if (complete && !once) price.broadcasts = std::move(g.uniform_reads);

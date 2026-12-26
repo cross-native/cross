@@ -41344,6 +41344,8 @@ void optimize_after_inlining(ManagedModule& module, hir::Module& hir_context,
                                analyses.loops().canonical_loops(), analyses.dominators(), analyses.uses()) ||
                            vectorize_loop_maps(function, hir_context, subtarget, options,
                                analyses.loops().canonical_loops(), analyses.uses(), module)) {
+                        // A constant count can rule out the scalar remainder.
+                        (void)fold_constant_branches(function);
                         analyses.invalidate(PreservedAnalyses::none());
                         outputs = true;
                     }
