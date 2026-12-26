@@ -104,7 +104,9 @@ if(NOT o2_float MATCHES "%xmm(3|4|5)")
 endif()
 
 extract_function("${o2_assembly}" allocated_fptr o2_fptr)
-if(NOT o2_fptr MATCHES "%xmm(3|4|5)")
+if(NOT o2_fptr MATCHES "mulsd[\t ]+%xmm1,[\t ]+%xmm0" OR
+   NOT o2_fptr MATCHES "addsd[^\r\n]+,[\t ]+%xmm0" OR
+   o2_fptr MATCHES "movaps")
     message(FATAL_ERROR
         "-O2 did not preserve fptr's floating-register class\n${o2_fptr}")
 endif()
@@ -213,8 +215,11 @@ foreach(spill IN LISTS split_stores)
     if(spill MATCHES "%(xmm[0-5]),[\t ]+([0-9]+)\\(%rsp\\)")
         set(split_register "${CMAKE_MATCH_1}")
         set(split_home "${CMAKE_MATCH_2}")
+        # With the return value in XMM0, ADD can consume the spill directly.
         if(after_split_call MATCHES
-           "movsd[\t ]+${split_home}\\(%rsp\\),[\t ]+%${split_register}([\t \r\n]|$)")
+           "movsd[\t ]+${split_home}\\(%rsp\\),[\t ]+%${split_register}([\t \r\n]|$)" OR
+           after_split_call MATCHES
+           "addsd[\t ]+${split_home}\\(%rsp\\),[\t ]+%xmm0([\t \r\n]|$)")
             set(matched_split TRUE)
             break()
         endif()

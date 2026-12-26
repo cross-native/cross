@@ -25,7 +25,12 @@ def expect(code, name, wanted=(), unwanted=()):
 
 _, code = bodies()
 loads = r"\bmovss\s+[^%]"
-expect(code, "gain", [r"mulss\s+weights\+12\(%rip\)", r"subss\s+\.L\S+float\S*\(%rip\)"], [loads])
+# When the argument and result share XMM0, both reads can fold.
+# With distinct endpoints the load can also start the result in XMM0.
+_, sysv = bodies("-mabi=sysv_abi")
+literal = r"subss\s+\.L\S+float\S*\(%rip\)"
+expect(sysv, "gain", [r"mulss\s+weights\+12\(%rip\)", literal], [loads])
+expect(code, "gain", [r"\bmulss\b", r"(?:mulss|movss)\s+weights\+12\(%rip\)", literal], [r"\bmovaps\b"])
 # The store may write what was read before it.
 expect(code, "kept", [r"(?s)movss\s+weights\+8\(%rip\).*movss\s+%\w+, 0\("])
 expect(code, "kept_sum", [r"(?s)movl\s+words\+36\(%rip\).*movl\s+%\w+, 0\("])
@@ -54,5 +59,5 @@ expect(code, "across", [r"mulss\s+\d+\(%rsp\)"])
 names = r"(?:items|words|weights|wide|longs|flags|small|counter|where|port|calls)"
 text, _ = bodies("-fPIC")
 assert not re.search(rf"\${names}\b|\b{names}[-+\d]*\(,|\b{names}[-+\d]*\(%(?!rip)", text), text
-_, plain = bodies("-fno-fold-memory-operands")
+_, plain = bodies("-mabi=sysv_abi", "-fno-fold-memory-operands")
 expect(plain, "gain", [loads])

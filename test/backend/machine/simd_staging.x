@@ -77,3 +77,41 @@ global f32 simd_lane_output[8];
     return seed ^ data[0] ^ data[1] ^ data[2] ^ data[3] ^
            data[4] ^ data[5] ^ data[6] ^ data[7];
 }
+
+// Parallel copies on the edges of the unrolled comparisons must
+// preserve all the other lanes for the second pass.
+global void simd_order(f32 *p) {
+    for (i32 j = 0; j < 2; ++j)
+        for (i64 i = 0; i + 1 < 12; ++i)
+            if (p[i] > p[i + 1]) {
+                f32 t = p[i];
+                p[i] = p[i + 1];
+                p[i + 1] = t;
+            }
+}
+
+global f64 simd_abc(in f64 x, in f64 y, in f64 z) {
+    return x * y + z;
+}
+global f64 simd_right(in f64 x, in f64 y, in f64 z) {
+    return (z - x) / y;
+}
+global f64 simd_choose(in f64 x, in f64 y, in f64 z, in i32 k) {
+    const f64 a = k ? x : z;
+    const f64 b = k ? y : x;
+    return a - b + z;
+}
+
+global f64 simd_pressure(volatile f64 *p) {
+    const f64 a = p[0], b = p[1], c = p[2], d = p[3];
+    const f64 e = p[4], f = p[5], g = p[6], h = p[7];
+    const f64 i = p[8], j = p[9], k = p[10], l = p[11];
+    const f64 m = p[12], n = p[13], o = p[14], q = p[15];
+    return a + b + c + d + e + f + g + h + i + j + k + l + m + n + o + q;
+}
+
+[[abi("sysv_abi")]] global f64 simd_varargs(in f64 x, ...);
+
+global f64 simd_call(in f64 x, in f64 y, in f64 z) {
+    return simd_varargs(z, x, y) + x;
+}

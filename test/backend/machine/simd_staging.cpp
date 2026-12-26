@@ -1,9 +1,11 @@
 // Copyright (C) 2026 Cross contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+#include <cstdarg>
 #include <cstdint>
 #include <cstdio>
 #include <limits>
+#include <utility>
 
 #if TEST_MS_ABI
 #define ABI __attribute__((ms_abi))
@@ -25,6 +27,21 @@ extern double simd_pairs[2][2];
 extern float simd_table[8];
 extern float simd_lane_output[8];
 
+__attribute__((sysv_abi)) double simd_varargs(double x, ...) {
+    va_list args;
+    va_start(args, x);
+    double y = va_arg(args, double);
+    double z = va_arg(args, double);
+    va_end(args);
+    return x - y * z;
+}
+
+ABI double simd_call(double, double, double);
+ABI void simd_order(float*);
+ABI double simd_abc(double, double, double);
+ABI double simd_right(double, double, double);
+ABI double simd_choose(double, double, double, int);
+ABI double simd_pressure(volatile double*);
 ABI void simd_compare();
 ABI void simd_shuffle();
 ABI float simd_lanes(std::uintptr_t, float);
@@ -36,11 +53,27 @@ ABI std::uint32_t simd_reduce_octet(std::uint32_t);
 }
 
 int main() {
+    double data[16];
+    for (int i = 0; i < 16; ++i) data[i] = i + 1;
+    if (simd_pressure(data) != 136.0 || simd_call(3, -4, 13) != 28) return 1;
+    if (simd_abc(3, -4, 13) != 1 || simd_right(3, -4, 13) != -2.5) return 1;
+    if (simd_choose(3, -4, 13, 1) != 20 || simd_choose(3, -4, 13, 0) != 23) return 1;
     const auto require = [](bool condition, const char* operation, unsigned lane) {
         if (!condition) std::fprintf(stderr, "%s failed at lane %u\n", operation, lane);
         return condition;
     };
     bool correct = true;
+    for (unsigned mask = 0; mask < 4096; ++mask) {
+        float actual[12], expected[12];
+        for (int i = 0; i < 12; ++i)
+            actual[i] = expected[i] = static_cast<float>(mask & (1u << i) ? i + 1 : -i - 1);
+        for (int pass = 0; pass < 2; ++pass)
+            for (int i = 0; i + 1 < 12; ++i)
+                if (expected[i] > expected[i + 1]) std::swap(expected[i], expected[i + 1]);
+        simd_order(actual);
+        for (unsigned i = 0; i < 12; ++i)
+            if (!require(actual[i] == expected[i], "ordered lanes", i)) return 1;
+    }
     std::uint32_t xor_expected = 12;
     for (unsigned lane = 0; lane < 16; ++lane) {
         simd_words[0][lane] = (lane % 3 == 0 ? 0x80000000u : 0u) + 7 * lane;

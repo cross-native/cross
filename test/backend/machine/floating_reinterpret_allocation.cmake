@@ -71,11 +71,12 @@ foreach(level O2 O3 Os Oz)
                 "Oz did not cache spare volatile floating literals\n${polynomial}")
         endif()
         # The loop test branches either to its exit, with the body next,
-        # or back to the body laid out before it; never jcc then jmp.
+        # or back to the body laid out before it. The exit can return
+        # directly when the accumulator already occupies XMM0.
         if((NOT polynomial MATCHES
             "cmpq[^\r\n]*\r?\n[\t ]+j(ae|e)[^\r\n]*\r?\n[.]Lcross[.]machine[^:]*:\r?\n[\t ]+movsd" AND
             NOT polynomial MATCHES
-            "cmpq[^\r\n]*\r?\n[\t ]+j(b|ne)[^\r\n]*\r?\n[.]Lcross[.]machine[^:]*:\r?\n[\t ]+mov(sd|aps)[\t ]+%xmm") OR
+            "cmpq[^\r\n]*\r?\n[\t ]+j(b|ne)[^\r\n]*\r?\n[.]Lcross[.]machine[^:]*:\r?\n[\t ]+(retq|mov(sd|aps)[\t ]+%xmm)") OR
            polynomial MATCHES "\n[\t ]+j[a-ln-z][a-z]*[\t ][^\r\n]*\r?\n[\t ]+jmp")
             message(FATAL_ERROR
                 "nested polynomial loop body is not the fallthrough edge\n"

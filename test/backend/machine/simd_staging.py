@@ -54,6 +54,18 @@ for mode, flags in (("colored", []), ("spilled", ["-fno-register-allocation"])):
     dump = run(args.cc, "-target", "x86_64-unknown-linux-gnu", f"-mabi={args.abi}",
                "-O3", f"-march={arch}", "-fno-eval-calls", *flags, "--print-machine-after=final",
                "-c", fixture / f"{stem}.x", "-o", obj)
+    if not compound and mode == "colored" and args.isa == "sse2":
+        asm = args.output / "colored.s"
+        run(args.cc, "-target", "x86_64-unknown-linux-gnu", f"-mabi={args.abi}", "-O3",
+            "-fno-eval-calls", "-fcheck-machine-writes", "-S", fixture / f"{stem}.x", "-o", asm)
+        text = asm.read_text()
+        abc = text.split("\nsimd_abc:\n")[1].split("\n.size simd_abc,")[0]
+        assert "movaps" not in abc and all(f"%xmm{i}" in abc for i in range(3)), abc
+        call = text.split("\nsimd_call:\n")[1].split("\n.size simd_call,")[0]
+        assert re.search(r"movb\s+\$3, %al", call), call
+        if args.abi == "sysv_abi":
+            pressure = text.split("\nsimd_pressure:\n")[1].split("\n.size simd_pressure,")[0]
+            assert len(set(re.findall(r"%xmm[0-9]+", pressure))) == 16 and "%rsp" not in pressure, pressure
     for form in forms:
         assert f"x86.simd.{form}" in dump, f"{mode} {args.isa} lacks {form}\n{dump}"
     assert not re.search(r"x86\.(vcmp\.|vreduce\.|vextract |vinsert |vsplat[ .]|vbroadcast\.|vbswap16)", dump)

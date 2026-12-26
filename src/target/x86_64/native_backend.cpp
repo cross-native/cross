@@ -20587,7 +20587,14 @@ private:
                     else if (address != input) add(Kind::ReadAfterWrite, i, 0);
                 }
             }
-            if (op == Opcode::Vcast && target.mode.bits != input.mode.bits) late(0);
+            if (op == Opcode::Vcast && target.mode.bits != input.mode.bits) {
+                // Unpacking the low half reads it before overwriting the
+                // destination. Lane-by-lane conversion still needs the rest.
+                if (packed_word_extension(instruction, current_, subtarget_, options_))
+                    add(Kind::Prefer, 0);
+                else
+                    late(0);
+            }
             if (op == Opcode::VreduceAddOrdered) {
                 late(count - 1);
                 if (count == 2) add(Kind::Prefer, 0);
@@ -20610,6 +20617,7 @@ private:
                 (base == Opcode::Shl || base == Opcode::ShrS || base == Opcode::ShrU);
             const bool legacy_float = !subtarget_.has_feature(Feature::Avx) &&
                 (op == Opcode::Fsub || op == Opcode::Fdiv ||
+                 op == Opcode::Vsub || op == Opcode::Vsdiv || op == Opcode::VshuffleSingles ||
                  op == Opcode::FselectMin || op == Opcode::FselectMax ||
                  (op == Opcode::Vextremum && vector_shape(instruction).floating));
             if ((base == Opcode::Sub || legacy_shift || legacy_float) &&
@@ -21536,6 +21544,32 @@ private:
             };
         // These expansions write RAX/RCX only to stage a home-resident
         // operand or result.
+        const auto simd_scratch = [](const char* name) {
+            return machine::PhysicalRegisterId{find_register_view(name)->storage_id};
+        };
+        const std::array scratches{simd_scratch("xmm0"), simd_scratch("xmm1"), simd_scratch("xmm2")};
+        // These clobbers describe staging only. A selected register
+        // operand or result avoids the fixed scratch altogether.
+        const auto home_only_simd = [](const machine::Instruction& op) {
+            using O = Opcode;
+            const auto code = op.kind == machine::InstructionKind::ConditionalBranch
+                ? op.condition_predicate : op.opcode;
+            if (code == O::Sitofp || code == O::Fptosi || code == O::Uitofp || code == O::Fptoui) {
+                const auto from = op.uses.front().mode.bits;
+                const auto to = op.defs.front().mode.bits;
+                return from <= 64 && to <= 64 && !(code == O::Uitofp && from == 64) &&
+                    !(code == O::Fptoui && to == 64);
+            }
+            return code == O::FrameLoad || code == O::FrameStore ||
+                code == O::FindexedLoad || code == O::FindexedStore ||
+                code == O::FpointerLoad || code == O::FpointerStore ||
+                code == O::Fload || code == O::Fstore ||
+                code == O::FglobalLoad || code == O::FglobalStore ||
+                code == O::VpointerLoad || code == O::VpointerStore ||
+                code == O::VindexedLoad || code == O::VindexedStore ||
+                code == O::FcmpLt || code == O::FcmpGt || code == O::FcmpLe ||
+                code == O::FcmpGe || code == O::FcmpEq || code == O::FcmpNe;
+        };
         const auto folded_compare = [](const machine::Instruction& instruction) {
             const auto opcode = instruction.kind ==
                     machine::InstructionKind::ConditionalBranch
@@ -21863,6 +21897,8 @@ private:
                         if (clobber.kind != machine::RegisterKind::Physical) continue;
                         // A folded comparison uses RDX only when an operand is in its home.
                         if (rdx && clobber.id == rdx->storage_id && folded_compare(*item)) continue;
+                        if ((clobber.id == scratches[0].value || clobber.id == scratches[1].value) &&
+                            home_only_simd(*item)) continue;
                         reserve(*item, {clobber.id}, {Scope::Across, Scope::Uses, Scope::Defs});
                     }
                 }
@@ -22115,12 +22151,6 @@ private:
             [&](const RegisterView& candidate) {
                 return current_function_may_clobber(candidate);
             };
-        const auto simple_interface_type = [&](hir::TypeId type) {
-            const auto& value = hir_.type(type);
-            return value.kind == hir::Type::Kind::Pointer ||
-                   (value.kind == hir::Type::Kind::Builtin &&
-                    !is_floating(hir_, type));
-        };
         const auto is_simd_register = [&](machine::Register reg) {
             return reg.kind == machine::RegisterKind::Virtual &&
                    reg.id < count &&
@@ -22132,233 +22162,94 @@ private:
         const bool emitter_may_form_fma =
             floating_contraction(options_) &&
             subtarget_.has_feature(Feature::Fma);
-        const auto rematerialized = [&](machine::Register value)
-            -> const machine::ImmediateOperand* {
-            if (value.kind != machine::RegisterKind::Virtual ||
-                value.id >= current_.rematerialized_immediates.size()) {
-                return nullptr;
+        // A home operand or result can make an otherwise register-only
+        // operation stage through XMM0-XMM2. Use the same conditional
+        // reservations as for GPRs. Fixed expansions still reserve their
+        // scratches even when every operand has a color.
+        const auto simd_register_form = [&](const machine::Instruction& op) {
+            using O = Opcode;
+            const auto code = op.opcode;
+            if (op.kind == machine::InstructionKind::Copy || is_phi(op)) return true;
+            if (emitter_may_form_fma && (code == O::Fadd || code == O::Fmul ||
+                                         code == O::Vadd || code == O::Vmul)) return false;
+            if (!scalar_float_arithmetic(binary_base_opcode(code)).empty() ||
+                code == O::Fparameter || code == O::Fconstant ||
+                home_only_simd(op) ||
+                code == O::Fneg || code == O::Fiszero || code == O::Fextend ||
+                code == O::Ftruncate || code == O::Freinterpret ||
+                code == O::Vload || code == O::Vstore || code == O::Vconstant ||
+                code == O::Vadd || code == O::Vsub || code == O::Vsdiv || code == O::VshuffleSingles ||
+                code == O::Vand || code == O::Vor || code == O::Vxor) return true;
+            if (code == O::Vmul) {
+                // Integer multiply may synthesize the product in fixed
+                // registers even when the inputs themselves are resident.
+                const auto* shape = op.operands.empty() ? nullptr :
+                    std::get_if<machine::ImmediateOperand>(&op.operands.back());
+                return shape && ((shape->high & (1ULL << 32U)) ||
+                    (shape->value != 64 && subtarget_.has_feature(Feature::Avx2)));
             }
-            const auto& immediate =
-                current_.rematerialized_immediates[value.id];
-            return immediate ? &*immediate : nullptr;
+            if (!subtarget_.has_feature(Feature::Avx2)) return false;
+            if (code == O::Vextract)
+                return op.operands.size() >= 2 && std::holds_alternative<machine::ImmediateOperand>(op.operands[1]);
+            return code == O::VandNot || code == O::VsignMask || code == O::Vsplat ||
+                code == O::VsplatConstant || code == O::Vbswap16 || code == O::Vbswap16Mask ||
+                code == O::Vselect || code == O::VselectSign || has_property(code, OpcodeProperty::Reduction);
         };
-        // XMM2 is the last conventional emitter scratch. Admit it only as a
-        // cache for reconstructible scalar literals, and only when every
-        // selected operation either leaves it untouched or models its
-        // physical clobber. Nonzero RHS literals become RIP-relative memory
-        // operands; zero or two-literal arithmetic would need XMM2 itself and
-        // therefore fails this proof.
-        const bool literal_xmm2_safe =
-            subtarget_.has_feature(Feature::Avx2) && !emitter_may_form_fma &&
-            std::none_of(
-                current_.virtual_register_classes.begin(),
-                current_.virtual_register_classes.end(),
-                [](machine::VirtualRegisterClass value) {
-                    return value == machine::VirtualRegisterClass::Vector;
-                }) &&
-            std::all_of(
-                current_.blocks.begin(), current_.blocks.end(),
-                [&](const machine::Block& block) {
-                    return std::all_of(
-                        block.instructions.begin(), block.instructions.end(),
-                        [&](const machine::Instruction& instruction) {
-                            if (instruction.kind ==
-                                machine::InstructionKind::Call) {
-                                return false;
-                            }
-                            if (has_property(instruction.opcode,
-                                             OpcodeProperty::Vector)) {
-                                return false;
-                            }
-                            if (scalar_float_arithmetic(instruction.opcode).empty()) {
-                                return true;
-                            }
-                            if (instruction.uses.size() != 2) return false;
-                            const auto* left =
-                                rematerialized(instruction.uses[0]);
-                            const auto* right =
-                                rematerialized(instruction.uses[1]);
-                            const bool commutative =
-                                instruction.opcode == Opcode::Fadd ||
-                                instruction.opcode == Opcode::Fmul;
-                            if (commutative) {
-                                if (left && right) return false;
-                                const auto* literal = left ? left : right;
-                                return !literal || literal->value != 0;
-                            }
-                            return !left && (!right || right->value != 0);
-                        });
-                });
-        const bool extra_simd_colors_safe =
-            subtarget_.has_feature(Feature::Avx2) &&
-            std::all_of(
-                entity.parameters.begin(), entity.parameters.end(),
-                [&](const hir::Parameter& parameter) {
-                    return parameter.mode == ParameterMode::In &&
-                           simple_interface_type(parameter.type);
-                }) &&
-            std::all_of(
-                current_.blocks.begin(), current_.blocks.end(),
-                [&](const machine::Block& block) {
-                    return std::all_of(
-                        block.instructions.begin(),
-                        block.instructions.end(),
-                        [&](const machine::Instruction& instruction) {
-                            if (instruction.kind ==
-                                    machine::InstructionKind::Call ||
-                                has_property(instruction.opcode,
-                                             OpcodeProperty::Aggregate) ||
-                                has_property(instruction.opcode,
-                                             OpcodeProperty::Atomic)) {
-                                return false;
-                            }
-                            if (instruction.kind !=
-                                    machine::InstructionKind::Target) {
-                                return true;
-                            }
-                            const bool has_simd = std::any_of(
-                                instruction.uses.begin(),
-                                instruction.uses.end(),
-                                is_simd_register) ||
-                                std::any_of(
-                                    instruction.defs.begin(),
-                                    instruction.defs.end(),
-                                    is_simd_register);
-                            if (!has_simd) return true;
-                            if (emitter_may_form_fma &&
-                                (instruction.opcode == Opcode::Fadd ||
-                                 instruction.opcode == Opcode::Fmul ||
-                                 instruction.opcode == Opcode::Vadd ||
-                                 instruction.opcode == Opcode::Vmul)) {
-                                return false;
-                            }
-                            if (instruction.opcode == Opcode::Vmul) {
-                                const auto* shape = instruction.operands.empty()
-                                    ? nullptr
-                                    : std::get_if<machine::ImmediateOperand>(
-                                          &instruction.operands.back());
-                                if (shape && shape->value == 64 &&
-                                    (shape->high & (1ULL << 32U)) == 0) {
-                                    return false;
-                                }
-                            }
-                            if (instruction.opcode == Opcode::Vextract) {
-                                return instruction.operands.size() >= 2 &&
-                                    std::holds_alternative<
-                                        machine::ImmediateOperand>(
-                                            instruction.operands[1]);
-                            }
-                            if (has_property(instruction.opcode,
-                                             OpcodeProperty::Reduction)) {
-                                return true;
-                            }
-                            const auto base = binary_base_opcode(
-                                instruction.opcode);
-                            return instruction.opcode == Opcode::Fparameter ||
-                                   instruction.opcode == Opcode::Fconstant ||
-                                   instruction.opcode == Opcode::Fphi ||
-                                   instruction.opcode == Opcode::FindexedLoad ||
-                                   instruction.opcode == Opcode::FrameLoad ||
-                                   instruction.opcode == Opcode::FrameStore ||
-                                   !scalar_float_arithmetic(base).empty() ||
-                                   instruction.opcode == Opcode::Vphi ||
-                                   instruction.opcode == Opcode::VsignMask ||
-                                   instruction.opcode == Opcode::Vsplat ||
-                                   instruction.opcode ==
-                                       Opcode::VsplatConstant ||
-                                   instruction.opcode == Opcode::Vconstant ||
-                                   instruction.opcode == Opcode::Vadd ||
-                                   instruction.opcode == Opcode::Vsub ||
-                                   instruction.opcode == Opcode::Vand ||
-                                   instruction.opcode == Opcode::VandNot ||
-                                   instruction.opcode == Opcode::Vor ||
-                                   instruction.opcode == Opcode::Vxor ||
-                                   instruction.opcode == Opcode::Vbswap16 ||
-                                   instruction.opcode == Opcode::Vbswap16Mask ||
-                                   instruction.opcode == Opcode::Vmul ||
-                                   instruction.opcode == Opcode::VmulImm ||
-                                   instruction.opcode == Opcode::Vsdiv ||
-                                   instruction.opcode == Opcode::Vselect ||
-                                   instruction.opcode ==
-                                       Opcode::VselectSign ||
-                                   instruction.opcode ==
-                                       Opcode::VindexedLoad ||
-                                   instruction.opcode ==
-                                       Opcode::VindexedStore ||
-                                   instruction.opcode == Opcode::Vload ||
-                                   instruction.opcode == Opcode::Vstore;
-                        });
-                });
-        // XMM0-XMM2 are the emitter's SIMD temporaries: it stages SIMD
-        // operands and results that live in their homes, variable lanes, and
-        // memory-class and aggregate copies through them. The audited leaf
-        // path keeps every SIMD value resident (an unassigned one withdraws
-        // XMM0/XMM1 below); elsewhere, and around a value that never is, a
-        // value live across such an instruction or read by it takes none of
-        // them, even through return-endpoint affinity. Scalar arithmetic
-        // reads its left operand in place unless it may fuse into an FMA.
-        {
-            const auto never_resident = [&](machine::Register reg) {
-                return is_simd_register(reg) && !eligible[reg.id];
-            };
-            const auto stages_simd =
-                [&](const machine::Instruction& instruction) {
-                    if (instruction.kind == machine::InstructionKind::Call ||
-                        instruction.kind == machine::InstructionKind::Return ||
-                        fixed_register_copy(instruction)) {
-                        return false;
-                    }
-                    const auto touches = [&](const auto& predicate) {
-                        return std::any_of(instruction.uses.begin(),
-                                           instruction.uses.end(),
-                                           predicate) ||
-                               std::any_of(instruction.defs.begin(),
-                                           instruction.defs.end(),
-                                           predicate);
-                    };
-                    return has_property(instruction.opcode,
-                                        OpcodeProperty::Aggregate) ||
-                           has_property(instruction.opcode,
-                                        OpcodeProperty::Atomic) ||
-                           has_operand_of_class(
-                               instruction,
-                               machine::VirtualRegisterClass::Memory) ||
-                           touches(never_resident) ||
-                           // load_vector rebuilds zero in its operand scratch.
-                           // The definition emits nothing and a resident phi
-                           // edge zeroes the destination directly.
-                           (!is_phi(instruction) && std::ranges::any_of(instruction.uses, [&](auto reg) {
-                               return is_simd_register(reg) && is_rematerialized_zero_vector(current_, reg);
-                           })) ||
-                           (!extra_simd_colors_safe &&
-                            touches(is_simd_register));
+        for (auto& block : current_.blocks) {
+            for (auto& op : block.instructions) {
+                if (op.kind == machine::InstructionKind::Call || op.kind == machine::InstructionKind::Return ||
+                    fixed_register_copy(op)) continue;
+                const auto touches = [&](const auto& predicate) {
+                    return std::ranges::any_of(op.uses, predicate) || std::ranges::any_of(op.defs, predicate);
                 };
-            for (auto& block : current_.blocks) {
-                for (auto& instruction : block.instructions) {
-                    if (!stages_simd(instruction)) continue;
-                    const auto base = binary_base_opcode(instruction.opcode);
-                    const bool left_in_place =
-                        !emitter_may_form_fma && instruction.kind == machine::InstructionKind::Target &&
-                        !scalar_float_arithmetic(base).empty() &&
-                        !instruction.uses.empty() && instruction.uses.front().mode.bits <= 64;
-                    std::optional<machine::VirtualRegisterId> exempt;
-                    if (left_in_place && instruction.uses.front().kind == machine::RegisterKind::Virtual) {
-                        const auto id = instruction.uses.front().id;
-                        const auto repeats = [&](machine::Register reg) {
-                            return reg.kind == machine::RegisterKind::Virtual && reg.id == id;
-                        };
-                        if (std::none_of(instruction.uses.begin() + 1, instruction.uses.end(), repeats))
-                            exempt = machine::VirtualRegisterId{id};
+                const bool fixed = has_property(op.opcode, OpcodeProperty::Aggregate) ||
+                    has_property(op.opcode, OpcodeProperty::Atomic) ||
+                    has_operand_of_class(op, machine::VirtualRegisterClass::Memory);
+                if (!fixed && !touches(is_simd_register)) continue;
+                const bool stage = fixed || !simd_register_form(op) || touches([&](auto reg) {
+                    return is_simd_register(reg) && (!eligible[reg.id] ||
+                        (!is_phi(op) && is_rematerialized_zero_vector(current_, reg)));
+                });
+                if (!stage && !is_phi(op)) {
+                    // An uncached literal has no defining instruction.
+                    // A nonzero RHS can be read from the pool, so leaving
+                    // it there must not displace other cached literals.
+                    if (op.opcode == Opcode::Fconstant && !op.defs.empty() &&
+                        rematerialized_immediate(current_, op.defs.front())) continue;
+                    std::optional<std::uint32_t> pooled;
+                    if (!scalar_float_arithmetic(op.opcode).empty() && op.uses.size() == 2 &&
+                        double_literal_pool(options_)) {
+                        auto lhs = op.uses[0], rhs = op.uses[1];
+                        if ((op.opcode == Opcode::Fadd || op.opcode == Opcode::Fmul) &&
+                            rematerialized_immediate(current_, lhs)) std::swap(lhs, rhs);
+                        const auto* literal = rematerialized_immediate(current_, rhs);
+                        if (literal && literal->value && !rematerialized_immediate(current_, lhs))
+                            pooled = rhs.id;
                     }
-                    for (const auto name : {"xmm0", "xmm1", "xmm2"}) {
-                        if (const auto* view = find_register_view(name)) {
-                            const machine::PhysicalRegisterId unit{view->storage_id};
-                            reserve(instruction, unit, {Scope::Across});
-                            reserve(instruction, unit, {Scope::Uses}, exempt);
-                            if (is_phi(instruction))
-                                reserve(instruction, unit, {Scope::PhiUses, Scope::PhiDefs});
-                        }
-                    }
+                    machine::HomeRegisterEffect effect;
+                    effect.units.assign(scratches.begin(), scratches.end());
+                    for (const auto* operands : {&op.uses, &op.defs})
+                        for (const auto reg : *operands)
+                            if (is_simd_register(reg) && pooled != reg.id)
+                                effect.when_unassigned.push_back({reg.id});
+                    op.home_register_effects.push_back(std::move(effect));
+                }
+                if (!stage) continue;
+                const auto base = binary_base_opcode(op.opcode);
+                const bool left_in_place = !emitter_may_form_fma &&
+                    op.kind == machine::InstructionKind::Target && !scalar_float_arithmetic(base).empty() &&
+                    !op.uses.empty() && op.uses.front().mode.bits <= 64;
+                std::optional<machine::VirtualRegisterId> exempt;
+                if (left_in_place && op.uses.front().kind == machine::RegisterKind::Virtual) {
+                    const auto id = op.uses.front().id;
+                    if (std::none_of(op.uses.begin() + 1, op.uses.end(), [&](auto reg) {
+                        return reg.kind == machine::RegisterKind::Virtual && reg.id == id;
+                    })) exempt = machine::VirtualRegisterId{id};
+                }
+                for (const auto unit : scratches) {
+                    reserve(op, unit, {Scope::Across});
+                    reserve(op, unit, {Scope::Uses}, exempt);
+                    if (is_phi(op)) reserve(op, unit, {Scope::PhiUses, Scope::PhiDefs});
                 }
             }
         }
@@ -22428,23 +22319,17 @@ private:
                                       extra.begin(), extra.end());
             }
         }
-        if (extra_simd_colors_safe) {
-            // Preserve the established low-register preference for ordinary
-            // code, then use XMM0/XMM1 before paying any callee-save cost.
-            const auto extra = collect_colors({"xmm0", "xmm1"}, true);
+        {
+            // Prefer established colors, then the low volatile registers
+            // before the first preserved register on Windows.
+            const auto extra = collect_colors({"xmm0", "xmm1", "xmm2"}, true);
             const auto first_preserved = std::find_if(
                 floating_colors.begin(), floating_colors.end(),
                 [&](machine::PhysicalRegisterId color) {
                     const auto* view = canonical_storage_view(color);
                     return view && !function_may_clobber(*view);
                 });
-            floating_colors.insert(first_preserved,
-                                   extra.begin(), extra.end());
-        }
-        std::optional<machine::PhysicalRegisterId> literal_xmm2_color;
-        if (literal_xmm2_safe && extra_simd_colors_safe) {
-            const auto extra = collect_colors({"xmm2"}, true);
-            if (!extra.empty()) literal_xmm2_color = extra.front();
+            floating_colors.insert(first_preserved, extra.begin(), extra.end());
         }
         // A loop-carried result is commonly a phi rather than the final
         // producer immediately preceding `return`. Once the leaf audit has
@@ -22816,6 +22701,14 @@ private:
                     operation.opcode == Opcode::VwordUnsignedHigh) return {{0, 0}, {0, 1}};
                 if (operation.opcode == Opcode::VwordZipLow || operation.opcode == Opcode::VwordZipHigh)
                     return {{0, 0}};
+                if (!avx && operation.defs.size() == 1 && operation.uses.size() == 2 &&
+                    operation.defs.front().mode.bits == 128) {
+                    if (operation.opcode == Opcode::Vadd || operation.opcode == Opcode::Vmul ||
+                        operation.opcode == Opcode::Vand || operation.opcode == Opcode::Vor ||
+                        operation.opcode == Opcode::Vxor) return {{0, 0}, {0, 1}};
+                    if (operation.opcode == Opcode::Vsub || operation.opcode == Opcode::Vsdiv ||
+                        operation.opcode == Opcode::VshuffleSingles) return {{0, 0}};
+                }
                 if (operation.defs.size() != 1 || operation.uses.empty() ||
                     operation.defs.front().mode.bits > 64) return {};
                 const auto base = x86_64::base_opcode(operation.opcode);
@@ -23006,7 +22899,6 @@ private:
                     };
                     if (literal) {
                         std::erase_if(value.candidates, [&](auto color) { return own.preserved_bits[color.first]; });
-                        append(literal_xmm2_color);
                         value.rematerializable = true;
                     }
                     append(direct_return_endpoints[id]);
@@ -23136,8 +23028,7 @@ private:
                 }
             }
 
-            native::settle_home_register_effects(current_, file, own, policy, problem,
-                                                 file.class_for(machine::VirtualRegisterClass::Integer, 64));
+            native::settle_home_register_effects(current_, file, own, policy, problem);
             if (options_.cprop_registers) {
                 problem.home_effects = home_effects;
                 native::recolor_copies(current_, file, own, policy, problem,
@@ -23193,6 +23084,21 @@ private:
             if (!assigned(branch->uses.front())) append_fixed_clobber(*branch, "rdx", machine::i64);
         for (auto& block : current_.blocks) {
             for (auto& instruction : block.instructions) {
+                // Edge copy cycles use physical liveness to find a free
+                // scratch. A conditional clobber left on a register form
+                // would hide a live value from that search.
+                if (!instruction.clobbers.empty() && home_only_simd(instruction)) {
+                    const auto needs_home = [&](machine::Register reg) {
+                        return is_simd_register(reg) && !assigned(reg);
+                    };
+                    if (std::ranges::none_of(instruction.uses, needs_home) &&
+                        std::ranges::none_of(instruction.defs, needs_home)) {
+                        std::erase_if(instruction.clobbers, [&](machine::Register reg) {
+                            return reg.kind == machine::RegisterKind::Physical &&
+                                (reg.id == scratches[0].value || reg.id == scratches[1].value);
+                        });
+                    }
+                }
                 if (!rdx || !folded_compare(instruction) ||
                     !current_.virtual_register_assignments[instruction.uses.front().id]) {
                     continue;
@@ -23204,39 +23110,6 @@ private:
             }
         }
 
-        // The audited leaf path assumes every SIMD operand is resident. If
-        // pressure still leaves one in a fallback home, withdraw XMM0/XMM1
-        // assignments so the emitter may use those conventional scratches
-        // without aliasing a live allocated value.
-        if (extra_simd_colors_safe) {
-            bool unassigned_simd = false;
-            for (std::uint32_t id = 0; id < count; ++id) {
-                const auto value_class =
-                    current_.virtual_register_classes[id];
-                if ((value_class ==
-                         machine::VirtualRegisterClass::Floating ||
-                     value_class ==
-                         machine::VirtualRegisterClass::Vector) &&
-                    eligible[id] &&
-                    !current_.rematerialized_immediates[id] &&
-                    !current_.virtual_register_assignments[id]) {
-                    unassigned_simd = true;
-                    break;
-                }
-            }
-            if (unassigned_simd) {
-                const auto* xmm0 = find_register_view("xmm0");
-                const auto* xmm1 = find_register_view("xmm1");
-                for (auto& assignment :
-                     current_.virtual_register_assignments) {
-                    if (!assignment) continue;
-                    if ((xmm0 && assignment->value == xmm0->storage_id) ||
-                        (xmm1 && assignment->value == xmm1->storage_id)) {
-                        assignment.reset();
-                    }
-                }
-            }
-        }
         const auto split_home = native::mark_call_splits(current_, problem);
 
         // Color the homes that can see spills or call splits.
@@ -24091,6 +23964,12 @@ private:
                         if (commutative && literal(lhs) && !literal(rhs)) std::swap(lhs, rhs);
                         const bool avx = subtarget_.has_feature(Feature::Avx);
                         auto destination = target_color.value_or(fp("xmm0"));
+                        // When a destructive SSE operation needs a fresh
+                        // accumulator, load the literal there directly.
+                        // Its load can run independently of the other input.
+                        if (commutative && !avx && target_color && assigned(lhs) &&
+                            assigned(lhs) != target_color && !assigned(rhs) && literal(rhs) &&
+                            !optimizing_for_size(options_)) std::swap(lhs, rhs);
                         if (!avx && target_color && assigned(rhs) == target_color &&
                             assigned(lhs) != target_color) {
                             if (commutative) std::swap(lhs, rhs);
