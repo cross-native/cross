@@ -3238,7 +3238,7 @@ bool schedule_block_layout(
             loop.members[exits[0]] == loop.members[exits[1]]) {
             continue;
         }
-        const auto inside = loop.members[exits[0]] ? exits[0] : exits[1];
+        const auto body = loop.members[exits[0]] ? exits[0] : exits[1];
         auto& chain = chains[chain_of[header]];
         const auto at = static_cast<std::size_t>(
             std::find(chain.begin(), chain.end(), header) - chain.begin());
@@ -3261,7 +3261,7 @@ bool schedule_block_layout(
             const auto tests = function.blocks[header].sampled_executions();
             const auto wraps = function.blocks[chain[last]].sampled_executions();
             if (tests && wraps) {
-                const auto enters = apply_branch_probability(*tests, odds(header, inside));
+                const auto enters = apply_branch_probability(*tests, odds(header, body));
                 const auto exit_hits = *tests - enters;
                 const auto continues = apply_branch_probability(*wraps, wrap_odds);
                 // Rotation trades the header's fallthrough into the loop
@@ -3274,11 +3274,11 @@ bool schedule_block_layout(
         // Rotation removes a jump and its slot on each trip around the
         // loop, at the cost of redirecting the former fallthrough entry.
         const bool hot_unconditional_wrap = late_conditional_back_edges &&
-            at == first && wrap.size() == 1 && odds(header, inside) > branch_certain / 2 &&
+            at == first && wrap.size() == 1 && odds(header, body) > branch_certain / 2 &&
             (first == 0 || frequency[chain[last]] > frequency[chain[first - 1]]);
-        if (at == last || keep_latch || chain[at + 1] != inside ||
+        if (at == last || keep_latch || chain[at + 1] != body ||
             (!hot_unconditional_wrap &&
-             (keep_header_fallthrough || preferred[header] == machine::BlockId{inside})) ||
+             (keep_header_fallthrough || preferred[header] == machine::BlockId{body})) ||
             (preferred[chain[last]] && preferred[chain[last]]->value != chain[first]) ||
             std::find(wrap.begin(), wrap.end(), chain[first]) == wrap.end() ||
             (wrap.size() > 1 &&
@@ -3288,7 +3288,7 @@ bool schedule_block_layout(
             std::any_of(begin, end, addressable)) {
             continue;
         }
-        if (hot_unconditional_wrap && preferred[header] == machine::BlockId{inside})
+        if (hot_unconditional_wrap && preferred[header] == machine::BlockId{body})
             preferred[header].reset();
         std::rotate(begin, chain.begin() + static_cast<std::ptrdiff_t>(at + 1),
                     end);

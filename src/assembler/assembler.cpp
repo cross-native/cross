@@ -5659,7 +5659,7 @@ std::optional<std::vector<std::uint8_t>> Assembler::run(
         const auto& symbol = symbols_[start->second.value];
         if (symbol.size) {
             const auto size = evaluate(*symbol.size, true);
-            if (size && size->absolute()) extent.bytes = size->constant;
+            if (size && size->absolute()) extent.bytes = static_cast<std::uint64_t>(size->constant);
         } else if (!extent.end_label.empty()) {
             const auto end = impl_->symbol_map.find(extent.end_label);
             if (end != impl_->symbol_map.end())

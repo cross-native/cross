@@ -3096,8 +3096,8 @@ private:
         if (!options_.strict_aliasing || type.may_alias) return {};
         if (designator.record && !designator.record_offset)
             return {designator.record, std::nullopt, designator.record_begin, designator.record_end};
-        if (designator.record) return {designator.record, designator.record_offset};
-        if (type.record) return {type.record, 0};
+        if (designator.record) return {designator.record, designator.record_offset, 0, 0};
+        if (type.record) return {type.record, 0, 0, 0};
         return {};
     }
 
@@ -26787,10 +26787,10 @@ bool promote_loop_loads(ManagedFunction& function, const ManagedModule& module,
                 for (bool more = true; more;) {
                     more = false;
                     for (std::size_t index = count; index-- > 0;) {
-                        const auto first = first_event[index];
-                        if (needed[index] || first == Location::Store || first == Location::Clobber)
+                        const auto event = first_event[index];
+                        if (needed[index] || event == Location::Store || event == Location::Clobber)
                             continue;
-                        bool need = first == Location::Read;
+                        bool need = event == Location::Read;
                         const auto& successors = function.blocks[order[index].value].terminator.successors;
                         for (const auto next : successors)
                             need = need || (inside(next) && needed[position.at(next.value)]);
@@ -30475,8 +30475,8 @@ bool reduce_affine_address_inductions(
                         // with n - i. Count the index expressions that
                         // would still need separate addresses.
                         const auto& address = function.values[access.address.value];
-                        auto index = address.operands[1];
-                        const auto& value = function.values[index.value];
+                        auto subscript = address.operands[1];
+                        const auto& value = function.values[subscript.value];
                         if (value.kind == ValueKind::Binary &&
                             value.operands.size() == 2 &&
                             type_bits(hir_module, value.type) == hir_module.address_bits) {
@@ -30485,13 +30485,13 @@ bool reduce_affine_address_inductions(
                             if ((value.binary == BinaryOperation::Add ||
                                  value.binary == BinaryOperation::Subtract) &&
                                 folded_integer_constant(function, hir_module, right)) {
-                                index = left;
+                                subscript = left;
                             } else if (value.binary == BinaryOperation::Add &&
                                        folded_integer_constant(function, hir_module, left)) {
-                                index = right;
+                                subscript = right;
                             }
                         }
-                        addresses.insert(index.value);
+                        addresses.insert(subscript.value);
                     }
                     const auto address_count = shared && !group.reflected ? 1U : addresses.size();
                     const bool new_shape = edge_entry || group.header_access || !original ||
@@ -32783,7 +32783,7 @@ UnrollPrice price_unroll(const ManagedFunction& function, const hir::Module& mod
                     return subtarget.has_instruction(instruction);
                 })) continue;
             if (rotate->replaced > lowered.size())
-                insns -= std::min<unsigned>(insns, rotate->replaced - lowered.size());
+                insns -= std::min(insns, rotate->replaced - lowered.size());
         }
     }
     const auto branch = costs.conditional_branch

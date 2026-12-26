@@ -166,7 +166,8 @@ std::uint32_t crc32(std::span<const std::uint8_t> bytes) {
 }
 
 std::uint32_t little32(std::span<const std::uint8_t> bytes) {
-    return bytes[0] | bytes[1] << 8 | bytes[2] << 16 | std::uint32_t{bytes[3]} << 24;
+    return std::uint32_t{bytes[0]} | std::uint32_t{bytes[1]} << 8 | std::uint32_t{bytes[2]} << 16 |
+           std::uint32_t{bytes[3]} << 24;
 }
 
 } // namespace
@@ -198,7 +199,7 @@ bool inflate_gzip(std::span<const std::uint8_t> input, std::vector<std::uint8_t>
         std::size_t at = 10;
         if (flags & 4) {
             if (input.size() < at + 2) return false;
-            at += 2 + (input[at] | input[at + 1] << 8);
+            at += 2 + (std::size_t{input[at]} | std::size_t{input[at + 1]} << 8);
         }
         for (const unsigned text : {8U, 16U}) {
             if (!(flags & text)) continue;

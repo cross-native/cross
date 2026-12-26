@@ -309,8 +309,8 @@ struct ManagedValue {
         unsigned offset{};
     };
 
-    ValueId id;
-    hir::TypeId type;
+    ValueId id{};
+    hir::TypeId type{};
     ValueKind kind{ValueKind::ConstantInteger};
     UnaryOperation unary{UnaryOperation::Negate};
     BinaryOperation binary{BinaryOperation::Add};
@@ -355,31 +355,31 @@ struct ManagedValue {
     bool parameter_fields{};
     std::uint32_t parameter_index{};
     // Native ABI capture of an unsigned byte unit, in record address order.
-    std::optional<std::uint32_t> parameter_byte_offset;
+    std::optional<std::uint32_t> parameter_byte_offset{};
     // For a native record call, the number of ABI result pieces captured
     // by RecordResultPiece values, or zero when the result keeps its home.
     std::uint64_t integer{};
     std::uint64_t integer_high{};
-    SourceLocation location;
+    SourceLocation location{};
     // The innermost inlined call the value comes from.
-    std::optional<InlineSiteId> inline_site;
-    std::vector<ValueId> operands;
-    std::vector<CallArgument> call_arguments;
-    std::vector<PhiIncoming> incoming;
-    std::optional<EffectId> effect_input;
-    std::optional<EffectId> effect_output;
+    std::optional<InlineSiteId> inline_site{};
+    std::vector<ValueId> operands{};
+    std::vector<CallArgument> call_arguments{};
+    std::vector<PhiIncoming> incoming{};
+    std::optional<EffectId> effect_input{};
+    std::optional<EffectId> effect_output{};
     // The slot that a slot operation accesses. A call's slot receives its
     // record result, which the call's value then does not carry. A native
     // record parameter can instead initialize its sole cell here.
-    std::optional<SlotId> slot;
-    std::optional<hir::FunctionId> callee;
+    std::optional<SlotId> slot{};
+    std::optional<hir::FunctionId> callee{};
     // Indirect calls carry their stable function TypeId and place the target
     // value first in operands. Direct calls retain only canonical callee ID.
-    std::optional<hir::TypeId> call_signature;
-    std::optional<hir::LabelId> label;
+    std::optional<hir::TypeId> call_signature{};
+    std::optional<hir::LabelId> label{};
     // Direct global accesses name their HIR object. IndexedLoad obtains its
     // scale and result type from the pointer-typed first operand.
-    std::optional<hir::ObjectId> object;
+    std::optional<hir::ObjectId> object{};
     // Proven minimum alignment for pointer-based memory operations. Zero
     // means the pointee type's natural alignment.
     unsigned memory_alignment{};
@@ -392,19 +392,19 @@ struct ManagedValue {
     // whole (MemoryAccess::sharing); none for accesses that passes add. With
     // it, where the accessed bytes start in that object, when the access
     // path fixes it (MemoryAccess::record_offset).
-    std::optional<hir::RecordId> access_record;
-    std::optional<std::uint64_t> access_offset;
+    std::optional<hir::RecordId> access_record{};
+    std::optional<std::uint64_t> access_offset{};
     // Without it, the bytes of the member that a variable subscript on the
     // path selects an element of (MemoryAccess::record_begin).
     std::uint32_t access_begin{}, access_end{};
     // A bit-field access uses a carrier load/store, but its source-semantic
     // access covers only the named field.
-    std::optional<BitFieldRegion> bit_field_region;
+    std::optional<BitFieldRegion> bit_field_region{};
     // A source lane access can lower to a whole-vector slot load or store.
     struct LaneAccess { std::optional<std::uint32_t> index; };
-    std::optional<LaneAccess> lane_access;
-    AbiStateId variadic_state;
-    InstructionFormId instruction_form;
+    std::optional<LaneAccess> lane_access{};
+    AbiStateId variadic_state{};
+    InstructionFormId instruction_form{};
     std::uint32_t call_probe{};
     struct RareMembers {
         std::optional<PatchSink> patch_sink;
@@ -413,7 +413,7 @@ struct ManagedValue {
         // have separate SSA values/control paths but must agree on cell metadata.
         std::uint32_t patch_id{};
     };
-    Rare<RareMembers> rare;
+    Rare<RareMembers> rare{};
 
     // Machine instructions omit inputs fixed to a zero register by the
     // selected form. Each bit names the position in the form.
@@ -481,7 +481,7 @@ struct ManagedSlot {
     unsigned rounded_alignment{};
     // Present only for the cell of a variadic binding: its index in the
     // source function's bindings.
-    std::optional<std::uint32_t> variadic_binding;
+    std::optional<std::uint32_t> variadic_binding{};
 };
 
 enum class EffectKind { Entry, Phi, Operation };

@@ -1989,13 +1989,13 @@ private:
                 unsigned_property(properties, "argument_stack_base")) {
             result.argument_stack_base = *value;
         }
-        for (const auto& [name, word] : {std::pair{"link_word", &result.link_word},
-                                         std::pair{"back_chain", &result.back_chain}}) {
-            const auto value = unsigned_property(properties, name);
+        for (const auto& [key, word] : {std::pair{"link_word", &result.link_word},
+                                        std::pair{"back_chain", &result.back_chain}}) {
+            const auto value = unsigned_property(properties, key);
             if (!value) continue;
             const auto bytes = std::max(result.address_bits, 32U) / 8U;
             if (*value % bytes != 0 || *value + bytes > result.argument_stack_base) {
-                fail(line, "ABI " + std::string(name) + " must be an aligned word within argument_stack_base");
+                fail(line, "ABI " + std::string(key) + " must be an aligned word within argument_stack_base");
                 return std::nullopt;
             }
             *word = *value;
@@ -3213,8 +3213,8 @@ private:
         for (std::size_t index = 0; index < abi.variadic_states.size();
              ++index) {
             const auto& state = abi.variadic_states[index];
-            const auto line = blocks.variadic_states[index].line;
-            if (!validate_features(state, model + " variadic state '" + state.canonical_name + "'", line))
+            const auto declared = blocks.variadic_states[index].line;
+            if (!validate_features(state, model + " variadic state '" + state.canonical_name + "'", declared))
                 return false;
             const auto disjoint = [](const auto& lhs, const auto& rhs) {
                 return std::ranges::any_of(lhs.required_features, [&](const auto& feature) {
@@ -3225,7 +3225,7 @@ private:
             for (const auto& previous : std::span(abi.variadic_states).first(index)) {
                 if (previous.canonical_name == state.canonical_name &&
                     !disjoint(previous, state) && !disjoint(state, previous)) {
-                    fail(line, "duplicate ABI variadic state '" + state.canonical_name +
+                    fail(declared, "duplicate ABI variadic state '" + state.canonical_name +
                                "' with overlapping features");
                     return false;
                 }

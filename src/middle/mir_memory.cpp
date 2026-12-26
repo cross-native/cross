@@ -887,8 +887,8 @@ AccessAnalysis::AccessAnalysis(const ManagedFunction& function,
             value.kind != ValueKind::PointerStore) continue;
         const auto object = object_at(function, module, value.operands[0]);
         if (!object || held_objects_.contains(object->value)) continue;
-        const auto reached = access(value);
-        if (reached && reached->address.base != MemoryAddress::Base::Object) held_objects_.insert(object->value);
+        const auto through = access(value);
+        if (through && through->address.base != MemoryAddress::Base::Object) held_objects_.insert(object->value);
     }
 }
 

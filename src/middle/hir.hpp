@@ -114,7 +114,7 @@ struct Type {
     // like the type without it.
     bool may_alias{};
     std::uint32_t address_space{};
-    std::optional<ByteOrder> byte_order;
+    std::optional<ByteOrder> byte_order{};
     // Alignment requested by a typedef's `aligned`, or zero. It distinguishes
     // object layouts; values convert like the type without it.
     unsigned alignment{};
@@ -168,7 +168,7 @@ struct PromotedMember {
 };
 
 struct Record {
-    std::optional<ByteOrder> byte_order;
+    std::optional<ByteOrder> byte_order{};
     RecordId id;
     NominalTypeKey source_key;
     SourceLocation location;

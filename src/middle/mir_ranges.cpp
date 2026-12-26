@@ -3613,12 +3613,12 @@ void seed_private_call_ranges(ManagedModule& module, const hir::Module& hir_modu
                     if (call.kind != ValueKind::Call || !call.callee) continue;
                     const auto& callee = functions[call.callee->value];
                     if (!callee.private_entry) continue;
-                    for (const auto& [index, parameter] : callee.parameters) {
+                    for (const auto& [place, parameter] : callee.parameters) {
                         const auto type = callee.body->values[parameter.value].type;
                         const auto bits = range_integer_bits(hir_module, type);
                         auto bounds = full_bounds(bits);
-                        if (index < call.call_arguments.size()) {
-                            const auto& argument = call.call_arguments[index];
+                        if (place < call.call_arguments.size()) {
+                            const auto& argument = call.call_arguments[place];
                             if (argument.value && !argument.in_memory && !argument.cell &&
                                 body.values[argument.value->value].type == type)
                                 bounds = where().bounds(*argument.value).value_or(bounds);

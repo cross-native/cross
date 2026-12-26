@@ -1910,7 +1910,7 @@ public:
             const machine::StackSlotOperand saved{*control, 0, mode(16)};
             const machine::StackSlotOperand extended{*control, 2, mode(16)};
             std::vector<machine::Instruction> selected(
-                std::make_move_iterator(code_.begin() + start),
+                std::make_move_iterator(code_.begin() + static_cast<std::ptrdiff_t>(start)),
                 std::make_move_iterator(code_.end()));
             code_.resize(start);
             for (auto& inst : selected) {
@@ -4298,7 +4298,7 @@ private:
             const auto destination = resident(target, width).value_or(xmm(2, width));
             for (unsigned chunk = 0; chunk < target.mode.bits / width; ++chunk) {
                 form(width == 512 ? Op::SimdSwapVmovdqu64 : avx() ? Op::SimdSwapVmovdqu : Op::SimdSwapMovdqu,
-                     {swap16_literal(width)}, r(destination));
+                     {swap16_literal(static_cast<std::uint16_t>(width))}, r(destination));
                 store_vector(target, destination, chunk);
             }
             return;
@@ -4323,7 +4323,7 @@ private:
                 if (vex) form(Op::SimdVpshufb, {r(mask), r(input)}, r(destination));
                 else form(Op::SimdPshufb, {r(mask)}, r(destination), true);
             } else {
-                const auto literal = swap16_literal(width);
+                const auto literal = swap16_literal(static_cast<std::uint16_t>(width));
                 if (vex) form(Op::SimdSwapVpshufb, {literal, r(input)}, r(destination));
                 else form(Op::SimdSwapPshufb, {literal}, r(destination), true);
             }
@@ -20879,7 +20879,7 @@ private:
                     const auto* callee = instruction.direct_callee
                         ? &hir_.function(*instruction.direct_callee)
                         : nullptr;
-                    const bool manual = manual_plans_.find(
+                    const bool manual_call = manual_plans_.find(
                         instruction.direct_callee,
                         instruction.call_signature) != nullptr;
                     for (std::size_t index = 0;
@@ -20909,7 +20909,7 @@ private:
                              !is_vector(hir_, type) &&
                              !is_floating(hir_, type) &&
                              type_bits(hir_, type) <= 64);
-                        if (manual || !input || !scalar_integer) {
+                        if (manual_call || !input || !scalar_integer) {
                             require_home(operand->value);
                         }
                     }
@@ -20918,7 +20918,7 @@ private:
                     // staging cell. Keep those definitions in their homes
                     // until manual boundaries become explicit Machine IR
                     // copies as well.
-                    if (manual) {
+                    if (manual_call) {
                         for (const auto& reg : instruction.defs) {
                             require_home(reg);
                         }
@@ -23595,12 +23595,12 @@ private:
                             if (const auto color = assigned(address)) {
                                 address = *color;
                             } else {
-                                const auto scratch = fixed_gpr(index == 1 ? "rax" : "rcx", address.mode);
-                                auto reload = spill_transfer(operation, scratch,
+                                const auto staging = fixed_gpr(index == 1 ? "rax" : "rcx", address.mode);
+                                auto reload = spill_transfer(operation, staging,
                                     {homes[address.id].value(), 0, address.mode}, true);
                                 reload.uses = {address};
                                 code.push_back(std::move(reload));
-                                address = scratch;
+                                address = staging;
                             }
                             arithmetic.uses.push_back(address);
                             arithmetic.operands.push_back(register_operand(address));
@@ -29447,22 +29447,22 @@ private:
             const auto virtual_register = [](auto reg) {
                 return reg.kind == machine::RegisterKind::Virtual;
             };
-            for (const auto& [load, swap, input] : folded_loads) {
+            for (const auto& [load, swapped, input] : folded_loads) {
                 // The load now writes the swapped image. A source variable bound
                 // to the former load result must not be described by this register.
                 auto& access = code[load];
                 access.defs.front() = input;
                 std::erase_if(access.defs, virtual_register);
                 access.debug_definition.reset();
-                auto& result = code[swap - 1];
-                if (load != swap - 1) {
+                auto& result = code[swapped - 1];
+                if (load != swapped - 1) {
                     for (auto& use : result.uses)
                         if (same_register(use, input)) use = input;
                     std::erase_if(result.defs, virtual_register);
                 }
-                for (const auto def : code[swap].defs)
+                for (const auto def : code[swapped].defs)
                     if (virtual_register(def)) result.defs.push_back(def);
-                result.debug_definition = code[swap].debug_definition;
+                result.debug_definition = code[swapped].debug_definition;
             }
             for (std::size_t i = 0; i < code.size(); ++i)
                 if (replacements[i]) code[i].opcode = *replacements[i];

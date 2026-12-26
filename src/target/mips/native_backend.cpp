@@ -10696,7 +10696,7 @@ private:
                             source->mode = cell->mode;
                         *source = color(*source);
                     }
-                    if (auto* target = std::get_if<R>(&move.to)) *target = color(*target);
+                    if (auto* to = std::get_if<R>(&move.to)) *to = color(*to);
                 }
                 std::vector<machine::Instruction> copies;
                 for (const auto& op : edge.code) {
@@ -11552,9 +11552,9 @@ private:
                                 if (overlaps(other, unit)) return false;
                             }
                             if (word == Opcode::Machine) {
-                                for (const auto& [a, b] : constraints.distinct) {
-                                    if (a != old && b != old) continue;
-                                    const auto other = a == old ? b : a;
+                                for (const auto& [left, right] : constraints.distinct) {
+                                    if (left != old && right != old) continue;
+                                    const auto other = left == old ? right : left;
                                     if (other.kind == machine::RegisterKind::Physical) {
                                         if (overlaps(other, other.id)) return false;
                                     } else if (const auto color = machine::storage_register(function, other.id)) {
@@ -12675,8 +12675,8 @@ private:
                 return std::pair{reloads, std::min(stored, defined[id])};
             };
             const auto split_cost = [&](std::uint32_t id, native::RegisterCandidate color) {
-                const auto [reloads, stores] = split_accesses(id, color);
-                return reloads + stores;
+                const auto [reloads, saves] = split_accesses(id, color);
+                return reloads + saves;
             };
             policy.split_cost = split_cost;
             spill_weight.resize(count);
@@ -13049,10 +13049,10 @@ private:
                     // its reader then moves again.
                     const bool fpr_home = home.first >= fpr_physical_base;
                     const bool wide = function.virtual_registers[id].bits > 32;
-                    const auto [reloads, stores] = split_accesses(id, home);
+                    const auto [reloads, saves] = split_accesses(id, home);
                     auto cost = reads[id] * transfer.reload_cycles + writes[id] * transfer.store_cycles +
                         reloads * access_cycles +
-                        stores * memory_issue_cycles(fpr_home ? (wide ? Instruction::Sdc1 : Instruction::Swc1)
+                        saves * memory_issue_cycles(fpr_home ? (wide ? Instruction::Sdc1 : Instruction::Swc1)
                                                               : (wide ? Instruction::Sd : Instruction::Sw));
                     const machine::PhysicalRegisterId physical{home.first};
                     if (costs_save(physical) &&
@@ -24118,11 +24118,11 @@ private:
                                     result.order.begin() + static_cast<std::ptrdiff_t>(pos),
                                     depends_on_work)) continue;
                     std::swap(trial[before], trial[pos]);
-                    const auto cost = simulate(trial);
+                    const auto cycles = simulate(trial);
                     std::swap(trial[before], trial[pos]);
-                    if (cost < result.cost) {
+                    if (cycles < result.cost) {
                         best = before;
-                        result.cost = cost;
+                        result.cost = cycles;
                     }
                 }
                 std::swap(result.order[best], result.order[pos]);

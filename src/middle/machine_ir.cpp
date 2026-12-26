@@ -589,12 +589,13 @@ std::uint32_t place_frame_slots(Function& function,
             const auto at = aligned(hole.begin, shape.alignment);
             if (at > hole.end || shape.size > hole.end - at) continue;
             offset = at;
-            holes.erase(holes.begin() + index);
+            const auto place = static_cast<std::ptrdiff_t>(index);
+            holes.erase(holes.begin() + place);
             if (hole.end > at + shape.size) {
-                holes.insert(holes.begin() + index, {at + shape.size, hole.end});
+                holes.insert(holes.begin() + place, {at + shape.size, hole.end});
             }
             if (at > hole.begin) {
-                holes.insert(holes.begin() + index, {hole.begin, at});
+                holes.insert(holes.begin() + place, {hole.begin, at});
             }
             filled = true;
             break;

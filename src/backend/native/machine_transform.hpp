@@ -28,10 +28,10 @@ using MachineBlockPredicate = std::function<bool(machine::BlockId)>;
 struct PhysicalCopyPolicy {
     unsigned unit_count{}; // Track the units below this id.
     // Transfers one whole unit with no other effects.
-    MachineInstructionPredicate full_copy;
+    MachineInstructionPredicate full_copy{};
     // An opaque write or internal control flow that defs and clobbers
     // cannot describe.
-    MachineInstructionPredicate barrier;
+    MachineInstructionPredicate barrier{};
     // Writes the low word of its input and zeros above it.
     MachineInstructionPredicate extending_copy{};
     // Writes nothing: its defs only name what its registers hold.

@@ -1468,7 +1468,8 @@ bool Link::run(std::span<const std::string> scope_definitions) {
         // Image commands read their values in source order. GNU scopes
         // retain the precedence of --defsym after -T.
         if (script_.images) {
-            std::rotate(script_.commands.begin() + layout_start, script_.commands.begin() + first,
+            const auto begin = script_.commands.begin();
+            std::rotate(begin + static_cast<std::ptrdiff_t>(layout_start), begin + static_cast<std::ptrdiff_t>(first),
                         script_.commands.end());
         }
     }
