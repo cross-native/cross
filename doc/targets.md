@@ -1079,11 +1079,13 @@ because the code uses only the part of the paired-register convention that
 runs on 32- and 64-bit FPUs alike. FP32 objects are compatible with FP32
 and FPXX objects but not with 64-bit-FPR ones; `-mfpxx` keeps MIPS32 code
 FPXX.
-With 64-bit addresses, symbol addresses use two instructions by default, so
-symbols must lie in the low 2 GB or in the sign-extended KSEG0/KSEG1 range
-unless `-mcmodel=large` is given; `ld` reports one that does not. Its default
-ELF64 layout starts at 0x120000000, so a link without `-mcmodel=large` needs a
-script or `-Ttext`. For the same reason a jump table holds
+With 64-bit addresses, the default two instructions form symbol addresses
+from 0 through 0x7fff7fff and from 0xffffffff7fff8000 through
+0xffffffffffffffff. For other addresses use `-mcmodel=large`. In an ELF64
+link, `ld` checks this range for `%hi` unless the same input section uses
+`%higher` or `%highest` for the same symbol and addend. The default ELF64
+layout starts at 0x120000000, so a link without `-mcmodel=large` needs a
+script or `-Ttext`. A jump table holds
 the addresses of its blocks as words, which `lw` sign-extends, and as
 doublewords only under `-mcmodel=large`. Assembly output names general registers by
 number (`$8`) under these ABIs and under ABIs whose `elf_abi_tag` is
@@ -2068,6 +2070,7 @@ model is the Cortex-A510's. No AArch64 instruction has costs, so
 | `powerpc-none-eabi` | ELF | `powerpc-eabi` | `x` |
 | `powerpc-none-eabi` | ELF | `gamecube` | `x` |
 | `powerpc-none-eabi` | ELF | `wii` | `x` |
+| `powerpc-none-eabi` | ELF | `wiiu` | `x` |
 
 The PowerPC target describes 32-bit big-endian processors of the 6xx and 7xx
 families. `as` assembles their instructions into ELF32 objects

@@ -1377,7 +1377,7 @@ ELF shared libraries and links ELF executables against explicitly supplied
 shared libraries. It links MIPS objects of either class and byte order
 (o32, n64, and EABI32, from `cc -c`, `as`, GNU as, GCC, and Clang) and
 little-endian ELF64 x86-64 and AArch64 objects, and big-endian ELF32 PowerPC
-objects. AArch64 and x86-64 also support
+objects. AArch64, PowerPC and x86-64 also support
 static position-independent executables. x86-64 supports static address, PC-relative,
 PLT, and GOT relocations. Eligible GOTPCRELX references to definitions in
 the executable relax to direct instructions. Static TLS uses the aligned end of
