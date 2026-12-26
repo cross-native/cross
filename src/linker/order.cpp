@@ -2851,7 +2851,8 @@ bool Link::order_sections(std::function<bool()>& finish) {
     finish = [this, ranges = std::move(ranges), cache, temporal = std::move(temporal), counts = std::move(counts),
               report = std::move(report), removed = std::move(removed).str(), fragment = std::move(fragment)]() mutable {
         return finish_section_order(*this, ranges, cache, temporal ? &*temporal : nullptr, counts, options_,
-                                    script_.images, diagnostics_, std::move(fragment), std::move(report), removed);
+                                    script_.images.has_value(), diagnostics_, std::move(fragment),
+                                    std::move(report), removed);
     };
     return true;
 }

@@ -44,6 +44,8 @@ assemble('start', '''
 launch: .long 0x12345678
 ''')
 start = struct.pack(order + 'I', 0x12345678)
+link('/* catalog */\n  format catalog(tag = 0x53) { u8(tag); sections(image); }',
+     fail='layout.ld:2:3: error: an output script without image layout requires named outputs')
 assemble('pointers', '''
 .section .pointers,"aw",@progbits
 .quad launch+4

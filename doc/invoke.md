@@ -1549,7 +1549,7 @@ symbol with non-default visibility.
 
 | Option | Selects |
 | --- | --- |
-| `-o FILE` | Write the executable, usually ELF. A single top-level image with a format definition selects that format. The default file is `a.out` unless named outputs are given. |
+| `-o FILE` | Write the executable, usually ELF. A single top-level image with a format definition selects that format. The default file is `a.out` unless named outputs are given. An output script without an image layout requires named outputs. |
 | `-o NAME=FILE` | Write the named image, output block or link scope. Repeat for several files. |
 | `--dependency-file=FILE` | Write a make rule to FILE: the files that the link writes with `-o` depend on every file that it read, such as inputs, scripts and the headers they include, models, profiles and cache maps. Each of these also gets an empty rule, so that make does not stop when one disappears. |
 | `NAME=FILE` | Read FILE in compilation group NAME when it has no `.cross.groups` table. |

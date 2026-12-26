@@ -279,7 +279,8 @@ struct CrossReferences {
 };
 
 struct Script {
-    bool images{};
+    // The first top-level item that selects the image script language.
+    std::optional<SourceLocation> images;
     std::vector<FormatDefinition> formats;
     std::optional<std::string> entry;
     std::optional<std::string> output;

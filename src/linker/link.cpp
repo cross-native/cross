@@ -1508,7 +1508,7 @@ bool Link::run(std::span<const std::string> scope_definitions) {
     if (script_.images && !has_layout) {
         if (scoped_ || options_.relocatable || options_.binary_output ||
             options_.executable_output || options_.map) {
-            diagnostics_.command_error("an output script without image layout requires named outputs");
+            diagnostics_.error(*script_.images, "an output script without image layout requires named outputs");
             return false;
         }
         return run_output_script(false);
@@ -1616,7 +1616,7 @@ bool Link::run(std::span<const std::string> scope_definitions) {
         // A relocatable link keeps common symbols common unless -d.
         if (options_.define_common) allocate_commons();
         if (script_.images) {
-            diagnostics_.command_error("-r requires an ELF section layout; IMAGES produces final images");
+            diagnostics_.error(*script_.images, "-r requires an ELF section layout; IMAGES produces final images");
             return false;
         }
         parse_frames();

@@ -77,11 +77,13 @@ public:
             if (consume("{")) { ++braces; continue; }
             if (consume("}")) { if (braces) --braces; continue; }
             if (symbol_start(peek())) {
+                const auto start = pos_;
                 const auto name = symbol_name();
                 if (braces == 0 && (name == "image" || name == "link" || name == "symbols" || name == "output" ||
                                     name == "format" || name == "sections" || name == "fixups" || name == "relocations")) {
                     if (image_name_start(peek())) {
                         image_ = true;
+                        if (!script_.images) script_.images = location(start);
                         break;
                     }
                 }
@@ -90,10 +92,7 @@ public:
             ++pos_;
         }
         pos_ = saved;
-        if (image_) {
-            script_.images = true;
-            return image_commands() && !failed_;
-        }
+        if (image_) return image_commands() && !failed_;
         return commands(in_sections, false) && !failed_;
     }
 
