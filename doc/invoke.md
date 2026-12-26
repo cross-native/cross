@@ -647,6 +647,11 @@ The instruction set and tuning costs determine the width. Even without
 SIMD, byte and halfword operations can share an integer register.
 PowerPC can pack two `f32` values with [paired singles](targets.md#paired-singles).
 
+A packed loop reads and writes consecutive elements. A subscript can add
+values that are fixed in the loop, as `a[y * width + x]` does in a loop
+over `x`. With an unsigned subscript narrower than an address, a test
+before the loop selects scalar code if the sum would wrap.
+
 The loop vectorizer skips explicitly unlikely paths and loops that the
 [profile](#sample-profiles) saw entered less than once per eight calls.
 With `dynamic`, checks can select a vector path that skips cleanup when

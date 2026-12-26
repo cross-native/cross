@@ -59,12 +59,24 @@ using B = BinaryOperation;
 using C = CastOperation;
 using O = CostedVectorOperation;
 
+// The part of a subscript that stays the same in the loop: values from
+// outside it, added or subtracted, and a constant. A sum in a narrower
+// type also holds the start of the induction and is extended as a whole.
+struct Offset {
+    std::vector<std::pair<ValueId, bool>> terms;
+    hir::TypeId type;
+    std::uint64_t constant{};
+    std::optional<C> extension{};
+    friend bool operator==(const Offset&, const Offset&) = default;
+};
+
 struct Stream {
     ValueId access, base;
     unsigned alignment;
     std::uint64_t first;
     unsigned bytes;
     std::optional<ValueId> conversion;
+    std::optional<Offset> offset{};
 };
 
 struct Induction {
@@ -133,6 +145,7 @@ struct Map {
     std::vector<Progression> sequences{};
     std::vector<Stream> streams{}; // Output first, then inputs in execution order.
     std::vector<unsigned> checks{};
+    std::vector<unsigned> wraps{}; // Streams whose narrow subscript has to stay in its type.
     std::vector<Recipe> recipes{};
     std::unordered_set<std::uint32_t> narrow{};
     std::unordered_set<std::uint32_t> product_inputs{};
@@ -421,6 +434,37 @@ struct Map {
         return cost && !cost->empty();
     }
 
+    struct Sum {
+        ValueId varying{};
+        std::vector<std::pair<ValueId, bool>> terms{};
+        std::uint64_t constant{};
+    };
+    // Split a sum into the one value that varies in the loop and the rest.
+    std::optional<Sum> split(ValueId id) const {
+        Sum sum;
+        bool found = false;
+        std::vector<std::pair<ValueId, bool>> work{{id, false}};
+        while (!work.empty()) {
+            const auto [x, minus] = work.back();
+            work.pop_back();
+            const auto& v = get(x);
+            if (constant(x)) {
+                sum.constant += minus ? 0 - v.integer : v.integer;
+            } else if (invariant(x)) {
+                sum.terms.emplace_back(x, minus);
+            } else if (v.kind == K::Binary && (v.binary == B::Add || v.binary == B::Subtract) &&
+                       sum.terms.size() + work.size() < 8) {
+                work.emplace_back(v.operands[1], minus != (v.binary == B::Subtract));
+                work.emplace_back(v.operands[0], minus);
+            } else {
+                if (found || minus) return {};
+                found = true;
+                sum.varying = x;
+            }
+        }
+        return found ? std::optional{sum} : std::nullopt;
+    }
+
     bool stream(ValueId id) {
         const auto& v = get(id);
         if (v.is_volatile_access || v.partial_update_read || v.bit_field_region ||
@@ -448,6 +492,7 @@ struct Map {
         } else if (width_of(*ptr.pointee) != bits) return false;
         if (hir::layout_size(m, *ptr.pointee, target.target()) != bytes) return false;
         std::uint64_t first = 0;
+        std::optional<Offset> offset;
         const auto pointer = std::ranges::find(inductions, base, &Induction::phi);
         if (pointer != inductions.end()) {
             if (!pointer->pointer || (sub && !constant(*sub))) return false;
@@ -455,36 +500,61 @@ struct Map {
             if (sub) first = get(*sub).integer;
         } else {
             if (!sub || !invariant(base)) return false;
+            std::uint64_t moved = 0;
+            // At address width the fixed terms of any sum join the base.
+            if (const auto sum = split(*sub); sum && !sum->terms.empty() &&
+                integer_bits(m, get(*sub).type) == m.address_bits) {
+                offset = Offset{sum->terms, get(*sub).type};
+                moved = sum->constant;
+                sub = sum->varying;
+            }
             const auto& ext = get(*sub);
             const bool sign = ext.kind == K::Cast && ext.cast == C::SignExtend;
-            if (sign || (ext.kind == K::Cast && ext.cast == C::ZeroExtend)) sub = ext.operands[0];
-            const auto& offset = get(*sub);
+            const bool extended = sign || (ext.kind == K::Cast && ext.cast == C::ZeroExtend);
+            if (extended) sub = ext.operands[0];
+            const auto& input = get(*sub);
             std::uint64_t displacement = 0;
             bool subtract = false;
-            if (offset.kind == K::Binary && constant(offset.operands[1]) &&
-                (offset.binary == B::Add || offset.binary == B::Subtract)) {
-                displacement = get(offset.operands[1]).integer;
-                subtract = offset.binary == B::Subtract;
-                sub = offset.operands[0];
+            const auto sum = extended ? split(*sub) : std::nullopt;
+            const bool narrow_sum = sum && !sum->terms.empty();
+            if (narrow_sum) {
+                sub = sum->varying;
+            } else if (input.kind == K::Binary && constant(input.operands[1]) &&
+                (input.binary == B::Add || input.binary == B::Subtract)) {
+                displacement = get(input.operands[1]).integer;
+                subtract = input.binary == B::Subtract;
+                sub = input.operands[0];
             }
             const auto iv = std::ranges::find(inductions, *sub, &Induction::phi);
             if (iv == inductions.end() || iv->pointer || iv->stride || (countdown && *sub == index))
                 return false;
             const auto width = integer_bits(m, get(*sub).type);
-            if (width != integer_bits(m, offset.type) || width <= 1) return false;
+            if (width != integer_bits(m, input.type) || width <= 1) return false;
             const auto max = mask(width - sign);
             first = get(iv->start).integer;
-            if (first > max || displacement > (subtract ? first : max - first)) return false;
-            first = subtract ? first - displacement : first + displacement;
-            // Keep every original-width subscript within a single linear
-            // interval, including the boundary of any sign extension.
-            if (width < m.address_bits) safe_trips = std::min(safe_trips, max - first + 1);
+            if (narrow_sum) {
+                // The sum has to grow by one with every pass. A signed one
+                // that may not overflow does; another is tested once.
+                if (offset || width >= m.address_bits) return false;
+                offset = Offset{sum->terms, input.type, (first + sum->constant) & mask(width), ext.cast};
+                first = 0;
+                const bool tested = !sign || options.wrapv || !hir::is_signed_integer(m, input.type);
+                if (tested && std::ranges::none_of(wraps, [&](unsigned i) { return streams[i].offset == offset; }))
+                    wraps.push_back(static_cast<unsigned>(streams.size()));
+            } else {
+                if (first > max || displacement > (subtract ? first : max - first)) return false;
+                first = subtract ? first - displacement : first + displacement;
+                // Keep every original-width subscript within a single linear
+                // interval, including the boundary of any sign extension.
+                if (width < m.address_bits) safe_trips = std::min(safe_trips, max - first + 1);
+            }
+            first = (first + moved) & mask(m.address_bits);
         }
-        if (first > mask(m.address_bits - 1) / bytes) return false;
+        if (!offset && first > mask(m.address_bits - 1) / bytes) return false;
         if (bytes != bits / 8 && store)
             safe_trips = std::min(safe_trips, mask(m.address_bits) / std::max(bytes, bits / 8));
         if (conversion) safe_trips = std::min(safe_trips, mask(m.address_bits) / 4);
-        streams.push_back({id, base, v.memory_alignment ? v.memory_alignment : bytes, first, bytes, conversion});
+        streams.push_back({id, base, v.memory_alignment ? v.memory_alignment : bytes, first, bytes, conversion, offset});
         return true;
     }
 
@@ -962,7 +1032,7 @@ struct Map {
             const auto read = streams[i];
             const auto from = access.decompose(read.base);
             if (out.bytes == read.bytes && to.base == from.base && to.id == from.id &&
-                to.index == from.index && to.scale == from.scale) {
+                to.index == from.index && to.scale == from.scale && out.offset == read.offset) {
                 // As in the dynamic test, measure the forward distance
                 // modulo pointer width. A partial element still conflicts.
                 const auto bytes = out.bytes;
@@ -978,7 +1048,7 @@ struct Map {
             }
             if (std::ranges::any_of(checks, [&](unsigned j) {
                     return streams[j].base == read.base && streams[j].first == read.first &&
-                           streams[j].bytes == read.bytes;
+                           streams[j].bytes == read.bytes && streams[j].offset == read.offset;
                 })) continue;
             if (may_read_written(dst, memory(read))) checks.push_back(i);
         }
@@ -1190,13 +1260,14 @@ struct Prices {
     void consider(Shape main, Shape cleanup, double scalar) {
         const auto step = main.step();
         if (step > map.distance) return;
-        if (exact && (!map.trips || *map.trips % step || !map.checks.empty())) return;
+        if (exact && (!map.trips || *map.trips % step || !map.checks.empty() || !map.wraps.empty())) return;
         const auto guards = static_cast<unsigned>(map.checks.size());
         const auto checks = guards * 4 + (guards != 0);
         // Include distance arithmetic, the entry test, rounding and
         // scalar resume. Independent live IVs each need one adjustment.
         const auto fixed = (map.trips ? 0U : 4U) + (map.pointer_end ? 3U : 0U) +
-            (map.safe_trips != UINT64_MAX ? 2U : 0U) +
+            (map.safe_trips != UINT64_MAX ? 2U : 0U) + 4U * static_cast<unsigned>(map.wraps.size()) +
+            static_cast<unsigned>(std::ranges::count_if(map.streams, [](const auto& s) { return s.offset.has_value(); })) +
             static_cast<unsigned>(map.inductions.size() - 1);
         // A cleanup of another width starts its sequences with a broadcast
         // and a packed add.
@@ -1384,6 +1455,21 @@ struct Emit {
         return b.append(at, std::move(addr));
     }
 
+    ValueId fixed(const Offset& offset) {
+        std::optional<ValueId> sum;
+        if (offset.constant) sum = b.constant(pre, offset.type, offset.constant);
+        for (const auto& [term, minus] : offset.terms) {
+            const auto x = convert(pre, invariant(term), offset.type);
+            if (!sum && !minus) {
+                sum = x;
+                continue;
+            }
+            if (!sum) sum = b.constant(pre, offset.type, 0);
+            sum = b.binary(pre, offset.type, minus ? B::Subtract : B::Add, *sum, x);
+        }
+        return *sum;
+    }
+
     // Preserve the initial PHI values along every failed-check edge.
     void require(ValueId condition) {
         const auto passed = b.block();
@@ -1441,8 +1527,31 @@ struct Emit {
             const auto limit = b.constant(pre, word, map.safe_trips);
             require(b.binary(entry, truth, B::UnsignedLessEqual, trips, limit));
         }
-        for (auto stream : map.streams) {
+        if (!map.wraps.empty()) {
+            // The first subscript leaves room for the other passes.
+            const auto passes = map.trips ? b.constant(entry, word, *map.trips) : trips;
+            const auto last = b.binary(entry, word, B::Subtract, passes, b.constant(entry, word, 1));
+            std::optional<ValueId> safe;
+            for (auto i : map.wraps) {
+                const auto& offset = *map.streams[i].offset;
+                const auto width = integer_bits(m, offset.type);
+                const auto natural = *m.builtin(width == 8 ? BuiltinType::U8 : width == 16 ? BuiltinType::U16
+                                                                             : BuiltinType::U32);
+                const auto top = b.constant(entry, natural, mask(width - (offset.extension == C::SignExtend)));
+                const auto start = convert(entry, fixed(offset), natural);
+                const auto room = convert(entry, b.binary(entry, natural, B::Subtract, top, start), word);
+                const auto ok = b.binary(entry, truth, B::UnsignedGreaterEqual, room, last);
+                safe = safe ? b.binary(entry, truth, B::BitAnd, *safe, ok) : ok;
+            }
+            require(*safe);
+        }
+        for (const auto& stream : map.streams) {
             auto base = invariant(stream.base);
+            if (stream.offset) {
+                const auto sum = fixed(*stream.offset);
+                base = indexed(entry, base, stream.offset->extension
+                    ? b.cast(pre, word, *stream.offset->extension, sum) : convert(pre, sum, word));
+            }
             if (stream.first) base = indexed(entry, base, b.constant(pre, word, stream.first));
             bases.push_back(base);
         }
@@ -1973,7 +2082,7 @@ struct Emit {
     }
 
     bool finish_at_exit() const {
-        if (map.fold || !map.trips || map.checks.empty()) return false;
+        if (map.fold || !map.trips || (map.checks.empty() && map.wraps.empty())) return false;
         const auto step = plan.cleanup.vf ? plan.cleanup.step() : plan.main.step();
         if (*map.trips % step) return false;
         // A use on an exit PHI edge is recorded in the predecessor.
@@ -1995,7 +2104,7 @@ struct Emit {
                       [&](auto e) { return e.predecessor == pre; });
         // A statically short residue with no scalar fallback can still
         // be peeled by the normal fixed-trip cleanup.
-        old.copies_priced = !map.trips || !map.checks.empty() || map.countdown;
+        old.copies_priced = !map.trips || !map.checks.empty() || !map.wraps.empty() || map.countdown;
         for (auto iv : map.inductions)
             std::erase_if(f.values[iv.phi.value].incoming,
                           [&](auto e) { return e.predecessor == pre; });

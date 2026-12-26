@@ -748,6 +748,67 @@ static i32 check_orders() {
     return 0;
 }
 
+// Rows of two-dimensional arrays: a part of each subscript is fixed.
+[[noinline]] global u32 sum_rows(const u32 *a, uptr rows, uptr width) {
+    u32 sum = 0;
+    for (uptr y = 0; y < rows; ++y)
+        for (uptr x = 0; x < width; ++x) sum += a[y * width + x];
+    return sum;
+}
+
+[[noinline]] global void blur_row(u16 *restrict d, const u16 *a, u32 y, u32 width) {
+    for (u32 x = 1; x + 1u32 < width; ++x)
+        d[y * width + x] = (u16)(a[(y - 1u32) * width + x] + a[y * width + x - 1u32] +
+                                 a[y * width + x + 1u32]);
+}
+
+[[noinline]] global void move_window(u8 *d, i32 to, i32 from, i32 n) {
+    for (i32 i = 0; i < n; ++i) d[to + i] = (u8)(d[from + i] ^ 0x5au8);
+}
+
+[[noinline]] global void add_row(f32 *d, uptr to, const f32 *a, uptr from, f32 k, uptr n) {
+    for (uptr i = 0; i < n; ++i) d[to + i] += k * a[from + i];
+}
+
+static i32 check_rows() {
+    u32 cells[256];
+    u16 image[256], blurred[256];
+    u8 bytes[256];
+    volatile u8 wanted[256];
+    f32 x[96], y[96];
+    for (u32 i = 0; i < 256; ++i) {
+        cells[i] = i * 827453u32 + 151u32;
+        image[i] = (u16)(i * 911u32);
+    }
+    for (uptr width = 0; width < 64; ++width) {
+        volatile u32 sum = 0;
+        for (uptr i = 0; i < 4 * width; ++i) sum += cells[i];
+        if (sum_rows(cells, 4, width) != sum) return 102;
+        for (u32 i = 0; i < 256; ++i) blurred[i] = 7;
+        const u32 w = (u32)width;
+        blur_row(blurred, image, 2, w);
+        for (u32 i = 0; i < 256; ++i) {
+            const bool inner = i > 2u32 * w && i + 1u32 < 3u32 * w;
+            const u16 want = inner ? (u16)(image[i - w] + image[i - 1u32] + image[i + 1u32]) : 7;
+            if (blurred[i] != want) return 103;
+        }
+        for (i32 to = 60; to < 100; ++to) {
+            for (u32 i = 0; i < 256; ++i) bytes[i] = wanted[i] = (u8)(i * 37u32);
+            for (i32 i = 0; i < (i32)w; ++i) wanted[to + i] = (u8)(wanted[80 + i] ^ 0x5au8);
+            move_window(bytes, to, 80, (i32)w);
+            for (u32 i = 0; i < 256; ++i) if (bytes[i] != wanted[i]) return 104;
+        }
+    }
+    for (uptr i = 0; i < 96; ++i) {
+        x[i] = (f32)i;
+        y[i] = (f32)(i * 3);
+    }
+    add_row(x, 5, y, 17, (f32)0.5, 70);
+    for (uptr i = 0; i < 96; ++i)
+        if (x[i] != (i < 5 || i >= 75 ? (f32)i : (f32)i + (f32)0.5 * (f32)((i + 12) * 3))) return 105;
+    return 0;
+}
+
 global i32 test_main() {
     u8 actual[344];
     volatile u8 reference[344];
@@ -888,6 +949,8 @@ global i32 test_main() {
     if (step_status) return step_status;
     i32 order_status = check_orders();
     if (order_status) return order_status;
+    i32 row_status = check_rows();
+    if (row_status) return row_status;
     i32 product_status = check_products();
     if (product_status) return product_status;
     u16 extrema[201];

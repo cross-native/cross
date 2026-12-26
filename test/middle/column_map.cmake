@@ -68,16 +68,23 @@ foreach(mode O0-on O0-off O2-on O2-off O3-on Os-on Os-off O2-strict O2-noinline 
                 string(REPLACE "addps" "paddd" word "${packed}")
                 string(REPLACE "addps" "psrld" shift "${packed}")
             endif()
+            if(mode STREQUAL "O2-strict")
+                # The general planner prices each width against the short count.
+                set(word "paddd|add v")
+                set(shift "psrld|ushr v")
+            endif()
             if(mode MATCHES "^O[23]-on$" OR
-               (name MATCHES "_columns$" AND mode MATCHES "noinline|limit"))
+               (name MATCHES "_columns$" AND mode MATCHES "noinline|limit") OR
+               (name MATCHES "^(update|transpose)$" AND mode STREQUAL "O2-strict"))
                 if(NOT body MATCHES "${word}" OR (NOT name STREQUAL "signed_columns" AND NOT body MATCHES "${shift}"))
                     message(FATAL_ERROR "missing packed word operation in ${name} at ${mode}")
                 endif()
             elseif(body MATCHES "paddd|add v")
                 message(FATAL_ERROR "unexpected packed word operation in ${name} at ${mode}")
             endif()
-        elseif((name MATCHES "^(columns|independent|wrapped)$" AND mode MATCHES "^O[23]-on$") OR
-           (name MATCHES "^(independent|wrapped)$" AND mode MATCHES "noinline|limit"))
+        elseif((name MATCHES "^(columns|independent|wrapped|separate)$" AND mode MATCHES "^O[23]-on$") OR
+           (name MATCHES "^(independent|wrapped|separate)$" AND mode MATCHES "noinline|limit") OR
+           (name STREQUAL "separate" AND mode STREQUAL "O2-strict"))
             if(NOT body MATCHES "${packed}")
                 message(FATAL_ERROR "missing column operation in ${name} at ${mode}")
             endif()
