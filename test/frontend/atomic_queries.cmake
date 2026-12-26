@@ -63,8 +63,8 @@ $::static_assert($::atomic_is_lock_free(f32) == EXPECT32, "floating type");
 $::static_assert($::atomic_is_lock_free(bool) == EXPECT_OTHER, "bool width");
 $::static_assert($::atomic_is_lock_free(u8) == EXPECT_OTHER, "narrow width");
 $::static_assert($::atomic_is_lock_free(u16) == EXPECT_OTHER, "short width");
-$::static_assert($::atomic_is_lock_free(u64) == EXPECT_OTHER, "wide width");
-$::static_assert($::atomic_is_lock_free(fptr) == $::atomic_is_lock_free(uptr), "address-sized floating");
+$::static_assert($::atomic_is_lock_free(u64) == EXPECT32, "wide width");
+$::static_assert($::atomic_is_lock_free(fptr) == (sizeof(fptr) == 4uptr ? EXPECT32 : EXPECT_OTHER), "address-sized floating");
 $::static_assert(!$::atomic_is_lock_free(u128), "unsupported width");
 $::static_assert(!$::atomic_is_lock_free(f80), "extended storage");
 $::static_assert(!$::atomic_is_lock_free(label), "non-atomic scalar");
@@ -110,7 +110,7 @@ global u32 entry() {
     if ($::atomic_is_lock_free(local + poison()) != EXPECT32) return 3u32;
     {
         u64 local = 0u64;
-        if ($::atomic_is_lock_free(local + poison()) != EXPECT_OTHER) return 4u32;
+        if ($::atomic_is_lock_free(local + poison()) != EXPECT32) return 4u32;
         if (sizeof(local + poison()) != sizeof(u64)) return 6u32;
     }
     if (sizeof(local + poison()) != sizeof(u32)) return 5u32;

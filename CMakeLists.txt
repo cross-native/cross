@@ -520,6 +520,10 @@ if(BUILD_TESTING)
         LABELS feature.profile feature.codegen feature.assembler feature.debug check.compile
         ARGS -DCC=$<TARGET_FILE:cross_cc> -DSOURCE=${CMAKE_SOURCE_DIR}/test/target/mips/hot_cold.x
              -DPROFILE=${CMAKE_SOURCE_DIR}/test/target/mips/hot_cold.prof)
+    cross_target_tests(cross_mips_atomic_doubleword "${CMAKE_SOURCE_DIR}/test/target/mips/atomic_doubleword.cmake"
+        ARCHS mips
+        LABELS feature.atomics feature.codegen check.runtime check.diagnostic
+        ARGS -DCC=$<TARGET_FILE:cross_cc> -DROOT=${CMAKE_SOURCE_DIR}/test)
     cross_target_tests(cross_packed_field "${CMAKE_SOURCE_DIR}/test/backend/native/packed_field.cmake"
         ARCHS x86_64 aarch64 mips
         LABELS feature.records feature.evaluation feature.initializer feature.integer128 check.runtime

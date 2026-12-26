@@ -815,7 +815,7 @@ TargetInfo make_target(ByteOrder order, std::vector<TriplePrefix> prefixes) {
             {"uptr", 32, "mips1", PatchAddressRepresentation::FlatUptr, false, true},
         },
         {},
-        {{32, "llsc"}, {64, "octeon-plus", true, 8}},
+        {{32, {"llsc"}}, {64, {"llsc", "mips3"}, true, 8}},
         {},
         target_options(),
         &subtargets,

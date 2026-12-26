@@ -967,7 +967,7 @@ the costs in effect. A CPU enables the features it implies, and
 | `-mhard-float`, `-msoft-float`, `-msingle-float` | FPU availability. |
 | `-mfp32`, `-mfpxx`, `-mfp64` | FPU register model. The ABI selects the default ([models.md](models.md#entry-properties)): `-mfp32` under `o32`, `x32`, and `eabi32`, `-mfp64` under `n64`, and under `x64` the CPU's, which is `-mfp64` from MIPS IV and MIPS64 on; Release 6 FPUs have only 64-bit registers. `-mfp64` needs MIPS III or MIPS32 Release 2. |
 | `-modd-spreg` | Allow odd-numbered single-precision registers; the MIPS32 and MIPS64 CPUs with an FPU other than the GS464, and `allegrex`, enable it. A single-precision FPU then keeps values in all 32 registers; under `-mfp32`, where an `f64` occupies an even/odd pair, a function without `f64` values keeps its `f32` values in all 32 registers and others keep floating values in even registers. `-mfpxx` code and FPUs without them use even registers only. `-mfp64 -mno-odd-spreg` with o32 produces FP64A objects and keeps single-precision values in even registers. Doubles may still use odd registers on CPUs with doubleword GPRs. |
-| `-mllsc` | 32-bit LL/SC atomics. |
+| `-mllsc` | 32-bit LL/SC atomics. With MIPS III doubleword instructions, also 8-byte aligned 64-bit integer atomics. |
 | `-mfix-NAME` | The errata workarounds above. |
 | `-mnan2008` | Use the IEEE 754-2008 NaN encoding of Release 2 FPUs, which Release 6 FPUs always use; the output declares it with `.nan 2008`. |
 | `-munaligned-access` | Access misaligned data, such as the members of `[[packed]]` records, with ordinary loads and stores, which the system must accept, as Release 6 systems do; otherwise use merge pairs where available and byte accesses for smaller transfers. Floating values use a GPR-to-FPR transfer when the CPU supports the required width. Release 6 CPUs enable this option. |
@@ -977,6 +977,10 @@ the costs in effect. A CPU enables the features it implies, and
 | `-mlong-calls` | Call every function through a register (`lui`, `addiu`, `jalr`), so callers and callees need not lie in the same 256 MB region that `jal` reaches. |
 | `-mabicalls` | SVR4 abicalls code, described below; `-fpic`, `-fPIC`, `-fpie`, and `-fPIE` imply it. |
 | `-mno-shared` | With `-mabicalls` and 32-bit addresses, code for an executable, which reaches the symbols the group defines without the GOT. |
+
+On VR4300 o32, 64-bit atomic loads and stores use a single `ld` or `sd`.
+Updates retry an `lld` and `scd` pair in cacheable memory. These
+instructions require 64-bit mode or 32-bit kernel mode.
 
 The final instruction layout checks local branch displacements from the
 word after the branch. An out-of-range conditional branches around a long

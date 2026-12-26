@@ -699,7 +699,7 @@ struct PatchValueMaterializerEntry {
 
 struct AtomicWidthEntry {
     unsigned bits{};
-    std::string_view feature;
+    std::vector<std::string_view> features;
     bool integer_only{};
     unsigned required_alignment{};
     bool load_requires_writable{};

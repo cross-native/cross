@@ -495,7 +495,7 @@ TargetInfo target = with_target_properties({
         {"uptr", 64, "x86-64", PatchAddressRepresentation::FlatUptr, true, true},
     },
     {},
-    {{8, "base"}, {16, "base"}, {32, "base"}, {64, "base"}, {128, "cx16", true, 16, true}},
+    {{8, {}}, {16, {}}, {32, {}}, {64, {}}, {128, {"cx16"}, true, 16, true}},
     {{128, {}, {}}, {256, "avx2", "avx"},
      {512, "avx512f", "avx512f"}},
     {

@@ -221,7 +221,7 @@ LocalProgram FunctionPlanner::select_atomic(const machine::Function& function,
     const auto* metadata = value.operands.empty() ? nullptr :
         std::get_if<machine::ImmediateOperand>(&value.operands.back());
     const bool wide = metadata && metadata->value == 64 &&
-        subtarget_.has_feature(Feature::OcteonPlus);
+        subtarget_.has_feature(Feature::Mips3);
     if (!metadata || (metadata->value != 32 && !wide)) {
         diagnostics_.error(value.location, "unsupported width of a MIPS atomic object");
         return program;

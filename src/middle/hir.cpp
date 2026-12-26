@@ -4694,7 +4694,9 @@ const AtomicWidthEntry* lock_free_atomic_width(const Module& module, TypeId id,
                  type.builtin < BuiltinType::Bool || type.builtin > BuiltinType::Uptr)) return false;
             if (entry.required_alignment &&
                 layout_alignment(module, id, target).value_or(0) < entry.required_alignment) return false;
-            return subtarget.supports_registry_feature(entry.feature);
+            return std::ranges::all_of(entry.features, [&](std::string_view feature) {
+                return subtarget.supports_registry_feature(feature);
+            });
         });
     return found == target.lock_free_atomic_widths.end() ? nullptr : &*found;
 }
