@@ -134,6 +134,7 @@ struct Map {
     std::vector<unsigned> checks{};
     std::vector<Recipe> recipes{};
     std::unordered_set<std::uint32_t> narrow{};
+    std::unordered_set<std::uint32_t> product_inputs{};
     std::unordered_set<std::uint32_t> seen{};
     std::unordered_map<std::uint32_t, ValueId> conversions{};
 
@@ -728,6 +729,21 @@ struct Map {
                 !(v.binary == B::ShiftLeft && constant(rhs))) return false;
         }
         if (!value(v.operands[0]) || !value(rhs)) return false;
+        // Keep the explicit extensions in the graph. A long multiply
+        // can absorb them only when they have no other use.
+        if (!fp && op == O::Multiply && !narrow.empty() && options.machine_combine &&
+            options.optimize_for == OptimizationGoal::Speed) {
+            const auto& x = get(v.operands[0]);
+            const auto& y = get(rhs);
+            const auto extends = [&](const ManagedValue& term) {
+                return term.kind == K::Cast && (term.cast == C::SignExtend || term.cast == C::ZeroExtend) &&
+                    narrow.contains(term.operands[0].value) && uses.uses(term.id).size() == 1;
+            };
+            if (extends(x) && extends(y) && x.cast == y.cast) {
+                product_inputs.insert(x.id.value);
+                product_inputs.insert(y.id.value);
+            }
+        }
         recipes.push_back({RecipeKind::Binary, id, op, shift && constant(rhs)});
         return true;
     }
@@ -787,7 +803,7 @@ struct Map {
         if (cmp.kind != K::Binary || (cmp.binary != B::SignedLess && cmp.binary != B::SignedGreaterEqual) ||
             !constant(cmp.operands[1]) || get(cmp.operands[1]).integer) return {};
         const auto diff = cmp.operands[0];
-        const auto negative = cmp.binary == B::SignedLess ? 1 : 2;
+        const auto negative = cmp.binary == B::SignedLess ? 1U : 2U;
         const auto& negated = get(term.operands[negative]);
         if (term.operands[3 - negative] != diff || negated.kind != K::Unary ||
             negated.unary != UnaryOperation::Negate || negated.operands[0] != diff) return {};
@@ -960,12 +976,18 @@ struct Prices {
         Shape s{width / map.bits, ic, constants * 2, mem + control, mem + control, map.inputs_per_lane};
         for (auto seq : map.sequences)
             if (seq.stride) s.setup += 2 * s.vf;
+        const auto product = map.product_inputs.empty() ? std::nullopt :
+            target.vector_operation({O::WideningMultiply, map.bits, width, false});
         for (auto r : map.recipes) {
             if (r.kind == RecipeKind::Read || r.kind == RecipeKind::View ||
                 r.kind == RecipeKind::Uniform) continue;
             const auto input = r.kind == RecipeKind::Compare ? map.get(r.source).operands[0] : r.source;
             const bool real = map.real_width(input) != 0;
-            const auto code = target.vector_operation({r.operation, map.bits, width, real, r.immediate});
+            const bool fused = product && !product->empty();
+            if (fused && r.kind == RecipeKind::Extend && map.product_inputs.contains(r.source.value)) continue;
+            const auto code = fused && r.kind == RecipeKind::Binary && r.operation == O::Multiply &&
+                map.product_inputs.contains(map.get(r.source).operands[0].value)
+                ? product : target.vector_operation({r.operation, map.bits, width, real, r.immediate});
             if (r.kind == RecipeKind::IndexTest) s.setup += 4;
             if (!code || code->empty()) return {};
             for (auto id : *code) {

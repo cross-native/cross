@@ -444,6 +444,39 @@ static i32 check_partials() {
     return 0;
 }
 
+[[noinline]] global u64 long_products(const u32 *a, const u32 *b, uptr n, u64 s) {
+    for (uptr i = 0; i < n; ++i) s += (u64)a[i] * (u64)b[i];
+    return s;
+}
+
+[[noinline]] global u32 shared_input(const u16 *a, const u16 *b, uptr n, u32 s) {
+    for (uptr i = 0; i < n; ++i) {
+        u32 term = a[i];
+        s ^= term * (u32)b[i] + term;
+    }
+    return s;
+}
+
+static i32 check_products() {
+    u32 a[201], b[201];
+    u16 x[201], y[201];
+    for (u32 i = 0; i <= 200; ++i) {
+        a[i] = 0xffffffffu32 - i*46684119u32;
+        b[i] = 0xffffffffu32 - i*24171717u32;
+        x[i] = (u16)a[i];
+        y[i] = (u16)b[i];
+    }
+    volatile u64 wide = 3;
+    volatile u32 shared = 17;
+    for (uptr n = 0; n <= 200; ++n) {
+        if (long_products(a, b, n, 3) != wide) return 82;
+        if (shared_input(x, y, n, 17) != shared) return 83;
+        wide += (u64)a[n] * (u64)b[n];
+        shared ^= (u32)x[n] * (u32)y[n] + (u32)x[n];
+    }
+    return 0;
+}
+
 [[noinline]] global void bounded(u8 *restrict d, const u8 *a, u32 n) {
     for (u32 i = 0; i < 16u32 + (n & 15u32); ++i) d[i] = (u8)(a[i] ^ 45);
 }
@@ -652,6 +685,8 @@ global i32 test_main() {
     if (fraction_status) return fraction_status;
     i32 partial_status = check_partials();
     if (partial_status) return partial_status;
+    i32 product_status = check_products();
+    if (product_status) return product_status;
     one_group(actual, left);
     short_countdown(actual, left, 11);
     for (i32 i = 0; i < 16; ++i)
