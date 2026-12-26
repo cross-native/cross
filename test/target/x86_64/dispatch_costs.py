@@ -155,6 +155,9 @@ for opts in (["-O2"], ["-O2", "-fno-cprop-registers"],
         assert bool(direct) == (len(opts) == 1), path
     if opts == ["-O2"]:
         assert re.search(r"jmp\s+\*", path) and path.count("(%rsp)") < 35, path
+        # Test directly on the word result before widening on the call path.
+        narrow = body("flag_paths")
+        assert re.search(r"andw[^\n]*\n\s*testb\s+\$4,", narrow), narrow
     subprocess.run([*flags, "-c", fixture, "-o", obj], check=True)
     subprocess.run([cxx, "-no-pie", "-DCROSS_ENTRY=test_entry", runner, obj, "-o", exe], check=True)
     subprocess.run([exe], check=True)

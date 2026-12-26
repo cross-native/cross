@@ -21279,6 +21279,67 @@ private:
             });
     }
 
+    // A narrow test does not need the widened value. If only one arm
+    // uses it, defer the extension (and any spill) to that arm before
+    // coloring. Do this under pressure, where the saved live range pays
+    // for delaying an instruction until after the branch.
+    void sink_test_extensions() {
+        std::optional<native::MachineLiveness> live;
+        std::vector<bool> moved;
+        for (auto& block : current_.blocks) {
+            auto& code = block.instructions;
+            if (block.successors.size() != 2 || code.size() < 2 ||
+                code[code.size() - 2].opcode != Opcode::Zext) continue;
+            auto& branch = code.back();
+            if (branch.kind != machine::InstructionKind::ConditionalBranch || branch.patch ||
+                (branch.condition_predicate != Opcode::TestEqImm &&
+                 branch.condition_predicate != Opcode::TestNeImm) || branch.uses.size() != 1) continue;
+            auto* mask = std::get_if<machine::ImmediateOperand>(&branch.operands.back());
+            if (!mask || mask->high) continue;
+            if (!live) live = native::virtual_liveness(current_, phi_instruction);
+            const auto& ranges = live->blocks[live->index(block.id)];
+            unsigned demand = 0;
+            ranges.out.each([&](std::size_t id) {
+                if (current_.virtual_register_classes[id] == machine::VirtualRegisterClass::Integer)
+                    ++demand;
+            });
+            if (demand < ordinary_bank_colors[0]) continue;
+            const auto a = block.successors[0], b = block.successors[1];
+            if (a == block.id || b == block.id || a == b ||
+                phi_instruction(current_.blocks[a.value].instructions.front()) ||
+                phi_instruction(current_.blocks[b.value].instructions.front())) continue;
+            auto first = code.size() - 1;
+            while (first) {
+                auto& op = code[first - 1];
+                if (op.opcode != Opcode::Zext || op.patch || op.has_side_effects ||
+                    op.defs.size() != 1 || op.uses.size() != 1) break;
+                const auto result = op.defs.front(), source = op.uses.front();
+                if (result.kind != machine::RegisterKind::Virtual || source.kind != machine::RegisterKind::Virtual ||
+                    result.mode != machine::i32 || (source.mode != machine::i8 && source.mode != machine::i16)) break;
+                const bool left = live->blocks[live->index(a)].in.contains(result.id);
+                const bool right = live->blocks[live->index(b)].in.contains(result.id);
+                if (left == right) break;
+                auto& dest = current_.blocks[(left ? a : b).value];
+                if (dest.predecessors.size() != 1 || dest.id == current_.entry) break;
+                if (branch.uses.front() == result) {
+                    if (mask->value >> source.mode.bits) break;
+                    branch.uses.front() = source;
+                    branch.operands.front() = register_operand(source);
+                    mask->mode = source.mode;
+                }
+                // The old branch state may name this definition before
+                // it now executes. Drop those locations on both paths.
+                if (moved.empty()) moved.resize(current_.virtual_registers.size());
+                moved[result.id] = true;
+                op.debug_state = 0;
+                dest.instructions.insert(dest.instructions.begin(), std::move(op));
+                --first;
+            }
+            code.erase(code.begin() + static_cast<std::ptrdiff_t>(first), code.end() - 1);
+        }
+        if (!moved.empty()) native::discard_debug_values(current_, moved);
+    }
+
     void allocate_values() {
         if (!allocates_registers()) {
             // An implicit input has no slot to stage from. Its scratch
@@ -21294,6 +21355,8 @@ private:
             if (!options_.register_allocation) share_temporary_homes();
             return;
         }
+        if (options_.machine_combine && options_.optimize_for == OptimizationGoal::Speed &&
+            current_.labels.empty()) sink_test_extensions();
         auto candidates = loop_address_candidates();
         if (candidates.empty()) { color_registers(); return; }
         auto uncolored = current_;

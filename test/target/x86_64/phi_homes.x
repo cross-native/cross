@@ -36,6 +36,48 @@ global u32 update(const u8 *p, const u32 *v) {
     }
 }
 
+// The fast arm needs a single bit of the narrow intersection.
+// The calls in the other arm need the widened values.
+[[noinline, runtime_only]]
+static u32 chain(u32 x, u32 y, u32 z) {
+    return x*5u32+y*3u32+z;
+}
+[[noinline, runtime_only]]
+global u32 flag_paths(const u16 *p, const volatile u32 *v) {
+    u32 a = v[0], b = v[1], c = v[2], d = v[3];
+    u32 e = v[4], f = v[5], g = v[6], h = v[7];
+    u32 i = v[8], j = v[9], k = v[10], l = v[11];
+    u32 m = v[12], n = v[13], o = v[14], q = v[15];
+    u16 x = p[0], y = p[1], both = x & y;
+    u32 t = x, u = y, w = both;
+    u32 r;
+    if ((w & 4) != 0) {
+        r = v[16] ^ v[17];
+    } else {
+        if ((x|y)&1) r = chain(t, u, w);
+        else r = chain(w, t, u);
+    }
+    return r + a + b*2 + c*3 + d*4 + e*5 + f*6 + g*7 + h*8
+         + i*9 + j*10 + k*11 + l*12 + m*13 + n*14 + o*15 + q*16;
+}
+
+static i32 check_flags() {
+    u32 v[18];
+    u32 sum = 0;
+    for (u32 i = 0; i < 18; ++i) {
+        v[i] = i*7;
+        if (i < 16) sum += v[i]*(i+1);
+    }
+    for (u32 i = 0; i < 64; ++i) {
+        u16 p[2] = {(u16)(0xfff8+(i&7)), (u16)(0x8000+(i>>3))};
+        u32 x = p[0], y = p[1], z = x & y;
+        u32 want = (z & 4) ? (v[16] ^ v[17]) :
+            ((x|y) & 1) ? x*5+y*3+z : z*5+x*3+y;
+        if (flag_paths(p, v) != sum+want) return 1;
+    }
+    return 0;
+}
+
 [[abi("sysv_abi")]] global i32 test_entry() {
     u32 v[16];
     u8 ops[65];
@@ -51,5 +93,5 @@ global u32 update(const u8 *p, const u32 *v) {
         ops[i+1] = 255;
         if (update(ops, v) != expected + 7*(i+2)) return 1;
     }
-    return 0;
+    return check_flags();
 }
