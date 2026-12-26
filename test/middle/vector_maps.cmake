@@ -104,6 +104,12 @@ execute_process(COMMAND "${CC}" ${target} -O2 -fvector-interleave=1 -fno-peel-lo
 file(READ "${root}/single.s" asm)
 check_map(three_groups ON "\t(b[.]|cbn?z|j[a-z]+[ \t])")
 
+execute_process(COMMAND "${CC}" ${target} -O2 -fno-thread-jumps -fno-tree-slp-vectorize
+                -S "${SOURCE}" -o "${root}/exit.s" COMMAND_ERROR_IS_FATAL ANY)
+file(READ "${root}/exit.s" asm)
+check_map(checked_group ON "${packed}")
+check_map(checked_group OFF "(mov[lq][ \t]+[$]16,|mov[z]?[ \t]+[wx][0-9]+, #0x10)")
+
 foreach(mode strict maytrap)
     execute_process(COMMAND "${CC}" ${target} -O3 -fno-tree-slp-vectorize
                     "--model=${CMAKE_CURRENT_LIST_DIR}/floating_environment/environments.xm"

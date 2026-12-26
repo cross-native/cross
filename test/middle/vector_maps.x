@@ -50,6 +50,15 @@ static u8 left[128], right[128], output[128];
     for (u32 i = 0; i < 12; ++i) d[i] = a[i] + 1u32;
 }
 
+[[noinline]] global void checked_group(u8 *d, const u8 *a) {
+    for (uptr i = 0; i < 16; ++i) d[i] = (u8)(a[i] ^ 45);
+}
+
+[[noinline]] global u8 *checked_end(u8 *d, const u8 *a) {
+    for (uptr i = 0; i < 16; ++i) *d++ = (u8)(a[i] ^ 45);
+    return d;
+}
+
 [[noinline]] global void bounded(u8 *restrict d, const u8 *a, u32 n) {
     for (u32 i = 0; i < 16u32 + (n & 15u32); ++i) d[i] = (u8)(a[i] ^ 45);
 }
@@ -208,6 +217,12 @@ global i32 test_main() {
     three_groups(d, a);
     for (u32 i = 0; i < 12; ++i) if (d[i] != a[i] + 1u32) return 25;
     if (d[12] != 123) return 26;
+    checked_group(actual, left);
+    for (u32 i = 0; i < 16; ++i) if (actual[i] != (u8)(left[i] ^ 45)) return 27;
+    checked_group(actual + 1, actual);
+    for (u32 i = 1; i <= 16; ++i) if (actual[i] != (u8)(actual[i-1] ^ 45)) return 28;
+    if (checked_end(actual, left) != actual + 16 ||
+        checked_end(actual + 1, actual) != actual + 17) return 29;
     one_group(actual, left);
     short_countdown(actual, left, 11);
     for (i32 i = 0; i < 16; ++i)

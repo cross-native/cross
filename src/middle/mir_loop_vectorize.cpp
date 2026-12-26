@@ -1121,7 +1121,23 @@ struct Emit {
         entry = done;
     }
 
+    bool finish_at_exit() const {
+        if (!map.trips || map.checks.empty()) return false;
+        const auto step = plan.cleanup.vf ? plan.cleanup.step() : plan.main.step();
+        if (*map.trips % step) return false;
+        // A use on an exit PHI edge is recorded in the predecessor.
+        // Keep the header as the join if it supplies any live-out value.
+        const auto exit = f.blocks[header.value].terminator.successors[1];
+        for (auto id : f.blocks[exit.value].values)
+            if (map.get(id).kind == K::Phi) return false;
+        for (auto iv : map.inductions)
+            for (const auto& use : map.uses.uses(iv.phi))
+                if (!map.loop.blocks.contains(use.block.value)) return false;
+        return true;
+    }
+
     void run() {
+        const bool complete = finish_at_exit();
         auto& old = f.blocks[header.value];
         std::erase(old.predecessors, pre);
         std::erase_if(f.effects[old.effect.value].incoming,
@@ -1136,6 +1152,11 @@ struct Emit {
         consumed = b.constant(pre, word, 0);
         stage(plan.main, false);
         if (plan.cleanup.vf) stage(plan.cleanup, true);
+        if (complete) {
+            const auto exit = f.blocks[header.value].terminator.successors[1];
+            b.branch(entry, {exit}, f.blocks[entry.value].effect);
+            return;
+        }
         for (auto iv : map.inductions) {
             ValueId next;
             if (iv.pointer) {
