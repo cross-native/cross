@@ -669,6 +669,12 @@ On x86-64, a map or sum of 64-bit products can use a single packed
 multiply per vector when both factors are extended from 32 bits.
 Zero extension needs SSE2 and sign extension needs SSE4.1.
 
+Independent reductions of the same width can share a loop and its
+loads. Examples include minimum and maximum, a sum and a sum of
+squares, or a sum and a count. Each keeps its own initial value.
+An update that uses the running result of another reduction prevents
+this transformation.
+
 A conditional integer sum, OR or XOR can mask each term directly.
 Inactive lanes contribute zero. A conditional AND instead needs all
 ones in those lanes.

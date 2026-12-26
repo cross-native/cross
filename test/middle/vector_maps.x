@@ -136,6 +136,78 @@ static u8 left[128], right[128], output[128];
     return seed;
 }
 
+[[noinline]] global void limits(const i32 *a, uptr n, i32 *d, i32 lo, i32 hi) {
+    for (uptr i = 0; i < n; ++i) {
+        if (a[i] < lo) lo = a[i];
+        if (a[i] > hi) hi = a[i];
+    }
+    d[0] = lo;
+    d[1] = hi;
+}
+
+[[noinline]] global void moments(const u32 *a, uptr n, u32 *d, u32 s, u32 t) {
+    for (uptr i = 0; i < n; ++i) {
+        s += a[i];
+        t += a[i] * a[i];
+    }
+    d[0] = s;
+    d[1] = t;
+}
+
+[[noinline]] global void positive_stats(const i32 *a, uptr n, u32 *d) {
+    i32 sum = -7;
+    u32 count = 9;
+    for (uptr i = 0; i < n; ++i) {
+        if (a[i] > 0) {
+            sum = (i32)((u32)sum + (u32)a[i]);
+            ++count;
+        }
+    }
+    d[0] = (u32)sum;
+    d[1] = count;
+}
+
+[[noinline]] global void dependent_totals(const u32 *a, uptr n, u32 *d) {
+    u32 sum = 0, total = 0;
+    for (uptr i = 0; i < n; ++i) {
+        sum += a[i];
+        total += sum;
+    }
+    d[0] = sum;
+    d[1] = total;
+}
+
+static i32 check_joint_folds() {
+    i32 a[201], bounds[2];
+    u32 b[201], d[2];
+    for (u32 i = 0; i <= 200; ++i) {
+        a[i] = i == 63 ? (i32)0x80000000u32 : i == 95 ? 2147483647 : (i32)(i * 192639019u32);
+        b[i] = (u32)a[i] ^ 0xf00fd00du32;
+    }
+    i32 lo = 100, hi = -80;
+    u32 s = 0, p = 0, squares = 12, pos = (u32)-7, count = 9;
+    for (uptr n = 0; n <= 200; ++n) {
+        limits(a, n, bounds, 100, -80);
+        if (bounds[0] != lo || bounds[1] != hi) return 104;
+        moments(b, n, d, 11, 12);
+        if (d[0] != s + 11u32 || d[1] != squares) return 105;
+        positive_stats(a, n, d);
+        if (d[0] != pos || d[1] != count) return 106;
+        dependent_totals(b, n, d);
+        if (d[0] != s || d[1] != p) return 107;
+        if (a[n] < lo) lo = a[n];
+        if (a[n] > hi) hi = a[n];
+        s += b[n];
+        p += s;
+        squares += b[n] * b[n];
+        if (a[n] > 0) {
+            pos += (u32)a[n];
+            ++count;
+        }
+    }
+    return 0;
+}
+
 static i32 check_reductions() {
     u16 x[201];
     i32 y[201];
@@ -967,6 +1039,8 @@ global i32 test_main() {
     for (u32 i = 0; i < 128; ++i) b[i] = (31u32 - i) & 31u32;
     shift_lanes(d, a, b, 125);
     for (u32 i = 0; i < 125; ++i) if (d[i] != (a[i] << b[i])) return 34;
+    i32 pair_status = check_joint_folds();
+    if (pair_status) return pair_status;
     i32 reduction_status = check_reductions();
     if (reduction_status) return reduction_status;
     i32 idiom_status = check_idioms();
