@@ -1949,7 +1949,9 @@ bool forward_memory_values(ManagedFunction& function,
     const AccessAnalysis analysis(function, hir_module, target, effects);
     std::vector<std::optional<Access>> accesses(function.values.size());
     std::unordered_set<std::uint32_t> zero_units;
+    bool undefines_memory = false;
     for (const auto& value : function.values) {
+        undefines_memory |= value.undefines_memory;
         if (load_kind(value.kind) || store_kind(value.kind)) {
             accesses[value.id.value] = analysis.access(value);
             if (store_kind(value.kind) && zero_splat(function, value.operands.back()))
@@ -2047,8 +2049,10 @@ bool forward_memory_values(ManagedFunction& function,
                 const auto stored = value.kind == ValueKind::PointerStore
                                         ? value.operands[1]
                                         : value.operands[0];
-                // A store of what its location already holds changes nothing.
-                if (rewrite &&
+                // Values from before an instruction that undefines memory
+                // can still serve loads, but cannot prove a store redundant.
+                // The state does not track which entries crossed one.
+                if (rewrite && !undefines_memory &&
                     std::any_of(state.begin(), state.end(), [&](const Available& entry) {
                         return same_bytes(entry.access, *access) && !entry.typed &&
                                !entry.pathed &&

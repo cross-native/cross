@@ -282,6 +282,13 @@ global u32 matched_instruction(in u32 value) {
     $::_model_sum(sum, value, three);
     return sum == value + 3u32;
 }
+
+[[noinline]]
+global void restore_word(in u32 *p, in u32 value) {
+    *p = value;
+    $::_model_clear(*p);
+    *p = value;
+}
 #endif
 
 [[noinline]]
@@ -327,6 +334,9 @@ global u32 test_entry() {
         failed |= 2048u32;
 #ifdef TEST_CUSTOM_HILO
     if (!matched_instruction(input_a)) failed |= 4096u32;
+    u32 word = 0u32;
+    restore_word(&word, 37u32);
+    if (word != 37u32) failed |= 8192u32;
 #endif
     return failed;
 }

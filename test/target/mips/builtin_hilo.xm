@@ -17,3 +17,13 @@ instruction "model.sum" {
     writes = ["rd"];
     operation = "add";
 }
+
+# Use a store of zero to make the loss of the old contents observable.
+instruction "model.clear" {
+    architecture = "mips";
+    operands = ["address:mem"];
+    encoding = "101011 address.base:5 00000 address.offset:16";
+    writes = ["memory"];
+    volatile = true;
+    undefines = ["memory"];
+}
