@@ -2350,7 +2350,9 @@ with bits, and the bit-fields of a union do not count for its alignment.
 
 A `packed` bit-field takes the next bit, whatever unit it leaves, and only the
 bytes that hold it are read and written; `{ u8 a; u32 n : 5; u8 b; }` packed is
-3 bytes. Packing does not change bit-fields of width zero. Under Microsoft's
+3 bytes. A packed 128-bit field starting partway through a byte
+occupies 17 bytes and shares the boundary bytes with adjacent fields.
+Packing does not change bit-fields of width zero. Under Microsoft's
 rules, packing only lets a unit start at any byte, and it applies to width
 zero as well; compilers for Windows disagree about such structures.
 

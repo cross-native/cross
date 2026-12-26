@@ -520,6 +520,11 @@ if(BUILD_TESTING)
         LABELS feature.profile feature.codegen feature.assembler feature.debug check.compile
         ARGS -DCC=$<TARGET_FILE:cross_cc> -DSOURCE=${CMAKE_SOURCE_DIR}/test/target/mips/hot_cold.x
              -DPROFILE=${CMAKE_SOURCE_DIR}/test/target/mips/hot_cold.prof)
+    cross_target_tests(cross_packed_field "${CMAKE_SOURCE_DIR}/test/backend/native/packed_field.cmake"
+        ARCHS x86_64 aarch64 mips
+        LABELS feature.records feature.evaluation feature.initializer feature.integer128 check.runtime
+        ARGS -DCC=$<TARGET_FILE:cross_cc> -DAS=$<TARGET_FILE:cross_as> -DLD=$<TARGET_FILE:cross_ld>
+             -DHOST_CXX=${CMAKE_CXX_COMPILER} -DROOT=${CMAKE_SOURCE_DIR}/test)
     add_test(NAME cross_doc_examples
              COMMAND "${CMAKE_COMMAND}"
                      -DCC=$<TARGET_FILE:cross_cc>

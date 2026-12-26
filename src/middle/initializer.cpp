@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "middle/initializer.hpp"
 
+#include "common/bit_field.hpp"
 #include "common/diagnostic.hpp"
 #include "common/integer_semantics.hpp"
 #include "frontend/ast.hpp"
@@ -531,19 +532,20 @@ private:
 
     void bit_field_region(const hir::RecordMember& member, std::uint64_t offset,
                           std::vector<InitializerValueRegion>& regions) const {
-        auto mask = shift_left(mask_to(bit_not(UInt128{}), *member.bit_width), member.bit_offset);
         const auto order = module_.type(member.type).byte_order.value_or(target_.data_layout.byte_order);
         const auto size = member.unit_bytes;
         if (std::has_single_bit(size)) {
+            auto mask = shift_left(mask_to(bit_not(UInt128{}), *member.bit_width), member.bit_offset);
             if (order != target_.data_layout.byte_order) mask = byte_swap(mask, size * 8);
             regions.push_back({offset + member.offset, size, mask, 1, 0});
             return;
         }
         // Code copies such bytes one by one.
-        for (unsigned byte = 0; byte < size; ++byte)
-            regions.push_back({offset + member.offset + byte, 1,
-                               mask_to(shift_right(mask, 8 * (order == ByteOrder::Little ? byte : size - 1 - byte)), 8),
-                               1, 0});
+        for (unsigned byte = 0; byte < size; ++byte) {
+            const auto lane = order == ByteOrder::Little ? byte : size - 1 - byte;
+            const BitFieldByte part(*member.bit_width, member.bit_offset, lane);
+            regions.push_back({offset + member.offset + byte, 1, UInt128{part.mask}, 1, 0});
+        }
     }
 
     // The regions of `count` elements of `type`, `stride` bytes apart from

@@ -3,6 +3,7 @@
 #include "frontend/semantic.hpp"
 #include "common/utf8.hpp"
 
+#include "common/bit_field.hpp"
 #include "common/uint128.hpp"
 #include "common/workers.hpp"
 #include "common/floating_semantics.hpp"
@@ -14614,19 +14615,13 @@ private:
             program_.address_bits, program_.evaluation_layout.f80_storage_bytes).value_or(0));
     }
 
-    static UInt128 meta_bit_field_mask(unsigned width, unsigned offset) {
-        return shift_left(mask_to(bit_not(UInt128{}), width), offset);
+    static BitFieldByte field_byte(const EvalMetaPointer::BitField& field, std::size_t lane) {
+        return {field.width, field.offset, lane};
     }
 
-    static UInt128 meta_bit_field_mask(
-        const EvalMetaPointer::BitField& field) {
-        return meta_bit_field_mask(field.width, field.offset);
-    }
-
-    UInt128 extract_meta_bit_field(UInt128 storage,
-                                   const EvalValue& base) const {
+    UInt128 convert_meta_bit_field(UInt128 bits, const EvalValue& base) const {
         const auto& field = *base.extra().meta_pointer->bit_field;
-        auto value = mask_to(shift_right(storage, field.offset), field.width);
+        auto value = mask_to(bits, field.width);
         const auto type = integer_type(base.type->pointee);
         if (type.is_signed && bit(value, field.width - 1))
             value = bit_or(value, bit_not(mask_to(bit_not(UInt128{}),
@@ -15086,13 +15081,12 @@ private:
                     fail(location, "meta bit-field has invalid target layout");
                     co_return false;
                 }
-                const auto mask = meta_bit_field_mask(*layout->bit_width, layout->bit_offset);
                 // A target allocation unit can overlap a preceding ordinary
                 // member. Stamp only bytes touched by the actual field bits.
                 for (std::size_t byte = 0; byte < unit; ++byte) {
                     const auto lane = child->byte_order.value_or(program_.evaluation_layout.byte_order) ==
                         EvaluationByteOrder::Little ? byte : unit - 1 - byte;
-                    if ((shift_right(mask, static_cast<unsigned>(lane * 8)).low & 0xffU) != 0)
+                    if (BitFieldByte(*layout->bit_width, layout->bit_offset, lane).mask)
                         storage.effective_type[offset + layout->offset + byte] =
                             static_cast<std::uint8_t>(member.type->builtin) + 1;
                 }
@@ -15150,7 +15144,6 @@ private:
                 }
                 if (meta_scalar_type(frame.type) || frame.type->kind == Type::Kind::Pointer ||
                     is_label_type(frame.type)) {
-                    const auto mask = frame.field ? meta_bit_field_mask(*frame.field) : UInt128{};
                     bool complete = true;
                     for (std::size_t byte = 0; byte < *frame.size; ++byte) {
                         const auto lane = frame.type->byte_order.value_or(program_.evaluation_layout.byte_order) ==
@@ -15158,7 +15151,7 @@ private:
                         if (frame.type->kind == Type::Kind::Builtin &&
                             frame.type->builtin == BuiltinType::F80 && lane >= 10) continue;
                         const auto required = frame.field
-                            ? static_cast<std::uint8_t>(shift_right(mask, static_cast<unsigned>(lane * 8)).low)
+                            ? field_byte(*frame.field, lane).mask
                             : static_cast<std::uint8_t>(0xffU);
                         if ((value.extra().object->assigned[frame.offset + byte] & required) != required) {
                             complete = false;
@@ -16451,8 +16444,6 @@ private:
         const auto order = base.type->pointee->byte_order.value_or(program_.evaluation_layout.byte_order);
         const auto payload = access_type == BuiltinType::F80 && base.type->pointee->byte_order
             ? 10U : size;
-        const auto field_mask = pointer.bit_field
-            ? meta_bit_field_mask(*pointer.bit_field) : UInt128{};
         if (pointer.mutable_buffer) {
             for (std::size_t offset = 0; offset < size; ++offset) {
                 const bool f80_padding = access_type == BuiltinType::F80 &&
@@ -16460,9 +16451,7 @@ private:
                      order == EvaluationByteOrder::Little ? offset >= size - 10 : offset < size - 10);
                 const auto lane = order == EvaluationByteOrder::Little || offset >= payload ? offset : payload - 1 - offset;
                 const auto required = pointer.bit_field
-                    ? static_cast<std::uint8_t>(
-                        shift_right(field_mask,
-                            static_cast<unsigned>(lane * 8)).low & 0xffU)
+                    ? field_byte(*pointer.bit_field, lane).mask
                     : static_cast<std::uint8_t>(0xffU);
                 if (!f80_padding &&
                     (pointer.mutable_buffer->assigned[*index + offset] & required) !=
@@ -16489,12 +16478,13 @@ private:
                 ? pointer.mutable_buffer->data[*index + offset]
                 : (*pointer.immutable)[*index + offset];
             const auto lane = order == EvaluationByteOrder::Little ? offset : payload - 1 - offset;
-            result = bit_or(result, shift_left(
-                UInt128{static_cast<unsigned char>(raw)},
-                static_cast<unsigned>(lane * 8)));
+            const auto byte = static_cast<std::uint8_t>(raw);
+            const auto bits = pointer.bit_field ? field_byte(*pointer.bit_field, lane).extract(byte)
+                : shift_left(UInt128{byte}, static_cast<unsigned>(lane * 8));
+            result = bit_or(result, bits);
         }
         if (pointer.bit_field)
-            result = extract_meta_bit_field(result, base);
+            result = convert_meta_bit_field(result, base);
         if (access_type == BuiltinType::Bool && result != UInt128{} &&
             result != UInt128{1}) {
             fail(location, "invalid bool representation in meta storage");
@@ -17145,8 +17135,7 @@ private:
                 if (target.bit_field) {
                     const auto lane = pointer->type->pointee->byte_order.value_or(program_.evaluation_layout.byte_order) ==
                         EvaluationByteOrder::Little ? index : size - 1 - index;
-                    if ((shift_right(meta_bit_field_mask(*target.bit_field),
-                            static_cast<unsigned>(lane * 8)).low & 0xffU) == 0)
+                    if (!field_byte(*target.bit_field, lane).mask)
                         continue;
                 }
                 const auto tag = target.mutable_buffer->effective_type[*offset + index];
@@ -17186,35 +17175,18 @@ private:
                 !(co_await register_meta_record_async(*target.mutable_buffer,
                     target.bit_field->owner_offset, target.bit_field->owner,
                     location))) co_return std::nullopt;
-            const auto field_mask = meta_bit_field_mask(*target.bit_field);
-            const auto inserted = shift_left(
-                mask_to(bits, target.bit_field->width),
-                target.bit_field->offset);
-            UInt128 previous;
             for (std::size_t index = 0; index < size; ++index) {
                 const auto lane = pointer->type->pointee->byte_order.value_or(program_.evaluation_layout.byte_order) ==
                     EvaluationByteOrder::Little ? index : size - 1 - index;
-                previous = bit_or(previous, shift_left(
-                    UInt128{static_cast<unsigned char>(
-                        target.mutable_buffer->data[*offset + index])},
-                    static_cast<unsigned>(lane * 8)));
-            }
-            const auto updated = bit_or(bit_and(previous,
-                bit_not(field_mask)), inserted);
-            for (std::size_t index = 0; index < size; ++index) {
-                const auto lane = pointer->type->pointee->byte_order.value_or(program_.evaluation_layout.byte_order) ==
-                    EvaluationByteOrder::Little ? index : size - 1 - index;
-                const auto shift = static_cast<unsigned>(lane * 8);
-                const auto mask_byte = static_cast<std::uint8_t>(
-                    shift_right(field_mask, shift).low & 0xffU);
-                if (mask_byte == 0) continue;
-                target.mutable_buffer->data[*offset + index] =
-                    static_cast<char>(shift_right(updated, shift).low & 0xffU);
-                target.mutable_buffer->assigned[*offset + index] |= mask_byte;
+                const auto part = field_byte(*target.bit_field, lane);
+                if (!part.mask) continue;
+                auto& dest = target.mutable_buffer->data[*offset + index];
+                dest = static_cast<char>(part.insert(static_cast<std::uint8_t>(dest), bits));
+                target.mutable_buffer->assigned[*offset + index] |= part.mask;
                 target.mutable_buffer->effective_type[*offset + index] =
                     static_cast<std::uint8_t>(access_type) + 1;
             }
-            co_return EvalValue{extract_meta_bit_field(inserted, *pointer),
+            co_return EvalValue{convert_meta_bit_field(bits, *pointer),
                              clone_type(pointer->type->pointee)};
         }
         const auto payload = access_type == BuiltinType::F80 && pointer->type->pointee->byte_order

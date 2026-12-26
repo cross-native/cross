@@ -1544,11 +1544,6 @@ private:
                 member.alignment = static_cast<unsigned>(std::min<std::uint64_t>(
                     record_alignment, offset ? std::uint64_t{1} << std::countr_zero(offset) : record_alignment));
             }
-            if (bytes > 16U) {
-                diagnostics_.error(member.location, "a packed bit-field that 17 bytes hold is not supported");
-                valid = false;
-                continue;
-            }
             set_storage(member, offset, bytes, first);
         }
         if (flexible_array) {

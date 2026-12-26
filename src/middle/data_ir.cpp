@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "middle/data_ir.hpp"
 
+#include "common/bit_field.hpp"
 #include "common/diagnostic.hpp"
 #include "common/floating_bits.hpp"
 #include "common/floating_semantics.hpp"
@@ -1377,18 +1378,12 @@ bool lower_initializer(Object& result, const hir::Module& module,
             const auto order = (space ? space->byte_order : item_type.byte_order)
                 .value_or(subtarget.target().data_layout.byte_order);
             if (item.bit_width) {
-                const auto value_mask = mask_to(
-                    bit_not(UInt128{}), *item.bit_width);
-                const auto field_mask = shift_left(
-                    value_mask, item.bit_offset);
-                auto storage = load_bits(result.bytes, offset, item.unit_bytes,
-                                         order);
-                storage = bit_or(
-                    bit_and(storage, bit_not(field_mask)),
-                    shift_left(bit_and(scalar.bits, value_mask),
-                               item.bit_offset));
-                store_bits(result.bytes, offset, item.unit_bytes, storage,
-                           order);
+                for (unsigned byte = 0; byte < item.unit_bytes; ++byte) {
+                    const auto lane = order == ByteOrder::Little ? byte : item.unit_bytes - 1 - byte;
+                    const BitFieldByte part(*item.bit_width, item.bit_offset, lane);
+                    auto& dest = result.bytes[offset + byte];
+                    dest = part.insert(dest, scalar.bits);
+                }
             } else {
                 const auto bytes = item_type.byte_order && item_type.builtin == BuiltinType::F80
                     ? 10U : scalar.size;

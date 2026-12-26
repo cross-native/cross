@@ -139,6 +139,8 @@ def main():
              "middle/span_limit.x", "middle/guarded_read.x", "middle/unroll_pressure.x",
              "backend/native/debug_info_inline_values.x", "backend/native/debug_invariance.x",
              "backend/native/shrink_wrap/cold_calls.x"]
+    if args.arch != "powerpc":
+        cases.append("backend/native/packed_field.x")
     if args.arch in ("aarch64", "x86_64"):
         cases.extend(("middle/vector_maps.x", "middle/packed_bytes.x", "target/aarch64/codegen/vector_narrow.x"))
     if args.arch in ("mips", "powerpc"):
