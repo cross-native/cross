@@ -1,6 +1,7 @@
 // Copyright (C) 2026 Cross contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "frontend/semantic.hpp"
+#include "common/utf8.hpp"
 
 #include "common/uint128.hpp"
 #include "common/workers.hpp"
@@ -11355,24 +11356,9 @@ private:
         // The byte overload is exact-length UTF-8, not a C string or a stream.
         // Apply the same validity rule to both overloads, including trivia and
         // literal contents that the lexical scanner otherwise treats opaquely.
-        for (std::size_t at = 0; at < text.size();) {
-            const auto lead = static_cast<unsigned char>(text[at++]);
-            if (lead < 0x80) continue;
-            const unsigned remaining = lead >= 0xc2 && lead <= 0xdf ? 1
-                : lead >= 0xe0 && lead <= 0xef ? 2 : lead >= 0xf0 && lead <= 0xf4 ? 3 : 0;
-            bool valid = remaining != 0 && remaining <= text.size() - at;
-            for (unsigned byte = 0; valid && byte < remaining; ++byte) {
-                const auto next = static_cast<unsigned char>(text[at++]);
-                valid = next >= 0x80 && next <= 0xbf;
-                if (byte == 0)
-                    valid = valid && !(lead == 0xe0 && next < 0xa0) &&
-                        !(lead == 0xed && next >= 0xa0) && !(lead == 0xf0 && next < 0x90) &&
-                        !(lead == 0xf4 && next >= 0x90);
-            }
-            if (!valid) {
-                fail(location, std::string(operation) + " input is not valid UTF-8");
-                return std::nullopt;
-            }
+        if (invalid_utf8_offset(text) != std::string_view::npos) {
+            fail(location, std::string(operation) + " input is not valid UTF-8");
+            return std::nullopt;
         }
         SourceFile source("<meta::parse>", std::string(text));
         std::ostringstream output;

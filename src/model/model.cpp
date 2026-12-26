@@ -7,6 +7,7 @@
 #include "common/builtin_type.hpp"
 #include "common/diagnostic.hpp"
 #include "common/options.hpp"
+#include "common/utf8.hpp"
 #include "target/target.hpp"
 #include "target/subtarget.hpp"
 
@@ -249,6 +250,17 @@ private:
     std::size_t token_offset_{};
     unsigned line_{1};
 };
+
+bool validate_model_text(const IndexedModel& source, Diagnostics& diagnostics) {
+    const auto offset = invalid_utf8_offset(source.text);
+    if (offset == std::string_view::npos) return true;
+    const auto text = std::string_view(source.text).substr(0, offset);
+    const auto line = 1 + std::ranges::count(text, '\n');
+    const auto column = text.size() - text.rfind('\n');
+    diagnostics.file_error(source.origin + ':' + std::to_string(line) + ':' +
+                           std::to_string(column), "model file is not valid UTF-8");
+    return false;
+}
 
 // Read declaration boundaries and architecture/name metadata. Full parsing
 // diagnoses malformed headers and properties in the selected declarations.
@@ -4680,6 +4692,7 @@ bool ModelRegistry::load_files(std::span<const std::filesystem::path> paths, Dia
         auto& source = sources.emplace_back();
         source.origin = identity;
         source.text = contents.str();
+        if (!validate_model_text(source, diagnostics)) return false;
         index_model(source, true);
     }
     if (!load_sources(sources, diagnostics)) return false;
@@ -5480,6 +5493,7 @@ bool configure_models(CompilerOptions& options, Diagnostics& diagnostics) {
         options.model_text += std::to_string(text.size()) + ':' + text;
         if (registry.loaded_files_.contains(identity)) continue;
         IndexedModel source{std::move(text), identity, {}};
+        if (!validate_model_text(source, diagnostics)) return false;
         index_model(source, true);
         sources.push_back(std::move(source));
     }

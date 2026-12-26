@@ -272,6 +272,9 @@ cc tables.x -o table=table.h         # runs tables.x, writes table.h
 
 ## Targets, ABIs, and profiles
 
+Model files use UTF-8 throughout, including comments and entries for
+other targets. A malformed sequence is reported at its first byte.
+
 | Option | Selects |
 | --- | --- |
 | `-target TRIPLE` | Target architecture, object format, and default ABI. |

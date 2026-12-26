@@ -83,6 +83,20 @@ if(NOT TEST_ARCH STREQUAL "all")
     return()
 endif()
 
+# Encoding applies to the entire file, even before target selection.
+foreach(bytes "192;128" "237;160;128" "244;144;128;128" "226;130")
+    string(ASCII ${bytes} invalid)
+    file(WRITE "${OUTPUT}/bad.xm" "# valid π\n# ${invalid}")
+    foreach(tool CC CPP AS)
+        execute_process(COMMAND "${${tool}}" -target x86_64-unknown-linux-gnu
+            "--model=${OUTPUT}/bad.xm" "${OUTPUT}/nop.s" -o "${OUTPUT}/bad.out"
+            RESULT_VARIABLE status ERROR_VARIABLE stderr)
+        if(NOT status EQUAL 1 OR NOT stderr MATCHES "bad[.]xm:2:3: error: model file is not valid UTF-8")
+            message(FATAL_ERROR "${tool} accepted malformed UTF-8 or misplaced its diagnostic\n${stderr}")
+        endif()
+    endforeach()
+endforeach()
+
 # A bad instruction of an unselected architecture is deferred. The exact
 # same entry is diagnosed when selected, and by architecture-wide queries.
 file(WRITE "${OUTPUT}/deferred.xm" [=[
