@@ -16520,7 +16520,7 @@ if(BUILD_TESTING)
         set_tests_properties(cross_${arch}_linker_properties PROPERTIES SKIP_RETURN_CODE 77
             LABELS "check.runtime;arch.${arch};feature.linker;feature.object")
     endforeach()
-    foreach(arch x86_64 aarch64 mips32 mips64)
+    foreach(arch x86_64 aarch64 mips32 mips64 powerpc)
         string(REGEX REPLACE "^mips(32|64)$" "mips" tombstone_arch ${arch})
         add_test(NAME cross_${arch}_linker_tombstones
             COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/test/linker/tombstones.py"

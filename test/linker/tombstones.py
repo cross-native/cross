@@ -17,6 +17,7 @@ if not dump:
 triple, flags, width, ret = {
     "x86_64": ("x86_64-unknown-linux-gnu", [], 8, "ret"),
     "aarch64": ("aarch64-none-elf", [], 8, "ret"),
+    "powerpc": ("powerpc-unknown-linux-gnu", [], 4, "blr"),
     "mips32": ("mips-unknown-elf", ["-march=vr4300", "-mabi=o32"], 4, "jr $ra\n\tnop"),
     "mips64": ("mips64el-unknown-elf", ["-march=mips64r2", "-mabi=n64"], 8, "jr $ra\n\tnop"),
 }[arch]
@@ -44,6 +45,8 @@ def contents(path):
         key = table[name:table.index(b"\0", name)].decode()
         word = "Q" if width == 8 else "I"
         result[key] = struct.unpack_from(order + word * 3 + "I", data, start) if length == 3 * width + 4 else None
+        if key == ".debug_fields":
+            result[key] = struct.unpack_from(order + "HI", data, start)
     return entry, result
 
 
@@ -55,6 +58,9 @@ source = (f'\t.section .text.entry,"ax"\n\t.globl entry\nentry:\n\t{ret}\n'
 names = (".debug_info", ".debug_line", ".debug_ranges", ".debug_loc", ".extra")
 for name in names:
     source += f'\t.section {name},"{"R" if name == ".extra" else ""}"\n\t{word} dead\n\t{word} dead+4\n\t{word} entry\n\t.4byte dead\n'
+if arch == "powerpc":
+    source += ('.section .tdata.dead,"awT",@progbits\nunused: .long 1\n'
+               '.section .debug_fields,""\n.short dead+5\n.long unused@dtprel+32768\n')
 (work / "fields.s").write_text(source)
 run(assembler, *target, "-o", "fields.o", "fields.s")
 
@@ -68,6 +74,9 @@ def check(output, expected, *options):
         value, plus = expected[name] if isinstance(expected[name], tuple) else (expected[name],) * 2
         want = (value & ones, plus & ones, entry, value & 0xffffffff)
         assert fields[name] == want, (output, name, [hex(v) for v in fields[name]])
+    if arch == "powerpc":
+        value = expected[".debug_line"]
+        assert fields[".debug_fields"] == (value & 0xffff, value), fields[".debug_fields"]
 
 
 # DWARF tombstones by default; other sections keep the addend.

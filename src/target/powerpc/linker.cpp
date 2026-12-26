@@ -381,8 +381,10 @@ void PowerPcLinker::relocate(const linker::RelocationContext& context, std::span
             continue;
         }
         const auto tombstone = context.tombstone();
-        if (symbol.removed && tombstone && (type == r_ppc_addr32 || type == r_ppc_uaddr32)) {
-            write_bytes(bytes, offset, *tombstone, 4);
+        if (symbol.removed && tombstone &&
+            (type == r_ppc_addr32 || type == r_ppc_uaddr32 || type == r_ppc_addr16 ||
+             type == r_ppc_uaddr16 || type == r_ppc_dtprel32)) {
+            write_bytes(bytes, offset, *tombstone, size);
             continue;
         }
         const auto a = static_cast<std::uint64_t>(relocation.addend);
