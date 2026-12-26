@@ -908,6 +908,9 @@ public:
     ManagedModule run(const BodyRelease& release) {
         const auto publish = [&](hir::Function& function, std::optional<ManagedFunction> lowered) {
             if (!lowered) return;
+            // A group holds every body through lowering. Release the
+            // unused tail of its largest array before publishing it.
+            if (release) lowered->values.shrink_to_fit();
             result_.definitions.insert(function.id.value);
             result_.functions.push_back(std::move(*lowered));
             function.ownership = hir::BodyOwnership::ManagedMir;
