@@ -24011,6 +24011,11 @@ ContinuationTask<bool> expand_evaluation_async(Program& program,
     co_return co_await expand_evaluation_impl_async(program, diagnostics, opportunistic);
 }
 
+void validate_numeric_literal(const Expr& node, unsigned address_bits, Diagnostics& diagnostics) {
+    if (const auto* reason = source_literal_error(node, address_bits))
+        diagnostics.error(node.location, literal_diagnostic(node, reason));
+}
+
 std::unique_ptr<Expr> copy_expression(const Expr& source) { return clone_expr(source); }
 
 std::unique_ptr<FunctionDecl> copy_evaluation_declaration(const FunctionDecl& source) {

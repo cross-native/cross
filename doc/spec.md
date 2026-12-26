@@ -1028,7 +1028,9 @@ unspecified.
 A decimal floating literal has a decimal point, an exponent, or a floating
 suffix; the digits on either side of its point may be omitted, but not on
 both, so `.5`, `1.`, and `1e3` are floating literals. C's numeric suffixes
-(such as `u`, `l`, and `ul`) and prefixed or wide strings do not exist. Cross
+(such as `u`, `l`, and `ul`) and prefixed or wide strings do not exist.
+Numeric literals in a generic body must be valid at definition time,
+even when the generic is never instantiated. Cross
 provides no implicit Boolean-literal names: `true` and `false` are ordinary
 identifiers that user code or source macros may define if desired.
 

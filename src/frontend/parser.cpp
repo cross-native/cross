@@ -9150,9 +9150,13 @@ Parser::ExpressionTask Parser::parse_primary_async() {
     ProductionScope atom_production(*this, atom);
     result->location = item.location;
     result->text = std::string(item.text);
-    if (item.kind == TokenKind::Integer) result->kind = Expr::Kind::Integer;
-    else if (item.kind == TokenKind::Floating) result->kind = Expr::Kind::Floating;
-    else if (item.kind == TokenKind::String) {
+    if (item.kind == TokenKind::Integer || item.kind == TokenKind::Floating) {
+        result->kind = item.kind == TokenKind::Integer ? Expr::Kind::Integer : Expr::Kind::Floating;
+        // Ordinary bodies get source validation. An unused generic may
+        // never reach that pass, even for a literal in a type bound.
+        if (active_function_ && !active_function_->generic_parameters.empty() && !parsing_public_fragment_)
+            validate_numeric_literal(*result, address_bits_, diagnostics_);
+    } else if (item.kind == TokenKind::String) {
         result->kind = Expr::Kind::String;
         auto literal = co_await consume_string_async();
         if (literal->value) result->rare.edit().string_value = std::move(*literal->value);

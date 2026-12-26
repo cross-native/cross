@@ -18,6 +18,9 @@ inline constexpr std::string_view depth_limit_note = "use -feval-depth-limit=N t
 inline constexpr std::string_view memory_limit_note = "use -feval-memory-limit=N to raise the memory limit";
 inline constexpr std::string_view byte_limit_note = "use -feval-byte-limit=N to raise the byte limit";
 
+// Numeric spelling and range are independent of generic arguments.
+void validate_numeric_literal(const Expr& node, unsigned address_bits, Diagnostics& diagnostics);
+
 // Detach a source expression while preserving immutable binding identities.
 std::unique_ptr<Expr> copy_expression(const Expr& source);
 
