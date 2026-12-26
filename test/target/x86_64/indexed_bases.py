@@ -36,8 +36,10 @@ def check(level, flags, reuse, symbolic):
 
 for level in ("-O1", "-O2", "-O3", "-Os", "-Oz"):
     speed = level in ("-O1", "-O2", "-O3")
-    check(level, [], speed, level in ("-O2", "-O3"))
-    check(level, pressure, speed, level in ("-O2", "-O3"))
+    # Size goals keep the symbol at its use as an indexed displacement.
+    symbolic = level != "-O1"
+    check(level, [], speed, symbolic)
+    check(level, pressure, speed, symbolic)
 check("-O1", [*pressure, "-ffold-memory-operands"], True, True)
 for flag in ("-fPIC", "-fPIE", "-mcmodel=large", "-mcmodel=medium",
              "-fno-fold-memory-operands", "-fno-combine-addresses"):

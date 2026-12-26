@@ -12,9 +12,13 @@ endforeach()
 set(floating_bits_regex
     "movabsq[\t ]+[$](4593671619917905920|4602678819172646912|4604930618986332160|4608308318706860032)")
 
-foreach(level O2 O3 Os Oz)
+foreach(level O2 O3 Os Oz Oz-balanced)
+    set(options "-${level}")
+    if(level STREQUAL "Oz-balanced")
+        set(options -Oz -mrisc-cisc-balance=50)
+    endif()
     execute_process(
-        COMMAND "${CC}" -S "-${level}" -funwind-tables -mavx2 -target
+        COMMAND "${CC}" -S ${options} -funwind-tables -mavx2 -target
                 x86_64-w64-windows-gnu "${SOURCE}"
                 -o "${OUTPUT}-${level}.s"
         RESULT_VARIABLE assembly_status
@@ -22,7 +26,7 @@ foreach(level O2 O3 Os Oz)
         ERROR_VARIABLE assembly_stderr
     )
     execute_process(
-        COMMAND "${CC}" -c "-${level}" -funwind-tables -mavx2 -target
+        COMMAND "${CC}" -c ${options} -funwind-tables -mavx2 -target
                 x86_64-w64-windows-gnu "${SOURCE}"
                 -o "${OUTPUT}-${level}.o"
         RESULT_VARIABLE object_status
@@ -45,13 +49,13 @@ foreach(level O2 O3 Os Oz)
         message(FATAL_ERROR
             "${level} did not select a memory floating broadcast\n${assembly}")
     endif()
-    if((level STREQUAL "Os" OR level STREQUAL "Oz") AND
+    if(level MATCHES "^O[sz]" AND
        assembly MATCHES "[.]seh_savexmm %xmm(6|7|8)")
         message(FATAL_ERROR
             "${level} retained a nonvolatile SIMD save for pooled constants\n"
             "${assembly}")
     endif()
-    if(level STREQUAL "Oz")
+    if(level MATCHES "^Oz")
         string(FIND "${assembly}" "floating_literal_polynomial:" polynomial_start)
         if(polynomial_start EQUAL -1)
             message(FATAL_ERROR "Oz polynomial function is missing\n${assembly}")
@@ -62,13 +66,20 @@ foreach(level O2 O3 Os Oz)
             message(FATAL_ERROR "Oz polynomial terminator is missing\n${polynomial}")
         endif()
         string(SUBSTRING "${polynomial}" 0 ${polynomial_length} polynomial)
-        string(REGEX MATCHALL
-            "movsd[\t ]+[.]Lcross[.]machine[.][0-9_]+[.]float[.][0-9]+[(]%rip[)],[\t ]+%xmm[0-5]"
-            cached_literals "${polynomial}")
-        list(LENGTH cached_literals cached_literal_count)
-        if(cached_literal_count LESS 2)
-            message(FATAL_ERROR
-                "Oz did not cache spare volatile floating literals\n${polynomial}")
+        set(literal "[.]Lcross[.]machine[.][0-9_]+[.]float[.][0-9]+[(]%rip[)]")
+        if(level STREQUAL "Oz-balanced")
+            string(REGEX MATCHALL "movsd[\t ]+${literal},[\t ]+%xmm[0-5]" cached "${polynomial}")
+            list(LENGTH cached count)
+            if(count LESS 2)
+                message(FATAL_ERROR "missing cached floating literals\n${polynomial}")
+            endif()
+        else()
+            # The default balance favors a pool operand at each use.
+            string(REGEX MATCHALL "v(add|sub)sd[\t ]+${literal}" folded "${polynomial}")
+            list(LENGTH folded count)
+            if(count LESS 3)
+                message(FATAL_ERROR "missing folded floating literals\n${polynomial}")
+            endif()
         endif()
         # The loop test branches either to its exit, with the body next,
         # or back to the body laid out before it. The exit can return

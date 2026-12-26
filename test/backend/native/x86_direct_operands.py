@@ -35,13 +35,19 @@ for level in ("O1", "O2", "O3", "Os", "Oz"):
     assert "movabsq\t$78187493530" in bodies["constants"], bodies["constants"]
     assert re.search(r"\tmovl\t\$11, \w+\(%rip\)", bodies["store"]), (level, bodies["store"])
     assert re.search(r"\tmovq\t\$-3, \w+\(%rip\)", bodies["store"]), (level, bodies["store"])
-    # Only the pointer outlives the first call.
-    assert bodies["answers"].count("\tpushq\t") <= 1, (level, bodies["answers"])
-    assert re.search(r"\tmovl\t\$1, %eax\n", bodies["answers"]), (level, bodies["answers"])
+    # Only the pointer outlives the first call. A push/pop of an
+    # immediate transfers a constant without saving a register.
+    answers = bodies["answers"]
+    short = level in ("Os", "Oz")
+    one = r"\tpushq\t\$1\n\tpopq\t%rax\n" if short else r"\tmovl\t\$1, %eax\n"
+    assert re.search(one, answers), (level, answers)
+    if short:
+        answers = re.sub(r"\tpushq\t\$-?\d+\n\tpopq\t%\w+\n", "", answers)
+    assert answers.count("\tpushq\t") <= 1, (level, answers)
 
 
 def argument_copies(body):
-    return len(re.findall(r"\tmovq\t%\w+, %rdi\n", body))
+    return len(re.findall(r"\t(?:movq\t%\w+, |pushq\t%\w+\n\tpopq\t)%rdi\n", body))
 
 
 # For size, RDI carries the first argument. One copy serves the three calls

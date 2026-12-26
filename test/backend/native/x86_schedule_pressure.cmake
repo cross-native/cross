@@ -78,7 +78,8 @@ endif()
 
 # The size preset can keep the loop constant local and avoid two saves.
 compile_body("${root}/test/middle/record_loops.x" integrate36 size_loop -Os)
-if(size_loop MATCHES "\tpushq\t")
+# Ignore immediate transfers, but reject a register save.
+if(size_loop MATCHES "\tpushq\t%")
     message(FATAL_ERROR "size-oriented constant motion introduced a save\n${size_loop}")
 endif()
 
