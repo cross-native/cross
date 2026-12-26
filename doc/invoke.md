@@ -669,6 +669,10 @@ On x86-64, a map or sum of 64-bit products can use a single packed
 multiply per vector when both factors are extended from 32 bits.
 Zero extension needs SSE2 and sign extension needs SSE4.1.
 
+A conditional integer sum, OR or XOR can mask each term directly.
+Inactive lanes contribute zero. A conditional AND instead needs all
+ones in those lanes.
+
 A packed 32-bit sum keeps the low 32 bits even if partial sums overflow.
 Multiplying two signed 16-bit values, shifting right by 15 and narrowing
 to 16 bits preserves the low result without rounding or saturation.

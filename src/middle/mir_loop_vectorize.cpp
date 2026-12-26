@@ -97,6 +97,10 @@ struct Fold {
     std::optional<ValueId> condition{};
     bool invert{};
     bool ordered{}, term_first{};
+
+    bool zero_identity() const {
+        return operation == B::Add || operation == B::BitOr || operation == B::BitXor;
+    }
 };
 
 struct Pair {
@@ -274,7 +278,21 @@ struct Map {
         const bool term_first = view(a, width) != id;
         if (term_first) std::swap(a, term);
         if (view(a, width) != id || (invariant(term) && !when)) return {};
-        return Fold{id, seed, term, update.binary, when, invert, ordered, term_first};
+        Fold reduced{id, seed, term, update.binary, when, invert, ordered, term_first};
+        // Adding a selected term or zero is the same conditional update.
+        const auto& choice = get(view(term, width));
+        if (!when && !floating && reduced.zero_identity() && choice.kind == K::Select &&
+            integer_bits(m, choice.type) == width) {
+            for (unsigned i : {1U, 2U}) {
+                const auto arm = choice.operands[i];
+                if (!constant(arm) || get(arm).integer) continue;
+                reduced.term = choice.operands[3 - i];
+                reduced.condition = choice.operands[0];
+                reduced.invert = i == 1;
+                break;
+            }
+        }
+        return reduced;
     }
 
     bool shape() {
@@ -1255,10 +1273,12 @@ struct Prices {
             };
             const bool masked = map.fold->condition && !map.counts_mask();
             if (choice && !map.fp && map.operation_size(O::Extremum, width, map.unsigned_order(op))) {
-                if (!charge(O::Extremum) || (masked && !charge(O::Select))) return {};
-            } else if (!charge(operation) || ((choice || masked) && !charge(O::Select))) {
+                if (!charge(O::Extremum)) return {};
+            } else if (!charge(operation) || (choice && !charge(O::Select))) {
                 return {};
             }
+            if (masked && (!charge(map.fold->zero_identity() ? O::BitAnd : O::Select) ||
+                           (map.fold->zero_identity() && map.fold->invert && !charge(O::BitXor)))) return {};
             s.work += ic * work;
             // Reduce the carriers, then the lanes. An incoming seed
             // participates once, except in an idempotent min or max.
@@ -1773,7 +1793,16 @@ struct Emit {
         }
         if (fold.condition) {
             const auto test = group.at(fold.condition->value);
-            term = select(body, packed, test, fold.invert ? identity : term, fold.invert ? term : identity);
+            if (fold.zero_identity()) {
+                auto bits = b.cast(body, packed, C::Reinterpret, test);
+                if (fold.invert) {
+                    const auto ones = splat(packed, b.constant(entry, lane, mask(map.bits)));
+                    bits = b.binary(body, packed, B::BitXor, bits, ones);
+                }
+                term = b.binary(body, packed, B::BitAnd, term, bits);
+            } else {
+                term = select(body, packed, test, fold.invert ? identity : term, fold.invert ? term : identity);
+            }
         }
         return combine(body, packed, s.vf, carrier, term);
     }

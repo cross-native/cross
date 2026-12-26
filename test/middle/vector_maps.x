@@ -111,6 +111,16 @@ static u8 left[128], right[128], output[128];
     return seed;
 }
 
+[[noinline]] global u32 masked_xor(const i32 *a, uptr n, u32 seed) {
+    for (uptr i = 0; i < n; ++i) seed ^= a[i] > 1000 ? (u32)a[i] : 0u32;
+    return seed;
+}
+
+[[noinline]] global u32 masked_and(const i32 *a, uptr n, u32 seed) {
+    for (uptr i = 0; i < n; ++i) if (a[i] < -1) seed &= (u32)a[i];
+    return seed;
+}
+
 [[noinline]] global u32 has_zero(const i32 *a, uptr n, u32 seed) {
     for (uptr i = 0; i < n; ++i) seed |= (u32)(a[i] == 0);
     return seed;
@@ -140,12 +150,16 @@ static i32 check_reductions() {
     u16 lo = 61234;
     i32 hi = -3;
     i64 wide = -17;
+    u32 either = 3, both = 0xaaaaaaaau32;
     u32 sum = 5, pos = 0x7fffffff, zero = 4, dep = 917;
     for (uptr n = 0; n <= 200; ++n) {
         if (least(x, n, 61234) != lo || greatest(y, n, -3) != hi) return 41;
         if (greatest64(z, n, -17) != wide) return 42;
         if ((u32)conditional(y, n, 0x7fffffff) != pos || wrapping(w, n, 5) != sum) return 43;
         if (has_zero(y, n, 4) != zero || depends(w, n, 917) != dep) return 44;
+        if (masked_xor(y, n, 3) != either || masked_and(y, n, 0xaaaaaaaau32) != both) return 103;
+        if (y[n] > 1000) either ^= (u32)y[n];
+        if (y[n] < -1) both &= (u32)y[n];
         if (x[n] < lo) lo = x[n];
         if (y[n] > hi) hi = y[n];
         if (z[n] > wide) wide = z[n];
