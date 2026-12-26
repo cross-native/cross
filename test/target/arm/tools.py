@@ -8,7 +8,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-from arm_forms import run, section
+from arm_forms import elf_section, run, section
 
 case, assembler, linker, directory = sys.argv[1:]
 out = Path(directory)
@@ -298,6 +298,54 @@ def links():
         "<3I", 0, 0x10008, 0
     )
 
+    # Exercise imported Thumb relocations, including a BLX at address 2 mod 4.
+    inputs = []
+    for name, source in [
+        (
+            "client",
+            """
+            .thumb
+            .global _start
+            .thumb_func
+        _start:
+            movw r5, #:lower16:fun+64
+            movt r5, #:upper16:fun+64
+            movw r6, #:lower16:fun-128
+            movt r6, #:upper16:fun-128
+            movw r7, #:lower16:fun-.+64
+            movt r7, #:upper16:fun-.+64
+            bl fun
+            nop
+            bl fun
+            b.w near
+            nop
+        """,
+        ),
+        (
+            "callee",
+            """
+            .arm
+            .global fun
+            .type fun,%function
+        fun:
+            bx lr
+            .thumb
+            .global near
+            .thumb_func
+        near:
+            bx lr
+            nop
+        """,
+        ),
+    ]:
+        path = out / (name + ".s")
+        path.write_text(".syntax unified\n.arch armv7-a\n" + source)
+        inputs.append(path.with_suffix(".o"))
+        run("arm-none-eabi-as", path, "-o", inputs[-1])
+    ours = link("thumb-link", *opts, *inputs)
+    peer = link("thumb-gnu", *opts, *inputs, ld="arm-none-eabi-ld")
+    assert section(ours, ".text") == section(peer, ".text")
+
 
 def external():
     gcc = shutil.which("arm-none-eabi-gcc")
@@ -378,6 +426,15 @@ def external():
                 for name in (".text", ".data"):
                     assert section(exe, name) == section(ref, name), (obj, name)
             if "clang" in obj.name:
+                partial = link(obj.stem + "-combined.o", "-r", caller, obj)
+                for result in (partial, exe):
+                    text, _, _ = elf_section(result, ".text")
+                    _, header, _ = elf_section(result, ".ARM.exidx")
+                    assert (
+                        header[1] == 0x70000001
+                        and header[2] & 0x80
+                        and header[6] == text
+                    ), (result, header)
                 exidx = section(exe, ".ARM.exidx")
                 offset = struct.unpack_from("<i", exidx)[0]
                 assert (offset + len(section(exe, ".text"))) % (1 << 31) == len(
@@ -385,6 +442,59 @@ def external():
                 )
             if qemu:
                 run(qemu, "-cpu", emulator, exe)
+
+        if cpu in ("arm11mpcore", "cortex-a9"):
+            fp = out / "fp.c"
+            fp.write_text("double eval(double x, float y) { return x*y+x; }\n")
+            caller = assemble(
+                cpu + "-fp",
+                """
+                .eabi_attribute 28,1
+                .eabi_attribute 23,3
+                .global _start
+            _start:
+                mov r0,#7
+                vmov s0,r0
+                vcvt.f64.s32 d0,s0
+                mov r0,#5
+                vmov s2,r0
+                vcvt.f32.s32 s2,s2
+                bl eval
+                vcvt.s32.f64 s0,d0
+                vmov r0,s0
+                sub r0,r0,#42
+                mov r7,#1
+                svc #0
+                .section .note.GNU-stack,"",%progbits
+            """,
+                cpu,
+            )
+            fpu = "vfpv2" if cpu == "arm11mpcore" else "vfpv3-d16"
+            for driver in ([gcc], [clang, "--target=arm-none-eabi"]):
+                if not driver[0]:
+                    continue
+                obj = out / "fp.o"
+                run(
+                    *driver,
+                    isa,
+                    "-marm",
+                    "-mfpu=" + fpu,
+                    "-mfloat-abi=hard",
+                    "-O2",
+                    "-c",
+                    fp,
+                    "-o",
+                    obj,
+                )
+                for ld in (linker, gnu):
+                    if not ld:
+                        continue
+                    exe = link("fp.elf", caller, obj, ld=ld)
+                    assert (
+                        struct.unpack_from("<I", exe.read_bytes(), 36)[0] == 0x05000400
+                    )
+                    if qemu:
+                        run(qemu, "-cpu", emulator, exe)
 
 
 def runtime():

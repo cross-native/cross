@@ -20,6 +20,8 @@ using linker::RelocationContext;
 using Rel = assembler::Relocation;
 namespace elf = assembler::elf;
 
+constexpr std::uint32_t sht_exidx = 0x70000001;
+
 bool branch(unsigned type) {
     return type == Call || type == Jump24 || type == Pc24 || type == Plt32;
 }
@@ -214,6 +216,14 @@ public:
         if (got_) return {{"_GLOBAL_OFFSET_TABLE_", got_}};
         return {};
     }
+    std::uint32_t link_order_index(const OutputSection& output) const override {
+        if (output.type != sht_exidx) return 0;
+        for (const auto* index : output.sections) {
+            const auto owner = code_.find(index);
+            if (owner != code_.end() && owner->second->output) return owner->second->output->index;
+        }
+        return 0;
+    }
     std::vector<CreatedSymbol> mapping_symbols() const override {
         std::vector<CreatedSymbol> result;
         for (auto& stub : groups_.stubs) {
@@ -259,6 +269,7 @@ private:
     InputSection* got_{};
     std::map<Key, Slot> slots_;
     linker::ThunkGroups<Stub> groups_;
+    std::map<const InputSection*, const InputSection*> code_;
     bool hard_{}, partial_{true}, blx_{}, thumb2_{}, hints_{};
 };
 
@@ -267,6 +278,8 @@ void ArmLinker::merge_sections(std::span<InputSection* const> sections, Diagnost
     Attributes merged;
     std::optional<unsigned> pcs;
     for (auto* section : sections) {
+        for (auto* index : section->dependents)
+            if (index->type == sht_exidx) code_[index] = section;
         if (section->type != sht_attributes) continue;
         Attributes tags;
         if (!decode_attributes(section->data, tags)) {

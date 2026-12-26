@@ -416,6 +416,8 @@ public:
     // cannot hold it.
     virtual bool store_addend(std::uint32_t type, std::int64_t addend,
                               std::span<std::uint8_t> field) const = 0;
+    // The associated output section for target-specific SHF_LINK_ORDER metadata.
+    [[nodiscard]] virtual std::uint32_t link_order_index(const OutputSection&) const { return 0; }
     // Local ISA and data markers in sections created during layout.
     [[nodiscard]] virtual std::vector<CreatedSymbol> mapping_symbols() const { return {}; }
 };

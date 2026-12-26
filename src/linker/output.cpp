@@ -419,6 +419,10 @@ bool Link::write_executable(const std::filesystem::path& path, const script::Ima
         }
         target_->finish_output_section(output->name, options_.format, section.type, section.flags,
                                        section.entry_size);
+        if (auto index = target_->link_order_index(*output)) {
+            section.flags |= elf::shf_link_order;
+            section.link = index;
+        }
         section.address = output->address;
         section.offset = output->offset;
         if (output->nobits()) {

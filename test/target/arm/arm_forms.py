@@ -16,16 +16,20 @@ def run(*args):
     return subprocess.run(args, check=True, stdout=subprocess.PIPE, text=True).stdout
 
 
-def section(obj, name):
+def elf_section(obj, name):
     data = obj.read_bytes()
     (base,) = struct.unpack_from("<I", data, 32)
     count, strings = struct.unpack_from("<HH", data, 48)
     headers = [struct.unpack_from("<10I", data, base + 40 * i) for i in range(count)]
-    for h in headers:
+    for index, h in enumerate(headers):
         pos = headers[strings][4] + h[0]
         if data[pos : pos + len(name) + 1] == name.encode() + b"\0":
-            return data[h[4] : h[4] + h[5]]
+            return index, h, data[h[4] : h[4] + h[5]]
     raise AssertionError(f"missing {name} in {obj}")
+
+
+def section(obj, name):
+    return elf_section(obj, name)[2]
 
 
 def forms(table):
