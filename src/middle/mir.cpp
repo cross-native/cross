@@ -11498,7 +11498,7 @@ std::size_t estimated_instructions(const ManagedFunction& function, const hir::M
                         std::span<std::optional<std::size_t>> block_costs = {}) {
     const auto& target = subtarget.target();
     const auto& values = function.values;
-    const UseLists uses(function);
+    std::optional<UseLists> uses;
     IntegerFolder known(function, hir_module, arguments);
     // Whether a value folds to a constant.
     std::vector<std::int8_t> folds(values.size(), -1);
@@ -11522,7 +11522,8 @@ std::size_t estimated_instructions(const ManagedFunction& function, const hir::M
     std::vector<std::int8_t> folded_addresses(values.size(), -1);
     const std::function<bool(ValueId)> address_only = [&](ValueId id) {
         if (folded_addresses[id.value] < 0) {
-            const auto& list = uses.uses(id);
+            if (!uses) uses.emplace(function);
+            const auto& list = uses->uses(id);
             folded_addresses[id.value] =
                 !list.empty() &&
                 std::all_of(list.begin(), list.end(), [&](const ValueUse& use) {
