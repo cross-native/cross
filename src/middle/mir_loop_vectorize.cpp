@@ -122,6 +122,7 @@ struct Map {
     std::optional<ValueId> store{};
     B test{};
     unsigned bits{}, index_bits{};
+    unsigned inputs_per_lane{1};
     std::optional<std::uint64_t> trips{};
     std::uint64_t lower{}, upper{UINT64_MAX};
     bool pointer_end{}, countdown{}, fp{};
@@ -753,10 +754,59 @@ struct Map {
                constant(fold->term) && get(fold->term).integer == 1;
     }
 
+    // These expressions need only a sum of partials modulo 2^32.
+    // No partial can be observed separately or used by another recipe.
+    std::optional<Pair> partial_sum() const {
+        if (store || !fold || fold->operation != B::Add || fp || bits != 32 || fold->condition ||
+            (options.emit != EmitKind::Assembly && options.emit != EmitKind::Object &&
+             options.emit != EmitKind::Link)) return {};
+        const auto& term = get(view(fold->term, bits));
+        const auto input = [&](ValueId id, bool word) -> std::optional<ValueId> {
+            const auto& v = get(view(id, bits));
+            if (v.kind != K::Cast || v.cast != (word ? C::SignExtend : C::ZeroExtend) ||
+                width_of(v.type) != bits) return {};
+            const auto load = v.operands[0];
+            const auto& read = get(load);
+            if (!inside(load) || (read.kind != K::PointerLoad && read.kind != K::IndexedLoad) ||
+                width_of(read.type) != (word ? 16U : 8U)) return {};
+            return load;
+        };
+        if (const auto load = input(term.id, false)) return Pair{O::ByteSum, *load, {}};
+        const auto pair_of = [&](const ManagedValue& v, B binary, O op) -> std::optional<Pair> {
+            if (v.kind != K::Binary || v.binary != binary) return {};
+            const auto x = input(v.operands[0], op == O::SignedPairProducts);
+            const auto y = input(v.operands[1], op == O::SignedPairProducts);
+            if (!x || !y) return {};
+            return Pair{op, *x, *y};
+        };
+        if (term.kind == K::Cast && term.cast == C::ZeroExtend)
+            return pair_of(get(term.operands[0]), B::Equal, O::EqualByteCount);
+        if (term.kind != K::Select)
+            return pair_of(term, B::Multiply, O::SignedPairProducts);
+        const auto& cmp = get(term.operands[0]);
+        if (cmp.kind != K::Binary || (cmp.binary != B::SignedLess && cmp.binary != B::SignedGreaterEqual) ||
+            !constant(cmp.operands[1]) || get(cmp.operands[1]).integer) return {};
+        const auto diff = cmp.operands[0];
+        const auto negative = cmp.binary == B::SignedLess ? 1 : 2;
+        const auto& negated = get(term.operands[negative]);
+        if (term.operands[3 - negative] != diff || negated.kind != K::Unary ||
+            negated.unary != UnaryOperation::Negate || negated.operands[0] != diff) return {};
+        return pair_of(get(diff), B::Subtract, O::ByteDistanceSum);
+    }
+
     bool analyze() {
         if (!shape()) return false;
         if (store && !value(result)) return false;
-        if (fold && !counts_mask() && !value(fold->term)) return false;
+        if (const auto sum = partial_sum()) {
+            inputs_per_lane = sum->operation == O::SignedPairProducts ? 2 : 4;
+            const auto add_input = [&](ValueId id) {
+                if (seen.insert(id.value).second) recipes.push_back({RecipeKind::Read, id});
+                narrow.insert(id.value);
+            };
+            add_input(sum->left);
+            if (sum->right) add_input(*sum->right);
+            recipes.push_back({RecipeKind::Pair, fold->term, sum->operation, false, {}, sum});
+        } else if (fold && !counts_mask() && !value(fold->term)) return false;
         if (fold && fold->condition && !condition(*fold->condition)) return false;
         bool written = false;
         for (const auto block : {loop.header, body, latch}) {
@@ -846,7 +896,9 @@ constexpr unsigned success = 7, trials = 8;
 
 struct Shape {
     unsigned vf{}, ic{}, setup{}, work{}, size{};
-    unsigned step() const { return vf * ic; }
+    unsigned inputs_per_lane{1};
+    unsigned lanes() const { return vf * inputs_per_lane; }
+    unsigned step() const { return lanes() * ic; }
 };
 
 struct Plan {
@@ -884,8 +936,9 @@ struct Prices {
                 sum += count;
                 continue;
             }
+            const auto transfer = vector ? bytes * s.bytes * map.inputs_per_lane / (map.bits / 8) : s.bytes;
             const auto cost = target.memory_access_instructions(
-                options, {bytes * s.bytes / (map.bits / 8), s.alignment, s.access == map.store, vector, false, count});
+                options, {transfer, s.alignment, s.access == map.store, vector, false, count});
             if (!cost) return 0;
             sum += cost;
         }
@@ -904,7 +957,7 @@ struct Prices {
         const auto indexed = target.target().cost_model.indexed_address;
         if (indexed && (ic > 1 || indexed(target, map.bits / 8, width / 8)))
             control += static_cast<unsigned>(map.streams.size());
-        Shape s{width / map.bits, ic, constants * 2, mem + control, mem + control};
+        Shape s{width / map.bits, ic, constants * 2, mem + control, mem + control, map.inputs_per_lane};
         for (auto seq : map.sequences)
             if (seq.stride) s.setup += 2 * s.vf;
         for (auto r : map.recipes) {
@@ -993,10 +1046,10 @@ struct Prices {
         // The unrolled scalar alternative can use memory pairs. The
         // scalar continuation executes one iteration per branch. Price
         // each residue separately, including the cost of that difference.
-        if (cleanup.vf && cleanup.work >= cleanup.vf * scalar_tail) return;
+        if (cleanup.vf && cleanup.work >= cleanup.step() * scalar_tail) return;
         const auto residue = [&](unsigned n) {
-            const auto vectors = cleanup.vf ? n / cleanup.vf : 0U;
-            const auto left = n - vectors * cleanup.vf;
+            const auto vectors = cleanup.vf ? n / cleanup.step() : 0U;
+            const auto left = n - vectors * cleanup.step();
             return n * scalar - (vectors * cleanup.work + left * scalar_tail);
         };
         const auto entry = checks + fixed + double(added) / budget.fetch;
@@ -1054,7 +1107,7 @@ struct Prices {
                           r.kind == RecipeKind::Select || r.kind == RecipeKind::Compare ||
                           r.kind == RecipeKind::IndexTest || r.kind == RecipeKind::Logic ||
                           r.kind == RecipeKind::SignSelect || r.kind == RecipeKind::Flag;
-            if (r.pair) arithmetic += 3; // two extensions and the combining operation
+            if (r.pair) arithmetic += r.operation == O::ByteSum ? 1 : 3; // two extensions and the combining operation
             uniforms += r.kind == RecipeKind::Uniform || r.kind == RecipeKind::IndexTest;
         }
         arithmetic += static_cast<unsigned>(map.sequences.size());
@@ -1092,7 +1145,7 @@ struct Prices {
             if (!w.integer_lanes && ((map.fold && is_comparison(map.fold->operation)) ||
                 std::ranges::find(map.recipes, RecipeKind::Compare, &Recipe::kind) != map.recipes.end())) continue;
             registers = packed_output_registers(map.f, map.m, target, options, w.bits);
-            const auto vf = w.bits / map.bits;
+            const auto vf = w.bits / map.bits * map.inputs_per_lane;
             for (unsigned ic = 1; ic <= options.vector_interleave; ++ic) {
                 // Runtime rounding needs a power of two. A single
                 // constant group needs neither rounding nor a latch.
@@ -1103,7 +1156,7 @@ struct Prices {
         for (auto s : shapes) {
             consider(s, {}, scalar);
             for (auto c : shapes) {
-                if (c.ic != 1 || c.vf >= s.step() ||
+                if (c.ic != 1 || c.step() >= s.step() ||
                     (c.vf != s.vf && c.vf * 2 != s.vf)) continue;
                 // A fold ends in the cleanup, so the cleanup has to run.
                 if (map.trips && *map.trips % s.step() < c.step()) continue;
@@ -1465,7 +1518,7 @@ struct Emit {
         std::vector<ValueId> pointers;
         for (auto base : bases) {
             const auto stream = map.streams[pointers.size()];
-            const auto pack = m.vector_of(element(stream.access), s.vf);
+            const auto pack = m.vector_of(element(stream.access), s.lanes());
             const auto type = stream.conversion ? map.get(base).type : m.pointer_to(pack);
             if (advance) {
                 if (cleanup) base = indexed(entry, base, consumed);
@@ -1504,7 +1557,7 @@ struct Emit {
             for (unsigned i = 0; i < s.ic; ++i) {
                 ManagedValue v;
                 v.kind = K::PointerLoad;
-                v.type = m.vector_of(element(stream.access), s.vf);
+                v.type = m.vector_of(element(stream.access), s.lanes());
                 v.location = map.get(stream.access).location;
                 v.memory_alignment = stream.alignment;
                 v.operands = {address(j, i)};
@@ -1559,15 +1612,20 @@ struct Emit {
                     op.type = packed;
                     op.location = source.location;
                     using I = IntrinsicOperation;
-                    op.intrinsic = r.operation == O::SignedFractionalMultiply ? I::SignedFractionalMultiply :
+                    op.intrinsic = r.operation == O::ByteSum ? I::ByteSum :
+                                   r.operation == O::ByteDistanceSum ? I::ByteDistanceSum :
+                                   r.operation == O::EqualByteCount ? I::EqualByteCount :
+                                   r.operation == O::SignedPairProducts ? I::SignedPairProducts :
+                                   r.operation == O::SignedFractionalMultiply ? I::SignedFractionalMultiply :
                                    r.operation == O::UnsignedRoundedAverage ? I::UnsignedRoundedAverage :
                                    r.operation == O::UnsignedSaturatingAdd ? I::UnsignedSaturatingAdd :
                                    r.operation == O::SignedAbsoluteDifference ? I::SignedAbsoluteDifference :
                                                                                I::UnsignedAbsoluteDifference;
                     const auto left = values.at(r.pair->left.value);
-                    const auto right = r.pair->right ? values.at(r.pair->right->value)
-                                                     : splat(packed, b.constant(entry, lane, 0));
-                    op.operands = {left, right};
+                    op.operands = {left};
+                    if (r.pair->right) op.operands.push_back(values.at(r.pair->right->value));
+                    else if (r.operation != O::ByteSum)
+                        op.operands.push_back(splat(packed, b.constant(entry, lane, 0)));
                     values.emplace(r.source.value, b.append(body, std::move(op)));
                     continue;
                 }
@@ -1741,7 +1799,7 @@ unsigned planned_map_lanes(const ManagedFunction& f, const hir::Module& m, const
     Map map{f, m, target, options, loop, uses};
     if (!map.analyze() || cold_preheader(map, managed)) return 0;
     const auto plan = Prices{map}.choose(managed);
-    return plan ? plan->main.vf : 0;
+    return plan ? plan->main.lanes() : 0;
 }
 
 bool vectorize_loop_maps(ManagedFunction& f, hir::Module& m, const Subtarget& target,

@@ -290,6 +290,13 @@ inline std::vector<InstructionCostId> vector_operation_instructions(
     case O::UnsignedAbsoluteDifference:
         if (query.element_bits <= 32) return {I::VectorUabd};
         return {};
+    case O::ByteSum: case O::ByteDistanceSum: case O::EqualByteCount: case O::SignedPairProducts:
+        if (query.vector_bits != 128 || query.element_bits != 32) return {};
+        if (query.operation == O::SignedPairProducts) return {I::VectorSmull, I::VectorSmull2, I::VectorAddp};
+        if (query.operation == O::ByteDistanceSum) return {I::VectorUabd, I::VectorUaddlp, I::VectorUaddlp};
+        if (query.operation == O::EqualByteCount)
+            return {I::VectorCmeq, I::VectorNeg, I::VectorUaddlp, I::VectorUaddlp};
+        return {I::VectorUaddlp, I::VectorUaddlp};
     case O::SignedFractionalMultiply:
         if (query.element_bits == 16 && query.vector_bits == 128)
             return {I::VectorSmull, I::VectorSmull2, I::VectorUshr, I::VectorUshr, I::VectorUzp1};

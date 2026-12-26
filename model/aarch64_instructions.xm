@@ -10857,6 +10857,26 @@ instruction "smull/v8h-v8b" {
     writes = ["rd"];
 }
 
+instruction "uaddlp/v8h" {
+    architecture = "aarch64";
+    mnemonic = "uaddlp";
+    operands = ["rd:v8h", "rn:v16b"];
+    encoding = "0110111000100000001010 rn:5 rd:5";
+    features = ["simd"];
+    reads = ["rn"];
+    writes = ["rd"];
+}
+
+instruction "uaddlp/v4s" {
+    architecture = "aarch64";
+    mnemonic = "uaddlp";
+    operands = ["rd:v4s", "rn:v8h"];
+    encoding = "0110111001100000001010 rn:5 rd:5";
+    features = ["simd"];
+    reads = ["rn"];
+    writes = ["rd"];
+}
+
 instruction "smull/v4s-v4h" {
     architecture = "aarch64";
     mnemonic = "smull";

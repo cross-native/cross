@@ -115,6 +115,7 @@ private:
             "fmla", "fmls", "ld1", "ld1r", "cmtst", "mla", "mls",
             "smull", "umull", "smlal", "umlal", "smlsl", "umlsl", "uminv", "umaxv", "sminv", "smaxv",
             "smull2",
+            "uaddlp",
             "urhadd", "uqadd", "sabd", "uabd",
             "uminp", "sminp", "smaxp", "umin", "umax", "smin", "smax"};
         if (std::find(std::begin(vector_first_def), std::end(vector_first_def), mnemonic) !=
@@ -878,6 +879,7 @@ private:
         case Opcode::VectorCmhs: lanes("cmhs", 2); return;
         case Opcode::VectorSshl: lanes("sshl", 2); return;
         case Opcode::VectorUshl: lanes("ushl", 2); return;
+        case Opcode::VectorUaddlp: resize("uaddlp", -2); return;
         case Opcode::VectorAddp: lanes("addp", 2); return;
         case Opcode::VectorUmaxp: lanes("umaxp", 2); return;
         case Opcode::VectorFadd: lanes("fadd", 2); return;

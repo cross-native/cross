@@ -724,6 +724,9 @@ X(VectorUshr, "ushr",
   "rd:v2s, rn:v2s, amount:1..32 | reads=rn writes=rd",
   "rd:v4s, rn:v4s, amount:1..32 | reads=rn writes=rd",
   "rd:v2d, rn:v2d, amount:1..64 | reads=rn writes=rd")
+X(VectorUaddlp, "uaddlp",
+  "rd:v8h, rn:v16b | reads=rn writes=rd",
+  "rd:v4s, rn:v8h | reads=rn writes=rd")
 X(VectorAddp, "addp",
   "rd:v8b, rn:v8b, rm:v8b | reads=rn,rm writes=rd",
   "rd:v16b, rn:v16b, rm:v16b | reads=rn,rm writes=rd",

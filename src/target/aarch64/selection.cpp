@@ -3142,13 +3142,32 @@ private:
         case ValueKind::Intrinsic:
             if (mir::packed_integer_intrinsic(item.intrinsic)) {
                 using I = mir::IntrinsicOperation;
-                if (item.intrinsic == I::SignedFractionalMultiply) {
+                if (item.intrinsic == I::ByteSum || item.intrinsic == I::ByteDistanceSum ||
+                    item.intrinsic == I::EqualByteCount) {
+                    const auto bytes = VectorShape{128, 8, 16}.arrangement();
+                    const auto halves = VectorShape{128, 16, 8}.arrangement();
+                    auto source = reg(item.operands[0]);
+                    if (item.intrinsic != I::ByteSum) {
+                        const bool count = item.intrinsic == I::EqualByteCount;
+                        source = compute_floating(count ? Opcode::VectorCmeq : Opcode::VectorUabd,
+                                                  128, {source, reg(item.operands[1])}, {bytes});
+                        if (count) source = compute_floating(Opcode::VectorNeg, 128, {source}, {bytes});
+                    }
+                    const auto pairs = compute_floating(Opcode::VectorUaddlp, 128, {source}, {halves});
+                    define(Opcode::VectorUaddlp, reg(item.id), {pairs}, {shape_of(item.id)->arrangement()});
+                    return;
+                }
+                if (item.intrinsic == I::SignedFractionalMultiply || item.intrinsic == I::SignedPairProducts) {
                     // Multiply both halves before narrowing. Saturating
                     // doubling multiply-high would change MIN * MIN.
                     const auto x = reg(item.operands[0]), y = reg(item.operands[1]);
                     const auto words = VectorShape{128, 32, 4}.arrangement();
                     const auto low = compute_floating(Opcode::VectorSmull, 128, {x, y}, {words});
                     const auto high = compute_floating(Opcode::VectorSmull2, 128, {x, y}, {});
+                    if (item.intrinsic == I::SignedPairProducts) {
+                        define(Opcode::VectorAddp, reg(item.id), {low, high}, {words});
+                        return;
+                    }
                     const auto first = compute_floating(Opcode::VectorUshr, 128, {low}, {15, words});
                     const auto last = compute_floating(Opcode::VectorUshr, 128, {high}, {15, words});
                     define(Opcode::VectorUzp1, reg(item.id), {first, last}, {shape_of(item.id)->arrangement()});

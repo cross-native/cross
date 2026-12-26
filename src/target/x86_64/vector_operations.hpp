@@ -92,6 +92,16 @@ inline std::vector<InstructionCostId> vector_operation_instructions(
     const Subtarget& subtarget, const VectorOperationCostQuery& query) {
     using I = Instruction;
     using O = CostedVectorOperation;
+    if (!query.floating && query.element_bits == 32 &&
+        (query.vector_bits == 128 || (query.vector_bits == 256 && subtarget.has_feature(Feature::Avx2)))) {
+        switch (query.operation) {
+        case O::ByteSum: return {I::Pxor, I::Psadbw};
+        case O::ByteDistanceSum: return {I::Psadbw};
+        case O::EqualByteCount: return {I::Pcmpeqb, I::Pxor, I::Psubb, I::Pxor, I::Psadbw};
+        case O::SignedPairProducts: return {I::Pmaddwd};
+        default: break;
+        }
+    }
     if (!query.floating && (query.element_bits == 8 || query.element_bits == 16) &&
         (query.vector_bits == 128 || (query.vector_bits == 256 && subtarget.has_feature(Feature::Avx2)))) {
         const bool bytes = query.element_bits == 8;

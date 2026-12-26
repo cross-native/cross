@@ -1357,6 +1357,10 @@ private:
             case mir::IntrinsicOperation::UnsignedRoundedAverage:
             case mir::IntrinsicOperation::UnsignedSaturatingAdd:
             case mir::IntrinsicOperation::SignedFractionalMultiply:
+            case mir::IntrinsicOperation::ByteSum:
+            case mir::IntrinsicOperation::ByteDistanceSum:
+            case mir::IntrinsicOperation::EqualByteCount:
+            case mir::IntrinsicOperation::SignedPairProducts:
             case mir::IntrinsicOperation::SignedAbsoluteDifference:
             case mir::IntrinsicOperation::UnsignedAbsoluteDifference:
             case mir::IntrinsicOperation::SelectNonnegative:

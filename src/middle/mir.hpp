@@ -213,10 +213,13 @@ enum class IntrinsicOperation : std::uint8_t {
     SignedFractionalMultiply,
     SignedAbsoluteDifference,
     UnsignedAbsoluteDifference,
+    // Partial reductions. Only the sum of all result lanes modulo
+    // 2^32 is defined. A target may partition the inputs differently.
+    ByteSum, ByteDistanceSum, EqualByteCount, SignedPairProducts,
 };
 [[nodiscard]] inline bool packed_integer_intrinsic(IntrinsicOperation operation) {
     return operation >= IntrinsicOperation::UnsignedRoundedAverage &&
-           operation <= IntrinsicOperation::UnsignedAbsoluteDifference;
+           operation <= IntrinsicOperation::SignedPairProducts;
 }
 [[nodiscard]] inline bool floating_intrinsic_operation(IntrinsicOperation operation) {
     return operation == IntrinsicOperation::Sqrt ||

@@ -385,6 +385,65 @@ static i32 check_fractional() {
     return 0;
 }
 
+[[noinline]] global u32 sum_bytes(const u8 *a, uptr n, u32 s) {
+    for (uptr i = 0; i < n; ++i) s += a[i];
+    return s;
+}
+
+[[noinline]] global u32 sum_distances(const u8 *a, const u8 *b, uptr n, u32 s) {
+    for (uptr i = 0; i < n; ++i) {
+        i32 v = (i32)b[i] - (i32)a[i];
+        s += (u32)(v < 0 ? -v : v);
+    }
+    return s;
+}
+
+[[noinline]] global u32 matches(const u8 *a, const u8 *b, uptr n, u32 s) {
+    for (uptr i = 0; i < n; ++i) s += (u32)(a[i] == b[i]);
+    return s;
+}
+
+[[noinline]] global u32 signed_dot(const i16 *a, const i16 *b, uptr n, u32 s) {
+    for (uptr i = 0; i < n; ++i) s += (u32)((i32)a[i] * (i32)b[i]);
+    return s;
+}
+
+[[noinline]] global u32 unsigned_dot(const u16 *a, const u16 *b, uptr n, u32 s) {
+    for (uptr i = 0; i < n; ++i) s += (u32)a[i] * (u32)b[i];
+    return s;
+}
+
+static i32 check_partials() {
+    u8 a[201], b[201];
+    i16 x[201], y[201];
+    for (u32 i = 0; i <= 200; ++i) {
+        a[i] = (u8)(255u32 - i);
+        b[i] = (i%3u32 == 1u32) ? a[i] : (u8)(i*77u32);
+        x[i] = (i < 65u32) ? -32768 : (i16)(i*2347u32);
+        y[i] = (i < 65u32) ? -32768 : (i16)(i*3577u32);
+    }
+    u32 seed = 0xfffffffdu32;
+    volatile u32 sum = seed, sad = seed, eq = seed, dot = seed, udot = seed;
+    for (uptr n = 0; n <= 200; ++n) {
+        if (sum_bytes(a, n, seed) != sum) return 73;
+        if (sum_distances(a, b, n, seed) != sad) return 74;
+        if (matches(a, b, n, seed) != eq) return 75;
+        if (signed_dot(x, y, n, seed) != dot) return 76;
+        if (unsigned_dot((const u16 *)x, (const u16 *)y, n, seed) != udot) return 77;
+        sum += a[n];
+        i32 v = a[n] - b[n];
+        sad += (u32)(v < 0 ? -v : v);
+        eq += (u32)(a[n] == b[n]);
+        dot += (u32)(x[n]*y[n]);
+        udot += (u32)(u16)x[n]*(u32)(u16)y[n];
+    }
+    static u8 hi[32777], lo[32777];
+    for (u32 i = 0; i < 32777; ++i) hi[i] = 255;
+    if (sum_distances(hi, lo, 32777, seed) != seed + 32777u32*255u32) return 78;
+    if (matches(hi, hi, 32777, seed) != seed + 32777u32) return 79;
+    return 0;
+}
+
 [[noinline]] global void bounded(u8 *restrict d, const u8 *a, u32 n) {
     for (u32 i = 0; i < 16u32 + (n & 15u32); ++i) d[i] = (u8)(a[i] ^ 45);
 }
@@ -591,6 +650,8 @@ global i32 test_main() {
     if (wide_status) return wide_status;
     i32 fraction_status = check_fractional();
     if (fraction_status) return fraction_status;
+    i32 partial_status = check_partials();
+    if (partial_status) return partial_status;
     one_group(actual, left);
     short_countdown(actual, left, 11);
     for (i32 i = 0; i < 16; ++i)

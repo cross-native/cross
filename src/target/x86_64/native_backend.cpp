@@ -1834,6 +1834,9 @@ public:
             if (!avx() && dest == right && dest != left) dest = xmm(2, width);
             packed_operation(Op::SimdPandn, Op::SimdVpandn, left, right, dest, avx());
             store_vector(target, dest);
+        } else if (value_.opcode == Op::VsumBytes || value_.opcode == Op::Vsad ||
+                   value_.opcode == Op::VcountBytes || value_.opcode == Op::VdotPairs) {
+            partial_sum();
         } else if (value_.opcode == Op::Vaverage || value_.opcode == Op::VsaturatingAdd ||
                    value_.opcode == Op::Vfraction || value_.opcode == Op::VabsDiff) {
             packed_pair(shape);
@@ -5133,6 +5136,36 @@ private:
             form(Op::SimdPunpckldq, {r(x0)}, r(x2), true);
             store_vector(target, x2, chunk);
         }
+    }
+
+    void partial_sum() {
+        const auto output = value_.defs.front();
+        const auto width = output.mode.bits;
+        const auto result = resident(output, width).value_or(xmm(0, width));
+        auto left = load_vector(value_.uses[0], 0, 0, width);
+        auto right = xmm(1, width);
+        if (value_.opcode == Op::VsumBytes) {
+            vector_zero(right);
+        } else {
+            right = load_vector(value_.uses[1], 1, 0, width);
+        }
+        if (!avx() && result == right) std::swap(left, right);
+        if (value_.opcode == Op::VdotPairs) {
+            packed_operation(Op::SimdPmaddwd, Op::SimdVpmaddwd, left, right, result, avx());
+        } else {
+            if (value_.opcode == Op::VcountBytes) {
+                packed_operation(Op::SimdPcmpeqb, Op::SimdVpcmpeqb, left, right, result, avx());
+                left = xmm(2, width);
+                vector_zero(left);
+                packed_operation(Op::SimdPsubb, Op::SimdVpsubb, left, result, left, avx());
+                right = xmm(1, width);
+                vector_zero(right);
+            }
+            // Each group of eight bytes totals at most 2040, so its
+            // high word is zero. Both words feed the modular 32-bit sum.
+            packed_operation(Op::SimdPsadbw, Op::SimdVpsadbw, left, right, result, avx());
+        }
+        store_vector(output, result);
     }
 
     void packed_pair(const VectorShape& shape) {
@@ -11255,11 +11288,17 @@ private:
         }
         if (value.kind == ValueKind::Intrinsic && mir::packed_integer_intrinsic(value.intrinsic)) {
             using I = mir::IntrinsicOperation;
-            const auto op = value.intrinsic == I::SignedFractionalMultiply ? Opcode::Vfraction :
+            const auto op = value.intrinsic == I::ByteSum ? Opcode::VsumBytes :
+                            value.intrinsic == I::ByteDistanceSum ? Opcode::Vsad :
+                            value.intrinsic == I::EqualByteCount ? Opcode::VcountBytes :
+                            value.intrinsic == I::SignedPairProducts ? Opcode::VdotPairs :
+                            value.intrinsic == I::SignedFractionalMultiply ? Opcode::Vfraction :
                             value.intrinsic == I::UnsignedRoundedAverage ? Opcode::Vaverage :
                             value.intrinsic == I::UnsignedSaturatingAdd ? Opcode::VsaturatingAdd : Opcode::VabsDiff;
             auto instruction = target_instruction(op, value.location);
-            if (op == Opcode::VabsDiff || op == Opcode::Vfraction)
+            if (op == Opcode::VsumBytes || op == Opcode::VcountBytes)
+                append_fixed_clobber(instruction, "xmm1", machine::i128);
+            if (op == Opcode::VabsDiff || op == Opcode::Vfraction || op == Opcode::VcountBytes)
                 append_fixed_clobber(instruction, "xmm2", machine::i128);
             for (auto id : value.operands) {
                 const auto input = reg(id);
@@ -20998,6 +21037,7 @@ private:
                     Opcode::VwordHalf, Opcode::Vsplice, Opcode::VshuffleSingles, Opcode::VpackSignedToFloat,
                     Opcode::Vbswap16, Opcode::Vbswap16Mask, Opcode::VsignMask,
                     Opcode::Vselect, Opcode::VselectSign, Opcode::Vextremum, Opcode::VandNot,
+                    Opcode::VsumBytes, Opcode::Vsad, Opcode::VcountBytes, Opcode::VdotPairs,
                     Opcode::Vaverage, Opcode::VsaturatingAdd, Opcode::VabsDiff, Opcode::Vfraction,
                 };
                 bool vector_register_safe = std::ranges::find(
@@ -22575,7 +22615,8 @@ private:
                 code == O::Vadd || code == O::Vsub || code == O::Vsdiv || code == O::VshuffleSingles ||
                 code == O::Vand || code == O::Vor || code == O::Vxor ||
                 code == O::Vaverage || code == O::VsaturatingAdd || code == O::VabsDiff ||
-                code == O::Vfraction) return true;
+                code == O::Vfraction || code == O::VsumBytes || code == O::Vsad || code == O::VcountBytes ||
+                code == O::VdotPairs) return true;
             if (code == O::Vmul) {
                 // Integer multiply may synthesize the product in fixed
                 // registers even when the inputs themselves are resident.

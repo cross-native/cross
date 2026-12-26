@@ -10592,10 +10592,21 @@ bool verify_function(const ManagedFunction& function, const hir::Module& hir_mod
             if (value.kind == ValueKind::Intrinsic &&
                 packed_integer_intrinsic(value.intrinsic)) {
                 const auto& type = hir_module.type(value.type);
-                if (value.operands.size() != 2 || type.kind != hir::Type::Kind::Vector ||
+                const bool partial = value.intrinsic >= IntrinsicOperation::ByteSum;
+                const auto inputs = value.intrinsic == IntrinsicOperation::ByteSum ? 1U : 2U;
+                const auto bits = value.intrinsic == IntrinsicOperation::SignedPairProducts ? 16U : 8U;
+                if (value.operands.size() != inputs || type.kind != hir::Type::Kind::Vector ||
                     !type.element || !integer_type(hir_module, *type.element) ||
+                    (partial && type_bits(hir_module, *type.element) != 32) ||
                     std::ranges::any_of(value.operands, [&](ValueId id) {
-                        return id.value >= function.values.size() || function.values[id.value].type != value.type;
+                        if (id.value >= function.values.size()) return true;
+                        const auto source = function.values[id.value].type;
+                        if (!partial) return source != value.type;
+                        const auto& input = hir_module.type(source);
+                        return input.kind != hir::Type::Kind::Vector || !input.element ||
+                               !integer_type(hir_module, *input.element) ||
+                               type_bits(hir_module, *input.element) != bits ||
+                               input.lanes != type.lanes * (32 / bits);
                     }))
                     fail(value.location, "invalid packed integer operation");
             } else if (value.kind == ValueKind::Intrinsic &&
