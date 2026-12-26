@@ -2840,6 +2840,75 @@ void rotate_copy_free_latches(machine::Function& function) {
     }
 }
 
+std::vector<machine::BlockId> fewest_jumps(
+    std::span<const machine::BlockId> layout,
+    const std::function<std::vector<machine::BlockId>(machine::BlockId)>& successors) {
+    constexpr auto none = std::numeric_limits<std::uint32_t>::max();
+    const auto count = static_cast<std::uint32_t>(layout.size());
+    std::unordered_map<std::uint32_t, std::uint32_t> positions;
+    for (std::uint32_t i = 0; i < count; ++i) positions.emplace(layout[i].value, i);
+    std::vector<std::vector<std::uint32_t>> next(count);
+    std::vector<std::uint32_t> after(count, none), before(count, none);
+    for (std::uint32_t i = 0; i < count; ++i) {
+        for (const auto id : successors(layout[i]))
+            if (const auto found = positions.find(id.value);
+                found != positions.end() && found->second != 0 && found->second != i) next[i].push_back(found->second);
+        if (std::ranges::find(next[i], i + 1) != next[i].end()) {
+            after[i] = i + 1;
+            before[i + 1] = i;
+        }
+    }
+    // An augmenting path moves the old owner of each follower to
+    // another one. Log only the links changed along that path.
+    struct Link {
+        std::uint32_t source, target, old_after, old_before;
+    };
+    std::vector<Link> changes;
+    std::vector<std::uint32_t> seen(count, none);
+    for (std::uint32_t source = 0; source < count; ++source) {
+        if (after[source] != none || next[source].empty()) continue;
+        changes.clear();
+        unsigned budget = 256;
+        const auto grow = [&](auto&& self, std::uint32_t block) -> bool {
+            for (const auto target : next[block]) {
+                if (!budget) break;
+                --budget;
+                if (seen[target] == source) continue;
+                seen[target] = source;
+                if (before[target] != none && !self(self, before[target])) continue;
+                changes.push_back({block, target, after[block], before[target]});
+                after[block] = target;
+                before[target] = block;
+                return true;
+            }
+            return false;
+        };
+        if (!grow(grow, source)) continue;
+        // Every new cycle contains a changed link. Keep the old matching
+        // if proving that all chains end would exceed the walk budget.
+        unsigned steps = 4096;
+        for (const auto& link : changes) {
+            auto at = link.target;
+            while (at != none && at != link.source && steps) {
+                --steps;
+                at = after[at];
+            }
+            if (at == none) continue;
+            for (const auto& change : changes) {
+                after[change.source] = change.old_after;
+                before[change.target] = change.old_before;
+            }
+            break;
+        }
+    }
+    std::vector<machine::BlockId> result;
+    result.reserve(count);
+    for (std::uint32_t head = 0; head < count; ++head)
+        if (before[head] == none)
+            for (auto at = head; at != none; at = after[at]) result.push_back(layout[at]);
+    return result;
+}
+
 std::vector<DispatchCopy> dispatch_copies(
     const machine::Function& function, const Subtarget& subtarget,
     const CompilerOptions& options, const DispatchPolicy& policy) {

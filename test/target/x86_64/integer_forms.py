@@ -67,6 +67,7 @@ for level in ("-Os", "-Oz", "-O2", "-O3"):
         assert "xorl" not in body(code, "test_path"), body(code, "test_path")
         live = body(code, "live_condition")
         assert "setl" in live and "testb" not in live, live
+        assert "jmp" not in live and len(re.findall(r"\tj\w+", live)) == 1, live
         assert ".p2align 0\n.globl address" in code
 for flag in ("-fPIC", "-fPIE", "-mcmodel=large", "-mcmodel=kernel"):
     assert "$storage, %eax" not in body(assembly("-Os", flag), "address")

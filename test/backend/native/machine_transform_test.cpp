@@ -980,6 +980,20 @@ bool linear_merge_test() {
     return ok;
 }
 
+bool fallthrough_test() {
+    using Id = machine::BlockId;
+    const std::vector<Id> order{{0}, {1}, {2}, {3}, {4}};
+    const auto layout = [&](const std::vector<std::vector<Id>>& successors) {
+        return native::fewest_jumps(order, [&](Id id) { return successors[id.value]; });
+    };
+    // Giving 3 to 1 frees 2 for 4. Neither new link costs a jump.
+    bool ok = expect(layout({{{1}}, {{2}, {3}}, {}, {}, {{2}}}) ==
+                     std::vector<Id>{{0}, {1}, {3}, {4}, {2}}, "augment the fallthrough matching");
+    ok &= expect(layout({{}, {{2}}, {{3}}, {{1}}, {{0}}}) == order,
+                 "reject a cycle and keep the entry first");
+    return ok;
+}
+
 bool allocated_crossjump_test() {
     native::CrossjumpPolicy policy;
     policy.is_phi = [](const auto& value) { return value.opcode == machine::TargetOpcodeId{2}; };
@@ -1251,6 +1265,7 @@ int main() {
     ok &= block_frequency_test();
     ok &= call_sinking_test();
     ok &= linear_merge_test();
+    ok &= fallthrough_test();
     ok &= allocated_crossjump_test();
     ok &= layout_return_test();
     ok &= tail_return_test();

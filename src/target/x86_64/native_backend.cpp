@@ -31550,23 +31550,260 @@ private:
         ret.has_side_effects = true;
     }
 
-    // Estimate distances in the selected stream. The assembler does exact
-    // relaxation after encoding, including REX prefixes and displacements.
-    static unsigned instruction_bytes(const machine::Instruction& op) {
+    static std::string_view form_mnemonic(machine::TargetOpcodeId op) {
+        switch (decode_opcode(op)) {
+#define SIMD_FORM(name, spelling, assembly, operands) case Opcode::name: return assembly;
+#include "target/x86_64/simd_forms.def"
+#undef SIMD_FORM
+        default: return {};
+        }
+    }
+
+    // The bytes that the epilogue takes before a return.
+    unsigned epilogue_bytes(const machine::Function& function) const {
+        unsigned bytes = 0;
+        if (!function.frame.program) return bytes;
+        for (const auto& op : function.frame.program->epilogue) {
+            switch (decode_opcode(op.opcode)) {
+            case Opcode::FramePop:
+                bytes += 1U + (canonical_storage_view(
+                    {op.frame_effect->transfers.front().reg.id})->encoding_number >= 8);
+                break;
+            case Opcode::FrameAdjust:
+                bytes += std::in_range<std::int8_t>(op.frame_effect->stack_delta) ? 4U : 7U;
+                break;
+            case Opcode::FrameCopy:
+            case Opcode::FrameRestore:
+                bytes += 3;
+                break;
+            default:
+                break;
+            }
+        }
+        return bytes;
+    }
+
+    // The bytes of an instruction, estimated from its operands. Branches
+    // count as short ones; the assembler does the exact relaxation.
+    unsigned instruction_bytes(const machine::Function& function, const machine::Instruction& op) const {
         using K = machine::InstructionKind;
-        if (op.kind == K::Call) return 5;
+        if (op.kind == K::Call) return op.direct_callee ? 5 : 3;
         if (op.kind == K::ConditionalBranch) return 2;
         if (op.kind != K::Target || op.opcode == Opcode::IntrinsicNoop || phi_instruction(op) ||
             op.opcode == Opcode::LifetimeStart || op.opcode == Opcode::LifetimeEnd) return 0;
-        if (op.opcode == Opcode::LayoutReturn) return 1;
-        if (op.opcode == Opcode::RelocLeaq) return 7;
-        if (op.opcode == Opcode::RelocMovl) return 5;
-        if (op.may_load || op.may_store) return 4;
-        if (op.operands.size() >= 2 && std::holds_alternative<machine::ImmediateOperand>(op.operands[0]))
-            return integer_move_form(op.opcode) ? 5 : 4;
-        return 2 + static_cast<unsigned>(std::ranges::any_of(op.uses, [](auto reg) {
-            return reg.mode == machine::i64;
-        }));
+        if (op.opcode == Opcode::LayoutReturn) return op.operands.empty() ? 1 : 3;
+        if (op.opcode == Opcode::LayoutFrameExit) return epilogue_bytes(function);
+        const auto name = form_mnemonic(op.opcode);
+        // Opcode with its mandatory prefixes and ModRM, then REX, SIB,
+        // displacement and immediate.
+        unsigned size = 2, address = 0, displacement = 0, bits = 32;
+        bool rex = false, simd = false, indexed = false;
+        const auto offset_bytes = [](std::int64_t offset, unsigned base) {
+            return offset == 0 && (base & 7U) != 5 ? 0U : std::in_range<std::int8_t>(offset) ? 1U : 4U;
+        };
+        const auto number = [&](machine::Register reg) -> std::optional<unsigned> {
+            const auto unit = register_unit(function, reg);
+            const auto* view = unit ? canonical_storage_view({static_cast<std::uint32_t>(*unit)}) : nullptr;
+            if (!view) return std::nullopt;
+            simd |= view->register_class == RegisterClass::simd;
+            const bool integer = view->register_class == RegisterClass::integer;
+            rex |= view->encoding_number >= 8 || (integer && reg.mode.bits == 8 && view->encoding_number >= 4);
+            return view->encoding_number;
+        };
+        std::optional<std::uint64_t> literal;
+        std::vector<std::uint64_t> trailing;
+        std::vector<machine::Register> registers;
+        for (const auto& operand : op.operands) {
+            if (const auto* reg = std::get_if<machine::RegisterOperand>(&operand)) {
+                (void)number(reg->value);
+                registers.push_back(reg->value);
+            } else if (const auto* value = std::get_if<machine::ImmediateOperand>(&operand)) {
+                if (registers.empty() && &operand == &op.operands.front()) literal = value->value;
+                else trailing.push_back(value->value);
+            } else if (const auto* slot = std::get_if<machine::StackSlotOperand>(&operand)) {
+                if (!function.frame.program || !function.frame.program->addresses) {
+                    address = displacement = 1;
+                    continue;
+                }
+                const auto place = local_address(*function.frame.program,
+                    function.stack_slots[slot->slot.value].frame_offset.value_or(0) + slot->offset);
+                const auto base = number(place.base).value_or(4);
+                address = (base & 7U) == 4;
+                displacement = offset_bytes(place.offset, base);
+            } else if (const auto* place = std::get_if<machine::FrameAddressOperand>(&operand)) {
+                const auto base = number(place->base).value_or(0);
+                address = (base & 7U) == 4;
+                displacement = offset_bytes(place->offset, base);
+            } else if (std::holds_alternative<machine::AbiStackOperand>(operand)) {
+                address = displacement = 1;
+            } else {
+                const auto* symbol = std::get_if<machine::SymbolOperand>(&operand);
+                address = symbol && thread_relative(*symbol) ? 2 : 0;
+                displacement = 4;
+            }
+        }
+        if (!registers.empty() && registers.back().mode.bits) bits = registers.back().mode.bits;
+        const bool raw = displacement == 0 && address == 0 && (op.may_load || op.may_store || lea_form(op.opcode) ||
+            op.opcode == Opcode::ScalarIndexedPointer);
+        if (raw && !registers.empty()) {
+            // Base, index, scale and displacement are separate operands.
+            const bool lea = !op.may_load && !op.may_store;
+            indexed = trailing.size() == 2 || lea || op.opcode == Opcode::ScalarIndexedLoad ||
+                op.opcode == Opcode::ScalarIndexedStore;
+            const auto first = op.opcode == Opcode::ScalarPointerLoad || op.opcode == Opcode::ScalarPointerStore ||
+                op.opcode == Opcode::ScalarIndexedLoad || op.opcode == Opcode::ScalarIndexedStore || lea ||
+                literal || registers.size() == 1 ? 0U : 1U;
+            const auto base = number(registers[first]).value_or(0);
+            const std::size_t at = indexed ? 1 : 0;
+            displacement = offset_bytes(at < trailing.size() ? static_cast<std::int64_t>(trailing[at]) : 0, base);
+            address = indexed || (base & 7U) == 4;
+            if (op.opcode == Opcode::ScalarPointerLoad || op.opcode == Opcode::ScalarIndexedLoad)
+                bits = op.defs.empty() ? 32 : op.defs.front().mode.bits;
+            else if (op.opcode == Opcode::ScalarPointerStore) bits = registers.size() > 1 ? registers[1].mode.bits : bits;
+            else if (op.opcode == Opcode::ScalarIndexedStore) bits = registers.size() > 2 ? registers[2].mode.bits : bits;
+            else if (!literal && first) bits = registers.front().mode.bits;
+        } else if (!literal && !trailing.empty()) {
+            literal = trailing.front();
+        }
+        // A reload has just the slot as operand. Its register is a definition.
+        if (op.opcode == Opcode::SpillRestore || op.opcode == Opcode::PackedReload)
+            bits = op.defs.front().mode.bits;
+        if (op.opcode == Opcode::SpillSave || op.opcode == Opcode::PackedSpill)
+            bits = op.uses.front().mode.bits;
+        for (const auto reg : op.defs) if (reg.mode.bits <= 64) (void)number(reg);
+        if (simd) {
+            size += name.ends_with("ps") || name.ends_with("comiss") ? 1U : 2U;
+        } else {
+            const bool narrow_load = (op.opcode == Opcode::ScalarPointerLoad || op.opcode == Opcode::ScalarIndexedLoad) && bits < 32;
+            const bool extends = narrow_load || (name.size() > 3 && name.starts_with("mov") && (name[3] == 's' || name[3] == 'z') && name != "movslq");
+            size += extends || (name.starts_with("imul") && !literal) || name.starts_with("set") || name.starts_with("cmov") ||
+                name.starts_with("b");
+            rex |= (name.empty() ? bits == 64 : name.ends_with('q') && !name.starts_with("movz")) ||
+                (op.opcode == Opcode::ScalarIndexedPointer);
+            size += !extends && (name.empty() ? bits == 16 : name.ends_with('w'));
+        }
+        if (literal) {
+            const bool move = integer_move_form(op.opcode) || op.opcode == Opcode::PhiLiteral;
+            const bool shift = name.starts_with("sh") || name.starts_with("sa") || name.starts_with("ro");
+            if (shift) size += *literal != 1;
+            else if (name == "movabsq") size += 7;
+            else if (name.ends_with('b')) size += 1;
+            else if (move) size += (name.ends_with('w') ? 2U : 4U) - (!op.may_store && !name.ends_with('q'));
+            else size += std::in_range<std::int8_t>(static_cast<std::int64_t>(*literal)) ||
+                (*literal >> 7U) == 0x1FFFFFF ? 1U : name.ends_with('w') ? 2U : 4U;
+        }
+        if (op.opcode == Opcode::DividendSign) return bits == 64 ? 2 : 1;
+        return size + rex + address + displacement;
+    }
+
+    // Orders the chains of blocks that fall into each other so that few of
+    // the branches between them need a rel32. TARGET names the block that
+    // starts at each block's address.
+    void place_chains(const machine::Function& function, const std::vector<machine::BlockId>& target,
+                      std::vector<machine::BlockId>& order) const {
+        struct Branch {
+            machine::BlockId from, to;
+            unsigned extra;
+        };
+        std::vector<unsigned> bytes(target.size()), chain(target.size());
+        std::vector<std::vector<machine::BlockId>> chains;
+        std::vector<Branch> branches;
+        for (std::size_t i = 0; i < order.size(); ++i) {
+            const auto id = order[i];
+            const auto& block = function.blocks[id.value];
+            if (chains.empty() || !std::ranges::any_of(function.blocks[order[i - 1].value].successors,
+                                                       [&](auto next) { return target[next.value] == id; }))
+                chains.emplace_back();
+            chain[id.value] = static_cast<unsigned>(chains.size() - 1);
+            chains.back().push_back(id);
+            for (const auto& op : block.instructions) bytes[id.value] += instruction_bytes(function, op);
+            for (const auto& program : block.edge_programs)
+                for (const auto& op : program.instructions) bytes[id.value] += instruction_bytes(function, op);
+            if (block.instructions.empty() ||
+                block.instructions.back().kind == machine::InstructionKind::IndirectBranch) continue;
+            bool falls = false;
+            for (const auto next : block.successors) {
+                const auto to = target[next.value];
+                if (i + 1 < order.size() && order[i + 1] == to) falls = true;
+                else branches.push_back({id, to, block.successors.size() == 1 ? 3U : 4U});
+            }
+            if (!falls && !block.successors.empty()) bytes[id.value] += 2;
+        }
+        if (chains.size() < 3) return;
+        // Internal distances never change. Price one starting address per chain.
+        std::vector<std::int64_t> within(target.size()), length(chains.size()), offset(chains.size());
+        for (const auto id : order) {
+            auto& size = length[chain[id.value]];
+            within[id.value] = size;
+            size += bytes[id.value];
+        }
+        std::erase_if(branches, [&](const Branch& b) { return chain[b.from.value] == chain[b.to.value]; });
+        const auto price = [&](const std::vector<unsigned>& layout) {
+            std::int64_t position = 0;
+            for (const auto part : layout) {
+                offset[part] = position;
+                position += length[part];
+            }
+            unsigned total = 0;
+            for (const auto& [from, to, extra] : branches) {
+                const auto target_pc = offset[chain[to.value]] + within[to.value];
+                const auto end_pc = offset[chain[from.value]] + within[from.value] + bytes[from.value];
+                if (!std::in_range<std::int8_t>(target_pc - end_pc)) total += extra;
+            }
+            return total;
+        };
+        std::vector<std::vector<unsigned>> links(chains.size());
+        for (const auto& branch : branches) {
+            const auto a = chain[branch.from.value], b = chain[branch.to.value];
+            links[a].push_back(b);
+            links[b].push_back(a);
+        }
+        std::vector<unsigned> seen(chains.size(), 0);
+        std::vector<unsigned> layout(chains.size());
+        std::iota(layout.begin(), layout.end(), 0U);
+        auto best = price(layout);
+        // A chain may contain most of the function. Flatten the layout
+        // once, outside the budgeted search over chains and branches.
+        const auto finish = [&] {
+            order.clear();
+            for (const auto part : layout)
+                order.insert(order.end(), chains[part].begin(), chains[part].end());
+        };
+        std::size_t budget = std::size_t{1} << 22;
+        const auto work = chains.size() + branches.size();
+        for (bool improved = true; improved && best;) {
+            improved = false;
+            std::ranges::fill(seen, 0);
+            for (unsigned moved = 1; moved < chains.size(); ++moved) {
+                if (links[moved].empty()) continue;
+                if (budget < work) return finish();
+                budget -= work;
+                std::vector<unsigned> rest;
+                rest.reserve(layout.size());
+                for (const auto part : layout) if (part != moved) rest.push_back(part);
+                std::vector<unsigned> choice;
+                for (const auto beside : links[moved]) {
+                    if (seen[beside] == moved) continue;
+                    seen[beside] = moved;
+                    const auto at = std::ranges::find(rest, beside);
+                    for (const std::ptrdiff_t side : {1, 0}) {
+                        if (!side && beside == 0) continue;
+                        if (budget < work) return finish();
+                        budget -= work;
+                        auto trial = rest;
+                        trial.insert(trial.begin() + (at - rest.begin()) + side, moved);
+                        if (const auto cost = price(trial); cost < best) {
+                            best = cost;
+                            choice = std::move(trial);
+                        }
+                    }
+                }
+                if (choice.empty()) continue;
+                layout = std::move(choice);
+                improved = true;
+            }
+        }
+        finish();
     }
 
     // An empty block still owns its PHI names and debug bindings. Put its
@@ -31576,10 +31813,12 @@ private:
         using Id = machine::BlockId;
         using K = machine::InstructionKind;
         if (!options_.reorder_blocks || function.layout.size() < 2 ||
-            function.frame.prologue_block || std::ranges::any_of(function.blocks, &machine::Block::cold))
+            std::ranges::any_of(function.blocks, &machine::Block::cold))
             return {};
         std::vector<bool> pinned(function.blocks.size());
-        pinned[function.entry.value] = true;
+        for (const auto& block : function.blocks)
+            pinned[block.id.value] = block.id == function.entry || function.frame.begins_at(block.id) ||
+                function.frame.ends_at(block.id);
         for (const auto& label : function.labels) pinned[label.block.value] = true;
         std::vector<Id> target(function.blocks.size());
         for (const auto& block : function.blocks) {
@@ -31621,63 +31860,15 @@ private:
             else labels[dest.value].push_back(id);
         }
         if (optimizing_for_size(options_)) {
-            // Try placing each disconnected fallthrough chain next to a
-            // chain it branches to. Never break an existing fallthrough.
-            const auto edge = [&](Id from, Id to) {
-                return std::ranges::any_of(function.blocks[from.value].successors,
-                    [&](Id dst) { return target[dst.value] == to; });
-            };
-            std::vector<unsigned> bytes(target.size()), chain(target.size());
-            std::vector<std::vector<Id>> chains;
-            for (auto id : order) {
-                if (chains.empty() || !edge(chains.back().back(), id)) chains.emplace_back();
-                chain[id.value] = static_cast<unsigned>(chains.size() - 1);
-                chains.back().push_back(id);
-                const auto& block = function.blocks[id.value];
-                for (const auto& op : block.instructions) bytes[id.value] += instruction_bytes(op);
-                for (const auto& program : block.edge_programs)
-                    for (const auto& op : program.instructions) bytes[id.value] += instruction_bytes(op);
-            }
-            const auto price = [&](const std::vector<Id>& layout) {
-                std::vector<std::int64_t> offset(target.size());
-                std::int64_t position = 0;
-                for (auto id : layout) {
-                    offset[id.value] = position;
-                    position += bytes[id.value];
-                }
-                unsigned total = 0;
-                for (std::size_t i = 0; i < layout.size(); ++i) {
-                    const auto id = layout[i];
-                    const auto& b = function.blocks[id.value];
-                    if (b.successors.empty() || b.instructions.back().kind == K::IndirectBranch) continue;
-                    const auto pc = offset[id.value] + bytes[id.value];
-                    bool falls = false;
-                    for (const auto next : b.successors) {
-                        const auto dest = target[next.value];
-                        if (i + 1 < layout.size() && layout[i + 1] == dest) falls = true;
-                        else if (!std::in_range<std::int8_t>(offset[dest.value] - pc))
-                            total += b.successors.size() == 1 ? 3U : 4U;
-                    }
-                    if (!falls) total += 2;
-                }
-                return total;
-            };
-            std::vector<Id> trial;
-            std::vector<bool> placed(chains.size());
-            for (unsigned root = 0; root < chains.size(); ++root) {
-                auto at = root;
-                while (!placed[at]) {
-                    placed[at] = true;
-                    const auto& part = chains[at];
-                    trial.insert(trial.end(), part.begin(), part.end());
-                    for (auto id : part)
-                        for (auto dst : function.blocks[id.value].successors) {
-                            const auto next = chain[target[dst.value].value];
-                            if (!placed[next]) at = next;
-                        }
-                }
-            }
-            if (price(trial) < price(order)) order = std::move(trial);
+            if (function.labels.empty())
+                order = native::fewest_jumps(order, [&](Id id) {
+                    const auto& block = function.blocks[id.value];
+                    std::vector<Id> next;
+                    if (block.instructions.empty() || block.instructions.back().kind == K::IndirectBranch) return next;
+                    for (const auto successor : block.successors) next.push_back(target[successor.value]);
+                    return next;
+                });
+            place_chains(function, target, order);
         }
         function.layout.clear();
         for (auto id : order) {
@@ -31686,30 +31877,6 @@ private:
             function.layout.push_back(id);
         }
         return target;
-    }
-
-    // The bytes that the epilogue takes before a return.
-    unsigned epilogue_bytes(const machine::Function& function) const {
-        unsigned bytes = 0;
-        if (!function.frame.program) return bytes;
-        for (const auto& op : function.frame.program->epilogue) {
-            switch (decode_opcode(op.opcode)) {
-            case Opcode::FramePop:
-                bytes += 1U + (canonical_storage_view(
-                    {op.frame_effect->transfers.front().reg.id})->encoding_number >= 8);
-                break;
-            case Opcode::FrameAdjust:
-                bytes += std::in_range<std::int8_t>(op.frame_effect->stack_delta) ? 4U : 7U;
-                break;
-            case Opcode::FrameCopy:
-            case Opcode::FrameRestore:
-                bytes += 3;
-                break;
-            default:
-                break;
-            }
-        }
-        return bytes;
     }
 
     bool share_allocated_tails(machine::Function& function, bool wide) {
@@ -31766,7 +31933,7 @@ private:
         policy.instruction_cost = [&](const auto& op) {
             if (op.opcode == Opcode::LayoutFrameExit) return bytes;
             if (op.opcode == Opcode::LayoutReturn) return op.operands.empty() ? 1U : 3U;
-            return instruction_bytes(op);
+            return instruction_bytes(function, op);
         };
         policy.jump_cost = jump_bytes;
         // A tail runs either with the frame or without it.

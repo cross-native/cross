@@ -128,6 +128,14 @@ struct SkippedCode {
     const PriceGuardedFallthroughs& price_fallthroughs = {},
     const SkippedCode& skipped = {});
 
+// Reorders the blocks of LAYOUT to reduce the number of jumps with a
+// matching of blocks to the SUCCESSORS that follow them, grown from the given
+// order by augmenting paths. A block without a follower ends a chain; chains
+// keep the order of their first blocks. The first block stays first.
+[[nodiscard]] std::vector<machine::BlockId> fewest_jumps(
+    std::span<const machine::BlockId> layout,
+    const std::function<std::vector<machine::BlockId>(machine::BlockId)>& successors);
+
 // The final jump may be the terminator itself or a selected instruction
 // immediately before the logical terminator. Prefix costs are in half
 // operations. An absent price forbids duplication.
