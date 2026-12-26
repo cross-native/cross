@@ -100,7 +100,8 @@ protected:
         policy.constraints = [&](const auto& i) { return allocation_constraints(function, i); };
         if (options.rematerialize) {
             policy.is_rematerializable = [&](const auto& i) {
-                if (i.opcode == Opcode::Addi) return data_register(i.uses.front());
+                // The low half of a symbol's address, not an increment.
+                if (i.opcode == Opcode::Addi) return !std::holds_alternative<machine::ImmediateOperand>(i.operands.back());
                 if (i.opcode != Opcode::StackAddress) return i.opcode == Opcode::MovImmediate || i.opcode == Opcode::Lis;
                 const auto& at = std::get<machine::StackSlotOperand>(i.operands.front());
                 return !at.offset && function.stack_slots[at.slot.value].kind == machine::StackSlotKind::Local;
@@ -108,6 +109,12 @@ protected:
             policy.rematerialize_across_calls = [](const auto&, const native::CallSplitCosts& costs) {
                 return costs.uses == 1;
             };
+            const auto& cpu = lowering.subtarget;
+            const auto add = cpu.instruction_cost(*find_instruction_cost(cpu.target(), "addi"));
+            const auto load = cpu.instruction_cost(*find_instruction_cost(cpu.target(), "lwz"));
+            if (options.register_allocation && !entity.naked) policy.address_recipes = !speed ? native::AddressRecipes::Fewer
+                : 2 * std::max(add.issue, add.latency) < std::max(load.issue, load.latency)
+                    ? native::AddressRecipes::Always : native::AddressRecipes::FewerExecuted;
         }
         policy.keep_region_reloads = speed;
         if (speed && !function.jump_tables.empty()) {

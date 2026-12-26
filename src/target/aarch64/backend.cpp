@@ -331,8 +331,15 @@ protected:
                 }
                 return instruction.opcode == Opcode::MovImmediate || instruction.opcode == Opcode::Adrp ||
                        instruction.opcode == Opcode::AdrpGot || instruction.opcode == Opcode::Adr ||
-                       instruction.opcode == Opcode::FmovImmediate;
+                       instruction.opcode == Opcode::AddLow || instruction.opcode == Opcode::FmovImmediate;
             };
+            if (options.register_allocation && !entity.naked) {
+                const auto add = subtarget.instruction_cost(Instruction::Add);
+                const bool faster = add.available && load.available &&
+                    2 * std::max(add.issue, add.latency) < std::max(load.issue, reload_latency(subtarget, load.latency));
+                policy.address_recipes = size ? native::AddressRecipes::Fewer
+                    : faster ? native::AddressRecipes::Always : native::AddressRecipes::FewerExecuted;
+            }
             // Keep frequent reads eligible for a preserved register.
             // For size, move only a single formation without cloning it.
             if (frame_recipes) policy.rematerialize_across_calls = [size](

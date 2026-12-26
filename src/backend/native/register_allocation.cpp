@@ -2505,7 +2505,8 @@ private:
     const AllocationPolicy& policy_;
     Diagnostics& diagnostics_;
     std::vector<bool> spilled_, unspillable_;
-    std::unordered_map<std::uint32_t, Instruction> recipes_;
+    // The instructions that form a value, the inputs of the last one first.
+    std::unordered_map<std::uint32_t, std::vector<Instruction>> recipes_;
     std::unordered_set<std::uint32_t> phi_scratch_blocks_;
     AllocationResult result_;
     std::vector<std::optional<machine::StackSlotId>> homes_;
@@ -2519,6 +2520,7 @@ void Allocator::rewrite_spills(const std::vector<bool>& newly_spilled) {
         return reg;
     };
     const auto selected = [&](Register reg) { return virtual_reg(reg) && reg.id < newly_spilled.size() && newly_spilled[reg.id]; };
+    std::unordered_set<std::uint32_t> inputs;
     for (auto& block : function_.blocks) {
         std::vector<Instruction> code;
         for (auto instruction : block.instructions) {
@@ -2541,11 +2543,17 @@ void Allocator::rewrite_spills(const std::vector<bool>& newly_spilled) {
             for (auto use : uses) {
                 const auto reload = fresh(use);
                 if (const auto recipe = recipes_.find(use.id); recipe != recipes_.end()) {
-                    auto rematerialized = recipe->second;
-                    rematerialized.location = instruction.location;
-                    rematerialized.inline_site = instruction.inline_site;
-                    replace(rematerialized, use, reload, true);
-                    code.push_back(std::move(rematerialized));
+                    auto steps = recipe->second;
+                    for (std::size_t i = 0; i < steps.size(); ++i) {
+                        const auto formed = steps[i].defs.front();
+                        const auto copy = i + 1 == steps.size() ? reload : fresh(formed);
+                        if (i + 1 != steps.size()) inputs.insert(formed.id);
+                        replace(steps[i], formed, copy, true);
+                        for (std::size_t j = i + 1; j < steps.size(); ++j) replace(steps[j], formed, copy, false);
+                        steps[i].location = instruction.location;
+                        steps[i].inline_site = instruction.inline_site;
+                        code.push_back(std::move(steps[i]));
+                    }
                 } else code.push_back(access(true, reload, use, instruction));
                 replace(instruction, use, reload, false);
             }
@@ -2560,6 +2568,16 @@ void Allocator::rewrite_spills(const std::vector<bool>& newly_spilled) {
             code.insert(code.end(), std::make_move_iterator(stores.begin()), std::make_move_iterator(stores.end()));
         }
         block.instructions = std::move(code);
+    }
+    if (!inputs.empty()) {
+        // The first formation of an input can have lost its last reader.
+        machine::for_each_instruction(function_, [&](const Instruction& instruction) {
+            for (const auto use : instruction.uses) if (virtual_reg(use)) inputs.erase(use.id);
+        });
+        for (auto& block : function_.blocks) std::erase_if(block.instructions, [&](const Instruction& instruction) {
+            return instruction.defs.size() == 1 && virtual_reg(instruction.defs.front()) &&
+                   inputs.contains(instruction.defs.front().id);
+        });
     }
     add_phi_scratches();
 }
@@ -2820,14 +2838,50 @@ AllocationResult Allocator::run() {
             unspillable_[instruction.defs.front().id] = true;
         if (is_phi(instruction)) for (auto use : instruction.uses) if (virtual_reg(use)) phi_inputs.insert(use.id);
     }
+    const auto repeatable = [&](const Instruction& instruction) {
+        return instruction.defs.size() == 1 && virtual_reg(instruction.defs[0]) &&
+            instruction.clobbers.empty() && !instruction.patch && !instruction.may_load && !instruction.may_store &&
+            !instruction.has_side_effects && policy_.is_rematerializable(instruction);
+    };
     if (policy_.is_rematerializable) machine::for_each_instruction(function_, [&](const Instruction& instruction) {
-        if (instruction.defs.size() == 1 && virtual_reg(instruction.defs[0]) &&
-            std::ranges::none_of(instruction.uses, virtual_reg) &&
-            instruction.clobbers.empty() && !instruction.patch && !instruction.may_load && !instruction.may_store && !instruction.has_side_effects &&
-            !phi_inputs.contains(instruction.defs[0].id) && policy_.is_rematerializable(instruction)) {
-            recipes_.emplace(instruction.defs[0].id, instruction);
-        }
+        if (std::ranges::none_of(instruction.uses, virtual_reg) && repeatable(instruction) &&
+            !phi_inputs.contains(instruction.defs[0].id))
+            recipes_.emplace(instruction.defs[0].id, std::vector{instruction});
     });
+    if (policy_.is_rematerializable && policy_.address_recipes != AddressRecipes::None) {
+        std::vector<std::vector<Instruction>> pairs;
+        machine::for_each_instruction(function_, [&](const Instruction& instruction) {
+            if (instruction.uses.size() != 1 || !virtual_reg(instruction.uses[0]) || !repeatable(instruction) ||
+                phi_inputs.contains(instruction.defs[0].id)) return;
+            const auto input = recipes_.find(instruction.uses[0].id);
+            if (input != recipes_.end()) pairs.push_back({input->second.front(), instruction});
+        });
+        for (auto& pair : pairs) recipes_.emplace(pair.back().defs[0].id, std::move(pair));
+    }
+    // How often the pairs are formed and read, from the static estimate: the
+    // weights of the allocation know loops but no cold paths in them.
+    std::unordered_map<std::uint32_t, std::pair<std::uint64_t, std::uint64_t>> pair_runs;
+    const auto runs = [&](std::uint32_t id) {
+        if (pair_runs.empty()) {
+            const auto frequencies = estimated_block_frequencies(function_, 65536);
+            const auto pair = [&](Register reg) {
+                const auto recipe = virtual_reg(reg) ? recipes_.find(reg.id) : recipes_.end();
+                return recipe != recipes_.end() && recipe->second.size() > 1;
+            };
+            for (const auto& block : function_.blocks) for (const auto& instruction : block.instructions) {
+                for (const auto def : instruction.defs) if (pair(def)) pair_runs[def.id].first += frequencies[block.id.value];
+                for (const auto use : instruction.uses) if (pair(use)) pair_runs[use.id].second += frequencies[block.id.value];
+            }
+        }
+        return pair_runs[id];
+    };
+    // One more instruction at each read, three fewer where the value is formed.
+    const auto keep_pair = [&](std::uint32_t id, std::size_t reads) {
+        if (policy_.address_recipes == AddressRecipes::Fewer) return reads <= 3;
+        if (policy_.address_recipes == AddressRecipes::Always) return true;
+        const auto [formed, read] = runs(id);
+        return read <= 3 * formed;
+    };
     if (!policy_.enabled) {
         for (std::size_t i = 0; i < initial; ++i) spilled_[i] = !unspillable_[i];
         rewrite_spills(spilled_);
@@ -2840,8 +2894,13 @@ AllocationResult Allocator::run() {
             bool changed = false;
             for (const auto& [id, recipe] : recipes_) {
                 const auto& value = problem.values[id];
-                if (value.calls.empty() || !policy_.rematerialize_across_calls(recipe,
+                if (value.calls.empty() || !policy_.rematerialize_across_calls(recipe.back(),
                     {value.uses, value.calls.size(), value.use_weight, value.hottest_use, value.call_weight})) continue;
+                // At speed two instructions move only to reads that run no more often.
+                if (recipe.size() > 1 && policy_.address_recipes != AddressRecipes::Fewer) {
+                    const auto [formed, read] = runs(id);
+                    if (read > formed) continue;
+                }
                 spilled_[id] = changed = true;
             }
             if (changed) {
@@ -2868,6 +2927,9 @@ AllocationResult Allocator::run() {
                 diagnostics_.error(function_.location, "register constraints leave too few registers for an instruction");
                 result_.valid = false; return result_;
             }
+            if (const auto recipe = recipes_.find(static_cast<std::uint32_t>(id));
+                recipe != recipes_.end() && recipe->second.size() > 1 &&
+                !keep_pair(static_cast<std::uint32_t>(id), value.uses)) recipes_.erase(recipe);
             if (policy_.keep_region_reloads && !value.calls.empty())
                 call_spills_.insert(static_cast<std::uint32_t>(id));
             spilled_[id] = newly_spilled[id] = true;

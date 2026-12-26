@@ -1652,6 +1652,11 @@ if(BUILD_TESTING)
         X86_64_LABELS endian.little
         ARGS -DCC=$<TARGET_FILE:cross_cc>
              -DSOURCE=${CMAKE_SOURCE_DIR}/test/middle/data/initializer_values.x)
+    cross_target_tests(cross_spilled_addresses "${CMAKE_SOURCE_DIR}/test/backend/native/spilled_addresses.cmake"
+        ARCHS aarch64 powerpc
+        LABELS check.compile backend.native feature.register_allocation feature.codegen
+        ARGS -DCC=$<TARGET_FILE:cross_cc>
+             -DSOURCE=${CMAKE_SOURCE_DIR}/test/backend/native/spilled_addresses.x)
     cross_target_tests(cross_shared_sections "${CMAKE_SOURCE_DIR}/test/middle/data/shared_sections.cmake"
         ARCHS x86_64 aarch64 mips powerpc
         LABELS check.compile middle backend.native feature.object
@@ -18052,6 +18057,8 @@ if(BUILD_TESTING)
         "feature.register-allocation;feature.calls")
     add_native_matrix_runtime(dispatch_pressure dispatch-pressure backend/native
         "feature.register-allocation;feature.calls" -fno-register-allocation)
+    add_native_matrix_runtime(spilled_addresses spilled-addresses backend/native
+        "feature.register-allocation;feature.codegen")
     add_native_matrix_runtime(many_arguments many-arguments backend/native
         "feature.register-allocation;feature.calls")
     add_native_matrix_runtime(many_arguments many-arguments backend/native

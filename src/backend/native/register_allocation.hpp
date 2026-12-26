@@ -20,6 +20,11 @@ struct CallSplitCosts {
     std::uint64_t use_weight{}, hottest_use{}, call_weight{};
 };
 
+// When an address formed by two instructions that gets no register is formed
+// again at its reads, instead of its store to a home and the reloads: never,
+// where that takes no more instructions, or no more executed ones, or always.
+enum class AddressRecipes { None, Fewer, FewerExecuted, Always };
+
 struct RankedEndpoint {
     std::uint16_t unit{};
     unsigned priority{}; // Higher priorities take precedence among legal colors.
@@ -67,6 +72,8 @@ struct AllocationPolicy {
     bool track_fixed_operands{};
     // Recipes may only read physical registers whose values are invariant.
     InstructionPredicate is_rematerializable;
+    // Recipes of two instructions, the second of which reads only the first.
+    AddressRecipes address_recipes{AddressRecipes::None};
     // Prefer a recipe at its reads even if a call-preserved color fits.
     std::function<bool(const machine::Instruction&, const CallSplitCosts&)> rematerialize_across_calls;
     // The uses whose register an instruction's result preferably shares,
