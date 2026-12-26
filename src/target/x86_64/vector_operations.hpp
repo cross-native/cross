@@ -158,11 +158,18 @@ inline std::vector<InstructionCostId> vector_operation_instructions(
         query.vector_bits == 128 && !subtarget.has_feature(Feature::Sse41))
         return {I::Movdqa, I::Pmullw, I::Movdqa, I::Pmulhw, I::Punpcklwd};
     if (query.operation == O::SignExtendHalfWidth || query.operation == O::ZeroExtendHalfWidth) {
-        if (query.floating || query.element_bits != 32) return {};
-        if (query.vector_bits == 128)
-            return {I::Punpcklwd, query.operation == O::SignExtendHalfWidth ? I::Psrad : I::Psrld};
+        if (query.floating) return {};
+        const bool sign = query.operation == O::SignExtendHalfWidth;
+        if (query.vector_bits == 128) {
+            if (query.element_bits == 32) return {I::Punpcklwd, sign ? I::Psrad : I::Psrld};
+            if (query.element_bits == 64) return {I::Movdqa, sign ? I::Psrad : I::Pxor, I::Punpckldq};
+            return {};
+        }
         if (query.vector_bits != 256 || !subtarget.has_feature(Feature::Avx2)) return {};
-        return {query.operation == O::SignExtendHalfWidth ? I::Vpmovsxwd : I::Vpmovzxwd};
+        if (query.element_bits == 16) return {sign ? I::Vpmovsxbw : I::Vpmovzxbw};
+        if (query.element_bits == 32) return {sign ? I::Vpmovsxwd : I::Vpmovzxwd};
+        if (query.element_bits == 64) return {sign ? I::Vpmovsxdq : I::Vpmovzxdq};
+        return {};
     }
     if (query.operation == O::ExtractOrdered) {
         const auto lanes = query.vector_bits / query.element_bits;

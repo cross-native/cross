@@ -193,7 +193,8 @@ unsigned integer_register_bits(const Subtarget&) { return 64; }
 unsigned memory_access_instructions(const Subtarget& subtarget, const CompilerOptions&,
                                     const MemoryAccessCostQuery& query) {
     if (!query.vector) return query.bytes != 0 && query.bytes <= 8 ? query.count : 0U;
-    if (query.bytes == 16) return query.count;
+    // A half-width load feeding a widening cast uses one 64-bit move.
+    if (query.bytes == 16 || (query.bytes == 8 && !query.store)) return query.count;
     if (query.bytes == 32) return subtarget.has_feature(x86_64::Feature::Avx) ? query.count : 0U;
     if (query.bytes == 64) return subtarget.has_feature(x86_64::Feature::Avx512f) ? query.count : 0U;
     return 0;
@@ -380,6 +381,7 @@ constexpr std::string_view selected_mnemonics[] = {
     "shrq",
     "sarl",
     "sarq",
+    "vpmovsxbw", "vpmovzxbw", "vpmovsxdq", "vpmovzxdq",
     "vpmovsxwd", "vpmovzxwd", "punpcklwd", "punpckhwd", "psrad", "psrld",
     "cmpl",
     "cmpq",

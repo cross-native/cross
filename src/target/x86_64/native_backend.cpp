@@ -1343,13 +1343,13 @@ bool packed_word_extension(const machine::Instruction& instruction, const machin
     const auto* from = std::get_if<machine::ImmediateOperand>(&instruction.operands[1]);
     const auto* to = std::get_if<machine::ImmediateOperand>(&instruction.operands[2]);
     if (!from || !to || from->high != to->high || to->value != 2 * from->value ||
-        (from->value != 16 && from->value != 8)) return false;
+        (from->value != 32 && from->value != 16 && from->value != 8)) return false;
     if (from->high * from->value == 64) {
         const auto input = instruction.uses.front();
         return input.kind == machine::RegisterKind::Virtual && input.mode.bits == 64 &&
                function.virtual_register_classes[input.id] == machine::VirtualRegisterClass::Floating;
     }
-    return from->value == 16 && from->high == 8 && subtarget.has_feature(Feature::Avx2) &&
+    return from->value * from->high == 128 && subtarget.has_feature(Feature::Avx2) &&
            preferred_vector_width(options) >= 256 && options.optimize_for == OptimizationGoal::Speed;
 }
 
@@ -5446,7 +5446,17 @@ private:
         if (packed_word_extension(value_, function_, subtarget_, options_)) {
             const auto width = output.mode.bits;
             const auto destination = resident(output, width).value_or(xmm(0, width));
-            if (width == 128) {
+            if (width == 128 && from_bits == 32) {
+                load_float(input, destination);
+                const auto high = xmm(1);
+                if (metadata.is_signed) {
+                    move(Op::SimdMovdqa, destination, high);
+                    form(Op::SimdPsrad, {imm(31)}, r(high), true);
+                } else {
+                    zero(Op::SimdPxor, high, false);
+                }
+                form(Op::SimdPunpckldq, {r(high)}, r(destination), true);
+            } else if (width == 128) {
                 load_float(input, destination);
                 const auto unpack = from_bits == 8 ? Op::SimdPunpcklbw : Op::SimdPunpcklwd;
                 const auto shift = from_bits == 8 ? (metadata.is_signed ? Op::SimdPsraw : Op::SimdPsrlw)
@@ -5454,8 +5464,11 @@ private:
                 form(unpack, {r(destination)}, r(destination), true);
                 form(shift, {imm(from_bits)}, r(destination), true);
             } else {
-                const auto words = load_vector(input, 0);
-                form(metadata.is_signed ? Op::SimdVpmovsxwd : Op::SimdVpmovzxwd, {r(words)}, r(destination));
+                const auto narrow = load_vector(input, 0);
+                const auto op = from_bits == 8 ? (metadata.is_signed ? Op::SimdVpmovsxbw : Op::SimdVpmovzxbw)
+                              : from_bits == 16 ? (metadata.is_signed ? Op::SimdVpmovsxwd : Op::SimdVpmovzxwd)
+                                                : (metadata.is_signed ? Op::SimdVpmovsxdq : Op::SimdVpmovzxdq);
+                form(op, {r(narrow)}, r(destination));
             }
             store_vector(output, destination);
             return;
@@ -11438,8 +11451,11 @@ private:
                                             machine::IntegerMode mode) {
                 append_fixed_clobber(instruction, name, mode);
             };
-            if (packed_word_extension(instruction, current_, subtarget_, options_))
+            if (packed_word_extension(instruction, current_, subtarget_, options_)) {
                 append_clobber("xmm0", machine::i128);
+                if (std::get<machine::ImmediateOperand>(instruction.operands[1]).value == 32 &&
+                    instruction.defs.front().mode.bits == 128) append_clobber("xmm1", machine::i128);
+            }
             const auto source_bits = reg(value.operands.front()).mode.bits;
             const auto target_bits = reg(value.id).mode.bits;
             const bool converts_floating =
@@ -25765,10 +25781,14 @@ private:
                 if (!is_vector(hir_, value.type)) return false;
                 const auto bits = type_bits(hir_, value.type);
                 if (bits == 128 || bits == 256 || bits == 512) return false;
-                const bool bytes = bits == 64 && hir_.type(value.type).lanes == 8 &&
-                                   value.kind == mir::ValueKind::PointerLoad;
-                if (options_.optimize_for != OptimizationGoal::Speed ||
-                    (!bytes && !word_quad_load(value) && !word_half(value))) return true;
+                // A narrow input lives in the low half of an XMM
+                // register. Every user must consume it by widening.
+                using K = mir::ValueKind;
+                const auto lanes = hir_.type(value.type).lanes;
+                const bool load = value.kind == K::PointerLoad || value.kind == K::IndexedLoad ||
+                                  value.kind == K::Load || value.kind == K::GlobalLoad;
+                if (options_.optimize_for != OptimizationGoal::Speed || bits != 64 ||
+                    (lanes != 2 && lanes != 4 && lanes != 8) || (!load && !word_half(value))) return true;
                 if (!word_uses) word_uses.emplace(source);
                 const auto& users = word_uses->uses(value.id);
                 if (users.empty() || !std::ranges::all_of(users, [&](const mir::ValueUse& use) {
@@ -25777,8 +25797,7 @@ private:
                     const auto& to = hir_.type(cast.type);
                     return cast.kind == mir::ValueKind::Cast && (cast.cast == mir::CastOperation::SignExtend ||
                            cast.cast == mir::CastOperation::ZeroExtend) && to.kind == hir::Type::Kind::Vector &&
-                           to.lanes == (bytes ? 8U : 4U) && to.element &&
-                           type_bits(hir_, *to.element) == (bytes ? 16U : 32U);
+                           to.lanes == lanes && to.element && type_bits(hir_, *to.element) == 128 / lanes;
                 })) return true;
                 word_loads.insert(value.id.value);
                 return false;

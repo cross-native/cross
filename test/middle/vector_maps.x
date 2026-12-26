@@ -304,6 +304,61 @@ static i32 check_folds() {
     return s;
 }
 
+[[noinline]] global void larger(u16 *d, const u8 *a, const u8 *b, uptr n) {
+    for (uptr i = 0; i < n; ++i) d[i] = (u16)((u32)a[i]*(u32)b[i]);
+}
+
+[[noinline]] global void signed_pairs(i16 *restrict d, const i8 *a, const i8 *b, uptr n) {
+    for (uptr i = 0; i < n; ++i) d[i] = (i16)(a[i]*b[i]);
+}
+
+[[noinline]] global i64 extended_sum(const i32 *a, uptr n, i64 start) {
+    for (uptr i = 0; i < n; ++i) start += (i64)a[i];
+    return start;
+}
+
+[[noinline]] global u64 positive_sum(const u32 *a, uptr n, u64 start) {
+    for (uptr i = 0; i < n; ++i) start += (u64)a[i];
+    return start;
+}
+
+static i32 check_wide() {
+    u8 a[201], b[201];
+    u16 d[201];
+    i16 e[201];
+    i32 w[201];
+    for (u32 i = 0; i < 201; ++i) {
+        a[i] = (u8)(i*39u32 + 255u32);
+        b[i] = (u8)(i*73u32 + 127u32);
+        w[i] = (i32)(0x80000000u32 + i*313337991u32);
+    }
+    volatile i64 total = -737;
+    volatile u64 positive = 0xffffffffffffffffu64;
+    for (uptr n = 0; n <= 200; ++n) {
+        if (extended_sum(w, n, -737) != total) return 65;
+        if (positive_sum((const u32 *)w, n, 0xffffffffffffffffu64) != positive) return 66;
+        total += w[n];
+        positive += (u32)w[n];
+        d[n] = 127;
+        e[n] = -1;
+        larger(d, a, b, n);
+        signed_pairs(e, (const i8 *)a, (const i8 *)b, n);
+        if (d[n] != 127 || e[n] != -1) return 67;
+        for (uptr i = 0; i < n; ++i) {
+            if (d[i] != a[i]*b[i]) return 68;
+            if (e[i] != (i8)a[i]*(i8)b[i]) return 69;
+        }
+    }
+    // Different strides collide only after several complete groups.
+    volatile u16 expected[201];
+    for (u32 i = 0; i < 201; ++i) expected[i] = d[i] = (u16)(i*715u32);
+    for (u32 i = 0; i < 160; ++i)
+        expected[i] = (u16)(((volatile u8 *)expected)[79+i]*b[i]);
+    larger(d, (const u8 *)d+79, b, 160);
+    for (u32 i = 0; i < 201; ++i) if (d[i] != expected[i]) return 70;
+    return 0;
+}
+
 [[noinline]] global void bounded(u8 *restrict d, const u8 *a, u32 n) {
     for (u32 i = 0; i < 16u32 + (n & 15u32); ++i) d[i] = (u8)(a[i] ^ 45);
 }
@@ -506,6 +561,8 @@ global i32 test_main() {
     volatile u32 twelve = 7;
     for (u32 i = 0; i < 12; ++i) twelve += a[i];
     if (twelve_words(a) != twelve) return 64;
+    i32 wide_status = check_wide();
+    if (wide_status) return wide_status;
     one_group(actual, left);
     short_countdown(actual, left, 11);
     for (i32 i = 0; i < 16; ++i)

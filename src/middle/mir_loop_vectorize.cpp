@@ -93,7 +93,7 @@ struct Pair {
     std::optional<ValueId> right;
 };
 
-enum class RecipeKind { Pair, Uniform, Induction, Read, View, Unary, Binary, Compare, IndexTest, Logic, Flag, Select, SignSelect };
+enum class RecipeKind { Pair, Uniform, Induction, Read, Extend, View, Unary, Binary, Compare, IndexTest, Logic, Flag, Select, SignSelect };
 struct Recipe {
     RecipeKind kind;
     ValueId source;
@@ -132,6 +132,7 @@ struct Map {
     std::vector<Stream> streams{}; // Output first, then inputs in execution order.
     std::vector<unsigned> checks{};
     std::vector<Recipe> recipes{};
+    std::unordered_set<std::uint32_t> narrow{};
     std::unordered_set<std::uint32_t> seen{};
     std::unordered_map<std::uint32_t, ValueId> conversions{};
 
@@ -426,6 +427,9 @@ struct Map {
             bytes = integer_bits(m, type) / 8;
             if (integer_bits(m, *ptr.pointee) != bytes * 8 || (v.memory_alignment && v.memory_alignment < bytes))
                 return false;
+        } else if (narrow.contains(id.value)) {
+            bytes = integer_bits(m, v.type) / 8;
+            if (integer_bits(m, *ptr.pointee) != bytes * 8) return false;
         } else if (width_of(*ptr.pointee) != bits) return false;
         if (hir::layout_size(m, *ptr.pointee, target.target()) != bytes) return false;
         std::uint64_t first = 0;
@@ -462,6 +466,8 @@ struct Map {
             if (width < m.address_bits) safe_trips = std::min(safe_trips, max - first + 1);
         }
         if (first > mask(m.address_bits - 1) / bytes) return false;
+        if (bytes != bits / 8 && store)
+            safe_trips = std::min(safe_trips, mask(m.address_bits) / std::max(bytes, bits / 8));
         if (conversion) safe_trips = std::min(safe_trips, mask(m.address_bits) / 4);
         streams.push_back({id, base, v.memory_alignment ? v.memory_alignment : bytes, first, bytes, conversion});
         return true;
@@ -610,6 +616,22 @@ struct Map {
             m.type(get(v.operands[0]).type).builtin == BuiltinType::Bool) {
             if (!condition(v.operands[0])) return false;
             recipes.push_back({RecipeKind::Flag, id, O::BitAnd});
+            return true;
+        }
+        // One packed load has as many lanes as its consumer. Split
+        // the work at that consumer's native width, so no load reads
+        // the other half of a register past the final complete group.
+        if (!fp && v.kind == K::Cast && (v.cast == C::ZeroExtend || v.cast == C::SignExtend) &&
+            bits >= 16 && 2 * integer_bits(m, get(v.operands[0]).type) == bits) {
+            const auto input = v.operands[0];
+            const auto& read = get(input);
+            if (!inside(input) || (read.kind != K::PointerLoad && read.kind != K::IndexedLoad)) return false;
+            if (narrow.insert(input.value).second) {
+                if (!seen.insert(input.value).second) return false;
+                recipes.push_back({RecipeKind::Read, input});
+            }
+            const auto op = v.cast == C::ZeroExtend ? O::ZeroExtendHalfWidth : O::SignExtendHalfWidth;
+            recipes.push_back({RecipeKind::Extend, id, op});
             return true;
         }
         // Strip views before broadcasting. The same bound can appear
@@ -860,7 +882,7 @@ struct Prices {
                 continue;
             }
             const auto cost = target.memory_access_instructions(
-                options, {bytes, s.alignment, s.access == map.store, vector, false, count});
+                options, {bytes * s.bytes / (map.bits / 8), s.alignment, s.access == map.store, vector, false, count});
             if (!cost) return 0;
             sum += cost;
         }
@@ -1025,7 +1047,7 @@ struct Prices {
         if (!growth) return {};
         exact = resolved_text(options, "f.vect-cost-model") == "very-cheap";
         for (auto r : map.recipes) {
-            arithmetic += r.kind == RecipeKind::Binary || r.kind == RecipeKind::Unary ||
+            arithmetic += r.kind == RecipeKind::Extend || r.kind == RecipeKind::Binary || r.kind == RecipeKind::Unary ||
                           r.kind == RecipeKind::Select || r.kind == RecipeKind::Compare ||
                           r.kind == RecipeKind::IndexTest || r.kind == RecipeKind::Logic ||
                           r.kind == RecipeKind::SignSelect || r.kind == RecipeKind::Flag;
@@ -1108,7 +1130,8 @@ struct Emit {
     ValueId trips{}, consumed{};
 
     hir::TypeId element(ValueId id) const {
-        return !map.fp && map.real_width(id) ? m.unqualified(map.get(id).type) : lane;
+        return !map.fp && (map.real_width(id) || map.narrow.contains(id.value))
+            ? m.unqualified(map.get(id).type) : lane;
     }
 
     ValueId invariant(ValueId id) {
@@ -1560,7 +1583,9 @@ struct Emit {
                     continue;
                 }
                 auto x = values.at(source.operands[0].value);
-                if (r.kind == RecipeKind::Binary || r.kind == RecipeKind::Logic) {
+                if (r.kind == RecipeKind::Extend) {
+                    x = b.cast(body, result_type, source.cast, x);
+                } else if (r.kind == RecipeKind::Binary || r.kind == RecipeKind::Logic) {
                     const auto y = values.at(source.operands[1].value);
                     const auto type = r.kind == RecipeKind::Logic ? mask_type(s.vf) : result_type;
                     x = b.binary(body, type, source.binary, x, y);
