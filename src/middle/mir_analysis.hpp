@@ -29,6 +29,17 @@ bool has_reachable_return(const ManagedFunction& function);
            options.position_independent && !options.pie && options.semantic_interposition;
 }
 
+[[nodiscard]] inline bool replaceable(const hir::Function& entity, const CompilerOptions& options) {
+    return entity.weak || entity.alias_target || entity.weakref_target ||
+           interposable(entity.linkage, entity.visibility, options);
+}
+
+// Naked parameters denote registers and a second return can bypass the body.
+[[nodiscard]] inline bool can_infer_call_effects(const hir::Function& entity,
+                                                 const CompilerOptions& options) {
+    return !replaceable(entity, options) && !entity.naked && !entity.returns_twice();
+}
+
 std::unordered_set<std::string_view> alias_targets(const hir::Module& module);
 [[nodiscard]] bool private_direct_entry(const hir::Function& function,
                                         const std::unordered_set<std::string_view>& aliases);

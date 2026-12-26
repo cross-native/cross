@@ -22,7 +22,7 @@ OTHERS = {
         language/address_space""",
     "a second file or macros": """backend/native/aggregate/bit_field_rules backend/native/merge_constants
         backend/native/merge_strings_second backend/native/range_designators/runtime backend/native/tail_returns/shared
-        backend/native/variadic/unnamed_caller""",
+        backend/native/variadic/unnamed_caller middle/replaceable_calls""",
     "identities that keep the bits of a NaN": "middle/floating_identities",
 }
 others = {name for names in OTHERS.values() for name in names.split()}

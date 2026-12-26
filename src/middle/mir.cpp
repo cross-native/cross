@@ -11534,8 +11534,7 @@ static void end_blocks_at_final_calls(ManagedModule& module, const hir::Module& 
             auto& known = callers[value.callee->value];
             if (known.empty() || known.back() != id) known.push_back(id);
         }
-        if (entity.naked || entity.weak || entity.alias_target || entity.weakref_target ||
-            entity.returns_twice() || interposable(entity.linkage, entity.visibility, options)) continue;
+        if (!can_infer_call_effects(entity, options)) continue;
         returns[id] = false;
         bodies[id] = &function;
         pending.push_back(id);
@@ -12434,8 +12433,10 @@ std::optional<std::string> inline_blocker(const ManagedFunction& function,
                                           const hir::Function& entity,
                                           const hir::Function& caller,
                                           const hir::Module& hir_module,
-                                          const floating::Environment& environment,
+                                          const CompilerOptions& options,
                                           bool naked_caller, bool mandatory) {
+    if (replaceable(entity, options)) return "the callee definition is replaceable";
+    const auto& environment = options.floating_environment;
     if (entity.variadic) return "the callee is variadic";
     if (environment.traps != 0 &&
         entity.exception_behavior.value_or(environment.behavior) >
@@ -13481,7 +13482,7 @@ std::vector<std::optional<std::size_t>> inline_managed_calls(ManagedModule& modu
             : [&] {
                 const auto find = [&] {
                     return inline_blocker(*callee, entity, caller_entity, hir_module,
-                                          options.floating_environment, naked, mandatory);
+                                          options, naked, mandatory);
                 };
                 if (mandatory || naked || options.floating_environment.traps) return find();
                 // Here only the callee decides.
@@ -14103,7 +14104,7 @@ void inline_single_call_functions(ManagedModule& module, hir::Module& hir_module
                 const auto& entity = hir_module.function(target);
                 if (has_function_attribute(entity, "noinline") ||
                     inline_blocker(*callee, entity, hir_module.function(caller.source),
-                                   hir_module, options.floating_environment, false, false) ||
+                                   hir_module, options, false, false) ||
                     allocates_dynamic_stack(*callee)) continue;
                 // A single-use splice removes the private body even on a
                 // cycle. Reject a direct back edge that would become a self call.
@@ -15081,9 +15082,10 @@ bool acyclic_control_flow(const ManagedFunction& function) {
 
 bool locally_removable_function(const ManagedFunction& function,
                                 const hir::Module& hir_module,
-                                const floating::Environment& environment) {
+                                const CompilerOptions& options) {
     const auto& entity = hir_module.function(function.source);
-    if (!function.labels.empty() || !acyclic_control_flow(function) ||
+    if (!can_infer_call_effects(entity, options) ||
+        !function.labels.empty() || !acyclic_control_flow(function) ||
         std::any_of(entity.parameters.begin(), entity.parameters.end(),
                     [](const hir::Parameter& parameter) {
                         return parameter.mode != ParameterMode::In ||
@@ -15113,7 +15115,7 @@ bool locally_removable_function(const ManagedFunction& function,
                   value.intrinsic == IntrinsicOperation::Memcpy ||
                   value.intrinsic == IntrinsicOperation::Memmove ||
                   value.intrinsic == IntrinsicOperation::Memset)) ||
-                traps_in_place(value, function, hir_module, environment)) {
+                traps_in_place(value, function, hir_module, options.floating_environment)) {
                 return false;
             }
             if ((value.kind == ValueKind::Load ||
@@ -15137,13 +15139,14 @@ bool locally_removable_function(const ManagedFunction& function,
 
 std::unordered_set<std::uint32_t> infer_removable_functions(
     const ManagedModule& module, const hir::Module& hir_module,
-    const floating::Environment& environment, unsigned jobs) {
+    const CompilerOptions& options) {
+    const auto jobs = options.jobs;
     std::vector<unsigned char> candidates;
     if (worker_count(module.functions.size(), jobs) > 1) {
         candidates.resize(module.functions.size());
         run_jobs(candidates.size(), jobs, [&](std::size_t index) {
             candidates[index] = locally_removable_function(module.functions[index], hir_module,
-                                                           environment);
+                                                           options);
         });
     }
     std::unordered_set<std::uint32_t> removable;
@@ -15158,7 +15161,7 @@ std::unordered_set<std::uint32_t> infer_removable_functions(
         for (std::size_t index = 0; index < module.functions.size(); ++index) {
             const auto& function = module.functions[index];
             if (removable.contains(function.source.value) ||
-                (candidates.empty() ? !locally_removable_function(function, hir_module, environment)
+                (candidates.empty() ? !locally_removable_function(function, hir_module, options)
                                     : !candidates[index])) {
                 continue;
             }
@@ -43025,7 +43028,7 @@ void inline_guarded_returns(ManagedModule& module, hir::Module& hir, const Subta
         if (!header) continue;
         if (!sites) sites = count_call_sites(module, hir, data);
         if (!sites->calls[id] || sites->kept[id] ||
-            inline_blocker(body, entity, entity, hir, options.floating_environment, false, false) ||
+            inline_blocker(body, entity, entity, hir, options, false, false) ||
             allocates_dynamic_stack(body) ||
             std::ranges::any_of(body.values, [](const auto& value) {
                 return value.kind == ValueKind::ReturnAddress || value.kind == ValueKind::StackAddress;
@@ -43330,8 +43333,7 @@ void optimize_after_inlining(ManagedModule& module, hir::Module& hir_context,
     // fixed point over the call graph and therefore intentionally brackets
     // the per-function pass managers.
     if (options.ipa_pure_const) {
-        const auto removable = infer_removable_functions(
-            module, hir_context, options.floating_environment, options.jobs);
+        const auto removable = infer_removable_functions(module, hir_context, options);
         run_jobs(module.functions.size(), options.jobs, [&](std::size_t index) {
             auto& function = module.functions[index];
             eliminate_dead_removable_calls(function, removable);

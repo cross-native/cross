@@ -635,12 +635,8 @@ GroupEffects infer_group_effects(const ManagedModule& module,
         each_held_object(function, hir_module,
                          [&](hir::ObjectId id) { group.private_objects[id.value] = false; });
         const auto& entity = hir_module.function(function.source);
-        // A replaceable definition cannot bound effects. Naked parameters
-        // denote registers and a second return can bypass the visible body.
-        const bool preemptible = interposable(entity.linkage, entity.visibility, options);
         auto& effects = group.functions[function.source.value];
-        effects.known = !entity.weak && !entity.alias_target && !entity.weakref_target &&
-                        !preemptible && !entity.naked && !entity.returns_twice();
+        effects.known = can_infer_call_effects(entity, options);
         // An argument beyond the named parameters stays unknown.
         std::size_t arity = entity.parameters.size();
         for (const auto parameter : function.parameters) {

@@ -12594,6 +12594,13 @@ if(BUILD_TESTING)
         add_effects_runtime(effects_inline_static ${level})
         add_effects_runtime(effects_recursive_static ${level})
     endforeach()
+    cross_target_tests(cross_replaceable_calls "${CMAKE_SOURCE_DIR}/test/middle/replaceable_calls.cmake"
+        ARCHS x86_64 aarch64 mips
+        LABELS check.runtime middle backend.native feature.effects feature.memory feature.optimization feature.inline opt.O2
+        MIPS_LABELS isa.vr4300 isa.r3000 endian.big endian.little
+        ARGS -DCC=$<TARGET_FILE:cross_cc> -DAS=$<TARGET_FILE:cross_as> -DLD=$<TARGET_FILE:cross_ld>
+             -DHOST_CXX=${CMAKE_CXX_COMPILER})
+    set_tests_properties(cross_replaceable_calls_mips PROPERTIES SKIP_REGULAR_EXPRESSION "skipping MIPS")
     # Calls write only what their callees may write (-fipa-modref).
     foreach(effects_mode O1 O2 O3 Os O2-no-ipa-modref)
         string(REGEX MATCH "^O[0-9s]" effects_level "${effects_mode}")
