@@ -6,6 +6,8 @@
 
 extern "C" int call_high(unsigned char, unsigned char);
 extern "C" unsigned char high_from_cpp(unsigned char, unsigned char);
+extern "C" unsigned call_shared_bytes(unsigned char, unsigned char);
+extern "C" unsigned call_byte_triple(unsigned char, unsigned char);
 extern "C" int shadow(double, std::uint64_t);
 extern "C" unsigned copy32(unsigned result, unsigned source);
 extern "C" void call_signed24();
@@ -53,6 +55,8 @@ asm(".text\n"
 int main() {
     if (call_high(0x9a, 0xc1) != 0x5b || high_from_cpp(0x12, 0x34) != 0x26)
         return 1;
+    if (call_shared_bytes(1, 3) != 20) return 6;
+    if (call_byte_triple(1, 3) != 20) return 7;
     if (shadow(3.5, 99) != 1) return 2;
     call_signed24();
     if (signed24_bits != 0xffffffffff908001ULL ||

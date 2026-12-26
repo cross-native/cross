@@ -434,6 +434,27 @@ std::optional<machine::TargetRegisterViewId> machine_register_view_id(
     return std::nullopt;
 }
 
+// The general registers, by storage id, whose high byte carries an ABI
+// value of its own. Moves of their low byte must leave the rest alone.
+std::uint32_t high_byte_storages(const machine::Function& function) {
+    std::uint32_t result = 0;
+    machine::for_each_instruction(function, [&](const machine::Instruction& op) {
+        std::size_t field = 0;
+        switch (decode_opcode(op.opcode)) {
+        case Opcode::ScalarMovbHigh: case Opcode::ScalarMovsblHigh: case Opcode::ScalarMovzblHigh:
+            field = op.operands.size() - 1;
+            break;
+        case Opcode::AbiImmediate: field = 1; break;
+        case Opcode::AbiLoad: case Opcode::AbiStore: field = 4; break;
+        default: return;
+        }
+        const auto* id = field < op.operands.size() ? std::get_if<machine::ImmediateOperand>(&op.operands[field]) : nullptr;
+        const auto* view = id ? machine_register_view({static_cast<std::uint16_t>(id->value)}) : nullptr;
+        if (view && view->bit_offset) result |= 1U << view->storage_id;
+    });
+    return result;
+}
+
 const AbiRegisterBank* abi_bank(const AbiEntry& abi,
                                 std::string_view name) {
     const auto found = std::find_if(
@@ -3080,9 +3101,11 @@ private:
             return;
         }
         if (std::has_single_bit(bytes)) {
-            const auto move = read && bytes < 4 ? (bytes == 2 ? Op::SimdMovzwl : Op::FrameMovzbl)
-                                                 : integer_move(bytes * 8U);
-            transfer(move, SimdSelection::view(storage, read && bytes < 4 ? 32U : bytes * 8U));
+            // Load whole dwords, unless a high-byte piece shares the register.
+            const bool widen = read && bytes < 4 &&
+                (bytes == 2 || !(high_byte_storages(function_) >> endpoint.storage_id & 1U));
+            const auto move = !widen ? integer_move(bytes * 8U) : bytes == 2 ? Op::SimdMovzwl : Op::FrameMovzbl;
+            transfer(move, SimdSelection::view(storage, widen ? 32U : bytes * 8U));
             return;
         }
         const auto word = SimdSelection::view(storage, 64);
@@ -26971,13 +26994,16 @@ public:
     // A copy of a whole dword, unlike one of its low byte or word, does not
     // wait for the old upper bits of its destination.
     static void widen_copies(machine::Function& function) {
-        const auto widen = [](machine::Instruction& op) {
+        const auto high_bytes = high_byte_storages(function);
+        const auto widen = [high_bytes](machine::Instruction& op) {
             if ((op.opcode != Opcode::SimdMovb && op.opcode != Opcode::SimdMovw) || op.patch ||
                 op.defs.size() != 1 || op.uses.size() != 1 || op.operands.size() != 2) return;
             auto* from = std::get_if<machine::RegisterOperand>(&op.operands[0]);
             auto* to = std::get_if<machine::RegisterOperand>(&op.operands[1]);
             if (!from || !to || from->value.kind != machine::RegisterKind::Physical ||
                 to->value.kind != machine::RegisterKind::Physical) return;
+            // A separate ABI value may already occupy the high byte.
+            if (op.opcode == Opcode::SimdMovb && to->value.id < 32 && (high_bytes >> to->value.id & 1U)) return;
             op.opcode = Opcode::SimdMovl;
             for (auto* reg : {&from->value, &to->value, &op.defs.front(), &op.uses.front()}) reg->mode = machine::i32;
         };

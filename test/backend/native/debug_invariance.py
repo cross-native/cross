@@ -184,6 +184,8 @@ def main():
         variants.append(("backend/native/debug_invariance.x", MIPS32R2))
         variants.append(("target/mips/jump_slots.x", [*flags, "-fno-reorder-blocks", "-fno-eval-calls"]))
     if args.arch == "x86_64":
+        transport = Path("target/x86_64/automatic_abi/transport.x")
+        variants.append((transport, [*flags, "--model=" + str(tests / transport.with_suffix(".xm"))]))
         variants.append(("target/x86_64/indexed_arithmetic.x", [*flags, "-march=x86-64-v3"]))
         variants.append(("target/x86_64/switch_index.x", [*flags, "-fpie"]))
     args.directory.mkdir(exist_ok=True, parents=True)

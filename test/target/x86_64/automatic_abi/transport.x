@@ -7,6 +7,29 @@ global u8 high_impl(in u8 a, in u8 b) { return a ^ b; }
 [[link_name("call_high"), noinline]]
 global i32 call_high(in u8 a, in u8 b) { return (i32)high_impl(a, b); }
 
+[[abi("high_bytes"), noinline]]
+static u8 shared_bytes(in u8 x, in u8 y, in u8 z) {
+    return (u8)(x * 17 + y * 7 + z);
+}
+
+[[link_name("call_shared_bytes"), noinline]]
+global u32 call_shared_bytes(in u8 a, in u8 b) {
+    return shared_bytes(a, 0, b);
+}
+
+struct ByteTriple { u8 x; u8 y; u8 z; };
+
+[[abi("high_bytes"), noinline]]
+static u8 combine_bytes(in struct ByteTriple p) {
+    return (u8)(p.x * 17 + p.y * 7 + p.z);
+}
+
+[[link_name("call_byte_triple"), noinline]]
+global u32 call_byte_triple(in u8 a, in u8 b) {
+    struct ByteTriple p = {a, 0, b};
+    return combine_bytes(p);
+}
+
 struct mixed { f64 fp; u64 integer; };
 [[abi("flatten_shadow"), link_name("check_shadow")]]
 global i32 check_shadow(in u64 tag, in struct mixed m, ...);

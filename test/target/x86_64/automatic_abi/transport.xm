@@ -17,8 +17,16 @@ abi "high_bytes" {
     bank "byte" {
         class = "integer";
         register_bits = 8;
-        arguments = ["ah", "ch"];
+        arguments = ["ah", "ch", "al"];
         results = ["dh"];
+    }
+    rule "byte_record" {
+        match = ["aggregate"];
+        action = "coerce";
+        bank = "byte";
+        max_bits = 24;
+        unit_bits = 8;
+        carrier_bits = 8;
     }
     rule "byte" {
         match = ["integer"];
