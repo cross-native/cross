@@ -118,3 +118,40 @@ for fixture in (tests / "backend/native/scratch_colors.x",
         subprocess.run([cxx, "-no-pie", "-DCROSS_ENTRY=check_pressure", tests / "support/native_entry.cpp",
                         obj, "-o", exe], check=True)
         subprocess.run([exe], check=True)
+
+# A base that crosses three calls must spill with the preserved GPRs
+# reserved. Its scratch survives all four stores to program objects.
+if abi == "sysv_abi":
+    source = directory / "stores.x"
+    source.write_text("""
+global void touch();
+global void update(in u64 *p) {
+    touch();
+    touch();
+    touch();
+    p[0] = 12;
+    p[3] = 4;
+    p[6] = 12;
+    p[9] = 4;
+}
+""")
+    runner = directory / "stores.cpp"
+    runner.write_text("""
+#include <cstdint>
+extern "C" void touch() {}
+extern "C" void update(std::uint64_t *);
+int main() {
+    std::uint64_t a[10]{};
+    update(a);
+    return a[0] != 12 || a[3] != 4 || a[6] != 12 || a[9] != 4;
+}
+""")
+    reserved = ["-ffixed-" + reg for reg in ("rbx", "r12", "r13", "r14", "r15", "rbp")]
+    for level in ("-Os", "-Oz"):
+        cmd = [*args, level, *reserved, source]
+        asm = subprocess.check_output([*cmd, "-S", "-o", "-"], text=True)
+        assert len(re.findall(r"^\tmovq\s+" + home + ", %", asm, re.M)) == 1, asm
+        obj, exe = directory / "stores.o", directory / "stores"
+        subprocess.run([*cmd, "-c", "-o", obj], check=True)
+        subprocess.run([cxx, "-no-pie", runner, obj, "-o", exe], check=True)
+        subprocess.run([exe], check=True)

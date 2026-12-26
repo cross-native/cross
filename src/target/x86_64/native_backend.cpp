@@ -28769,7 +28769,8 @@ private:
             }
             if (options_.fold_memory_operands && options_.optimize_for == OptimizationGoal::Speed)
                 fold_spill_updates(function, code);
-            if (options_.peephole2 && options_.optimize_for == OptimizationGoal::Speed)
+            if (options_.peephole2 &&
+                (options_.optimize_for == OptimizationGoal::Speed || optimizing_for_size(options_)))
                 reuse_spill_reloads(function, code);
             body = std::move(code);
         };
