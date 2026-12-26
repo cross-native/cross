@@ -607,6 +607,10 @@ bool eliminate_redundancy(machine::Function& function,
                 if (inserted) continue;
                 duplicate = *match;
             }
+            // One opcode can load the same bits into different register
+            // files. The users still require the original result class.
+            if (function.virtual_register_classes[instruction.defs.front().id] !=
+                function.virtual_register_classes[duplicate->defs.front().id]) continue;
             replacements[instruction.defs.front().id] = duplicate->defs.front();
             removed.insert(instruction.defs.front().id);
         }
