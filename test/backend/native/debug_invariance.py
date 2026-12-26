@@ -176,6 +176,7 @@ def main():
         variants.append(("target/mips/jump_slots.x", [*flags, "-fno-reorder-blocks", "-fno-eval-calls"]))
     if args.arch == "x86_64":
         variants.append(("target/x86_64/indexed_arithmetic.x", [*flags, "-march=x86-64-v3"]))
+        variants.append(("target/x86_64/switch_index.x", [*flags, "-fpie"]))
     args.directory.mkdir(exist_ok=True, parents=True)
     with tempfile.TemporaryDirectory(dir=args.directory) as directory:
         for name, target_flags in variants:

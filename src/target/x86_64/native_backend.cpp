@@ -20541,7 +20541,8 @@ private:
                             });
     }
 
-    void select_allocation_operands(machine::Instruction& instruction, bool share_dwords) {
+    void select_allocation_operands(machine::Instruction& instruction, bool share_dwords,
+                                    const native::LiveSet& overwritten) {
         if (instruction.defs.empty() || instruction.uses.empty()) return;
         using Kind = machine::AllocationOperand::Kind;
         using RegisterKind = machine::RegisterKind;
@@ -20578,7 +20579,8 @@ private:
             // the preference where the post-allocation pass can erase it.
             if (share_dwords && op == Opcode::Zext && count == 1 &&
                 input.mode.bits == 32 && target.mode.bits == 64 && same_class(input) &&
-                class_of(target) == Class::Integer)
+                class_of(target) == Class::Integer &&
+                !overwritten.contains(input.id) && !overwritten.contains(target.id))
                 add(Kind::PreserveLowBits, 0);
             if (op == Opcode::Vsplat && count == 1 && input.mode.bits <= 64 && target.mode.bits >= 128 &&
                 target.kind == RegisterKind::Virtual && input.kind == RegisterKind::Virtual &&
@@ -20662,6 +20664,17 @@ private:
                 return op.kind == machine::InstructionKind::Call;
             });
         });
+        // A dead table selector can become the dispatch offset. Its
+        // zero extension (or the original dword) may still be live.
+        native::LiveSet overwritten;
+        for (const auto& block : current_.blocks) {
+            if (block.instructions.empty()) continue;
+            const auto& jump = block.instructions.back();
+            if (jump.clobbers.size() != 1) continue;
+            const auto table = native::jump_table_index(jump);
+            if (table && (current_.jump_tables[*table].base || !absolute_jump_tables(subtarget_, options_)))
+                overwritten.insert(jump.uses.front().id);
+        }
         for (auto& block : current_.blocks) {
             native::LiveSet dword_writes;
             for (auto& instruction : block.instructions) {
@@ -20670,7 +20683,7 @@ private:
                     !instruction.uses.empty() &&
                     instruction.uses.front().kind == machine::RegisterKind::Virtual &&
                     dword_writes.contains(instruction.uses.front().id);
-                select_allocation_operands(instruction, options_.peephole2 && (leaf || local_write));
+                select_allocation_operands(instruction, options_.peephole2 && (leaf || local_write), overwritten);
                 if (!leaf && options_.peephole2 && writes_dword_value(instruction) &&
                     instruction.defs.front().kind == machine::RegisterKind::Virtual)
                     dword_writes.insert(instruction.defs.front().id);

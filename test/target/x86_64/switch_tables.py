@@ -48,3 +48,12 @@ for flags, expected in (([], "absolute"), (["-fpie"], "relative"), (["-fpic"], "
     subprocess.run([cxx, link, "-DCROSS_ENTRY=test_entry", tests / "support/native_entry.cpp",
                     obj, "-o", exe], check=True)
     subprocess.run([exe], check=True)
+
+# A relative table writes the offset back over a dead selector.
+for level in ("-O1", "-O2", "-Os"):
+    source = Path(__file__).with_name("switch_index.x")
+    subprocess.run([cc, "-target", "x86_64-unknown-linux-gnu", "-mabi=sysv_abi",
+                    level, "-fpie", "-c", source, "-o", obj], check=True)
+    subprocess.run([cxx, "-pie", "-DCROSS_ENTRY=test_entry", tests / "support/native_entry.cpp",
+                    obj, "-o", exe], check=True)
+    subprocess.run([exe], check=True)
