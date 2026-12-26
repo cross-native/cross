@@ -315,21 +315,19 @@ bool build_plan(const hir::Module& module,
     auto gprs = results;
     if (size) {
         gprs = {"rdi", "rax", "rcx", "rsi", "rdx", "r8", "r9", "r10", "r11"};
-        const auto& abi = *model_registry().find_abi(function.abi);
         std::erase_if(gprs, [&](std::string_view name) {
             const auto& range = registered[find_register_view(name)->storage_id];
-            return (name == "rdi" || name == "rsi") &&
-                (range.begin != range.end || register_reserved(subtarget.target(), options, abi, name));
+            return (name == "rdi" || name == "rsi") && range.begin != range.end;
         });
     }
     for (const auto name : extra)
         if (std::ranges::find(gprs, name) == gprs.end()) gprs.push_back(name);
     std::vector<std::string_view> simd{
         "xmm0", "xmm5", "xmm4", "xmm3", "xmm2", "xmm1"};
-    // Retained views cannot also carry a private result or be overwritten
-    // while the caller places arguments.
+    // Private endpoints are automatic assignments, including results.
     if (const auto* abi = model_registry().find_abi(function.abi)) {
-        const auto preserved = [&](std::string_view candidate_name) {
+        const auto unavailable = [&](std::string_view candidate_name) {
+            if (register_reserved(subtarget.target(), options, *abi, candidate_name)) return true;
             const auto* candidate = find_register_view(candidate_name);
             return std::any_of(abi->call_preserved_views.begin(),
                                abi->call_preserved_views.end(),
@@ -338,9 +336,9 @@ bool build_plan(const hir::Module& module,
                 return view && shares_register_storage(*candidate, *view);
             });
         };
-        std::erase_if(gprs, preserved);
-        std::erase_if(results, preserved);
-        std::erase_if(simd, preserved);
+        std::erase_if(gprs, unavailable);
+        std::erase_if(results, unavailable);
+        std::erase_if(simd, unavailable);
     }
 
     std::vector<std::optional<ScalarMode>> modes;

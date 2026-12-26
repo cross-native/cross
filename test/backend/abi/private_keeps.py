@@ -10,10 +10,13 @@ cc, cxx, abi, output = sys.argv[1:]
 src = Path(__file__).parent
 canary = src.parent / "native/shrink_wrap/canary.s"
 flags = ["-DCHECK_MS"] if abi == "ms_abi" else []
-for extra in ([], ["-fno-private-abi"], ["-fno-ipa-ra"]):
+variants = [([], flags), (["-fno-private-abi"], flags), (["-fno-ipa-ra"], flags)]
+if abi == "sysv_abi":
+    variants.append((["-ffixed-r11d", "-ffixed-xmm5"], ["-DCHECK_FIXED"]))
+for extra, defines in variants:
     result = subprocess.run(
         [cc, "-target", "x86_64-unknown-linux-gnu", "-mabi=" + abi, "-O2",
-         "-fcheck-machine-writes", "--print-call-interfaces", *flags, *extra,
+         "-fcheck-machine-writes", "--print-call-interfaces", *defines, *extra,
          "-c", src / "private_keeps.x", "-o", output + ".o"],
         check=True, stderr=subprocess.PIPE, text=True)
     if not extra:
@@ -33,6 +36,6 @@ for extra in ([], ["-fno-private-abi"], ["-fno-ipa-ra"]):
             assert "rsi" in busy and "rdi" not in busy and "xmm" not in busy, busy
             leaf = next(line for line in result.stderr.splitlines() if "\tread_key\t" in line)
             assert "rsi" in leaf and "rdi" in leaf and "xmm15" in leaf, leaf
-    subprocess.run([cxx, "-no-pie", *flags, src / "private_keeps.cpp", canary,
+    subprocess.run([cxx, "-no-pie", *defines, src / "private_keeps.cpp", canary,
                     output + ".o", "-o", output], check=True)
     subprocess.run([output], check=True)

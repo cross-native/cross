@@ -64,3 +64,13 @@ global i32 test_main() { return test_entry(); }
 #ifdef CHECK_MS
 global f64 ms_entry() { return test_entry() == 0 ? 0.0 : 1.0; }
 #endif
+
+#ifdef CHECK_FIXED
+[[noinline]] static u32 combine(u32 x, u32 y, f64 a, f64 b) {
+    return x + 7 * y + (u32)(a + 2 * b);
+}
+
+global u32 outer(u32 x, u32 y, f64 a, f64 b) {
+    return 1 + combine(x, y, a, b);
+}
+#endif
