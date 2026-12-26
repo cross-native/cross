@@ -48,7 +48,40 @@ global struct Chunk source;
     return result + dynamic[count - 1];
 }
 
+struct words { u32 a[12]; };
+
+// Copy a record between slots beyond the signed displacement range.
+[[noinline]] global u32 far_copy(in u32 k) {
+    // With a dynamic frame the slot offsets may still be unknown
+    // when the copy is split.
+    volatile u32 dynamic[k];
+    dynamic[0] = k;
+    volatile u32 area[10000];
+    area[9999] = k;
+    struct words a = {};
+    a.a[0] = k + 2;
+    a.a[1] = k + 3;
+    a.a[10] = k + 5;
+    struct words b = a;
+    return b.a[0] + b.a[1] + b.a[10] + area[9999] + dynamic[0];
+}
+
+global struct words item;
+
+// The global address must survive every store to the distant home.
+[[noinline]] global u32 far_global(in u32 k) {
+    volatile u32 area[10000];
+    area[9999] = k;
+    struct words a = item;
+    return a.a[0] + a.a[1] + a.a[10] + area[9999];
+}
+
 global i32 test_entry() {
+    item.a[0] = 3;
+    item.a[1] = 5;
+    item.a[10] = 7;
+    if (far_global(1) != 16) return 6;
+    if (far_copy(1) != 15) return 5;
     if (wide_locals(1, 2, 3, 4, 5, 6, 7, 8, 9, 10) != 79) return 1;
     if (wide_tail(43) != 1) return 2;
     source.words[0] = 10;

@@ -26397,7 +26397,22 @@ private:
         const auto at_home = offset(home);
         const auto at_object = slot ? offset(*slot) : 0;
         const auto base_color = slot ? std::nullopt : assigned_gpr(function, base);
-        const bool pair = base_color != gpr_name(staging_gpr(function, 0)) && base_color != "at";
+        // Forming a distant frame address needs one of the two staging
+        // registers. Finish each store before the next load can claim it.
+        const auto direct = [bytes](std::int64_t start) {
+            return std::in_range<std::int16_t>(start) &&
+                   std::in_range<std::int16_t>(start + bytes - 1);
+        };
+        const bool staged = base_color == gpr_name(staging_gpr(function, 0));
+        const bool near_home = function.stack_slots[home.slot.value].frame_offset && direct(at_home);
+        const bool pair = !staged && base_color != "at" && near_home &&
+                          (!slot || function.stack_slots[slot->slot.value].frame_offset) &&
+                          direct(at_object);
+        // A distant store of $at borrows the first staging register
+        // for its address. If that holds the source base, carry the
+        // data in the second staging register and leave $at free.
+        const auto first = !storing && staged && !near_home
+            ? staging_gpr(function, 1) : machine::PhysicalRegisterId{1};
         bool second = base_color == "at";
         std::optional<machine::Instruction> pending;
         for (unsigned done = 0; done < bytes;) {
@@ -26405,8 +26420,7 @@ private:
             while (size > 1 && (size > bytes - done || (at_home + done) % size ||
                                 (at_object + done) % size)) size /= 2;
             const machine::IntegerMode mode{static_cast<std::uint16_t>(size * 8)};
-            const auto reg = R::physical_register(second ? staging_gpr(function, 0)
-                                                        : machine::PhysicalRegisterId{1}, mode);
+            const auto reg = R::physical_register(second ? staging_gpr(function, 0) : first, mode);
             const auto access = [&](bool load) {
                 const auto* cell = (load == storing) ? &home : slot;
                 auto insn = target_instruction(cell ? (load ? Opcode::LoadUnsigned : Opcode::Store)
