@@ -529,6 +529,10 @@ if(BUILD_TESTING)
         ARCHS mips
         LABELS feature.preprocessor feature.codegen check.diagnostic
         ARGS -DCC=$<TARGET_FILE:cross_cc>)
+    cross_target_tests(cross_unsupported_interfaces "${CMAKE_SOURCE_DIR}/test/backend/native/unsupported_interfaces.cmake"
+        ARCHS x86_64 aarch64 mips powerpc
+        LABELS feature.attributes feature.vector feature.abi check.diagnostic
+        ARGS -DCC=$<TARGET_FILE:cross_cc>)
     add_test(NAME cross_doc_examples
              COMMAND "${CMAKE_COMMAND}"
                      -DCC=$<TARGET_FILE:cross_cc>

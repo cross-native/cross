@@ -128,7 +128,6 @@ void FunctionBackend::validate_interfaces(const hir::Module& hir_module, const S
                                           Diagnostics& diagnostics) const {
     for (const auto& function : hir_module.functions) {
         if (function.ownership == hir::BodyOwnership::Discarded) continue;
-        const bool defined = function.definition != nullptr;
         const auto direct = [&](const auto& location) {
             return !location || *location == "auto" || facts_.unit(*location).has_value();
         };
@@ -142,16 +141,6 @@ void FunctionBackend::validate_interfaces(const hir::Module& hir_module, const S
              !classify_function(hir_module, function, subtarget, *abi_model(function.abi, subtarget.target())))) {
             diagnostics.error(function.location,
                               "invalid or overlapping " + std::string(facts_.name) + " manual register endpoints");
-        }
-        if (!defined) continue;
-        const auto interrupt = [](const FunctionDecl* declaration) {
-            return declaration && declaration->attribute("interrupt");
-        };
-        if (interrupt(function.definition) ||
-            std::any_of(function.declarations.begin(), function.declarations.end(),
-                        interrupt)) {
-            diagnostics.error(function.location,
-                              std::string(facts_.name) + " has no registered interrupt ABI");
         }
     }
 }

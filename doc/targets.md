@@ -12,6 +12,10 @@ A function whose body emits no instruction, such as one that only reaches
 `$::unreachable()`, contains one trapping instruction: `ud2` on x86-64,
 `break 7` on MIPS, and `brk #1000` on AArch64.
 
+None of the shipped targets registers an `interrupt` ABI or passes scalable
+vectors by value. The compiler diagnoses these interfaces on declarations
+as well as definitions.
+
 ## Object formats
 
 The triple selects the object format: `windows` or `mingw` triples produce

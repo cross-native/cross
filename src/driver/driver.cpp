@@ -2204,6 +2204,23 @@ int run_cc(int argc, char** argv, Diagnostics& diagnostics, CompilerOptions& opt
             return backend->abi_endpoint_registers(hir_module, *subtarget, function);
         };
         hir::check_naked_declarations(hir_module, *subtarget, abi_endpoints, diagnostics);
+        for (const auto& function : hir_module.functions) {
+            if (function.ownership == hir::BodyOwnership::Discarded) continue;
+            // No native target has an interrupt entry or a scalable vector ABI.
+            // Check imports too, before the contract is reduced to MIR.
+            for (const auto* declaration : function.declarations) {
+                if (const auto* attribute = declaration->attribute("interrupt"))
+                    diagnostics.error(attribute->location, "selected target has no registered interrupt ABI");
+            }
+            const auto check_vector = [&](hir::TypeId type, SourceLocation location) {
+                if (hir_module.type(type).scalable)
+                    diagnostics.error(location,
+                        "scalable-vector values are not supported by the selected target backend");
+            };
+            check_vector(function.result_type, function.location);
+            for (const auto& parameter : function.parameters)
+                check_vector(parameter.type, parameter.location);
+        }
         // Continue into body lowering after target-HIR diagnostics so independent
         // function-body errors can be reported in the same invocation.
         (void)backend->validate_hir(
