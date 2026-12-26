@@ -41523,7 +41523,9 @@ bool promote_native_induction_views(
         const auto& header = function.blocks[loop.header.value];
         if (header.predecessors.size() != 2 ||
             header.terminator.kind != TerminatorKind::ConditionalBranch ||
-            !header.terminator.value) {
+            !header.terminator.value ||
+            !loop.blocks.contains(header.terminator.successors[0].value) ||
+            loop.blocks.contains(header.terminator.successors[1].value)) {
             continue;
         }
         const auto condition_id = *header.terminator.value;
@@ -41593,8 +41595,9 @@ bool promote_native_induction_views(
             // for a bound fixed before the loop, stays at least one step
             // below the bound in every pass. For an unrolled power-of-two
             // recurrence, require the loop limit to have the corresponding
-            // low bits cleared. This proves phi + [0, step] remains in
-            // source range.
+            // low bits cleared. Only the continuing edge proves that
+            // phi + step still fits. In the header, phi is a multiple
+            // of step, so smaller offsets fit even on the exit test.
             if (condition.binary == BinaryOperation::NotEqual) {
                 const auto bound_id = condition.operands[1];
                 if (bound_id.value >= definitions.size()) continue;
@@ -41641,7 +41644,7 @@ bool promote_native_induction_views(
                     if (view_type && value.type != *view_type) continue;
                     const auto offset = affine_phi_offset(
                         function, value.operands[0], phi_id, *step);
-                    if (!offset) continue;
+                    if (!offset || (block_value == loop.header.value && *offset == *step)) continue;
                     if (!view_type) view_type = value.type;
                     views.push_back(
                         {id, value.operands[0], BlockId{block_value}, *offset});

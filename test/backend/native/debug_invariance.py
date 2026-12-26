@@ -180,6 +180,7 @@ def main():
     variants.append(("backend/native/debug_invariance.x", [*flags, "-fpeel-loops", "-fpeel-limit=300"]))
     if args.arch == "mips":
         variants.append(("target/mips/atomic_doubleword.x", flags))
+        variants.append(("target/mips/wide_induction.x", [*flags, "-fno-eval-calls"]))
         variants.append(("backend/native/debug_invariance.x", MIPS32R2))
         variants.append(("target/mips/jump_slots.x", [*flags, "-fno-reorder-blocks", "-fno-eval-calls"]))
     if args.arch == "x86_64":
