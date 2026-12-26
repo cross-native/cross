@@ -1553,7 +1553,12 @@ std::optional<VariadicArgument> classify_variadic_read(
         const auto offset = origin - member(*area).base +
             static_cast<std::int64_t>(cursor->advance++ * scale);
         const auto size = (piece.value_bits + 7U) / 8U;
-        const auto pad = low && size < scale ? scale - size : 0;
+        // A merged aggregate starts at the first byte of its carrier.
+        // The carrier itself can occupy just the low word of a saved FPR.
+        const auto occupied = low ? size : !lowered->rule->merge_banks.empty()
+            ? (piece.carrier_bits + 7U) / 8U : scale;
+        const auto pad = value.byte_order == ByteOrder::Big && occupied < scale
+            ? scale - occupied : 0;
         result.pieces.push_back({static_cast<std::size_t>(cursor - result.cursors.begin()),
             area, offset + static_cast<std::int64_t>(pad), scale,
             piece.value_bit_offset / 8U, size});

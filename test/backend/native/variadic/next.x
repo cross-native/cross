@@ -116,6 +116,13 @@ global i32 cross_caller() {
 }
 #else
 [[variadic(void *ap "va_list")]]
+static i32 read_records(i32 fixed, ...) {
+    struct mixed value = $::variadic_next(ap, struct mixed);
+    if (value.x != 1.2500000001 || value.y != fixed) return 7;
+    return 0;
+}
+
+[[variadic(void *ap "va_list")]]
 static i32 walk(in i32 fixed, ...) {
     void *saved = $::variadic_copy(ap);
     if ($::variadic_next(ap, i32) != fixed) return 1;
@@ -132,6 +139,9 @@ global i32 test_main() {
 #define SEQUENCE 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, \
                  16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30
     if (total(30, SEQUENCE) != 465) return 6;
+    struct mixed value = {1.2500000001, 17};
+    i32 status = read_records(17, value);
+    if (status) return status;
     return walk(9, nine, 3.25, SEQUENCE);
 }
 #endif

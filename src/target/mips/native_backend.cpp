@@ -4353,6 +4353,9 @@ private:
             const auto bits = fp && subtarget_.has_feature(Feature::SingleFloat) ? 32U : bank.register_bits;
             const auto reg = machine::Register::physical_register(*id, {static_cast<std::uint16_t>(bits)});
             if (!incoming) {
+                // A single-only store still supplies the low word of the bank slot.
+                if (bits < bank.register_bits && subtarget_.target().data_layout.byte_order == ByteOrder::Big)
+                    offset += (bank.register_bits - bits) / 8U;
                 access_record(frame_record(*variadic_save_slot_), static_cast<unsigned>(offset), reg, false, false, entity.location, code);
                 return;
             }

@@ -1292,7 +1292,9 @@ Under `x32` and `x64`, `gp_arg_area` and `fp_arg_area` point at the saved
 integer and floating argument registers that follow the named arguments, and
 `overflow_arg_area` at the stack arguments that follow them. Their `va_list`
 records hold two 16-bit register counts followed by the current stack,
-integer and floating argument pointers. For forwarding to C, select `o32`,
+integer and floating argument pointers. Under `x32`, each 32-bit word of a
+record passed in a floating register occupies the low word of its 8-byte
+save slot, including with `-msingle-float`. For forwarding to C, select `o32`,
 `eabi32` or `n64`, for example with `[[abi("n64")]]`.
 
 ### Small data
