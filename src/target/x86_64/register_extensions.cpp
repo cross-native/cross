@@ -139,6 +139,7 @@ void transfer(const machine::Function& fn, machine::Instruction& inst, Facts& fa
                          !inst.defs.empty() &&
                          inst.defs.front().kind == machine::RegisterKind::Physical;
     if (inst.patch || inst.frame_effect || (!address && !explicit_simd_form(inst.opcode) &&
+        op != Opcode::SpillSave && op != Opcode::SpillRestore &&
         op != Opcode::ScalarPointerLoad && op != Opcode::ScalarIndexedLoad &&
         op != Opcode::ScalarPointerStore && op != Opcode::ScalarIndexedStore && op != Opcode::PhiMove)) {
         facts = {};

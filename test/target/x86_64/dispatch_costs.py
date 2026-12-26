@@ -139,16 +139,21 @@ for level in ("-Os", "-Oz"):
 # directly. Reloading the two unchanged values on each arm adds more
 # than 30 stack references across the switch.
 fixture = source.with_name("phi_homes.x")
-for extra in ([], ["-fno-cprop-registers"], ["-fno-fold-memory-operands"]):
-    flags = [*args, "-O2", *extra]
+for opts in (["-O2"], ["-O2", "-fno-cprop-registers"],
+             ["-O2", "-fno-fold-memory-operands"], ["-Os"]):
+    flags = [*args, *opts]
     asm = subprocess.check_output([*flags, "-S", fixture, "-o", "-"], text=True)
     path = body("update")
     # The counter feeds itself directly. Its old value dies at the
     # increment, so the add can update the backedge home in place.
-    if "-fno-cprop-registers" not in extra:
+    if opts == ["-Os"]:
+        # A spill separates the byte load and jump-table range check.
+        # It leaves the high bits of the selector intact.
+        assert "movzbl" in path and not re.search(r"movzbl\s+%", path), path
+    elif "-fno-cprop-registers" not in opts:
         direct = re.search(r"addq\s+\$7, -?\d*\(%rsp\)", path)
-        assert bool(direct) == (not extra), path
-    if not extra:
+        assert bool(direct) == (len(opts) == 1), path
+    if opts == ["-O2"]:
         assert re.search(r"jmp\s+\*", path) and path.count("(%rsp)") < 35, path
     subprocess.run([*flags, "-c", fixture, "-o", obj], check=True)
     subprocess.run([cxx, "-no-pie", "-DCROSS_ENTRY=test_entry", runner, obj, "-o", exe], check=True)
