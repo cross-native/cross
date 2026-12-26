@@ -30,6 +30,8 @@ assert not re.search(frame, body(text, "element")), body(text, "element")
 assert len(re.findall(store, body(text, "identity"))) <= 2, body(text, "identity")
 if arch == "aarch64":
     assert body(text, "narrow").count("ldp x") == 2, body(text, "narrow")
+    assert body(text, "identity").count("ldp q") == 3, body(text, "identity")
+    assert body(text, "identity").count("stp q") == 3, body(text, "identity")
 assert re.search(frame, body(compile_with("-mabi=x", "-fno-tree-sra"), "element"))
 with tempfile.TemporaryDirectory() as directory:
     model = Path(directory) / "borrow.xm"

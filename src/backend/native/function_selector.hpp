@@ -426,6 +426,7 @@ protected:
     std::optional<Register> incoming_piece(const ValuePiece& piece, unsigned bits,
                                            SourceLocation location);
     Address incoming_endpoint(const ValuePiece& piece);
+    Address record_source(mir::ValueId id);
     // Whether `piece` of a record travels in a whole view of a floating-point
     // register and its bytes in memory are `alignment` aligned, so that one
     // access of that view moves them.
@@ -521,6 +522,8 @@ protected:
     std::unordered_map<std::uint32_t, std::vector<Register>> vector_parts_;
     // The frame slot of each record or array value.
     std::unordered_map<std::uint32_t, machine::StackSlotId> aggregates_;
+    // Incoming objects that call and return copies can read by SP offset.
+    std::unordered_map<std::uint32_t, machine::StackSlotId> incoming_records_;
     std::unordered_map<std::uint32_t, Register> hard_slots_;
     // Captures of incoming registers, which start the entry block, and slot
     // addresses that the entry computes after them.

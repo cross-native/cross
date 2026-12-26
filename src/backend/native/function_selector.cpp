@@ -938,6 +938,20 @@ void FunctionSelector::copy_bytes(const Address& to, const Address& from, std::u
         large_copies_ = true;
         offset = count * bytes;
     }
+    // An incoming stack argument has its own storage. Load two wide
+    // units before storing either so targets can combine each pair.
+    if (source.kind == Address::Kind::Slot && limit * 8U > word_bits_ && usable >= limit &&
+        result_.function.stack_slots[source.slot.value].kind == machine::StackSlotKind::IncomingArgument) {
+        for (; size - offset >= 2U * limit; offset += 2U * limit) {
+            const auto low = static_cast<std::int64_t>(offset);
+            const auto a = new_floating(limit * 8U);
+            const auto b = new_floating(limit * 8U);
+            load_bytes(a, advanced(source, low, limit), limit, false, false);
+            load_bytes(b, advanced(source, low + limit, limit), limit, false, false);
+            store(a, advanced(destination, low, limit), limit);
+            store(b, advanced(destination, low + limit, limit), limit);
+        }
+    }
     for (; offset < size;) {
         const auto bytes = chunk_bytes(size - offset, usable, limit);
         const auto data = bytes * 8U > word_bits_ ? new_floating(bytes * 8U) : new_register(operation_bits(bytes * 8U));
@@ -1952,6 +1966,7 @@ void FunctionSelector::lower_parameter(const mir::ManagedValue& item) {
         } else {
             const auto slot = incoming_slot(static_cast<unsigned>(callee_stack_offset(first, *abi_)),
                                             aggregate_bytes(entity.parameters[item.parameter_index].type), item.location);
+            incoming_records_.emplace(item.id.value, slot);
             copy(reg(item.id), slot_address(slot, 0));
         }
         return;
@@ -2121,6 +2136,12 @@ std::optional<Register> FunctionSelector::incoming_piece(const ValuePiece& piece
         static_cast<std::uint32_t>(callee_stack_offset(piece, *abi_)), bytes, location);
     load_bytes(to, Address::in_slot(slot), bytes, false, false);
     return to;
+}
+
+Address FunctionSelector::record_source(mir::ValueId id) {
+    if (const auto found = incoming_records_.find(id.value); found != incoming_records_.end())
+        return Address::in_slot(found->second);
+    return address_of(id, 8);
 }
 
 Address FunctionSelector::incoming_endpoint(const ValuePiece& piece) {
@@ -2342,7 +2363,7 @@ void FunctionSelector::lower_call(const mir::ManagedValue& item) {
             if (vector_parts_.contains(id.value)) slot = vector_slot(id, true);
             else if (const auto found = aggregates_.find(id.value); found != aggregates_.end()) slot = found->second;
             if (slot || argument.in_memory) {
-                const auto source = slot ? Address::in_slot(*slot) : address_of(id, 8);
+                const auto source = slot ? Address::in_slot(*slot) : record_source(id);
                 if (!aggregate_argument(item, argument, source, assignment, argument_area, buffers, placements)) return;
                 continue;
             }
@@ -2975,7 +2996,7 @@ void FunctionSelector::lower_terminator(const mir::ManagedTerminator& terminator
                 : incoming_endpoint(assignment.pieces.front()), false);
         } else if (terminator.value && !tail_call_ &&
             (terminator.in_memory || aggregates_.contains(terminator.value->value))) {
-            const auto source = terminator.in_memory ? address_of(*terminator.value, 8)
+            const auto source = terminator.in_memory ? record_source(*terminator.value)
                 : Address::in_slot(aggregates_.at(terminator.value->value));
             if (!return_aggregate(terminator, result, source)) return;
         } else if (terminator.value && !tail_call_ && vector_parts_.contains(terminator.value->value)) {
