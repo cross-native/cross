@@ -1889,19 +1889,22 @@ std::size_t color_registers(machine::Function& function, const RegisterFile& fil
             return true;
         };
         if (!by_weight) retry(DegreeOrder::Density);
-        // A dispatch can have many edges but only a few shared values.
-        // Try their static home costs ahead of endpoint and depth ranks,
-        // comparing both colorings in the same units as call splits.
+        // A spilled value read repeatedly across calls can cost more
+        // bytes than the hot value that displaced it. Try static costs
+        // ahead of endpoint and depth ranks. Include dispatch values
+        // even with a single use, which can be a multiway transfer.
         if (!by_weight && disjoint && policy.copy_move_bytes) {
             dispatch = dispatch_values(function, problem);
-            if (spilled_dispatch()) {
+            for (std::size_t id = 0; id < problem.values.size(); ++id) {
+                const auto& value = problem.values[id];
+                if (value.active && !assignments[id] && !value.calls.empty() &&
+                    (value.uses > 1 || dispatch.contains(id)) && value.fresh_save_budget.value_or(0))
+                    memory_bank[banks[id]] = true;
+            }
+            if (std::ranges::any_of(memory_bank, [](bool enabled) { return enabled; })) {
                 traffic.reserve(problem.values.size());
                 for (const auto& value : problem.values)
                     traffic.push_back(value.fresh_save_budget.value_or(0));
-                dispatch.each([&](std::size_t id) {
-                    if (!assignments[id] && !problem.values[id].calls.empty() && traffic[id])
-                        memory_bank[banks[id]] = true;
-                });
                 best = cost();
                 retry(DegreeOrder::Traffic);
             }
