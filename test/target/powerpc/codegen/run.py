@@ -21,6 +21,19 @@ def run(*args):
     subprocess.run(args, check=True, timeout=60)
 
 
+if dump := shutil.which("llvm-dwarfdump"):
+    # Both parameters spill as words. Their low bytes follow the padding.
+    narrow = work / "narrow.x"
+    narrow.write_text("global void pause();\n"
+                      "global u32 probe(u8 small, u16 half) { pause(); return (u32)small + (u32)half; }\n")
+    obj = work / "narrow.o"
+    run(cc, *target, f"-mabi={abi}", "-g", "-O0", "-c", narrow, "-o", obj)
+    info = subprocess.check_output([dump, "--debug-info", obj], text=True)
+    for name, low in (("small", 3), ("half", 2)):
+        die = info.split(f'("{name}")', 1)[1].split("\n0x", 1)[0]
+        offsets = re.findall(r"DW_OP_fbreg (-?\d+)", die)
+        assert offsets and all(int(offset) % 4 == low for offset in offsets), (name, offsets)
+
 run(assembler, *target, root / "start.s", "-o", work / "start.o")
 for cpu, tune in (("espresso", "750"), ("broadway", "espresso")):
     for level in ("O0", "O2"):

@@ -277,9 +277,11 @@ bool FunctionEmitter::emit_function(const machine::Function& function) {
             return facts_.dwarf_register(function.virtual_register_assignments[value.id]->value);
         };
         target.spill_location = [this, &function](machine::StackSlotId id) {
-            const auto at = slot_place(function, function.stack_slots[id.value]);
+            const auto& slot = function.stack_slots[id.value];
+            const auto at = slot_place(function, slot);
             if (!at) return DebugLocation{};
-            return DebugLocation{DebugLocation::Kind::Memory, facts_.dwarf_register(at->first), at->second, false};
+            return DebugLocation{DebugLocation::Kind::Memory, facts_.dwarf_register(at->first), at->second,
+                                 false, {}, 0, slot.size};
         };
         locations_.emplace(function, std::move(target));
     }
