@@ -36,6 +36,14 @@
     return use(d) + d[n - 1u32];
 }
 
+[[noinline]] global u32 narrow_bounds(u32 n) {
+    volatile u32 bytes[(i8)n];
+    volatile u32 halves[(u16)n];
+    bytes[0] = 19u32;
+    halves[2] = 7u32;
+    return bytes[0] + halves[2];
+}
+
 [[noinline]] global i32 aligned(i32 n) {
     [[aligned(64)]] volatile u8 a[21];
     a[3] = (u8)n;
@@ -104,5 +112,6 @@ global i32 test() {
     if (large(32u32) != 96u32) return 5;
     if (dynamic(33u32) != 166u32) return 6;
     if (aligned(14) != 14) return 7;
+    if (narrow_bounds(0x80000003u32) != 26u32) return 8;
     return 0;
 }

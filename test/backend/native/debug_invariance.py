@@ -148,7 +148,7 @@ def main():
         cases.append("middle/index_sums.x")
     cases.extend({
         "mips": ["backend/native/shrink_wrap/mips.x", "middle/loop_shapes.x", "middle/narrow_shifts.x"],
-        "aarch64": ["target/aarch64/codegen/tail_frames.x",
+        "aarch64": ["target/aarch64/codegen/vla.x", "target/aarch64/codegen/tail_frames.x",
                     "target/aarch64/codegen/schedule_loads.x",
                     "target/aarch64/codegen/preschedule.x", "middle/call_restores.x",
                     "middle/partial_inline.x",
@@ -160,7 +160,7 @@ def main():
                    "target/x86_64/float_extrema.x", "backend/machine/simd_staging.x"],
         "powerpc": ["middle/loop_shapes.x", "middle/address_rows.x", "middle/wide_division_policy.x",
                     "backend/machine/red_zone.x", "backend/machine/loop_constants.x",
-                    "target/powerpc/codegen/memory.x"],
+                    "target/powerpc/codegen/frames.x", "target/powerpc/codegen/memory.x"],
     }[args.arch])
     variants = [(name, flags) for name in cases]
     if args.arch == "powerpc":

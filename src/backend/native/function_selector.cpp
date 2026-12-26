@@ -605,8 +605,12 @@ void FunctionSelector::lower_value(const mir::ManagedValue& item) {
             : item.kind == ValueKind::DynamicAlloca ? facts_.stack_allocate : facts_.stack_restore);
         if (item.kind != ValueKind::DynamicStackRestore) instruction.defs = {reg(item.id)};
         for (const auto operand : item.operands) {
-            instruction.uses.push_back(reg(operand));
-            instruction.operands.push_back(register_operand(reg(operand)));
+            auto input = reg(operand);
+            // Stack allocation checks at least a word, even for a truncated bound.
+            if (item.kind == ValueKind::DynamicAlloca && bits_of(operand) < 32)
+                input = extend(input, bits_of(operand), is_signed_integer(hir_, value(operand).type));
+            instruction.uses.push_back(input);
+            instruction.operands.push_back(register_operand(input));
         }
         instruction.has_side_effects = true;
         result_.function.frame.dynamic_stack = true;

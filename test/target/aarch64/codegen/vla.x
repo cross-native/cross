@@ -47,6 +47,15 @@ static u32 arrays(in u32 a, in u32 b, in u32 c, in u32 d, in u32 e,
     return total;
 }
 
+[[noinline]] global u32 narrow_bounds(u32 n) {
+    volatile u32 bytes[(u8)n];
+    volatile u32 halves[(i16)n];
+    bytes[0] = 19u32;
+    halves[2] = 7u32;
+    return bytes[0] + halves[2];
+}
+
 global u32 test_main() {
+    if (narrow_bounds(0x80000003u32) != 26u32) return 2u32;
     return arrays(1u32, 2u32, 3u32, 4u32, 5u32, 6u32, 7u32, 8u32, 9u32, 267u32) != 180u32;
 }

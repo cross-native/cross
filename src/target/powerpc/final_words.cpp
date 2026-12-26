@@ -150,9 +150,7 @@ private:
         };
         // Trap on a nonpositive bound, a product overflow or wraparound
         // while subtracting the allocation and the outgoing area.
-        if (bound.mode.bits == 32) word(Opcode::Mr, {a}, {bound}, {reg(bound)});
-        else if (get(3)) word(bound.mode.bits == 8 ? Opcode::Extsb : Opcode::Extsh, {a}, {bound}, {reg(bound)});
-        else word(Opcode::Rlwinm, {a}, {bound}, {reg(bound), imm(0), imm(32 - bound.mode.bits), imm(31)});
+        word(Opcode::Mr, {a}, {bound}, {reg(bound)});
         word(Opcode::Twi, {}, {a}, {imm(get(3) ? 20 : 4), reg(a), imm(0)});
         if (bytes > 1) {
             materialize(b, static_cast<std::int32_t>(UINT32_MAX / bytes));
