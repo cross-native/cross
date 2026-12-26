@@ -29,6 +29,25 @@
     }
 }
 
+// The cases read the selector's byte again, so it stays a narrow value.
+[[noinline]] global u32 reread(in const u8 *s, in u32 x) {
+    switch (*s) {
+    case 0: return x * 2u32;
+    case 1: return x * 3u32 + *s;
+    case 2: return x * (*s + 2u32) + 4u32;
+    case 3: return x * 5u32 + 9u32;
+    case 4: return x * 6u32 + (*s << 2);
+    case 5: return x * (*s + 2u32) + 25u32;
+    case 6: return x * 8u32 + 36u32;
+    case 7: return x * 9u32 + *s * 7u32;
+    case 8: return x * 10u32 + 64u32;
+    case 9: return x * (*s + 2u32) + 81u32;
+    case 10: return x * 12u32 + *s * 10u32;
+    case 11: return x * 13u32 + 121u32;
+    default: return x + 1000u32;
+    }
+}
+
 // An offset range: case 1000 + n returns x * (n + 2) + n * n.
 [[noinline]] global u32 by_u16(in u16 s, in u32 x) {
     switch (s) {
@@ -277,6 +296,8 @@ global i32 test_entry() {
     const u32 x = 0x01234567u32;
     for (u32 s = 0u32; s < 300u32; ++s) {
         if (by_u8((u8)s, x) != expect_zero_based(s & 255u32, x, 12u32)) return 1;
+        const u8 byte = (u8)s;
+        if (reread(&byte, x) != expect_zero_based(byte, x, 12u32)) return 19;
         const u32 want = expect_zero_based(s, x, 12u32);
         if (wide_groups(0x100000000u64 + (u64)s, x) != want ||
             wide_groups(0xff00000000000000u64 + (u64)s, x) !=

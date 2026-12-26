@@ -187,7 +187,7 @@ void expand(machine::Function& function, const hir::Module& module, std::size_t 
     function.blocks[block_index].instructions.pop_back();
     const auto root = function.blocks[block_index].id;
     const auto selector = dispatch.uses.front();
-    const auto bits = compact ? std::max<unsigned>(32, selector.mode.bits) : selector.mode.bits;
+    const auto bits = std::max<unsigned>(32, selector.mode.bits);
     std::vector<machine::Instruction> head;
     auto index = selector;
     if (table.base != 0) {
@@ -397,7 +397,7 @@ bool form_jump_tables(machine::Function& function, const hir::Module& module,
             return static_cast<unsigned>(selector.mode.bits);
         // CBZ and CMP use the W view for a narrower virtual register.
         // Preserve that view for both the subtraction and the table range.
-        return compact && selector.mode.bits != 0 && selector.mode.bits < 32 ? 32U : 0U;
+        return selector.mode.bits != 0 && selector.mode.bits < 32 ? 32U : 0U;
     };
     // The flags of a comparison with a constant, cmp, cmn, or cmp of a mov,
     // decide a b.eq or b.ne.

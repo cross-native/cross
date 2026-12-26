@@ -29,6 +29,7 @@ endfunction()
 
 # NAME|LEVEL|FUNCTION|CASES|OPTIONS
 foreach(case "o2|O2|state_step|8|" "o3|O3|opcode|15|" "os|Os|opcode|15|"
+             "byte_o2|O2|step_byte|9|" "byte_oz|Oz|step_byte|9|"
              "oz|Oz|state_step|8|" "pic|O2|opcode|15|-fpic"
              "pic_size|Oz|state_step|8|-fpic"
              "linux|O2|state_step|8|-target aarch64-unknown-linux-gnu")

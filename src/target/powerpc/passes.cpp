@@ -211,7 +211,7 @@ std::optional<native::EqualityBranch> equality_branch(const machine::Block& bloc
     const auto& code = block.instructions;
     if (code.size() < 2 || code.back().kind != InstructionKind::ConditionalBranch) return {};
     const auto& cmp = code[code.size() - 2];
-    if ((cmp.opcode != Opcode::Cmpwi && cmp.opcode != Opcode::Cmplwi) || cmp.uses[0].mode.bits != 32 ||
+    if ((cmp.opcode != Opcode::Cmpwi && cmp.opcode != Opcode::Cmplwi) || cmp.uses[0].mode.bits > 32 ||
         cmp.uses[0].kind != machine::RegisterKind::Virtual) return {};
     const auto& operands = code.back().operands;
     const auto condition = std::get<machine::ImmediateOperand>(operands[0]).value;
@@ -219,7 +219,8 @@ std::optional<native::EqualityBranch> equality_branch(const machine::Block& bloc
     const auto yes = std::get<machine::BlockOperand>(operands[condition == 2 ? 1 : 2]).target;
     const auto no = std::get<machine::BlockOperand>(operands[condition == 2 ? 2 : 1]).target;
     const auto n = std::get<machine::ImmediateOperand>(cmp.operands[1]).value;
-    return native::EqualityBranch{cmp.uses[0], static_cast<std::uint32_t>(n), yes, no, {code.size() - 2}};
+    // The compare reads the whole register of a narrower value too.
+    return native::EqualityBranch{cmp.uses[0], static_cast<std::uint32_t>(n), yes, no, {code.size() - 2}, 32};
 }
 
 // The range check and the indirect jump have different successors. The
@@ -242,7 +243,9 @@ void expand_table(machine::Function& f, const hir::Module& module, std::size_t a
         i.operands = operands;
         return i;
     };
-    const auto temp = [&] { return native::clone_register(f, selector); };
+    auto word = selector;
+    word.mode = machine::i32;
+    const auto temp = [&] { return native::clone_register(f, word); };
     auto key = selector;
     if (table.base) {
         key = temp();
