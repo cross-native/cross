@@ -4,7 +4,22 @@
 #include <cstdint>
 
 struct Bank { uint32_t head[53], words[16]; };
+struct Cells { uint32_t prefix[53], data[12]; };
 extern "C" {
+uint32_t poll(Cells*);
+void publish(Cells*, uint64_t, uint32_t);
+uint32_t read_at(Cells*, uint64_t);
+uint32_t twice(uint32_t*);
+void ordered(uint32_t*, uint32_t);
+int observed(uint32_t*, uint64_t);
+void seq(uint32_t*, uint32_t);
+uint8_t small(uint8_t*, uint8_t);
+uint16_t half(uint16_t*, uint16_t);
+uint64_t big(uint64_t*, uint64_t);
+double floating(double*, double);
+void fetch_unused(uint32_t*, uint32_t);
+uint32_t fetch_used(uint32_t*, uint32_t);
+void other_updates(uint32_t*, uint32_t);
 void count_word(Bank*, uint16_t);
 uint32_t read_word(Bank*, uint16_t);
 void update_pair(Bank*, uint64_t, uint64_t);
@@ -48,6 +63,27 @@ int cmp_multiple(int32_t*, int64_t, int32_t);
 }
 
 int main() {
+    Cells cells{};
+    auto ptr = cells.data + 2;
+    assert(observed(cells.data, 2) == 1);
+    publish(&cells, 2, 77);
+    assert(poll(&cells) == 77 && read_at(&cells, 2) == 77);
+    assert(observed(cells.data, 2) == 2 && twice(ptr) == 154);
+    ordered(ptr, 90);
+    assert(*ptr == 90 && !ptr[-1] && !ptr[1]);
+    seq(ptr, 12);
+    fetch_unused(ptr, 8);
+    assert(fetch_used(ptr, 17) == 20 && *ptr == 37);
+    other_updates(ptr, 7);
+    assert(*ptr == 25);
+    uint8_t byte = 0;
+    uint16_t word = 0;
+    uint64_t wide = 0;
+    double fp = 1.0;
+    assert(small(&byte, 241) == 241 && byte == 241);
+    assert(half(&word, 45000) == 45000 && word == 45000);
+    assert(big(&wide, UINT64_MAX) == UINT64_MAX && wide == UINT64_MAX);
+    assert(floating(&fp, -0.125) == -0.125 && fp == -0.125);
     Bank bank{};
     count_word(&bank, 3);
     assert(read_word(&bank, 3) == 1);

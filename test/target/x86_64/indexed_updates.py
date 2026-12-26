@@ -26,6 +26,18 @@ for opts in (["-O2"], ["-Os"], ["-O3", *few], ["-Os", *few], ["-O2", "-fno-fold-
     cmd = [*args, *opts, source]
     text = subprocess.check_output([*cmd, "-S", "-o", "-"], text=True)
     if len(opts) == 1:
+        assert re.search(r"movl\s+220\(%", body("poll")), body("poll")
+        for name in ("read_at", "publish"):
+            assert re.search(r"movl\s+.*212\(%\w+,%\w+,4\)", body(name)), body(name)
+            assert "%r11" not in body(name)
+        for name, count in (("ordered", 3), ("twice", 2), ("observed", 1), ("small", 2),
+                            ("half", 2), ("big", 2), ("floating", 2)):
+            assert len(re.findall(r"\tmov\w+\s+.*\(%", body(name))) == count, body(name)
+        assert "xchgl" in body("seq"), body("seq")
+        assert "lock addl" in body("fetch_unused"), body("fetch_unused")
+        assert "lock xaddl" in body("fetch_used")
+        for op in ("sub", "and", "or", "xor"):
+            assert f"lock {op}l" in body("other_updates"), body("other_updates")
         for name in ("count_word", "read_word"):
             assert re.search(r"212\(%\w+,%\w+,4\)", body(name)), body(name)
             assert "$212" not in body(name)

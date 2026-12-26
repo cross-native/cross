@@ -3788,6 +3788,22 @@ private:
     }
 
 public:
+    static Op locked_update(machine::TargetOpcodeId op, unsigned bits) {
+        switch (decode_opcode(op)) {
+        case Op::AtomicFetchAdd:
+            return by_lane(bits, Op::ScalarLockAddb, Op::ScalarLockAddw, Op::ScalarLockAddl, Op::ScalarLockAddq);
+        case Op::AtomicFetchSub:
+            return by_lane(bits, Op::ScalarLockSubb, Op::ScalarLockSubw, Op::ScalarLockSubl, Op::ScalarLockSubq);
+        case Op::AtomicFetchAnd:
+            return by_lane(bits, Op::ScalarLockAndb, Op::ScalarLockAndw, Op::ScalarLockAndl, Op::ScalarLockAndq);
+        case Op::AtomicFetchOr:
+            return by_lane(bits, Op::ScalarLockOrb, Op::ScalarLockOrw, Op::ScalarLockOrl, Op::ScalarLockOrq);
+        case Op::AtomicFetchXor:
+            return by_lane(bits, Op::ScalarLockXorb, Op::ScalarLockXorw, Op::ScalarLockXorl, Op::ScalarLockXorq);
+        default: return Op::Invalid;
+        }
+    }
+
     static Op step_form(unsigned bits, bool increment) {
         return increment ? by_lane(bits, Op::ScalarIncb, Op::ScalarIncw, Op::ScalarIncl, Op::ScalarIncq)
                          : by_lane(bits, Op::ScalarDecb, Op::ScalarDecw, Op::SimdDecl, Op::ScalarDecq);
@@ -6259,6 +6275,20 @@ private:
         if (bits != 8 && bits != 16 && bits != 32 && bits != 64) {
             diagnostics.error(value_.location,
                 "x86-64 runtime-free atomics require an 8-, 16-, 32-, or 64-bit scalar");
+            return;
+        }
+        if (const auto locked = locked_update(op, bits); value_.defs.empty() && locked != Op::Invalid) {
+            // A locked memory destination suffices when no one needs
+            // the old value. Neither input is destructive.
+            const auto base = color(value_.uses[0]);
+            const auto data = color(value_.uses[1]);
+            const auto pointer = base.value_or(gpr(data && data->id == gpr("r11", bits).id ? "rax" : "r11", 64));
+            const auto source = data.value_or(gpr(pointer.id == gpr("rax", 64).id ? "r11" : "rax", bits));
+            load_integer(value_.uses[0], pointer);
+            load_integer(value_.uses[1], source);
+            auto& update = form(locked, {r(source)}, machine::FrameAddressOperand{pointer, 0});
+            update.clobbers = {flags()};
+            update.may_load = update.has_side_effects = update.may_trap = true;
             return;
         }
         const auto pointer = gpr("r11", 64);
@@ -11250,6 +11280,20 @@ private:
                         is_signed_integer(hir_, *pointer.pointee);
                 }
             }
+            // TSO needs only the indivisible move for these orders. Use
+            // ordinary address selection, retaining an ordered access even
+            // if its result is unused or the source type is not volatile.
+            const bool load = value.atomic == mir::AtomicOperation::Load;
+            const bool store = value.atomic == mir::AtomicOperation::Store &&
+                value.memory_order != mir::MemoryOrder::SeqCst;
+            if ((load || store) && (bits == 8 || bits == 16 || bits == 32 || bits == 64)) {
+                auto access = value;
+                access.kind = load ? ValueKind::PointerLoad : ValueKind::PointerStore;
+                access.is_volatile_access = true;
+                auto move = lower_value(access, {}, before);
+                move.is_volatile_access = true;
+                return move;
+            }
             if (bits == 128) {
                 for (const auto name : {"rax", "rdx", "rbx", "rcx", "r10", "r11"})
                     append_fixed_clobber(instruction, name, machine::i64);
@@ -12316,6 +12360,7 @@ private:
     void lower_blocks(const mir::ManagedFunction& source) {
         const auto frame_addresses = mir::calls_with_live_frame_addresses(source, hir_);
         const auto record_captures = mir::record_result_captures(source);
+        std::optional<mir::UseLists> atomic_uses;
         std::optional<mir::AccessAnalysis> accesses;
         const auto& entity = hir_.function(source.source);
         if ((options_.combine_addresses || !entity.variadic_bindings.empty()) && !entity.naked &&
@@ -12403,7 +12448,13 @@ private:
                     if (is_vector(hir_, type)) frame.reset();
                 }
                 auto instruction = lower_value(managed_value, frame, target.instructions);
-                instruction.is_volatile_access = managed_value.is_volatile_access;
+                instruction.is_volatile_access |= managed_value.is_volatile_access;
+                if (options_.machine_combine && managed_value.kind == mir::ValueKind::Atomic &&
+                    instruction.uses.size() == 2 && instruction.uses[1].mode.bits <= 64 &&
+                    SimdSelection::locked_update(instruction.opcode, instruction.uses[1].mode.bits) != Opcode::Invalid) {
+                    if (!atomic_uses) atomic_uses.emplace(source);
+                    if (atomic_uses->uses(value).empty()) instruction.defs.clear();
+                }
                 if (instruction.opcode == Opcode::Add && carry.between_steps.contains(value.value)) {
                     instruction.opcode = Opcode::CarryPreservingAdd;
                     append_fixed_clobber(instruction, "rax", machine::i64);
@@ -29668,7 +29719,7 @@ private:
                 return k;
             }
             if (std::ranges::any_of(between.uses, same) || between.kind != machine::InstructionKind::Target) return {};
-            stores = stores || between.may_store || between.has_side_effects;
+            stores = stores || between.may_store || between.has_side_effects || between.is_volatile_access;
             for (const auto* writes : {&between.defs, &between.clobbers})
                 for (const auto other : *writes)
                     if (const auto id = unit(other)) written.push_back(*id);
