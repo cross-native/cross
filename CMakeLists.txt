@@ -16291,6 +16291,14 @@ if(BUILD_TESTING)
                 SKIP_REGULAR_EXPRESSION "skipping: qemu|skipping MIPS")
         endforeach()
     endforeach()
+    cross_target_tests(cross_unroll_work "${CMAKE_SOURCE_DIR}/test/middle/unroll_work.cmake"
+        ARCHS x86_64 aarch64 mips
+        LABELS check.runtime middle feature.loop feature.unrolling feature.compile_time opt.O2
+        MIPS_LABELS isa.vr4300 profile.o32 endian.big
+        ARGS -DCC=$<TARGET_FILE:cross_cc> -DAS=$<TARGET_FILE:cross_as>
+            -DLD=$<TARGET_FILE:cross_ld> -DHOST_CXX=${CMAKE_CXX_COMPILER})
+    set_tests_properties(cross_unroll_work_mips cross_unroll_work_aarch64
+        PROPERTIES SKIP_REGULAR_EXPRESSION "skipping: qemu|skipping MIPS")
     foreach(pressure_arch x86_64 mips)
         foreach(pressure_level O2 O3)
             add_test(NAME cross_unroll_pressure_${pressure_arch}_${pressure_level}

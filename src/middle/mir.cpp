@@ -32892,6 +32892,10 @@ void unroll_loops(ManagedFunction& function,
     std::vector<CompletePeel> remainders;
     bool fold_exits = false;
     const auto initial_blocks = function.blocks.size();
+    // Pricing after a clone rebuilds dominance. A pressure trial also
+    // copies the whole body and recomputes liveness. Charge the current
+    // body size, including any earlier clones, against a linear budget.
+    auto work = std::max<std::size_t>(131072, 64 * function.values.size());
     auto definitions = value_definition_blocks(function);
     for (const auto& loop : loops) {
         if (function.blocks[loop.header.value].copies_priced) continue;
@@ -32900,6 +32904,8 @@ void unroll_loops(ManagedFunction& function,
         if (!pattern || pattern->body_values.empty() || pattern->body_values.size() > 48) continue;
         if (!counts.empty() && std::max(counts[pattern->body.value].executions,
                                         counts[loop.preheader.value].executions) < growth_threshold) continue;
+        if (function.values.size() > work) break;
+        work -= function.values.size();
         // Earlier clones can introduce new predecessors on this path.
         std::optional<DominatorTree> updated;
         if (function.blocks.size() != initial_blocks) updated.emplace(function);
@@ -32995,6 +33001,10 @@ void unroll_loops(ManagedFunction& function,
         for (auto selected = first_factor; selected >= 2;
              selected = selected == exact_factor ? factor : selected / 2) {
             if (selected != exact_factor && !pays(selected)) continue;
+            if (selected != first_factor) {
+                if (function.values.size() > work) break;
+                work -= function.values.size();
+            }
             auto candidate = function;
             const BlockId header{
                 static_cast<std::uint32_t>(function.blocks.size())};
