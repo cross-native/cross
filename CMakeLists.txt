@@ -537,6 +537,10 @@ if(BUILD_TESTING)
         ARCHS x86_64
         LABELS feature.linker check.diagnostic
         ARGS -DCC=$<TARGET_FILE:cross_cc> -DLD=$<TARGET_FILE:cross_ld>)
+    cross_target_tests(cross_generic_instance_notes "${CMAKE_SOURCE_DIR}/test/language/generic_instance_notes.cmake"
+        ARCHS x86_64 aarch64 mips powerpc
+        LABELS feature.generic check.diagnostic
+        ARGS -DCC=$<TARGET_FILE:cross_cc>)
     add_test(NAME cross_doc_examples
              COMMAND "${CMAKE_COMMAND}"
                      -DCC=$<TARGET_FILE:cross_cc>

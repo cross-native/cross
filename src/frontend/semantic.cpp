@@ -1317,6 +1317,11 @@ std::vector<ManglingArgument> generic_argument_descriptors(
     return rendered;
 }
 
+void note_instance(Diagnostics& diagnostics, const FunctionDecl& function) {
+    if (const auto& instance = function.generic_instance)
+        diagnostics.note(instance->request, "in instance '" + instance->spelling + "' requested here");
+}
+
 struct GenericArgumentKey {
     enum class Kind { Type, Integer, Address, Label } kind{Kind::Type};
     TypePtr type;
@@ -3266,7 +3271,6 @@ std::unique_ptr<FunctionDecl> instantiate(
     result->linkage = source.linkage;
     result->variadic = source.variadic;
     result->inline_hint = source.inline_hint;
-    result->generic_instance = true;
     if (types.nominal) {
         // Clone into temporary vectors: publication can reallocate the program
         // tables, and definitions may refer to each other in either direction.
@@ -3480,6 +3484,14 @@ EvaluationTask<void> rewrite_generic_expr_async(std::unique_ptr<Expr>& expressio
         auto instance = instantiate(*generic, expression->rare->generic_arguments,
                                     internal_name, identity, program, diagnostics, state);
         if (!instance) co_return;
+        std::string spelling = generic->name + "::<";
+        for (const auto& argument : expression->rare->generic_arguments) {
+            if (spelling.back() != '<') spelling += ", ";
+            if (argument.type) spelling += type_name(argument.type);
+            else spelling += generic_argument_descriptor(argument, TypeSpelling::Mangling).spelling;
+        }
+        instance->generic_instance = std::make_shared<FunctionDecl::GenericInstance>(
+            designator->location, spelling + '>');
         instance->invocation_specialization = state.invocation_owner != nullptr ||
             (caller && evaluation_only(*caller));
         state.instances.push_back({generic, std::move(keys), internal_name});
@@ -23056,6 +23068,7 @@ EvaluationTask<bool> expand_evaluation_impl_async(Program& program, Diagnostics&
         }
         auto* function = program.functions[index].get();
         if (!function->body) continue;
+        const auto body_errors = diagnostics.errors();
         std::vector<NameMap<bool>> scopes(1);
         for (const auto& parameter : function->parameters)
             scopes.back()[name_key(parameter)] = parameter.type->is_const;
@@ -23167,6 +23180,7 @@ EvaluationTask<bool> expand_evaluation_impl_async(Program& program, Diagnostics&
         const auto errors_before_validation = diagnostics.errors();
         Evaluator source_validator(program, diagnostics, function, function->source_namespace);
         if (!(co_await source_validator.validate_source_body_async(*function))) source_validator.diagnose(function->location);
+        if (diagnostics.errors() != body_errors) note_instance(diagnostics, *function);
         if (stopped()) co_return false;
         if (typed_warnings && diagnostics.errors() == errors_before_validation) {
             co_await TypedWarnings(program, diagnostics, *function, checkers).run_async();
@@ -24077,6 +24091,7 @@ EvaluationTask<void> validate_static_assertion_async(Program& program, Diagnosti
     const StaticAssertDecl& assertion, const FunctionDecl* caller = nullptr,
     const LayoutQuery* size_of = nullptr, const LayoutQuery* align_of = nullptr) {
     if (const auto* owner = assertion_lexical_function(program, assertion)) caller = owner;
+    const auto errors = diagnostics.errors();
     Evaluator evaluator(program, diagnostics, caller, assertion.source_namespace, size_of, align_of);
     const auto value = co_await evaluator.required_scalar_with_types_async(*assertion.condition, assertion.local_types);
     if (!value) {
@@ -24089,6 +24104,7 @@ EvaluationTask<void> validate_static_assertion_async(Program& program, Diagnosti
     } else if (!*truth) {
         diagnostics.error(assertion.location, "$::static_assert failed: " + assertion.message);
     }
+    if (caller && diagnostics.errors() != errors) note_instance(diagnostics, *caller);
 }
 
 

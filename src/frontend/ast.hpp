@@ -625,8 +625,13 @@ struct FunctionDecl {
     // Created while preparing an invocation, not an emitted-use obligation.
     // Surviving runtime references promote it through the ordinary call graph.
     bool invocation_specialization{};
-    // A concrete instance of a generic function.
-    bool generic_instance{};
+    // Shared by copies of a concrete instance. Preserve the first request
+    // even after the call has been rewritten to an internal symbol.
+    struct GenericInstance {
+        SourceLocation request;
+        std::string spelling;
+    };
+    std::shared_ptr<const GenericInstance> generic_instance{};
     // For a function-pointer adapter, the function it calls: the adapter's
     // address is that function's address at the adapter's interface.
     const FunctionDecl* adapted_function{};

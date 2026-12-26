@@ -895,6 +895,10 @@ warning fails the command and prevents publication of the outputs.
 
 ## Generics
 
+When checking an instantiated function body or a block assertion, the
+compiler can point back to the first use that requested that instance.
+The note includes deduced type arguments.
+
 Type and value parameters follow the function name. Type arguments are
 deduced from the call arguments; value arguments are always explicit.
 
