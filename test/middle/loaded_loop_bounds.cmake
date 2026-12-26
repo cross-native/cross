@@ -90,6 +90,8 @@ check_call(optimized sum_writing_call FALSE)
 if("${TARGET}" MATCHES "^x86_64")
     compile(wrap -fwrapv)
     compile(no_ivopts -fno-ivopts)
+    # Only the descending loop uses the low word solely for the test.
+    check(optimized descending "\tmovl\t%[a-z0-9]+, %[a-z0-9]+\n\tcmpl\t" FALSE)
     foreach(symbol ascending descending)
         check(optimized ${symbol} "\tmovslq\t" FALSE)
         check(wrap ${symbol} "\tmovslq\t" TRUE)

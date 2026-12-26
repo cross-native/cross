@@ -21050,11 +21050,13 @@ private:
             late(1);
         }
         if (instruction.defs.size() == 1) {
-            // A dword write and a narrow load both clear the upper
-            // bits. Keep the low view available after widening it.
-            if (share_dwords && op == Opcode::Zext && count == 1 &&
-                ((input.mode.bits == 32 && target.mode.bits == 64) ||
-                 (input.mode.bits < 32 && target.mode.bits == 32)) && same_class(input) &&
+            // A dword write and a narrow load clear the upper bits.
+            // Conversely a dword comparison only needs the low view.
+            if (share_dwords && count == 1 &&
+                ((op == Opcode::Zext && ((input.mode.bits == 32 && target.mode.bits == 64) ||
+                                         (input.mode.bits < 32 && target.mode.bits == 32))) ||
+                 (op == Opcode::Trunc && input.mode.bits == 64 && target.mode.bits == 32)) &&
+                same_class(input) &&
                 class_of(target) == Class::Integer &&
                 !overwritten.contains(input.id) && !overwritten.contains(target.id))
                 add(Kind::PreserveLowBits, 0);
@@ -21143,7 +21145,11 @@ private:
         // A dead table selector can become the dispatch offset. Its
         // zero extension (or the original dword) may still be live.
         native::LiveSet overwritten;
+        std::vector<unsigned> reads(count);
         for (const auto& block : current_.blocks) {
+            for (const auto& op : block.instructions)
+                for (const auto reg : op.uses)
+                    if (reg.kind == machine::RegisterKind::Virtual) ++reads[reg.id];
             if (block.instructions.empty()) continue;
             const auto& jump = block.instructions.back();
             if (jump.clobbers.size() != 1) continue;
@@ -21161,7 +21167,15 @@ private:
                     dword_writes.contains(instruction.uses.front().id);
                 const bool leaf_dword = leaf && instruction.uses.size() == 1 &&
                     instruction.uses.front().mode.bits == 32;
-                select_allocation_operands(instruction, options_.peephole2 && (leaf_dword || local_write), overwritten);
+                const auto& branch = block.instructions.back();
+                const bool low_test = options_.optimize_for == OptimizationGoal::Speed &&
+                    instruction.opcode == Opcode::Trunc && !instruction.patch &&
+                    instruction.defs.size() == 1 && instruction.defs[0].kind == machine::RegisterKind::Virtual &&
+                    reads[instruction.defs[0].id] == 1 && &instruction + 1 == &branch &&
+                    branch.kind == machine::InstructionKind::ConditionalBranch &&
+                    std::ranges::find(branch.uses, instruction.defs[0]) != branch.uses.end();
+                select_allocation_operands(instruction, options_.peephole2 &&
+                    (leaf_dword || local_write || low_test), overwritten);
                 const bool narrow_load = options_.optimize_for == OptimizationGoal::Speed &&
                     (instruction.opcode == Opcode::PointerLoad || instruction.opcode == Opcode::IndexedLoad) &&
                     instruction.defs.size() == 1 && instruction.defs.front().mode.bits < 32;
