@@ -17,6 +17,7 @@ abi "x" {
     argument_register_failure = "partial";
     result_register_failure = "error";
     stack_layout = "packed";
+    writable_stack_arguments = true;
     argument_stack_base = 0;
     stack_alignment = 16;
     stack_slot_bytes = 4;
@@ -194,6 +195,7 @@ abi "sysv_ppc" {
     argument_register_failure = "stack";
     result_register_failure = "error";
     stack_layout = "packed";
+    writable_stack_arguments = true;
     argument_stack_base = 8;
     back_chain = 0;
     link_word = 4;

@@ -436,15 +436,16 @@ void optimize_record_arguments(ManagedFunction& function, hir::Module& module,
 bool lower_record_parameters(ManagedFunction& function, hir::Module& module,
                              const Subtarget& subtarget, const CompilerOptions& options,
                              const std::vector<ArgumentAssignment>& arguments,
-                             const RecordPieceBankFor& bank_for);
+                             const RecordPieceBankFor& bank_for, const RecordArgumentFilter& reads);
 
 template <class Classify>
 bool lower_record_parameter_storage(ManagedFunction& function, hir::Module& module,
                                     const Subtarget& subtarget, const CompilerOptions& options,
-                                    Classify classify, const RecordPieceBankFor& bank_for) {
+                                    Classify classify, const RecordPieceBankFor& bank_for,
+                                    const RecordArgumentFilter& reads = {}) {
     const auto layout = classify(module.function(function.source));
     return layout && lower_record_parameters(function, module, subtarget, options,
-                                              layout->call.arguments, bank_for);
+                                              layout->call.arguments, bank_for, reads);
 }
 
 // After optimization, for targets that place records at call and return

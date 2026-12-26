@@ -329,6 +329,9 @@ struct ManagedValue {
     bool aggregate_initializer_store{};
     // Capture the owned incoming record's address rather than its value.
     bool parameter_address{};
+    // This address points into the incoming argument area, which a
+    // sibling call reuses. An indirect copy has separate storage.
+    bool parameter_stack_address{};
     // Read an immutable incoming stack piece at its use, not in the prologue.
     bool parameter_memory{};
     // The original parameter is represented only by its unit captures.

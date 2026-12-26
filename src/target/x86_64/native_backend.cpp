@@ -7894,8 +7894,11 @@ private:
             code.back().parameter_byte_offset = value.parameter_byte_offset;
             code.back().parameter_memory = value.parameter_memory;
         } else if (value.parameter_address) {
-            if (!argument.indirect || argument.pieces.size() != 1) return false;
-            capture_pointer(argument.pieces.front(), parameter.defs.front());
+            const auto& piece = argument.pieces.front();
+            if (argument.indirect) capture_pointer(piece, parameter.defs.front());
+            else code.push_back(boundary_address(parameter,
+                abi_stack(machine::AbiStackArea::Incoming, piece.location.stack_offset),
+                parameter.defs.front()));
             code.back().parameter_address = true;
         } else {
             if (!parameter.parameter_slot &&
@@ -33094,7 +33097,9 @@ bool lower_record_parameter_storage(mir::ManagedFunction& function, hir::Module&
                                      const Subtarget& subtarget, const CompilerOptions& options) {
     return mir::lower_record_parameter_storage(function, module, subtarget, options,
         [&](const hir::Function& entity) { return stable_function_layout(module, entity, subtarget); },
-        record_piece_bank);
+        record_piece_bank, [&](const mir::ManagedValue& call, std::size_t index) {
+            return record_argument_in_memory(module, subtarget, call, index);
+        });
 }
 
 machine::Module lower_managed_machine(const mir::ManagedModule& managed,

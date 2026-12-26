@@ -307,6 +307,7 @@ struct AbiEntry {
     std::vector<AbiStackRegion> stack_order{AbiStackRegion::Arguments};
 
     bool variadic_supported{};
+    bool writable_stack_arguments{};
     std::string variadic_count_cursor;
     std::string variadic_count_register;
     unsigned variadic_count_bits{};

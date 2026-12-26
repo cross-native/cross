@@ -1830,7 +1830,7 @@ private:
                  "result_register_failure", "stack_layout",
                  "argument_stack_base", "link_word", "back_chain", "stack_alignment",
                  "stack_slot_bytes", "return_address_bytes",
-                 "stack_order", "variadic_supported",
+                 "stack_order", "writable_stack_arguments", "variadic_supported",
                  "variadic_count_cursor", "variadic_count_register",
                  "variadic_count_bits", "variadic_save_banks",
                  "variadic_save_alignment", "variadic_home_bank",
@@ -2030,6 +2030,8 @@ private:
                 return std::nullopt;
             }
         }
+        result.writable_stack_arguments =
+            bool_property(properties, "writable_stack_arguments").value_or(false);
         if (const auto value =
                 bool_property(properties, "variadic_supported")) {
             result.variadic_supported = *value;

@@ -1667,6 +1667,11 @@ public:
                      const RecordArgumentFilter& reads)
         : function_(function), module_(module), target_(target), reads_(reads) {}
 
+    bool read_parameters() {
+        parameters_only_ = true;
+        return run();
+    }
+
     bool run() {
         const auto& entity = module_.function(function_.source);
         if (entity.naked || hir::manual_interface(entity)) return false;
@@ -1681,10 +1686,10 @@ public:
                 module_.function(*value.callee).returns_twice())
                 returns_twice_ = true;
         }
-        deliver_results(uses, analysis);
+        if (!parameters_only_) deliver_results(uses, analysis);
         read_arguments(uses, analysis);
         read_returns(uses, analysis);
-        place_result(analysis);
+        if (!parameters_only_) place_result(analysis);
         if (!changed_) return false;
         finish();
         return true;
@@ -1731,6 +1736,9 @@ private:
             }
             if (!load_kind(value.kind) || value.is_volatile_access || !value.effect_output ||
                 !copied_record(module_, value.type) || !placed(id))
+                return std::nullopt;
+            if (parameters_only_ && (value.kind != ValueKind::PointerLoad ||
+                !function_.values[value.operands.front().value].parameter_address))
                 return std::nullopt;
             result.load = id;
             return result;
@@ -2053,7 +2061,7 @@ private:
     // object reads an argument.
     bool result_object(SlotId slot, const AccessAnalysis& analysis) const {
         const auto& object = function_.slots[slot.value];
-        if (object.type != function_.result_type || object.is_volatile ||
+        if (object.source_parameter || object.type != function_.result_type || object.is_volatile ||
             object.physical_location || object.live_on_return || analysis.addressed(slot))
             return false;
         for (const auto& value : function_.values) {
@@ -2177,6 +2185,7 @@ private:
     hir::Module& module_;
     const TargetInfo& target_;
     const RecordArgumentFilter& reads_;
+    bool parameters_only_{};
     std::vector<std::optional<Position>> positions_;
     bool returns_twice_{};
     bool changed_{};
@@ -3441,7 +3450,7 @@ RecordResultCaptures record_result_captures(const ManagedFunction& function) {
 bool lower_record_parameters(ManagedFunction& function, hir::Module& module,
                              const Subtarget& subtarget, const CompilerOptions& options,
                              const std::vector<ArgumentAssignment>& arguments,
-                             const RecordPieceBankFor& bank_for) {
+                             const RecordPieceBankFor& bank_for, const RecordArgumentFilter& reads) {
     const auto& entity = module.function(function.source);
     if (entity.naked || hir::manual_interface(entity)) return false;
     const auto record_parameter = [&](const ManagedSlot& slot) {
@@ -3464,7 +3473,12 @@ bool lower_record_parameters(ManagedFunction& function, hir::Module& module,
         std::vector<std::pair<ValueId, MemoryAccess>> accesses;
     };
     std::vector<ParameterUses> parameter_uses(function.slots.size());
+    bool mandatory_tail = false;
+    bool forward_parameters = false;
     for (const auto& value : function.values) {
+        if (value.must_tail) mandatory_tail = true;
+        for (const auto& argument : value.call_arguments)
+            if (argument.cell) parameter_uses[argument.cell->value].slot_values.push_back(value.id);
         if (value.slot && record_parameter(function.slots[value.slot->value]))
             parameter_uses[value.slot->value].slot_values.push_back(value.id);
         if (!options.tree_sra || (!load_kind(value.kind) && !store_kind(value.kind))) continue;
@@ -3523,7 +3537,42 @@ bool lower_record_parameters(ManagedFunction& function, hir::Module& module,
             chain.push_back(id);
             source = id;
         }
-        if (!initialization || assignment.pieces.empty()) continue;
+        if (assignment.pieces.empty()) continue;
+        const auto alignment = natural_alignment_of(module, slot.type, target);
+        // A mandatory tail transfer may overwrite the incoming area.
+        const auto required = std::max({alignment, slot.minimum_alignment,
+            static_cast<unsigned>(hir::layout_alignment(module, slot.type, target).value_or(1))});
+        const bool stack = options.tree_sra && !mandatory_tail && !slot.rounded_alignment &&
+            assignment.stack_object_alignment >= required;
+        const bool owned = stack || (indirect && !assignment.pieces.front().callee_copies &&
+            assignment.pieces.front().indirect_value_bits ==
+                module.record(*module.type(slot.type).record).size * 8U);
+        if (!initialization) {
+            // Redundant load elimination can forward the entry value
+            // straight to a call or return. Recover its memory source.
+            if (!owned || !options.tree_sra || mandatory_tail ||
+                !std::ranges::all_of(uses.uses(parameter), [&](const ValueUse& use) {
+                    return use.kind == UseKind::Terminator ||
+                        (use.user && function.values[use.user->value].kind == ValueKind::Call);
+                })) continue;
+            auto& root = function.values[parameter.value];
+            ManagedValue load;
+            load.kind = ValueKind::PointerLoad;
+            load.type = root.type;
+            load.location = root.location;
+            load.operands = {parameter};
+            load.id = {static_cast<std::uint32_t>(function.values.size())};
+            root.type = module.pointer_to(slot.type);
+            root.parameter_address = true;
+            root.parameter_stack_address = stack;
+            for (const auto& use : uses.uses(parameter))
+                rewrite_recorded_use(function, use, parameter, load.id);
+            captures.push_back(load.id);
+            function.values.push_back(std::move(load));
+            function.slots[slot.id.value].source_parameter.reset();
+            changed = forward_parameters = true;
+            continue;
+        }
         // A run of bytes of one ABI piece, of power-of-two size.
         struct Unit {
             std::uint64_t offset;
@@ -3568,7 +3617,6 @@ bool lower_record_parameters(ManagedFunction& function, hir::Module& module,
                 bank_for(piece) == RecordPieceBank::Vector;
         };
         bool scalar = options.tree_sra && relocatable && !written && !analysis.addressed(slot.id);
-        const auto alignment = natural_alignment_of(module, slot.type, target);
         for (const auto& [id, access] : accesses) {
             if (!scalar) break;
             const auto& value = function.values[id.value];
@@ -3609,10 +3657,6 @@ bool lower_record_parameters(ManagedFunction& function, hir::Module& module,
             }
             loads.push_back(std::move(read));
         }
-        // A caller-owned indirect copy is already this callee's object.
-        const bool owned = relocatable && indirect && !assignment.pieces.front().callee_copies &&
-            assignment.pieces.front().indirect_value_bits ==
-                module.record(*module.type(slot.type).record).size * 8U;
         removed.insert(initialization->value);
         for (const auto id : chain) removed.insert(id.value);
         if (scalar) {
@@ -3826,10 +3870,11 @@ bool lower_record_parameters(ManagedFunction& function, hir::Module& module,
                 }
             }
             function.slots[slot.id.value].source_parameter.reset();
-        } else if (owned) {
+        } else if (relocatable && owned) {
             auto& capture = function.values[parameter.value];
             capture.type = module.pointer_to(slot.type);
             capture.parameter_address = true;
+            capture.parameter_stack_address = stack;
             for (const auto id : slot_values) {
                 if (removed.contains(id.value)) continue;
                 auto& value = function.values[id.value];
@@ -3837,6 +3882,7 @@ bool lower_record_parameters(ManagedFunction& function, hir::Module& module,
                     replacements.add(value.id, parameter);
                     removed.insert(value.id.value);
                 } else if (value.kind == ValueKind::Load || value.kind == ValueKind::Store) {
+                    if (value.kind == ValueKind::Load) forward_parameters = true;
                     value.operands.insert(value.operands.begin(), parameter);
                     value.kind = value.kind == ValueKind::Load ? ValueKind::PointerLoad : ValueKind::PointerStore;
                     value.slot.reset();
@@ -3881,6 +3927,8 @@ bool lower_record_parameters(ManagedFunction& function, hir::Module& module,
     remove_effectful_values(function, removed);
     chain_effects(function);
     remove_dead_values(function, module, options.floating_environment);
+    if (forward_parameters && options.tree_sra)
+        RecordBoundaries(function, module, target, reads).read_parameters();
     return true;
 }
 

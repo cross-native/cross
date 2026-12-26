@@ -22,6 +22,7 @@ abi "x" {
     argument_register_failure = "partial";
     result_register_failure = "error";
     stack_layout = "packed";
+    writable_stack_arguments = true;
     argument_stack_base = 0;
     stack_alignment = 16;
     stack_slot_bytes = 8;
@@ -219,6 +220,7 @@ abi "aapcs64" {
     argument_register_failure = "exhaust";
     result_register_failure = "error";
     stack_layout = "packed";
+    writable_stack_arguments = true;
     argument_stack_base = 0;
     stack_alignment = 16;
     stack_slot_bytes = 8;

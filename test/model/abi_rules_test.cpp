@@ -262,6 +262,8 @@ bool validate_shipped_abis() {
         *o32, std::array{o32_i32, o32_double_record}, o32_hard);
     const auto o32_words_after_word = classify_call_arguments(
         *o32, std::array{o32_i32, o32_word_record}, o32_hard);
+    const auto o32_split = classify_call_arguments(
+        *o32, std::array{o32_i32, o32_i32, o32_i32, o32_word_record}, o32_hard);
     const auto o32_double_after_three = classify_call_arguments(
         *o32, std::array{o32_i32, o32_i32, o32_i32, o32_double_record},
         o32_hard);
@@ -271,7 +273,11 @@ bool validate_shipped_abis() {
         !o32_words_after_word ||
         !register_is(o32_words_after_word.layout.arguments[1], 0, "a1") ||
         !register_is(o32_words_after_word.layout.arguments[1], 1, "a2") ||
+        !o32_split || o32_split.layout.arguments[3].stack_object_alignment != 0 ||
+        !register_is(o32_split.layout.arguments[3], 0, "a3") ||
+        !stack_is(o32_split.layout.arguments[3], 1, 16) ||
         !o32_double_after_three ||
+        o32_double_after_three.layout.arguments[3].stack_object_alignment != 8 ||
         !stack_is(o32_double_after_three.layout.arguments[3], 0, 16) ||
         !stack_is(o32_double_after_three.layout.arguments[3], 1, 20)) {
         return false;
@@ -842,7 +848,11 @@ bool validate_shipped_abis() {
     const auto sysv_large =
         classify_call_arguments(*sysv, large_aggregate_argument);
     const auto sysv_large_result = classify_return(*sysv, three_i64);
-    if (!sysv_large ||
+    auto borrowed = *sysv;
+    borrowed.writable_stack_arguments = false;
+    const auto borrowed_large = classify_call_arguments(borrowed, large_aggregate_argument);
+    if (!borrowed_large || borrowed_large.layout.arguments[0].stack_object_alignment != 0 ||
+        !sysv_large || sysv_large.layout.arguments[0].stack_object_alignment != 16 ||
         !stack_is(sysv_large.layout.arguments[0], 0, 0) ||
         !sysv_large_result || !sysv_large_result.indirect ||
         !register_is(sysv_large_result, 0, "rdi")) {
@@ -898,6 +908,7 @@ bool validate_shipped_abis() {
     if (!microsoft_small || microsoft_small.layout.arguments[0].indirect ||
         !register_is(microsoft_small.layout.arguments[0], 0, "rcx") ||
         !microsoft_odd || !microsoft_odd.layout.arguments[0].indirect ||
+        microsoft_odd.layout.arguments[0].stack_object_alignment != 0 ||
         !register_is(microsoft_odd.layout.arguments[0], 0, "rcx")) {
         std::cerr << "Win64 aggregate size classification mismatch\n";
         return false;

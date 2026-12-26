@@ -612,6 +612,24 @@ std::size_t stack_value_alignment(const AbiEntry& abi, const AbiValue& value,
     return std::max<std::size_t>(alignment, abi.stack_slot_bytes);
 }
 
+unsigned stack_object_alignment(const AbiEntry& abi, const ArgumentAssignment& assignment) {
+    if (!abi.writable_stack_arguments || assignment.indirect || assignment.pieces.empty() ||
+        assignment.value.transport != ValueTransport::Direct ||
+        assignment.value.mode.kind != ScalarKind::Aggregate) return 0;
+    const auto base = assignment.pieces.front().location.stack_offset;
+    std::uint64_t bits = 0;
+    for (const auto& piece : assignment.pieces) {
+        if (piece.location.kind != LocationKind::Stack || piece.indirect_value_bits ||
+            piece.value_bit_offset != bits || piece.value_bits % 8U ||
+            piece.location.stack_offset != base + bits / 8U) return 0;
+        bits += piece.value_bits;
+    }
+    if (bits != assignment.value.mode.bits) return 0;
+    auto alignment = abi.stack_alignment;
+    while (alignment > 1 && base % alignment) alignment /= 2;
+    return alignment;
+}
+
 bool allocate_stack_value(const AbiEntry& abi, const AbiValue& value,
                           const LoweredValue& lowered,
                           AllocationState& state,
@@ -1116,6 +1134,7 @@ SignatureClassificationResult classify_signature_values(
                     for (auto& piece : assignment.pieces)
                         piece.location.stack_offset += abi.stack_slot_bytes - bytes;
                 }
+                assignment.stack_object_alignment = stack_object_alignment(abi, assignment);
                 if (fixed_argument_count &&
                     index + 1 == *fixed_argument_count) {
                     layout.call.variadic_stack_offset = stack.stack_cursor;

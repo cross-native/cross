@@ -309,7 +309,9 @@ std::vector<bool> calls_with_live_frame_addresses(const ManagedFunction& functio
     std::vector<bool> starts(function.slots.size());
     bool reentry = std::ranges::any_of(function.labels, &ManagedLabel::external);
     for (const auto& value : function.values) {
-        if (value.kind == StackAddress) return std::vector<bool>(result.size(), true);
+        // A sibling call reuses the area holding incoming arguments.
+        if (value.kind == StackAddress || value.parameter_stack_address)
+            return std::vector<bool>(result.size(), true);
         if (value.kind == LifetimeStart) starts[value.slot->value] = true;
         if (value.kind == SlotAddress) addressed[value.slot->value] = true;
         if (value.kind != Call) continue;

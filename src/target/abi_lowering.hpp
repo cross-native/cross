@@ -153,6 +153,10 @@ struct ArgumentAssignment {
     std::vector<ValuePiece> shadows;
     bool indirect{};
 
+    // Guaranteed alignment of a complete, writable stack image starting
+    // at the first piece, or zero if the callee cannot use it in place.
+    unsigned stack_object_alignment{};
+
     // These describe the portion of the outgoing stack occupied by this
     // argument. They are zero when every piece is register-resident.
     std::size_t stack_size{};

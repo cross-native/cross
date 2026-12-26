@@ -17,6 +17,7 @@ abi "x32" {
     argument_register_failure = "partial";
     result_register_failure = "error";
     stack_layout = "packed";
+    writable_stack_arguments = true;
     argument_stack_base = 0;
     stack_alignment = 16;
     stack_slot_bytes = 4;
@@ -342,6 +343,7 @@ abi "o32" {
     argument_register_failure = "partial";
     result_register_failure = "error";
     stack_layout = "slots";
+    writable_stack_arguments = true;
     argument_stack_base = 16;
     stack_alignment = 8;
     stack_slot_bytes = 4;
@@ -599,6 +601,7 @@ abi "n64" {
     argument_register_failure = "partial";
     result_register_failure = "error";
     stack_layout = "packed";
+    writable_stack_arguments = true;
     argument_stack_base = 0;
     stack_alignment = 16;
     stack_slot_bytes = 8;
@@ -892,6 +895,7 @@ abi "eabi32" {
     argument_register_failure = "partial";
     result_register_failure = "error";
     stack_layout = "packed";
+    writable_stack_arguments = true;
     argument_stack_base = 0;
     stack_alignment = 8;
     stack_slot_bytes = 4;

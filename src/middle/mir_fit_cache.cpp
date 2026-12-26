@@ -419,7 +419,7 @@ FitCache::FitCache(const CompilerOptions& options, const Subtarget& target,
         target.object_format() == ObjectFormat::Elf &&
         target.target().reusable_native_fit_results) {
         KeyWriter context;
-        context(std::string_view("cross-mir-v5"));
+        context(std::string_view("cross-mir-v6"));
         disk_context(context, options, target, data, profile.get());
         state_->disk = incremental::DiskCache(options);
         state_->directory = state_->disk.open(context.key.bytes);

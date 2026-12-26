@@ -372,6 +372,7 @@ abi "example-regs" {
 | `function_selectable` | boolean | `true` | no |
 | `stack_layout` | text | `"packed"` | no |
 | `stack_order` | list | `["arguments"]` | no |
+| `writable_stack_arguments` | boolean | `false` | no |
 | `argument_stack_base` | integer | `0` | no |
 | `link_word` | integer | none | no |
 | `back_chain` | integer | none | no |
@@ -432,6 +433,11 @@ described in [Variadic functions](#variadic-functions).
   when a rule can place an argument on the stack, and `"results"` when a
   rule can place a result there. Go's internal register ABI, for example,
   uses `["arguments", "results", "argument_spills"]`.
+- With `writable_stack_arguments`, the callee may use the incoming stack
+  bytes of a direct by-value argument as private writable storage for the
+  duration of the call. The caller must preserve any value it needs later
+  elsewhere. For an indirect argument the rule's `copy` property governs
+  the pointed-to storage.
 - `argument_stack_base` is the number of bytes reserved at the start of the
   outgoing argument area: 32 in the shipped `ms_abi`, and 16 in `o32`.
 - `link_word` and `back_chain` are offsets within these bytes: of the word

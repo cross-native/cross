@@ -9890,12 +9890,14 @@ bool verify_function(const ManagedFunction& function, const hir::Module& hir_mod
         }
     }
     for (const auto& value : function.values) {
-        if (value.parameter_byte_offset || value.parameter_address || value.parameter_memory || value.parameter_unused || value.parameter_fields ||
+        if (value.parameter_byte_offset || value.parameter_address || value.parameter_stack_address ||
+            value.parameter_memory || value.parameter_unused || value.parameter_fields ||
             (value.kind == ValueKind::Parameter && value.slot)) {
             const bool original = listed_parameter[value.id.value];
             const auto index = value.parameter_index;
             if (value.kind != ValueKind::Parameter || index >= function.parameters.size() ||
                 (!value.parameter_memory && *definition_block[value.id.value] != function.entry) ||
+                (value.parameter_stack_address && !value.parameter_address) ||
                 (value.parameter_memory && !value.parameter_byte_offset) ||
                 (value.parameter_byte_offset &&
                  (original || value.parameter_address || value.parameter_unused || value.slot)) ||

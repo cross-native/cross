@@ -442,7 +442,7 @@ protected:
     static std::vector<const ValuePiece*> argument_pieces(const ArgumentAssignment& assignment);
     // The pieces of a record or array argument: loads from its slot, or the
     // addresses of a copy that the callee owns.
-    bool aggregate_argument(const mir::ManagedValue& call, const mir::CallArgument& argument, machine::StackSlotId slot,
+    bool aggregate_argument(const mir::ManagedValue& call, const mir::CallArgument& argument, Address source,
                             const ArgumentAssignment& assignment,
                             std::optional<machine::StackSlotId> argument_area,
                             const std::unordered_map<const ValuePiece*, Register>& buffers,
@@ -478,7 +478,7 @@ protected:
     // Returns a record or array value: its pieces in the result registers,
     // or a copy at the addresses the caller passed, which an ABI that
     // returns the address takes back.
-    bool return_aggregate(const mir::ManagedTerminator& terminator, Instruction& result, machine::StackSlotId slot);
+    bool return_aggregate(const mir::ManagedTerminator& terminator, Instruction& result, Address source);
     // The final cells that the function returns: what the block's copy-out
     // stores, or an `inout` cell's initial value where it stores nothing.
     bool return_cells(const mir::ManagedTerminator& terminator, Instruction& result);

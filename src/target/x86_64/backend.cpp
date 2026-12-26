@@ -189,8 +189,8 @@ struct DynamicAbiKey {
         fields(loc, offset, bits, carrier, indirect, extension, copies, promotion);
     }
     void put(const ArgumentAssignment& value) {
-        const auto& [index, mode, pieces, shadows, indirect, size, align] = value;
-        fields(index, mode, pieces, shadows, indirect, size, align);
+        const auto& [index, mode, pieces, shadows, indirect, image_alignment, size, align] = value;
+        fields(index, mode, pieces, shadows, indirect, image_alignment, size, align);
     }
     void put(const AbiCursorUsage& value) {
         const auto& [cursor, count] = value;

@@ -1945,8 +1945,15 @@ void FunctionSelector::lower_parameter(const mir::ManagedValue& item) {
         return;
     }
     if (item.parameter_address) {
-        const auto address = incoming_piece(assignment.pieces.front(), word_bits_, item.location);
-        if (address) copy(reg(item.id), *address);
+        const auto& first = assignment.pieces.front();
+        if (assignment.indirect) {
+            const auto address = incoming_piece(first, word_bits_, item.location);
+            if (address) copy(reg(item.id), *address);
+        } else {
+            const auto slot = incoming_slot(static_cast<unsigned>(callee_stack_offset(first, *abi_)),
+                                            aggregate_bytes(entity.parameters[item.parameter_index].type), item.location);
+            copy(reg(item.id), slot_address(slot, 0));
+        }
         return;
     }
     if (item.parameter_byte_offset) {
@@ -2334,8 +2341,9 @@ void FunctionSelector::lower_call(const mir::ManagedValue& item) {
             std::optional<machine::StackSlotId> slot;
             if (vector_parts_.contains(id.value)) slot = vector_slot(id, true);
             else if (const auto found = aggregates_.find(id.value); found != aggregates_.end()) slot = found->second;
-            if (slot) {
-                if (!aggregate_argument(item, argument, *slot, assignment, argument_area, buffers, placements)) return;
+            if (slot || argument.in_memory) {
+                const auto source = slot ? Address::in_slot(*slot) : address_of(id, 8);
+                if (!aggregate_argument(item, argument, source, assignment, argument_area, buffers, placements)) return;
                 continue;
             }
         }
@@ -2675,17 +2683,18 @@ std::vector<const ValuePiece*> FunctionSelector::argument_pieces(const ArgumentA
     return pieces;
 }
 
-bool FunctionSelector::aggregate_argument(const mir::ManagedValue& call, const mir::CallArgument& argument, machine::StackSlotId slot,
+bool FunctionSelector::aggregate_argument(const mir::ManagedValue& call, const mir::CallArgument& argument, Address source,
                                           const ArgumentAssignment& assignment,
                                           std::optional<machine::StackSlotId> argument_area,
                                           const std::unordered_map<const ValuePiece*, Register>& buffers,
                                           std::vector<Placement>& placements) {
     const auto size = aggregate_bytes(argument.type);
+    const auto alignment = argument.in_memory ? aggregate_alignment(argument.type) : 16U;
     std::optional<machine::StackSlotId> copy_slot;
     if (assignment.indirect && !call.must_tail) {
         copy_slot = temporary_slot(size, std::max(16U, aggregate_alignment(argument.type)),
                                    "$argument.copy", call.location);
-        copy_bytes(Address::in_slot(*copy_slot), Address::in_slot(slot), size, 16);
+        copy_bytes(Address::in_slot(*copy_slot), source, size, alignment);
     }
     for (const auto* part : argument_pieces(assignment)) {
         const auto& piece = *part;
@@ -2695,7 +2704,7 @@ bool FunctionSelector::aggregate_argument(const mir::ManagedValue& call, const m
         }
         const auto offset = piece.value_bit_offset / 8U;
         if (const auto found = buffers.find(part); found != buffers.end()) {
-            copy_bytes(Address::at(found->second), Address::in_slot(slot, offset),
+            copy_bytes(Address::at(found->second), advanced(source, offset, 8),
                        (piece.indirect_value_bits + 7U) / 8U,
                        std::min(aggregate_alignment(argument.type), offset_alignment(offset)));
             placements.push_back({found->second, part});
@@ -2709,12 +2718,13 @@ bool FunctionSelector::aggregate_argument(const mir::ManagedValue& call, const m
         if (piece.location.kind == LocationKind::Stack) {
             copy_bytes(Address::in_slot(*argument_area,
                                         static_cast<std::int64_t>(piece.location.stack_offset)),
-                       Address::in_slot(slot, offset), (piece.value_bits + 7U) / 8U,
-                       std::min(offset_alignment(offset),
-                                offset_alignment(piece.location.stack_offset)));
+                       advanced(source, offset, 8), (piece.value_bits + 7U) / 8U,
+                       std::min({alignment, offset_alignment(offset),
+                                 offset_alignment(piece.location.stack_offset)}));
             continue;
         }
-        auto carrier = load_transported(Address::in_slot(slot, offset), piece, offset_alignment(offset));
+        auto carrier = load_transported(advanced(source, offset, 8), piece,
+                                        std::min(alignment, offset_alignment(offset)));
         if (!call.must_tail) carrier = extend_record_piece(carrier, piece);
         placements.push_back({carrier, &piece});
     }
@@ -2926,7 +2936,7 @@ bool FunctionSelector::can_sibling_call(const mir::ManagedValue& item, const hir
         // captured by the call itself, even for a read-only callee.
         sibling_access_.emplace(*source_, hir_, target_);
         sibling_frame_safe_ = std::ranges::none_of(source_->values, [](const mir::ManagedValue& value) {
-            return value.kind == mir::ValueKind::DynamicAlloca;
+            return value.kind == mir::ValueKind::DynamicAlloca || value.parameter_stack_address;
         });
         sibling_preserved_ = preserved_by_function(register_file(*abi_), subtarget_, options_, hir_, caller, facts_);
     }
@@ -2964,8 +2974,10 @@ void FunctionSelector::lower_terminator(const mir::ManagedTerminator& terminator
             memory_value(*terminator.value, assignment.indirect ? Address::at(result_addresses_.front().first)
                 : incoming_endpoint(assignment.pieces.front()), false);
         } else if (terminator.value && !tail_call_ &&
-            aggregates_.contains(terminator.value->value)) {
-            if (!return_aggregate(terminator, result, aggregates_.at(terminator.value->value))) return;
+            (terminator.in_memory || aggregates_.contains(terminator.value->value))) {
+            const auto source = terminator.in_memory ? address_of(*terminator.value, 8)
+                : Address::in_slot(aggregates_.at(terminator.value->value));
+            if (!return_aggregate(terminator, result, source)) return;
         } else if (terminator.value && !tail_call_ && vector_parts_.contains(terminator.value->value)) {
             const auto id = *terminator.value;
             if (layout_->results.size() == 1 && vector_register_pieces(id, layout_->results.front())) {
@@ -2975,7 +2987,7 @@ void FunctionSelector::lower_terminator(const mir::ManagedTerminator& terminator
                     move(physical, part);
                     result.uses.push_back(physical);
                 }
-            } else if (!return_aggregate(terminator, result, vector_slot(id, true))) return;
+            } else if (!return_aggregate(terminator, result, Address::in_slot(vector_slot(id, true)))) return;
         } else if (terminator.value && !tail_call_) {
             if (!held(*terminator.value)) return;
             if (layout_->results.size() != 1 || layout_->results.front().indirect) {
@@ -3063,13 +3075,16 @@ void FunctionSelector::lower_terminator(const mir::ManagedTerminator& terminator
     emit(std::move(result));
 }
 
-bool FunctionSelector::return_aggregate(const mir::ManagedTerminator& terminator, Instruction& result, machine::StackSlotId slot) {
+bool FunctionSelector::return_aggregate(const mir::ManagedTerminator& terminator, Instruction& result, Address source) {
     if (layout_->results.size() != 1) return false;
     const auto& assignment = layout_->results.front();
-    const auto type = value(*terminator.value).type;
+    const auto type = terminator.in_memory ? source_->result_type : value(*terminator.value).type;
+    // Aggregate temporaries have at least 16-byte alignment. A pointer
+    // to an existing object guarantees only the alignment of its type.
+    const auto alignment = terminator.in_memory ? aggregate_alignment(type) : 16U;
     if (assignment.indirect) {
         for (const auto& [address, piece] : result_addresses_) {
-            copy_bytes(Address::at(address), Address::in_slot(slot, piece->value_bit_offset / 8U),
+            copy_bytes(Address::at(address), advanced(source, piece->value_bit_offset / 8U, 8),
                        (piece->indirect_value_bits + 7U) / 8U,
                        std::min(16U, aggregate_alignment(type)));
         }
@@ -3096,12 +3111,13 @@ bool FunctionSelector::return_aggregate(const mir::ManagedTerminator& terminator
         if (!physical) return false;
         const auto offset = piece.value_bit_offset / 8U;
         placed.emplace_back(
-            load_transported(Address::in_slot(slot, offset), piece, offset_alignment(offset)),
+            load_transported(advanced(source, offset, 8), piece,
+                             std::min(offset_alignment(offset), alignment)),
             *physical);
     }
-    for (const auto& [source, physical] : placed) {
-        const auto destination = hard_register(physical, source.mode.bits);
-        move(destination, source);
+    for (const auto& [part, physical] : placed) {
+        const auto destination = hard_register(physical, part.mode.bits);
+        move(destination, part);
         result.uses.push_back(destination);
     }
     return true;

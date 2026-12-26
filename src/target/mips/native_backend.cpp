@@ -4462,7 +4462,16 @@ private:
                     }
                     receive_piece(value.defs.front(), projected, false, &abi, value.location, selected);
                 } else if (value.parameter_address) {
-                    receive_piece(value.defs.front(), assignment.pieces.front(), true, &abi, value.location, selected);
+                    const auto& first = assignment.pieces.front();
+                    if (assignment.indirect) {
+                        receive_piece(value.defs.front(), first, true, &abi, value.location, selected);
+                    } else {
+                        auto address = target_instruction(Opcode::IncomingAddress, value.location);
+                        address.defs = value.defs;
+                        address.operands = {immediate_operand(callee_stack_offset(first, abi), 0,
+                                                              value.defs.front().mode)};
+                        selected.push_back(std::move(address));
+                    }
                     selected.back().parameter_address = true;
                 } else if ((parameter.mode == ParameterMode::In || named_endpoint(parameter.physical_location)) &&
                            is_aggregate(hir_, parameter.type)) {

@@ -17,8 +17,17 @@ if(NOT selected MATCHES "\\$rax:i64, \\$xmm0:i64 = call @host_mixed, \\$rdi:i64,
     message(FATAL_ERROR "Expected explicit mixed-record pieces and result stores\n${selected}")
 endif()
 
-if(NOT selected MATCHES "x86.abi.copy incoming" OR
-   NOT selected MATCHES "x86.abi.copy[^
+if(LEVEL STREQUAL "O0")
+    if(NOT selected MATCHES "x86.abi.copy incoming")
+        message(FATAL_ERROR "Expected a copy of the stack parameter at O0\n${selected}")
+    endif()
+elseif(NOT selected MATCHES "x86.abi.address incoming, [^\n]*parameter-address" OR
+       NOT selected MATCHES "x86.abi.address incoming[+]24, [^\n]*parameter-address" OR
+       selected MATCHES "x86.abi.copy incoming")
+    message(FATAL_ERROR "Expected direct use of both incoming stack records\n${selected}")
+endif()
+
+if(NOT selected MATCHES "x86.abi.copy[^
 ]*outgoing" OR
    NOT selected MATCHES "\\$rax:i64 = call @host_memory_sysv" OR
    NOT selected MATCHES "\\$rax:i64 = call @host_memory_ms" OR

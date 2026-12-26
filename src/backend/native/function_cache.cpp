@@ -103,8 +103,8 @@ public:
         const auto& [id, type, kind, unary, binary, cast, intrinsic, atomic, memory_order,
             failure_order, is_volatile_access, must_tail, bound, undefines_memory, keep_in_loop,
             array_bounds_trap, partial_update_read, copy_out_read, aggregate_initializer_store,
-            parameter_address, parameter_memory, parameter_unused, parameter_fields, parameter_index,
-            parameter_byte_offset, integer, integer_high, location, inline_site, operands,
+            parameter_address, parameter_stack_address, parameter_memory, parameter_unused, parameter_fields,
+            parameter_index, parameter_byte_offset, integer, integer_high, location, inline_site, operands,
             call_arguments, incoming, effect_input, effect_output, slot, callee, call_signature,
             label, object, memory_alignment, type_classes, access_record, access_offset, access_begin, access_end,
             bit_field_region, lane_access, variadic_state, instruction_form, call_probe, rare] = node;
@@ -115,8 +115,8 @@ public:
         fields(id, type, kind, unary, binary, cast, intrinsic, atomic, memory_order,
             failure_order, is_volatile_access, must_tail, undefines_memory,
             partial_update_read, copy_out_read, aggregate_initializer_store,
-            parameter_address, parameter_memory, parameter_unused, parameter_fields, parameter_index,
-            parameter_byte_offset, integer, integer_high, location, inline_site, operands,
+            parameter_address, parameter_stack_address, parameter_memory, parameter_unused, parameter_fields,
+            parameter_index, parameter_byte_offset, integer, integer_high, location, inline_site, operands,
             call_arguments, incoming, effect_input, effect_output, slot, callee, call_signature,
             label, object, memory_alignment, type_classes, access_record, access_offset, access_begin, access_end,
             bit_field_region, lane_access, variadic_state, instruction_form, call_probe, rare);
