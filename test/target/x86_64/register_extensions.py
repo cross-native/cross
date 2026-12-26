@@ -18,7 +18,8 @@ for level in ("O2", "O3", "Os", "Oz"):
     subprocess.run([cc, "-target", "x86_64-unknown-linux-gnu", "-mabi=sysv_abi",
                     "-" + level, "-fno-eval-calls", "-S", source, "-o", asm], check=True)
     program = asm.read_text()
-    for name, mnemonic in (("scan_bytes", "movzbl"), ("scan_words", "movzwl")):
+    for name, mnemonic in (("scan_bytes", "movzbl"), ("scan_words", "movzwl"),
+                           ("rotate_mask", "movzwl")):
         body = program.split(f"\n{name}:\n", 1)[1].split(f".size {name},", 1)[0]
         if re.search(rf"^\s*{mnemonic}\s+%", body, re.M):
             raise RuntimeError(f"{name} at {level} re-extends a register after the loaded test")

@@ -108,6 +108,14 @@ unsigned result_facts(machine::Instruction& inst, Opcode op, machine::Register d
         return dest.mode == machine::i32 ? Zero32To64 : 0U;
     }
     if (dest.kind != machine::RegisterKind::Physical || inst.may_store) return 0;
+    // A word operation leaves bits 16 through 63 alone. It can
+    // change the sign of the low word but cannot dirty a zero upper
+    // half left by the load (or a dword copy of it).
+    if (dest.mode == machine::i16 && (facts[dest.id] & Zero16To32) &&
+        (op == Opcode::SimdAndw || op == Opcode::SimdOrw || op == Opcode::SimdXorw ||
+         op == Opcode::SimdAddw || op == Opcode::ScalarRolw || op == Opcode::SimdMovw ||
+         op == Opcode::ScalarFoldedAnd || op == Opcode::ScalarFoldedOr || op == Opcode::ScalarFoldedXor))
+        return Zero16To32 | ((facts[dest.id] & Zero32To64) ? Zero32To64 | Sign32To64 : 0U);
     const auto ext = extension(op);
     const auto source = register_source(inst, dest);
     const unsigned incoming = source ? facts[source->id] : 0;
@@ -140,6 +148,7 @@ void transfer(const machine::Function& fn, machine::Instruction& inst, Facts& fa
                          inst.defs.front().kind == machine::RegisterKind::Physical;
     if (inst.patch || inst.frame_effect || (!address && !explicit_simd_form(inst.opcode) &&
         op != Opcode::SpillSave && op != Opcode::SpillRestore &&
+        op != Opcode::ScalarFoldedAnd && op != Opcode::ScalarFoldedOr && op != Opcode::ScalarFoldedXor &&
         op != Opcode::ScalarPointerLoad && op != Opcode::ScalarIndexedLoad &&
         op != Opcode::ScalarPointerStore && op != Opcode::ScalarIndexedStore && op != Opcode::PhiMove)) {
         facts = {};

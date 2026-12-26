@@ -40,6 +40,12 @@
     return (i64)v;
 }
 
+// The rotate and the mask write the low word only. A high sign
+// bit in their result must not introduce a sign extension.
+[[noinline]] global u64 rotate_mask(in const u16 *p, in const u16 *q) {
+    return (u64)(u16)($::bswap(*p) & *q);
+}
+
 global i32 test_entry() {
     u8 bytes[3] = {1u8, 127u8, 254u8};
     u16 words[3] = {1u16, 32767u16, 65534u16};
@@ -52,5 +58,7 @@ global i32 test_entry() {
         unsigned_dword(wide, 0u32, (bool)0) != 0xfedcba80u64) return 5;
     if (signed_dword((i32)0x80000001u32, -1i16, (bool)0) != -2147483647i64 ||
         signed_dword(9i32, -12345i16, (bool)1) != -12345i64) return 6;
+    if (rotate_mask(&words[1], &words[2]) != 0xff7eu64 ||
+        rotate_mask(words, &words[2]) != 0x0100u64) return 7;
     return 0;
 }
