@@ -11197,8 +11197,10 @@ private:
         auto returning = spill_register_file(function, scratch_temporaries, local_splits, true);
         std::optional<native::CallPreservation> preservation;
         if (frame_values) {
-            // Some custom interfaces preserve every FPR. Use a preserved
-            // short range only after exhausting the free volatile choices.
+            // For frame values the scratch registers alone may not suffice.
+            // Try the remaining legal colors last. New volatile writes enter
+            // the private clobber summary later, and preserved ones are saved
+            // below.
             const auto full = register_file(function);
             preservation = native::call_preservation(full, subtarget_.target(), *abi_model(function.abi),
                                                       pic_ != PicModel::None, physical_register_id);
@@ -11207,8 +11209,7 @@ private:
             for (std::size_t cls = 0; cls < returning.classes.size(); ++cls) {
                 auto& colors = returning.classes[cls].order;
                 for (auto candidate : full.classes[cls].order) {
-                    if (!full.available(candidate) || !preservation->preserved_bits[candidate.first] ||
-                        std::ranges::find(colors, candidate) != colors.end()) continue;
+                    if (!full.available(candidate) || std::ranges::find(colors, candidate) != colors.end()) continue;
                     colors.push_back(candidate);
                 }
             }

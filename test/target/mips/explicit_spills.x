@@ -483,10 +483,17 @@ global f32 singles[24];
     return result;
 }
 
+// This private callee needs three FPRs even when every value has a home.
+[[noinline, runtime_only]] static f32 signed_magnitude(in f32 x, in f32 y) {
+    return $::copysign(x, y);
+}
+
 global i32 test_entry() {
     for (u32 i = 0u32; i < 32u32; ++i) words[i] = i * 17u32 + 3u32;
     for (u32 i = 0u32; i < 24u32; ++i) singles[i] = (f32)(i + 1u32);
     i32 bad = 0;
+    if (signed_magnitude(3.0f32, -0.0f32) != -3.0f32) ++bad;
+    if (signed_magnitude(-5.0f32, 0.0f32) != 5.0f32) ++bad;
     if (integer_ring(0u32) != 0u32) ++bad;
     if (integer_ring(1u32) != 15456u32) ++bad;
     if (integer_ring(2u32) != 108208u32) ++bad;
