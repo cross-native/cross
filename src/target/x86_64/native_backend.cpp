@@ -1619,6 +1619,14 @@ bool optimizing_for_size(const CompilerOptions& options) {
            options.optimize_for == OptimizationGoal::MinimumSize;
 }
 
+// A fixed page step and touch take at most eleven bytes. Three still
+// cost less than the probe loop with its two saved scratch registers.
+constexpr std::uint32_t short_probe_bytes = 3 * 4096;
+
+bool short_probe(const CompilerOptions& options, ObjectFormat format) {
+    return optimizing_for_size(options) && format == ObjectFormat::Elf && !options.unwind_records;
+}
+
 bool double_literal_pool(const CompilerOptions& options) {
     return options.code_model != CodeModel::Medium &&
            options.code_model != CodeModel::Large;
@@ -25399,9 +25407,11 @@ private:
         };
         auto pushed = place_frame(realigned_local_frame,
                                    !realigned_local_frame && !dynamic_stack);
-        // The probe program has its own pushes and unwind transitions.
-        // Keep its move slots in the established probing layout.
-        if (pushed != 0 && offset + pushed > max_unprobed_frame_storage)
+        // Only the probe loop needs move slots. Direct page steps
+        // start below the pushed registers and have ordinary CFA rules.
+        const auto push_limit = short_probe(options_, subtarget_.object_format())
+            ? short_probe_bytes - 8U : max_unprobed_frame_storage;
+        if (pushed != 0 && offset + pushed > push_limit)
             pushed = place_frame(false, false);
         const bool coff =
             subtarget_.object_format() == ObjectFormat::Coff;
@@ -27571,7 +27581,16 @@ private:
             seh_record({SehEndPrologue});
         }
 
-        if (probe) {
+        if (probe && !realigned && !prefix && !dynamic && local <= short_probe_bytes &&
+            short_probe(options_, format_)) {
+            for (auto remaining = local; remaining;) {
+                const auto step = std::min(remaining, 4096U);
+                adjust(-static_cast<std::int32_t>(step));
+                place(frame_form(Opcode::SimdTestb, function.location,
+                    {frame_number(0), machine::FrameAddressOperand{sp, 0}}, {}, true, false, true));
+                remaining -= step;
+            }
+        } else if (probe) {
             const auto frame_prefix = prefix + (anchored ? 8U : 0U);
             const auto scratch_base = frame.has_frame_pointer ? fp : sp;
             const auto scratch_offset = [&](std::uint32_t word) {

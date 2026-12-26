@@ -17,6 +17,14 @@ for level in ("O1", "O2", "Os", "Oz"):
         frame = int(re.search(r"\tsubq\t\$(\d+), %rsp", bodies[name])[1])
         near = [int(offset or 0) < 128 for offset in re.findall(r"(\d*)\(%rsp\)", bodies[name])]
         assert frame > 600 and near and all(near), (level, name, bodies[name])
+    if level in ("Os", "Oz"):
+        pages = bodies["pages"]
+        assert pages.count("subq\t$4096, %rsp") == 2, pages
+        assert pages.count("testb\t$0, (%rsp)") == 3, pages
+        cfi = subprocess.check_output([*command, "-fno-ipa-ra", "-funwind-tables", "-S", "-o", "-"], text=True)
+        frame = cfi.split("\npages:\n", 1)[1].split("\n.size", 1)[0]
+        assert "pushq" in frame and "popq" in frame, frame
+        assert len(re.findall(r"subq\s+\$4096, %rsp\n\.cfi_def_cfa_offset [0-9]+\n\s+testb", frame)) == 2, frame
     obj = f"order-{level}.o"
     subprocess.check_call([*command, "-c", "-o", obj])
     subprocess.check_call([host_cxx, "-no-pie", "-DCROSS_ENTRY=test_entry", runner, obj, "-o", "order"])
