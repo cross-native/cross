@@ -103,10 +103,51 @@ global u32 lane_walk(u32 *base) {
     return sum;
 }
 
+[[runtime_only, noinline]]
+global u32 lane_choice(u32 *p, u32 *q) {
+    u32 sum = 0;
+    for (u32 i = 0; i < 64; ++i) {
+        u32 *base = (i & 1) ? p : q;
+        sum += base[3 * i];
+    }
+    return sum;
+}
+
+[[runtime_only, noinline]]
+global u32 lane_swap(u32 *p, u32 *q) {
+    u32 sum = 0;
+    for (u32 i = 0; i < 64; ++i) {
+        sum += p[3 * i];
+        u32 *previous = p;
+        p = q;
+        q = previous;
+    }
+    return sum;
+}
+
+[[runtime_only, noinline]]
+global void lane_store(u32 *base) {
+    for (u32 i = 0; i < 64; ++i) {
+        base[3 * i] = i;
+        base = base + 1;
+    }
+}
+
 global i32 loop_unrolling_entry() {
     u32 values[256];
-    for (u32 i = 0; i < 256; ++i) values[i] = i;
+    u32 other[256];
+    for (u32 i = 0; i < 256; ++i) {
+        values[i] = i;
+        other[i] = i + 5;
+    }
     if (lane_walk(&values[0]) != 8064) return 0;
+    if (lane_choice(&values[0], &other[0]) != 6208) return 0;
+    if (lane_swap(&values[0], &other[0]) != 6208) return 0;
+    lane_store(&values[0]);
+    for (u32 i = 0; i < 256; ++i) {
+        if (values[i] != ((i & 3) ? i : i / 4)) return 0;
+    }
+
     u64 data[5];
     u64 stored[5];
     data[0] = 1;

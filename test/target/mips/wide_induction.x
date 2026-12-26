@@ -27,8 +27,23 @@
     return (u32)(value >> 32);
 }
 
+// Both arms reach the update. Neither establishes the bound there.
+[[noinline]] global u32 both_continue(u32 n) {
+    u32 i = 0;
+    u32 count = 0;
+    volatile u64 value = 0;
+    for (;;) {
+        if (i < (n & 0x80000000u32)) value = 7;
+        else value = (u64)i;
+        if (++count == 3) break;
+        i += 0x80000000u32;
+    }
+    return (u32)(value >> 32);
+}
+
 global i32 test_entry() {
     if (header_view(0x80000000u32)) return 1;
     if (reverse_view(0)) return 2;
+    if (both_continue(0)) return 3;
     return 0;
 }
