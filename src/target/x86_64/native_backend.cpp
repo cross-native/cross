@@ -30476,7 +30476,8 @@ private:
                 op.operands.push_back(immediate_operand(static_cast<std::uint64_t>(offset), 0, machine::i64, true));
                 return true;
             }
-            if (index) return false;
+            if (index && (op.operands.size() != 2 || !op.may_load || op.may_store ||
+                          (!extension_form(op.opcode) && !integer_move_form(op.opcode)))) return false;
             for (auto& operand : op.operands) {
                 auto* address = std::get_if<machine::FrameAddressOperand>(&operand);
                 if (!address || address->base != dest) continue;
@@ -30484,11 +30485,170 @@ private:
                 if (!std::in_range<std::int32_t>(offset)) return false;
                 *address = {base, static_cast<std::int32_t>(offset)};
                 *use = base;
+                if (index) {
+                    op.uses.push_back(*index);
+                    op.operands.insert(op.operands.begin() + 1,
+                                       {register_operand(*index), immediate_operand(scale, 0, machine::i64)});
+                }
                 return true;
             }
             return false;
         }
         return false;
+    }
+
+    // A copy introduced by allocation can separate the two-address
+    // operation from its real source. LEA has an independent destination.
+    bool copy_to_lea(machine::Instruction& op, machine::Register from, machine::Register to) const {
+        using O = Opcode;
+        using I = Instruction;
+        if (op.defs.empty() || op.defs.front() != to || op.operands.empty() ||
+            op.operands.back() != register_operand(to) || op.may_load || op.may_store ||
+            op.patch || op.has_side_effects || op.frame_effect || !op.clobbers.empty()) return false;
+        const auto bits = to.mode.bits;
+        const bool wide = bits == 64;
+        if ((!wide && bits != 32) || from.mode != to.mode) return false;
+        const auto lea = wide ? I::Leaq : I::Leal;
+        const auto move = wide ? I::Movq : I::Movl;
+        const auto shift = op.opcode == SimdSelection::alu_form(O::Shl, bits);
+        const auto alu = shift ? (wide ? I::Shlq : I::Shll) : (wide ? I::Addq : I::Addl);
+        if (!subtarget_.has_instruction(lea) || (!optimizing_for_size(options_) &&
+            (subtarget_.latency(lea) > subtarget_.latency(alu) + subtarget_.latency(move) ||
+             subtarget_.instruction_cost(lea).issue >= subtarget_.instruction_cost(alu).issue +
+                                                      subtarget_.instruction_cost(move).issue))) return false;
+        const auto* literal = std::get_if<machine::ImmediateOperand>(&op.operands.front());
+        from.mode = machine::i64;
+        if (shift) {
+            if (!literal || literal->value < 1 || literal->value > 3 || from.id == fixed_gpr("rsp", machine::i64).id)
+                return false;
+            // Without a base the encoding has a compulsory disp32.
+            const bool twice = literal->value == 1;
+            if (!twice && optimizing_for_size(options_)) return false;
+            const auto scale = twice ? 1U : 1U << literal->value;
+            op.opcode = wide ? O::ScalarLeaqIndexed : O::ScalarLealIndexed;
+            op.operands = {twice ? register_operand(from) : immediate_operand(0, 0, machine::i64),
+                           register_operand(from), immediate_operand(scale, 0, machine::i64),
+                           immediate_operand(0, 0, machine::i64), register_operand(to)};
+            op.uses = {from};
+            if (twice) op.uses.push_back(from);
+        } else {
+            std::int64_t offset;
+            if (op.opcode == SimdSelection::step_form(bits, true)) offset = 1;
+            else if (op.opcode == SimdSelection::step_form(bits, false)) offset = -1;
+            else {
+                const bool sub = op.opcode == SimdSelection::alu_form(O::Sub, bits);
+                if (!literal || (!sub && op.opcode != SimdSelection::alu_form(O::Add, bits))) return false;
+                offset = wide ? static_cast<std::int64_t>(literal->value) : static_cast<std::int32_t>(literal->value);
+                if (!std::in_range<std::int32_t>(offset)) return false;
+                if (sub) offset = -offset;
+                if (!std::in_range<std::int32_t>(offset)) return false;
+            }
+            op.opcode = wide ? O::FrameLea : O::ScalarLeal;
+            op.operands = {machine::FrameAddressOperand{from, static_cast<std::int32_t>(offset)}, register_operand(to)};
+            op.uses = {from};
+        }
+        op.ties.clear();
+        std::erase(op.defs, machine::Register::physical_register(flags_storage, machine::i64));
+        return true;
+    }
+
+    // A compare, test or extending move can read a narrow part of
+    // the original register. Do not change any address or tied use.
+    static bool forward_low_copy(const machine::Function& function, machine::Instruction& op,
+                                 machine::Register from, machine::Register to, const native::LiveSet& after) {
+        const auto same = [&](auto reg) { return register_unit(function, reg) == to.id; };
+        if (op.patch || op.frame_effect || op.has_side_effects || op.may_store || !op.ties.empty() ||
+            (after.contains(to.id) && !std::ranges::any_of(op.defs, same))) return false;
+        const bool extend = extension_form(op.opcode);
+        const auto bits = to.mode.bits;
+        const auto compare = [&](unsigned width) {
+            return op.opcode == SimdSelection::compare_form(width, false) ||
+                   op.opcode == SimdSelection::compare_form(width, true);
+        };
+        if (!extend && !compare(8) && !compare(16) && !compare(32) && !compare(64)) return false;
+        auto count = std::ranges::count_if(op.uses, same);
+        if (!count) return false;
+        for (const auto& operand : op.operands) {
+            if (extend && &operand != &op.operands.front()) break;
+            const auto* reg = std::get_if<machine::RegisterOperand>(&operand);
+            if (reg && same(reg->value)) {
+                if (reg->value.mode.bits > bits || reg->value.mode.bits > from.mode.bits) return false;
+                --count;
+            }
+        }
+        if (count || std::ranges::any_of(op.uses, [&](auto reg) {
+                return same(reg) && reg.kind != machine::RegisterKind::Physical;
+            })) return false;
+        for (auto& operand : op.operands) {
+            if (extend && &operand != &op.operands.front()) break;
+            if (auto* reg = std::get_if<machine::RegisterOperand>(&operand); reg && same(reg->value))
+                reg->value.id = from.id;
+        }
+        for (auto& use : op.uses) if (same(use)) use.id = from.id;
+        return true;
+    }
+
+    bool fold_integer_copy(const machine::Function& function, std::span<machine::Instruction> code,
+                           std::size_t i, const std::vector<bool>& removed,
+                           const std::vector<native::LiveSet>& after) const {
+        const auto& copy = code[i];
+        if ((!integer_move_form(copy.opcode) && !extension_form(copy.opcode)) ||
+            copy.uses.size() != 1 || copy.defs.empty() || copy.operands.size() != 2 ||
+            copy.patch || copy.frame_effect || copy.has_side_effects || !copy.clobbers.empty() ||
+            copy.may_load || copy.may_store) return false;
+        const auto src = copy.uses.front();
+        const auto dst = copy.defs.front();
+        const auto integer = [](auto reg) {
+            const auto* view = reg.kind == machine::RegisterKind::Physical ? canonical_storage_view({reg.id}) : nullptr;
+            return view && view->register_class == RegisterClass::integer && view->storage_name != "rsp";
+        };
+        if (!integer(src) || !integer(dst) || copy.operands[0] != register_operand(src) ||
+            copy.operands[1] != register_operand(dst)) return false;
+        for (auto j = i + 1; j < code.size() && j <= i + 8; ++j) {
+            if (removed[j]) continue;
+            auto& op = code[j];
+            if (op.kind != machine::InstructionKind::Target || op.patch || op.frame_effect) return false;
+            if (reads_unit(function, op, dst.id)) {
+                if (!after[j].contains(flags_storage.value) && copy_to_lea(op, src, dst)) return true;
+                return options_.cprop_registers && forward_low_copy(function, op, src, dst, after[j]);
+            }
+            for (const auto* writes : {&op.defs, &op.clobbers})
+                for (const auto reg : *writes)
+                    if (const auto id = register_unit(function, reg); id && (*id == src.id || *id == dst.id))
+                        return false;
+        }
+        return false;
+    }
+
+    // A word-sized intersection followed only by a low-bit test need
+    // not preserve the high half of its physical destination.
+    static void widen_tested_word(const machine::Function& function, std::span<machine::Instruction> code,
+                                  std::size_t i, const std::vector<bool>& removed,
+                                  const std::vector<native::LiveSet>& after) {
+        auto& op = code[i];
+        if (op.opcode != Opcode::SimdAndw || op.patch || op.may_load || op.may_store || op.has_side_effects ||
+            op.uses.size() != 2 || op.defs.empty() || op.operands.size() != 2 ||
+            after[i].contains(flags_storage.value)) return;
+        const auto dest = op.defs.front();
+        if (dest.kind != machine::RegisterKind::Physical || op.operands.back() != register_operand(dest) ||
+            op.operands.front() != register_operand(op.uses.front()) || op.uses.back() != dest) return;
+        for (auto k = i + 1; k < code.size() && k <= i + 8; ++k) {
+            if (removed[k]) continue;
+            const auto& test = code[k];
+            if (test.kind != machine::InstructionKind::Target || test.patch || test.frame_effect) return;
+            if (!reads_unit(function, test, dest.id)) {
+                if (!integer_move_form(test.opcode) || test.defs.empty() ||
+                    register_unit(function, test.defs.front()) == dest.id) return;
+                continue;
+            }
+            if ((test.opcode != Opcode::SimdTestb && test.opcode != Opcode::SimdTestw) ||
+                after[k].contains(dest.id) || test.may_load || test.may_store) return;
+            op.opcode = Opcode::SimdAndl;
+            op.defs.front().mode = machine::i32;
+            for (auto& use : op.uses) use.mode = machine::i32;
+            for (auto& arg : op.operands) std::get<machine::RegisterOperand>(arg).value.mode = machine::i32;
+            return;
+        }
     }
 
     void compact_integer_forms(machine::Function& function) const {
@@ -30623,6 +30783,14 @@ private:
                     if (!unneeded && fold_stored_constant(function, code, i, removed, after)) unneeded = 1;
                     while (unneeded) discard(i - --unneeded);
                 }
+            }
+            if (options_.peephole2 && !hir_.function(function.source).naked) {
+                walk();
+                for (auto i = code.size(); i-- > 0;)
+                    if (!removed[i] && fold_integer_copy(function, code, i, removed, after)) discard(i);
+                walk();
+                for (std::size_t i = 0; i < code.size(); ++i)
+                    if (!removed[i]) widen_tested_word(function, code, i, removed, after);
             }
             if (options_.peephole2 && optimizing_for_size(options_) && !hir_.function(function.source).naked) {
                 walk();
@@ -32975,7 +33143,11 @@ private:
                 displacement = offset_bytes(place.offset, base);
             } else if (const auto* place = std::get_if<machine::FrameAddressOperand>(&operand)) {
                 const auto base = number(place->base).value_or(0);
-                address = (base & 7U) == 4;
+                const auto at = static_cast<std::size_t>(&operand - op.operands.data());
+                indexed = at + 2 < op.operands.size() &&
+                    std::holds_alternative<machine::RegisterOperand>(op.operands[at + 1]) &&
+                    std::holds_alternative<machine::ImmediateOperand>(op.operands[at + 2]);
+                address = indexed || (base & 7U) == 4;
                 displacement = offset_bytes(place->offset, base);
             } else if (std::holds_alternative<machine::AbiStackOperand>(operand)) {
                 address = displacement = 1;
@@ -32985,6 +33157,8 @@ private:
                 displacement = 4;
             }
         }
+        if (literal && (op.opcode == Opcode::ScalarLealIndexed || op.opcode == Opcode::ScalarLeaqIndexed))
+            return 7U + (rex || op.opcode == Opcode::ScalarLeaqIndexed);
         if (!registers.empty() && registers.back().mode.bits) bits = registers.back().mode.bits;
         const bool raw = displacement == 0 && address == 0 && (op.may_load || op.may_store || lea_form(op.opcode) ||
             op.opcode == Opcode::ScalarIndexedPointer);
@@ -33005,7 +33179,7 @@ private:
             else if (op.opcode == Opcode::ScalarPointerStore) bits = registers.size() > 1 ? registers[1].mode.bits : bits;
             else if (op.opcode == Opcode::ScalarIndexedStore) bits = registers.size() > 2 ? registers[2].mode.bits : bits;
             else if (!literal && first) bits = registers.front().mode.bits;
-        } else if (!literal && !trailing.empty()) {
+        } else if (!indexed && !literal && !trailing.empty()) {
             literal = trailing.front();
         }
         // A reload has just the slot as operand. Its register is a definition.
@@ -33733,6 +33907,8 @@ private:
             const auto scale = integer(2);
             if (const auto* symbol = std::get_if<machine::SymbolOperand>(&value.operands.front()))
                 append(indexed_symbol(*symbol, render_register(reg(1)), scale));
+            else if (std::holds_alternative<machine::ImmediateOperand>(value.operands.front()))
+                append("(," + render_register(reg(1)) + "," + std::to_string(scale) + ")");
             else append((displacement == 0 ? std::string{} : std::to_string(displacement)) +
                    "(" + render_register(reg(0)) + "," + render_register(reg(1)) +
                    (scale == 1 && value.opcode != Opcode::ScalarIndexedPointer ? "" : "," + std::to_string(scale)) + ")");

@@ -6,6 +6,16 @@
 struct Bank { uint32_t head[53], words[16]; };
 struct Cells { uint32_t prefix[53], data[12]; };
 extern "C" {
+uint64_t double_bits(double);
+uint32_t scaled_pair(uint64_t, uint32_t);
+uint32_t shifted_low(uint64_t, uint32_t*);
+uint32_t next_low(uint64_t, uint32_t*);
+uint32_t live_carry(uint32_t, uint32_t);
+int flag_pair(uint16_t, uint16_t);
+int live_pair(uint16_t, uint16_t);
+uint64_t keep_high(uint64_t, uint32_t);
+uint32_t counted(uint32_t, uint32_t, uint32_t*);
+uint32_t moved(uint64_t, uint64_t);
 uint32_t poll(Cells*);
 void publish(Cells*, uint64_t, uint32_t);
 uint32_t read_at(Cells*, uint64_t);
@@ -63,6 +73,18 @@ int cmp_multiple(int32_t*, int64_t, int32_t);
 }
 
 int main() {
+    assert(double_bits(1.0) == 0x7fe0000000000000ULL);
+    const uint64_t x = 0x12000000ffffffffULL;
+    uint32_t low = 0;
+    assert(scaled_pair(x, 12) == 92);
+    assert(shifted_low(x, &low) == x >> 32 && low == 0xfffffff8);
+    assert(next_low(x, &low) == x >> 32 && low == 0);
+    assert(live_carry(UINT32_MAX, 13) == 13 && live_carry(15, 13) == 31);
+    assert(flag_pair(0xffff, 0xfffb) == 2 && flag_pair(32772, 4) == 1);
+    assert(live_pair(0x1234, 4) == 0x1234 && live_pair(123, 0xaaaa) == 0xaaaa);
+    assert(keep_high(x, UINT32_MAX) == x && keep_high(x, 0) == UINT32_MAX);
+    assert(counted(2, 6, &low) == 15 && low == 7);
+    assert(moved(x, 7) == 7);
     Cells cells{};
     auto ptr = cells.data + 2;
     assert(observed(cells.data, 2) == 1);

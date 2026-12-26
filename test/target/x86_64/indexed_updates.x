@@ -101,3 +101,14 @@ global void other_updates(u32 [[atomic]] *p, u32 v) {
     $::atomic_fetch_or(p, 16u32, $::memory::relaxed);
     $::atomic_fetch_xor(p, v, $::memory::acquire);
 }
+
+global u32 scaled_pair(u64 a, u32 b) { return ((u32)a << 2) + (b << 3); }
+global u32 shifted_low(u64 x, u32 *p) { *p = (u32)x << 3; return (u32)(x >> 32); }
+global u32 next_low(u64 x, u32 *p) { *p = (u32)x + 1; return (u32)(x >> 32); }
+global u32 live_carry(u32 a, u32 b) { u32 c = a + 1; if (c < a) return b; return c ^ a; }
+global i32 flag_pair(u16 x, u16 y) { return (x & y & 4) ? 1 : 2; }
+global i32 live_pair(u16 x, u16 y) { return (x & y & 4) ? x : y; }
+global u64 keep_high(u64 x, u32 y) { u32 k = (u32)x; return (k == y ? x : k); }
+global u32 counted(u32 a, u32 x, u32 *p) { u32 y = x + 1; *p = y; return a + y + x; }
+global u32 moved(u64 a, u64 b) { u32 x = (u32)a; return (x + 1) * (u32)(a >> 32) + (u32)b; }
+global u64 double_bits(f64 x) { return *(u64 *)&x << 1; }
