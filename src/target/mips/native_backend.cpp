@@ -24007,11 +24007,13 @@ private:
             return total;
         };
         auto pending = later;
+        std::vector<std::size_t> ready;
+        for (std::size_t node = 0; node < count; ++node)
+            if (!pending[node]) ready.push_back(node);
         while (placed.size() < count) {
             std::optional<std::size_t> best;
             std::tuple<double, double, bool, bool> best_cost;
-            for (auto node = count; node-- > 0;) {
-                if (rank[node] != count || pending[node] != 0) continue;
+            for (const auto node : ready) {
                 const auto here = cost(node, 0);
                 const auto sooner = cost(node, 1);
                 // Keep an independent boundary move available to separate
@@ -24024,7 +24026,7 @@ private:
                 const bool waits = at(node).may_store && !silent[node] && !emitted.empty() &&
                     accesses[emitted.back()];
                 const std::tuple candidate{here, here - std::min(here, sooner), argument_move, waits};
-                if (!best || candidate < best_cost) {
+                if (!best || candidate < best_cost || (candidate == best_cost && node > *best)) {
                     best = node;
                     best_cost = candidate;
                 }
@@ -24044,7 +24046,9 @@ private:
             }
             if (movable[*best]) --unplaced_movable;
             moving = moving && !blocks[*best] && moved < slots;
-            for (const auto before : earlier[*best]) --pending[before];
+            std::erase(ready, *best);
+            for (const auto before : earlier[*best])
+                if (--pending[before] == 0) ready.push_back(before);
         }
         AllocatedSchedule result;
         result.order.assign(placed.rbegin(), placed.rend());
