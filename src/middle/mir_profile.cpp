@@ -470,7 +470,8 @@ std::uint64_t sample_working_set_count(const ManagedModule& module, unsigned per
     return sample::working_set_count(std::move(counts), permille);
 }
 
-void assign_discriminators(ManagedFunction& function) {
+template <class Function, class Set>
+static void number_lines(Function& function, Set set) {
     // An inlined call (plus one, zero outside any), a written file, and
     // a line.
     using Line = std::tuple<std::uint32_t, std::uintptr_t, unsigned>;
@@ -482,8 +483,7 @@ void assign_discriminators(ManagedFunction& function) {
     }
     for (auto& block : function.blocks) {
         std::map<Line, unsigned> here;
-        const auto assign = [&](SourceLocation& location,
-                                std::optional<InlineSiteId> site) {
+        const auto assign = [&](auto& location, std::optional<InlineSiteId> site, std::size_t index) {
             if (!location.valid()) return;
             const auto written = written_location(location);
             if (!written.valid()) return;
@@ -491,14 +491,21 @@ void assign_discriminators(ManagedFunction& function) {
                             reinterpret_cast<std::uintptr_t>(written.file), written.line};
             const auto [found, inserted] = here.try_emplace(line, 0U);
             if (inserted) found->second = next[line]++;
-            location.discriminator = found->second;
+            set(location, index, found->second);
         };
         for (const auto id : block.values) {
             auto& value = function.values[id.value];
-            assign(value.location, value.inline_site);
+            assign(value.location, value.inline_site, id.value);
         }
-        assign(block.terminator.location, block.terminator.inline_site);
+        assign(block.terminator.location, block.terminator.inline_site,
+               function.values.size() + block.id.value);
     }
+}
+
+void assign_discriminators(ManagedFunction& function) {
+    number_lines(function, [](SourceLocation& location, std::size_t, unsigned discriminator) {
+        location.discriminator = discriminator;
+    });
 }
 
 void assign_discriminators(ManagedModule& module, unsigned jobs) {
@@ -542,10 +549,16 @@ struct Scope {
 class Scopes {
 public:
     Scopes(const ManagedModule& module, const ManagedFunction& function,
-           const hir::Module& hir_module, bool recover_inline_lines = false)
+           const hir::Module& hir_module, bool recover_inline_lines = false,
+           std::span<const unsigned> lines = {})
         : module_(module), function_(function), hir_module_(hir_module),
           record_(sample_record(module, function, hir_module)),
-          memo_(function.inline_sites.size()), recover_inline_lines_(recover_inline_lines) {}
+          memo_(function.inline_sites.size()), recover_inline_lines_(recover_inline_lines), lines_(lines) {}
+
+    SourceLocation sample_location(SourceLocation written, std::size_t index) const {
+        if (!lines_.empty()) written.discriminator = lines_[index];
+        return written;
+    }
 
     [[nodiscard]] bool recorded() const { return record_ != nullptr; }
     [[nodiscard]] const sample::Record& root() const { return *record_; }
@@ -609,7 +622,7 @@ private:
             for (const auto id : block.values) {
                 const auto& value = function_.values[id.value];
                 if (value.kind == ValueKind::Call && value.callee == call.callee &&
-                    value.inline_site == call.parent && competes(value.location)) return nullptr;
+                    value.inline_site == call.parent && competes(sample_location(value.location, id.value))) return nullptr;
             }
         }
         return match;
@@ -652,6 +665,7 @@ private:
     const sample::Record* record_;
     std::vector<std::optional<std::optional<Scope>>> memo_;
     bool recover_inline_lines_{};
+    std::span<const unsigned> lines_;
 };
 
 // A line shared by both paths can give one arm the whole diamond's count.
@@ -775,14 +789,24 @@ std::optional<SampledTarget> SampledTargets::operator()(const ManagedFunction& f
 
 std::vector<sample::BlockCount> sample_block_counts(const ManagedModule& module,
                                                const ManagedFunction& function,
-                                               const hir::Module& hir_module) {
+                                               const hir::Module& hir_module,
+                                               bool renumber) {
     if (!module.sample_profile) return {};
-    Scopes scope(module, function, hir_module);
-    if (!scope.recorded()) return {};
     const auto count = function.blocks.size();
     for (std::size_t block = 0; block < count; ++block) {
         if (function.blocks[block].id.value != block) return {};
     }
+    // A trial needs its own path discriminators, but all other fields
+    // stay the same. Probe profiles do not use line numbers at all.
+    std::vector<unsigned> lines;
+    if (renumber && module.sample_profile->probes.empty()) {
+        lines.resize(function.values.size() + function.blocks.size());
+        number_lines(function, [&](const SourceLocation&, std::size_t index, unsigned discriminator) {
+            lines[index] = discriminator;
+        });
+    }
+    Scopes scope(module, function, hir_module, false, lines);
+    if (!scope.recorded()) return {};
     std::vector<std::optional<std::uint64_t>> known(count);
     std::vector<std::uint64_t> partition_hints;
     std::optional<Scopes> recovered;
@@ -874,7 +898,7 @@ std::vector<sample::BlockCount> sample_block_counts(const ManagedModule& module,
             const auto code = scope(site);
             if (!code) {
                 if (!site) return;
-                if (!recovered) recovered.emplace(module, function, hir_module, true);
+                if (!recovered) recovered.emplace(module, function, hir_module, true, lines);
                 if (scope.entered_without_record(*site)) {
                     if (unprofiled.empty()) unprofiled.resize(count);
                     unprofiled[block] = true;
@@ -905,7 +929,7 @@ std::vector<sample::BlockCount> sample_block_counts(const ManagedModule& module,
                             const auto& other = function.values[id.value];
                             return &other != call && other.kind == ValueKind::Call &&
                                    other.callee == call->callee && other.inline_site == site &&
-                                   profile_key(other.location, code->declaration) == at;
+                                   profile_key(scope.sample_location(other.location, id.value), code->declaration) == at;
                         })) {
                         samples = target->second;
                     }
@@ -918,9 +942,11 @@ std::vector<sample::BlockCount> sample_block_counts(const ManagedModule& module,
             // A phi stands where a variable is declared or was assigned,
             // which says nothing about its own block.
             if (op.kind == ValueKind::Phi) continue;
-            observe(op.location, op.inline_site, op.kind == ValueKind::Call ? &op : nullptr);
+            observe(scope.sample_location(op.location, id.value), op.inline_site,
+                    op.kind == ValueKind::Call ? &op : nullptr);
         }
-        observe(value.terminator.location, value.terminator.inline_site);
+        observe(scope.sample_location(value.terminator.location, function.values.size() + block),
+                value.terminator.inline_site);
     }
     if (module.sample_profile->probes.empty()) reconcile_diamond_counts(function, unprofiled, known);
     const auto counts = infer_block_counts(

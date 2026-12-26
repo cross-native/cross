@@ -22739,9 +22739,7 @@ bool if_convert_diamonds(
     if (managed.sample_profile && options.if_conversion_memory_limit > options.if_conversion_limit &&
         (options.if_conversion_memory_limit_explicit || subtarget.select_cost({32, false, false})) &&
         sample_record(managed, function, hir_module)) {
-        auto sampling = function;
-        assign_discriminators(sampling);
-        counts = sample_block_counts(managed, sampling, hir_module);
+        counts = sample_block_counts(managed, function, hir_module, true);
     }
     // Converting a diamond can expose another one at the same owner (its
     // absorbed merge ends in a branch) or at an earlier block (an enclosing
@@ -35118,9 +35116,7 @@ bool profitable_exit_copies(const ManagedFunction& function, const ManagedFuncti
     const auto predictions = predict_branches(function);
     std::vector<sample::BlockCount> counts;
     if (managed.sample_profile) {
-        auto sampling = function;
-        assign_discriminators(sampling);
-        counts = sample_block_counts(managed, sampling, module);
+        counts = sample_block_counts(managed, function, module, true);
     }
     if (!counts.empty() && !counts[loop.preheader.value].executions) return false;
     const auto odds = [&](const ManagedBlock& block) {
@@ -35638,9 +35634,7 @@ bool peel_loops_completely(ManagedFunction& function, const ManagedModule& manag
         std::optional<std::vector<sample::BlockCount>> counts;
         const auto rarely_entered = [&](const CanonicalLoop& loop) {
             if (!counts) {
-                auto sampling = function;
-                assign_discriminators(sampling);
-                counts = sample_block_counts(managed, sampling, hir_module);
+                counts = sample_block_counts(managed, function, hir_module, true);
             }
             return counts->empty() || std::max((*counts)[loop.preheader.value].executions,
                                                (*counts)[loop.header.value].executions) < growth_entry_threshold;
@@ -39775,9 +39769,7 @@ bool profitable_loop_rotation(const ManagedFunction& function,
     std::uint64_t entries = 1, trips = static_loop_iterations;
     if (module.sample_profile) {
         if (!sample_record(module, function, hir_module)) return false;
-        auto sampling = function;
-        assign_discriminators(sampling);
-        counts = sample_block_counts(module, sampling, hir_module);
+        counts = sample_block_counts(module, function, hir_module, true);
         if (counts.empty()) return false;
         entries = counts[loop.preheader->value].executions;
         trips = counts[latch.value].executions;
@@ -40872,9 +40864,7 @@ void optimize_after_inlining(ManagedModule& module, hir::Module& hir_context,
             } else {
                 // The final numbering belongs to the finished MIR. Number
                 // this sampling view without changing later passes' inputs.
-                auto sampling = function;
-                assign_discriminators(sampling);
-                counts = sample_block_counts(module, sampling, hir_context);
+                counts = sample_block_counts(module, function, hir_context, true);
             }
         }
         if (expand_memory_intrinsics(function, hir_context, subtarget, options,

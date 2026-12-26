@@ -50,10 +50,11 @@ void assign_discriminators(ManagedModule& module, unsigned jobs = 1);
 // callee's own record, scaled from the callee's entries to the call's
 // count, and a line without a count of its own on which the profiled
 // program inlined calls counts their entries. Empty without a profile or a
-// record of the function.
+// record of the function. For a provisional CFG, renumber the lines
+// locally without publishing new discriminators in the MIR.
 [[nodiscard]] std::vector<sample::BlockCount> sample_block_counts(
     const ManagedModule& module, const ManagedFunction& function,
-    const hir::Module& hir_module);
+    const hir::Module& hir_module, bool renumber = false);
 
 // Probability of a true scalar condition before a select becomes a branch.
 [[nodiscard]] std::uint64_t condition_probability(const ManagedFunction& function,
