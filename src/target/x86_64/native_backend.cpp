@@ -29479,6 +29479,32 @@ private:
         return true;
     }
 
+    // A signed-byte push sign-extends to the word popped. A call
+    // reading just a dword argument and clobbering its whole register
+    // cannot observe the difference from MOVL's zero extension.
+    void shorten_call_constant(const machine::Function& function, machine::Instruction& op,
+                               const machine::Instruction& call) const {
+        if (call.kind != machine::InstructionKind::Call || call.patch || op.opcode != Opcode::SimdMovl ||
+            op.patch || op.operands.size() != 2 || op.defs.size() != 1 || !op.uses.empty()) return;
+        auto* imm = std::get_if<machine::ImmediateOperand>(&op.operands.front());
+        auto* out = std::get_if<machine::RegisterOperand>(&op.operands.back());
+        if (!imm || !out || imm->value < UINT32_MAX - 127 || imm->value > UINT32_MAX ||
+            out->value.kind != machine::RegisterKind::Physical || out->value.mode != machine::i32 ||
+            op.defs.front() != out->value || std::ranges::find(call.uses, out->value) == call.uses.end() ||
+            std::ranges::any_of(call.uses, [&](auto reg) {
+                return reg.mode.bits > 32 && same_storage(function, out->value, reg);
+            })) return;
+        const auto result = machine::Register::physical_register({out->value.id}, machine::i64);
+        if (std::ranges::find(call.clobbers, result) == call.clobbers.end()) return;
+        auto copy = op;
+        copy.opcode = Opcode::SimdMovq;
+        copy.defs.front() = result;
+        copy.operands.back() = register_operand(result);
+        copy.operands.front() = immediate_operand(static_cast<std::uint64_t>(
+            static_cast<std::int32_t>(imm->value)), 0, machine::i64, true);
+        if (stack_move_bytes(function, copy)) op = std::move(copy);
+    }
+
     // XCHG with the accumulator saves the ModRM byte. It destroys
     // the source, so require a last use and an unpreserved register.
     void compact_accumulator_copy(const machine::Function& function, machine::Instruction& op,
@@ -29610,7 +29636,11 @@ private:
             if (options_.peephole2 && optimizing_for_size(options_) && !hir_.function(function.source).naked) {
                 walk();
                 for (std::size_t i = 0; i < code.size(); ++i)
-                    if (!removed[i]) compact_accumulator_copy(function, code[i], after[i]);
+                    if (!removed[i]) {
+                        if (i + 1 < code.size() && !removed[i + 1])
+                            shorten_call_constant(function, code[i], code[i + 1]);
+                        compact_accumulator_copy(function, code[i], after[i]);
+                    }
             }
             std::size_t index = 0;
             std::erase_if(code, [&](const auto&) { return removed[index++]; });
