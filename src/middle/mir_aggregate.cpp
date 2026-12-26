@@ -825,7 +825,17 @@ private:
                     store_alignment = store_alignment == 0 ? at : std::min(store_alignment, at);
                 }
                 const auto source = analysis.access(value);
-                const auto load_alignment = alignment(value, value.type);
+                auto load_alignment = alignment(value, value.type);
+                // If a local copy feeds field reads, widening just because
+                // the parent is aligned can force the fields to be extracted
+                // and repacked. Keep the record's own units in that case.
+                if (value.access_record && load_alignment > 1 &&
+                    std::ranges::any_of(copy.stores, [&](ValueId store) {
+                        const auto dest = analysis.access(function_.values[store.value]);
+                        return dest && dest->address.base == MemoryAddress::Base::Slot &&
+                            scalar_reads[dest->address.id];
+                    }))
+                    load_alignment = std::min(load_alignment, natural_alignment_of(module_, value.type, target_));
                 // Integer cells can feed scalar reads of the destination.
                 // Values only ever copied whole can still use wide units.
                 const auto local = [&](const std::optional<MemoryAccess>& access) {

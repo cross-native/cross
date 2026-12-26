@@ -153,7 +153,16 @@ void assign_sample_probes(ManagedModule& module, const hir::Module& hir_module,
                 body.add(slot(op.slot));
                 body.add(op.is_volatile_access);
                 body.add(op.must_tail);
-                body.add(op.memory_alignment);
+                // Stronger alignment inferred from a containing object
+                // does not change the profiled access.
+                auto alignment = op.memory_alignment;
+                if (alignment > 1 && (op.kind == ValueKind::PointerLoad || op.kind == ValueKind::PointerStore)) {
+                    const auto type = op.kind == ValueKind::PointerLoad ? op.type
+                        : function.values[op.operands[1].value].type;
+                    const auto natural = hir::layout_alignment(hir_module, type, subtarget.target());
+                    alignment = std::min(alignment, static_cast<unsigned>(natural.value_or(1)));
+                }
+                body.add(alignment);
                 body.add(op.bit_field_region ? op.bit_field_region->width : 0);
                 body.add(op.bit_field_region ? op.bit_field_region->offset : 0);
                 body.add(op.callee ? module.probe_functions[op.callee->value].identity : "");

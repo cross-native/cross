@@ -2706,9 +2706,7 @@ private:
                 base = decay_array_address(aggregate->address,
                                            aggregate->type,
                                            expression.location);
-                base_alignment = std::min(
-                    aggregate->alignment,
-                    storage_alignment(hir_, element, target_));
+                base_alignment = aggregate->alignment;
             } else {
                 base = co_await lower_expression_async(*expression.left);
                 if (!base) co_return std::nullopt;
@@ -2731,6 +2729,13 @@ private:
                 require_subscript_in_bounds(*index, fixed_count, dynamic_count,
                                             &expression == one_past_subscript_,
                                             expression.location);
+            // A constant index preserves the alignment of its displacement.
+            // For a variable index only the element stride is guaranteed.
+            if (base_alignment > 1 && aggregate_type && array_type(hir_, *aggregate_type)) {
+                const auto offset = element_offset(0, *index, element);
+                const auto step = offset ? *offset : storage_size(hir_, element, target_);
+                base_alignment = static_cast<unsigned>(std::gcd<std::uint64_t>(base_alignment, step));
+            }
             if (hir_.type(element).may_alias) record.reset();
             co_return DesignatorAddress{
                 indexed_address(*base, *index, element,
@@ -2809,10 +2814,17 @@ private:
                 begin = known ? static_cast<std::uint32_t>(*member_offset) : 0;
                 end = known ? static_cast<std::uint32_t>(*member_offset + size) : 0;
             }
+            // Keep stronger alignment for block transfers when it buys
+            // a single access. In a record the other end need not have
+            // more than ABI word alignment, unlike a private slot.
+            auto alignment = std::min(base->alignment, member->alignment);
+            if (base->alignment > alignment) {
+                const auto unit = std::min(unit_slot_alignment(member_type), hir_.address_bits / 8U);
+                const auto proven = std::gcd<std::uint64_t>(base->alignment, member->offset);
+                alignment = std::max(alignment, std::min(unit, static_cast<unsigned>(proven)));
+            }
             co_return DesignatorAddress{
-                address, member_type,
-                std::max(1U, std::min(base->alignment,
-                                     member->alignment)),
+                address, member_type, alignment,
                 member->bit_width
                     ? std::optional<BitFieldAccess>(BitFieldAccess{
                           *member->bit_width, member->bit_offset, member->unit_bytes})

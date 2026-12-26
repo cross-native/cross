@@ -139,11 +139,90 @@ struct Header {
     h->next = 0;
 }
 
+struct Octets { u8 data[4]; };
+struct Message { u32 index; struct Octets field; u8 tail[8]; };
+struct Envelope [[packed]] { u8 tag; struct Message message; };
+
+[[noinline]] global void copy_field(struct Message *to, const struct Message *from) {
+    to->field = from->field;
+}
+[[noinline]] global void copy_packed(struct Envelope *to, const struct Envelope *from) {
+    to->message.field = from->message.field;
+}
+[[noinline]] global void write_pair(struct Message *p, u32 n) {
+    p->tail[2] = (u8)(n >> 8);
+    p->tail[3] = (u8)n;
+}
+[[noinline]] global void duplicate_pair(struct Message *p, u32 n) {
+    p->tail[0] = p->tail[4] = (u8)(n >> 16);
+    p->tail[1] = p->tail[5] = (u8)(n >> 8);
+}
+[[noinline]] global void write_index(struct Message *p, u32 i, u32 n) {
+    p->tail[i] = (u8)(n >> 8);
+    p->tail[i + 1] = (u8)n;
+}
+
+struct Coordinates { i32 x; i32 y; i32 z; };
+struct Block { u64 stamp; struct Coordinates current; };
+[[noinline]] global void put_coordinates(struct Block *to, const struct Coordinates *from) {
+    to->current = *from;
+}
+struct Channels { u16 value[3]; };
+struct Frame { u32 stamp; struct Channels values; };
+[[noinline]] global void copy_values(struct Frame *to, const struct Frame *from) {
+    to->values = from->values;
+}
+
+[[always_inline]] static void read_channels(struct Channels *out_, const struct Frame *from) {
+    *out_ = from->values;
+}
+[[always_inline]] static void write_channels(struct Frame *to, const struct Channels *in_) {
+    to->values = *in_;
+    ++to->stamp;
+}
+[[noinline]] global void adjust(struct Frame *p) {
+    struct Channels temp;
+    read_channels(&temp, p);
+    temp.value[1] += 3;
+    write_channels(p, &temp);
+}
+
 static u32 failures;
 
 static void expect(bool condition) { if (!condition) ++failures; }
 
 global u32 test_main() {
+    struct Message src = { 1, { { 5, 6, 7, 8 } } };
+    struct Message dst = { 2 };
+    copy_field(&dst, &src);
+    write_pair(&dst, 0xabcd);
+    write_index(&dst, 5, 0xef01);
+    expect(dst.index == 2 && dst.tail[1] == 0 && dst.tail[2] == 0xab && dst.tail[3] == 0xcd);
+    expect(dst.tail[4] == 0 && dst.tail[5] == 0xef && dst.tail[6] == 1 && dst.tail[7] == 0);
+    duplicate_pair(&dst, 0x905172b3u32);
+    expect(dst.tail[0] == 0x51 && dst.tail[1] == 0x72 && dst.tail[2] == 0xab);
+    expect(dst.tail[4] == 0x51 && dst.tail[5] == 0x72 && dst.tail[6] == 1);
+    struct Envelope a = { 1, src };
+    struct Envelope b = { 2, { 3 } };
+    copy_packed(&b, &a);
+    expect(b.tag == 2 && b.message.index == 3 && b.message.tail[0] == 0);
+    for (u32 i = 0; i < 4; ++i) {
+        expect(dst.field.data[i] == 5 + i);
+        expect(b.message.field.data[i] == 5 + i);
+    }
+    struct Block block = { 9 };
+    struct Coordinates coords = { 1, -2, 3 };
+    put_coordinates(&block, &coords);
+    expect(block.stamp == 9 && block.current.x == 1 && block.current.y == -2 && block.current.z == 3);
+    struct Frame input = { 4, { { 0x1234, 0x5678, 0x9abc } } };
+    struct Frame output = { 5 };
+    copy_values(&output, &input);
+    expect(output.stamp == 5 && output.values.value[0] == 0x1234);
+    expect(output.values.value[1] == 0x5678 && output.values.value[2] == 0x9abc);
+    adjust(&output);
+    expect(output.stamp == 6 && output.values.value[0] == 0x1234);
+    expect(output.values.value[1] == 0x567b && output.values.value[2] == 0x9abc);
+
     u8 bytes[32];
     volatile u8 model[32];
     for (u32 seed = 1; seed < 200; ++seed) {

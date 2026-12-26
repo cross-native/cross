@@ -48,7 +48,10 @@ if(ARCH STREQUAL "mips")
     # A big-endian CPU without a byte swap, whose unaligned word takes two
     # instructions.
     check("" ${kept} read_be32 2 0 read_be64 2 0 read_halves 2 0 read_le32 4 0 read_be16 2 0
-          write_be32 0 2 write_be64 0 2 write_le32 0 4 write_be16 0 2 start 0 7)
+          write_be32 0 2 write_be64 0 2 write_le32 0 4 write_be16 0 2 start 0 6
+          copy_field 1 1 copy_packed 2 2 write_pair 0 1 duplicate_pair 0 2 write_index 0 2
+          copy_values 2 2 put_coordinates 3 3 adjust 2 2)
+    check("-fno-store-merging" write_pair 0 2 duplicate_pair 0 4)
 else()
     check("" ${kept} read_be32 1 0 read_le32 1 0 read_signed 1 0 read_be16 1 0 read_le16 1 0
           read_be64 1 0 read_le64 1 0 read_three 3 0 read_halves 4 0 read_across 3 1

@@ -135,6 +135,23 @@ link("no-slots")
 assert all(row["mark"] == "anchor" for row in dump("no-slots"))
 assert {row["checksum"] for row in dump("no-slots")} == {row["checksum"] for row in rows}
 
+
+# The first byte has the same profile when a later field gives its
+# container stronger alignment. Check both a store and a load.
+def byte_profile(name, tail):
+    unit = output / f"{name}.x"
+    unit.write_text(f"struct Header {{ u8 data[4]; {tail} rest; }};\n"
+                    "global u8 probe_entry(struct Header *dst, const struct Header *src) {\n"
+                    "    dst->data[0] = src->data[0];\n"
+                    "    return dst->data[0];\n"
+                    "}\n")
+    compile_object(name, unit, capture)
+    link(name)
+    return {row["checksum"] for row in dump(name)}
+
+
+assert byte_profile("narrow", "u8") == byte_profile("wide", "u32")
+
 # Two images share an address. A run names the one that it had in memory.
 renamed = output / "second.x"
 renamed.write_text(source.read_text().replace("probe", "other"))

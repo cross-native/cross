@@ -479,7 +479,9 @@ private:
             old += access_cost(piece, piece.bits, true);
             if (piece.shift && uses().uses(function_.values[piece.access.value].operands[1]).size() == 1) ++old;
         }
-        if (fresh >= old) return false;
+        // A shared shift gets no credit above. At equal instruction
+        // cost prefer a single store, even if it needs a shift.
+        if (fresh > old || (fresh == old && !(form && form->shift && !form->swap && cost == 1))) return false;
 
         const auto last = std::ranges::max(pieces, {}, &Piece::position).access;
         const auto at = function_.values[last.value];
