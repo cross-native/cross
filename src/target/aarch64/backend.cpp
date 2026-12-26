@@ -517,6 +517,11 @@ private:
                 if (index != tie.use)
                     result.distinct.emplace_back(instruction.defs[tie.definition], instruction.uses[index]);
             }
+        } else if (opcode == Opcode::StackAllocate) {
+            // The result holds the high product and the probe distance
+            // while both allocation temporaries are still live.
+            for (const auto temp : instruction.clobbers)
+                result.distinct.emplace_back(instruction.defs.front(), temp);
         } else if (opcode == Opcode::VectorLoadColumns || opcode == Opcode::VectorLoadRows) {
             for (unsigned j = 1; j < instruction.defs.size(); ++j)
                 for (unsigned k = 0; k < j; ++k)

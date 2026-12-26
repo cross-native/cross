@@ -8504,6 +8504,15 @@ if(BUILD_TESTING)
                 LABELS "check.runtime;arch.aarch64;backend.native;feature.codegen;endian.little;opt.${runtime_level}")
         endforeach()
     endforeach()
+    add_test(NAME cross_aarch64_codegen_vla_pressure
+        COMMAND "${CMAKE_COMMAND}" -DCC=$<TARGET_FILE:cross_cc> -DAS=$<TARGET_FILE:cross_as>
+                -DLD=$<TARGET_FILE:cross_ld> -DOPT_LEVEL=-O0
+                "-DFLAGS=-ffixed-x9 -ffixed-x10 -ffixed-x11 -ffixed-x12 -ffixed-x13 -ffixed-x14 -ffixed-x15"
+                -DSOURCE=${aarch64_codegen}/vla.x
+                -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/aarch64-codegen/vla-pressure
+                -P "${aarch64_codegen}/runtime.cmake")
+    set_tests_properties(cross_aarch64_codegen_vla_pressure PROPERTIES
+        LABELS "check.runtime;arch.aarch64;backend.native;feature.frame;feature.array;feature.codegen;endian.little;opt.O0")
     set_property(TEST cross_aarch64_codegen_naked_endpoints_O0 cross_aarch64_codegen_naked_endpoints_O2
                  APPEND PROPERTY LABELS "feature.raw;feature.abi;feature.musttail")
     set_property(TEST cross_aarch64_codegen_manual_channels_O0 cross_aarch64_codegen_manual_channels_O2
