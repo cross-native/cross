@@ -2403,6 +2403,11 @@ if(BUILD_TESTING)
                     $<TARGET_FILE:cross_cc> "${CMAKE_CXX_COMPILER}" "${CMAKE_CURRENT_BINARY_DIR}/x86-integer-forms")
         set_tests_properties(cross_x86_integer_forms PROPERTIES
             LABELS "arch.x86_64;check.codegen;check.runtime;feature.optimization;feature.memory;feature.control-flow")
+        add_test(NAME cross_x86_indexed_updates
+            COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/test/target/x86_64/indexed_updates.py"
+                    $<TARGET_FILE:cross_cc> "${CMAKE_CXX_COMPILER}" "${CMAKE_CURRENT_BINARY_DIR}/x86-indexed-updates")
+        set_tests_properties(cross_x86_indexed_updates PROPERTIES
+            LABELS "arch.x86_64;check.codegen;check.runtime;feature.optimization;feature.memory;feature.atomics")
         add_test(NAME cross_x86_size_forms
             COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/test/target/x86_64/size_forms.py"
                     $<TARGET_FILE:cross_cc> "${CMAKE_CXX_COMPILER}" "${CMAKE_CURRENT_BINARY_DIR}/x86-size-forms")

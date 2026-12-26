@@ -148,7 +148,9 @@ for level in ("-O2", "-O3"):
         assert "vpmullq" in body("qword_scale"), body("qword_scale")
     pair = body("add_neighbors")
     for offset in (8, 12):
-        assert len(re.findall(rf"\b{offset}\(%\w+,%\w+,4\)", pair)) == 3, pair
+        address = rf"{offset}\(%\w+,%\w+,4\)"
+        assert len(re.findall(rf"\b{address}", pair)) == 2, pair
+        assert re.search(rf"\tmovl\s+{address}, (%\w+)\n\taddl\s+\1, {address}", pair), pair
     neighbor = body("neighboring_words")
     assert not re.search(r"\taddl\s+\$2, (%\w+)\n\tmovl\s+\1,", neighbor), neighbor
     assert not re.search(r"\tand[lq]\s", body("shifted_field")), body("shifted_field")

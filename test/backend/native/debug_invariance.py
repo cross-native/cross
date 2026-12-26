@@ -162,6 +162,7 @@ def main():
         "x86_64": ["middle/wide_division_policy.x", "backend/native/debug_info.x",
                    "backend/native/debug_info_copies.x", "backend/machine/loop_constants.x",
                    "target/x86_64/integer_forms.x", "target/x86_64/phi_homes.x",
+                   "target/x86_64/indexed_updates.x",
                    "target/x86_64/register_extensions.x", "target/x86_64/dispatch_costs.x",
                    "backend/native/x86_frame_order.x", "target/x86_64/size_forms.x",
                    "middle/loaded_loop_bounds.x", "target/x86_64/float_extrema.x", "backend/machine/simd_staging.x"],
