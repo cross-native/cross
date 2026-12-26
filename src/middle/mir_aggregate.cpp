@@ -3278,7 +3278,10 @@ bool scalarize_records(ManagedFunction& function, hir::Module& module, const Sub
                         auto bits = constant(function.slots[cell.slot.value].type, 0);
                         bits.kind = ValueKind::ConstantFloating;
                         add(store(cell, add(std::move(bits))));
-                    } else if (access.store)
+                        // A zero fill can span several floating and integer cells.
+                        continue;
+                    }
+                    if (access.store)
                         add(store(cell, cast(original.operands[stored_operand(original)],
                             function.slots[cell.slot.value].type, CastOperation::Reinterpret)));
                     else

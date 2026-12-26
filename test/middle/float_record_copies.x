@@ -80,6 +80,18 @@ $::static_assert($::offsetof(struct Frame, value) == 1uptr, "unaligned record");
     return local.low * local.high;
 }
 
+struct Levels { f32 a, b, c, d; };
+
+[[noinline]] global struct Levels clear_levels(in i32 reset) {
+    struct Levels levels;
+    levels.a = 1.0f32;
+    levels.b = 2.0f32;
+    levels.c = 3.0f32;
+    levels.d = 4.0f32;
+    if (reset) $::memset(&levels, 0, sizeof(levels));
+    return levels;
+}
+
 global i32 test_entry() {
     struct Channels seed = {2.0f32, 3.0f32, 6.0f32};
     struct Channels result;
@@ -116,6 +128,13 @@ global i32 test_entry() {
         destination.value.low != 6.0f32 || destination.value.high != -1.5f32 ||
         destination.value.drift != 4.0f32 || destination.head != 0x04u8 ||
         destination.tail != 0xf1u8 || frame.head != 0xebu8 || frame.tail != 0xd2u8) return 9;
+
+    struct Levels full = clear_levels(0);
+    struct Levels empty = clear_levels(1);
+    if (full.a != 1.0f32 || full.b != 2.0f32 ||
+        full.c != 3.0f32 || full.d != 4.0f32) return 10;
+    if (empty.a != 0.0f32 || empty.b != 0.0f32 ||
+        empty.c != 0.0f32 || empty.d != 0.0f32) return 11;
     return 0;
 }
 
