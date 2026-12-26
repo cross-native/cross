@@ -1339,7 +1339,10 @@ AArch64 assembler output uses little-endian ELF64 with LP64.
 For a PowerPC target `as` reads GNU as's syntax with `-mregnames`: `#`
 comments; registers as numbers or by name, with or without a percent sign;
 and the operators `@l`, `@h`, `@ha`, `@sda21`, and `@sdarel` after a symbol
-or expression ([models.md](models.md#powerpc-instructions)). A symbol named
+or expression ([models.md](models.md#powerpc-instructions)). TLS offsets
+use `@tprel`, optionally followed by `@l`, `@h` or `@ha`. An initial-exec
+load uses `@got@tprel` and the following `add` names its third operand
+as `symbol@tls` for `r2`. A symbol named
 like a register needs quotes. Conditional branches are spelled by condition,
 `blt`, `bgt`, `beq`, `bso`, `bun`, `bge`, `bnl`, `ble`, `bng`, `bne`, `bns`,
 or `bnu` with an optional condition field before the target, by condition bit,
@@ -1524,8 +1527,8 @@ and, in a small amount, for `dlopen`. With `-fPIE`, definitions use
 local-exec and declarations of objects defined elsewhere use initial-exec.
 An explicit `[[tls_model("global-dynamic")]]` or `local-dynamic` uses the
 TLS descriptors of x86-64 and AArch64, whose resolver the dynamic loader
-supplies; the compiler never selects them by itself, and MIPS has no
-dynamic models. A supported explicit `[[tls_model("...")]]` selection takes
+supplies; the compiler never selects them by itself, and MIPS and PowerPC support
+only local-exec and initial-exec. A supported explicit `[[tls_model("...")]]` selection takes
 precedence. Local-exec TLS requires an executable. For an explicit
 local-dynamic access, provide a definition in the group or declare the
 symbol with non-default visibility.
@@ -2920,6 +2923,15 @@ lie 32 KiB past the start of `.sdata` and `.sdata2`; `ld` defines each when an
 object uses its area, unless an input or the script does. `ld` inserts
 range-extension thunks for `REL24`, `PLTREL24` and `LOCAL24PC`. A conditional
 branch that does not reach its target is an error.
+
+`PT_TLS` describes the initialized bytes in `.tdata` followed by zeroed
+storage in `.tbss`. TLS symbols hold offsets from the block start.
+`TPREL32`, `TPREL16` and its `_LO`, `_HI` and `_HA` forms subtract the
+thread pointer bias of 0x7000. For an adjacent `lwz` and `add` through
+the same nonzero register with `GOT_TPREL16` and `TLS` on the same symbol,
+`ld` substitutes `addis` and `addi` relative to `r2`. Other initial-exec
+loads read a thread pointer offset from the GOT. For debugger locations,
+`DTPREL32` (`symbol@dtprel`) uses the module bias of 0x8000.
 
 **AArch64.** `ld` applies `R_AARCH64_ABS64`, `ABS32`, `ABS16`, `PREL64`,
 `PREL32`, `PREL16`, `ADR_PREL_LO21`, `ADR_PREL_PG_HI21` and its `_NC` form,

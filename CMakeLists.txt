@@ -9917,6 +9917,12 @@ if(BUILD_TESTING)
                 "${CMAKE_CURRENT_BINARY_DIR}/powerpc/console" "$<$<BOOL:${DOLPHIN_EXECUTABLE}>:${DOLPHIN_EXECUTABLE}>")
     set_tests_properties(cross_powerpc_console PROPERTIES
         LABELS "arch.powerpc;check.runtime;endian.big;feature.linker;backend.native")
+    add_test(NAME cross_powerpc_tls
+        COMMAND "${Python3_EXECUTABLE}" -B "${powerpc_tests}/tls.py" $<TARGET_FILE:cross_cc>
+                $<TARGET_FILE:cross_as> $<TARGET_FILE:cross_ld> "${CMAKE_CURRENT_BINARY_DIR}/powerpc/tls")
+    set_tests_properties(cross_powerpc_tls PROPERTIES
+        LABELS "arch.powerpc;check.runtime;endian.big;feature.tls;feature.linker;feature.assembler;backend.native"
+        SKIP_REGULAR_EXPRESSION "skipping: qemu-ppc")
     add_test(NAME cross_powerpc_dol
         COMMAND "${Python3_EXECUTABLE}" -B "${powerpc_tests}/dol.py" $<TARGET_FILE:cross_as>
                 $<TARGET_FILE:cross_ld> "${CMAKE_CURRENT_BINARY_DIR}/powerpc/dol")

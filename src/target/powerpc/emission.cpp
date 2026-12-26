@@ -54,6 +54,8 @@ private:
         const auto* sym = std::get_if<machine::SymbolOperand>(&value);
         const auto name = std::holds_alternative<machine::LiteralPoolOperand>(value) ? literal(value)
                           : sym ? symbol(*sym) : branch_target(value);
+        if (sym && sym->object && hir_.object(*sym->object).is_thread_local)
+            return name + (high ? "@tprel@ha" : "@tprel@l");
         return name + (small ? "@sda21" : high ? "@ha" : "@l");
     }
     void builtin(const Instruction& i) {
@@ -80,6 +82,14 @@ private:
         auto text = std::string(opcode_name(i.opcode));
         switch (op) {
         case Opcode::Builtin: builtin(i); return;
+        case Opcode::TlsLoad: case Opcode::TlsAdd: {
+            const auto dst = register_name(i.defs.front().id);
+            const auto base = operand(i.operands.front());
+            const auto name = symbol(std::get<machine::SymbolOperand>(i.operands.back()));
+            if (op == Opcode::TlsLoad) line("lwz " + dst + "," + name + "@got@tprel(" + base + ")");
+            else line("add " + dst + "," + base + "," + name + "@tls");
+            return;
+        }
         case Opcode::PatchLoad: {
             const auto dst = i.defs.front();
             const auto load = access(true, floating(dst.id), i.patch->field_bits / 8);

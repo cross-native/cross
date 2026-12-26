@@ -88,9 +88,10 @@ std::optional<unsigned> condition_bit(std::string_view text) {
 // Relocation operators and fields
 
 // The operators after '@', numbered as expression specifiers.
-enum class Operator : std::uint8_t { None, L, H, Ha, Sda21, SdaRel };
+enum class Operator : std::uint8_t { None, L, H, Ha, Sda21, SdaRel, Tls, TpRel, TpLo, TpHi, TpHa, Got, GotTpRel, DtpRel };
 constexpr std::pair<std::string_view, Operator> operators[]{
-    {"l", Operator::L}, {"h", Operator::H}, {"ha", Operator::Ha}, {"sda21", Operator::Sda21}, {"sdarel", Operator::SdaRel}};
+    {"l", Operator::L}, {"h", Operator::H}, {"ha", Operator::Ha}, {"sda21", Operator::Sda21}, {"sdarel", Operator::SdaRel},
+    {"tls", Operator::Tls}, {"tprel", Operator::TpRel}, {"got", Operator::Got}, {"dtprel", Operator::DtpRel}};
 
 std::optional<Operator> find_operator(std::string_view name) {
     const auto spelling = lower(name);
@@ -371,7 +372,7 @@ Outcome PowerPcTarget::parse_value(Assembler& as, const Cursor& cursor, Item ite
     at.skip_space();
     // An operator applies to the whole expression, also as in `symbol@l+4`.
     auto op = specifier_of(as, *expression);
-    if (at.position() < item.end && at.text()[at.position()] == '@') {
+    while (at.position() < item.end && at.text()[at.position()] == '@') {
         at.set_position(at.position() + 1);
         const auto spelling = at.location();
         const auto name = at.identifier();
@@ -380,14 +381,30 @@ Outcome PowerPcTarget::parse_value(Assembler& as, const Cursor& cursor, Item ite
             as.error(spelling, "unknown relocation operator '@" + std::string(name.value_or("")) + "'");
             return Outcome::Abort;
         }
-        op = *found;
+        if (op == Operator::None) op = *found;
+        else if (op == Operator::TpRel && *found == Operator::L) op = Operator::TpLo;
+        else if (op == Operator::TpRel && *found == Operator::H) op = Operator::TpHi;
+        else if (op == Operator::TpRel && *found == Operator::Ha) op = Operator::TpHa;
+        else if (op == Operator::Got && *found == Operator::TpRel) op = Operator::GotTpRel;
+        else {
+            as.error(spelling, "invalid combination of relocation operators");
+            return Outcome::Abort;
+        }
         at.skip_space();
     }
     if (at.position() < item.end) {
         as.error(at.location(), "unexpected text in an operand");
         return Outcome::Abort;
     }
+    if (op == Operator::Tls) {
+        as.error(value.location, "@tls belongs on the thread pointer operand of add");
+        return Outcome::Abort;
+    }
     if (const auto known = as.absolute_now(*expression)) {
+        if (op >= Operator::TpRel) {
+            as.error(value.location, "relocation operator needs a symbol");
+            return Outcome::Abort;
+        }
         if (op == Operator::Sda21 || op == Operator::SdaRel) {
             as.error(value.location, "a small-data operator needs a symbol");
             return Outcome::Abort;
@@ -457,6 +474,16 @@ Outcome PowerPcTarget::parse_operand(Assembler& as, const Cursor& cursor, Item i
     const auto& type = operand.type;
     switch (type_id(operand)) {
     case Id::Gpr:
+        if (entry.mnemonic == "add" && index == 2 && lower(text).ends_with("@tls")) {
+            const auto expression = as.parse_expression(at);
+            if (!expression) return Outcome::Abort;
+            if (at.position() != item.end || specifier_of(as, *expression) != Operator::Tls)
+                return mismatch("a thread-local symbol with @tls");
+            value.value = 2;
+            value.fixup = PendingFixup{fixup_kind(Operator::Tls, Field::Word), *expression, value.location};
+            return Outcome::Parsed;
+        }
+        [[fallthrough]];
     case Id::Base: return reg("r", "a general register");
     case Id::Fpr:
     case Id::Paired: return reg("f", "a floating-point register");
@@ -757,8 +784,20 @@ std::optional<assembler::RelocationChoice> PowerPcTarget::relocation(
     using namespace assembler::fixup;
     const auto choice = [](std::uint32_t type) { return assembler::RelocationChoice{type}; };
     switch (fixup.kind.value) {
-    case data2.value: return choice(r_ppc_addr16);
-    case data4.value: return choice(r_ppc_addr32);
+    case data2.value: case data4.value: {
+        const bool word = fixup.kind == data4;
+        const auto op = static_cast<Operator>(value.specifier);
+        if (op == Operator::TpRel || (word && op == Operator::DtpRel)) {
+            if (value.add) as.symbol(*value.add).type = elf::stt_tls;
+            const auto type = !word ? r_ppc_tprel16 : op == Operator::TpRel ? r_ppc_tprel32 : r_ppc_dtprel32;
+            return assembler::RelocationChoice{type, true};
+        }
+        if (op != Operator::None) {
+            as.error(fixup.location, "invalid PowerPC relocation operator for this data field");
+            return std::nullopt;
+        }
+        return choice(word ? r_ppc_addr32 : r_ppc_addr16);
+    }
     case data4_pc.value: return choice(r_ppc_rel32);
     default: break;
     }
@@ -768,6 +807,13 @@ std::optional<assembler::RelocationChoice> PowerPcTarget::relocation(
     }
     auto [op, field] = decode(fixup.kind);
     if (op == Operator::None) op = static_cast<Operator>(value.specifier);
+    if (op >= Operator::Tls) {
+        if ((op == Operator::Tls ? field != Field::Word : !half(field)) || op == Operator::Got || op == Operator::DtpRel) {
+            as.error(fixup.location, "invalid PowerPC relocation operator for this operand");
+            return std::nullopt;
+        }
+        if (value.add) as.symbol(*value.add).type = elf::stt_tls;
+    }
     switch (field) {
     case Field::Branch26: return choice(r_ppc_rel24);
     case Field::Branch16:
@@ -782,6 +828,13 @@ std::optional<assembler::RelocationChoice> PowerPcTarget::relocation(
     case Operator::L: return choice(r_ppc_addr16_lo);
     case Operator::H: return choice(r_ppc_addr16_hi);
     case Operator::Ha: return choice(r_ppc_addr16_ha);
+    case Operator::Tls: return assembler::RelocationChoice{r_ppc_tls, true};
+    case Operator::TpRel: return assembler::RelocationChoice{r_ppc_tprel16, true};
+    case Operator::TpLo: return assembler::RelocationChoice{r_ppc_tprel16_lo, true};
+    case Operator::TpHi: return assembler::RelocationChoice{r_ppc_tprel16_hi, true};
+    case Operator::TpHa: return assembler::RelocationChoice{r_ppc_tprel16_ha, true};
+    case Operator::GotTpRel: return assembler::RelocationChoice{r_ppc_got_tprel16, true};
+    case Operator::Got: case Operator::DtpRel: break;
     case Operator::SdaRel: return assembler::RelocationChoice{r_ppc_sdarel16, true};
     case Operator::Sda21: return choice(r_ppc_emb_sda21);
     }

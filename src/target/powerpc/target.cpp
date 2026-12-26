@@ -161,6 +161,9 @@ TargetInfo make_target() {
         return options.peephole2 && options.optimize_for == OptimizationGoal::Speed && bytes <= 8 &&
                step && step >= -32768 && step <= 32767 && offset >= step - 32768 && offset <= step + 32767;
     };
+    result.dwarf_dtprel = [](unsigned, const std::string& symbol) {
+        return "\t.long " + symbol + "@dtprel+32768\n";
+    };
     result.integrated_assembler = &powerpc::assemble;
     result.elf_machine = powerpc::em_ppc;
     result.linker = &powerpc::make_linker_target;

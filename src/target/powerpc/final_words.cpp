@@ -201,6 +201,13 @@ private:
             keep_ = false;
             return;
         }
+        case Opcode::InitialExec: {
+            const auto to = i.defs.front();
+            word(Opcode::TlsLoad, {to}, {i.uses[0]}, {i.operands[0], i.operands.back()}).may_load = true;
+            word(Opcode::TlsAdd, {to}, {to, hard(2)}, {register_operand(to), i.operands.back()});
+            keep_ = false;
+            return;
+        }
         case Opcode::MovImmediate:
             debug_anchor();
             materialize(i.defs[0], static_cast<std::int32_t>(std::get<machine::ImmediateOperand>(i.operands[0]).value));

@@ -160,6 +160,8 @@ def main():
                     "target/powerpc/codegen/memory.x"],
     }[args.arch])
     variants = [(name, flags) for name in cases]
+    if args.arch == "powerpc":
+        variants.append(("backend/native/tls_models.x", ["-target", "powerpc-unknown-linux-gnu"]))
     variants.append(("backend/native/shrink_wrap/cold_calls.x", [*flags, "-fno-ipa-ra", "-fno-eval-calls"]))
     if args.arch == "aarch64":
         variants.append(("target/aarch64/codegen/small_frames.x", [*flags, "-fno-ipa-ra"]))

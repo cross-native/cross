@@ -40,6 +40,7 @@ enum class Opcode : std::uint16_t {
 [[nodiscard]] std::string register_name(std::uint32_t unit);
 [[nodiscard]] unsigned dwarf_register(std::uint32_t unit);
 
+inline constexpr machine::TargetRelocationId got_base{1};
 inline constexpr unsigned stack_pointer = 1, frame_pointer = 31, flags = 64, link_register = 72, ctr = 73, ca = 74;
 constexpr bool floating(unsigned unit) { return unit >= 32 && unit < 64; }
 constexpr bool fits(std::int64_t offset) { return offset >= -32768 && offset <= 32767; }

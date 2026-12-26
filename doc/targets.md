@@ -2158,8 +2158,13 @@ registers and clears it otherwise. A definition can bind `va_list` as a
 unnamed arguments in the saved register banks and `overflow_arg_area`
 points to the unnamed stack arguments.
 
+ELF thread-local objects use local-exec or initial-exec addressing. On
+entry, `r2` must point 0x7000 bytes past the start of the current thread's
+TLS block. A profile that uses `r2` for small data cannot also use TLS.
+See [ELF thread-local storage](invoke.md#linking) for the model selection.
+
 Code generation uses absolute addresses. Position-independent code,
-thread-local storage, 128-bit integers, integer and `f64` vectors,
+128-bit integers, integer and `f64` vectors,
 software floating point and atomics wider than 32 bits are unsupported.
 
 ### Paired singles

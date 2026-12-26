@@ -31,6 +31,9 @@ constexpr std::pair<std::uint32_t, const char*> relocation_names[] = {
     {r_ppc_rel14_brntaken, "R_PPC_REL14_BRNTAKEN"}, {r_ppc_pltrel24, "R_PPC_PLTREL24"},
     {r_ppc_local24pc, "R_PPC_LOCAL24PC"}, {r_ppc_uaddr32, "R_PPC_UADDR32"}, {r_ppc_uaddr16, "R_PPC_UADDR16"},
     {r_ppc_rel32, "R_PPC_REL32"}, {r_ppc_sdarel16, "R_PPC_SDAREL16"},
+    {r_ppc_tls, "R_PPC_TLS"}, {r_ppc_tprel16, "R_PPC_TPREL16"}, {r_ppc_tprel16_lo, "R_PPC_TPREL16_LO"},
+    {r_ppc_tprel16_hi, "R_PPC_TPREL16_HI"}, {r_ppc_tprel16_ha, "R_PPC_TPREL16_HA"},
+    {r_ppc_tprel32, "R_PPC_TPREL32"}, {r_ppc_dtprel32, "R_PPC_DTPREL32"}, {r_ppc_got_tprel16, "R_PPC_GOT_TPREL16"},
     {r_ppc_emb_sda2rel, "R_PPC_EMB_SDA2REL"}, {r_ppc_emb_sda21, "R_PPC_EMB_SDA21"},
 };
 
@@ -106,6 +109,10 @@ std::uint64_t branch_target(const linker::RelocationContext& view, const assembl
     return symbol.merge ? view.merged(*symbol.merge, addend) : symbol.value + addend;
 }
 
+constexpr std::uint64_t tp_bias = 0x7000;
+
+bool got_entry(std::uint32_t type) { return type == r_ppc_got_tprel16; }
+
 struct Stub : linker::ThunkSection {
     struct Veneer {
         InputSection* caller;
@@ -162,6 +169,16 @@ public:
     }
 
     void fill_sections(std::span<InputSection* const>, const linker::ContextFactory& context) override {
+        for (const auto& [key, entry] : entries_) {
+            const auto view = context(*entry.section);
+            const auto symbol = view->symbol(entry.index);
+            const auto tls = view->tls_base();
+            if (!tls || !symbol.output || !(symbol.output->flags & elf::shf_tls)) {
+                view->error(entry.offset, "initial-exec TLS needs a thread-local definition");
+                continue;
+            }
+            write_bytes(got_->data, entry.slot, symbol.value - *tls - tp_bias, 4);
+        }
         for (const auto& stub : groups_.stubs) {
             if (!stub->section) continue;
             auto& data = stub->section->data;
@@ -183,6 +200,22 @@ public:
     // relocation or a reference to its base uses, which places the base.
     std::vector<std::unique_ptr<InputSection>> create_sections(std::span<InputSection* const> sections) override {
         std::vector<std::unique_ptr<InputSection>> result;
+        for (auto* section : sections) {
+            const auto& symbols = section->file->symbols;
+            if (std::ranges::none_of(section->relocations, [&](const auto& rel) {
+                    return got_entry(rel.type) || (rel.symbol.value < symbols.size() &&
+                        symbols[rel.symbol.value].name == "_GLOBAL_OFFSET_TABLE_");
+                })) continue;
+            auto got = std::make_unique<InputSection>();
+            got->file = section->file;
+            got->name = ".got";
+            got->flags = elf::shf_alloc | elf::shf_write;
+            got->alignment = 4;
+            got->first = true;
+            got_ = got.get();
+            result.push_back(std::move(got));
+            break;
+        }
         for (std::size_t area = 0; area < std::size(small_data); ++area) {
             for (auto* section : sections) {
                 const auto& symbols = section->file->symbols;
@@ -207,11 +240,42 @@ public:
     }
     [[nodiscard]] std::vector<CreatedSymbol> created_symbols() const override {
         std::vector<CreatedSymbol> result;
+        if (got_) result.push_back({"_GLOBAL_OFFSET_TABLE_", got_});
         for (std::size_t area = 0; area < std::size(small_data); ++area)
             if (areas_[area]) result.push_back({small_data[area].base, areas_[area], small_data_bias});
         return result;
     }
 
+    void relax_tls(InputSection& section, Diagnostics&) const override {
+        // lwz rx,x@got@tprel(rb); add ry,rx,x@tls. Other uses keep their GOT slot.
+        auto& relocs = section.relocations;
+        for (std::size_t i = 1; i < relocs.size(); ++i) {
+            auto& load = relocs[i - 1];
+            auto& add = relocs[i];
+            if (load.type != r_ppc_got_tprel16 || add.type != r_ppc_tls || load.symbol != add.symbol ||
+                load.addend || add.addend || load.offset < 2 || load.offset > section.data.size() ||
+                section.data.size() - load.offset < 6 || add.offset != load.offset + 2) continue;
+            const auto a = read32(section.data, load.offset - 2), b = read32(section.data, add.offset);
+            const auto reg = (a >> 21) & 31;
+            if (a >> 26 != 32 || !reg || (b & 0xfc1fffff) != (0x7c001214 | reg << 16)) continue;
+            write_bytes(section.data, load.offset - 2, 0x3c020000 | reg << 21, 4);
+            write_bytes(section.data, add.offset, 0x38000000 | (b & 0x03ff0000), 4);
+            load.type = r_ppc_tprel16_ha;
+            add.type = r_ppc_tprel16_lo;
+            add.offset += 2;
+        }
+    }
+    void size_sections(std::span<InputSection* const> sections) override {
+        if (!got_) return;
+        entries_.clear();
+        for (auto* section : sections) for (const auto& rel : section->relocations) {
+            if (!got_entry(rel.type)) continue;
+            entries_.try_emplace(destination(*section, rel), Entry{section, rel.symbol.value, rel.offset,
+                                                                  entries_.size() * 4});
+        }
+        got_->size = entries_.size() * 4;
+        got_->data.assign(got_->size, 0);
+    }
     [[nodiscard]] bool sections_end_locals(const linker::OutputFormat&) const override { return false; }
     void finish_output_section(std::string_view, const linker::OutputFormat&, std::uint32_t&, std::uint64_t&,
                                std::uint64_t&) const override {}
@@ -226,6 +290,13 @@ public:
     bool store_addend(std::uint32_t, std::int64_t, std::span<std::uint8_t>) const override { return false; }
 
 private:
+    struct Entry {
+        InputSection* section;
+        std::uint32_t index;
+        std::uint64_t offset, slot;
+    };
+    InputSection* got_{};
+    std::map<Destination, Entry> entries_;
     linker::ThunkGroups<Stub> groups_;
     InputSection* areas_[std::size(small_data)]{};
 };
@@ -249,7 +320,8 @@ void PowerPcLinker::relocate(const linker::RelocationContext& context, std::span
         const auto what = relocation_name(type) + " against '" + name + "'";
         const bool half = type == r_ppc_addr16 || type == r_ppc_uaddr16 || type == r_ppc_addr16_lo ||
                           type == r_ppc_addr16_hi || type == r_ppc_addr16_ha || type == r_ppc_sdarel16 ||
-                          type == r_ppc_emb_sda2rel;
+                          type == r_ppc_emb_sda2rel || (type >= r_ppc_tprel16 && type <= r_ppc_tprel16_ha) ||
+                          got_entry(type);
         const unsigned size = half ? 2 : 4;
         if (offset > bytes.size() || size > bytes.size() - offset) {
             context.error(offset, relocation_name(type) + " lies outside its section");
@@ -344,6 +416,36 @@ void PowerPcLinker::relocate(const linker::RelocationContext& context, std::span
             context.pc_relative(offset);
             write_bytes(bytes, offset, symbol.undefined ? a : s_a - p, 4);
             break;
+        case r_ppc_got_tprel16: {
+            const auto slot = entries_.find(destination(section, relocation));
+            if (slot == entries_.end() || relocation.addend) {
+                context.error(offset, what + " needs a GOT slot without an addend");
+                break;
+            }
+            const auto value = static_cast<std::int64_t>(slot->second.slot);
+            if (in_range(value, -32768, 32767)) write_bytes(bytes, offset, slot->second.slot, 2);
+            break;
+        }
+        case r_ppc_tls:
+        case r_ppc_tprel16:
+        case r_ppc_tprel16_lo:
+        case r_ppc_tprel16_hi:
+        case r_ppc_tprel16_ha:
+        case r_ppc_dtprel32:
+        case r_ppc_tprel32: {
+            const auto tls = context.tls_base();
+            if (!tls || !symbol.output || !(symbol.output->flags & elf::shf_tls)) {
+                context.error(offset, what + " needs a thread-local definition");
+                break;
+            }
+            auto value = s_a - *tls - (type == r_ppc_dtprel32 ? 0x8000 : tp_bias);
+            if (type == r_ppc_tls) break;
+            if (type == r_ppc_tprel16 && !in_range(distance(value, 0), -32768, 32767)) break;
+            if (type == r_ppc_tprel16_ha) value += 0x8000;
+            if (type == r_ppc_tprel16_hi || type == r_ppc_tprel16_ha) value >>= 16;
+            write_bytes(bytes, offset, value, size);
+            break;
+        }
         case r_ppc_sdarel16:
         case r_ppc_emb_sda2rel:
             if (const auto start = base(type == r_ppc_sdarel16 ? 0 : 1)) {

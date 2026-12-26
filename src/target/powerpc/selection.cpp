@@ -3,6 +3,7 @@
 #include "target/powerpc/selection.hpp"
 
 #include "backend/native/literal_pool.hpp"
+#include "backend/native/tls.hpp"
 #include "middle/mir_analysis.hpp"
 #include "middle/mir_loop_vectorize.hpp"
 #include "middle/mir_transform.hpp"
@@ -842,10 +843,37 @@ private:
     bool calls_through_register(const hir::Function& callee) const override {
         return callee.fixed_address || options_.code_model == CodeModel::Large;
     }
-    void thread_local_address(Register, hir::ObjectId) override { unsupported(location_, "thread-local objects"); }
+    Register got_pointer() {
+        const auto to = new_register(32);
+        machine::SymbolOperand base{"_GLOBAL_OFFSET_TABLE_", 0, false, {}};
+        base.relocation = got_base;
+        symbol_address(to, base, {});
+        return to;
+    }
+    void thread_local_address(Register to, hir::ObjectId id) override {
+        const auto& object = hir_.object(id);
+        const machine::SymbolOperand symbol{object.link_symbol, 0, false, id};
+        if (native::elf_tls_model(object, options_) == native::TlsModel::LocalExec) {
+            const auto base = new_register(32);
+            define(Opcode::Addis, base, {hard(2)}).operands.push_back(symbol);
+            define(Opcode::Addi, to, {base}).operands.push_back(symbol);
+        } else {
+            const auto got = got_pointer();
+            auto& load = define(Opcode::InitialExec, to, {got, hard(2)});
+            load.operands.push_back(symbol);
+            load.may_load = true;
+            // The linker can turn the pair into addis/addi through this register.
+            using C = machine::OperandConstraint;
+            load.constraints.push_back({C::Role::Def, 0, C::Kind::Subset, 1, {}});
+        }
+    }
     Address object_address(hir::ObjectId id, std::int64_t offset, unsigned) override {
         const auto& object = hir_.object(id);
-        if (object.is_thread_local) unsupported(location_, "thread-local objects");
+        if (object.is_thread_local) {
+            const auto to = new_register(32);
+            thread_local_address(to, id);
+            return Address::at(to, offset);
+        }
         if (object.fixed_address)
             return Address::at(constant(32, *object.fixed_address + static_cast<std::uint64_t>(offset)));
         machine::SymbolOperand symbol{object.link_symbol, offset, false, id};

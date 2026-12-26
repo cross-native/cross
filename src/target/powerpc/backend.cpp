@@ -9,6 +9,7 @@
 #include "backend/native/register_allocation.hpp"
 #include "backend/native/register_verifier.hpp"
 #include "backend/native/variable_locations.hpp"
+#include "backend/native/tls.hpp"
 #include "target/backend.hpp"
 #include "target/powerpc/emission.hpp"
 #include "target/powerpc/final_words.hpp"
@@ -38,6 +39,11 @@ public:
         return powerpc::machine_names();
     }
 
+    bool is_implicit_machine_symbol(const machine::SymbolOperand& symbol, const Subtarget& subtarget) const override {
+        return subtarget.object_format() == ObjectFormat::Elf && symbol.relocation == got_base &&
+               symbol.name == "_GLOBAL_OFFSET_TABLE_";
+    }
+
     bool validate_hir(const hir::Module& hir_module, const Subtarget& subtarget,
                       const CompilerOptions& options, Diagnostics& diagnostics) const override {
         if (subtarget.object_format() != ObjectFormat::Elf) {
@@ -45,6 +51,13 @@ public:
         }
         if (options.position_independent)
             diagnostics.command_error("PowerPC does not support position-independent code");
+        for (const auto& object : hir_module.objects) {
+            if (!object.is_thread_local) continue;
+            if (native::uses_tls_descriptor(native::elf_tls_model(object, options)))
+                diagnostics.error(object.location, "PowerPC TLS supports only local-exec and initial-exec");
+            if (std::ranges::any_of(options.data_bases, [](const auto& base) { return base.base == "r2"; }))
+                diagnostics.error(object.location, "PowerPC TLS needs r2 as the thread pointer, not a data base");
+        }
         native::check_data_base_registers(hir_module, subtarget, options, diagnostics);
         validate_interfaces(hir_module, subtarget, diagnostics);
         return diagnostics.errors() == 0;
