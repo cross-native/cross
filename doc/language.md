@@ -708,6 +708,10 @@ global i32 length_squared(struct point p) {
 }
 ```
 
+Objects, functions, typedefs and enumerators share one name space per
+scope. Tags have their own name space. Separate source files can each
+declare a `static` entity of the same name.
+
 Functions, objects, types, tags, enumerators, and macros declared inside
 `namespace a::b { ... }` are named `a::b::name`. A qualified name may be used
 or declared at file or namespace scope, for example `u32 mod::seed = 7;`.

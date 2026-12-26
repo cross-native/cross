@@ -1714,6 +1714,12 @@ alignment, offsets, bit-fields, and packing.
 
 ## Namespaces and lookup
 
+Objects, functions, typedefs and enumerators share one ordinary name space
+in each scope. A name cannot designate different kinds of declarations
+in that scope. A conflict is an error with a note at the other declaration.
+Tags have a separate name space. File-local `static` declarations in
+different source units denote distinct entities.
+
 ### Qualified names
 
 Namespace components use portable ASCII identifier spelling:

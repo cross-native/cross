@@ -276,7 +276,7 @@ private:
     std::string peek_qualified_name() const;
     AliasDefinitionPtr bound_type_alias(std::string_view name) const;
     AliasDefinitionPtr resolve_type_alias(std::string_view name, std::string* selected = nullptr) const;
-    AliasDefinitionPtr make_alias_definition(const TypePtr& type) const;
+    AliasDefinitionPtr make_alias_definition(const TypePtr& type, SourceLocation location) const;
     void remember_alias_binding(std::size_t token_index, std::string_view spelling,
                                 AliasDefinitionPtr definition, bool declaration);
     void transfer_alias_rebindings(const Parser& child, const AliasDefinitionPtr& definition);
@@ -515,6 +515,7 @@ private:
     // names share the value classifier instead of duplicating every snapshot.
     NameTable<GenericFunction> known_functions_;
     void remember_function(const FunctionDecl& function);
+    void name_conflict(const NameKey& key, SourceLocation location, std::string message);
     const GenericSignature* known_generic_parameters(const Expr& name) const;
     enum class OrdinaryNameKind { Object, Function };
     struct OrdinaryName {

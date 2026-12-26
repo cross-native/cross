@@ -958,7 +958,7 @@ void Parser::bind_label_references(Statement& root, bool complete_function) {
     }
 }
 
-AliasDefinitionPtr Parser::make_alias_definition(const TypePtr& type) const {
+AliasDefinitionPtr Parser::make_alias_definition(const TypePtr& type, SourceLocation location) const {
     const auto execution = syntax_ ? syntax_->execution() : nullptr;
     const auto maximum = execution ? std::min(execution->limits().bytes, execution->limits().memory)
                                    : std::numeric_limits<std::uint64_t>::max();
@@ -979,7 +979,7 @@ AliasDefinitionPtr Parser::make_alias_definition(const TypePtr& type) const {
         }
         return {};
     }
-    return std::make_shared<const AliasDefinition>(type, storage);
+    return std::make_shared<const AliasDefinition>(type, storage, location);
 }
 
 void SyntaxHeaderBindings::finish(std::vector<GenericParameter> values,

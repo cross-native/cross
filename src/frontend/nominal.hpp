@@ -180,12 +180,14 @@ struct Type;
 // consumers always obtain a fresh graph, never the stored mutable Type objects.
 class AliasDefinition {
 public:
-    AliasDefinition(const std::shared_ptr<Type>& type, std::uint64_t storage);
+    AliasDefinition(const std::shared_ptr<Type>& type, std::uint64_t storage, SourceLocation location = {});
+    [[nodiscard]] SourceLocation location() const { return location_; }
     [[nodiscard]] std::shared_ptr<Type> instantiate() const;
     [[nodiscard]] std::uint64_t storage() const { return storage_; }
 private:
     std::shared_ptr<Type> type_;
     std::uint64_t storage_;
+    SourceLocation location_;
 };
 using AliasDefinitionPtr = std::shared_ptr<const AliasDefinition>;
 

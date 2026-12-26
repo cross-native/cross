@@ -114,8 +114,8 @@ bool is_meta_type(const TypePtr& type) {
     }
 }
 
-AliasDefinition::AliasDefinition(const TypePtr& type, std::uint64_t storage)
-    : type_(copy_type(type)), storage_(storage) {}
+AliasDefinition::AliasDefinition(const TypePtr& type, std::uint64_t storage, SourceLocation location)
+    : type_(copy_type(type)), storage_(storage), location_(location) {}
 
 TypePtr AliasDefinition::instantiate() const { return copy_type(type_); }
 

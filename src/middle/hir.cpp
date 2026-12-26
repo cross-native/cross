@@ -1854,6 +1854,7 @@ private:
                     diagnostics_.error(source->location,
                                        "incompatible redeclaration of function '" +
                                            source->name + "'");
+                    diagnostics_.note(canonical.declarations.front()->name_location, "the other declaration is here");
                 }
             }
             auto& canonical = module_.function(id);
@@ -1863,6 +1864,7 @@ private:
                 if (canonical.definition) {
                     diagnostics_.error(source->location,
                                        "duplicate definition of function '" + source->name + "'");
+                    diagnostics_.note(canonical.definition->name_location, "the other declaration is here");
                 } else {
                     canonical.definition = source.get();
                 }
@@ -2588,6 +2590,8 @@ private:
                          module_.without_may_alias(canonical_type) != module_.without_may_alias(type)) {
                     diagnostics_.error(source->location,
                                        "incompatible redeclaration of object '" + source->name + "'");
+                    diagnostics_.note(module_.objects[id.value].declarations.front()->name_location,
+                                      "the other declaration is here");
                 }
             }
             auto& canonical = module_.objects[id.value];
@@ -2608,7 +2612,7 @@ private:
                             (bare->linkage == Linkage::Static ? "static" : "global") +
                             "' defines the object even without an initializer; without the keyword, "
                             "this would only declare it");
-                    else
+                    if (bare != canonical.definition)
                         diagnostics_.note(canonical.definition->location, "earlier definition is here");
                 } else {
                     canonical.definition = source.get();
@@ -2981,6 +2985,7 @@ private:
                 diagnostics_.error(location, "link symbol '" + std::string(symbol) +
                                                  "' is shared by distinct entities including '" +
                                                  std::string(source_name) + "'");
+                diagnostics_.note(found->second, "the other declaration is here");
             }
         };
         for (const auto& function : module_.functions) {

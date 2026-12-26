@@ -5143,6 +5143,43 @@ EvaluationTask<TypePtr> Parser::parse_array_suffix_async(
     co_return element;
 }
 
+// Each unit owns its file-scope aliases and tags. Check ordinary names
+// after splices have placed their declarations in the destination unit.
+// Same-kind redeclarations still go through their compatibility checks.
+static void check_ordinary_names(const Program& program, Diagnostics& diagnostics) {
+    struct Declaration {
+        std::string_view kind;
+        SourceLocation location;
+    };
+    NameMap<Declaration> names;
+    const auto declare = [&](const std::string& name, SourceLocation location, std::string_view kind) {
+        if (name.empty() || !location.valid()) return;
+        NameKey key(name, location);
+        key.context = {}; // File-scope names are qualified. Keep private token identity.
+        const auto [it, added] = names.try_emplace(std::move(key), Declaration{kind, location});
+        if (added || it->second.kind == kind) return;
+        auto earlier = it->second;
+        if (location.file == earlier.location.file && location.offset < earlier.location.offset) {
+            std::swap(location, earlier.location);
+            std::swap(kind, earlier.kind);
+        }
+        diagnostics.error(location, std::string(kind) + " '" + name + "' conflicts with " +
+                          std::string(earlier.kind) + " of the same name");
+        diagnostics.note(earlier.location, "the other declaration is here");
+    };
+    for (const auto& function : program.functions)
+        declare(function->name, function->name_location, "function");
+    for (const auto& object : program.objects)
+        declare(object->name, object->name_location, "object");
+    for (const auto& requirement : program.required_types)
+        if (requirement.kind != TypeRequirement::Kind::GenericInterface)
+            declare(requirement.name, requirement.location, "typedef");
+    for (const auto& enumeration : program.enumerations)
+        if (!enumeration.local && !enumeration.carried && !enumeration.repeated)
+            for (const auto& member : enumeration.enumerators)
+                declare(member.name, member.location, "enumerator");
+}
+
 Program Parser::parse() {
     return parse_async().run();
 }
@@ -5160,6 +5197,7 @@ EvaluationTask<Program> Parser::parse_async() {
     drain_pending_tags(program);
     program.static_assertions = std::move(static_assertions_);
     program.required_types = std::move(required_types_);
+    if (diagnostics_.errors() == 0) check_ordinary_names(program, diagnostics_);
     if (syntax_ && diagnostics_.errors() == 0)
         (void)co_await syntax_->execution()->validate_functions_async();
     co_return program;
@@ -5232,6 +5270,26 @@ void Parser::apply_record_byte_order(RecordDecl& declaration) {
     }
 }
 
+void Parser::name_conflict(const NameKey& key, SourceLocation location, std::string message) {
+    diagnostics_.error(location, std::move(message));
+    const bool local = !binds_at_file_scope();
+    if (local) {
+        if (const auto it = local_scopes_.back().find(key); it != local_scopes_.back().end()) {
+            // The lexical map holds exact declaration identities. Recover
+            // the spelling location only for a diagnostic.
+            for (const auto& token : tokens_)
+                if (token_origin(token.location).identity == it->second.declaration) {
+                    diagnostics_.note(token.location, "the other declaration is here");
+                    return;
+                }
+        }
+        if (const auto alias = local_type_scopes_.back().find(key); alias != local_type_scopes_.back().end())
+            diagnostics_.note(alias->second->location(), "the other declaration is here");
+    } else if (const auto* alias = type_aliases_.find(key.spelling)) {
+        diagnostics_.note((*alias)->location(), "the other declaration is here");
+    }
+}
+
 AliasDefinitionPtr Parser::register_typedef(SourceLocation location, std::string name, TypePtr type,
                               const std::vector<Attribute>& attributes) {
     apply_callable_attributes(type, attributes);
@@ -5262,7 +5320,7 @@ AliasDefinitionPtr Parser::register_typedef(SourceLocation location, std::string
     for (const auto& attribute : attributes)
         if (attribute.name == "aligned") request_type_alignment(type, attribute);
 
-    auto definition = make_alias_definition(type);
+    auto definition = make_alias_definition(type, location);
     if (!definition) return {};
     TypePtr compatible_with;
     const auto compatible = [&](const AliasDefinitionPtr& previous) {
@@ -5288,7 +5346,7 @@ AliasDefinitionPtr Parser::register_typedef(SourceLocation location, std::string
             if (!incoming.empty()) {
                 previous_type->rare.edit().captured_errors.insert(previous_type->rare->captured_errors.end(),
                     incoming.begin(), incoming.end());
-                definition = make_alias_definition(previous_type);
+                definition = make_alias_definition(previous_type, previous->location());
                 if (!definition) return false;
             }
         }
@@ -5297,21 +5355,21 @@ AliasDefinitionPtr Parser::register_typedef(SourceLocation location, std::string
     if (!binds_at_file_scope()) {
         const NameKey key(name, location);
         if (local_scopes_.back().contains(key)) {
-            diagnostics_.error(location, "typedef '" + name + "' conflicts with a local value");
+            name_conflict(key, location, "typedef '" + name + "' conflicts with a local value");
             return {};
         }
         auto& local = local_type_scopes_.back();
         const auto found = local.find(key);
         if (found != local.end() && !compatible(found->second)) {
-            diagnostics_.error(location, "typedef '" + name + "' redeclared with a different type");
+            name_conflict(key, location, "typedef '" + name + "' redeclared with a different type");
             return {};
         }
         local[key] = definition;
     } else {
         const auto* found = type_aliases_.find(name);
         if (found && !compatible(*found)) {
-            diagnostics_.error(location,
-                               "typedef '" + name + "' redeclared with a different type");
+            name_conflict(NameKey(name, location), location,
+                          "typedef '" + name + "' redeclared with a different type");
             return {};
         }
         remember(type_aliases_, name, definition);
@@ -6720,7 +6778,7 @@ EvaluationTask<void> Parser::parse_enumerators_async(EnumDecl& declaration, std:
             }
             if (declaration.local) {
                 if (local_scopes_.back().contains(key) || local_type_scopes_.back().contains(key))
-                    diagnostics_.error(token->location,
+                    name_conflict(key, token->location,
                         "local enumerator '" + enumerator.name + "' conflicts with an existing declaration");
                 else local_scopes_.back().emplace(key, enumerator.binding);
             } else {
@@ -7092,8 +7150,12 @@ EvaluationTask<ParameterDecl> Parser::parse_parameter_async(unsigned ordinal) {
                 ValueBinding::Kind::Local);
             value_rebindings_[lexical] = parameter.binding;
         }
-        prototype_scopes_.back().values[NameKey(parameter.name, parameter.location)] =
-            {name_key(parameter).binding, parameter.location};
+        const auto [prior, inserted] = prototype_scopes_.back().values.try_emplace(
+            NameKey(parameter.name, parameter.location), PrototypeName{name_key(parameter).binding, parameter.location});
+        if (!inserted && !preparing_header_ && !parsing_public_fragment_) {
+            diagnostics_.error(parameter.location, "duplicate parameter name '" + parameter.name + "'");
+            diagnostics_.note(prior->second.location, "the other declaration is here");
+        }
     }
     const auto validate_parameter_attributes = [&](const std::vector<Attribute>& entries) {
         if (parsing_public_fragment_ || preparing_header_) return;
@@ -7496,10 +7558,10 @@ Parser::parse_local_declaration_async(std::vector<Attribute> attributes,
             if (!local_scopes_.empty()) {
                 const NameKey key(declaration.name, declaration.location);
                 if (local_type_scopes_.back().contains(key))
-                    diagnostics_.error(declaration.location,
+                    name_conflict(key, declaration.location,
                         "local value '" + declaration.name + "' conflicts with a typedef");
                 if (local_scopes_.back().contains(key))
-                    diagnostics_.error(declaration.location,
+                    name_conflict(key, declaration.location,
                         "local value '" + declaration.name +
                         "' was declared more than once");
                 local_scopes_.back()[key] = name_key(declaration).binding;
@@ -7627,19 +7689,15 @@ Parser::StatementTask Parser::parse_compound_async() {
         (local_scopes_.size() == 1 ||
          (generic_header_depth_ && local_scopes_.size() == *generic_header_depth_ + 1));
     if (function_body)
-        for (const auto& parameter : active_function_->parameters) {
-            if (!local_scopes_.back().emplace(NameKey(parameter.name, parameter.location),
-                    name_key(parameter).binding).second)
-                diagnostics_.error(parameter.location,
-                    "duplicate parameter name '" + parameter.name + "'");
-        }
+        for (const auto& parameter : active_function_->parameters)
+            local_scopes_.back().emplace(NameKey(parameter.name, parameter.location), name_key(parameter).binding);
     if (function_body)
         for (const auto& attribute : active_function_->attributes)
             if (attribute.name == "variadic")
                 for (const auto& name : attribute.variadic_bindings) {
                     if (!local_scopes_.back().emplace(NameKey(name.name, name.location),
                             name_key(name).binding).second)
-                        diagnostics_.error(name.location,
+                        name_conflict(NameKey(name.name, name.location), name.location,
                             "variadic state binding '" + name.name +
                             "' conflicts with another local name");
                 }
@@ -7892,10 +7950,10 @@ Parser::StatementTask Parser::parse_statement_async(bool block_item) {
             for (const auto& [key, binding] : child->local_scopes_.back()) {
                 if (prior_values.contains(key)) continue;
                 if (local_type_scopes_.back().contains(key))
-                    diagnostics_.error(item.location,
+                    name_conflict(key, item.location,
                         "spliced local value '" + key.spelling + "' conflicts with a destination typedef");
                 else if (local_scopes_.back().contains(key))
-                    diagnostics_.error(item.location,
+                    name_conflict(key, item.location,
                         "spliced local value '" + key.spelling + "' was declared more than once");
                 else {
                     local_scopes_.back().emplace(key, binding);
@@ -7905,7 +7963,7 @@ Parser::StatementTask Parser::parse_statement_async(bool block_item) {
             for (const auto& [key, type] : child->local_type_scopes_.back()) {
                 if (prior_aliases.contains(key)) continue;
                 if (local_scopes_.back().contains(key))
-                    diagnostics_.error(item.location,
+                    name_conflict(key, item.location,
                         "spliced typedef '" + key.spelling + "' conflicts with a destination value");
                 else if (const auto found = local_type_scopes_.back().find(key);
                          found != local_type_scopes_.back().end()) {
