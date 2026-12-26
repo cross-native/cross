@@ -115,6 +115,32 @@ shared("allowed.so", outer_object, outer)
 run(ld, "-shared", "--no-allow-shlib-undefined", outer_object, outer, "-o", "broken.so",
     error="middle_value")
 
+# A supplied target tree excludes the host environment. Its configuration,
+# including absolute include globs, supplies indirect dependencies.
+root = out / "sysroot"
+(root / "etc/ld.so.conf").unlink(missing_ok=True)
+for directory in ("etc/ld.so.conf.d", "vendor", "usr/lib", "app"):
+    (root / directory).mkdir(parents=True, exist_ok=True)
+shutil.copyfile(out / outer, root / "app" / outer)
+shutil.copyfile(out / "leaf" / leaf, root / "usr/lib" / leaf)
+shutil.copyfile(out / "middle" / middle, root / "vendor" / middle)
+rooted = ("-L=/app", "-l:" + outer, "--sysroot=sysroot")
+run(ld, "-shared", "--no-allow-shlib-undefined", *rooted, "-o", "unresolved.so",
+    LD_LIBRARY_PATH=library_path, error="middle_value")
+(root / "etc/ld.so.conf").write_text("include /etc/ld.so.conf.d/*.conf\n")
+(root / "etc/ld.so.conf.d/vendor.conf").write_text("/vendor\n")
+run(ld, "-shared", "--no-allow-shlib-undefined", *rooted, "-o", "resolved.so")
+assert needed("resolved.so") == [outer]
+run(ld, "-shared", "--no-allow-shlib-undefined", "-nostdlib", *rooted, "-o", "missing.so",
+    error="middle_value")
+search = source("sysroot.ld", 'SEARCH_DIR(=/app); SEARCH_DIR("=/usr/lib");\n')
+run(ld, "-shared", "--no-allow-shlib-undefined", "-nostdlib", "--sysroot", root, search,
+    "-l:" + outer, "-rpath-link", "$SYSROOT/vendor", "-o", "script.so")
+run(ld, "-shared", "--no-allow-shlib-undefined", "-nostdlib", "--sysroot", root,
+    "-L$SYSROOT/app", "-l:" + outer, "-rpath", "/vendor:/usr/lib", "-o", "rooted.so")
+assert "[/vendor:/usr/lib]" in dynamic("rooted.so")
+run(ld, "--sysroot=", error="needs a directory")
+
 # Both option spellings work, and rpath-link wins over rpath and stays out of RUNPATH.
 executable("paths", main_object, outer, "-rpath-link=middle", "--rpath-link", "leaf",
            *rpath, "-rpath", "wrong")

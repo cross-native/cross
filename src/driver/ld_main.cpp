@@ -4,6 +4,7 @@
 #include "common/options.hpp"
 #include "frontend/preprocessor.hpp"
 #include "linker/linker.hpp"
+#include "linker/sysroot.hpp"
 #include "linker/input.hpp"
 #include "linker/format.hpp"
 #include "model/model.hpp"
@@ -68,6 +69,7 @@ void print_help() {
   -e SYMBOL, --entry=SYMBOL
                           start execution at SYMBOL (or an address)
   -L DIR                  search DIR for -l libraries and INCLUDE scripts
+  --sysroot=DIR           use DIR for target dependencies and = paths
   -l NAME                 search for libNAME.so, then libNAME.a
                           (or the exact file name with -l:NAME)
   -Bstatic, -Bdynamic     select the library search for following inputs
@@ -477,6 +479,12 @@ public:
                 options.script_copy_needed = copy_needed_;
             } else if ((value = take(argument, "--entry", "-e", true))) {
                 options.entry = *value;
+            } else if ((value = take(argument, "--sysroot", {}))) {
+                if (value->empty()) {
+                    diagnostics_.command_error("--sysroot needs a directory");
+                    return false;
+                }
+                options.sysroot = *value;
             } else if ((value = take(argument, "--library-path", "-L", true))) {
                 options.library_paths.emplace_back(*value);
             } else if ((value = take(argument, "--library", "-l", true))) {
@@ -541,6 +549,10 @@ public:
                                              Diagnostics& diagnostics) {
                 return lookup_cache(machine, cpu, CacheKind::Data, cache, diagnostics);
             };
+        }
+        if (!options.sysroot.empty()) {
+            for (auto& directory : options.library_paths)
+                directory = linker::search_directory(options.sysroot, directory.string());
         }
         options.process_script = [macros = macros_, includes = include_paths_](
                                      const std::filesystem::path& path, SourceManager& sources,

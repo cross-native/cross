@@ -470,6 +470,7 @@ struct Options {
     std::string shipped_formats;
     std::string windows_layout;
     std::vector<Input> inputs;
+    std::filesystem::path sysroot;
     std::vector<std::filesystem::path> library_paths;
     std::optional<std::filesystem::path> script;
     // How many inputs precede the script, where its INPUT and GROUP files go.

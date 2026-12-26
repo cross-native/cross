@@ -1574,6 +1574,7 @@ symbol with non-default visibility.
 | `--version-script=FILE` | Assign exported symbols to version nodes and select global or local visibility with `global:` and `local:` patterns. Supports wildcards, quoted literals, named nodes with inheritance, and a single anonymous node. |
 | `--dynamic-linker=PATH`, `--no-dynamic-linker` | Set or omit the interpreter of a dynamically linked executable. The defaults are `/lib64/ld-linux-x86-64.so.2` for x86-64 and `/lib/ld-linux-aarch64.so.1` for AArch64. |
 | `-rpath PATH` | Add PATH to the runtime library search path and the link-time search for indirect shared libraries. Accepts colon-separated paths and can be repeated. |
+| `--sysroot=DIR` | Use DIR as the target root for indirect shared libraries. In `-L`, `SEARCH_DIR` and `-rpath-link`, start a search directory with `=` or `$SYSROOT` to look under DIR. |
 | `-rpath-link PATH` | Search PATH first for indirect shared libraries at link time. Accepts colon-separated paths and can be repeated. |
 | `--enable-new-dtags`, `--disable-new-dtags` | Record runtime search paths as `DT_RUNPATH` (the default) or `DT_RPATH`. |
 | `-z now`, `-z lazy` | Resolve dynamic PLT entries at startup or on first call (the default). |
@@ -2818,6 +2819,15 @@ linker-script `SEARCH_DIR` entries, and the standard system directories.
 `$ORIGIN` expands to the requesting library's directory and `$LIB`
 expands to `lib64`. The brace forms also work. Cross-target links use
 explicit and library-supplied paths and linker-script `SEARCH_DIR`.
+
+With `--sysroot=DIR`, both native and cross links ignore the host's
+`LD_RUN_PATH` and `LD_LIBRARY_PATH`. They look up absolute dependency
+names, absolute runtime search directories, loader configuration and
+standard library directories under DIR. `-nostdlib` still omits the
+configuration and standard directories. `$ORIGIN` uses the actual
+location of the requesting file. The linker leaves the runtime paths
+in the output unchanged. For example, `--sysroot=sdk -L=/usr/lib -la`
+searches `sdk/usr/lib` for the library.
 
 A shared library exports definitions of default and protected visibility.
 Version scripts match raw ELF symbol names with `*`, `?`, and bracket

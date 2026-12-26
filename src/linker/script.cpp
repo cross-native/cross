@@ -1,6 +1,7 @@
 // Copyright (C) 2026 Cross contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "linker/script.hpp"
+#include "linker/sysroot.hpp"
 
 #include <algorithm>
 #include <array>
@@ -479,7 +480,10 @@ private:
                 }
                 if (keyword("SEARCH_DIR")) {
                     if (!expect("(")) return false;
-                    script_.search_directories.emplace_back(required_word("a directory"));
+                    const bool rooted = consume("=");
+                    auto directory = required_word("a directory");
+                    if (rooted) directory.insert(directory.begin(), '=');
+                    script_.search_directories.push_back(search_directory(script_.sysroot, directory));
                     if (!expect(")")) return false;
                     continue;
                 }

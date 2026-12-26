@@ -1,6 +1,7 @@
 // Copyright (C) 2026 Cross contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "linker/link.hpp"
+#include "linker/sysroot.hpp"
 
 #include "target/aarch64/elf.hpp"
 #include "target/x86_64/elf.hpp"
@@ -42,11 +43,16 @@ std::string expand_tokens(std::string_view path, std::string_view origin) {
     return result;
 }
 
-void append_paths(std::vector<Path>& paths, std::string_view list, std::string_view origin) {
+void append_paths(std::vector<Path>& paths, std::string_view list, std::string_view origin,
+                  const Path& root = {}, bool runtime = false) {
     if (list.empty()) return;
     for (;;) {
         const auto colon = list.find(':');
-        paths.emplace_back(expand_tokens(list.substr(0, colon), origin));
+        const auto component = list.substr(0, colon);
+        const auto expanded = expand_tokens(component, origin);
+        // $ORIGIN is already a host directory, even in a target runpath.
+        paths.push_back(runtime && component.starts_with('/')
+            ? target_path(root, expanded) : search_directory(root, expanded));
         if (colon == list.npos) return;
         list.remove_prefix(colon + 1);
     }
@@ -58,7 +64,8 @@ std::string origin_of(const Path& path) {
     return (error ? path : absolute).parent_path().string();
 }
 
-void read_loader_paths(const Path& config, std::vector<Path>& paths, std::set<Path>& visited) {
+void read_loader_paths(const Path& root, const Path& config, std::vector<Path>& paths,
+                       std::set<Path>& visited) {
     std::error_code error;
     auto canonical = std::filesystem::canonical(config, error);
     if (error || !visited.insert(std::move(canonical)).second) return;
@@ -71,12 +78,13 @@ void read_loader_paths(const Path& config, std::vector<Path>& paths, std::set<Pa
         text = text.substr(first, text.find_last_not_of(" \t\r") - first + 1);
         const auto word = text.find_first_of(" \t");
         if (text.substr(0, word) != "include") {
-            paths.emplace_back(text);
+            paths.push_back(target_path(root, text));
             continue;
         }
         const auto pattern = text.find_first_not_of(" \t", word);
         if (pattern == text.npos) continue;
-        const auto include = config.parent_path() / text.substr(pattern);
+        const Path name(text.substr(pattern));
+        const auto include = name.is_absolute() ? target_path(root, name) : config.parent_path() / name;
         const auto glob = include.filename().string();
         std::vector<Path> files;
         std::filesystem::directory_iterator entry(include.parent_path(), error), end;
@@ -84,7 +92,7 @@ void read_loader_paths(const Path& config, std::vector<Path>& paths, std::set<Pa
             if (script::glob_match(glob, entry->path().filename().string())) files.push_back(entry->path());
         }
         std::ranges::sort(files);
-        for (const auto& file : files) read_loader_paths(file, paths, visited);
+        for (const auto& file : files) read_loader_paths(root, file, paths, visited);
     }
 }
 
@@ -113,19 +121,22 @@ std::string reference_key(const SharedObject::Reference& ref) {
 
 bool Link::read_shared_dependencies() {
     const bool check = !options_.allow_shlib_undefined.value_or(options_.shared);
-    const bool native = native_linux(object_.machine);
+    const auto& root = options_.sysroot;
+    const bool native = root.empty() && native_linux(object_.machine);
+    const bool system_paths = (native || !root.empty()) && !options_.no_default_library_paths;
     const char* run_path = native ? std::getenv("LD_RUN_PATH") : nullptr;
     const char* library_path = native ? std::getenv("LD_LIBRARY_PATH") : nullptr;
     std::vector<Path> defaults;
-    if (native && !options_.no_default_library_paths) {
+    if (system_paths) {
         std::set<Path> visited;
-        read_loader_paths("/etc/ld.so.conf", defaults, visited);
+        read_loader_paths(root, target_path(root, "/etc/ld.so.conf"), defaults, visited);
     }
     defaults.insert(defaults.end(), script_.search_directories.begin(), script_.search_directories.end());
-    if (native && !options_.no_default_library_paths) {
+    if (system_paths) {
         const auto multiarch = object_.machine == x86_64::em_x86_64 ? "x86_64-linux-gnu" : "aarch64-linux-gnu";
-        defaults.insert(defaults.end(), {Path("/lib") / multiarch, Path("/usr/lib") / multiarch,
-                                        "/lib64", "/usr/lib64", "/lib", "/usr/lib"});
+        for (const auto& path : {Path("/lib") / multiarch, Path("/usr/lib") / multiarch,
+                                 Path("/lib64"), Path("/usr/lib64"), Path("/lib"), Path("/usr/lib")})
+            defaults.push_back(target_path(root, path));
     }
 
     std::unordered_map<std::string, SharedObject*> loaded;
@@ -150,13 +161,13 @@ bool Link::read_shared_dependencies() {
         if ((!check && !parent.copy_needed) || parent.needed.empty()) continue;
         const auto origin = origin_of(parent.path);
         std::vector<Path> directories;
-        for (const auto& list : options_.link_paths) append_paths(directories, list, origin);
-        for (const auto& list : options_.run_paths) append_paths(directories, list, origin);
+        for (const auto& list : options_.link_paths) append_paths(directories, list, origin, root);
+        for (const auto& list : options_.run_paths) append_paths(directories, list, origin, root, true);
         if (run_path && options_.link_paths.empty() && options_.run_paths.empty())
             append_paths(directories, run_path, origin);
         if (library_path) append_paths(directories, library_path, origin);
-        if (parent.runpath) append_paths(directories, *parent.runpath, origin);
-        else if (parent.rpath) append_paths(directories, *parent.rpath, origin);
+        if (parent.runpath) append_paths(directories, *parent.runpath, origin, root, true);
+        else if (parent.rpath) append_paths(directories, *parent.rpath, origin, root, true);
         directories.insert(directories.end(), defaults.begin(), defaults.end());
 
         for (const auto& name : parent.needed) {
@@ -173,7 +184,7 @@ bool Link::read_shared_dependencies() {
                 try_path(deferred->second);
             if (!found && !diagnostics_.errors()) {
                 const Path named = expand_tokens(name, origin);
-                if (named.is_absolute()) try_path(named);
+                if (named.is_absolute()) try_path(name.starts_with('/') ? target_path(root, named) : named);
                 else std::ranges::any_of(directories, [&](const Path& dir) { return try_path(dir / named); });
             }
             if (diagnostics_.errors()) return false;

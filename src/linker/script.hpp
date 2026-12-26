@@ -282,6 +282,7 @@ struct Script {
     std::optional<std::string> entry;
     std::optional<std::string> output;
     bool has_startup{};
+    std::filesystem::path sysroot;
     std::vector<std::filesystem::path> search_directories;
     std::vector<std::string> externs;
     std::vector<SelectionName> extern_selectors;

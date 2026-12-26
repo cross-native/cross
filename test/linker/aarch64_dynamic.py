@@ -140,6 +140,17 @@ for folder, linker in (("cross", ld), ("lld", lld)):
     run(linker, *extra, "-shared", "-soname", "libsupport.so", "support.o", "-o", path / "libsupport.so")
     run(linker, *extra, "-shared", "-soname", library.name, "--version-script=exports.map",
         "provider.o", "init.o", "-L" + str(path), "-lsupport", "-rpath", "$ORIGIN", "-o", library)
+    if folder == "cross":
+        # Explicit search paths and the fallback for dependencies of a
+        # cross-target shared object both refer to the target tree.
+        root = path / "root"
+        (root / "lib").mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(path / "libsupport.so", root / "lib/libsupport.so")
+        run(linker, "--sysroot", root, "-shared", "-soname", library.name,
+            "--version-script=exports.map", "provider.o", "init.o", "-L=/lib", "-lsupport",
+            "-o", path / "target.so")
+        run(linker, "--sysroot", root, "-pie", "pie.o", path / "target.so", "-o", path / "target")
+        records(path / "target", "(NEEDED)", "libprovider.so.1")
     shared = records(library, "(SONAME)", "(INIT_ARRAY)", "(FINI_ARRAY)", "(VERDEF)", "(HASH)",
                      "libsupport.so", "R_AARCH64_JUMP_SLOT",
                      "(GNU_HASH)", "R_AARCH64_TLSDESC", "R_AARCH64_RELATIVE", "R_AARCH64_GLOB_DAT",

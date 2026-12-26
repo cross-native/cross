@@ -1383,6 +1383,7 @@ void Link::depend_on_scripts() {
 }
 
 bool Link::run(std::span<const std::string> scope_definitions) {
+    script_.sysroot = options_.sysroot;
     const bool placed = options_.cache_map || !options_.cache_traces.empty();
     const bool mapped = placed || options_.print_cache_map;
     if (mapped && (options_.relocatable || options_.shared || options_.pie)) {
