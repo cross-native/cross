@@ -4,6 +4,7 @@
 #include "middle/mir_loop_vectorize.hpp"
 
 #include "middle/mir_loop_builder.hpp"
+#include "middle/mir_profile.hpp"
 #include "target/subtarget.hpp"
 
 #include <algorithm>
@@ -579,6 +580,17 @@ struct Plan {
     unsigned minimum, growth;
     double saving;
 };
+
+// Do not duplicate loops on a path taken less than once per eight
+// entries. This includes the unlikely arm of an explicit expectation.
+constexpr unsigned cold_entry_ratio = 8;
+
+bool cold_preheader(const Map& map, const ManagedModule& managed) {
+    if (map.loop.preheader == map.f.entry) return false;
+    const auto counts = block_frequencies(managed, map.f, map.m, branch_certain);
+    const auto entry = counts[map.f.entry.value];
+    return counts[map.loop.preheader.value] <= (entry - 1) / cold_entry_ratio;
+}
 
 struct Prices {
     const Map& map;
@@ -1177,23 +1189,24 @@ struct Emit {
 } // namespace
 
 unsigned planned_map_lanes(const ManagedFunction& f, const hir::Module& m, const Subtarget& target,
-                           const CompilerOptions& options, const CanonicalLoop& loop) {
+                           const CompilerOptions& options, const CanonicalLoop& loop,
+                           const ManagedModule& managed) {
     if (m.function(f.source).temperature == hir::FunctionTemperature::Cold) return 0;
     const UseLists uses(f);
     Map map{f, m, target, options, loop, uses};
-    if (!map.analyze()) return 0;
+    if (!map.analyze() || cold_preheader(map, managed)) return 0;
     const auto plan = Prices{map}.choose();
     return plan ? plan->main.vf : 0;
 }
 
 bool vectorize_loop_maps(ManagedFunction& f, hir::Module& m, const Subtarget& target,
                          const CompilerOptions& options, std::span<const CanonicalLoop> loops,
-                         const UseLists& uses) {
+                         const UseLists& uses, const ManagedModule& managed) {
     if (loops.empty() || m.function(f.source).temperature == hir::FunctionTemperature::Cold)
         return false;
     for (const auto& loop : loops) {
         Map map{f, m, target, options, loop, uses};
-        if (!map.analyze()) continue;
+        if (!map.analyze() || cold_preheader(map, managed)) continue;
         const auto plan = Prices{map}.choose();
         if (!plan) continue;
         Emit{f, m, map, *plan}.run();

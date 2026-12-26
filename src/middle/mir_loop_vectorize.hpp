@@ -28,10 +28,11 @@ struct SignTest {
 // Check a trial if-converted body against the same plans as the emitter.
 [[nodiscard]] unsigned planned_map_lanes(
     const ManagedFunction& f, const hir::Module& m, const Subtarget& target,
-    const CompilerOptions& options, const CanonicalLoop& loop);
+    const CompilerOptions& options, const CanonicalLoop& loop, const ManagedModule& managed);
 
 [[nodiscard]] bool vectorize_loop_maps(
     ManagedFunction& function, hir::Module& module, const Subtarget& target,
-    const CompilerOptions& options, std::span<const CanonicalLoop> loops, const UseLists& uses);
+    const CompilerOptions& options, std::span<const CanonicalLoop> loops,
+    const UseLists& uses, const ManagedModule& managed);
 
 } // namespace cross::mir

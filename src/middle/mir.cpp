@@ -40305,7 +40305,7 @@ bool if_convert_vectorizable_loops(ManagedFunction& function, const ManagedModul
                     value_definition_blocks(trial),
                     find_vector_loop(trial, hir_module, *converted));
                 const auto planned = plan ? plan->lanes(hir_module)
-                    : planned_map_lanes(trial, hir_module, subtarget, options, *converted);
+                    : planned_map_lanes(trial, hir_module, subtarget, options, *converted, managed);
                 if (!planned) break;
                 // A wider element has fewer lanes to share the arms.
                 if (planned < lanes) {
@@ -43794,7 +43794,7 @@ void optimize_after_inlining(ManagedModule& module, hir::Module& hir_context,
                            vectorize_output_loops(function, hir_context, subtarget, options,
                                analyses.loops().canonical_loops(), analyses.dominators(), analyses.uses()) ||
                            vectorize_loop_maps(function, hir_context, subtarget, options,
-                               analyses.loops().canonical_loops(), analyses.uses())) {
+                               analyses.loops().canonical_loops(), analyses.uses(), module)) {
                         analyses.invalidate(PreservedAnalyses::none());
                         outputs = true;
                     }
